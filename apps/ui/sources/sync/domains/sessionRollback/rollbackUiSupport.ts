@@ -86,22 +86,6 @@ export function resolveConversationRollbackSupport(params: Readonly<{
     };
 }
 
-export function canRollbackConversation(params: Readonly<{
-    session: Session | null | undefined;
-    target?: SessionRollbackTarget;
-    currentAgentCapabilities?: CurrentProjectedAgentCapabilities | null;
-}>): boolean {
-    const target = params.target ?? { type: 'latest_turn' };
-    if (target.type === 'before_user_message') {
-        const userMessageSeq = readFiniteSeq(target.userMessageSeq);
-        return userMessageSeq != null
-            && hasConversationRollbackCapability(params.session, params.currentAgentCapabilities)
-            && listTrustedRuntimeTurnStartSeqs(params.session).has(userMessageSeq);
-    }
-    const support = resolveConversationRollbackSupport(params);
-    return support.supportsLatestTurnRollback;
-}
-
 export function readSessionRollbackRangesV1(metadata: Record<string, unknown> | null | undefined): readonly SessionRollbackRangeV1[] {
     const parsed = readSessionRollbackRangesV1FromMetadata(metadata);
     const raw = parsed?.ranges ?? [];

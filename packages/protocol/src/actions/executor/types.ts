@@ -2235,7 +2235,7 @@ export type ActionExecutorDeps = Readonly<{
     }
   >, context?: ActionExecutorContext) => Promise<unknown>;
   sessionContinueWithReplay?: (args: SessionContinueWithReplayRpcParams & Readonly<{ signal?: AbortSignal }>) => Promise<unknown>;
-  sessionRollback?: (args: Readonly<{ sessionId: string; serverId?: string | null; target?: SessionRollbackTarget; mode?: SessionRollbackMode; signal?: AbortSignal }>) => Promise<unknown>;
+  sessionRollback?: (args: Readonly<{ sessionId: string; serverId?: string | null; target?: SessionRollbackTarget; mode?: SessionRollbackMode; signal?: AbortSignal }>, context?: ActionExecutorContext) => Promise<unknown>;
   checkpointCodeRollback?: (args: Readonly<{
     request: CheckpointCodeRollbackRequest;
     serverId?: string | null;

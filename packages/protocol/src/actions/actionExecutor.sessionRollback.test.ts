@@ -74,7 +74,7 @@ describe('createActionExecutor (session.rollback)', () => {
       serverId: 'server_a',
       target,
       signal,
-    });
+    }, expect.objectContaining({ surface, signal }));
   });
 
   it('fails when no session can be resolved', async () => {
@@ -115,7 +115,7 @@ describe('createActionExecutor (session.rollback)', () => {
     }, { surface: 'cli', defaultSessionId: 'sess_1' })).resolves.toMatchObject({ ok: true, result });
     expect(sessionRollback).toHaveBeenCalledWith({
       sessionId: 'sess_1', target, mode: 'conversation_and_workspace',
-    });
+    }, expect.objectContaining({ surface: 'cli' }));
   });
 });
 

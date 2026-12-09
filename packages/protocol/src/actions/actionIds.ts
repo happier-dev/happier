@@ -186,6 +186,7 @@ export function isSessionSpawnNewActionIdV1(actionId: string): actionId is typeo
   return actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
 }
 export const SESSION_OPEN_ACTION_ID_V1 = 'session.open' as const;
+export const SESSION_ROLLBACK_ACTION_ID_V1 = 'session.rollback' as const;
 export const SESSION_PENDING_SEND_NOW_ACTION_ID_V1 = 'session.pending.sendNow' as const;
 export const SESSION_MESSAGE_SEND_ACTION_ID_V1 = 'session.message.send' as const;
 export const SESSION_TRANSCRIPT_GET_ACTION_ID_V1 = 'session.transcript.get' as const;
@@ -671,7 +672,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     SESSION_OPEN_ACTION_ID_V1,
     'session.fork',
     'session.continue_with_replay',
-    'session.rollback',
+    SESSION_ROLLBACK_ACTION_ID_V1,
     'session.checkpoint_code_rollback',
     'session.checkpoint',
     'session.restore',

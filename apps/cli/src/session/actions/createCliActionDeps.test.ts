@@ -5864,7 +5864,7 @@ describe('createCliActionDeps session lifecycle bindings', () => {
     readAgentCatalogSnapshot.mockImplementation(catalog.readAgentCatalogSnapshot);
   });
 
-  function resolveSession(active = false, metadata: Record<string, unknown> = {}) {
+  function resolveSession(active = false, metadata: Record<string, unknown> = {}, rollbackEligibleTurnStarts?: number[]) {
     resolveSessionTransportContext.mockResolvedValue({
       ok: true,
       sessionId: 'session-1',
@@ -5873,6 +5873,7 @@ describe('createCliActionDeps session lifecycle bindings', () => {
         active,
         machineId: 'machine-source',
         seq: 17,
+        ...(rollbackEligibleTurnStarts ? { rollbackEligibleTurnStarts } : {}),
         encryptionMode: 'plain', metadataLayoutVersion: 0, ownerMetadata: null,
         metadata: JSON.stringify({ path: '/repo', machineId: 'machine-source', ...metadata }),
       }),
@@ -6064,6 +6065,43 @@ describe('createCliActionDeps session lifecycle bindings', () => {
         signal,
       })],
     ]);
+  });
+
+  it('rewinds an inactive historical turn only after the exact Session readiness receipt', async () => {
+    resolveSession(false, {
+      runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} },
+      claudeSessionId: 'provider-session-1',
+    }, [7]);
+    const target = { type: 'before_user_message', userMessageSeq: 7 } as const;
+    let ready = false;
+    let admittedNonce: unknown;
+    callExactMachineRpc.mockImplementation(async ({ method, request }) => {
+      if (method === RPC_METHODS.SPAWN_HAPPY_SESSION) {
+        expect(request).toMatchObject({ type: 'resume-session', sessionId: 'session-1', spawnNonce: expect.any(String) });
+        admittedNonce = Reflect.get(request as object, 'spawnNonce');
+        return { type: 'success', sessionId: 'session-1', spawnNonce: admittedNonce };
+      }
+      expect(method).toBe(RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE);
+      expect(request).toMatchObject({ spawnNonce: admittedNonce });
+      ready = true;
+      return { status: 'success', sessionId: 'session-1' };
+    });
+    callSessionRpc.mockImplementation(async ({ request }) => {
+      if (!ready) return { ok: false, errorCode: 'method_not_available', errorMessage: 'Session is still starting' };
+      expect(SessionRollbackRpcParamsSchema.parse(request)).toEqual({ v: 1, target });
+      return { ok: true, target };
+    });
+
+    await expect(createDeps().sessionRollback({ sessionId: 'session-1', target })).resolves.toEqual({ ok: true, target });
+  });
+
+  it('refuses an unpublished rewind point without waking the Session', async () => {
+    resolveSession(false, { runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} }, claudeSessionId: 'provider-session-1' }, [7]);
+    await expect(createDeps().sessionRollback({
+      sessionId: 'session-1', target: { type: 'before_user_message', userMessageSeq: 8 },
+    })).resolves.toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    expect(callExactMachineRpc).not.toHaveBeenCalled();
+    expect(callSessionRpc).not.toHaveBeenCalled();
   });
 
   it('routes rollback and checkpoint actions through the canonical live Session RPC owner', async () => {

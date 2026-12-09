@@ -264,7 +264,7 @@ export function projectExternalActionRequesterInvocationV1(args: Readonly<{
   actionId: string;
   context: ActionExecutorContext;
   account: Readonly<{ accountId: string; serverId: string; serverIdentityId?: string }>;
-  target: Extract<NonNullable<ActionExecutorContext['externalActionTarget']>, { kind: 'machine' }>;
+  target: NonNullable<ActionExecutorContext['externalActionTarget']>;
   authentication?: Readonly<{ kind: 'account' | 'terminal' }>;
 }>): ExternalActionRequesterInvocationV1 | null {
   const childReview = readHostReviewedChildPresentUserApprovalV1(args.context, args.actionId);

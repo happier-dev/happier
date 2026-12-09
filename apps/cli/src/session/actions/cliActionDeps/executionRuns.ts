@@ -42,6 +42,7 @@ const DETACHED_EXECUTION_RUN_CALLER_LIFECYCLE_METHODS = new Set<string>([
 ]);
 export type CliExecutionRunActionDeps = Pick<ActionExecutorDeps, "executionRunCheckProtocolV2" | "executionRunStart" | "executionRunList" | "executionRunGet" | "detachedExecutionRunSend" | "detachedSessionDelete" | "executionRunEnsure" | "executionRunEnsureOrStart" | "executionRunStreamStart" | "executionRunStreamRead" | "executionRunStreamCancel" | "executionRunCancelTurn" | "executionRunStop" | "executionRunAction" | "executionRunPermissionRespond" | "executionRunWait"> & Required<Pick<ActionExecutorDeps, 'executionRunStart' | 'executionRunList' | 'executionRunGet' | 'detachedExecutionRunSend' | 'executionRunWait'>>;
 export type CliExecutionRunHost = Readonly<{
+  sessionRpcAuthority: import('@/session/transport/cliActionTransport').CliSessionActionTransport['sessionRpcAuthority'];
   readActionAutomationPort?: () => ActionExecutorDeps['actionAutomations'];
   resolveTransportForSession: (idOrPrefix: string, signal?: AbortSignal, caller?: Readonly<{ context: ActionExecutorContext; actionId: ActionId }>, expectedSessionAddress?: ActionExecutorContext['expectedSessionAddress']) => Promise<ResolvedSessionTransport | Readonly<{
     ok: false;
@@ -72,23 +73,10 @@ export type CliExecutionRunFamily = Readonly<{
   readExecutionRunTransportMachineId: (transport: ResolvedSessionTransport) => string | null;
 }>;
 export function createCliExecutionRunActionDeps(params: CliActionDepsParams, host: CliExecutionRunHost): CliExecutionRunFamily {
-  const sessionRpcAuthority = (effectActionId: ActionId, opts?: ExecutionRunActionTransportOptions) => {
-    const ceiling = executionRunAuthorityCeiling(opts);
-    if (!opts || (opts.externalActionCredential === undefined && opts.externalActionExecutionAuthorization === undefined)) return ceiling;
-    if (!opts.externalActionExecutionAuthorization || !opts.externalActionTarget
-      || !params.externalActionMachineInstallationId || !params.externalActionMachineRequestPrivateKey) {
-      throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
-    }
-    // Keep the Account admission on the existing signed Session RPC path. Its
-    // requester custody carries the invocation; Run input never supplies it.
-    return { ...ceiling, externalAction: {
-      context: { ...opts, surface: opts.surface ?? 'rpc', callerPermissionMode: opts.effectiveCallerPermissionMode },
-      effectActionId,
-      installationId: params.externalActionMachineInstallationId,
-      privateKey: params.externalActionMachineRequestPrivateKey,
-    } };
-  };
   const { resolveTransportForSession, readCurrentMachineControlIdentity, readTransportSessionOwnerMetadata, resumeInactiveSessionTransport, callMachineAction, isMachineActionServerScopeCurrent, normalizeStringValue, isExecutionRunActionAbort, executionRunActionFailure } = host;
+  const sessionRpcAuthority = (effectActionId: ActionId, opts?: ExecutionRunActionTransportOptions) => host.sessionRpcAuthority(
+    effectActionId, opts ? { ...opts, surface: opts.surface ?? 'rpc', callerPermissionMode: opts.effectiveCallerPermissionMode } : undefined,
+  );
 
   type ExecutionRunMachineTarget =
     | Readonly<{ ok: true; machineId: string }>

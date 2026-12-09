@@ -14,7 +14,7 @@ import { resolveAmbientTeamCredentialModelForModelIntent } from '@happier-dev/ag
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { readActionOutputDiagnostic, withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { logPluginSurfaceDiagnostic } from '@/components/plugins/shared/pluginSurfaceDiagnosticLog';
-import { isSessionSpawnNewActionIdV1, keepsReviewedRequestOnConfirmV1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isSessionSpawnNewActionIdV1, keepsReviewedRequestOnConfirmV1, REVIEW_START_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { isComputerRuntimeActionId } from '@happier-dev/protocol/actions/executor/computer';
 import { readLocalServiceControlActionRequest, resolveLocalServiceDomainActionRpcBinding } from '@happier-dev/protocol/actions/specs/localServices';
@@ -372,7 +372,6 @@ import { createMachineConnectionActionDeps } from './machineConnectionActionDeps
 import {
     forkSession as forkSessionOp,
     rollbackSessionCheckpointCode as rollbackSessionCheckpointCodeOp,
-    rollbackSessionConversation as rollbackSessionConversationOp,
     sessionStopWithServerScope,
     sessionArchiveWithServerScope,
     sessionUnarchiveWithServerScope,
@@ -531,7 +530,6 @@ import { createUiPromptLibraryArtifactStore, withUiPromptLibraryArtifactStore, w
 import { admitSessionContextIntentV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { installPromptRegistryItemInLibrary, type PromptLibraryArtifactStore } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
-import { canRollbackConversation } from '@/sync/domains/sessionRollback/rollbackUiSupport';
 import type { CurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { completeSessionForkNavigation } from '@/sync/domains/sessionFork/completeSessionForkNavigation';
 import { readMachineControlTargetForSession, readMachineControlTargetForSessionAuthority } from '@/sync/ops/sessionMachineTarget';
@@ -1354,7 +1352,9 @@ function deferActionPort<T>(create: () => T): () => T {
     const mountedMachineId = args.context.executionRunTargetMachineId
       ?? (!relationshipWrite && !presetArchive && args.context.surface !== 'plugin' ? args.context.defaultSessionMachineId : undefined);
     const reviewStart = args.actionId === REVIEW_START_ACTION_ID_V1;
-    const sessionId = reviewStart && demand?.target.kind === 'session' ? demand.target.sessionId : undefined;
+    const sessionRollback = args.actionId === SESSION_ROLLBACK_ACTION_ID_V1;
+    const sessionId = (reviewStart || sessionRollback) && demand?.target.kind === 'session' ? demand.target.sessionId : undefined;
+    if (sessionRollback && !sessionId) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
     const externalTarget = args.context.externalActionTarget;
     if (sessionId && externalTarget?.kind === 'session' && externalTarget.sessionId !== sessionId) {
       return { ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' };
@@ -1363,14 +1363,18 @@ function deferActionPort<T>(create: () => T): () => T {
       requestedMachineId = (await readAccountSessionControlTarget(accountContext, sessionId, args.context.signal)).target?.machineId;
       if (!requestedMachineId) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
     }
-    if (requestedMachineId && mountedMachineId && requestedMachineId !== mountedMachineId) {
+    const explicitMachineId = externalTarget?.kind === 'machine' ? externalTarget.machineId : undefined;
+    if (requestedMachineId && (mountedMachineId && requestedMachineId !== mountedMachineId
+      || sessionRollback && explicitMachineId && requestedMachineId !== explicitMachineId)) {
       return { ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' };
     }
     const machineId = requestedMachineId ?? mountedMachineId;
     if (!accountContext || !machineId) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
     const relayInput = sessionId ? { ...readRecord(args.input), sessionId } : args.input;
-    const addressedContext = { ...args.context, externalActionTarget: externalTarget && !(sessionId && externalTarget.kind === 'session')
-      ? externalTarget : { kind: 'machine' as const, machineId } };
+    const sessionTarget = sessionRollback && sessionId ? { kind: 'session' as const, sessionId } : undefined;
+    const address = sessionTarget ?? (externalTarget && !(sessionId && externalTarget.kind === 'session')
+      ? externalTarget : { kind: 'machine' as const, machineId });
+    const addressedContext = { ...args.context, externalActionTarget: address };
     const spawnInput = isSessionSpawnNewActionIdV1(args.actionId) ? SessionSpawnNewActionInputV2Schema.safeParse(args.input) : null;
     if (spawnInput && !spawnInput.success) return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
     if (spawnInput && !spawnInput.data.machineSetupPlanInput) {
@@ -1398,14 +1402,14 @@ function deferActionPort<T>(create: () => T): () => T {
     // Credential-free codecs still need caller provenance: an unstamped
     // managed request is automation at the receiver, even after a UI press.
     const needsInvocation = machineOwnedAction && context.surface !== 'plugin'
-      && (reviewStart || Boolean(context.sessionCreationDefaults) || relationshipWrite || context.surface !== 'ui' || confirmation || reviewedParent || mountedPersonPress
+      && (reviewStart || sessionRollback || Boolean(context.sessionCreationDefaults) || relationshipWrite || context.surface !== 'ui' || confirmation || reviewedParent || mountedPersonPress
         || originalSpec.success && getActionSpec(originalSpec.data).originalExecution?.requesterCredentials === 'none'
         || context.presentUserApproval?.actionId === args.actionId
         || doesExternalActionConsumeRequesterAccountContentV1({ actionId: args.actionId, input: args.input,
           target: context.externalActionTarget }));
     const invocation = needsInvocation ? projectExternalActionRequesterInvocationV1({ actionId: args.actionId,
       context: { ...context, actionCaller: context.actionCaller ?? { kind: 'host' } }, account: accountContext,
-      target: context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget : { kind: 'machine', machineId },
+      target: sessionTarget ?? (context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget : { kind: 'machine', machineId }),
     }) : null;
     if (needsInvocation && !invocation) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
     const requestId = context.actionRequestId ?? randomUUID();
@@ -1415,6 +1419,7 @@ function deferActionPort<T>(create: () => T): () => T {
       requestId,
       actionCaller: context.actionCaller,
       machineTarget: context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget : undefined,
+      ...(sessionTarget ? { sessionTarget } : {}),
       ...(invocation ? { invocation } : {}),
       ...(args.deploymentReview ? { deploymentReview: args.deploymentReview } : {}),
       ...(args.onDeploymentCandidateAuthorized ? { onDeploymentCandidateAuthorized: args.onDeploymentCandidateAuthorized } : {}),
@@ -3691,28 +3696,6 @@ function deferActionPort<T>(create: () => T): () => T {
         },
       }),
 
-    sessionRollback: async ({ sessionId, serverId, target, mode, signal }) => {
-      const sid = String(sessionId ?? '').trim();
-      if (!sid) return { ok: false, errorCode: 'invalid_parameters', errorMessage: 'invalid_parameters' };
-      const resolvedTarget = target ?? { type: 'latest_turn' };
-      const session = (storage.getState() as any)?.sessions?.[sid] ?? null;
-      if (!canRollbackConversation({
-        session,
-        target: resolvedTarget,
-        currentAgentCapabilities: opts?.currentAgentCapabilities,
-      })) {
-        return { ok: false, errorCode: 'action_disabled', errorMessage: 'action_disabled' };
-      }
-      return await withAccountLifetime(signal, ownedSignal => rollbackSessionConversationOp({
-        sessionId: sid,
-        serverId,
-        target: resolvedTarget,
-        mode,
-        currentAgentCapabilities: opts?.currentAgentCapabilities,
-        signal: ownedSignal,
-      }));
-    },
-
     checkpointCodeRollback: async ({ request, serverId, signal }) =>
       await withAccountLifetime(signal, ownedSignal => rollbackSessionCheckpointCodeOp({ request, serverId, signal: ownedSignal })),
 
@@ -5974,7 +5957,8 @@ function deferActionPort<T>(create: () => T): () => T {
 
   const resolveMachineAdmissionContext = async (actionId: ActionId, input: unknown, context: ActionExecutorContext):
     Promise<ActionExecutorContext | ActionExecuteFailure | null> => {
-    if (context.surface === 'plugin' && !isSessionSpawnNewActionIdV1(actionId) && actionId !== REVIEW_START_ACTION_ID_V1) return null;
+    if (context.surface === 'plugin' && !isSessionSpawnNewActionIdV1(actionId)
+      && actionId !== REVIEW_START_ACTION_ID_V1 && actionId !== SESSION_ROLLBACK_ACTION_ID_V1) return null;
     if (isMachineOwnedAdmissionAction(actionId, input)) return context;
     if (actionId !== MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 || !accountContext) return null;
     const target = await resolveUiMachinePresetArchiveExecutionTarget(input, accountContext, context.signal);

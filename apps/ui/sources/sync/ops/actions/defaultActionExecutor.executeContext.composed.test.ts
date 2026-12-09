@@ -239,6 +239,44 @@ describe('withDefaultActionExecuteContext', () => {
         expect(harness.requestsFor('/v1/actions/review.start').filter(request => request.method === 'POST')).toHaveLength(1);
     });
 
+    it('addresses historical rollback to the selected Session at its own Machine', async () => {
+        const serverId = await addHome({ currentAccount: true, collaboration: true });
+        const sessionId = 'rollback-session';
+        harness.answer(serverId, `/v2/sessions/${sessionId}?accessProjectionVersion=1`, { body: { session: {
+            id: sessionId, createdAt: 1, updatedAt: 2, seq: 3, active: false, activeAt: 2,
+            encryptionMode: 'plain', dataEncryptionKey: null, metadataVersion: 1,
+            metadata: JSON.stringify({ machineId: 'publisher', path: '/workspace', host: 'publisher-host' }),
+            agentStateVersion: 1, agentState: null, share: null,
+            effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+                capabilities: projectLegacySessionAccessCapabilitiesV1({ level: 'owner' }) },
+            responsibleAccountId: null, responsibleAccount: null,
+        } } });
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const target = { type: 'before_user_message', userMessageSeq: 3 } as const;
+        const mode = 'conversation_and_workspace';
+        const receipt = { ok: true, rolledBack: true, target, effects: {
+            restoredScopes: ['conversation'],
+            failedScopes: [{ scope: 'workspace', code: 'provider_workspace_restore_failed' }],
+        } };
+        await answerExternalActionAccountForHome(harness, serverId, {
+            actionId: 'session.rollback', sessionId, machineId: 'publisher', tokenEpoch: 0, requesterInvocation: 'required',
+            execute(input, context) {
+                expect(input).toMatchObject({ sessionId, target, mode });
+                expect(context.authorization.binding).toMatchObject({
+                    accountId: ACCOUNT_ID, machineId: 'publisher', target: { kind: 'session', sessionId },
+                });
+                expect(context.invocation).toMatchObject({ surface: 'ui', authority: 'present_user' });
+                return receipt;
+            },
+        });
+        const { createDefaultActionExecutor } = await loadExecutor();
+        const result = await createDefaultActionExecutor().execute('session.rollback', { sessionId, target, mode }, {
+            serverId, surface: 'ui', authority: 'present_user',
+        });
+        expect(result, JSON.stringify({ result, routes: harness.requests.map(({ path }) => path) }))
+            .toMatchObject({ ok: true, result: receipt });
+    });
+
     beforeEach(async () => {
         await harness.reset();
         installHomeGovernanceBoundaries(httpBoundary);

@@ -83,7 +83,7 @@ export function createCliMessageActionDeps(
   { assertProjectRequesterCurrent, callSessionActionRpc, callSessionRpcForTransport, dispatchSessionLifecycleHookEvent, projectAccountAdmission, readServerFeaturesSnapshot, resolveServerRequestHeaders, resolveTransportForSession, withProjectHome }: Readonly<{
     assertProjectRequesterCurrent: (context?: ActionExecutorContext) => Promise<void>;
     callSessionActionRpc: (transport: ResolvedSessionTransport, method: string, input: unknown, context: ActionExecutorContext) => Promise<unknown>;
-    callSessionRpcForTransport: (transport: ResolvedSessionTransport, methodSuffix: string, request: unknown, signal?: AbortSignal, timeoutMs?: number | null, authorityCeiling?: 'account_automation') => Promise<unknown>;
+    callSessionRpcForTransport: import('@/session/transport/cliActionTransport').CliSessionActionTransport['callSessionRpcForTransport'];
     dispatchSessionLifecycleHookEvent: (event: Readonly<{
     eventId: SessionBridgeLifecycleHookEventIdV1;
     happySessionId: string;
@@ -444,7 +444,7 @@ export function createCliMessageActionDeps(
         } else if (prepareAttachmentsOnSession) {
           const rawResponse = await callSessionRpcForTransport(transport,
             SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1,
-            { localId: pluginLocalId, text: authoredMessageText, structuredInput }, signal, null, 'account_automation');
+            { localId: pluginLocalId, text: authoredMessageText, structuredInput }, signal, null, { authorityCeiling: 'account_automation' });
           const response = SessionPendingMessageComposerAdmissionPrepareResponseV1Schema.safeParse(rawResponse);
           if (!response.success || !response.data.ok) {
             const code = response.success && !response.data.ok ? response.data.errorCode : readRpcErrorCode(rawResponse);

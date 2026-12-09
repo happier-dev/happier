@@ -85,7 +85,9 @@ export async function answerExternalActionAccountForHome(homes: Pick<HomeGoverna
                 const target = path === `POST ${bindExternalActionExecutionAuthorizationVerifyHttpPathV1(params.actionId)}`
                     ? signedTarget ? decodeExternalActionResolvedTargetV1(signedTarget) : null
                     : ExternalActionRequestEnvelopeSchema.parse(authorized.success ? authorized.data.envelope : body).target;
-                const boundary = target?.kind === 'machine' ? boundaries.find(entry => entry.machine.id === target.machineId) : null;
+                const machineId = target?.kind === 'machine' ? target.machineId
+                    : target?.kind === 'session' && target.sessionId === params.sessionId && authorized.success ? authorized.data.machineId : null;
+                const boundary = machineId ? boundaries.find(entry => entry.machine.id === machineId) : null;
                 if (!boundary) throw new Error('Unexpected external Action Home fixture target');
                 const response = await boundary.handle(new URL(request.url), request.init);
                 if (!response) throw new Error('Expected external Action HTTP boundary');
@@ -108,6 +110,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
     custodian?: Readonly<{ accountId: string; displayName: string }>;
     sharedMachineRole?: MachineAccessRoleV1;
     machineId: string;
+    sessionId?: string;
     installationId?: string;
     readWorkspaceSyncSource?: (machineId: string) => ReturnType<typeof createPlainMachineRowFixture> | undefined;
     actionId: ActionId;
@@ -238,8 +241,10 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
             // Requester operations seal to the installation on both Account modes.
             if ((envelope.v === 2) !== Boolean(params.encryption || requesterOperationRead)) throw new Error('Unexpected external Action fixture Account mode');
             const target = envelope.target;
-            if ((request && request.machineId !== machine.id) || target?.kind !== 'machine'
-                || target.machineId !== machine.id) throw new Error('Unexpected external Action fixture target');
+            if ((request && request.machineId !== machine.id) || (target?.kind === 'session'
+                ? !request || target.sessionId !== params.sessionId
+                : target?.kind !== 'machine' || target.machineId !== machine.id)) throw new Error('Unexpected external Action fixture target');
+            const machineTarget = target.kind === 'machine' ? target : { kind: 'machine' as const, machineId: machine.id };
             if (url.pathname === mintPath) {
                 if (!request) throw new Error('Expected an external Action authorization request');
                 const admittedEnvelope = { actionId: params.actionId, machineId: machine.id, envelope };
@@ -326,16 +331,16 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
             let result: unknown;
             if (params.requesterInvocation === 'optional' && requesterOperationRead) {
                 if (!controllerCodec || !request?.executionAuthorization) throw new Error('Invalid requester operation carrier');
-                result = await params.execute(input, { target, invocation: controllerCodec.invocation,
+                result = await params.execute(input, { target: machineTarget, invocation: controllerCodec.invocation,
                     authorization: request.executionAuthorization, envelope, requestId: envelope.requestId,
                     signal: init?.signal, requestHeaders });
             } else if (params.requesterInvocation === 'optional' && !request?.executionAuthorization?.requesterAccountContext) {
-                result = await params.execute(input, { target, envelope, requestId: envelope.requestId, signal: init?.signal, requestHeaders });
+                result = await params.execute(input, { target: machineTarget, envelope, requestId: envelope.requestId, signal: init?.signal, requestHeaders });
             } else if (params.requesterInvocation === 'none') {
                 if (!requesterOperationRead && request?.executionAuthorization?.requesterAccountContext) {
                     throw new Error('Unexpected private requester Account carrier');
                 }
-                result = await params.execute(input, { target, requestId: envelope.requestId, signal: init?.signal, requestHeaders });
+                result = await params.execute(input, { target: machineTarget, requestId: envelope.requestId, signal: init?.signal, requestHeaders });
             } else {
                 if (!request?.executionAuthorization) throw new Error('Expected an authorized private requester Account carrier');
                 const opened = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
@@ -344,15 +349,15 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                 if (!opened) throw new Error('Invalid private requester Account carrier');
                 if (params.requesterInvocation === 'optional') {
                     if (!opened.invocation) throw new Error('Missing private requester invocation');
-                    result = await params.execute(input, { target, invocation: opened.invocation,
+                    result = await params.execute(input, { target: machineTarget, invocation: opened.invocation,
                         authorization: request.executionAuthorization, envelope,
                         requestId: envelope.requestId, signal: init?.signal, requestHeaders });
                 } else if (params.requesterInvocation === 'credentials') result = await params.execute(input, {
-                    target, requesterAccountContext: opened.credentials, requestId: envelope.requestId, signal: init?.signal, requestHeaders,
+                    target: machineTarget, requesterAccountContext: opened.credentials, requestId: envelope.requestId, signal: init?.signal, requestHeaders,
                 });
                 else {
                     if (!opened.invocation) throw new Error('Missing private requester invocation');
-                    result = await params.execute(input, { target, invocation: opened.invocation,
+                    result = await params.execute(input, { target: machineTarget, invocation: opened.invocation,
                     authorization: request.executionAuthorization, envelope, requesterAccountContext: opened.credentials,
                     ...(envelope.pluginInvocation ? { pluginInvocation: envelope.pluginInvocation } : {}),
                     requestId: envelope.requestId, signal: init?.signal, requestHeaders });

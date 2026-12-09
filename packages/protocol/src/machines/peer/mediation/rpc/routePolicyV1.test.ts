@@ -445,6 +445,21 @@ describe('MachineRpcRoutePolicyV1', () => {
       expect(resolveMachineRpcExternalActionEffectV1(RPC_METHODS.DAEMON_REGISTRIES_DOWNLOAD_INIT, binding)).toBeNull();
     }
   });
+  it('projects rollback only from the rollback Action bound to a Session', async () => {
+    const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+    const actionId = SESSION_RPC_METHODS.SESSION_ROLLBACK;
+    const scoped = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-rollback', binding: {
+      accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: `srv_${'a'.repeat(32)}`, machineId: 'native', installationId: 'native-installation',
+      custodianAccountId: 'requester', actionId, requestId: 'rollback-request', requestEnvelopeDigest: 'b'.repeat(43),
+      target: { kind: 'session', sessionId: 'exact-session' },
+    } }).binding;
+    expect(resolve(actionId, scoped)).toBe(actionId);
+    expect(resolve(actionId, { ...scoped, target: { kind: 'machine', machineId: 'native' } })).toBeNull();
+    expect(resolve(actionId, { ...scoped, actionId: 'session.open' })).toBeNull();
+    expect(resolve(RPC_METHODS.SPAWN_HAPPY_SESSION, scoped)).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE, scoped)).toBeNull();
+  });
   it('spends only the matching filesystem transfer direction and exact Machine root', async () => {
     const { resolveMachineRpcExternalActionEffectV1 } = await import('./routePolicyV1');
     const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-transfer', binding: {

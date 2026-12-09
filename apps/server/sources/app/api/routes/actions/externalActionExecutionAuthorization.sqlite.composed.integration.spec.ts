@@ -6751,6 +6751,50 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it.each(['account', 'pat'] as const)('binds a signed native rollback effect to the exact Session and %s requester', async (credentialKind) => {
+        const fixture = await createFixture({ qualifiedPat: credentialKind === 'pat' });
+        const foreign = await createFixture({ qualifiedPat: false });
+        const accountId = fixture.account.id;
+        const token = credentialKind === 'pat' ? fixture.pat.token : await auth.createToken(accountId, undefined,
+            { signIn: { none: 'rollback' }, kind: 'account', authority: 'present_user' });
+        const { app } = await createApp(fixture.team.id, false, async () => fixture.machine.id);
+        const createSession = (ownerId: string) => db.session.create({
+            data: { accountId: ownerId, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' },
+        });
+        try {
+            const [selected, other, foreignSession] = await Promise.all([
+                createSession(accountId), createSession(accountId), createSession(foreign.account.id),
+            ]);
+            await db.accessKey.create({ data: {
+                accountId, sessionId: selected.id, machineId: fixture.machine.id, data: 'opaque-rollback-key',
+            } });
+            const actionId = 'session.rollback';
+            const target = { kind: 'session' as const, sessionId: selected.id };
+            const params = { v: 1, target: { type: 'before_user_message', userMessageSeq: 3 } };
+            const authorization = await mint(app, fixture, actionId, { ...fixture.envelope,
+                target, input: { sessionId: selected.id, target: params.target } }, token);
+            expect(authorization.binding.target).toEqual(target);
+            const installationId = fixture.machine.installationId!;
+            const requestId = crypto.randomUUID();
+            const verify = (sessionId: string) => {
+                const method = `${sessionId}:${SESSION_RPC_METHODS.SESSION_ROLLBACK}`;
+                const machineSignature = signExternalActionMachineRpcRequestV1({
+                    authorizationToken: authorization.token, effectActionId: actionId, target, installationId,
+                    event: SOCKET_RPC_EVENTS.CALL, method, requestId, params, privateKey: fixture.keyPair.secretKey,
+                });
+                return verifyExternalActionMachineRpcExecution({
+                    v: 1, authorization, effectActionId: actionId, target, installationId, machineSignature,
+                }, { method, requestId, params });
+            };
+            expect(await verify(selected.id)).toMatchObject({
+                principal: { accountId },
+                sessionRpcTarget: { sessionId: selected.id, machineId: fixture.machine.id },
+            });
+            expect(await verify(other.id)).toBeNull();
+            expect(await verify(foreignSession.id)).toBeNull();
+        } finally { await app.close(); }
+    });
+
     it('executes a granted permission mode through the real signed writer without borrowing Account reads', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });

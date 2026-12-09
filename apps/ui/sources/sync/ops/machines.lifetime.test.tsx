@@ -35,7 +35,7 @@ describe('mounted machine request lifetime', () => {
         } finally { reply.resolve(); }
     });
 
-    it.each(['permission', 'rollback', 'checkpoint', 'switch', 'switch_retire', 'usage', 'bash', 'log'] as const)(
+    it.each(['permission', 'checkpoint', 'switch', 'switch_retire', 'usage', 'bash', 'log'] as const)(
         'settles a nonreplying %s request when its owner cancels', async (kind) => {
             const reply = createDeferred<void>();
             fixture = await createSessionFilesViewFixture({ rpc: async () => { await reply.promise; return {}; },
@@ -50,7 +50,6 @@ describe('mounted machine request lifetime', () => {
             const run = () => {
                 switch (kind) {
                     case 'permission': return sessions.sessionRespondToPermission('s1', { id: 'p1', approved: false }, options);
-                    case 'rollback': return sessions.rollbackSessionConversation({ sessionId: 's1', ...options });
                     case 'checkpoint': return sessions.rollbackSessionCheckpointCode({ request: { v: 1, sessionId: 's1', turnId: 't1', cwd: '/repo',
                         codeMode: 'conversation_and_code_without_stash', backupMode: 'happier_checkpoint_only', expectedStartRef: 'a', expectedFinalRef: 'b' }, ...options });
                     case 'switch': return sessions.sessionSwitch('s1', 'remote', options);

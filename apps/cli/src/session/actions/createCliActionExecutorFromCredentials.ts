@@ -70,7 +70,7 @@ import { ManagedMachineControllerError } from '@/machines/managed/controllerErro
 import { isPluginActionExecutionDispatchId, type PluginActionExecutionRequestOwner } from './createDaemonPluginActionExecutor';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, ActionIdSchema, isApprovalRequestObservationActionIdV1, isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, ActionIdSchema, isApprovalRequestObservationActionIdV1, isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { hasApiTokenUsageAppCallsScopeV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -2538,7 +2538,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           // Message input uses its live publisher or the Machine enqueue/resume
           // path. Board write proofs and placement-only Actions bind the Session before signing.
           target = reconciliation.kind === 'ready' && (reconciliation.sessionPlacementFromTarget
-            || spec.originalExecution?.nativePurpose === 'session_board_write')
+            || spec.originalExecution?.nativePurpose === 'session_board_write' || actionId === SESSION_ROLLBACK_ACTION_ID_V1)
             ? { kind: 'session', sessionId: sessionDispatch.sessionId }
             : actionId === 'session.message.send' ? resolveProtectedSessionInputActionTarget(sessionDispatch)
               : { kind: 'machine', machineId: sessionDispatch.machineId };
@@ -2579,7 +2579,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           if (signal?.aborted) return actionFailure('cancelled');
           if (sessionDispatch && target?.kind === 'session') {
             try {
-              return await dispatchOriginalAccountAction({ actionId: parsedActionId.data,
+              const result = await dispatchOriginalAccountAction({ actionId: parsedActionId.data,
                 input: admittedInput,
                 requestId: context.actionRequestId ?? randomUUID(), target, credentials,
                 ...((ordinary || pairedTerminal) && spec.originalExecution?.sessionReceiver === 'linked_source_machine'
@@ -2587,7 +2587,16 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                 serverHttpBaseUrl: resolveActionServerApiUrl(), serverIdentityId: context.serverIdentityId,
                 ...(originalContext.authority ? { authority: originalContext.authority } : {}),
                 ...(signal ? { signal } : {}) });
-            } catch { return actionFailure(signal?.aborted ? 'cancelled' : 'target_unavailable'); }
+              return actionId === SESSION_ROLLBACK_ACTION_ID_V1 ? await consumeDeferredCliApprovalResult(result, {
+                onApprovalRequested: params.onApprovalRequested,
+                token: credentials.token, serverHttpBaseUrl: resolveActionServerApiUrl(), execute: executeApprovalAction,
+                context: signal ? { ...context, signal } : context,
+              }) : result;
+            } catch (error) {
+              if (signal?.aborted) return actionFailure('cancelled');
+              if (actionId !== SESSION_ROLLBACK_ACTION_ID_V1) return actionFailure('target_unavailable');
+              return { ok: false, ...normalizeActionExecutorThrownError(error, 'action.routing.dispatch', 'target_unavailable') };
+            }
           }
           const providerHomeId = context.serverIdentityId;
           const providerMachineId = target?.kind === 'machine' ? target.machineId : undefined;

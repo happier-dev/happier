@@ -6,7 +6,8 @@ import type { CliActionDepsParams, CurrentMachineControlIdentity } from '../cliA
 import { rejectUndispatchedSessionAgentTransition } from '@happier-dev/protocol/sessions/agentTransitionEffectStage';
 import { SessionAgentTransitionSelectionV1Schema } from '@happier-dev/protocol/sessions/agentTransition';
 import type { SessionRollbackRpcParams } from '@happier-dev/protocol/sessions/rollback';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_ROLLBACK_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { randomUUID } from 'node:crypto';
 import { readAgentStartCallerWorkDepthV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { isPermissionModeGrantedV1, resolveEffectiveApiTokenPermissionModeV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
@@ -15,27 +16,39 @@ import { SESSION_CHECKOUT_REMOVAL_ACTION_IDS_V1 } from '@happier-dev/protocol/ac
 import type { parsePermissionIntentAlias } from '@happier-dev/agents';
 import type { buildCausalSessionInputAdmissionV1, buildPluginSessionInputAdmissionV1 } from '@/session/services/sessionInputAdmissionIdentity';
 import type { setSessionArchivedState } from '@/session/services/setSessionArchivedState';
-import { SessionResumeRequestV1Schema, type SessionResumeRequestV1 } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
+import type { InactiveSessionResumeResult } from '@/session/services/requestInactiveSessionResume';
+import { SessionResumeRequestV1Schema } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { callMachineRpc } from '@/session/transport/rpc/machineRpc';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readActionFailureEnvelope, readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { readSessionStopConfirmationFailure } from '@happier-dev/protocol/actions/executor/session/stopConfirmation';
 import { SessionStopResultSchema } from '@happier-dev/protocol/sessions/control/contract';
 import type { CliMachineActionCall } from '@/session/actions/cliActionDeps/machineTransport';
-import type { InactiveSessionResumeResult } from '@/session/services/requestInactiveSessionResume';
+import type { CliSessionActionTransport } from '@/session/transport/cliActionTransport';
 import { isFullSessionId } from '@/session/query/resolveSessionId';
 type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionDelete' | 'sessionOpen' | 'sessionFork' | 'sessionContinueWithReplay' | 'sessionRollback' | 'checkpointCodeRollback' | 'sessionCheckpoint' | 'sessionRestore' | 'sessionContinuationInspect' | 'sessionAgentTransition' | 'sessionArchiveSet'> & Required<Pick<ActionExecutorDeps, 'sessionOpen' | 'sessionFork' | 'sessionRollback'>>;
 
+function projectSessionResumeActionFailure(failure: Extract<InactiveSessionResumeResult, { ok: false }>) {
+  return {
+    ok: false as const, errorCode: failure.code, error: failure.message,
+    ...(failure.failureCause ? { failureCause: failure.failureCause } : {}),
+    ...(failure.effectAttempted === undefined ? {} : { effectAttempted: failure.effectAttempted }),
+    ...(failure.details !== undefined ? { details: failure.details }
+      : failure.errorDetail ? { details: { errorDetail: failure.errorDetail } } : {}),
+  };
+}
+
 export function createCliSessionLifecycleActionDeps(
   params: CliActionDepsParams,
-  { callMachineAction, callResolvedSessionRpc, normalizeStringValue, notSupported, readCurrentMachineControlIdentity, readTransportSessionOwnerMetadata, resolveServerRequestHeaders, resolveTransportForSession, resumeInactiveSessionTransport, sessionStop }: Readonly<{
+  { callMachineAction, callResolvedSessionRpc, callSessionRpcForTransport, sessionRpcAuthority, normalizeStringValue, notSupported, readCurrentMachineControlIdentity, readTransportSessionOwnerMetadata, resolveServerRequestHeaders, resolveTransportForSession, resumeInactiveSessionTransport, sessionStop }: Readonly<{
+    sessionRpcAuthority: CliSessionActionTransport['sessionRpcAuthority'];
 
     callMachineAction: CliMachineActionCall;
     sessionStop: NonNullable<ActionExecutorDeps['sessionStop']>;
     callResolvedSessionRpc: (sessionId: string, method: string, request: unknown, signal?: AbortSignal) => Promise<unknown>;
+    callSessionRpcForTransport: CliSessionActionTransport['callSessionRpcForTransport'];
     normalizeStringValue: (value: unknown) => string | null;
     notSupported: () => never;
     readCurrentMachineControlIdentity: () => Promise<CurrentMachineControlIdentity>;
@@ -46,16 +59,7 @@ export function createCliSessionLifecycleActionDeps(
     code: string;
     candidates?: string[];
   }>>;
-    resumeInactiveSessionTransport: (input: Readonly<{
-    transport: ResolvedSessionTransport;
-    localId: string;
-    effectActionId: 'execution.run.start' | 'session.open' | 'session.user_action.answer';
-    context?: ActionExecutorContext;
-    signal?: AbortSignal;
-    waitForReady?: boolean;
-    approvedNewDirectoryCreation?: boolean;
-    resumeRequest?: SessionResumeRequestV1;
-  }>) => Promise<InactiveSessionResumeResult>;
+    resumeInactiveSessionTransport: CliSessionActionTransport['resumeInactiveSessionTransport'];
   }>,
 ): FamilyActionDeps {
   return {
@@ -153,11 +157,7 @@ export function createCliSessionLifecycleActionDeps(
             serverId: exactServerId,
             address: { serverId: exactServerId, sessionId: transport.sessionId },
           }
-        : { ok: false, errorCode: resumed.code, error: resumed.message,
-            ...(resumed.failureCause ? { failureCause: resumed.failureCause } : {}),
-            ...(resumed.effectAttempted === undefined ? {} : { effectAttempted: resumed.effectAttempted }),
-            ...(resumed.details !== undefined ? { details: resumed.details }
-              : resumed.errorDetail ? { details: { errorDetail: resumed.errorDetail } } : {}) };
+        : projectSessionResumeActionFailure(resumed);
     },
     sessionFork: async ({
       sessionId,
@@ -219,12 +219,28 @@ export function createCliSessionLifecycleActionDeps(
         ...(signal ? { signal } : {}),
       }));
     },
-    sessionRollback: async ({ sessionId, target, mode, signal }) => await callResolvedSessionRpc(
-      sessionId,
-      SESSION_RPC_METHODS.SESSION_ROLLBACK,
-      { v: 1, target: target ?? { type: 'latest_turn' }, ...(mode ? { mode } : {}) } satisfies SessionRollbackRpcParams,
-      signal,
-    ),
+    sessionRollback: async ({ sessionId, target, mode, signal }, context) => {
+      const request: SessionRollbackRpcParams = { v: 1, target: target ?? { type: 'latest_turn' }, ...(mode ? { mode } : {}) };
+      const method = SESSION_RPC_METHODS.SESSION_ROLLBACK;
+      if (sessionId === params.sessionId && params.invokeBoundSessionRpc) {
+        return await params.invokeBoundSessionRpc(method, request, signal);
+      }
+      const authority = sessionRpcAuthority(SESSION_ROLLBACK_ACTION_ID_V1, context);
+      const transport = await resolveTransportForSession(sessionId, signal,
+        context ? { context, actionId: SESSION_ROLLBACK_ACTION_ID_V1 } : undefined, context?.expectedSessionAddress);
+      if (!transport.ok) return { ok: false, errorCode: transport.code, error: transport.code };
+      if (transport.rawSession.active === false) {
+        if (target?.type !== 'before_user_message' || !transport.rawSession.rollbackEligibleTurnStarts?.includes(target.userMessageSeq)) {
+          return { ok: false, errorCode: 'action_disabled', error: 'action_disabled' };
+        }
+        const resumed = await resumeInactiveSessionTransport({
+          transport, localId: context?.actionRequestId ?? randomUUID(), effectActionId: SESSION_ROLLBACK_ACTION_ID_V1,
+          context, signal, waitForReady: true,
+        });
+        if (!resumed.ok) return projectSessionResumeActionFailure(resumed);
+      }
+      return await callSessionRpcForTransport(transport, method, request, signal, undefined, authority);
+    },
     checkpointCodeRollback: async ({ request, signal }) => await callResolvedSessionRpc(
       request.sessionId,
       SESSION_RPC_METHODS.SESSION_CHECKPOINT_CODE_ROLLBACK,

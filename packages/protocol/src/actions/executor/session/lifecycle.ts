@@ -146,7 +146,7 @@ export async function dispatchSessionLifecycle1(inv: Pick<CoreInvocation, 'actio
             ...(target ? { target } : {}),
             ...(mode ? { mode } : {}),
             ...(ctx.signal ? { signal: ctx.signal } : {}),
-          });
+          }, ctx);
           return completeActionResult(res);
         }
 

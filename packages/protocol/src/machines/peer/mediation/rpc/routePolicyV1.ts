@@ -1,6 +1,6 @@
 import { RPC_INTERNAL_METHOD_FAMILIES } from '../../../../rpc/methodDescriptors.js';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '../../../../rpc/methods.js';
-import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 } from '../../../../actions/actionIds.js';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 } from '../../../../actions/actionIds.js';
 import { readSessionActionChildCreationRpcEffectV1 } from '../../../../sessions/creation/sessionCreationActionIdsV1.js';
 import { PET_IMPORT_ACTION_ID_V1 } from '../../../../actions/actionIdsPetsV1.js';
 import { PET_DAEMON_RPC_METHODS } from '../../../../pets/daemonRpc.js';
@@ -1358,6 +1358,10 @@ export function resolveMachineRpcExternalActionEffectV1(method: string,
     // The decrypted receiver still admits resume semantics, not fresh spawn.
     return method === RPC_METHODS.STOP_SESSION || method === RPC_METHODS.SPAWN_HAPPY_SESSION
       || method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE ? binding.actionId : null;
+  }
+  if (method === SESSION_RPC_METHODS.SESSION_ROLLBACK) {
+    return binding?.actionId === SESSION_ROLLBACK_ACTION_ID_V1 && binding.target.kind === 'session'
+      ? binding.actionId : null;
   }
   if (binding?.handoffPreflight) {
     const admission = binding.handoffAdmission;

@@ -11,6 +11,7 @@ import { executionRunsCapability } from '@/capabilities/registry/toolExecutionRu
 import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
 import { createCliExecutionRunActionDeps, type CliExecutionRunHost } from './executionRuns';
 import { createCliMachineActionTransport } from './machineTransport';
+import { createSessionRpcAuthority } from '@/session/transport/cliActionTransport';
 import type { CliActionDepsParams } from './types';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -60,6 +61,7 @@ async function fixture(actionId: 'scm.diffSummary.generate' | 'session.delete' =
     machineActionDirectTargetTransport: { machineId: 'machine', invoke } };
   const unreachable = () => { throw new Error('An admitted exact target must not be reselected'); };
   const host: CliExecutionRunHost = { ...createCliMachineActionTransport(params),
+    sessionRpcAuthority: createSessionRpcAuthority(params),
     resolveTransportForSession: unreachable, readCurrentMachineControlIdentity: unreachable,
     readTransportSessionOwnerMetadata: unreachable, resumeInactiveSessionTransport: unreachable,
     normalizeStringValue: value => typeof value === 'string' && value.trim() ? value.trim() : null,

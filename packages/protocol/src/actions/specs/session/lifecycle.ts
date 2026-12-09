@@ -31,7 +31,7 @@ import {
   SessionHandoffSourceExportFailureDetailsV1Schema,
   SessionHandoffTargetImportFailureDetailsV1Schema,
 } from '../../../sessions/control/handoff/handoffStatus.js';
-import { SESSION_HANDOFF_ACTION_ID_V1 } from '../../actionIds.js';
+import { SESSION_HANDOFF_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1 } from '../../actionIds.js';
 import type { ActionExecuteFailure } from '../../actionExecutionResult.js';
 import { HandoffTargetReplacementApprovalV1Schema } from '../../../sessions/control/handoff/handoffTargetReplacementApprovalV1.js';
 import { HandoffWorkspaceActionV1Schema } from '../../../sessions/control/handoff/workspaceSyncSchemas.js';
@@ -396,14 +396,15 @@ function createSessionLifecycleActionSpecs() {
     inputSchema: SessionContinueWithReplayRpcParamsSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.rollback', executionPlacement: 'session', approval: {result: 'required',flow: 'deferred'},
+    id: SESSION_ROLLBACK_ACTION_ID_V1, executionPlacement: 'session', approval: {result: 'required',flow: 'deferred'},
+    originalExecution: { accountRoot: 'allowed', daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
     machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     sideEffectClass: 'danger',
     title: 'Rollback conversation',
     description: 'Roll back conversation state in the selected session.',
     safety: 'danger',
     placements: [],
-    bindings: { rpcMethod: 'session.rollback' },
+    bindings: { rpcMethod: SESSION_RPC_METHODS.SESSION_ROLLBACK },
     surfaces: {
       ui: true,
       voice: false,
@@ -411,7 +412,7 @@ function createSessionLifecycleActionSpecs() {
       mcp: true,
       cli: true,
       rpc: true,
-      },
+    },
     inputHints: {
       title: 'Rollback a session conversation',
       description: 'Rewinds conversation state for the selected session.',

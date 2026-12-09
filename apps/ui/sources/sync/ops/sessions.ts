@@ -59,10 +59,6 @@ import type {
     SessionForkRpcResult,
     SessionForkStrategy} from '@happier-dev/protocol/sessions/fork';
 import type {
-    SessionRollbackMode,
-    SessionRollbackRpcResult,
-    SessionRollbackTarget} from '@happier-dev/protocol/sessions/rollback';
-import type {
     SpawnSessionExecutionAuthorization,
     SpawnSessionResult,
 } from '@happier-dev/protocol/spawnSession';
@@ -70,7 +66,6 @@ import { CheckpointCodeRollbackResultSchema } from '@happier-dev/protocol/sessio
 import { SessionForkRpcResultSchema } from '@happier-dev/protocol/sessions/fork';
 import type { SessionStopResult } from '@happier-dev/protocol/sessions/control/contract';
 import { readSessionMetadataMutationFailureCodeV1, type SessionMetadataMutationFailureCodeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { SessionRollbackRpcResultSchema } from '@happier-dev/protocol/sessions/rollback';
 import { SessionAuthoringValueV1Schema } from '@happier-dev/protocol/sessions/authoring/index';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import type { StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
@@ -88,13 +83,8 @@ import {
     requiresProviderSafeSessionRpc,
 } from './providerDaemonSessionCompatibility';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { buildResumeCapabilityOptionsFromUiState } from '@/agents/registry/registryUiBehavior';
-import type { CurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
-import { readAgentScopedPluginSettingsSnapshot } from '@/agents/registry/agentScopedPluginSettings';
-import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
-import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { getPendingQueueWakeResumeOptions } from '@/sync/domains/pending/pendingQueueWake';
 import { supportsSessionForkRequestId } from '@/utils/system/versionUtils';
 import { machineResolveSpawnSessionByNonceUntilSettled } from './machines';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal } from './actions/actionAccountContext';
@@ -834,156 +824,6 @@ export async function forkSession(options: ForkSessionOptions): Promise<ForkSess
             ...(notSent ? { effectAttempted: false as const } : {}),
             // Home's typed refusal phase reaches the person's Technical details.
             ...(isRpcError(error) && error.failureCause ? { failureCause: error.failureCause } : {}),
-        };
-    }
-}
-
-export async function rollbackSessionConversation(options: Readonly<{
-    sessionId: string;
-    signal?: AbortSignal;
-    serverId?: string | null;
-    target?: SessionRollbackTarget;
-    mode?: SessionRollbackMode;
-    currentAgentCapabilities?: CurrentProjectedAgentCapabilities | null;
-}>): Promise<SessionRollbackRpcResult> {
-    const target = options.target ?? { type: 'latest_turn' };
-    const request = { v: 1 as const, target, ...(options.mode ? { mode: options.mode } : {}) };
-    const session = storage.getState().sessions[options.sessionId];
-    if (session?.active === false && target.type === 'before_user_message') {
-        const state = storage.getState();
-        const serverId = options.serverId ?? resolvePreferredServerIdForSessionId(options.sessionId);
-        const machineId = readMachineControlTargetForSession(options.sessionId)?.machineId ?? null;
-        const agentId = resolveAgentIdFromSessionMetadata(readSessionOwnerMetadataView(session));
-        const accountLifetime = captureActiveServerAccountScopeLifetime();
-        const pluginSettings = await readAgentScopedPluginSettingsSnapshot({
-            agentId,
-            machineId,
-            serverId,
-            accountLifetime,
-            accountSettings: state.settings,
-            ...(options.signal ? { signal: options.signal } : {}),
-        });
-        if (accountLifetime && !accountLifetime.isCurrent()) {
-            return {
-                ok: false,
-                errorCode: 'session_rollback_resume_unavailable',
-                errorMessage: 'This inactive session cannot be resumed for rollback',
-            };
-        }
-        const resumeOptions = getPendingQueueWakeResumeOptions({
-            sessionId: options.sessionId,
-            session,
-            resumeCapabilityOptions: {
-                ...buildResumeCapabilityOptionsFromUiState({
-                    settings: state.settings,
-                    pluginSettings,
-                    results: undefined,
-                }),
-                currentAgentCapabilities: options.currentAgentCapabilities,
-            },
-        });
-        if (!resumeOptions) {
-            return {
-                ok: false,
-                errorCode: 'session_rollback_resume_unavailable',
-                errorMessage: 'This inactive session cannot be resumed for rollback',
-            };
-        }
-
-        const resumeResult = await resumeSession({
-            ...resumeOptions,
-            ...(serverId ? { serverId } : {}),
-            ...(options.signal ? { signal: options.signal } : {}),
-        });
-        if (resumeResult.type === 'error') {
-            return {
-                ok: false,
-                errorCode: resumeResult.errorCode,
-                errorMessage: resumeResult.errorMessage,
-            };
-        }
-
-        const deadlineMs = Date.now() + 30_000;
-        while (true) {
-            // Resume completes before the child necessarily registers its session RPCs. Retrying
-            // only METHOD_NOT_AVAILABLE is safe: it proves rollback execution never started.
-            try {
-                const raw = await sessionRpcWithServerScope<unknown, unknown>({
-                    sessionId: options.sessionId,
-                    serverId,
-                    method: SESSION_RPC_METHODS.SESSION_ROLLBACK,
-                    payload: request,
-                    ...(options.signal ? { signal: options.signal } : {}),
-                });
-                const parsed = SessionRollbackRpcResultSchema.safeParse(raw);
-                if (!parsed.success) {
-                    return {
-                        ok: false,
-                        errorCode: 'UNEXPECTED',
-                        errorMessage: 'Unsupported rollback response from session RPC',
-                    };
-                }
-                if (
-                    parsed.data.ok
-                    || parsed.data.errorCode !== RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
-                    || Date.now() >= deadlineMs
-                ) {
-                    return parsed.data;
-                }
-            } catch (error) {
-                if (
-                    (
-                        !isRpcMethodNotAvailableError(error)
-                        && readSessionRpcErrorCode(error) !== RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
-                    )
-                    || Date.now() >= deadlineMs
-                ) {
-                    if (
-                        isRpcMethodNotAvailableError(error)
-                        || readSessionRpcErrorCode(error) === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
-                    ) {
-                        return {
-                            ok: false,
-                            errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
-                            errorMessage: 'Session rollback did not become available after resuming the session',
-                        };
-                    }
-                    return {
-                        ok: false,
-                        errorCode: 'UNEXPECTED',
-                        errorMessage: error instanceof Error ? error.message : 'Failed to roll back session conversation',
-                    };
-                }
-            }
-            await new Promise<void>((resolve) => setTimeout(resolve, 100));
-        }
-    }
-
-    try {
-        const raw = await sessionRpcWithServerScope<unknown, unknown>({
-            sessionId: options.sessionId,
-            serverId: options.serverId,
-            method: SESSION_RPC_METHODS.SESSION_ROLLBACK,
-            ...(options.signal ? { signal: options.signal } : {}),
-            payload: request,
-        });
-        const parsed = SessionRollbackRpcResultSchema.safeParse(raw);
-        if (!parsed.success) {
-            return { ok: false, errorCode: 'UNEXPECTED', errorMessage: 'Unsupported rollback response from session RPC' };
-        }
-        return parsed.data;
-    } catch (error) {
-        if (isRpcMethodNotAvailableError(error as any) || readSessionRpcErrorCode(error) === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) {
-            return {
-                ok: false,
-                errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
-                errorMessage: 'Session rollback is not available for this session',
-            };
-        }
-        return {
-            ok: false,
-            errorCode: 'UNEXPECTED',
-            errorMessage: error instanceof Error ? error.message : 'Failed to roll back session conversation',
         };
     }
 }

@@ -7272,6 +7272,10 @@ export async function verifyExternalActionMachineRpcExecution(
     // Any Session-routed method spends its own signed root at the addressed
     // Session; the router admits that Session's access and current publisher.
     const sessionRule = resolveSocketRpcSessionAuthorization(request.method);
+    if (sessionRule?.method === SESSION_RPC_METHODS.SESSION_ROLLBACK
+        && (binding.target.kind !== 'session' || request.method !== `${binding.target.sessionId}:${sessionRule.method}`
+            || execution.effectActionId !== binding.actionId
+            || (request.event !== undefined && request.event !== SOCKET_RPC_EVENTS.CALL))) return refuse('resolved_target');
     // Abort is a Session effect signed by the lead's installation. Its destination is the child's current publisher.
     const installedAbortOrigin = 'authentication' in binding && binding.actionId === SESSION_TURN_CANCEL_ACTION_ID_V1
         ? binding.sessionActionOrigin : undefined;

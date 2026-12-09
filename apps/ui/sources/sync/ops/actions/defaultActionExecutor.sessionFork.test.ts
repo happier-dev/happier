@@ -16,7 +16,6 @@ import { SessionForkRpcParamsSchema} from '@happier-dev/protocol/sessions/fork';
 import {
   normalizeActionsSettingsV1} from '@happier-dev/protocol/actions/actionSettings';
 import { type ActionExecutorContext} from '@happier-dev/protocol/actions/executor/types';
-import { type SessionRollbackTarget } from '@happier-dev/protocol/sessions/rollback';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SESSION_WORKSPACE_RETURN_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -27,7 +26,7 @@ import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 import type { SettingsWriteDelta } from '@/sync/domains/settings/settings';
 import type { CurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { readCurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
-import { createSessionFixture, createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -1032,36 +1031,7 @@ describe('default Action executor Session lifecycle contracts', () => {
       handoffTargetReplacementApproval: approval, handoffTargetReplacementApprovalReceiptId: 'approval-receipt-1', handoffTargetReplacementApprovalActionInput: input });
   });
 
-  it.each(['codex', 'openai', 'gpt'])('rolls back an active Codex Session including legacy flavor %s', async (flavor) => {
-    installSession({ metadata: { path: '/repo', host: 'tester.local', machineId: 'machine_1', flavor, codexBackendMode: 'appServer' } });
-    daemonAnswer = () => ({ ok: true, rolledBack: true, target: { type: 'latest_turn' } });
-    const result = await executor({ currentAgentCapabilities: codex }).execute('session.rollback', { sessionId: 'sess_parent' }, context());
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { rolledBack: true } });
-    expect(rpcRequests(SESSION_RPC_METHODS.SESSION_ROLLBACK)[0]?.params).toEqual({ v: 1, target: { type: 'latest_turn' } });
-  });
-
-  it.each([
-    ['codex', codex, { flavor: 'codex', codexBackendMode: 'appServer', codexSessionId: 'thread_1' }],
-    ['grok', grok, { flavor: 'grok', grokSessionId: 'grok_1' }],
-  ] as const)('resumes inactive %s before rolling back a trusted completed turn', async (_name, capabilities, metadata) => {
-    installSession({ active: false, rollbackEligibleTurnStarts: [3], metadata: { path: '/repo', host: 'tester.local', machineId: 'machine_1', ...metadata } });
-    daemonAnswer = (request) => request.method.endsWith(`:${SESSION_RPC_METHODS.SESSION_ROLLBACK}`)
-      ? { ok: true, rolledBack: true, target: { type: 'before_user_message', userMessageSeq: 3 } }
-      : { type: 'success', sessionId: 'sess_parent' };
-    const target = { type: 'before_user_message', userMessageSeq: 3 } as const;
-    const result = await executor({ currentAgentCapabilities: capabilities }).execute('session.rollback', { sessionId: 'sess_parent', target }, context());
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { rolledBack: true, target } });
-    expect(outgoing.findIndex((request) => request.method.endsWith(`:${SESSION_RPC_METHODS.SESSION_ROLLBACK}`))).toBeGreaterThan(0);
-  });
-
-  it.each([
-    ['session.rollback', 'current'],
-    ['session.open', 'current'],
-    ['session.rollback', 'missing'],
-    ['session.open', 'missing'],
-    ['session.rollback', 'mismatched'],
-    ['session.open', 'mismatched'],
-  ] as const)('preserves the external declaration through %s resume admission (%s)', async (actionId, declarationState) => {
+  it.each(['current', 'missing', 'mismatched'] as const)('preserves the external declaration when opening a Session (%s)', async (declarationState) => {
     // Repackage the real Grok adapter through the public plugin author/activation
     // seam. Its real declaration supplies lifecycle support, not a test-local bag.
     const native = await createPluginTestkit({ manifest: grokManifest, module: grokPlugin });
@@ -1083,7 +1053,7 @@ describe('default Action executor Session lifecycle contracts', () => {
       const currentAgent = currentCapabilities(externalPlugin.manifest, identity.localId, agentId);
       const core = getAgentCore('grok');
       if (!core) throw new Error('Missing Grok runtime declaration');
-      installSession({ active: false, rollbackEligibleTurnStarts: [3], metadata: {
+      installSession({ active: false, metadata: {
         path: '/repo', host: 'tester.local', machineId: 'machine_1',
         runtimeDescriptorV1: { v: 1, agentId, agent: { providerSessionId: 'external_native_1' } },
         nativeResumeIdentityV1: AgentNativeResumeIdentityV1Schema.parse({ v: 1, vendorResumeId: 'external_native_1' }),
@@ -1095,54 +1065,32 @@ describe('default Action executor Session lifecycle contracts', () => {
             profileId: null, requestedPermissionMode: null, agentModeId: null, configuration: null, connectedServices: null,
             capabilitySelection: null, transcriptStorage: 'persisted', terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null } }),
       } });
-      daemonAnswer = (request) => request.method.endsWith(`:${SESSION_RPC_METHODS.SESSION_ROLLBACK}`)
-        ? { ok: true, rolledBack: true, target: { type: 'before_user_message', userMessageSeq: 3 } }
-        : request.method.endsWith(`:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`)
+      daemonAnswer = (request) => request.method.endsWith(`:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`)
           ? { protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {},
             agentsById: { [agentId]: { id: agentId, identity, capabilities: currentAgent.capabilities } } }) }
           : { type: 'success', sessionId: 'sess_parent' };
       const currentDeclaration = declarationState === 'current' ? currentAgent : declarationState === 'mismatched' ? codex : null;
-      const result = await executor({ currentAgentCapabilities: currentDeclaration }).execute(actionId,
-        { sessionId: 'sess_parent', ...(actionId === 'session.rollback'
-          ? { target: { type: 'before_user_message', userMessageSeq: 3 } }
-          : { approvedNewDirectoryCreation: true }) }, context());
+      const result = await executor({ currentAgentCapabilities: currentDeclaration }).execute('session.open',
+        { sessionId: 'sess_parent', approvedNewDirectoryCreation: true }, context());
       const evidence = JSON.stringify({ result, sessionReadPaths: homes.requests
         .filter((request) => request.path.includes('/sessions'))
         .map((request) => request.path) });
       if (declarationState === 'current') {
         expect(result, evidence).toMatchObject({ ok: true,
-          result: actionId === 'session.rollback' ? { rolledBack: true } : { status: 'opened', sessionId: 'sess_parent' } });
+          result: { status: 'opened', sessionId: 'sess_parent' } });
         // Exact-Account recovery deliberately treats stored metadata as unknown,
         // so its existing resume owner requires the Provider-safe daemon method.
-        const resumeMethod = actionId === 'session.open'
-          ? RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE
-          : RPC_METHODS.SPAWN_HAPPY_SESSION;
-        expect(rpcRequests(resumeMethod)[0]?.params).toMatchObject({ agentTarget: { kind: 'agent', identity }, resume: 'external_native_1' });
+        expect(rpcRequests(RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE)[0]?.params).toMatchObject({ agentTarget: { kind: 'agent', identity }, resume: 'external_native_1' });
       } else {
         expect(result, evidence).toMatchObject({ ok: false,
-          errorCode: actionId === 'session.rollback' ? 'session_rollback_resume_unavailable' : 'unsupported_action' });
+          errorCode: 'unsupported_action' });
         expect(rpcRequests(RPC_METHODS.SPAWN_HAPPY_SESSION)).toEqual([]);
         expect(rpcRequests(RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE)).toEqual([]);
-        expect(rpcRequests(SESSION_RPC_METHODS.SESSION_ROLLBACK)).toEqual([]);
       }
     } finally {
       await contributed.dispose();
       await native.dispose();
     }
-  });
-
-  it.each([
-    ['inactive latest turn', false, 'codex', codex, createSessionAccessFixture(), { type: 'latest_turn' }],
-    ['untrusted pending turn', false, 'grok', grok, createSessionAccessFixture(), { type: 'before_user_message', userMessageSeq: 5 }],
-    ['view-only grant', false, 'grok', grok, createSessionAccessFixture('view'), { type: 'before_user_message', userMessageSeq: 3 }],
-    ['mismatched Agent declaration', false, 'claude', codex, createSessionAccessFixture(), { type: 'before_user_message', userMessageSeq: 3 }],
-    ['external Agent without a current declaration', false, 'acme-lifecycle', null, createSessionAccessFixture(), { type: 'before_user_message', userMessageSeq: 3 }],
-  ] as const)('rejects %s before dispatching rollback', async (_name, active, flavor, capabilities, access, target) => {
-    installSession({ active, access, rollbackEligibleTurnStarts: [3], metadata: { path: '/repo', host: 'tester.local', machineId: 'machine_1', flavor } });
-    expect(await executor({ currentAgentCapabilities: capabilities }).execute('session.rollback',
-      { sessionId: 'sess_parent', target: target satisfies SessionRollbackTarget }, context()))
-      .toMatchObject({ ok: false, errorCode: 'action_disabled' });
-    expect(outgoing).toEqual([]);
   });
 
   it('applies checkpoint code rollback through the real Session RPC', async () => {

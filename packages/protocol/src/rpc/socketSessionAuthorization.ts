@@ -1,4 +1,4 @@
-import { SESSION_SUBAGENTS_CONTROL_ACTION_ID, type ActionId } from '../actions/actionIds.js';
+import { SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SUBAGENTS_CONTROL_ACTION_ID, type ActionId } from '../actions/actionIds.js';
 import type { SessionCapabilityV1 } from '../sessions/access/sessionEffectiveAccessV1.js';
 import { RPC_METHODS, SESSION_RPC_METHODS } from './methods.js';
 import type { SocketRpcSessionReadAuthorizationContext, SocketRpcSessionWriteAuthorizationContext } from './socket.js';
@@ -155,7 +155,7 @@ const SESSION_RPC_DECLARED_AUTHORITIES = Object.freeze({
   [SESSION_RPC_METHODS.EXECUTION_RUN_WAIT]: { authority: 'readTranscript', machineScope: true },
   [SESSION_RPC_METHODS.EXECUTION_RUN_BROKER_AUTHORITY_RESOLVE_V1]: 'sessionOwner',
   [SESSION_RPC_METHODS.EXECUTION_RUN_ACTION]: { authority: 'sessionOwner', machineScope: true, startsAgentWork: true },
-  [SESSION_RPC_METHODS.SESSION_ROLLBACK]: { authority: 'submitAgentInput', startsAgentWork: true },
+  [SESSION_RPC_METHODS.SESSION_ROLLBACK]: { authority: 'submitAgentInput', actionId: SESSION_ROLLBACK_ACTION_ID_V1, startsAgentWork: true },
   [SESSION_RPC_METHODS.SESSION_CHECKPOINT_CODE_ROLLBACK]: { authority: 'submitAgentInput', startsAgentWork: true },
   [SESSION_RPC_METHODS.SESSION_CHECKPOINT]: { authority: 'submitAgentInput', startsAgentWork: true },
   [SESSION_RPC_METHODS.SESSION_RESTORE]: { authority: 'submitAgentInput', startsAgentWork: true },
