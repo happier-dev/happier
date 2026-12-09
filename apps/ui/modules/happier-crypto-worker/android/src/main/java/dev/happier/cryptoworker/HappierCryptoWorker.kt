@@ -57,10 +57,23 @@ internal object HappierCryptoWorkerContentCodec {
   fun decodeLegacy(bytes: ByteArray): ByteArray? =
     if (bytes.firstOrNull() == 0.toByte() || bytes.firstOrNull() == 1.toByte()) decode(bytes) else bytes
 
-  fun json(bytes: ByteArray): String? = try {
+  fun json(bytes: ByteArray, offset: Int = 0, length: Int = bytes.size - offset): String? = try {
     val decoder: CharsetDecoder = (utf8Decoder.get() ?: Charsets.UTF_8.newDecoder()).reset()
-    decoder.decode(ByteBuffer.wrap(bytes)).toString()
+    decoder.decode(ByteBuffer.wrap(bytes, offset, length)).toString()
   } catch (_: Exception) { null }
+
+  fun decodeToJson(frame: ByteArray, scratchChunk: ByteArray? = null): String? = when (frame.firstOrNull()?.toInt()) {
+    0 -> if (frame.size - 1 <= maxDecodedBytes) json(frame, 1, frame.size - 1) else null
+    1 -> decode(frame, scratchChunk)?.let { json(it) }
+    else -> null
+  }
+
+  fun decodeLegacyToJson(bytes: ByteArray, scratchChunk: ByteArray? = null): String? =
+    if (bytes.firstOrNull() == 0.toByte() || bytes.firstOrNull() == 1.toByte()) {
+      decodeToJson(bytes, scratchChunk)
+    } else {
+      json(bytes)
+    }
 }
 
 internal object HappierCryptoWorker {
@@ -85,13 +98,24 @@ internal object HappierCryptoWorker {
   fun encryptAesGcmContentBatch(items: List<Map<String, String>>): List<String?> {
     if (items.isEmpty()) return emptyList()
     var cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    var lastKeyBase64: String? = null
+    var lastKeySpec: SecretKeySpec? = null
     return items.map { item ->
       val json = HappierCryptoWorkerBase64.decode(item["jsonBase64"]) ?: return@map null
-      val key = HappierCryptoWorkerBase64.decode(item["keyBase64"]) ?: return@map null
+      val keyBase64 = item["keyBase64"] ?: return@map null
       val nonce = HappierCryptoWorkerBase64.decode(item["nonceBase64"]) ?: return@map null
-      if (key.size != aesGcmKeyBytes || nonce.size != aesGcmNonceBytes) return@map null
+      if (nonce.size != aesGcmNonceBytes) return@map null
+      val keySpec = if (keyBase64 == lastKeyBase64 && lastKeySpec != null) {
+        lastKeySpec!!
+      } else {
+        val key = HappierCryptoWorkerBase64.decode(keyBase64) ?: return@map null
+        if (key.size != aesGcmKeyBytes) return@map null
+        SecretKeySpec(key, "AES").also {
+          lastKeyBase64 = keyBase64
+          lastKeySpec = it
+        }
+      }
       try {
-        val keySpec = SecretKeySpec(key, "AES")
         val paramSpec = GCMParameterSpec(aesGcmTagBits, nonce)
         try {
           cipher.init(Cipher.ENCRYPT_MODE, keySpec, paramSpec)
@@ -151,24 +175,40 @@ internal object HappierCryptoWorker {
     } finally { seed.fill(0) }
   }
 
-  fun decryptSecretboxJsonBatch(items: List<Map<String, String>>): List<String?> =
-    items.map { item ->
+  fun decryptSecretboxJsonBatch(items: List<Map<String, String>>): List<String?> {
+    if (items.isEmpty()) return emptyList()
+    var lastKeyBase64: String? = null
+    var lastKey: ByteArray? = null
+    var scratchChunk: ByteArray? = null
+    return items.map { item ->
       val ciphertext = HappierCryptoWorkerBase64.decode(item["ciphertextBase64"]) ?: return@map null
-      val key = HappierCryptoWorkerBase64.decode(item["keyBase64"]) ?: return@map null
+      val keyBase64 = item["keyBase64"] ?: return@map null
+      val key = if (keyBase64 == lastKeyBase64 && lastKey != null) {
+        lastKey!!
+      } else {
+        (HappierCryptoWorkerBase64.decode(keyBase64) ?: return@map null).also {
+          lastKeyBase64 = keyBase64
+          lastKey = it
+        }
+      }
       val opened = HappierCryptoWorkerNative.openSecretboxJson(ciphertext, key) ?: return@map null
-      HappierCryptoWorkerContentCodec.decodeLegacy(opened)?.let { HappierCryptoWorkerContentCodec.json(it) }
+      if (opened.firstOrNull() == 1.toByte() && scratchChunk == null) {
+        scratchChunk = ByteArray(32 * 1024)
+      }
+      HappierCryptoWorkerContentCodec.decodeLegacyToJson(opened, scratchChunk)
     }
+  }
 
   fun openAuthenticatedPayload(payload: ByteArray, key: ByteArray, aad: ByteArray): ByteArray? {
     if (key.size != aesGcmKeyBytes || payload.size < aesGcmNonceBytes + aesGcmTagBytes) return null
     return try {
-      openCombined(Cipher.getInstance("AES/GCM/NoPadding"), payload, key, 0, aad)
+      openCombined(Cipher.getInstance("AES/GCM/NoPadding"), payload, SecretKeySpec(key, "AES"), 0, aad)
     } catch (_: java.security.GeneralSecurityException) { null }
   }
 
-  private fun openCombined(cipher: Cipher, payload: ByteArray, key: ByteArray,
+  private fun openCombined(cipher: Cipher, payload: ByteArray, keySpec: SecretKeySpec,
                            nonceOffset: Int, aad: ByteArray? = null): ByteArray {
-    cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"),
+    cipher.init(Cipher.DECRYPT_MODE, keySpec,
       GCMParameterSpec(aesGcmTagBits, payload, nonceOffset, aesGcmNonceBytes))
     if (aad != null) cipher.updateAAD(aad)
     val offset = nonceOffset + aesGcmNonceBytes
@@ -182,27 +222,39 @@ internal object HappierCryptoWorker {
     if (items.isEmpty()) return emptyList()
     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
     var scratchChunk: ByteArray? = null
+    var lastKeyBase64: String? = null
+    var lastKeySpec: SecretKeySpec? = null
     return items.map { item ->
       val encryptedPayload = HappierCryptoWorkerBase64.decode(item["encryptedPayloadBase64"])
-      val key = HappierCryptoWorkerBase64.decode(item["keyBase64"])
-      if (key == null || encryptedPayload == null || key.size != aesGcmKeyBytes ||
+      val keyBase64 = item["keyBase64"]
+      if (keyBase64 == null || encryptedPayload == null ||
         encryptedPayload.size < 1 + aesGcmNonceBytes + aesGcmTagBytes ||
         (encryptedPayload[0] != 0.toByte() && encryptedPayload[0] != 1.toByte())) {
         return@map mapOf("status" to "unsupported")
       }
+      val keySpec = if (keyBase64 == lastKeyBase64 && lastKeySpec != null) {
+        lastKeySpec!!
+      } else {
+        val key = HappierCryptoWorkerBase64.decode(keyBase64)
+        if (key == null || key.size != aesGcmKeyBytes) {
+          return@map mapOf("status" to "unsupported")
+        }
+        SecretKeySpec(key, "AES").also {
+          lastKeyBase64 = keyBase64
+          lastKeySpec = it
+        }
+      }
       val opened = try {
-        openCombined(cipher, encryptedPayload, key, 1)
+        openCombined(cipher, encryptedPayload, keySpec, 1)
       } catch (_: Exception) { return@map mapOf("status" to "authentication_failed") }
-      val json = if (encryptedPayload[0] == 1.toByte()) {
+      val serializedJson = if (encryptedPayload[0] == 1.toByte()) {
         if (opened.firstOrNull() == 1.toByte() && scratchChunk == null) {
           scratchChunk = ByteArray(32 * 1024)
         }
-        HappierCryptoWorkerContentCodec.decode(opened, scratchChunk)
+        HappierCryptoWorkerContentCodec.decodeToJson(opened, scratchChunk)
       } else {
-        opened
-      }
-      val serializedJson = json?.let { HappierCryptoWorkerContentCodec.json(it) }
-        ?: return@map mapOf("status" to "invalid_payload")
+        HappierCryptoWorkerContentCodec.json(opened)
+      } ?: return@map mapOf("status" to "invalid_payload")
       mapOf("status" to "authenticated", "serializedJson" to serializedJson)
     }
   }

@@ -5,7 +5,10 @@ import type { PluginCollectionListExtensionV1 } from '@happier-dev/protocol/plug
 import { useAppShellCollectionListExtensionProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { t, usePreferredLanguage } from '@/text';
+import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { resolveCollectionExtensionColumnLayout } from './collectionColumns';
+
+const COLLECTION_EXTENSION_DATE_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ dateStyle: 'medium' });
 
 type Reader<Row> = (row: Row) => unknown;
 type RowDetail<Row> = Readonly<{
@@ -38,8 +41,6 @@ export function useCollectionListExtensions<Row>(
             render: (row: Row) => string | null;
         }>>();
         const columns: CollectionField<Row>[] = [];
-        let dates: Intl.DateTimeFormat | undefined;
-        let numbers: Intl.NumberFormat | undefined;
         const factKeys = new Set(readFacts.keys());
         for (const extension of extensions) {
             const { pluginId } = extension;
@@ -61,12 +62,10 @@ export function useCollectionListExtensions<Row>(
                     if (typeof scalar === 'boolean') return scalar ? t('common.yes') : t('common.no');
                     if (typeof scalar === 'number') {
                         if (field.value.kind === 'number') {
-                            numbers ??= new Intl.NumberFormat(language);
-                            return `${numbers.format(scalar)} ${field.value.unit}`;
+                            return `${formatWithCachedNumberFormatter(scalar, language)} ${field.value.unit}`;
                         }
                         if (!Number.isFinite(new Date(scalar).getTime())) return null;
-                        dates ??= new Intl.DateTimeFormat(language, { dateStyle: 'medium' });
-                        return dates.format(scalar);
+                        return formatWithCachedDateTimeFormatter(scalar, language, COLLECTION_EXTENSION_DATE_OPTIONS);
                     }
                     if (typeof scalar === 'string') return optionLabels?.get(scalar) ?? scalar;
                     return scalar?.map(option => optionLabels?.get(option) ?? option).join(', ') || null;

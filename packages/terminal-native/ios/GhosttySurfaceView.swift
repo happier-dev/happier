@@ -50,38 +50,58 @@ final class GhosttySurfaceView: ExpoView, UITextInput, UITextInputTraits {
 
   var accessibilitySummary: String = "" {
     didSet {
+      guard oldValue != accessibilitySummary else { return }
       refreshAccessibility()
     }
   }
 
   var accessibilityAccepted: Bool = false {
     didSet {
+      guard oldValue != accessibilityAccepted else { return }
       refreshAccessibility()
     }
   }
 
   var accessibilityTerminalLabel: String = "" {
-    didSet { refreshAccessibility() }
+    didSet {
+      guard oldValue != accessibilityTerminalLabel else { return }
+      refreshAccessibility()
+    }
   }
 
   var accessibilityFallbackValue: String = "" {
-    didSet { refreshAccessibility() }
+    didSet {
+      guard oldValue != accessibilityFallbackValue else { return }
+      refreshAccessibility()
+    }
   }
 
   var accessibilityFocusActionLabel: String = "" {
-    didSet { refreshAccessibility() }
+    didSet {
+      guard oldValue != accessibilityFocusActionLabel else { return }
+      refreshAccessibility()
+    }
   }
 
   var accessibilityCopySelectionActionLabel: String = "" {
-    didSet { refreshAccessibility() }
+    didSet {
+      guard oldValue != accessibilityCopySelectionActionLabel else { return }
+      refreshAccessibility()
+    }
   }
 
   var accessibilitySelectAllActionLabel: String = "" {
-    didSet { refreshAccessibility() }
+    didSet {
+      guard oldValue != accessibilitySelectAllActionLabel else { return }
+      refreshAccessibility()
+    }
   }
 
   var accessibilityOpenLinkActionLabel: String = "" {
-    didSet { refreshAccessibility() }
+    didSet {
+      guard oldValue != accessibilityOpenLinkActionLabel else { return }
+      refreshAccessibility()
+    }
   }
 
   override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
@@ -347,7 +367,6 @@ final class GhosttySurfaceView: ExpoView, UITextInput, UITextInputTraits {
   override func layoutSubviews() {
     super.layoutSubviews()
     initializeSurfaceIfPossible()
-    refreshAccessibility()
   }
 
   private func initializeSurfaceIfPossible() {

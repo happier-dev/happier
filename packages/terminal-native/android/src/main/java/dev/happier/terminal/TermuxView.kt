@@ -29,14 +29,17 @@ class TermuxView(context: Context, appContext: AppContext) : ExpoView(context, a
   private var accessibilitySelectAllActionLabel = ""
   private var accessibilityOpenLinkActionLabel = ""
   private var accessibilityRefreshPosted = false
+  private var lastContentDescription: String? = null
+  private var lastImportantForAccessibility: Int = -1
   private val surfaceInvalidator: () -> Unit = {
     postInvalidateOnAnimation()
-    if (!accessibilityRefreshPosted) {
+    if (accessibilityAccepted && !accessibilityRefreshPosted) {
       accessibilityRefreshPosted = true
       post {
         accessibilityRefreshPosted = false
-        refreshAccessibility()
-        sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+        if (refreshAccessibility() && isAttachedToWindow) {
+          sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+        }
       }
     }
   }
@@ -80,42 +83,57 @@ class TermuxView(context: Context, appContext: AppContext) : ExpoView(context, a
   }
 
   fun setAccessibilitySummary(accessibilitySummary: String) {
-    this.accessibilitySummary = accessibilitySummary.trim()
+    val trimmed = accessibilitySummary.trim()
+    if (this.accessibilitySummary == trimmed) return
+    this.accessibilitySummary = trimmed
     refreshAccessibility()
   }
 
   fun setAccessibilityAccepted(accessibilityAccepted: Boolean) {
+    if (this.accessibilityAccepted == accessibilityAccepted) return
     this.accessibilityAccepted = accessibilityAccepted
     refreshAccessibility()
   }
 
   fun setAccessibilityTerminalLabel(label: String) {
-    accessibilityTerminalLabel = label.trim()
+    val trimmed = label.trim()
+    if (accessibilityTerminalLabel == trimmed) return
+    accessibilityTerminalLabel = trimmed
     refreshAccessibility()
   }
 
   fun setAccessibilityFallbackValue(value: String) {
-    accessibilityFallbackValue = value.trim()
+    val trimmed = value.trim()
+    if (accessibilityFallbackValue == trimmed) return
+    accessibilityFallbackValue = trimmed
     refreshAccessibility()
   }
 
   fun setAccessibilityFocusActionLabel(label: String) {
-    accessibilityFocusActionLabel = label.trim()
+    val trimmed = label.trim()
+    if (accessibilityFocusActionLabel == trimmed) return
+    accessibilityFocusActionLabel = trimmed
     notifyAccessibilityActionsChanged()
   }
 
   fun setAccessibilityCopySelectionActionLabel(label: String) {
-    accessibilityCopySelectionActionLabel = label.trim()
+    val trimmed = label.trim()
+    if (accessibilityCopySelectionActionLabel == trimmed) return
+    accessibilityCopySelectionActionLabel = trimmed
     notifyAccessibilityActionsChanged()
   }
 
   fun setAccessibilitySelectAllActionLabel(label: String) {
-    accessibilitySelectAllActionLabel = label.trim()
+    val trimmed = label.trim()
+    if (accessibilitySelectAllActionLabel == trimmed) return
+    accessibilitySelectAllActionLabel = trimmed
     notifyAccessibilityActionsChanged()
   }
 
   fun setAccessibilityOpenLinkActionLabel(label: String) {
-    accessibilityOpenLinkActionLabel = label.trim()
+    val trimmed = label.trim()
+    if (accessibilityOpenLinkActionLabel == trimmed) return
+    accessibilityOpenLinkActionLabel = trimmed
     notifyAccessibilityActionsChanged()
   }
 
@@ -279,14 +297,24 @@ class TermuxView(context: Context, appContext: AppContext) : ExpoView(context, a
     }
   }
 
-  private fun refreshAccessibility() {
+  private fun refreshAccessibility(): Boolean {
     if (!accessibilityAccepted) {
-      importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-      contentDescription = null
-      notifyAccessibilityActionsChanged()
-      return
+      val changed = lastImportantForAccessibility != IMPORTANT_FOR_ACCESSIBILITY_NO || lastContentDescription != null
+      if (changed) {
+        lastImportantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        lastContentDescription = null
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        contentDescription = null
+        notifyAccessibilityActionsChanged()
+      }
+      return changed
     }
-    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+    var changed = false
+    if (lastImportantForAccessibility != IMPORTANT_FOR_ACCESSIBILITY_YES) {
+      lastImportantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+      importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+      changed = true
+    }
     val value = if (accessibilitySummary.isNotBlank()) {
       accessibilitySummary
     } else if (surfaceId.isNotBlank()) {
@@ -296,9 +324,18 @@ class TermuxView(context: Context, appContext: AppContext) : ExpoView(context, a
     } else {
       accessibilityFallbackValue
     }
-    contentDescription = listOf(accessibilityTerminalLabel, value)
-      .filter { it.isNotBlank() }
-      .joinToString(". ")
+    val nextDescription = when {
+      accessibilityTerminalLabel.isNotBlank() && value.isNotBlank() -> "$accessibilityTerminalLabel. $value"
+      accessibilityTerminalLabel.isNotBlank() -> accessibilityTerminalLabel
+      value.isNotBlank() -> value
+      else -> ""
+    }
+    if (lastContentDescription != nextDescription) {
+      lastContentDescription = nextDescription
+      contentDescription = nextDescription
+      changed = true
+    }
+    return changed
   }
 
   private fun notifyAccessibilityActionsChanged() {

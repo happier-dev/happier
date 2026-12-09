@@ -37,40 +37,48 @@ export function useCollectionSpaceSwipeTrack(): SharedValue<number> {
  * width or on a flick, settling with the release velocity. Rows keep their own swipe (Archive); only this zone
  * pages. Reduced motion commits on release without tracking.
  */
-export const CollectionSpaceSwipeZone = React.memo(
-  function CollectionSpaceSwipeZone(
-    props: Readonly<{
-      testID: string;
-      track: SharedValue<number>;
-      enabled: boolean;
-      canPrevious: boolean;
-      canNext: boolean;
-      onCommit: (direction: -1 | 1) => void;
-      children: React.ReactNode;
-    }>,
-  ) {
+type CollectionSpaceSwipeZoneProps = Readonly<{
+  testID: string;
+  track: SharedValue<number>;
+  enabled: boolean;
+  canPrevious: boolean;
+  canNext: boolean;
+  onCommit: (direction: -1 | 1) => void;
+  children: React.ReactNode;
+}>;
+
+const CollectionSpaceSwipeZoneActive = React.memo(
+  function CollectionSpaceSwipeZoneActive(props: CollectionSpaceSwipeZoneProps) {
     const { width } = usePresentationWindowDimensions();
     const reducedMotion = useReducedMotionPreference();
     const translateX = props.track;
-    const { canPrevious, canNext, onCommit } = props;
-    const commit = React.useCallback(
-      (direction: -1 | 1) => {
-        void hapticsSelection();
-        onCommit(direction);
-      },
-      [onCommit],
-    );
+    const onCommitRef = React.useRef(props.onCommit);
+    onCommitRef.current = props.onCommit;
+    const widthSV = useSharedValue(width);
+    const canPreviousSV = useSharedValue(props.canPrevious);
+    const canNextSV = useSharedValue(props.canNext);
+    const reducedMotionSV = useSharedValue(reducedMotion);
+    React.useEffect(() => {
+      widthSV.value = width;
+      canPreviousSV.value = props.canPrevious;
+      canNextSV.value = props.canNext;
+      reducedMotionSV.value = reducedMotion;
+    }, [canNextSV, canPreviousSV, props.canNext, props.canPrevious, reducedMotion, reducedMotionSV, width, widthSV]);
+    const commit = React.useCallback((direction: -1 | 1) => {
+      void hapticsSelection();
+      onCommitRef.current(direction);
+    }, []);
     const gesture = React.useMemo(
       () =>
         Gesture.Pan()
-          .enabled(props.enabled)
+          .enabled(true)
           .activeOffsetX([-ACTIVATION_PX, ACTIVATION_PX])
           .failOffsetY([-ACTIVATION_PX, ACTIVATION_PX])
           .onUpdate((event) => {
-            if (reducedMotion) return;
+            if (reducedMotionSV.value) return;
             const blocked =
-              (event.translationX > 0 && !canPrevious) ||
-              (event.translationX < 0 && !canNext);
+              (event.translationX > 0 && !canPreviousSV.value) ||
+              (event.translationX < 0 && !canNextSV.value);
             translateX.value = blocked
               ? event.translationX * EDGE_RESISTANCE
               : event.translationX;
@@ -79,9 +87,9 @@ export const CollectionSpaceSwipeZone = React.memo(
             const direction = resolveCollectionSpaceSwipeCommit({
               translationX: event.translationX,
               velocityX: event.velocityX,
-              width,
-              canPrevious,
-              canNext,
+              width: widthSV.value,
+              canPrevious: canPreviousSV.value,
+              canNext: canNextSV.value,
             });
             if (direction !== null) scheduleOnRN(commit, direction);
             translateX.value = withSpring(0, {
@@ -89,21 +97,22 @@ export const CollectionSpaceSwipeZone = React.memo(
               velocity: event.velocityX,
             });
           }),
-      [
-        canNext,
-        canPrevious,
-        commit,
-        props.enabled,
-        reducedMotion,
-        translateX,
-        width,
-      ],
+      [canNextSV, canPreviousSV, commit, reducedMotionSV, translateX, widthSV],
     );
     return (
       <GestureDetector gesture={gesture}>
         <View testID={props.testID}>{props.children}</View>
       </GestureDetector>
     );
+  },
+);
+
+export const CollectionSpaceSwipeZone = React.memo(
+  function CollectionSpaceSwipeZone(props: CollectionSpaceSwipeZoneProps) {
+    if (!props.enabled) {
+      return <View testID={props.testID}>{props.children}</View>;
+    }
+    return <CollectionSpaceSwipeZoneActive {...props} />;
   },
 );
 

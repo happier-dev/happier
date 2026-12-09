@@ -140,7 +140,7 @@ export function SelectionListFooter(props: SelectionListFooterProps): React.Reac
 
     const animatedStyle = useAnimatedStyle(() => ({
         opacity: opacity.value,
-    }));
+    }), [opacity]);
 
     const action = props.action ?? null;
     if (!keyboardAvailable && action === null) return null;

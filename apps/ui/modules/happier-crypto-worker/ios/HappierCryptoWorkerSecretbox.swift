@@ -7,17 +7,34 @@ enum HappierCryptoWorkerSecretbox {
   private static let macBytes = 16
 
   static func decryptSecretboxJsonBatch(_ items: [[String: String]]) -> [String?] {
-    items.map { item in
+    guard !items.isEmpty else { return [] }
+    guard sodium_init() >= 0 else { return Array(repeating: nil, count: items.count) }
+    var lastKeyBase64: String?
+    var lastKey: Data?
+    var inflater = HappierCryptoWorkerContentCodec.BatchInflater()
+    return items.map { item in
       guard
         let ciphertextBase64 = item["ciphertextBase64"],
         let keyBase64 = item["keyBase64"],
-        let ciphertext = HappierCryptoWorkerBase64.decode(ciphertextBase64),
-        let key = HappierCryptoWorkerBase64.decode(keyBase64),
-        let opened = openSecretbox(ciphertext: ciphertext, key: key)
+        let ciphertext = HappierCryptoWorkerBase64.decode(ciphertextBase64)
       else {
         return nil
       }
-      return HappierCryptoWorkerContentCodec.decodeLegacy(opened).flatMap { String(data: $0, encoding: .utf8) }
+      let key: Data
+      if keyBase64 == lastKeyBase64, let cachedKey = lastKey {
+        key = cachedKey
+      } else {
+        guard let decodedKey = HappierCryptoWorkerBase64.decode(keyBase64) else {
+          return nil
+        }
+        lastKeyBase64 = keyBase64
+        lastKey = decodedKey
+        key = decodedKey
+      }
+      guard let opened = openSecretbox(ciphertext: ciphertext, key: key) else {
+        return nil
+      }
+      return HappierCryptoWorkerContentCodec.decodeLegacyToUtf8(opened, inflater: &inflater)
     }
   }
 
@@ -28,39 +45,49 @@ enum HappierCryptoWorkerSecretbox {
     guard key.count == keyBytes else {
       return nil
     }
-    guard ciphertext.count >= nonceBytes + macBytes else {
+    let minBytes = nonceBytes + macBytes
+    guard ciphertext.count >= minBytes else {
       return nil
     }
 
-    let ciphertextBytes = [UInt8](ciphertext)
-    let nonce = Array(ciphertextBytes[0..<nonceBytes])
-    let boxed = Array(ciphertextBytes[nonceBytes..<ciphertextBytes.count])
-    let keyBytes = [UInt8](key)
-    var opened = [UInt8](repeating: 0, count: boxed.count - macBytes)
+    let boxedCount = ciphertext.count - nonceBytes
+    let plaintextLength = boxedCount - macBytes
+    var opened = Data(count: plaintextLength)
 
-    let status = opened.withUnsafeMutableBufferPointer { openedBuffer in
-      boxed.withUnsafeBufferPointer { boxedBuffer in
-        nonce.withUnsafeBufferPointer { nonceBuffer in
-          keyBytes.withUnsafeBufferPointer { keyBuffer in
-            guard
-              let openedPointer = openedBuffer.baseAddress,
-              let boxedPointer = boxedBuffer.baseAddress,
-              let noncePointer = nonceBuffer.baseAddress,
-              let keyPointer = keyBuffer.baseAddress
-            else {
-              return Int32(-1)
-            }
-            return crypto_secretbox_open_easy(
-              openedPointer,
-              boxedPointer,
-              UInt64(boxed.count),
-              noncePointer,
-              keyPointer
-            )
+    let status: Int32 = ciphertext.withUnsafeBytes { ciphertextRaw in
+      key.withUnsafeBytes { keyRaw in
+        guard
+          let ciphertextBase = ciphertextRaw.bindMemory(to: UInt8.self).baseAddress,
+          let keyPointer = keyRaw.bindMemory(to: UInt8.self).baseAddress
+        else {
+          return Int32(-1)
+        }
+        let noncePointer = ciphertextBase
+        let boxedPointer = ciphertextBase.advanced(by: nonceBytes)
+        if plaintextLength == 0 {
+          var dummyByte: UInt8 = 0
+          return crypto_secretbox_open_easy(
+            &dummyByte,
+            boxedPointer,
+            UInt64(boxedCount),
+            noncePointer,
+            keyPointer
+          )
+        }
+        return opened.withUnsafeMutableBytes { openedRaw in
+          guard let openedPointer = openedRaw.bindMemory(to: UInt8.self).baseAddress else {
+            return Int32(-1)
           }
+          return crypto_secretbox_open_easy(
+            openedPointer,
+            boxedPointer,
+            UInt64(boxedCount),
+            noncePointer,
+            keyPointer
+          )
         }
       }
     }
-    return status == 0 ? Data(opened) : nil
+    return status == 0 ? opened : nil
   }
 }

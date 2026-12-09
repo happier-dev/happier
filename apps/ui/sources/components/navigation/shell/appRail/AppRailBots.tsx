@@ -252,7 +252,7 @@ function useRailPinLanding(
         { scale: size * lifted },
       ],
     };
-  });
+  }, [clock, from]);
   return { flying: origin !== null, style, avatarRef, onAvatarLayout };
 }
 

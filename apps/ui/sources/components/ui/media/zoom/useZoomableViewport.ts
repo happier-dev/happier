@@ -274,10 +274,19 @@ export function useZoomableViewport(input: ZoomableViewportInput) {
     const contentStyle = useAnimatedStyle(() => {
         const fitScale = resolveZoomBounds(image.value, viewport.value, dpr.value).min;
         return { width: image.value.width * fitScale, height: image.value.height * fitScale, transform: [{ translateX: translationX.value }, { translateY: translationY.value }, { scale: fitScale === 0 ? 1 : scale.value / fitScale }] };
-    });
-    const dismissStyle = useAnimatedStyle(() => ({ transform: [{ translateX: dismissX.value }, { translateY: dismissY.value }, { scale: reducedMotion.value ? 1 : dismissPresentation(dismissY.value, viewport.value.height).scale }] }));
-    const backdropStyle = useAnimatedStyle(() => ({ opacity: dismissPresentation(dismissY.value, viewport.value.height).backdrop }));
-    const pageStyle = useAnimatedStyle(() => ({ transform: [{ translateX: pageTranslation.value }] }));
+    }, [dpr, image, scale, translationX, translationY, viewport]);
+    const dismissStyle = useAnimatedStyle(
+        () => ({ transform: [{ translateX: dismissX.value }, { translateY: dismissY.value }, { scale: reducedMotion.value ? 1 : dismissPresentation(dismissY.value, viewport.value.height).scale }] }),
+        [dismissX, dismissY, reducedMotion, viewport],
+    );
+    const backdropStyle = useAnimatedStyle(
+        () => ({ opacity: dismissPresentation(dismissY.value, viewport.value.height).backdrop }),
+        [dismissY, viewport],
+    );
+    const pageStyle = useAnimatedStyle(
+        () => ({ transform: [{ translateX: pageTranslation.value }] }),
+        [pageTranslation],
+    );
     const wheelHandlers = React.useMemo<WheelZoomHandlers>(() => ({
         plainWheel: () => (scale.value > resolveZoomBounds(image.value, viewport.value, dpr.value).min ? 'pan' : 'zoom'),
         onZoom: (factor, focal) => {

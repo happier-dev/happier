@@ -123,25 +123,45 @@ export function useDetailPhoneBarPresentation<T extends PhoneMenuItem>(input: Re
     // The shown page's ⋯ actions, the list its desktop header reads (ruling 11-14 b); one that is also a navigation
     // item here (Terminal) is listed once, as that item.
     const publishedActions = useDetailPageMenuActions(input.pageKind);
-    const pageActions = React.useMemo(() => publishedActions.filter(action => !input.items.some(item => item.id === action.id)),
-        [publishedActions, input.items]);
+    const pageActions = React.useMemo(() => {
+        const itemIds = new Set(input.items.map(item => item.id));
+        return publishedActions.filter(action => !itemIds.has(action.id));
+    }, [publishedActions, input.items]);
+    // Closed More menus are always mounted on phone detail chrome; skip per-entry mapping,
+    // reason-copy lookup and JSX icon allocation until the person opens the menu.
+    const heldIds = React.useMemo(
+        () => (moreOpen && input.heldSubtitle !== undefined ? new Set(fit.held.map(item => item.id)) : null),
+        [fit.held, input.heldSubtitle, moreOpen],
+    );
+    const pinnedEntries = React.useMemo<readonly DetailPhoneMoreEntry[]>(
+        () => (moreOpen ? onBar.map(entry => ({
+            id: entry.id, title: entry.title, icon: entry.icon, kind: entry.navigation.kind,
+            pinned: true, pinnable: true, disabled: Boolean(entry.disabledReason), subtitle: entry.count,
+        })) : EMPTY_MORE_ENTRIES),
+        [moreOpen, onBar],
+    );
+    const entries = React.useMemo<readonly DetailPhoneMoreEntry[]>(
+        () => (moreOpen ? behindMore.map(entry => {
+            const pinned = placements.effectivePlacements[entry.id] === 'pinned';
+            return {
+                id: entry.id, title: entry.title, icon: entry.icon, kind: entry.navigation.kind, pinned,
+                pinnable: !folded && (entry.allowedPlacements === undefined || entry.allowedPlacements.includes(pinned ? 'overflow' : 'pinned')),
+                disabled: Boolean(entry.disabledReason),
+                subtitle: entry.disabledReason ? entry.disabledReasonCode ? entry.disabledReason
+                    : resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: entry.disabledReason }).body
+                    : input.heldSubtitle !== undefined && heldIds?.has(entry.id) ? input.heldSubtitle : entry.count,
+                trailing: entry.moreTrailing,
+            };
+        }) : EMPTY_MORE_ENTRIES),
+        [behindMore, folded, heldIds, input.heldSubtitle, moreOpen, placements.effectivePlacements],
+    );
     const more = <DetailPhoneMoreMenu testIDPrefix={`${input.pageKind}-cockpit`} nativeAnchorTestID={`${input.pageKind}-native-more-anchor`}
         native={input.native} surfaceId={input.address} preferences={preferences} activeId={input.activeId}
         open={moreOpen} onOpenChange={setMoreOpen} onSelect={input.select} onCustomize={customize} pageActions={pageActions}
         activeTrigger={foldedActive ? { title: foldedActive.count ? `${foldedActive.title}, ${foldedActive.count}` : foldedActive.title,
             name: foldedActive.title, icon: foldedActive.icon } : null}
-        pinnedEntries={onBar.map(entry => ({ id: entry.id, title: entry.title, icon: entry.icon, kind: entry.navigation.kind,
-            pinned: true, pinnable: true, disabled: Boolean(entry.disabledReason), subtitle: entry.count }))}
-        entries={behindMore.map(entry => {
-            const pinned = placements.effectivePlacements[entry.id] === 'pinned';
-            return { id: entry.id, title: entry.title, icon: entry.icon, kind: entry.navigation.kind, pinned,
-                pinnable: !folded && (entry.allowedPlacements === undefined || entry.allowedPlacements.includes(pinned ? 'overflow' : 'pinned')),
-                disabled: Boolean(entry.disabledReason),
-                subtitle: entry.disabledReason ? entry.disabledReasonCode ? entry.disabledReason
-                    : resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: entry.disabledReason }).body
-                    : input.heldSubtitle !== undefined && fit.held.some(item => item.id === entry.id) ? input.heldSubtitle : entry.count,
-                trailing: moreOpen ? entry.moreTrailing : undefined };
-        })} />;
+        pinnedEntries={pinnedEntries}
+        entries={entries} />;
     // Native bars keep UIKit's own capacity; the floating bar scrolls when its Bar items do not fit.
     const barLayout = !input.native && fit.mode === 'scroll' ? 'scroll' as const : 'fit' as const;
     const menu = <>
@@ -155,6 +175,8 @@ export function useDetailPhoneBarPresentation<T extends PhoneMenuItem>(input: Re
 
 const PAGE_ACTION_PREFIX = 'page-action:';
 const NO_PAGE_ACTIONS: readonly PageHeaderMenuAction[] = Object.freeze([]);
+const EMPTY_MORE_ENTRIES: readonly DetailPhoneMoreEntry[] = Object.freeze([]);
+const EMPTY_MORE_ITEMS: readonly DropdownMenuItem[] = Object.freeze([]);
 
 export type DetailPhoneMoreEntry = Readonly<{
     id: string;
@@ -175,7 +197,7 @@ export type DetailPhoneMoreEntry = Readonly<{
  * bar's More listing what is behind it, pages before companions, each pinnable where its policy allows;
  * then what is on the bar, under Pinned, to open or take off (owner 11-10); then Customize.
  */
-export function DetailPhoneMoreMenu(props: Readonly<{
+export const DetailPhoneMoreMenu = React.memo(function DetailPhoneMoreMenu(props: Readonly<{
     testIDPrefix: string;
     nativeAnchorTestID: string;
     native: boolean;
@@ -196,36 +218,45 @@ export function DetailPhoneMoreMenu(props: Readonly<{
 }>) {
     const { entries, open, testIDPrefix: prefix } = props;
     const pageActions = props.pageActions ?? NO_PAGE_ACTIONS;
-    const ordered = [...entries.filter(entry => entry.kind !== 'companion'), ...entries.filter(entry => entry.kind === 'companion')];
     const pinnedTitle = t('phoneNav.bar.pinnedSection');
     const categoryTitles = React.useMemo(() => ({ pinned: pinnedTitle }), [pinnedTitle]);
-    const rows = [...ordered.map(entry => ({ entry, category: entry.kind === 'companion' ? 'companions' : 'pages' })),
-        ...(props.pinnedEntries ?? []).map(entry => ({ entry, category: 'pinned' }))];
-    const items: readonly DropdownMenuItem[] = [...rows.map(({ entry, category }) => ({
-        id: entry.id, title: entry.title, icon: <Icon name={entry.icon} size={18} />,
-        category, checked: entry.id === props.activeId,
-        disabled: entry.disabled === true, ...(entry.subtitle ? { subtitle: entry.subtitle } : {}),
-        testID: `${prefix}-more-item:${entry.id}`,
-        // Pins mount only while the menu is open: a closed More holds no per-row settings writers.
-        rightElement: open && (entry.pinnable || entry.trailing) ? <View style={styles.rowEnd}>
-            {entry.trailing}
-            {entry.pinnable ? <NavigationPlacementPinButton surfaceId={props.surfaceId} entryId={entry.id} pinned={entry.pinned}
-                label={t(entry.pinned ? 'phoneNav.bar.removeFromBar' : 'phoneNav.bar.keepOnBar')} preferences={props.preferences}
-                testID={`${prefix}-pin:${entry.id}`} /> : null}
-        </View> : undefined,
-    })), ...pageActions.map((action): DropdownMenuItem => ({
-        id: `${PAGE_ACTION_PREFIX}${action.id}`, title: action.title, category: 'actions',
-        // Operations carry no mark; the empty mark slot keeps their titles on the tabs' title edge.
-        icon: <View style={styles.markSlot} />,
-        testID: action.testID ?? `${prefix}-more-action:${action.id}`,
-        ...(action.disabled || action.loading ? { disabled: true } : {}),
-        ...(action.destructive ? { destructive: true } : {}),
-    })), { id: 'customize', title: t('navigationPlacement.customizeTabs'), icon: <Icon name="sliders-horizontal" size={18} />,
-        testID: `${prefix}-more-customize` }];
+    const { items, selectedId } = React.useMemo<{ items: readonly DropdownMenuItem[]; selectedId: string | null }>(() => {
+        if (!open) {
+            return { items: EMPTY_MORE_ITEMS, selectedId: null };
+        }
+        const ordered = [...entries.filter(entry => entry.kind !== 'companion'), ...entries.filter(entry => entry.kind === 'companion')];
+        const rows = [...ordered.map(entry => ({ entry, category: entry.kind === 'companion' ? 'companions' : 'pages' })),
+            ...(props.pinnedEntries ?? []).map(entry => ({ entry, category: 'pinned' }))];
+        const nextItems: readonly DropdownMenuItem[] = [...rows.map(({ entry, category }) => ({
+            id: entry.id, title: entry.title, icon: <Icon name={entry.icon} size={18} />,
+            category, checked: entry.id === props.activeId,
+            disabled: entry.disabled === true, ...(entry.subtitle ? { subtitle: entry.subtitle } : {}),
+            testID: `${prefix}-more-item:${entry.id}`,
+            // Pins mount only while the menu is open: a closed More holds no per-row settings writers.
+            rightElement: (entry.pinnable || entry.trailing) ? <View style={styles.rowEnd}>
+                {entry.trailing}
+                {entry.pinnable ? <NavigationPlacementPinButton surfaceId={props.surfaceId} entryId={entry.id} pinned={entry.pinned}
+                    label={t(entry.pinned ? 'phoneNav.bar.removeFromBar' : 'phoneNav.bar.keepOnBar')} preferences={props.preferences}
+                    testID={`${prefix}-pin:${entry.id}`} /> : null}
+            </View> : undefined,
+        })), ...pageActions.map((action): DropdownMenuItem => ({
+            id: `${PAGE_ACTION_PREFIX}${action.id}`, title: action.title, category: 'actions',
+            // Operations carry no mark; the empty mark slot keeps their titles on the tabs' title edge.
+            icon: <View style={styles.markSlot} />,
+            testID: action.testID ?? `${prefix}-more-action:${action.id}`,
+            ...(action.disabled || action.loading ? { disabled: true } : {}),
+            ...(action.destructive ? { destructive: true } : {}),
+        })), { id: 'customize', title: t('navigationPlacement.customizeTabs'), icon: <Icon name="sliders-horizontal" size={18} />,
+            testID: `${prefix}-more-customize` }];
+        return {
+            items: nextItems,
+            selectedId: rows.some(({ entry }) => entry.id === props.activeId) ? props.activeId : null,
+        };
+    }, [entries, open, pageActions, prefix, props.activeId, props.pinnedEntries, props.preferences, props.surfaceId]);
     // The page's operations read as their own group: a hairline sets them apart from the tabs (DESIGN-9 N46 menus).
     return <DropdownMenu open={open} onOpenChange={props.onOpenChange} items={items} categoryTitles={categoryTitles}
         separateCategories={pageActions.length > 0}
-        selectedId={rows.some(({ entry }) => entry.id === props.activeId) ? props.activeId : null}
+        selectedId={selectedId}
         onSelect={id => {
             props.onOpenChange(false);
             if (id === 'customize') { props.onCustomize(); return; }
@@ -241,4 +272,4 @@ export function DetailPhoneMoreMenu(props: Readonly<{
                 // Folded into a page's own bar, More stands for the open tab: with labels on it names it, as a tab does.
                 {...(props.activeTrigger === null ? {} : { visibleLabel: props.activeTrigger.name })}
                 icon={props.activeTrigger?.icon ?? 'dots-three'} selected={props.activeTrigger !== null} expanded={expanded} onPress={toggle} />} />;
-}
+});

@@ -87,7 +87,7 @@ export const SelectionListSearchHeaderLeadingSlot = React.memo(function Selectio
 
     const leadingAnimatedStyle = useAnimatedStyle(() => ({
         width: props.reducedMotion ? targetWidth : leadingWidth.value,
-    }));
+    }), [leadingWidth, props.reducedMotion, targetWidth]);
 
     const handlePopStep = React.useCallback(() => {
         props.onPopStep?.();

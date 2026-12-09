@@ -23,6 +23,7 @@ import { useTelemetryCaptureLogFilters } from '@/components/projects/deployments
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import {
   TelemetryMenu,
@@ -268,7 +269,7 @@ export function LocalServiceCaptureView(
   const gaps = coverage && coverage.lostObservations > 0
     ? t('deploymentTelemetry.local.missed', {
         count: coverage.lostObservations,
-        formattedCount: new Intl.NumberFormat(locale).format(coverage.lostObservations),
+        formattedCount: formatWithCachedNumberFormatter(coverage.lostObservations, locale),
       })
     : coverage?.reason ? '' : null;
   // One decision for what the view shows: the body draws it, and the time window and status follow it.

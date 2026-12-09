@@ -16,107 +16,114 @@ enum HappierCryptoWorkerDataKeyEnvelope {
   private static let selfEnvelopeBytes = envelopeVersionBytes + nonceBytes + macBytes + dataKeyBytes
 
   static func decryptDataKeyEnvelopeV1Batch(_ envelopes: [String], material: [String: String]) -> [String?] {
-    let legacyKey = material["recipientSecretKeyOrSeedBase64"].flatMap(HappierCryptoWorkerBase64.decode).map { [UInt8]($0) }
+    guard !envelopes.isEmpty else { return [] }
+    guard sodium_init() >= 0 else { return Array(repeating: nil, count: envelopes.count) }
+    var legacyKey = material["recipientSecretKeyOrSeedBase64"].flatMap(HappierCryptoWorkerBase64.decode).map { [UInt8]($0) }
     let selfKey = material["selfWrappingKeyBase64"].flatMap(HappierCryptoWorkerBase64.decode)
+    var cachedHashedLegacyKey: [UInt8]?
+    var hashedLegacyKeyAttempted = false
+    defer {
+      if var key = legacyKey {
+        key.withUnsafeMutableBufferPointer { buffer in
+          if let ptr = buffer.baseAddress { sodium_memzero(ptr, buffer.count) }
+        }
+        legacyKey = nil
+      }
+      if var hashed = cachedHashedLegacyKey {
+        hashed.withUnsafeMutableBufferPointer { buffer in
+          if let ptr = buffer.baseAddress { sodium_memzero(ptr, buffer.count) }
+        }
+        cachedHashedLegacyKey = nil
+      }
+    }
     return envelopes.map { encoded in
       guard let envelope = HappierCryptoWorkerBase64.decode(encoded) else { return nil }
       if envelope.first == selfTag, envelope.count == selfEnvelopeBytes, let selfKey {
-        return HappierCryptoWorkerSecretbox.openSecretbox(ciphertext: Data(envelope.dropFirst()), key: selfKey)?.base64EncodedString()
+        return HappierCryptoWorkerSecretbox.openSecretbox(ciphertext: envelope.dropFirst(), key: selfKey)?.base64EncodedString()
       }
       guard envelope.first == legacyTag, envelope.count == legacyEnvelopeBytes,
         let legacyKey, legacyKey.count == secretKeyBytes else { return nil }
-      return openLegacyEnvelope(envelope: envelope, secret: legacyKey)?.base64EncodedString()
+      return openLegacyEnvelope(
+        envelope: envelope,
+        secret: legacyKey,
+        cachedHashedSecret: &cachedHashedLegacyKey,
+        hashedSecretAttempted: &hashedLegacyKeyAttempted
+      )?.base64EncodedString()
     }
   }
 
-  private static func openLegacyEnvelope(envelope: Data, secret: [UInt8]) -> Data? {
-    guard sodium_init() >= 0 else { return nil }
-    let envelopeBytes = [UInt8](envelope)
-    let bundleOffset = envelopeVersionBytes
-    let ephemeralPublicKey = Array(envelopeBytes[bundleOffset..<bundleOffset + publicKeyBytes])
-    let nonceOffset = bundleOffset + publicKeyBytes
-    let nonce = Array(envelopeBytes[nonceOffset..<nonceOffset + nonceBytes])
-    let boxedOffset = nonceOffset + nonceBytes
-    let boxed = Array(envelopeBytes[boxedOffset..<envelopeBytes.count])
+  private static func openLegacyEnvelope(
+    envelope: Data,
+    secret: [UInt8],
+    cachedHashedSecret: inout [UInt8]?,
+    hashedSecretAttempted: inout Bool
+  ) -> Data? {
+    let boxedLength = envelope.count - (envelopeVersionBytes + publicKeyBytes + nonceBytes)
+    guard boxedLength == macBytes + dataKeyBytes else { return nil }
+    var opened = Data(count: dataKeyBytes)
 
-    if let opened = openBoxBundle(ephemeralPublicKey: ephemeralPublicKey, nonce: nonce, boxed: boxed, secretKey: secret) {
-      return opened.count == dataKeyBytes ? Data(opened) : nil
+    let directStatus: Int32 = openBoxBundle(envelope: envelope, boxedLength: boxedLength, secretKey: secret, into: &opened)
+    if directStatus == 0 {
+      return opened
     }
 
-    var hash = [UInt8](repeating: 0, count: sha512Bytes)
-    let hashCount = hash.count
-    let hashStatus = secret.withUnsafeBufferPointer { secretBuffer in
-      hash.withUnsafeMutableBufferPointer { hashBuffer in
-        guard
-          let hashPointer = hashBuffer.baseAddress,
-          let secretPointer = secretBuffer.baseAddress
-        else {
-          return Int32(-1)
+    if !hashedSecretAttempted {
+      hashedSecretAttempted = true
+      var hash = [UInt8](repeating: 0, count: sha512Bytes)
+      let hashStatus = secret.withUnsafeBufferPointer { secretBuffer in
+        hash.withUnsafeMutableBufferPointer { hashBuffer in
+          guard
+            let hashPointer = hashBuffer.baseAddress,
+            let secretPointer = secretBuffer.baseAddress
+          else {
+            return Int32(-1)
+          }
+          return crypto_hash_sha512(hashPointer, secretPointer, UInt64(secret.count))
         }
-        return crypto_hash_sha512(hashPointer, secretPointer, UInt64(secret.count))
       }
-    }
-    guard hashStatus == 0 else {
-      return nil
-    }
-    defer {
+      if hashStatus == 0 {
+        cachedHashedSecret = Array(hash.prefix(secretKeyBytes))
+      }
       hash.withUnsafeMutableBufferPointer { hashBuffer in
         if let hashPointer = hashBuffer.baseAddress {
-          sodium_memzero(hashPointer, hashCount)
+          sodium_memzero(hashPointer, hashBuffer.count)
         }
       }
     }
-    guard let openedFromSeed = openBoxBundle(
-      ephemeralPublicKey: ephemeralPublicKey,
-      nonce: nonce,
-      boxed: boxed,
-      secretKey: Array(hash.prefix(secretKeyBytes))
-    ) else {
-      return nil
-    }
-    guard openedFromSeed.count == dataKeyBytes else {
-      return nil
-    }
-    return Data(openedFromSeed)
+    guard let derivedSecret = cachedHashedSecret else { return nil }
+    let derivedStatus: Int32 = openBoxBundle(envelope: envelope, boxedLength: boxedLength, secretKey: derivedSecret, into: &opened)
+    return derivedStatus == 0 ? opened : nil
   }
 
   private static func openBoxBundle(
-    ephemeralPublicKey: [UInt8],
-    nonce: [UInt8],
-    boxed: [UInt8],
-    secretKey: [UInt8]
-  ) -> [UInt8]? {
-    guard boxed.count >= macBytes else {
-      return nil
-    }
-    var opened = [UInt8](repeating: 0, count: boxed.count - macBytes)
-    let status = opened.withUnsafeMutableBufferPointer { openedBuffer in
-      boxed.withUnsafeBufferPointer { boxedBuffer in
-        nonce.withUnsafeBufferPointer { nonceBuffer in
-          ephemeralPublicKey.withUnsafeBufferPointer { publicKeyBuffer in
-            secretKey.withUnsafeBufferPointer { secretKeyBuffer in
-              guard
-                let openedPointer = openedBuffer.baseAddress,
-                let boxedPointer = boxedBuffer.baseAddress,
-                let noncePointer = nonceBuffer.baseAddress,
-                let publicKeyPointer = publicKeyBuffer.baseAddress,
-                let secretKeyPointer = secretKeyBuffer.baseAddress
-              else {
-                return Int32(-1)
-              }
-              return crypto_box_open_easy(
-                openedPointer,
-                boxedPointer,
-                UInt64(boxed.count),
-                noncePointer,
-                publicKeyPointer,
-                secretKeyPointer
-              )
-            }
+    envelope: Data,
+    boxedLength: Int,
+    secretKey: [UInt8],
+    into opened: inout Data
+  ) -> Int32 {
+    envelope.withUnsafeBytes { envelopeRaw in
+      secretKey.withUnsafeBufferPointer { secretKeyBuffer in
+        opened.withUnsafeMutableBytes { openedRaw in
+          guard
+            let envelopeBase = envelopeRaw.bindMemory(to: UInt8.self).baseAddress,
+            let secretKeyPointer = secretKeyBuffer.baseAddress,
+            let openedPointer = openedRaw.bindMemory(to: UInt8.self).baseAddress
+          else {
+            return Int32(-1)
           }
+          let publicKeyPointer = envelopeBase.advanced(by: envelopeVersionBytes)
+          let noncePointer = publicKeyPointer.advanced(by: publicKeyBytes)
+          let boxedPointer = noncePointer.advanced(by: nonceBytes)
+          return crypto_box_open_easy(
+            openedPointer,
+            boxedPointer,
+            UInt64(boxedLength),
+            noncePointer,
+            publicKeyPointer,
+            secretKeyPointer
+          )
         }
       }
     }
-    return status == 0 ? opened : nil
   }
 }

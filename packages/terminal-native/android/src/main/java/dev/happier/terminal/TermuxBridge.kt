@@ -68,10 +68,10 @@ object TermuxBridge {
     ),
   )
 
-  fun diagnostic(): TermuxBridgeDiagnostic {
+  private val cachedDiagnostic: TermuxBridgeDiagnostic by lazy {
     val blockers = collectBlockers()
     val firstBlocker = blockers.firstOrNull()
-    return TermuxBridgeDiagnostic(
+    TermuxBridgeDiagnostic(
       available = blockers.isEmpty(),
       renderer = "android-termux",
       reason = firstBlocker?.reason ?: "available",
@@ -84,6 +84,13 @@ object TermuxBridge {
       blockers = blockers,
     )
   }
+
+  private val cachedUnavailableDiagnostic: TermuxBridgeDiagnostic? by lazy {
+    val diagnostic = cachedDiagnostic
+    if (diagnostic.available) null else diagnostic
+  }
+
+  fun diagnostic(): TermuxBridgeDiagnostic = cachedDiagnostic
 
   fun availability(): Map<String, Any> {
     val diagnostic = diagnostic()
@@ -414,10 +421,7 @@ object TermuxBridge {
     blockers.add(TermuxBridgeBlocker(reason = reason, detail = detail))
   }
 
-  private fun unavailableDiagnostic(): TermuxBridgeDiagnostic? {
-    val diagnostic = diagnostic()
-    return if (diagnostic.available) null else diagnostic
-  }
+  private fun unavailableDiagnostic(): TermuxBridgeDiagnostic? = cachedUnavailableDiagnostic
 
   private fun rejectUnavailable(diagnostic: TermuxBridgeDiagnostic): TermuxWriteResult {
     return TermuxWriteResult(

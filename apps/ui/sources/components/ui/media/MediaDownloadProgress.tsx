@@ -10,42 +10,35 @@ import {
 } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { getPreferredLanguage, t } from '@/text';
+import { getCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import type { FilePreviewProgress } from './useFilePreviewSource';
 
-let cachedProgressLocale: string | null = null;
-let cachedProgressFormatter: ((value: number) => string) | null = null;
+const PROGRESS_MEGABYTES_FORMAT_OPTIONS: Intl.NumberFormatOptions = Object.freeze({
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+});
 
-function getProgressMegabytesFormatter(locale: string): (value: number) => string {
-  if (cachedProgressFormatter && cachedProgressLocale === locale) {
-    return cachedProgressFormatter;
-  }
-  let format: (value: number) => string;
+function formatProgressMegabytesValue(value: number, locale: string): string {
   try {
-    const numberFormat = new Intl.NumberFormat([locale], {
-      minimumFractionDigits: 1,
-      maximumFractionDigits: 1,
-    });
-    format = (value) => numberFormat.format(value);
+    return getCachedNumberFormatter(locale, PROGRESS_MEGABYTES_FORMAT_OPTIONS).format(value);
   } catch {
-    format = (value) => value.toFixed(1);
+    return value.toFixed(1);
   }
-  cachedProgressLocale = locale;
-  cachedProgressFormatter = format;
-  return format;
 }
 
 /** "2.1" and "8.4" (megabytes, one decimal, the reader's locale) for "2.1 of 8.4 MB". */
 export function formatPreviewProgressMegabytes(
   progress: FilePreviewProgress,
 ): Readonly<{ loaded: string; total: string }> {
-  const format = getProgressMegabytesFormatter(getPreferredLanguage());
+  const locale = getPreferredLanguage();
   const total = Math.max(0, progress.totalBytes);
   return {
-    loaded: format(
+    loaded: formatProgressMegabytesValue(
       Math.min(total, Math.max(0, progress.receivedBytes)) / 1_000_000,
+      locale,
     ),
-    total: format(total / 1_000_000),
+    total: formatProgressMegabytesValue(total / 1_000_000, locale),
   };
 }
 

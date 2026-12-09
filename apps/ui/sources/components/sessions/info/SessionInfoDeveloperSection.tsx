@@ -17,6 +17,13 @@ import { useLocalSetting } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { t } from '@/text';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+
+const THINKING_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+  hour: 'numeric',
+  minute: '2-digit',
+  second: '2-digit',
+});
 import {
   formatPathRelativeToHome,
   type SessionStatus,
@@ -124,7 +131,7 @@ function SessionInfoDeveloperContent(
         title={t('sessionInfo.thinking')}
         detail={
           session.thinking
-            ? `${t('common.yes')} · ${new Date(session.thinkingAt).toLocaleTimeString()}`
+            ? `${t('common.yes')} · ${formatWithCachedDateTimeFormatter(session.thinkingAt, undefined, THINKING_TIME_OPTIONS)}`
             : t('common.no')
         }
         showChevron={false}

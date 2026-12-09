@@ -225,10 +225,8 @@ final class GhosttySurfaceBridge {
   func submitText(_ text: String) -> Bool {
 #if HAPPIER_TERMINAL_NATIVE_HAS_GHOSTTY
     guard !isDisposed, let surface, !text.isEmpty else { return false }
-    let utf8CString = Array(text.utf8CString)
-    utf8CString.withUnsafeBufferPointer { buffer in
-      guard let pointer = buffer.baseAddress, buffer.count > 1 else { return }
-      ghostty_surface_text(surface, pointer, UInt(buffer.count - 1))
+    text.withCString { pointer in
+      ghostty_surface_text(surface, pointer, UInt(text.utf8.count))
     }
     drawIfVisible(surface)
     refreshAccessibilitySummary()
@@ -693,9 +691,7 @@ final class GhosttySurfaceBridge {
 
   private func decodeGhosttyText(_ text: ghostty_text_s) -> String {
     guard let pointer = text.text, text.text_len > 0 else { return "" }
-    let bytes = UnsafeBufferPointer(start: pointer, count: Int(text.text_len)).map {
-      UInt8(bitPattern: $0)
-    }
+    let bytes = UnsafeRawBufferPointer(start: pointer, count: Int(text.text_len)).bindMemory(to: UInt8.self)
     return String(decoding: bytes, as: UTF8.self)
   }
 
@@ -706,9 +702,7 @@ final class GhosttySurfaceBridge {
 
   private static func copyGhosttyString(pointer: UnsafePointer<CChar>?, length: Int) -> String {
     guard let pointer, length > 0 else { return "" }
-    let bytes = UnsafeBufferPointer(start: pointer, count: length).map {
-      UInt8(bitPattern: $0)
-    }
+    let bytes = UnsafeRawBufferPointer(start: pointer, count: length).bindMemory(to: UInt8.self)
     return String(decoding: bytes, as: UTF8.self)
   }
 #endif

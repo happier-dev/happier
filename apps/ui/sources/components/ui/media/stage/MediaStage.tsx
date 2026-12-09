@@ -635,12 +635,13 @@ export function resolveStageStripCellLayout(index: number, current: number, phon
   };
 }
 
-function StripThumb(
+const StripThumb = React.memo(function StripThumb(
   props: Readonly<{
     item: MediaStageItem;
+    index: number;
     selected: boolean;
     enabled: boolean;
-    onPress: () => void;
+    onSelect: (index: number) => void;
     label: string;
     phone: boolean;
   }>,
@@ -652,12 +653,15 @@ function StripThumb(
     enabled: props.enabled && picture && props.item.source.enabled,
     cacheOnly: true,
   });
+  const handlePress = React.useCallback(() => {
+    props.onSelect(props.index);
+  }, [props.index, props.onSelect]);
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={props.label}
       accessibilityState={{ selected: props.selected }}
-      onPress={props.onPress}
+      onPress={handlePress}
       style={[
         stageStyles.thumb,
         props.phone ? (props.selected ? stageStyles.phoneThumbWide : stageStyles.phoneThumb) : null,
@@ -691,10 +695,14 @@ function StripThumb(
       </View>
     </Pressable>
   );
+});
+
+function stageStripKeyExtractor(_item: MediaStageItem, index: number): string {
+  return String(index);
 }
 
 /** Every item remains scrollable; only visible cells observe and decode already held preview bytes. */
-function StageGalleryStrip(props: Readonly<{
+const StageGalleryStrip = React.memo(function StageGalleryStrip(props: Readonly<{
   items: readonly MediaStageItem[];
   index: number;
   enabled: boolean;
@@ -712,7 +720,7 @@ function StageGalleryStrip(props: Readonly<{
   React.useEffect(() => { list.current?.scrollToIndex({ index: props.index, viewPosition: 0.5, animated: false }); }, [props.index]);
   const extraData = React.useMemo(() => ({ index: props.index, enabled: props.enabled, visible }), [props.index, props.enabled, visible]);
   const stride = STRIP_THUMB_SIZE + theme.space.s4;
-  const { phone, index: current } = props;
+  const { phone, index: current, onSelect } = props;
   const phoneInset = phone ? Math.max(0, (props.width - PHONE_WIDE_STRIDE) / 2) : 0;
   // The first open lands the current cell in the middle (lab ST1p): its centred offset once the strip has laid out.
   const placed = React.useRef(false);
@@ -721,6 +729,32 @@ function StageGalleryStrip(props: Readonly<{
     placed.current = true;
     list.current?.scrollToOffset({ offset: PHONE_NARROW_STRIDE * current, animated: false });
   }, [current, phone]);
+  const getItemLayout = React.useCallback(
+    (_items: ArrayLike<MediaStageItem> | null | undefined, index: number) => ({
+      ...resolveStageStripCellLayout(index, current, phone, stride, phoneInset),
+      index,
+    }),
+    [current, phone, phoneInset, stride],
+  );
+  const phoneSpacer = React.useMemo(
+    () => (phone ? <View style={{ width: phoneInset }} /> : undefined),
+    [phone, phoneInset],
+  );
+  const listStyle = React.useMemo(() => ({ maxWidth: props.width }), [props.width]);
+  const renderItem = React.useCallback(
+    ({ item, index }: { item: MediaStageItem; index: number }) => (
+      <StripThumb
+        item={item}
+        index={index}
+        selected={index === current}
+        enabled={props.enabled && visible.has(index)}
+        label={item.title}
+        phone={phone}
+        onSelect={onSelect}
+      />
+    ),
+    [current, onSelect, phone, props.enabled, visible],
+  );
   return <FlatList
     ref={list}
     testID="media-stage-gallery"
@@ -729,20 +763,20 @@ function StageGalleryStrip(props: Readonly<{
     extraData={extraData}
     initialScrollIndex={props.index}
     initialNumToRender={Math.max(1, Math.ceil(props.width / (phone ? PHONE_NARROW_STRIDE : stride)))}
-    getItemLayout={(_items, index) => ({ ...resolveStageStripCellLayout(index, current, phone, stride, phoneInset), index })}
+    getItemLayout={getItemLayout}
     // A phone keeps the current cell centred at either end too (lab pr974 ST1p): half the strip of room before and after.
-    {...(phone ? { ListHeaderComponent: <View style={{ width: phoneInset }} />, ListFooterComponent: <View style={{ width: phoneInset }} /> } : {})}
-    keyExtractor={(_item, index) => String(index)}
+    ListHeaderComponent={phoneSpacer}
+    ListFooterComponent={phoneSpacer}
+    keyExtractor={stageStripKeyExtractor}
     onViewableItemsChanged={onViewableItemsChanged}
     onContentSizeChange={placeCurrent}
-    style={{ maxWidth: props.width }}
+    style={listStyle}
     contentContainerStyle={phone ? stageStyles.phoneStripRow : stageStyles.stripRow}
     accessibilityRole="tablist"
     accessibilityLabel={t('files.viewer.stageGallery', { count: props.items.length })}
-    renderItem={({ item, index }) => <StripThumb item={item} selected={index === props.index}
-      enabled={props.enabled && visible.has(index)} label={item.title} phone={phone} onPress={() => props.onSelect(index)} />}
+    renderItem={renderItem}
   />;
-}
+});
 
 /**
  * The Media stage (P2 §3.4, lab files MS1): one full-screen layer for every image, SVG, PDF and video.

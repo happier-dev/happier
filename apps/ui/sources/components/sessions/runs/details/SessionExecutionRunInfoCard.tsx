@@ -30,6 +30,12 @@ import type { AgentType } from '@/sync/domains/models/modelOptions';
 import { getPermissionModeLabelForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
 import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import { t } from '@/text';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+
+const RUN_CLOCK_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+    hour: '2-digit',
+    minute: '2-digit',
+});
 
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -96,7 +102,7 @@ function formatElapsed(totalSeconds: number): string {
 }
 
 function formatClockTime(ms: number): string {
-    return new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+    return formatWithCachedDateTimeFormatter(ms, undefined, RUN_CLOCK_TIME_OPTIONS);
 }
 
 /** The running time, ticking in its own leaf so the header around it never re-renders per second. */

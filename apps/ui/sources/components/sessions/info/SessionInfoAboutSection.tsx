@@ -24,6 +24,7 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import { listPendingSessionRequests } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { useAiLaunchProfilesForLegacyUi } from '@/sync/store/useAiLaunchProfiles';
 import { t } from '@/text';
+import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
 import {
   formatOSPlatform,
@@ -88,7 +89,7 @@ export const SessionInfoAboutSection = React.memo(
       React.useState(false);
     const mono = styles.mono;
     const formatDate = (timestamp: number) =>
-      new Date(timestamp).toLocaleString();
+      formatWithCachedDateTimeFormatter(timestamp);
 
     const profileLabel = React.useMemo(() => {
       const profileId = metadata?.profileId;
@@ -322,7 +323,7 @@ export const SessionInfoAboutSection = React.memo(
       node: (
         <Item
           title={t('sessionInfo.sequence')}
-          detail={session.seq.toLocaleString()}
+          detail={formatWithCachedNumberFormatter(session.seq)}
           showChevron={false}
         />
       ),
@@ -425,7 +426,7 @@ export const SessionInfoAboutSection = React.memo(
           node: (
             <Item
               title={t('sessionInfo.pendingRequests')}
-              detail={pendingRequestCount.toLocaleString()}
+              detail={formatWithCachedNumberFormatter(pendingRequestCount)}
               showChevron={false}
             />
           ),

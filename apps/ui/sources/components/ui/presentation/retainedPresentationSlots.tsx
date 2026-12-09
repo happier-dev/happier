@@ -417,7 +417,7 @@ function RetainedPresentationPortalSlot({ entry, origin }: Readonly<{ entry: Ret
             { translateX: x ? x.value - anchorX : 0 },
             { translateY: y ? y.value - anchorY : 0 },
         ],
-    }));
+    }), [anchorX, anchorY, chromeHeight, height, width, x, y]);
     return <Animated.View
         testID={`browser-presentation-portal-slot-${entry.slotId}`}
         {...resolvePaneUnderlayAccessibilityProps(!visible, Platform.OS === 'web')}

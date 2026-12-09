@@ -6,6 +6,13 @@ import { Typography } from '@/constants/Typography';
 import type { ScmProjectOperationLogEntry } from '@/sync/runtime/orchestration/projectManager';
 import { t } from '@/text';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+
+const OPERATION_LOG_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+});
 
 type SourceControlOperationsLogSectionProps = Readonly<{
     theme: any;
@@ -103,7 +110,7 @@ export function SourceControlOperationsLogSection(props: SourceControlOperations
                             </View>
                         </View>
                         <Text style={{ ...Typography.variant('micro'), color: theme.colors.text.secondary, marginTop: theme.space.s2,  }}>
-                            {new Date(entry.timestamp).toLocaleTimeString()}
+                            {formatWithCachedDateTimeFormatter(entry.timestamp, undefined, OPERATION_LOG_TIME_OPTIONS)}
                             {entry.detail ? ` · ${entry.detail}` : ''}
                         </Text>
                     </View>
