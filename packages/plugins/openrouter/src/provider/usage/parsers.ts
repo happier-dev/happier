@@ -20,7 +20,8 @@ function amount(value: unknown): number | null {
   return value;
 }
 function meter(meterId: string, label: string, used: number | null, extra: Partial<UsageMeter> = {}): UsageMeter {
-  return { meterId, label, used, unit: 'usd', status: 'ok', source: 'provider_api', confidence: 'exact', ...extra };
+  return { meterId, label, used, limit: null, unit: 'usd', utilizationPct: null, resetsAt: null,
+    status: 'ok', source: 'provider_api', confidence: 'exact', ...extra };
 }
 
 /** `/api/v1/key` describes this inference key, never the Account's credit balance. Its meters carry no
@@ -46,6 +47,5 @@ export const parseOpenRouterCredits: ProviderUsageParser = (body) => {
   const total = amount(data.total_credits);
   const used = amount(data.total_usage);
   if (total === null || used === null) throw new TypeError('OpenRouter credits require purchased and used totals');
-  // Purchased credits establish the balance, not an Account spending cap.
-  return { meters: [meter('account-credits', 'Credits', used, { remaining: total - used, limitScope: 'account' })] };
+  return { meters: [], accountCredits: { used, remaining: total - used } };
 };

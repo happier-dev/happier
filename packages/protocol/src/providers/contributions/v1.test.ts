@@ -2,11 +2,24 @@ import { describe, expect, it } from 'vitest';
 
 import {
   ProviderContributionV1Schema,
+  ProviderUsageParseResultV1Schema,
   createProviderManagedRuntimeDeclarationEqualityKeyV1,
   resolveProviderManagedRuntimeDeclarationV1,
   resolveProviderManagedRuntimeFromContributionV1,
 } from './v1.js';
 import * as gatewayContributions from '../gatewayContributionsV1.js';
+
+describe('ProviderUsageParseResultV1Schema', () => {
+  it('projects observed Account credits into the common usage meter with no spending cap', () => {
+    expect(ProviderUsageParseResultV1Schema.parse({ meters: [], accountCredits: { remaining: -0.5 } })).toEqual({
+      meters: [{ meterId: 'account-credits', label: 'Credits', used: null, remaining: -0.5, limit: null,
+        unit: 'usd', currency: 'USD', limitScope: 'account', source: 'provider_api', confidence: 'exact', status: 'ok',
+        utilizationPct: null, resetsAt: null, details: {} }],
+    });
+    expect(ProviderUsageParseResultV1Schema.parse({ meters: [], accountCredits: { used: 12, remaining: -2 } }).meters[0])
+      .toMatchObject({ used: 12, remaining: -2, limit: null });
+  });
+});
 
 const unknownCapabilities = {
   streaming: 'unknown',

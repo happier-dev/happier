@@ -252,11 +252,11 @@ describe('declared Provider usage authorization', () => {
       parsers: { activationOccurrenceId: 'activation', isCurrent: () => true,
         parsersByFormat: { 'example-balance': body => {
           if (!body || typeof body !== 'object' || !('balance' in body) || body.balance !== 0) throw new Error('Unexpected balance');
-          return { meters: [{ meterId: 'balance', label: 'Balance', unit: 'usd', remaining: body.balance, status: 'ok' }] };
+          return { meters: [], accountCredits: { remaining: body.balance } };
         } } },
     });
     await expect(refresh()).resolves.toMatchObject({ status: 'success', sources: [{ status: 'ok',
-      snapshot: { meters: [{ remaining: 0, used: null, limit: null, currency: 'USD' }] } }] });
+      snapshot: { meters: [{ meterId: 'account-credits', remaining: 0, used: null, limit: null, currency: 'USD' }] } }] });
     redirected = true;
     await expect(refresh()).resolves.toMatchObject({ status: 'success', sources: [{ status: 'error',
       error: { code: 'provider_probe_response_invalid' } }] });

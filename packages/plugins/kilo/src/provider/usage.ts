@@ -8,6 +8,5 @@ export const parseKiloProfileBalance: ProviderUsageParser = (body) => {
   const balance: unknown = Reflect.get(body, 'balance');
   if (balance == null) return { meters: [] };
   if (typeof balance !== 'number' || !Number.isFinite(balance)) throw new TypeError('Invalid Kilo credit balance');
-  return { meters: [{ meterId: 'account-credits', label: 'Credits', remaining: balance,
-    unit: 'usd', limitScope: 'account', source: 'provider_api', confidence: 'exact', status: 'ok' }] };
+  return { meters: [], accountCredits: { remaining: balance } };
 };

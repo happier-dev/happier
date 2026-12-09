@@ -604,13 +604,17 @@ export const ProviderUsageSourceV1Schema = lazyZodSchema(() => z.strictObject({
     'Billing header forwarding requires an explicit origin'))),
 }));
 export type ProviderUsageSourceV1 = z.infer<typeof ProviderUsageSourceV1Schema>;
-export const ProviderUsageParseResultV1Schema = lazyZodSchema(() => {
-  const { used, limit, utilizationPct, resetsAt } = ConnectedServiceQuotaMeterV1Schema.shape;
-  return z.strictObject({ meters: z.array(z.safeExtend(ConnectedServiceQuotaMeterV1Schema, {
-    used: z._default(used, null), limit: z._default(limit, null),
-    utilizationPct: z._default(utilizationPct, null), resetsAt: z._default(resetsAt, null),
-  })) });
-});
+export const ProviderUsageParseResultV1Schema = lazyZodSchema(() => z.pipe(z.strictObject({
+  meters: z.array(ConnectedServiceQuotaMeterV1Schema),
+  /** Observed dollar amounts. Purchased credits are a balance, not a spending limit. */
+  accountCredits: z.optional(z.strictObject({ used: z.optional(z.number()), remaining: z.number() })),
+}), z.transform(({ meters, accountCredits }) => ({
+  meters: accountCredits === undefined ? meters : [...meters, ConnectedServiceQuotaMeterV1Schema.parse({
+    meterId: 'account-credits', label: 'Credits', used: accountCredits.used ?? null, remaining: accountCredits.remaining,
+    limit: null, utilizationPct: null, resetsAt: null,
+    unit: 'usd', limitScope: 'account', source: 'provider_api', confidence: 'exact', status: 'ok',
+  })],
+}))));
 export type ProviderUsageParseResultV1 = z.infer<typeof ProviderUsageParseResultV1Schema>;
 export type ProviderUsageParseResultInputV1 = z.input<typeof ProviderUsageParseResultV1Schema>;
 
