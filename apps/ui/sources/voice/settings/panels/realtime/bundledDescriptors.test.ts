@@ -259,17 +259,21 @@ describe('bundled realtime provider settings projection', () => {
       if (legacyProviderId === 'happier.voice.openai/realtime-openai' || legacyProviderId === 'happier.voice.xai/realtime-grok') {
         expect(readPrivacyDisclosure(providerSettings)).toMatchObject({
           key: legacyProviderId === 'happier.voice.openai/realtime-openai'
-            ? 'settingsVoice.realtimeProviders.openai.privacyDisclosure'
+            ? 'settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure'
             : 'settingsVoice.realtimeProviders.xai.privacyDisclosure',
         });
-        const disclosure = readPrivacyDisclosureFallback(providerSettings);
-        expect(disclosure).toMatch(/audio/iu);
-        expect(disclosure).toMatch(/context/iu);
-        expect(disclosure).toMatch(/client-tool definitions/iu);
-        expect(disclosure).toMatch(/delegated results/iu);
-        expect(disclosure).toMatch(/server and relay do not carry live audio/iu);
-        expect(disclosure).toMatch(/may retain/iu);
-        expect(disclosure).toMatch(/context-sharing controls are separate/iu);
+        // OpenAI's BYO/custom and hosted disclosures are covered by its manifest tests.
+        // The shared descriptor contract must not pin the retired combined-provider prose.
+        if (legacyProviderId === 'happier.voice.xai/realtime-grok') {
+          const disclosure = readPrivacyDisclosureFallback(providerSettings);
+          expect(disclosure).toMatch(/audio/iu);
+          expect(disclosure).toMatch(/context/iu);
+          expect(disclosure).toMatch(/client-tool definitions/iu);
+          expect(disclosure).toMatch(/delegated results/iu);
+          expect(disclosure).toMatch(/server and relay do not carry live audio/iu);
+          expect(disclosure).toMatch(/may retain/iu);
+          expect(disclosure).toMatch(/context-sharing controls are separate/iu);
+        }
         expect(providerSettings).not.toHaveProperty('defaultConfig.mode');
         expect(isRecord(providerSettings)
           && typeof providerSettings.parseConfig === 'function'
@@ -290,9 +294,7 @@ describe('bundled realtime provider settings projection', () => {
       expect(validateRealtimeDescriptorAgainstDeclaration(
         descriptor!,
         providerSettings.fields,
-        legacyProviderId === 'happier.voice.elevenlabs/realtime-elevenlabs'
-          ? ['billingMode']
-          : [],
+        registryEntry?.selectionOptions?.flatMap((option) => Object.keys(option.configPatch ?? {})) ?? [],
       )).toEqual([]);
       if (legacyProviderId === 'happier.voice.xai/realtime-grok') {
         const driftedFields = providerSettings.fields.map((field) => field.id === 'outputSpeed'
