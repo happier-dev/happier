@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 
+import { createSessionHostHomeFeatures, readSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
+
 import {
     createSessionSyncPendingInputServerContractController,
     resolveMachineSessionInputAdmissionCapability,
@@ -118,25 +120,40 @@ describe('Session server capability detection', () => {
         });
     });
 
-    it('reads the bound Home feature owner on a connected Session and follows its changes without HTTP', async () => {
-        const before = { status: 'ready' as const, features: FeaturesResponseSchema.parse(currentFeatures({
+    it('retains the connected Session’s last observed Home features across context exit and publication loss', async () => {
+        const serverUrl = 'https://server.example';
+        const serverId = 'home';
+        const host = createSessionHostHomeFeatures();
+        const attachment = new AbortController();
+        const publish = host.hold(serverId, attachment.signal);
+        const before = FeaturesResponseSchema.parse(currentFeatures({
             runtimeActivity: { protocolVersion: 2 },
             pendingInput: { protocolVersion: 1 },
-        })) };
-        const after = { status: 'ready' as const, features: FeaturesResponseSchema.parse(currentFeatures({})) };
-        let observed = before;
+        }));
+        const after = FeaturesResponseSchema.parse(currentFeatures({}));
         const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse(currentFeatures({})));
         const controller = createSessionSyncPendingInputServerContractController({
-            serverUrl: 'https://server.example', token: 'token', fetchImpl,
-            readHomeFeaturesSnapshot: () => observed,
+            serverUrl, token: 'token', fetchImpl,
+            readHomeFeaturesSnapshot: () => readSessionHostHomeFeatures(serverUrl),
         });
         const socket = createSocket();
-        await expect(controller.resolve({ sessionConnectionEpoch: 1, socket, machineId: 'machine' }))
+        const probe = { sessionConnectionEpoch: 1, socket, machineId: 'machine' };
+
+        publish(before);
+        await expect(host.run(serverId, serverUrl, () => controller.resolve(probe)))
             .resolves.toMatchObject({ runtimeActivity: 'v2', pendingInput: 'v1' });
-        expect(controller.getServerFeaturesSnapshot()).toBe(before);
-        observed = after;
-        expect(controller.getServerFeaturesSnapshot()).toBe(after);
+        expect(controller.getServerFeaturesSnapshot()).toMatchObject({ status: 'ready', features: before });
+
+        host.run(serverId, serverUrl, () => {
+            publish(after);
+            expect(controller.getServerFeaturesSnapshot()).toMatchObject({ status: 'ready', features: after });
+            publish(null);
+            expect(controller.getServerFeaturesSnapshot()).toMatchObject({ status: 'ready', features: after });
+        });
+        attachment.abort();
+        expect(controller.getServerFeaturesSnapshot()).toMatchObject({ status: 'ready', features: after });
         expect(fetchImpl).not.toHaveBeenCalled();
+
         socket.connected = false;
         expect(controller.getServerFeaturesSnapshot()).toBeUndefined();
     });

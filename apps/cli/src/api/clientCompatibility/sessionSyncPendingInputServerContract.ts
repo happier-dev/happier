@@ -184,7 +184,8 @@ export function createSessionSyncPendingInputServerContractController(options: R
             if (!isCurrent(attempt) || probe.socket.connected !== true) {
                 return answer(probe, INDETERMINATE);
             }
-            if (!published) attempt.serverFeaturesSnapshot = snapshot;
+            // The host publication can go away while this Session connection is still live.
+            attempt.serverFeaturesSnapshot = snapshot;
             if (
                 snapshot.status === 'error'
                 && (snapshot.httpStatus === 401 || snapshot.httpStatus === 403)
@@ -206,9 +207,10 @@ export function createSessionSyncPendingInputServerContractController(options: R
     return {
         /** Reuse the exact connection's Home observation for Session Action policy. */
         getServerFeaturesSnapshot(): CliServerFeaturesSnapshot | undefined {
-            return active?.socket.connected === true
-                ? options.readHomeFeaturesSnapshot?.() ?? active.serverFeaturesSnapshot
-                : undefined;
+            if (active?.socket.connected !== true) return undefined;
+            const published = options.readHomeFeaturesSnapshot?.();
+            if (published) active.serverFeaturesSnapshot = published;
+            return active.serverFeaturesSnapshot;
         },
         resolve(probe: EpochProbe): Promise<SessionSyncPendingInputServerContractResult> {
             if (!probe.machineId?.trim() || probe.socket.connected !== true) {
