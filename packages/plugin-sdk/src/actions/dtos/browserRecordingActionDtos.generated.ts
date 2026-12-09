@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
-import type { ActionDtoShape_18d82ea2481c929f, ActionDtoShape_4f76d3592fc024c4, ActionDtoShape_69c1494586a3f64f, ActionDtoShape_a8140c9a8f04c694, ActionDtoShape_d2fd43c9cdda0ffc, ActionDtoShape_de882e3590ebe7bc, ActionDtoShape_f7c802bc8bcea2f3 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_18d82ea2481c929f, ActionDtoShape_4f76d3592fc024c4, ActionDtoShape_abc59d3f915626d4, ActionDtoShape_cac12c6102e48e81, ActionDtoShape_d2fd43c9cdda0ffc, ActionDtoShape_de882e3590ebe7bc, ActionDtoShape_f7c802bc8bcea2f3 } from './pluginActionDtoShapes.generated.js';
 
 export type BrowserRecordingActionInputById = {
     readonly "browser.recording.start": {
@@ -10,7 +10,7 @@ export type BrowserRecordingActionInputById = {
         viewId: string;
         profileId: string;
         targetKind: 'externalUrl' | 'hostedPluginWeb' | 'localServicePreview' | 'simulatorPreview' | 'streamedBrowser';
-        adapterKind: 'chromiumSidecar' | 'externalUrl' | 'hostedPlugin' | 'localPreview' | 'simulatorPreview' | 'streamedBrowserSurface';
+        adapterKind: 'chromiumSidecar' | 'externalUrl' | 'hostedPlugin' | 'localPreview' | 'simulatorPreview' | 'streamedBrowserSurface' | 'userBrowserExtension';
         renderEngineKind: 'desktopWebView' | 'electronWebContentsView' | 'nativeWebView' | 'streamedSurface' | 'unavailable' | 'webIframe';
         captureKind: 'cdpScreencast' | 'mediaRecorder' | 'nativeViewCapture' | 'streamFrameCapture' | 'unavailable' | 'webContentsCapture';
         fidelity: 'cdp' | 'injectedPage' | 'nativeCallback' | 'previewProxy' | 'streamFrame' | 'unavailable';
@@ -53,23 +53,23 @@ export type BrowserRecordingActionInputById = {
 export type BrowserRecordingActionResultById = {
     readonly "browser.recording.start": {
         status: 'started';
-        recording: ActionDtoShape_69c1494586a3f64f;
+        recording: ActionDtoShape_abc59d3f915626d4;
     } | ActionDtoShape_f7c802bc8bcea2f3;
     readonly "browser.recording.stop": {
         status: 'failed';
-        recording: ActionDtoShape_69c1494586a3f64f;
+        recording: ActionDtoShape_abc59d3f915626d4;
         reason: 'capture_failed' | 'capture_unavailable' | 'expired' | 'logout' | 'media_persistence_failed' | 'permission_denied' | 'policy_revoked' | 'retention_limit' | 'session_closed' | 'unsupported' | 'user_canceled' | 'user_discarded' | 'user_stopped';
         failureCause?: ActionFailureCauseV1 | undefined;
         requestId?: string | undefined;
         saveFailure?: 'transcript_attach_failed' | 'workspace_write_failed' | undefined;
     } | {
         status: 'finalized';
-        recording: ActionDtoShape_69c1494586a3f64f;
+        recording: ActionDtoShape_abc59d3f915626d4;
     } | ActionDtoShape_f7c802bc8bcea2f3;
-    readonly "browser.recording.cancel": ActionDtoShape_a8140c9a8f04c694;
-    readonly "browser.recording.status": null | ActionDtoShape_69c1494586a3f64f;
-    readonly "browser.recording.listForView": ActionDtoShape_69c1494586a3f64f[];
-    readonly "browser.recording.discard": ActionDtoShape_a8140c9a8f04c694;
+    readonly "browser.recording.cancel": ActionDtoShape_cac12c6102e48e81;
+    readonly "browser.recording.status": null | ActionDtoShape_abc59d3f915626d4;
+    readonly "browser.recording.listForView": ActionDtoShape_abc59d3f915626d4[];
+    readonly "browser.recording.discard": ActionDtoShape_cac12c6102e48e81;
     readonly "browser.recording.cleanupExpired": ActionDtoShape_18d82ea2481c929f;
     readonly "browser.recording.attachToComposer": {
         ok: true;

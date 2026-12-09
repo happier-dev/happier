@@ -2504,6 +2504,8 @@ model Discussion {
     /// Indexed projection of the canonical Session anchor for pre-page queries.
     /// No FK: deleting the source preserves the Discussion and unavailable link.
     anchorSessionId            String?
+    /// The reviewed Artifact is a history locator and grants no Discussion access.
+    publicReviewArtifactId     String?
     creationLocalId            String
     creationEqualityEvidenceV1 Json
     createdByAccountId         String?
@@ -2527,6 +2529,7 @@ model Discussion {
     ownerAccount               Account  @relation("DiscussionOwner", fields: [ownerAccountId], references: [id], onDelete: Cascade)
     createdByAccount           Account? @relation("DiscussionCreator", fields: [createdByAccountId], references: [id], onDelete: SetNull)
     messages                   DiscussionMessage[]
+    publicReviewShare          PublicSessionShare?
     readStates                 DiscussionReadState[]
     grants DiscussionGrant[]
     keyEnvelopes               DiscussionKeyEnvelope[]
@@ -2537,6 +2540,7 @@ model Discussion {
     @@unique([createdByAccountId, creationLocalId])
     @@index([ownerAccountId, archivedAt, lastMessageAt, id])
     @@index([anchorSessionId, archivedAt, lastMessageAt])
+    @@index([ownerAccountId, publicReviewArtifactId, id], map: "Discussion_publicReviewArtifact_idx")
 }
 
 /// One immutable authored human message. `producerV1` is null for a direct
@@ -2556,6 +2560,10 @@ model DiscussionMessage {
     /// C5-owned decision output; null means this message has no proposal disposition.
     docEditProposalDispositionV1 Json?
     content                   Json
+    publicReviewGuestHash     String?
+    publicReviewReplyGuestHash String?
+    publicReviewEmail         Json?
+    publicReviewHidden        Boolean @default(false)
     createdAt                 DateTime @default(now())
 
     discussion                Discussion @relation(fields: [discussionId], references: [id], onDelete: Cascade)
@@ -5852,8 +5860,23 @@ model PublicSessionShare {
     networkOff        Boolean                   @default(false)
     createdAt         DateTime                  @default(now())
     updatedAt         DateTime                  @updatedAt
+    commentMode       String                    @default("off")
+    commentVisibility String                    @default("own_and_replies")
+    reviewDiscussionId String? @unique
+    reviewDiscussion Discussion? @relation(fields: [reviewDiscussionId], references: [id], onDelete: SetNull)
+    sealedDiscussionKey Bytes?
     accessLogs        PublicShareAccessLog[]
+    guestGrants       PublicShareGuestGrant[]
 
+}
+
+/// Browser continuation outlives the independently retained access audit.
+model PublicShareGuestGrant {
+    publicShareId   String
+    publicShare     PublicSessionShare @relation(fields: [publicShareId], references: [id], onDelete: Cascade)
+    guestSecretHash String
+
+    @@id([publicShareId, guestSecretHash])
 }
 
 /// Access log for public session shares

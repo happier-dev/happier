@@ -102,10 +102,23 @@ export type DiscussionExternalSourceV1 = z.infer<typeof DiscussionExternalSource
  * The authored human document must contain meaningful parts. Adjacent empty text
  * runs are rejected so clients agree about visible content and retry equality.
  */
+export const DiscussionPublicReviewPinV1Schema = lazyZodSchema(() => z.strictObject({
+  frameId: z.string().check(z.minLength(1)),
+  nodeId: z.string().check(z.minLength(1)),
+  x: z.number().check(z.minimum(0), z.maximum(1)),
+  y: z.number().check(z.minimum(0), z.maximum(1)),
+}));
+
+export const DiscussionPublicReviewDisplayV1Schema = lazyZodSchema(() => z.strictObject({
+  name: nfcString().check(z.trim(), z.minLength(1)),
+  pin: z.optional(DiscussionPublicReviewPinV1Schema),
+}));
+
 export const DiscussionTextMessageContentV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   parts: z.array(DiscussionMessagePartV1Schema).check(z.minLength(1)),
   externalSource: z.optional(DiscussionExternalSourceV1Schema),
+  publicReview: z.optional(DiscussionPublicReviewDisplayV1Schema),
 }).check(z.superRefine((value, context) => {
   let hasMeaningfulPart = false;
   for (let index = 0; index < value.parts.length; index += 1) {
@@ -252,6 +265,7 @@ export const DiscussionWorkflowProducerV1Schema = lazyZodSchema(() => z.strictOb
 export type DiscussionWorkflowProducerV1 = z.infer<typeof DiscussionWorkflowProducerV1Schema>;
 export const DiscussionProducerV1Schema = lazyZodSchema(() => z.union([
   DiscussionAgentProducerV1Schema, DiscussionWorkflowProducerV1Schema,
+  z.strictObject({ v: z.literal(1), kind: z.literal('public_share_guest'), shareId: DiscussionIdSchema }),
 ]));
 export type DiscussionProducerV1 = z.infer<typeof DiscussionProducerV1Schema>;
 export const DiscussionProducerV1StoredSchema = createStoredReadSchema(DiscussionProducerV1Schema);

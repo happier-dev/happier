@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue, PluginJsonValueV2 } from '../../identity.js';
-import type { ActionDtoShape_00862a2afd61ff5b, ActionDtoShape_01939cfe953d4209, ActionDtoShape_02624da24d33c4d6, ActionDtoShape_0269b4fb99fe078f, ActionDtoShape_03d19e54a2d72af4, ActionDtoShape_040dfd5c1ae1db7f, ActionDtoShape_04e536c90e20a18a, ActionDtoShape_04e86c96f4945487, ActionDtoShape_0518bffd905df88e, ActionDtoShape_066fbdf66c0e153d, ActionDtoShape_07520d0073550047, ActionDtoShape_07cc9726df8ca435, ActionDtoShape_084805b2c301af35, ActionDtoShape_087fb9eaeed7e1bf, ActionDtoShape_09711a431edf174c, ActionDtoShape_09711cecb89ef9b4, ActionDtoShape_09e5eb1d513e044e, ActionDtoShape_0a92e45da6585865, ActionDtoShape_0aa84ebebb195e83, ActionDtoShape_0ab369cf0f150183, ActionDtoShape_0b0f17eaf9db19af, ActionDtoShape_0b3cb8a4a25f79af, ActionDtoShape_0eba9cdce4f22d1a, ActionDtoShape_116442a806287e56, ActionDtoShape_14ca56260a37297b, ActionDtoShape_14ebf96cff2efd0c, ActionDtoShape_15aa7888aa13c72b, ActionDtoShape_161712a45994bb6d, ActionDtoShape_167e9294bcd25a18, ActionDtoShape_1a444f8d7ab5279e, ActionDtoShape_1cd782eb72bb7696, ActionDtoShape_1eb71fe3d50135eb, ActionDtoShape_21583f7362cf6a1f, ActionDtoShape_21dd506897b78951, ActionDtoShape_2402f203e473da75, ActionDtoShape_289bed48b9265fbc, ActionDtoShape_28f94e9cc0e148f9, ActionDtoShape_2d8610538ed73d90, ActionDtoShape_2ddfd8f8576901e0, ActionDtoShape_2e8e03f2cf92ca84, ActionDtoShape_2f72d48a2e4514d6, ActionDtoShape_308f67d565b7ffee, ActionDtoShape_30fd59b31927f721, ActionDtoShape_332d7bf5230aed05, ActionDtoShape_3c1d0c135b3ef50e, ActionDtoShape_3c74005964e26bfb, ActionDtoShape_3cf3c2c1f594860e, ActionDtoShape_3d421b8f01ed9ca7, ActionDtoShape_3fb95fa13dec5af5, ActionDtoShape_4107251dae1fc5c3, ActionDtoShape_43d152671a3af690, ActionDtoShape_4446e4650015a259, ActionDtoShape_44730498494303ae, ActionDtoShape_448cea833bc8a3a8, ActionDtoShape_45376f43771440d8, ActionDtoShape_471bb39b38d58a86, ActionDtoShape_4ad63c68ada73c49, ActionDtoShape_4e5d879adecaf759, ActionDtoShape_5087de9a360703a2, ActionDtoShape_51c3ec55cbf8b41a, ActionDtoShape_52807e1ada1eaa02, ActionDtoShape_52a84a02529948b0, ActionDtoShape_53afa432fa993827, ActionDtoShape_54a00f4925a8002f, ActionDtoShape_555ab6ff29c2cf9e, ActionDtoShape_55bcf158ac62c87e, ActionDtoShape_5615d75e8fc97168, ActionDtoShape_58923060484088e1, ActionDtoShape_593512848e0711ae, ActionDtoShape_5e22a1995f03822f, ActionDtoShape_5f74c719edb0c4af, ActionDtoShape_6059ad86bba12f0a, ActionDtoShape_627c596a8b055992, ActionDtoShape_62d08369e0ee0023, ActionDtoShape_67775ec1884bb01f, ActionDtoShape_68668dea06b25b83, ActionDtoShape_6ab95c9fdd88ec7a, ActionDtoShape_6bb62665c7f1a070, ActionDtoShape_6befaf21ec83ae09, ActionDtoShape_6f874c63a56e725b, ActionDtoShape_714f67d4926d3afd, ActionDtoShape_738d1177ad25b6e3, ActionDtoShape_74fe36a3651763f1, ActionDtoShape_75ac923dfecd7fd9, ActionDtoShape_75fedb7c38ebbb75, ActionDtoShape_78b6708c1ba38bbe, ActionDtoShape_7ad373cd8db159f2, ActionDtoShape_7c6b275c1060ae1e, ActionDtoShape_7d3d69d4fafb7e82, ActionDtoShape_7e18e88b56664f77, ActionDtoShape_7ef0a48c40fc1903, ActionDtoShape_8035dc17c605f786, ActionDtoShape_87708dc2213d24ce, ActionDtoShape_881d5012b6a4fb1d, ActionDtoShape_8918e5ead66199db, ActionDtoShape_8ac0191ccc2a24e4, ActionDtoShape_8c050b82b3d31dad, ActionDtoShape_8dafb4cd7d7cbe2b, ActionDtoShape_8f3cd8f11f18635b, ActionDtoShape_90709eeea7dcf513, ActionDtoShape_940fc17e6cfa5b93, ActionDtoShape_9592fe7e6f14051a, ActionDtoShape_95d8d4833c8d2858, ActionDtoShape_968a7793d24a089b, ActionDtoShape_96f270b0b8b7080b, ActionDtoShape_97e22de1bbbe3102, ActionDtoShape_98d118f997de1207, ActionDtoShape_9a3545bdf0c5078f, ActionDtoShape_9d194e96c5e29d50, ActionDtoShape_9e7f96b60dd56783, ActionDtoShape_9f638596a0b3752d, ActionDtoShape_a07501417e39a56c, ActionDtoShape_a268b8ddad7f1999, ActionDtoShape_a581fee2134d431c, ActionDtoShape_a64e14e21990e6ca, ActionDtoShape_a71e1a2b7e464f01, ActionDtoShape_ab1528dee2c8ed87, ActionDtoShape_ab5f35e2b9f5a521, ActionDtoShape_ab672d1839ced919, ActionDtoShape_abab25127a501f0b, ActionDtoShape_abc338a08e2ec727, ActionDtoShape_abee98aa8af30502, ActionDtoShape_ac8d17a24b868897, ActionDtoShape_aea9d52e7a3798a2, ActionDtoShape_b34b8ab8a9a54231, ActionDtoShape_b3b8ad02bf452bbd, ActionDtoShape_b502a561b38b57a2, ActionDtoShape_b54a7c48fe2c891e, ActionDtoShape_b6248636b6f618bc, ActionDtoShape_b739ae955769b80b, ActionDtoShape_b7e324477561d12f, ActionDtoShape_bc923c82b8af4725, ActionDtoShape_bddb9c4d91b44bc2, ActionDtoShape_beea9a08a1d1e054, ActionDtoShape_bf2a7cb5b4667f38, ActionDtoShape_c03385d299739cf5, ActionDtoShape_c1d934f3ac4e69d6, ActionDtoShape_c1f10c3728210b5a, ActionDtoShape_c2fc2f600fb1b58d, ActionDtoShape_c3dae00059d8ebe3, ActionDtoShape_c60d1346820725c8, ActionDtoShape_ced0351403049665, ActionDtoShape_d0786331d588924f, ActionDtoShape_d3b5172a21f57b9c, ActionDtoShape_d3e982138563fb31, ActionDtoShape_d4dc6653c43a9ca5, ActionDtoShape_da684a12beaf534f, ActionDtoShape_db56273a922b0fe4, ActionDtoShape_db8fd72361457d50, ActionDtoShape_dc8384f9bb180446, ActionDtoShape_dc8761f05e07d16c, ActionDtoShape_dd96a4bf6bb17c11, ActionDtoShape_dda39939160e3c48, ActionDtoShape_de4350d3550d9825, ActionDtoShape_de50d255fa41a93e, ActionDtoShape_e31a129fbad52878, ActionDtoShape_e51349eeb9b2988c, ActionDtoShape_e6449240d8213a02, ActionDtoShape_e84aac0089727adf, ActionDtoShape_e9a1f2aae4b71bc9, ActionDtoShape_ec01039cd399e6c2, ActionDtoShape_ee35e0cc99bde877, ActionDtoShape_ef24310c9abd1450, ActionDtoShape_f03635a610e4b76c, ActionDtoShape_f046ca667316aa41, ActionDtoShape_f1195c71635e3e1c, ActionDtoShape_f16b03425367b833, ActionDtoShape_f1a0f93c536aa315, ActionDtoShape_f26b8f34250abc89, ActionDtoShape_f26db0688eac1138, ActionDtoShape_f278e837155aa44d, ActionDtoShape_f2ae512ba60ae9e2, ActionDtoShape_f2e5e3522ee461ac, ActionDtoShape_f3a75de8ad976b76, ActionDtoShape_f4d8f0870cda67d1, ActionDtoShape_f5420a98d7ef1e8c, ActionDtoShape_f56db335d9560682, ActionDtoShape_f59084a0bbacc6a6, ActionDtoShape_f74501c903fab5c3, ActionDtoShape_f7be3dfbfe6137a2, ActionDtoShape_f9d87fe948106e50, ActionDtoShape_fa673a1ea57e7dd3, ActionDtoShape_fcae32184db146c2, ActionDtoShape_fcd0590696a31575, ActionDtoShape_fcee0449125a0f80, ActionDtoShape_fd53b42ff78cf321, ActionDtoShape_fd5881fdf521f0db, ActionDtoShape_fed82f7a8bbc0d94 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_00862a2afd61ff5b, ActionDtoShape_01939cfe953d4209, ActionDtoShape_02624da24d33c4d6, ActionDtoShape_0269b4fb99fe078f, ActionDtoShape_03d19e54a2d72af4, ActionDtoShape_040dfd5c1ae1db7f, ActionDtoShape_04e536c90e20a18a, ActionDtoShape_0518bffd905df88e, ActionDtoShape_05289633ed3cb7c5, ActionDtoShape_066fbdf66c0e153d, ActionDtoShape_07520d0073550047, ActionDtoShape_084805b2c301af35, ActionDtoShape_087fb9eaeed7e1bf, ActionDtoShape_09711a431edf174c, ActionDtoShape_09711cecb89ef9b4, ActionDtoShape_0a92e45da6585865, ActionDtoShape_0ab369cf0f150183, ActionDtoShape_0b0f17eaf9db19af, ActionDtoShape_0b3cb8a4a25f79af, ActionDtoShape_0eba9cdce4f22d1a, ActionDtoShape_116442a806287e56, ActionDtoShape_14ca56260a37297b, ActionDtoShape_14ebf96cff2efd0c, ActionDtoShape_15aa7888aa13c72b, ActionDtoShape_161712a45994bb6d, ActionDtoShape_167e9294bcd25a18, ActionDtoShape_1a444f8d7ab5279e, ActionDtoShape_1cd782eb72bb7696, ActionDtoShape_1eb71fe3d50135eb, ActionDtoShape_21583f7362cf6a1f, ActionDtoShape_21dd506897b78951, ActionDtoShape_2402f203e473da75, ActionDtoShape_289bed48b9265fbc, ActionDtoShape_28f94e9cc0e148f9, ActionDtoShape_2d8610538ed73d90, ActionDtoShape_2ddfd8f8576901e0, ActionDtoShape_2e8e03f2cf92ca84, ActionDtoShape_2f72d48a2e4514d6, ActionDtoShape_308f67d565b7ffee, ActionDtoShape_30fd59b31927f721, ActionDtoShape_332d7bf5230aed05, ActionDtoShape_3c1d0c135b3ef50e, ActionDtoShape_3c74005964e26bfb, ActionDtoShape_3cf3c2c1f594860e, ActionDtoShape_3d421b8f01ed9ca7, ActionDtoShape_3fb95fa13dec5af5, ActionDtoShape_4107251dae1fc5c3, ActionDtoShape_43d152671a3af690, ActionDtoShape_4446e4650015a259, ActionDtoShape_448cea833bc8a3a8, ActionDtoShape_45376f43771440d8, ActionDtoShape_45dcde733eeeb760, ActionDtoShape_471bb39b38d58a86, ActionDtoShape_4ad63c68ada73c49, ActionDtoShape_4e5d879adecaf759, ActionDtoShape_5087de9a360703a2, ActionDtoShape_51c3ec55cbf8b41a, ActionDtoShape_52807e1ada1eaa02, ActionDtoShape_52a84a02529948b0, ActionDtoShape_53afa432fa993827, ActionDtoShape_54a00f4925a8002f, ActionDtoShape_555ab6ff29c2cf9e, ActionDtoShape_55bcf158ac62c87e, ActionDtoShape_5615d75e8fc97168, ActionDtoShape_58923060484088e1, ActionDtoShape_593512848e0711ae, ActionDtoShape_5e22a1995f03822f, ActionDtoShape_5ee78619b06097bc, ActionDtoShape_5f74c719edb0c4af, ActionDtoShape_6059ad86bba12f0a, ActionDtoShape_627c596a8b055992, ActionDtoShape_62d08369e0ee0023, ActionDtoShape_68668dea06b25b83, ActionDtoShape_6ab95c9fdd88ec7a, ActionDtoShape_6bb62665c7f1a070, ActionDtoShape_6befaf21ec83ae09, ActionDtoShape_6f874c63a56e725b, ActionDtoShape_714f67d4926d3afd, ActionDtoShape_738d1177ad25b6e3, ActionDtoShape_74fe36a3651763f1, ActionDtoShape_75ac923dfecd7fd9, ActionDtoShape_75fedb7c38ebbb75, ActionDtoShape_78b6708c1ba38bbe, ActionDtoShape_7ad373cd8db159f2, ActionDtoShape_7c6b275c1060ae1e, ActionDtoShape_7d3d69d4fafb7e82, ActionDtoShape_7e18e88b56664f77, ActionDtoShape_7ef0a48c40fc1903, ActionDtoShape_8035dc17c605f786, ActionDtoShape_87708dc2213d24ce, ActionDtoShape_881d5012b6a4fb1d, ActionDtoShape_8918e5ead66199db, ActionDtoShape_8ac0191ccc2a24e4, ActionDtoShape_8c050b82b3d31dad, ActionDtoShape_8dafb4cd7d7cbe2b, ActionDtoShape_8f3cd8f11f18635b, ActionDtoShape_90709eeea7dcf513, ActionDtoShape_940fc17e6cfa5b93, ActionDtoShape_9592fe7e6f14051a, ActionDtoShape_95d8d4833c8d2858, ActionDtoShape_9650dd157427b4d7, ActionDtoShape_968a7793d24a089b, ActionDtoShape_97e22de1bbbe3102, ActionDtoShape_98d118f997de1207, ActionDtoShape_9a3545bdf0c5078f, ActionDtoShape_9d194e96c5e29d50, ActionDtoShape_9e7f96b60dd56783, ActionDtoShape_9f638596a0b3752d, ActionDtoShape_a07501417e39a56c, ActionDtoShape_a268b8ddad7f1999, ActionDtoShape_a581fee2134d431c, ActionDtoShape_a64e14e21990e6ca, ActionDtoShape_a6c1fbc50b931100, ActionDtoShape_a71e1a2b7e464f01, ActionDtoShape_ab1528dee2c8ed87, ActionDtoShape_ab5f35e2b9f5a521, ActionDtoShape_ab672d1839ced919, ActionDtoShape_abab25127a501f0b, ActionDtoShape_abc338a08e2ec727, ActionDtoShape_abee98aa8af30502, ActionDtoShape_ac8d17a24b868897, ActionDtoShape_aea9d52e7a3798a2, ActionDtoShape_b22021e9cdef9110, ActionDtoShape_b34b8ab8a9a54231, ActionDtoShape_b3b8ad02bf452bbd, ActionDtoShape_b502a561b38b57a2, ActionDtoShape_b54a7c48fe2c891e, ActionDtoShape_b6248636b6f618bc, ActionDtoShape_b739ae955769b80b, ActionDtoShape_b7e324477561d12f, ActionDtoShape_bb6b6752d9aa9729, ActionDtoShape_bddb9c4d91b44bc2, ActionDtoShape_beea9a08a1d1e054, ActionDtoShape_bf2a7cb5b4667f38, ActionDtoShape_bf5eb6affed12ffa, ActionDtoShape_c03385d299739cf5, ActionDtoShape_c1d934f3ac4e69d6, ActionDtoShape_c1f10c3728210b5a, ActionDtoShape_c2fc2f600fb1b58d, ActionDtoShape_c3dae00059d8ebe3, ActionDtoShape_c60d1346820725c8, ActionDtoShape_ced0351403049665, ActionDtoShape_d0786331d588924f, ActionDtoShape_d0c382c7b27a6028, ActionDtoShape_d3e982138563fb31, ActionDtoShape_d4dc6653c43a9ca5, ActionDtoShape_d8bdb8edd0fabbb2, ActionDtoShape_da684a12beaf534f, ActionDtoShape_db8fd72361457d50, ActionDtoShape_dc8384f9bb180446, ActionDtoShape_dc8761f05e07d16c, ActionDtoShape_dd96a4bf6bb17c11, ActionDtoShape_dda39939160e3c48, ActionDtoShape_de4350d3550d9825, ActionDtoShape_de50d255fa41a93e, ActionDtoShape_e31a129fbad52878, ActionDtoShape_e51349eeb9b2988c, ActionDtoShape_e6449240d8213a02, ActionDtoShape_e84aac0089727adf, ActionDtoShape_e9a1f2aae4b71bc9, ActionDtoShape_ec01039cd399e6c2, ActionDtoShape_ee35e0cc99bde877, ActionDtoShape_ef24310c9abd1450, ActionDtoShape_f03635a610e4b76c, ActionDtoShape_f046ca667316aa41, ActionDtoShape_f1195c71635e3e1c, ActionDtoShape_f16b03425367b833, ActionDtoShape_f1a0f93c536aa315, ActionDtoShape_f26b8f34250abc89, ActionDtoShape_f26db0688eac1138, ActionDtoShape_f278e837155aa44d, ActionDtoShape_f2ae512ba60ae9e2, ActionDtoShape_f2e5e3522ee461ac, ActionDtoShape_f3a75de8ad976b76, ActionDtoShape_f4d8f0870cda67d1, ActionDtoShape_f5420a98d7ef1e8c, ActionDtoShape_f56db335d9560682, ActionDtoShape_f59084a0bbacc6a6, ActionDtoShape_f74501c903fab5c3, ActionDtoShape_f7be3dfbfe6137a2, ActionDtoShape_f9d87fe948106e50, ActionDtoShape_fa673a1ea57e7dd3, ActionDtoShape_fcae32184db146c2, ActionDtoShape_fcd0590696a31575, ActionDtoShape_fcee0449125a0f80, ActionDtoShape_fd53b42ff78cf321, ActionDtoShape_fd5881fdf521f0db, ActionDtoShape_fed82f7a8bbc0d94 } from './pluginActionDtoShapes.generated.js';
 import type { PluginActionWorkflowConditionV1, PluginActionWorkflowValueReferenceV1 } from './pluginActionDtoSupport.generated.js';
 
 type WorkflowsActionDefinition4 = {
@@ -293,7 +293,7 @@ export type WorkflowsActionInputById = {
         };
         managedCreation?: ActionDtoShape_abab25127a501f0b;
         managedProjectFiles?: ActionDtoShape_fcae32184db146c2;
-        metadata?: ActionDtoShape_0aa84ebebb195e83;
+        metadata?: ActionDtoShape_45dcde733eeeb760;
         inputs?: Record<string, unknown> | undefined;
         executionTarget?: ActionDtoShape_00862a2afd61ff5b;
         roleOverrides?: ActionDtoShape_f1a0f93c536aa315;
@@ -319,8 +319,8 @@ export type WorkflowsActionInputById = {
         attention?: 'required' | undefined;
         states?: ('cancelled' | 'claimed' | 'dispatch_failed' | 'expired' | 'failed' | 'interrupted' | 'missed' | 'outcome_uncertain' | 'pause_requested' | 'paused' | 'queued' | 'running' | 'skipped' | 'succeeded' | 'waiting_for_review')[] | undefined;
         starter?: 'current_account' | undefined;
-        originSessionId?: string | undefined;
         sourceArtifactId?: string | undefined;
+        originSessionId?: string | undefined;
         runIds?: string[] | undefined;
         sourceArtifactIds?: string[] | undefined;
         includeRunDisplay?: boolean | undefined;
@@ -491,7 +491,7 @@ export type WorkflowsActionInputById = {
     readonly "workflow.definition.create": {
         definitionId: string;
         definition: WorkflowsActionDefinition4;
-        metadata: ActionDtoShape_09e5eb1d513e044e;
+        metadata: ActionDtoShape_bb6b6752d9aa9729;
         intendedTriggers?: ActionDtoShape_a268b8ddad7f1999;
     };
     readonly "workflow.definition.update": {
@@ -502,7 +502,7 @@ export type WorkflowsActionInputById = {
         definitionId: string;
         expectedRevision: ActionDtoShape_968a7793d24a089b;
         definition: WorkflowsActionDefinition4;
-        metadata: ActionDtoShape_09e5eb1d513e044e;
+        metadata: ActionDtoShape_bb6b6752d9aa9729;
         intendedTriggers?: ActionDtoShape_a268b8ddad7f1999;
     } | {
         yaml: string;
@@ -607,14 +607,14 @@ export type WorkflowsActionInputById = {
             kind: 'observationOnly';
             deploymentEnvironment?: ActionDtoShape_52a84a02529948b0;
         };
-        trigger: ActionDtoShape_de50d255fa41a93e | ActionDtoShape_97e22de1bbbe3102 | ActionDtoShape_da684a12beaf534f | ActionDtoShape_9592fe7e6f14051a | ActionDtoShape_44730498494303ae | ActionDtoShape_14ca56260a37297b | ActionDtoShape_db56273a922b0fe4 | ActionDtoShape_3c1d0c135b3ef50e | ActionDtoShape_bc923c82b8af4725 | ActionDtoShape_a64e14e21990e6ca | ActionDtoShape_b502a561b38b57a2;
+        trigger: ActionDtoShape_de50d255fa41a93e | ActionDtoShape_97e22de1bbbe3102 | ActionDtoShape_da684a12beaf534f | ActionDtoShape_9592fe7e6f14051a | ActionDtoShape_5ee78619b06097bc | ActionDtoShape_14ca56260a37297b | ActionDtoShape_9650dd157427b4d7 | ActionDtoShape_3c1d0c135b3ef50e | ActionDtoShape_d8bdb8edd0fabbb2 | ActionDtoShape_a64e14e21990e6ca | ActionDtoShape_b502a561b38b57a2;
         includeEventDefinition?: true | undefined;
         name?: string | undefined;
         workflow?: undefined;
         target?: undefined;
         project?: undefined;
     } | {
-        trigger: ActionDtoShape_de50d255fa41a93e | ActionDtoShape_97e22de1bbbe3102 | ActionDtoShape_da684a12beaf534f | ActionDtoShape_9592fe7e6f14051a | ActionDtoShape_d3b5172a21f57b9c | ActionDtoShape_44730498494303ae | ActionDtoShape_14ca56260a37297b | ActionDtoShape_db56273a922b0fe4 | ActionDtoShape_3c1d0c135b3ef50e | ActionDtoShape_bc923c82b8af4725 | ActionDtoShape_a64e14e21990e6ca | ActionDtoShape_b502a561b38b57a2;
+        trigger: ActionDtoShape_de50d255fa41a93e | ActionDtoShape_97e22de1bbbe3102 | ActionDtoShape_da684a12beaf534f | ActionDtoShape_9592fe7e6f14051a | ActionDtoShape_bf5eb6affed12ffa | ActionDtoShape_5ee78619b06097bc | ActionDtoShape_14ca56260a37297b | ActionDtoShape_9650dd157427b4d7 | ActionDtoShape_3c1d0c135b3ef50e | ActionDtoShape_d8bdb8edd0fabbb2 | ActionDtoShape_a64e14e21990e6ca | ActionDtoShape_b502a561b38b57a2;
         managedGithubRepositoryId?: string | undefined;
         deployment?: undefined | ActionDtoShape_75fedb7c38ebbb75;
         deploymentEnvironment?: undefined | {
@@ -624,12 +624,12 @@ export type WorkflowsActionInputById = {
         };
         actionApproval?: 'ask' | 'automatic' | undefined;
         display?: ActionDtoShape_54a00f4925a8002f;
-        executionTarget?: ActionDtoShape_00862a2afd61ff5b;
         approvalProfileId?: null | string | undefined;
         inputs?: Record<string, unknown> | undefined;
+        executionTarget?: ActionDtoShape_00862a2afd61ff5b;
+        deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
         visibleTeamId?: null | string | undefined;
         roleOverrides?: ActionDtoShape_f1a0f93c536aa315;
-        deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
         postSummaryToSource?: boolean | undefined;
         workflow?: string | undefined;
         target?: undefined | {
@@ -671,11 +671,12 @@ export type WorkflowsActionInputById = {
                 kind: 'ciFailed' | 'prComment';
                 pullRequest: ActionDtoShape_01939cfe953d4209;
                 deadline?: ActionDtoShape_9f638596a0b3752d;
+                defaultApprovalProfileId?: null | string | undefined;
             } | {
                 kind: 'ciFailed' | 'prComment';
                 triggerDefinitionEnvelope: ActionDtoShape_58923060484088e1;
                 deadline?: ActionDtoShape_9f638596a0b3752d;
-            } | ActionDtoShape_67775ec1884bb01f | ActionDtoShape_1a444f8d7ab5279e | ActionDtoShape_07cc9726df8ca435 | {
+            } | ActionDtoShape_a6c1fbc50b931100 | ActionDtoShape_1a444f8d7ab5279e | ActionDtoShape_b22021e9cdef9110 | {
                 kind: 'sessionLifecycle';
                 events: ('contextNearLimit' | 'costThresholdReached' | 'parentTurnCancelled' | 'parentTurnCompleted' | 'parentTurnFailed' | 'parentTurnStarted' | 'planProposed' | 'sessionArchived' | 'sessionIdle' | 'sessionPrUpdated' | 'sessionStarted' | 'turnTestsFailed' | 'usageLimitOrAuthFailed' | 'userActionRequired')[];
                 policy: ActionDtoShape_b3b8ad02bf452bbd;
@@ -710,12 +711,12 @@ export type WorkflowsActionInputById = {
             actionApproval?: 'ask' | 'automatic' | undefined;
             onComplete?: ActionDtoShape_14ebf96cff2efd0c;
             display?: ActionDtoShape_54a00f4925a8002f;
-            executionTarget?: ActionDtoShape_00862a2afd61ff5b;
             approvalProfileId?: null | string | undefined;
             inputs?: Record<string, unknown> | undefined;
+            executionTarget?: ActionDtoShape_00862a2afd61ff5b;
+            deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
             visibleTeamId?: null | string | undefined;
             roleOverrides?: ActionDtoShape_f1a0f93c536aa315;
-            deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
             postSummaryToSource?: boolean | undefined;
             project?: ActionDtoShape_f278e837155aa44d;
             cloudGrowth?: ActionDtoShape_8c050b82b3d31dad;
@@ -753,7 +754,7 @@ export type WorkflowsActionResultById = {
     readonly "workflow.activity.list": {
         retained: {
             runs: ActionDtoShape_0b0f17eaf9db19af[];
-            metadataByRunId: Record<string, ActionDtoShape_04e86c96f4945487>;
+            metadataByRunId: Record<string, ActionDtoShape_d0c382c7b27a6028>;
             projection?: 'activity' | 'machine_control' | 'membership' | undefined;
             machineRuns?: ActionDtoShape_8918e5ead66199db;
             supportsAnotherRoundByRunId?: Record<string, boolean> | undefined;
@@ -843,7 +844,7 @@ export type WorkflowsActionResultById = {
     };
     readonly "workflow.run.list": {
         runs: ActionDtoShape_0b0f17eaf9db19af[];
-        metadataByRunId: Record<string, ActionDtoShape_04e86c96f4945487>;
+        metadataByRunId: Record<string, ActionDtoShape_d0c382c7b27a6028>;
         projection?: 'activity' | 'machine_control' | 'membership' | undefined;
         machineRuns?: ActionDtoShape_8918e5ead66199db;
         supportsAnotherRoundByRunId?: Record<string, boolean> | undefined;
@@ -969,7 +970,7 @@ export type WorkflowsActionResultById = {
             frozenChildren: Record<string, Readonly<ActionDtoShape_b54a7c48fe2c891e>>;
             workspaceTarget: ActionDtoShape_dc8384f9bb180446;
             origin: ActionDtoShape_b6248636b6f618bc;
-            metadata?: ActionDtoShape_0aa84ebebb195e83;
+            metadata?: ActionDtoShape_45dcde733eeeb760;
             roleOverrides?: ActionDtoShape_881d5012b6a4fb1d;
         } | {
             startedBy: 'agent' | 'trigger' | 'user';
@@ -1014,7 +1015,7 @@ export type WorkflowsActionResultById = {
             }[];
             frozenChildren: Record<string, Readonly<ActionDtoShape_b54a7c48fe2c891e>>;
             workspaceTarget: ActionDtoShape_dc8384f9bb180446;
-            metadata?: ActionDtoShape_0aa84ebebb195e83;
+            metadata?: ActionDtoShape_45dcde733eeeb760;
             roleOverrides?: ActionDtoShape_881d5012b6a4fb1d;
         };
         authoredDefinition: Readonly<ActionDtoShape_b54a7c48fe2c891e>;
@@ -1220,7 +1221,7 @@ export type WorkflowsActionResultById = {
             kind: 'workflow-definition.v1';
             definitionId: string;
             revision: ActionDtoShape_968a7793d24a089b;
-            metadata: ActionDtoShape_09e5eb1d513e044e;
+            metadata: ActionDtoShape_bb6b6752d9aa9729;
             triggers: (ActionDtoShape_d3e982138563fb31)[];
             nextRunAt: null | number;
             contentStatus: 'available';
@@ -1244,7 +1245,7 @@ export type WorkflowsActionResultById = {
             contentStatus: 'unavailable';
             stepCount: null;
             revision: ActionDtoShape_87708dc2213d24ce;
-            metadata: null | ActionDtoShape_09e5eb1d513e044e;
+            metadata: null | ActionDtoShape_bb6b6752d9aa9729;
             contentUnavailableReason: 'history_not_readable' | 'invalid_body' | 'invalid_header' | 'missing_body' | 'not_found' | 'revision_mismatch';
             previewSteps?: string[] | undefined;
             previewAgents?: ActionDtoShape_ab672d1839ced919;
@@ -1289,7 +1290,7 @@ export type WorkflowsActionResultById = {
         definitionId: string;
         revision: ActionDtoShape_968a7793d24a089b;
         definition: WorkflowsActionDefinition2;
-        metadata: ActionDtoShape_09e5eb1d513e044e;
+        metadata: ActionDtoShape_bb6b6752d9aa9729;
         access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
         editability?: ActionDtoShape_ef24310c9abd1450;
         destinations?: ActionDtoShape_5f74c719edb0c4af;
@@ -1312,7 +1313,7 @@ export type WorkflowsActionResultById = {
         definitionId: string;
         revision: ActionDtoShape_968a7793d24a089b;
         definition: WorkflowsActionDefinition2;
-        metadata: ActionDtoShape_09e5eb1d513e044e;
+        metadata: ActionDtoShape_bb6b6752d9aa9729;
         access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
         editability?: ActionDtoShape_ef24310c9abd1450;
         destinations?: ActionDtoShape_5f74c719edb0c4af;
@@ -1323,7 +1324,7 @@ export type WorkflowsActionResultById = {
         definitionId: string;
         revision: ActionDtoShape_968a7793d24a089b;
         definition: WorkflowsActionDefinition2;
-        metadata: ActionDtoShape_09e5eb1d513e044e;
+        metadata: ActionDtoShape_bb6b6752d9aa9729;
         access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
         editability?: ActionDtoShape_ef24310c9abd1450;
         destinations?: ActionDtoShape_5f74c719edb0c4af;
@@ -1338,7 +1339,7 @@ export type WorkflowsActionResultById = {
     readonly "workflow.definition.edit": {
         definition: WorkflowsActionDefinition2;
         revision: ActionDtoShape_968a7793d24a089b;
-        metadata: ActionDtoShape_09e5eb1d513e044e;
+        metadata: ActionDtoShape_bb6b6752d9aa9729;
         changedBlockIds: string[];
     };
     readonly "workflow.definition.delete": {
@@ -1358,7 +1359,7 @@ export type WorkflowsActionResultById = {
     readonly "workflow.definition.export": {
         definitionId: string;
         revision: ActionDtoShape_968a7793d24a089b;
-        metadata: ActionDtoShape_09e5eb1d513e044e;
+        metadata: ActionDtoShape_bb6b6752d9aa9729;
         document: {
             kind: 'happier.workflow';
             version: 1;
@@ -1404,7 +1405,7 @@ export type WorkflowsActionResultById = {
             revision: number;
             enabled: boolean;
             health: 'available' | 'source_unavailable';
-            triggers: (ActionDtoShape_96f270b0b8b7080b)[];
+            triggers: (ActionDtoShape_05289633ed3cb7c5)[];
             name?: string | undefined;
             updatedAt?: number | undefined;
             missedSchedules?: ActionDtoShape_d0786331d588924f;
@@ -1561,7 +1562,7 @@ export type WorkflowsActionResultById = {
             revision: number;
             enabled: boolean;
             health: 'available' | 'source_unavailable';
-            triggers: (ActionDtoShape_96f270b0b8b7080b)[];
+            triggers: (ActionDtoShape_05289633ed3cb7c5)[];
             name?: string | undefined;
             updatedAt?: number | undefined;
             missedSchedules?: ActionDtoShape_d0786331d588924f;
@@ -1657,7 +1658,7 @@ export type WorkflowsActionResultById = {
             revision: number;
             enabled: boolean;
             health: 'available' | 'source_unavailable';
-            triggers: (ActionDtoShape_96f270b0b8b7080b)[];
+            triggers: (ActionDtoShape_05289633ed3cb7c5)[];
             name?: string | undefined;
             updatedAt?: number | undefined;
             missedSchedules?: ActionDtoShape_d0786331d588924f;
@@ -1758,7 +1759,7 @@ export type WorkflowsActionResultById = {
             revision: number;
             enabled: boolean;
             health: 'available' | 'source_unavailable';
-            triggers: (ActionDtoShape_96f270b0b8b7080b)[];
+            triggers: (ActionDtoShape_05289633ed3cb7c5)[];
             name?: string | undefined;
             updatedAt?: number | undefined;
             missedSchedules?: ActionDtoShape_d0786331d588924f;

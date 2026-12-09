@@ -2,17 +2,27 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_0623addf1711e5fc, ActionDtoShape_14ca56260a37297b, ActionDtoShape_160d9843059d14a4, ActionDtoShape_24104f2c55e0b2c3, ActionDtoShape_3c1d0c135b3ef50e, ActionDtoShape_44730498494303ae, ActionDtoShape_48d3fd6e0ad3ae4e, ActionDtoShape_5e22a1995f03822f, ActionDtoShape_667d06a73cdfd6ae, ActionDtoShape_8019a6e2fc9693f6, ActionDtoShape_a64e14e21990e6ca, ActionDtoShape_a929c706102f6cf9, ActionDtoShape_b54a7c48fe2c891e, ActionDtoShape_bc923c82b8af4725, ActionDtoShape_ced0351403049665, ActionDtoShape_d06e392c84441236, ActionDtoShape_da684a12beaf534f, ActionDtoShape_de50d255fa41a93e, ActionDtoShape_e7ee87f907d9adb1 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_14ca56260a37297b, ActionDtoShape_160d9843059d14a4, ActionDtoShape_3c1d0c135b3ef50e, ActionDtoShape_41b26e28b75e912c, ActionDtoShape_48d3fd6e0ad3ae4e, ActionDtoShape_5e22a1995f03822f, ActionDtoShape_5ee78619b06097bc, ActionDtoShape_667d06a73cdfd6ae, ActionDtoShape_8019a6e2fc9693f6, ActionDtoShape_a64e14e21990e6ca, ActionDtoShape_a929c706102f6cf9, ActionDtoShape_b54a7c48fe2c891e, ActionDtoShape_ba99f2faf6b30e16, ActionDtoShape_ced0351403049665, ActionDtoShape_d06e392c84441236, ActionDtoShape_d8bdb8edd0fabbb2, ActionDtoShape_da684a12beaf534f, ActionDtoShape_de50d255fa41a93e, ActionDtoShape_e7ee87f907d9adb1 } from './pluginActionDtoShapes.generated.js';
 
 export type WorkflowDiagnosticsActionInputById = {
     readonly "workflow.anomaly.backtest": {
-        granularity: 'day' | 'hour' | 'week';
+        kind: 'percent_change';
+        direction: 'absolute' | 'decrease' | 'increase';
+        percentThreshold: number;
+        minAbsoluteChange: number;
+        minPercentChange: number;
         seasonality: 'hour' | 'none' | 'weekday' | 'weekday_hour';
+        viewRef: unknown;
+        previewTo: number;
+        granularity: 'day' | 'hour' | 'week';
+    } | {
         robustScoreThreshold: number;
         minAbsoluteChange: number;
         minPercentChange: number;
+        seasonality: 'hour' | 'none' | 'weekday' | 'weekday_hour';
         viewRef: unknown;
         previewTo: number;
+        granularity: 'day' | 'hour' | 'week';
     };
     readonly "workflow.trigger.test": {
         trigger: null | {
@@ -50,7 +60,7 @@ export type WorkflowDiagnosticsActionResultById = {
         points: {
             period: ActionDtoShape_48d3fd6e0ad3ae4e;
             evaluation: {
-                kind: 'anomaly' | 'incomplete' | 'insufficient_history' | 'normal';
+                kind: 'anomaly' | 'incomplete' | 'insufficient_history' | 'no_comparable_baseline' | 'normal';
                 score?: 'infinite' | number | undefined;
                 comparableSamples?: number | undefined;
             };
@@ -87,7 +97,7 @@ export type WorkflowDiagnosticsActionResultById = {
             descriptionKey: string;
             definition: Readonly<ActionDtoShape_b54a7c48fe2c891e>;
             eventSeed?: ActionDtoShape_e7ee87f907d9adb1;
-            triggerSeed?: ActionDtoShape_24104f2c55e0b2c3;
+            triggerSeed?: ActionDtoShape_ba99f2faf6b30e16;
         }[];
     };
     readonly "workflow.starters.resolve": {
@@ -98,8 +108,8 @@ export type WorkflowDiagnosticsActionResultById = {
             descriptionKey: string;
             definition: Readonly<ActionDtoShape_b54a7c48fe2c891e>;
             eventSeed?: ActionDtoShape_e7ee87f907d9adb1;
-            triggerSeed?: ActionDtoShape_24104f2c55e0b2c3;
-            trigger?: undefined | ActionDtoShape_de50d255fa41a93e | ActionDtoShape_667d06a73cdfd6ae | ActionDtoShape_da684a12beaf534f | ActionDtoShape_a929c706102f6cf9 | ActionDtoShape_44730498494303ae | ActionDtoShape_14ca56260a37297b | ActionDtoShape_0623addf1711e5fc | ActionDtoShape_3c1d0c135b3ef50e | ActionDtoShape_bc923c82b8af4725 | ActionDtoShape_a64e14e21990e6ca | ActionDtoShape_8019a6e2fc9693f6;
+            triggerSeed?: ActionDtoShape_ba99f2faf6b30e16;
+            trigger?: undefined | ActionDtoShape_de50d255fa41a93e | ActionDtoShape_667d06a73cdfd6ae | ActionDtoShape_da684a12beaf534f | ActionDtoShape_a929c706102f6cf9 | ActionDtoShape_5ee78619b06097bc | ActionDtoShape_14ca56260a37297b | ActionDtoShape_41b26e28b75e912c | ActionDtoShape_3c1d0c135b3ef50e | ActionDtoShape_d8bdb8edd0fabbb2 | ActionDtoShape_a64e14e21990e6ca | ActionDtoShape_8019a6e2fc9693f6;
             sessionTarget?: ActionDtoShape_160d9843059d14a4;
         };
     } | {

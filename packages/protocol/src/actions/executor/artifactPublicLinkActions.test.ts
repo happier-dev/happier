@@ -15,6 +15,125 @@ const publicShare = StoredContentPublicShareV1Schema.parse({ id: 'share-1', subj
   maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' });
 
 describe('keyholding Artifact public-link Actions', () => {
+  it('passes anonymous review settings on create and updates the retained link without minting a new URL', async () => {
+    const requests: Array<{ method: string; path: string; body?: unknown }> = [];
+    const issued: ArtifactPublicLinkIssuedV1[] = [];
+    const reviewLink = { ...publicShare, commentMode: 'open', commentVisibility: 'everyone' };
+    const execute = createArtifactPublicLinkActionsV1({
+      read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: { kind: 'design_preview.v1' }, encryptionMode: 'plain', dataKey: null }),
+      randomBytes: length => new Uint8Array(length).fill(1),
+      onPublicLinkIssued: link => { issued.push(link); },
+      request: async request => {
+        requests.push(request);
+        return request.method === 'POST'
+          ? { publicShare: reviewLink, viewerOrigin: 'https://share.example.test' }
+          : { publicShare: { ...reviewLink, commentMode: 'view_only' } };
+      },
+    });
+    await expect(execute({ actionId: 'artifact.public_link.create',
+      input: { artifactId: 'artifact-1', commentMode: 'open', commentVisibility: 'everyone' } })).resolves.toEqual({ publicShare: reviewLink });
+    expect(requests[0]?.body).toMatchObject({ commentMode: 'open', commentVisibility: 'everyone' });
+    await expect(execute({ actionId: 'artifact.public_link.update',
+      input: { artifactId: 'artifact-1', shareId: 'share-1', commentMode: 'view_only' } })).resolves.toEqual({
+      publicShare: { ...reviewLink, commentMode: 'view_only' },
+    });
+    expect(requests[1]).toMatchObject({ method: 'PATCH', path: '/v1/public-shares/share-1',
+      body: { artifactId: 'artifact-1', commentMode: 'view_only' } });
+    expect(requests[1]?.body).not.toHaveProperty('lookupId');
+    expect(issued).toHaveLength(1);
+    expect(getActionSpec('artifact.public_link.update').inputSchema.safeParse({
+      artifactId: 'artifact-1', shareId: 'share-1', commentVisibility: 'everyone',
+    }).success).toBe(true);
+  });
+
+  it.each([
+    { kind: undefined, commentMode: undefined },
+    { kind: 'design_preview.v1', commentMode: 'off' },
+    { kind: 'design_preview.v1', commentMode: undefined },
+  ] as const)('creates and rotates inert encrypted links without owner key lookup (%j)', async ({ kind, commentMode }) => {
+    const execute = createArtifactPublicLinkActionsV1({
+      read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: { kind },
+        encryptionMode: 'e2ee', dataKey: new Uint8Array(32).fill(43) }),
+      randomBytes: length => new Uint8Array(length).fill(5),
+      resolveOwnerContentPublicKey: async () => { throw new Error('inert review must not request a recipient key'); },
+      request: async request => {
+        expect(request.body).not.toHaveProperty('reviewKeys');
+        return { publicShare: { ...publicShare, commentMode: 'off' }, viewerOrigin: 'https://share.example.test' };
+      },
+    });
+    await expect(execute({ actionId: 'artifact.public_link.create',
+      input: { artifactId: 'artifact-1', commentMode } })).resolves.toMatchObject({ publicShare: { commentMode: 'off' } });
+  });
+
+  it('enables a review on the retained E2EE bearer using host-held material only after admission asks for it', async () => {
+    const link = { lookupId: 'retained-lookup', secret: 'a'.repeat(43) };
+    const requests: unknown[] = [];
+    const execute = createArtifactPublicLinkActionsV1({
+      read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: { kind: 'design_preview.v1' },
+        encryptionMode: 'e2ee', dataKey: new Uint8Array(32).fill(43) }),
+      randomBytes: length => new Uint8Array(length).fill(5),
+      resolveOwnerContentPublicKey: async () => x25519.getPublicKey(new Uint8Array(32).fill(11)),
+      resolveReviewLinkMaterial: async ({ artifactId, shareId }) => {
+        expect({ artifactId, shareId }).toEqual({ artifactId: 'artifact-1', shareId: 'share-1' });
+        return link;
+      },
+      request: async request => {
+        expect(request).toMatchObject({ method: 'PATCH', path: '/v1/public-shares/share-1' });
+        requests.push(request.body);
+        if (requests.length === 1) throw Object.assign(new Error('key required'), { code: 'public_share_review_key_required' });
+        return { publicShare: { ...publicShare, commentMode: 'open' } };
+      },
+    });
+    await expect(execute({ actionId: 'artifact.public_link.update',
+      input: { artifactId: 'artifact-1', shareId: 'share-1', commentMode: 'open' } })).resolves.toMatchObject({ publicShare: { commentMode: 'open' } });
+    expect(requests[0]).toEqual({ artifactId: 'artifact-1', commentMode: 'open' });
+    expect(requests[1]).toMatchObject({ activation: { lookupId: link.lookupId, keys: { sealedDiscussionKey: expect.any(String) } } });
+    expect(JSON.stringify(requests)).not.toContain(link.secret);
+  });
+
+  it('gives E2EE reviews a separate Discussion key held by the owner and the link fragment', async () => {
+    const ownerSecret = new Uint8Array(32).fill(11);
+    const ownerPublic = x25519.getPublicKey(ownerSecret);
+    const requests: unknown[] = [];
+    let issued: ArtifactPublicLinkIssuedV1 | undefined;
+    let seed = 0;
+    const execute = createArtifactPublicLinkActionsV1({
+      read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: { kind: 'design_preview.v1' },
+        encryptionMode: 'e2ee', dataKey: new Uint8Array(32).fill(43) }),
+      randomBytes: length => new Uint8Array(length).fill(++seed),
+      resolveOwnerContentPublicKey: async () => ownerPublic,
+      onPublicLinkIssued: value => { issued = value; },
+      request: async request => { requests.push(request.body); return { publicShare, viewerOrigin: 'https://share.example.test' }; },
+    });
+    await execute({ actionId: 'artifact.public_link.create', input: { artifactId: 'artifact-1', commentMode: 'open' } });
+    expect(requests[0]).toMatchObject({ reviewKeys: { sealedDiscussionKey: expect.any(String),
+      dataEncryptionKey: expect.any(String), titleContent: { t: 'encrypted' } } });
+    const body = requests[0] as { reviewKeys: { sealedDiscussionKey: string; dataEncryptionKey: string } };
+    const guestKey = openPublicShareDataKeyV1({ encryptedDataKey: body.reviewKeys.sealedDiscussionKey, secret: issued!.secret });
+    const ownerKey = await openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(body.reviewKeys.dataEncryptionKey, 'base64'),
+      recipientSecretKeyOrSeed: ownerSecret });
+    expect(guestKey).toEqual(ownerKey);
+    expect(guestKey).not.toEqual(new Uint8Array(32).fill(43));
+    expect(JSON.stringify(requests)).not.toContain(issued!.secret);
+  });
+
+  it.each([
+    ['artifact.public_link.comments.set_hidden', 'PATCH', { commentId: 'comment', hidden: true }],
+    ['artifact.public_link.comments.delete', 'DELETE', { commentId: 'comment' }],
+  ] as const)('uses the owner-only moderation path for %s', async (actionId, method, fields) => {
+    const requests: Array<{ method: string; path: string; body?: unknown }> = [];
+    const execute = createArtifactPublicLinkActionsV1({
+      read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: {}, encryptionMode: 'plain', dataKey: null }),
+      randomBytes: length => new Uint8Array(length),
+      request: async request => { requests.push(request); return { success: true }; },
+    });
+    const input = { artifactId: 'artifact-1', shareId: 'share-1', ...fields };
+    await expect(execute({ actionId: actionId as ArtifactPublicLinkActionIdV1, input })).resolves.toEqual({ success: true });
+    expect(requests).toEqual([{ method, path: '/v1/public-shares/share-1/review-comments/comment',
+      body: { artifactId: 'artifact-1', ...('hidden' in fields ? { hidden: true } : {}) }, signal: undefined }]);
+    expect(getActionSpec(actionId).inputSchema.safeParse(input).success).toBe(true);
+  });
+
   it('returns a complete signed-in link to a person in a callback-free CLI host', async () => {
     const execute = createArtifactPublicLinkActionsV1({
       read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: {}, encryptionMode: 'plain', dataKey: null }),
@@ -48,7 +167,8 @@ describe('keyholding Artifact public-link Actions', () => {
     const effects: unknown[] = [];
     const execute = createArtifactPublicLinkActionsV1({ read: async () => { effects.push('read'); return null; },
       randomBytes: length => new Uint8Array(length), request: async request => { effects.push(request); return {}; } });
-    for (const option of [{ expiresAt: 100 }, { maxUses: 1 }, { isConsentRequired: true }, { networkOff: false }]) {
+    for (const option of [{ expiresAt: 100 }, { maxUses: 1 }, { isConsentRequired: true }, { networkOff: false },
+      { commentMode: 'open' }, { commentVisibility: 'everyone' }]) {
       await expect(execute({ actionId: 'artifact.public_link.create', input: { artifactId: 'artifact-1', audience: 'signed_in', ...option } })).rejects.toThrow();
     }
     expect(effects).toEqual([]);

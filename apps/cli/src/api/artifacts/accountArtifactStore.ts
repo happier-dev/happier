@@ -152,7 +152,7 @@ const retryArtifactRevisionUpdate = createBackoff({
   },
 });
 
-export type ArtifactRequestAuthorizationHeaders = (request: Readonly<{ method: 'GET' | 'POST' | 'PUT' | 'DELETE'; path: string; body?: unknown }>) => Promise<RequesterAccountAuthorizationHeaders>;
+export type ArtifactRequestAuthorizationHeaders = (request: Readonly<{ method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path: string; body?: unknown }>) => Promise<RequesterAccountAuthorizationHeaders>;
 export type AccountArtifact = Readonly<{
   ownerAccountId: string;
   ownerDisplayName?: string | null;
@@ -635,7 +635,8 @@ export function createAccountArtifactStore(params: Readonly<{
     const config = { ...accessConfig(request.signal), ...(authorizationHeaders ? { headers: await authorizationHeaders(request) } : {}) };
     const url = `${resolveServerHttpBaseUrl()}${request.path}`;
     const response = request.method === 'GET' ? await axios.get(url, config)
-      : request.method === 'DELETE' ? await axios.delete(url, config) : await axios.post(url, request.body, config);
+      : request.method === 'DELETE' ? await axios.delete(url, { ...config, data: request.body })
+      : request.method === 'PATCH' ? await axios.patch(url, request.body, config) : await axios.post(url, request.body, config);
     if (response.status < 200 || response.status >= 300) {
       request.signal?.throwIfAborted();
       const refusal = projectConfirmedActionHttpRefusal<ActionExecuteFailure>(
@@ -1535,6 +1536,9 @@ export function createAccountArtifactStore(params: Readonly<{
     publicLinks: async (args: Readonly<{ actionId: ArtifactPublicLinkActionIdV1; input: unknown; signal?: AbortSignal }>,
       onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>, authorizationHeaders?: ArtifactRequestAuthorizationHeaders) => createArtifactPublicLinkActionsV1({
         randomBytes: getRandomBytes, onPublicLinkIssued, shareableServerUrl: resolveServerHttpBaseUrl(),
+        resolveOwnerContentPublicKey: async () => tweetnacl.box.keyPair.fromSecretKey(
+          resolveAccountContentSecretKey(requireCredentials(contentCredentials).encryption),
+        ).publicKey,
         read: (artifactId, signal) => readKeyholdingContent(artifactId, { signal, authorizationHeaders }),
         request: request => requestPublicLink(request, authorizationHeaders),
       })(args),

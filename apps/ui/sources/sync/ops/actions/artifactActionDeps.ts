@@ -160,6 +160,11 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
         read: account.readArtifactPublicLinkResource, randomBytes: getRandomBytes,
         shareableServerUrl: resolvePreferredShareableServerUrl({ preferredShareableServerUrl: account.shareableServerUrl,
             canonicalServerUrl: account.endpointUrl, activeServerUrl: account.endpointUrl }),
+        resolveOwnerContentPublicKey: async signal => {
+            const { encryption } = await account.resolveAccountEncryption(signal);
+            account.assertCurrent();
+            return encryption?.contentDataKey ?? null;
+        },
         onPublicLinkIssued: options?.onPublicLinkIssued,
         request: createArtifactPublicLinkRequest(account),
     });
@@ -370,6 +375,10 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     return await createDocument({ header: content.header, body: content.binary ?? content.body, source: content.source, savedBy, signal });
                 }
                 case 'artifact.public_link.create':
+                case 'artifact.public_link.update':
+                case 'artifact.public_link.comments.set_hidden':
+                case 'artifact.public_link.comments.delete':
+                case 'artifact.public_link.comments.reply':
                 case 'artifact.public_link.list':
                 case 'artifact.public_link.revoke':
                 case 'artifact.public_link.audit':

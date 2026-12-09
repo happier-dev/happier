@@ -33,6 +33,9 @@ export type AccountLifecycleActionResultById = {
     readonly "account.delete": {
         status: 'cancelled' | 'deleted_cleanup_pending';
     } | {
+        status: 'deleted' | 'deleted_cleanup_pending' | 'disabled_pending_completion';
+        manualRevokeNotice: string;
+    } | {
         status: 'deleted';
     } | {
         status: 'disabled_pending_completion';

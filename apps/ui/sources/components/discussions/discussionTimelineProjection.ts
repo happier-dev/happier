@@ -467,7 +467,7 @@ export function resolveDiscussionWorkflowAttribution(
   message: Pick<DiscussionOpenedMessageV1, 'producerV1'>,
 ): Readonly<{ runId: string; invocationRecordId: string; outcome: DiscussionReplyOutcome | null }> | null {
   const producer = message.producerV1;
-  if (!producer) return null;
+  if (!producer || producer.kind === 'public_share_guest') return null;
   const workflow = producer.kind === 'workflow' ? producer : producer.replyReturn?.workflow;
   if (!workflow) return null;
   return {

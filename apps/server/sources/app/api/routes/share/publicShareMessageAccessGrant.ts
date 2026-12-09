@@ -1,5 +1,26 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { createServerAuthPurposeKeyReader, readLegacyServerMasterSecret } from "@/modules/serverKeyring";
+import type { Tx } from '@/storage/inTx';
+
+export const PUBLIC_SHARE_GUEST_SECRET_HEADER = 'x-public-share-guest-secret';
+
+export function hashPublicShareGuestSecret(header: string | string[] | undefined): string | null {
+    if (typeof header !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(header)) return null;
+    return createHash('sha256').update(header, 'utf8').digest('hex');
+}
+
+// The caller reads the active share by its current lookup within this transaction.
+// Rotation clears the recorded capabilities along with resetting the counted visits.
+export async function hasPublicShareGuestContinuationInTx(tx: Tx, publicShareId: string, guestSecretHash: string): Promise<boolean> {
+    return await tx.publicShareGuestGrant.findUnique({
+        where: { publicShareId_guestSecretHash: { publicShareId, guestSecretHash } },
+        select: { publicShareId: true },
+    }) !== null;
+}
+
+export async function recordPublicShareGuestContinuationInTx(tx: Tx, publicShareId: string, guestSecretHash: string): Promise<void> {
+    await tx.publicShareGuestGrant.create({ data: { publicShareId, guestSecretHash } });
+}
 
 const TOKEN_PREFIX = "psm1";
 const TOKEN_MAX_LENGTH = 4096;

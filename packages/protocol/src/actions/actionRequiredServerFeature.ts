@@ -1,3 +1,4 @@
+import { isArtifactPublicLinkReviewActionIdV1 } from '../artifacts/artifactActionIdsV1.js';
 import type { FeatureId } from '../features/catalog.js';
 import { ACTION_ID_FAMILIES_V1, WORKFLOW_ACTION_IDS_V1, SIDE_QUESTION_START_ACTION_ID, isSessionAccessActionId } from './actionIds.js';
 import { isDiscussionActionIdV1 } from '../discussions/actionIds.js';
@@ -131,7 +132,7 @@ export function getActionRequiredServerFeatureId(
     if (input === undefined || input !== null && typeof input === 'object' && Reflect.get(input, 'audience') === 'signed_in') return null;
     return 'sharing.public';
   }
-  if (actionId === 'artifact.public_link.audit') return 'sharing.public';
+  if (actionId === 'artifact.public_link.audit' || isArtifactPublicLinkReviewActionIdV1(actionId)) return 'sharing.public';
   if (workflowActionIds.includes(actionId)) return 'workflows';
   // Item Actions also serve transcript visuals; their operands decide layout
   // admission at execution. Only the layout-only Action is Board availability.

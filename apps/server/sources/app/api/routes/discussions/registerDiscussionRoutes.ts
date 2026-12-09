@@ -53,7 +53,7 @@ import { registerDiscussionAttachmentRoutes } from './registerDiscussionAttachme
  */
 type DiscussionFailureStatus = 400 | 403 | 404 | 409;
 
-function statusForDiscussionFailure(error: DiscussionFailureCode): DiscussionFailureStatus {
+export function statusForDiscussionFailure(error: DiscussionFailureCode): DiscussionFailureStatus {
     switch (error) {
         case "discussions_unavailable":
             return 404;

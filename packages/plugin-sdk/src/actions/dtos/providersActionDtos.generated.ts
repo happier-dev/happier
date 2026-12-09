@@ -123,15 +123,15 @@ export type ProvidersActionInputById = {
         application?: ActionDtoShape_fedb09e60fd0dcff;
         agentTargetKey: string;
         connectedServices?: ActionDtoShape_545fef31e0a5b41d;
-        connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
+        connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
+        providerConnection?: ActionDtoShape_fb2da1a22384e4c3;
         currentSelection?: ActionDtoShape_56c0264516797c5f;
+        teamCredentialResources?: ActionDtoShape_7ede71e3fa1a3edd;
         includeDirectMaterialization?: true | undefined;
         includeTeamCredentialRequestPolicySupport?: true | undefined;
-        providerConnection?: ActionDtoShape_fb2da1a22384e4c3;
         connectedAccountSourcePurpose?: ActionDtoShape_9c5a8a95784359ae;
         sourceCatalog?: true | undefined;
-        teamCredentialResources?: ActionDtoShape_7ede71e3fa1a3edd;
         sourceConnectionId?: string | undefined;
         favoriteSelections?: ActionDtoShape_da999daee7274bfb;
         refreshPolicy?: 'current_only' | undefined;
@@ -211,10 +211,10 @@ export type ProvidersActionInputById = {
         action: 'confirmExperimental';
         agentTargetKey: string;
         connectionId: string;
-        connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         compatibilityFingerprint: string;
-        expectedConnectionRevision: number;
+        connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         catalogSourceKey?: string | undefined;
+        expectedConnectionRevision: number;
         machineId?: string | undefined;
     };
     readonly "providers.models.load": {

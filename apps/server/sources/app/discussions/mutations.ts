@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import type { Prisma } from '@prisma/client';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { DiscussionMessageContentV1Schema, DiscussionProducerV1Schema, DiscussionProducerV1StoredSchema, DiscussionTitleV1Schema, isDiscussionArtifactEditProposalContentV1, readDiscussionMentionedParticipantIdsV1, readDiscussionAttachmentReferencesV1, type DiscussionProducerV1 } from '@happier-dev/protocol/discussions/content';
@@ -12,7 +13,7 @@ import type { StrictSessionStoredMessageContentEnvelope } from '@happier-dev/pro
 import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { evaluateCurrentResourceContextForSessionsInTx, type ResourceContextStorageAdapter } from '@/app/session/access/sessionContextInjection';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
-import { getDbProviderFromEnv } from '@/storage/prisma';
+import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/prisma';
 import { acquireArtifactPublicationLocksInTx, resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
 import { beforeAccountChangePublication } from '@/app/changes/markAccountChanged';
 import { acquireDiscussionMutationAccountsInTx, prepareDiscussionMutationAccounts, isDiscussionCredentialCurrentInTx, resolveDiscussionContextInTx, filterAccountsWithCurrentDiscussionReadAccessInTx, discussionContextStorageAdapter, newDiscussionContextStorageAdapter, type DiscussionContext } from './access';
@@ -132,15 +133,19 @@ const DISCUSSION_MESSAGE_SCALAR_SELECT = {
 } as const;
 
 async function insertMessageInTx(tx: Tx, input: Readonly<{
-    discussionId: string; actorAccountId: string; seq: number; intent: Intent; producer?: DiscussionProducerV1; at: Date;
+    discussionId: string; actorAccountId: string | null; seq: number; intent: Intent; producer?: DiscussionProducerV1; at: Date;
     addressedSessionIds?: readonly string[];
     watcherSessionIds?: readonly string[];
+    publicReview?: Readonly<{
+        publicReviewGuestHash: string | null; publicReviewReplyGuestHash: string | null;
+        publicReviewEmail?: PublicShareReviewCommentInputV1['email'];
+    }>;
 }>): Promise<DiscussionMessageRow> {
     const mentionedAccountIds = [...input.intent.mentionedAccountIds].sort();
     const message = await tx.discussionMessage.create({ data: {
         discussionId: input.discussionId, authorAccountId: input.actorAccountId, seq: input.seq,
         localId: input.intent.localId, requestEqualityEvidenceV1: input.intent.evidence,
-        content: input.intent.content, createdAt: input.at,
+        content: input.intent.content, createdAt: input.at, ...input.publicReview,
         ...(input.intent.docEditProposal ? { docEditProposalDispositionV1: { state: 'open' } } : {}),
         ...(input.producer ? { producerV1: input.producer } : {}),
         ...(input.intent.replyTarget ? { replyTargetV1: input.intent.replyTarget } : {}),
@@ -162,6 +167,76 @@ async function publishChangedInTx(
     const { audienceAccountIds, cursors } = await captureDiscussionReaderPublicationInTx({ tx, discussionId, accessChanged, ...options });
     scheduleDiscussionBadgeRefreshInTx({ tx, accountIds: cursors.map(row => row.accountId) });
     return audienceAccountIds;
+}
+
+/** The public-share owner binds this append to an admitted link and its exact Discussion. */
+export async function appendPublicReviewDiscussionMessageInTx(tx: Tx, input: Readonly<{
+    shareId: string; discussionId: string; actorAccountId: string | null;
+    guestHash: string | null; replyGuestHash: string | null; comment: PublicShareReviewCommentInputV1;
+}>) {
+    const { discussionId, comment } = input;
+    const evidence = { kind: 'plainDigest' as const, digest: computeSessionMutationEqualityPlainDigestV1(JSON.stringify(comment)) };
+    const previous = await tx.discussionMessage.findUnique({
+        where: { discussionId_localId: { discussionId, localId: comment.localId } },
+        select: { ...DISCUSSION_MESSAGE_SCALAR_SELECT, publicReviewGuestHash: true, publicReviewHidden: true, requestEqualityEvidenceV1: true },
+    });
+    if (previous) return previous.authorAccountId === input.actorAccountId && previous.publicReviewGuestHash === input.guestHash
+        && (input.guestHash === null || !previous.publicReviewHidden)
+        && equalEvidence(previous.requestEqualityEvidenceV1, evidence) && isDeepStrictEqual(previous.content, comment.content)
+        ? { ok: true as const, value: previous } : { ok: false as const, error: 'discussion_idempotency_conflict' as const };
+
+    const at = new Date();
+    const head = await tx.discussion.update({ where: { id: discussionId },
+        data: { messageSeq: { increment: 1 }, lastMessageAt: at }, select: { messageSeq: true } });
+    const message = await insertMessageInTx(tx, {
+        discussionId, actorAccountId: input.actorAccountId, seq: head.messageSeq, at,
+        ...(input.guestHash ? { producer: { v: 1, kind: 'public_share_guest', shareId: input.shareId } } : {}),
+        intent: { localId: comment.localId, content: comment.content, mentionedAccountIds: [], mentionedSessionIds: [],
+            plainAttachmentReferences: null, docEditProposal: false, evidence,
+            ...(comment.replyTo ? { replyTarget: { kind: 'message', messageId: comment.replyTo } } : {}) },
+        publicReview: { publicReviewGuestHash: input.guestHash, publicReviewReplyGuestHash: input.replyGuestHash,
+            ...(comment.email ? { publicReviewEmail: comment.email } : {}) },
+    });
+    await publishChangedInTx(tx, discussionId);
+    return { ok: true as const, value: { ...message, publicReviewGuestHash: input.guestHash } };
+}
+
+/** The review owner supplies the exact message predicate admitted for the caller. */
+export async function changePublicReviewDiscussionMessageInTx(tx: Tx, input: Readonly<{
+    discussionId: string;
+    where: Prisma.DiscussionMessageWhereInput;
+    change: { kind: 'edit'; content: StrictSessionStoredMessageContentEnvelope } | { kind: 'visibility'; hidden: boolean } | { kind: 'delete' };
+}>) {
+    const { discussionId, change } = input;
+    const where = { AND: [input.where, { discussionId }] };
+    if (change.kind === 'delete') {
+        const targets = await tx.discussionMessage.findMany({ where, select: { id: true } });
+        if (targets.length === 0) return discussionFailure('discussion_not_found');
+        const deletedIds = new Set(targets.map(row => row.id));
+        const dbNull = getActivePrismaRuntime().DbNull;
+        const candidates = await tx.discussionMessage.findMany({
+            where: { discussionId, replyTargetV1: { not: dbNull } },
+            select: { id: true, replyTargetV1: true },
+        });
+        const orphanIds = candidates.flatMap(row => {
+            const reply = row.replyTargetV1 as { kind?: unknown; messageId?: unknown } | null;
+            return reply?.kind === 'message' && typeof reply.messageId === 'string' && deletedIds.has(reply.messageId)
+                ? [row.id] : [];
+        });
+        if (orphanIds.length > 0) {
+            await tx.discussionMessage.updateMany({ where: { id: { in: orphanIds } }, data: { replyTargetV1: dbNull } });
+        }
+        await tx.discussionMessage.deleteMany({ where: { id: { in: [...deletedIds] } } });
+        await publishChangedInTx(tx, discussionId);
+        return discussionSuccess({ success: true as const });
+    }
+    const effect = await tx.discussionMessage.updateMany({
+        where,
+        data: change.kind === 'edit' ? { content: change.content } : { publicReviewHidden: change.hidden },
+    });
+    if (!effect.count) return discussionFailure('discussion_not_found');
+    await publishChangedInTx(tx, discussionId);
+    return discussionSuccess({ success: true as const });
 }
 
 type DiscussionCreationInput = Actor & Readonly<{
@@ -488,6 +563,7 @@ async function admitProducerInTx(tx: Tx, input: ExactDiscussion & Readonly<{
     if (!parsed.success) return discussionFailure('discussion_post_denied');
     if (parsed.data.kind === 'workflow') return input.workflowReturn && !runtime
         ? discussionSuccess(parsed.data) : discussionFailure('discussion_post_denied');
+    if (parsed.data.kind !== 'agent') return discussionFailure('discussion_post_denied');
     if (parsed.data.replyReturn !== undefined || parsed.data.actionRequestAttributionV1 !== undefined
         || (runtime && runtime.sessionId !== parsed.data.sessionId)) return discussionFailure('discussion_post_denied');
     if (input.draftReview) {

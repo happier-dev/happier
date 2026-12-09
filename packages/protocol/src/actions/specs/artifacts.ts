@@ -74,6 +74,10 @@ export const ARTIFACT_ACTION_COPY = {
   'artifact.revisions.trim': ['Clear old document versions', 'Delete a document’s retained versions and keep the current version and its file.'],
   [STORAGE_INVENTORY_READ_ACTION_ID_V1]: ['Read storage inventory', 'See scoped storage totals and one page of the largest stored items.'],
   'artifact.public_link.create': ['Create document link', 'Create an anonymous or signed-in link to a document.'],
+  'artifact.public_link.update': ['Update document link', 'Change the comment settings on an existing public link.'],
+  'artifact.public_link.comments.set_hidden': ['Change comment visibility', 'Hide or show a comment on a public document link.'],
+  'artifact.public_link.comments.delete': ['Delete link comment', 'Remove a comment from a public document link.'],
+  'artifact.public_link.comments.reply': ['Reply to link comment', 'Reply as the owner of the document.'],
   'artifact.public_link.list': ['List document links', 'See a document’s links for the selected audience.'],
   'artifact.public_link.revoke': ['Turn off document public link', 'People who have it can no longer open the document.'],
   'artifact.public_link.audit': ['Read document public link activity', 'See when a document\'s public link was opened.'],
@@ -101,6 +105,7 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
     ...(id === 'artifact.delete' || id === 'artifact.revisions.trim'
       ? { irreversible: true as const, confirmVerb: { key: 'common.delete', fallback: 'Delete' } } : {}),
     // The confirm's button repeats the Turn off control that opened it, matching the title.
+    ...(id === 'artifact.public_link.comments.delete' ? { irreversible: true as const } : {}),
     ...(id === 'artifact.public_link.revoke' ? { irreversible: true as const,
       confirmVerb: { key: 'session.collaboration.pane.turnOff', fallback: 'Turn off' } } : {}),
     ...(id === 'artifact.public_link.create' ? { approvalNarrowing: {
@@ -128,7 +133,7 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
       ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
     // Save is the person's direct UI decision. Automation keeps the danger default;
     // notice transitions and document access remain enforced by their existing owners.
-    ...(id === 'artifact.update' ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
+    ...(id === 'artifact.update' || id === 'artifact.public_link.update' ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
     title: ARTIFACT_ACTION_COPY[id][0], description: id === 'artifact.export' || id === 'artifact.revisions.trim' || id === STORAGE_INVENTORY_READ_ACTION_ID_V1 ? ARTIFACT_ACTION_COPY[id][1]
       : 'Read, publish and manage ordinary Account Artifacts through their mode-aware store.',
     safety: read ? 'safe' : 'danger', sideEffectClass: read || id === 'artifact.public_link.list' ? 'read' : 'write',

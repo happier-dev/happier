@@ -75,6 +75,10 @@ export function createCliArtifactActions(params: Readonly<{
           return await params.store.decideDocEditProposal({ actionId: args.actionId, input: DocEditDeclineInputV1Schema.parse(args.input), signal,
             ...(resolveAuthorization ? { authorizationHeaders: resolveAuthorization(args.context, args.actionId) } : {}) });
         case 'artifact.public_link.create':
+        case 'artifact.public_link.update':
+        case 'artifact.public_link.comments.set_hidden':
+        case 'artifact.public_link.comments.delete':
+        case 'artifact.public_link.comments.reply':
         case 'artifact.public_link.list':
         case 'artifact.public_link.revoke':
         case 'artifact.public_link.audit':

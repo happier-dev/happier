@@ -6,6 +6,7 @@
 export type ReportsActionInputById = {
     readonly "reports.board.digest": {
         boardId: string;
+        machineId?: string | undefined;
         channels?: string[] | undefined;
         discloseSnapshotToHomeForRender?: boolean | undefined;
     };

@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_0623addf1711e5fc, ActionDtoShape_07c7efa4c3a3640d, ActionDtoShape_0b407b549a3822d0, ActionDtoShape_14ca56260a37297b, ActionDtoShape_199474909c8e1a9a, ActionDtoShape_24cf89c2a31067a8, ActionDtoShape_3a313d5890c1003b, ActionDtoShape_3c1d0c135b3ef50e, ActionDtoShape_4107251dae1fc5c3, ActionDtoShape_44730498494303ae, ActionDtoShape_667d06a73cdfd6ae, ActionDtoShape_71d3e5aa39a8b862, ActionDtoShape_8019a6e2fc9693f6, ActionDtoShape_84b5740b2b8d8922, ActionDtoShape_850443d9e321ff0c, ActionDtoShape_87708dc2213d24ce, ActionDtoShape_881d5012b6a4fb1d, ActionDtoShape_9592fe7e6f14051a, ActionDtoShape_97e22de1bbbe3102, ActionDtoShape_a64e14e21990e6ca, ActionDtoShape_a929c706102f6cf9, ActionDtoShape_b380b9a7967adb10, ActionDtoShape_b502a561b38b57a2, ActionDtoShape_bc923c82b8af4725, ActionDtoShape_da684a12beaf534f, ActionDtoShape_db56273a922b0fe4, ActionDtoShape_dbbf829b24609ec8, ActionDtoShape_de50d255fa41a93e, ActionDtoShape_e1f335a6ed747447, ActionDtoShape_f03635a610e4b76c, ActionDtoShape_f1a0f93c536aa315, ActionDtoShape_fed82f7a8bbc0d94, ActionDtoShape_ff8d9f6f80bdf734 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_07c7efa4c3a3640d, ActionDtoShape_0b407b549a3822d0, ActionDtoShape_14ca56260a37297b, ActionDtoShape_199474909c8e1a9a, ActionDtoShape_24cf89c2a31067a8, ActionDtoShape_3a313d5890c1003b, ActionDtoShape_3c1d0c135b3ef50e, ActionDtoShape_4107251dae1fc5c3, ActionDtoShape_41b26e28b75e912c, ActionDtoShape_5ee78619b06097bc, ActionDtoShape_667d06a73cdfd6ae, ActionDtoShape_71d3e5aa39a8b862, ActionDtoShape_8019a6e2fc9693f6, ActionDtoShape_84b5740b2b8d8922, ActionDtoShape_850443d9e321ff0c, ActionDtoShape_87708dc2213d24ce, ActionDtoShape_881d5012b6a4fb1d, ActionDtoShape_9592fe7e6f14051a, ActionDtoShape_9650dd157427b4d7, ActionDtoShape_97e22de1bbbe3102, ActionDtoShape_a64e14e21990e6ca, ActionDtoShape_a929c706102f6cf9, ActionDtoShape_b380b9a7967adb10, ActionDtoShape_b502a561b38b57a2, ActionDtoShape_d8bdb8edd0fabbb2, ActionDtoShape_da684a12beaf534f, ActionDtoShape_dbbf829b24609ec8, ActionDtoShape_de50d255fa41a93e, ActionDtoShape_e1f335a6ed747447, ActionDtoShape_f03635a610e4b76c, ActionDtoShape_f1a0f93c536aa315, ActionDtoShape_fed82f7a8bbc0d94, ActionDtoShape_ff8d9f6f80bdf734 } from './pluginActionDtoShapes.generated.js';
 import type { PluginJsonSchemaV2 } from './pluginActionDtoSupport.generated.js';
 
 export type WorkflowAuthoringActionInputById = {
@@ -35,7 +35,7 @@ export type WorkflowAuthoringActionInputById = {
                         clientId: string;
                         triggerId?: string | undefined;
                     };
-                    trigger: null | ActionDtoShape_de50d255fa41a93e | ActionDtoShape_97e22de1bbbe3102 | ActionDtoShape_da684a12beaf534f | ActionDtoShape_9592fe7e6f14051a | ActionDtoShape_44730498494303ae | ActionDtoShape_14ca56260a37297b | ActionDtoShape_db56273a922b0fe4 | ActionDtoShape_3c1d0c135b3ef50e | ActionDtoShape_bc923c82b8af4725 | ActionDtoShape_a64e14e21990e6ca | ActionDtoShape_b502a561b38b57a2;
+                    trigger: null | ActionDtoShape_de50d255fa41a93e | ActionDtoShape_97e22de1bbbe3102 | ActionDtoShape_da684a12beaf534f | ActionDtoShape_9592fe7e6f14051a | ActionDtoShape_5ee78619b06097bc | ActionDtoShape_14ca56260a37297b | ActionDtoShape_9650dd157427b4d7 | ActionDtoShape_3c1d0c135b3ef50e | ActionDtoShape_d8bdb8edd0fabbb2 | ActionDtoShape_a64e14e21990e6ca | ActionDtoShape_b502a561b38b57a2;
                     enabled: boolean;
                     payloadSchema?: unknown;
                 }[];
@@ -121,7 +121,7 @@ export type WorkflowAuthoringActionResultById = {
                             clientId: string;
                             triggerId?: (string) | undefined;
                         };
-                        trigger: null | ActionDtoShape_de50d255fa41a93e | ActionDtoShape_667d06a73cdfd6ae | ActionDtoShape_da684a12beaf534f | ActionDtoShape_a929c706102f6cf9 | ActionDtoShape_44730498494303ae | ActionDtoShape_14ca56260a37297b | ActionDtoShape_0623addf1711e5fc | ActionDtoShape_3c1d0c135b3ef50e | ActionDtoShape_bc923c82b8af4725 | ActionDtoShape_a64e14e21990e6ca | ActionDtoShape_8019a6e2fc9693f6;
+                        trigger: null | ActionDtoShape_de50d255fa41a93e | ActionDtoShape_667d06a73cdfd6ae | ActionDtoShape_da684a12beaf534f | ActionDtoShape_a929c706102f6cf9 | ActionDtoShape_5ee78619b06097bc | ActionDtoShape_14ca56260a37297b | ActionDtoShape_41b26e28b75e912c | ActionDtoShape_3c1d0c135b3ef50e | ActionDtoShape_d8bdb8edd0fabbb2 | ActionDtoShape_a64e14e21990e6ca | ActionDtoShape_8019a6e2fc9693f6;
                         enabled: boolean;
                         payloadSchema?: PluginJsonSchemaV2 | null | undefined;
                     }[];

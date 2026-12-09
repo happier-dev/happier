@@ -8541,6 +8541,34 @@ Artifact owner and the publication subject before requesting the existing audit
 endpoint. The sharing UI consumes that Action rather than bypassing it with a
 separate audit reader.
 
+### Guest Artifact review in 0.3 development
+
+The Home admits the viewer origin, consent, expiry and first use before recording
+a hash of the browser's guest capability. Later requests carry that capability in
+a header. It is scoped to the current publication and its Discussion. Rotation
+clears the capabilities, and revocation removes the publication. Access log
+retention does not change who can return to an active link. The guest response
+reports whether the comment belongs to this browser.
+
+An E2EE review uses a fresh Discussion key, wrapped to the link fragment and to
+the owner's current Account content key. Comment text, display names and pin
+coordinates ride in the same encrypted Discussion body. A guest who provides
+email seals it separately to the owner's verified Account content key. A plain
+Home stores Discussion content and optional contact information as plaintext
+over TLS. Contact information is available on the authenticated owner read.
+
+Review keys are prepared only when the publication enables comments. A
+keyholding host that still holds the exact fragment can enable a retained
+encrypted publication in place. The Home checks that the lookup still identifies
+the current bearer before accepting wrapped Discussion keys. The fragment
+stays with the host. A host without the fragment receives
+`public_share_review_key_required` and can explicitly issue a replacement link.
+
+The Home indexes the review Discussion by its owning Artifact independently of
+the active publication. The owner can find past Discussion IDs through
+`GET /v1/artifacts/:artifactId/public-review-discussions` and open their messages
+through the standard Discussion reader after rotation or revocation.
+
 Ordinary Artifact Actions keep creation acknowledgement separate from later
 reads: the keyholding UI returns the revision admitted by the existing create
 response, including an existing same-id document, without a follow-up GET. The

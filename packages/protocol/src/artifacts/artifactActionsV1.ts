@@ -8,6 +8,9 @@ import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { ArtifactCallerAccessV1Schema, ArtifactLockedAvailabilityV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactStoredSizeBytesV1Schema } from './artifactAccessV1.js';
 export { ArtifactLockedAvailabilityV1Schema, type ArtifactLockedAvailabilityV1 } from './artifactAccessV1.js';
 import { StoredContentPublicShareAccessLogResponseV1Schema, StoredContentPublicShareCreateRequestV1Schema, StoredContentPublicShareCreateResponseV1Schema, StoredContentPublicShareV1Schema, StoredContentPublicSharesListResponseV1Schema } from '../sharing/storedContentPublicShareV1.js';
+import { ArtifactPublicShareUpdateRequestV1Schema, ArtifactPublicShareUpdateResponseV1Schema, PublicShareCommentSettingsV1Schema,
+  PublicShareReviewOwnerCommentTargetV1Schema, PublicShareReviewOwnerModerationV1Schema,
+  PublicShareReviewOwnerReplyV1Schema, PublicShareReviewMutationResultV1Schema, PublicShareReviewCommentResultV1Schema } from '../sharing/storedContentPublicShareV1.js';
 import { ArtifactBlobReferenceV1Schema, ArtifactBodyV1Schema, ArtifactRevisionProvenanceV1Schema } from './artifactBinaryV1.js';
 import { ARTIFACT_ACTION_IDS_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from './artifactActionIdsV1.js';
 export { ARTIFACT_ACTION_IDS_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from './artifactActionIdsV1.js';
@@ -38,10 +41,11 @@ export const ArtifactPublicLinkListInputV1Schema = z.strictObject({ ...subject.s
 const acknowledgement = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { revision: ArtifactRevisionV1Schema }));
 export const ArtifactPublicLinkCreateInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { ...z.pick(StoredContentPublicShareCreateRequestV1Schema, {
   expiresAt: true, maxUses: true, isConsentRequired: true,
-}).shape, networkOff: z.optional(z.boolean()), preserveExisting: z.optional(z.literal(true)), ...linkAudience })).check(
+}).shape, ...PublicShareCommentSettingsV1Schema.shape, networkOff: z.optional(z.boolean()), preserveExisting: z.optional(z.literal(true)), ...linkAudience })).check(
   z.refine(value => value.preserveExisting === undefined || value.audience === 'signed_in',
     { message: 'Only signed-in links support preserving an existing publication' }), z.refine(value => value.audience !== 'signed_in'
-  || value.expiresAt === undefined && value.maxUses === undefined && value.isConsentRequired === undefined && value.networkOff === undefined,
+  || value.expiresAt === undefined && value.maxUses === undefined && value.isConsentRequired === undefined && value.networkOff === undefined
+    && value.commentMode === undefined && value.commentVisibility === undefined,
   { message: 'Signed-in links do not accept anonymous publication settings' })));
 export const ArtifactPublicLinkRevokeInputV1Schema = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { shareId: z.string().check(z.minLength(1)), ...linkAudience }));
 export const ArtifactSignedInLinkCreateRequestV1Schema = lazyZodSchema(() => z.strictObject({
@@ -291,9 +295,21 @@ export const ArtifactActionInputSchemasV1 = {
   'artifact.revisions.trim': subject,
   [STORAGE_INVENTORY_READ_ACTION_ID_V1]: StorageInventoryInputV1Schema,
   'artifact.public_link.create': ArtifactPublicLinkCreateInputV1Schema,
+  'artifact.public_link.update': lazyZodSchema(() => z.strictObject({ ...ArtifactPublicShareUpdateRequestV1Schema.shape,
+    shareId: z.string().check(z.minLength(1)),
+  })),
   'artifact.public_link.list': ArtifactPublicLinkListInputV1Schema,
   'artifact.public_link.join': z.strictObject({ lookupId: z.string().check(z.minLength(1)) }),
   'artifact.public_link.revoke': ArtifactPublicLinkRevokeInputV1Schema,
+  'artifact.public_link.comments.set_hidden': lazyZodSchema(() => z.extend(PublicShareReviewOwnerModerationV1Schema, {
+    shareId: z.string().check(z.minLength(1)), commentId: z.string().check(z.minLength(1)),
+  })),
+  'artifact.public_link.comments.delete': lazyZodSchema(() => z.extend(PublicShareReviewOwnerCommentTargetV1Schema, {
+    shareId: z.string().check(z.minLength(1)), commentId: z.string().check(z.minLength(1)),
+  })),
+  'artifact.public_link.comments.reply': lazyZodSchema(() => z.extend(PublicShareReviewOwnerReplyV1Schema, {
+    shareId: z.string().check(z.minLength(1)),
+  })),
   'artifact.public_link.audit': z.strictObject({ ...subject.shape, shareId: z.string().check(z.minLength(1)) }),
 } as const;
 export const ArtifactActionOutputSchemasV1 = {
@@ -317,10 +333,14 @@ export const ArtifactActionOutputSchemasV1 = {
   'artifact.revisions.restore': acknowledgement,
   [STORAGE_INVENTORY_READ_ACTION_ID_V1]: StorageInventoryResultV1Schema,
   'artifact.public_link.create': lazyZodSchema(() => z.strictObject({ publicShare: StoredContentPublicShareV1Schema, url: z.optional(z.string().check(z.url())) })),
+  'artifact.public_link.update': ArtifactPublicShareUpdateResponseV1Schema,
   'artifact.public_link.list': lazyZodSchema(() => StoredContentPublicSharesListResponseV1Schema),
   'artifact.public_link.join': ArtifactSignedInLinkJoinResultV1Schema,
   'artifact.revisions.trim': ArtifactRevisionTrimResultV1Schema,
   'artifact.public_link.revoke': (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { shareId: z.string().check(z.minLength(1)), revoked: z.literal(true) })),
+  'artifact.public_link.comments.set_hidden': PublicShareReviewMutationResultV1Schema,
+  'artifact.public_link.comments.delete': PublicShareReviewMutationResultV1Schema,
+  'artifact.public_link.comments.reply': PublicShareReviewCommentResultV1Schema,
   'artifact.public_link.audit': lazyZodSchema(() => StoredContentPublicShareAccessLogResponseV1Schema),
 } as const;
 export type ArtifactActionInputV1<T extends ArtifactActionIdV1> = z.input<(typeof ArtifactActionInputSchemasV1)[T]>;

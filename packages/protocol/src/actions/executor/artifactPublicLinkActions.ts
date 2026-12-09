@@ -1,3 +1,4 @@
+import { DiscussionErrorCodeV1Schema, type DiscussionErrorCodeV1 } from '../../discussions/errors.js';
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, ArtifactDocumentV1Schema,
   ArtifactSignedInLinkCreateRequestV1Schema, ArtifactSignedInLinkEnsureResponseV1Schema, ArtifactSignedInLinkJoinReadV1Schema, ArtifactSignedInLinkJoinCommitInputV1Schema,
   ArtifactSignedInLinkJoinCommitResultV1Schema, type ArtifactSignedInLinkJoinReadV1 } from '../../artifacts/artifactActionsV1.js';
@@ -5,17 +6,21 @@ import { getArtifactUseTargetV1, type ArtifactSharingResourceV1 } from '../../ar
 import type { ArtifactHtmlBundleV1 } from '../../artifacts/artifactHtmlV1.js';
 import { sealPublicShareDataKeyV1, openPublicShareDataKeyV1 } from '../../crypto/publicShareEncryptedDataKeyEnvelopeV0.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
+import { sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
+import { sealSessionDataKeyBundleV0 } from '../../crypto/sessionDataKeyBundleWebCrypto.js';
+import type { ArtifactPublicLinkReviewActionIdV1 } from '../../artifacts/artifactActionIdsV1.js';
 import { computeContentPublicKeyFingerprint } from '../../machines/identity/contentPublicKeyFingerprint.js';
 import { prepareResourceRecipientKeyEnvelopesV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { buildStoredContentPublicShareUrlV1, generateStoredContentPublicShareMaterialV1,
+import { buildStoredContentPublicShareUrlV1, generateStoredContentPublicShareMaterialV1, defaultArtifactPublicShareCommentModeV1,
+  ArtifactPublicShareUpdateRequestV1Schema, ArtifactPublicShareUpdateResponseV1Schema,
   StoredContentPublicShareCreateRequestV1Schema, StoredContentPublicShareCreateResponseV1Schema,
   StoredContentPublicSharesListResponseV1Schema } from '../../sharing/storedContentPublicShareV1.js';
 import { ArtifactAccessErrorCodeV1Schema, type ArtifactAccessErrorCodeV1 } from '../../artifacts/artifactAccessV1.js';
 import { AccountRecipientEnvelopeUnavailableReasonSchema, type AccountRecipientEnvelopeUnavailableReason } from '../../account/encryptionMode.js';
 
-export type ArtifactPublicLinkActionIdV1 = 'artifact.public_link.create' | 'artifact.public_link.list' | 'artifact.public_link.revoke' | 'artifact.public_link.audit';
+export type ArtifactPublicLinkActionIdV1 = 'artifact.public_link.create' | ArtifactPublicLinkReviewActionIdV1 | 'artifact.public_link.list' | 'artifact.public_link.revoke' | 'artifact.public_link.audit';
 /** Complete link issued by the keyholding host after approved creation; never an HTTP payload. */
 export type ArtifactPublicLinkIssuedV1 = Readonly<{ lookupId: string; secret: string; shareId: string; url: string; audience: 'anonymous' | 'signed_in' }>;
 export type ArtifactPublicLinkKeyholdingResourceV1 = ArtifactSharingResourceV1 & Readonly<{
@@ -23,16 +28,18 @@ export type ArtifactPublicLinkKeyholdingResourceV1 = ArtifactSharingResourceV1 &
   /** Already opened by the keyholding host; never transported or treated as authority. */
   htmlBundle?: ArtifactHtmlBundleV1;
 }>;
-export type ArtifactPublicLinkRequestV1 = Readonly<{ method: 'GET' | 'POST' | 'DELETE'; path: string; body?: unknown; signal?: AbortSignal }>;
+export type ArtifactPublicLinkRequestV1 = Readonly<{ method: 'GET' | 'POST' | 'PATCH' | 'DELETE'; path: string; body?: unknown; signal?: AbortSignal }>;
 
 export type ArtifactPublicLinkHttpFailureV1 = Readonly<{
-  code: ArtifactAccessErrorCodeV1 | 'public_share_isolation_unavailable' | 'public_share_request_failed';
+  code: ArtifactAccessErrorCodeV1 | 'public_share_isolation_unavailable' | 'public_share_request_failed'
+    | 'public_share_review_key_required' | 'public_share_invalid_review_key' | 'public_share_review_email_invalid'
+    | DiscussionErrorCodeV1;
   reason?: AccountRecipientEnvelopeUnavailableReason;
 }>;
 
 /**
  * The one refusal projection for every host's public-link transport. Only the Artifact access
- * producer's closed codes (and the Home isolation prerequisite) cross; any other answer becomes the
+ * and public-share producers' closed codes cross; any other answer becomes the
  * route family's generic code, so server prose never reaches the person or their Agent.
  */
 export function readArtifactPublicLinkHttpFailureV1(input: Readonly<{ path: string; status: number; payload: unknown }>): ArtifactPublicLinkHttpFailureV1 {
@@ -43,7 +50,13 @@ export function readArtifactPublicLinkHttpFailureV1(input: Readonly<{ path: stri
     const reason = AccountRecipientEnvelopeUnavailableReasonSchema.safeParse(body.reason);
     return { code: known.data, ...(known.data === 'recipient_key_unavailable' && reason.success ? { reason: reason.data } : {}) };
   }
-  if (body.error === 'public_share_isolation_unavailable') return { code: 'public_share_isolation_unavailable' };
+  if (body.error === 'public_share_isolation_unavailable' || body.error === 'public_share_review_key_required'
+    || body.error === 'public_share_invalid_review_key') return { code: body.error };
+  if (input.path.includes('/review-comments')) {
+    if (body.error === 'public_share_review_email_invalid') return { code: body.error };
+    const discussion = DiscussionErrorCodeV1Schema.safeParse(body.error);
+    if (discussion.success) return { code: discussion.data };
+  }
   if (!input.path.startsWith('/v1/artifact-signed-in-links')) return { code: 'public_share_request_failed' };
   return { code: input.status === 404 || input.status === 405 ? 'artifact_access_unavailable' : 'artifact_access_failed' };
 }
@@ -132,14 +145,43 @@ export async function readArtifactPublicLinksV1(params: Readonly<{
   return result;
 }
 
+function requiresReviewKey(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && Reflect.get(error, 'code') === 'public_share_review_key_required';
+}
+
 /** One logical owner; host adapters supply authenticated HTTP and already-opened Artifact keys. */
 export function createArtifactPublicLinkActionsV1(params: Readonly<{
   read: (artifactId: string, signal?: AbortSignal) => Promise<ArtifactPublicLinkKeyholdingResourceV1 | null>;
   request: (request: ArtifactPublicLinkRequestV1) => Promise<unknown>;
   randomBytes: (length: number) => Uint8Array;
+  resolveOwnerContentPublicKey?: (signal?: AbortSignal) => Promise<Uint8Array | null>;
+  /** An answering host may already hold this exact fragment in its current share view. */
+  resolveReviewLinkMaterial?: (link: Readonly<{ artifactId: string; shareId: string }>, signal?: AbortSignal) =>
+    Promise<Pick<ArtifactPublicLinkIssuedV1, 'lookupId' | 'secret'> | null>;
   onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>;
   shareableServerUrl?: string | null;
 }>) {
+  const prepareReviewKeys = async (secret: string, signal?: AbortSignal) => {
+    const recipientPublicKey = await params.resolveOwnerContentPublicKey?.(signal);
+    if (!recipientPublicKey) throw Object.assign(new Error('recipient_key_unavailable'), { code: 'recipient_key_unavailable' });
+    const dataKey = params.randomBytes(32);
+    try {
+      return {
+        sealedDiscussionKey: sealPublicShareDataKeyV1({ dataKey, secret, randomBytes: params.randomBytes }),
+        dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+          purpose: 'discussion',
+          suite: 'legacy',
+          dataKey,
+          recipientPublicKey,
+          randomBytes: params.randomBytes,
+        })),
+        expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey),
+        titleContent: { t: 'encrypted' as const, c: encodeBase64(await sealSessionDataKeyBundleV0({ v: 1, title: 'Link review' }, dataKey)) },
+      };
+    } finally {
+      dataKey.fill(0);
+    }
+  };
   return async (args: Readonly<{ actionId: ArtifactPublicLinkActionIdV1; input: unknown; signal?: AbortSignal }>): Promise<unknown> => {
     args.signal?.throwIfAborted();
     const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
@@ -154,6 +196,40 @@ export function createArtifactPublicLinkActionsV1(params: Readonly<{
     }
     if (args.actionId === 'artifact.public_link.list') {
       return readArtifactPublicLinksV1({ ...params, artifactId: input.artifactId, audience, signal: args.signal });
+    }
+    if (args.actionId === 'artifact.public_link.update') {
+      const { shareId, ...settings } = ArtifactActionInputSchemasV1[args.actionId].parse(input);
+      const body = ArtifactPublicShareUpdateRequestV1Schema.parse(settings);
+      const request = { method: 'PATCH' as const, path: `/v1/public-shares/${encodeURIComponent(shareId)}`, body, signal: args.signal };
+      const response = await params.request(request).catch(async (error: unknown) => {
+        if (!requiresReviewKey(error) || !params.resolveOwnerContentPublicKey || !params.resolveReviewLinkMaterial) throw error;
+        args.signal?.throwIfAborted();
+        const material = await params.resolveReviewLinkMaterial({ artifactId: settings.artifactId, shareId }, args.signal);
+        if (!material) throw error;
+        const keys = await prepareReviewKeys(material.secret, args.signal);
+        args.signal?.throwIfAborted();
+        return params.request({ ...request, body: { ...body, activation: { lookupId: material.lookupId, keys } } });
+      });
+      const result = ArtifactPublicShareUpdateResponseV1Schema.parse(response);
+      args.signal?.throwIfAborted();
+      if (result.publicShare.id !== shareId || result.publicShare.subject.kind !== 'artifact'
+        || result.publicShare.subject.id !== input.artifactId || result.publicShare.audience !== undefined) {
+        throw Object.assign(new Error('public_share_subject_mismatch'), { code: 'public_share_subject_mismatch' });
+      }
+      return result;
+    }
+    if (args.actionId === 'artifact.public_link.comments.set_hidden' || args.actionId === 'artifact.public_link.comments.delete'
+      || args.actionId === 'artifact.public_link.comments.reply') {
+      const comment = ArtifactActionInputSchemasV1[args.actionId].parse(input);
+      const { shareId, ...body } = comment;
+      const path = `/v1/public-shares/${encodeURIComponent(shareId)}/review-comments`;
+      const payload = 'commentId' in body
+        ? await params.request({ method: 'hidden' in body ? 'PATCH' : 'DELETE',
+          path: `${path}/${encodeURIComponent(body.commentId)}`,
+          body: { artifactId: body.artifactId, ...('hidden' in body ? { hidden: body.hidden } : {}) }, signal: args.signal })
+        : await params.request({ method: 'POST', path, body, signal: args.signal });
+      args.signal?.throwIfAborted();
+      return ArtifactActionOutputSchemasV1[args.actionId].parse(payload);
     }
     if (args.actionId === 'artifact.public_link.revoke' || args.actionId === 'artifact.public_link.audit') {
       const revoke = ArtifactActionInputSchemasV1[args.actionId].parse(input);
@@ -172,18 +248,35 @@ export function createArtifactPublicLinkActionsV1(params: Readonly<{
     if ((resource.encryptionMode === 'e2ee') !== (resource.dataKey !== null)) throw Object.assign(new Error('artifact_encryption_material_unavailable'), { code: 'artifact_encryption_material_unavailable' });
     const material = generateStoredContentPublicShareMaterialV1(params.randomBytes);
     const encryptedDataKey = resource.dataKey === null ? undefined : sealPublicShareDataKeyV1({ dataKey: resource.dataKey, secret: material.secret, randomBytes: params.randomBytes });
+    const { commentMode } = create;
+    const mayPrepareReview = audience === 'anonymous' && resource.encryptionMode === 'e2ee' && commentMode !== 'off'
+      && params.resolveOwnerContentPublicKey !== undefined;
+    const reviewKeys = mayPrepareReview && commentMode !== undefined ? await prepareReviewKeys(material.secret, args.signal) : undefined;
+    args.signal?.throwIfAborted();
     const body = audience === 'signed_in' ? ArtifactSignedInLinkCreateRequestV1Schema.parse({ artifactId: create.artifactId,
       lookupId: material.lookupId, ...(encryptedDataKey === undefined ? {} : { encryptedDataKey }),
       ...(create.preserveExisting ? { preserveExisting: true } : {}) })
       : StoredContentPublicShareCreateRequestV1Schema.parse({ subject: { kind: 'artifact', id: create.artifactId },
       lookupId: material.lookupId, keyDerivation: 'fragment_v1',
+      ...(reviewKeys ? { reviewKeys } : {}),
+      ...(mayPrepareReview && commentMode === undefined && defaultArtifactPublicShareCommentModeV1(resource.header?.kind) === 'open'
+        ? { useReviewDefaults: true } : {}),
       ...(encryptedDataKey === undefined ? {} : { encryptedDataKey }),
       ...(create.expiresAt === undefined ? {} : { expiresAt: create.expiresAt }),
       ...(create.maxUses === undefined ? {} : { maxUses: create.maxUses }),
       ...(create.isConsentRequired === undefined ? {} : { isConsentRequired: create.isConsentRequired }),
+      ...(commentMode === undefined ? {} : { commentMode }),
+      ...(create.commentVisibility === undefined ? {} : { commentVisibility: create.commentVisibility }),
       ...(create.networkOff === true ? { networkOff: true } : {}) });
-    const response = await params.request({ method: 'POST',
-      path: audience === 'signed_in' ? '/v1/artifact-signed-in-links' : '/v1/public-shares', body, signal: args.signal });
+    const request = { method: 'POST' as const,
+      path: audience === 'signed_in' ? '/v1/artifact-signed-in-links' : '/v1/public-shares', body, signal: args.signal };
+    const response = await params.request(request).catch(async (error: unknown) => {
+      // Only a definitive refusal before publication can request review material
+      // for an existing enabled link whose settings the caller left unchanged.
+      if (!mayPrepareReview || reviewKeys || !requiresReviewKey(error)) throw error;
+      args.signal?.throwIfAborted();
+      return params.request({ ...request, body: { ...body, reviewKeys: await prepareReviewKeys(material.secret, args.signal) } });
+    });
     const result = (create.preserveExisting ? ArtifactSignedInLinkEnsureResponseV1Schema : StoredContentPublicShareCreateResponseV1Schema).parse(response);
     if (result.publicShare.subject.kind !== 'artifact' || result.publicShare.subject.id !== create.artifactId || result.publicShare.keyDerivation !== 'fragment_v1') throw Object.assign(new Error('public_share_subject_mismatch'), { code: 'public_share_subject_mismatch' });
     if (create.networkOff === true && result.publicShare.networkOff !== true) throw Object.assign(new Error('outcome_unknown'), { code: 'outcome_unknown' });

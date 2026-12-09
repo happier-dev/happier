@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_00d26ddc7cdd3350, ActionDtoShape_0c7678e6d4d79877, ActionDtoShape_13967b31fb9c1bf7, ActionDtoShape_1c744d76b9482129, ActionDtoShape_201313031c7c8e48, ActionDtoShape_371a5fb2096803df, ActionDtoShape_3c9604df80ad667b, ActionDtoShape_43ff8ea337fa3619, ActionDtoShape_968a7793d24a089b, ActionDtoShape_c1e23f91831b23bd, ActionDtoShape_cefc2e8b4aea04a0, ActionDtoShape_ebf6710e1667dc4b, ActionDtoShape_ecb7808c9463ba5e, ActionDtoShape_f8d2142cb03d2ad4 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_00d26ddc7cdd3350, ActionDtoShape_051f738882fee3e4, ActionDtoShape_13967b31fb9c1bf7, ActionDtoShape_1c744d76b9482129, ActionDtoShape_201313031c7c8e48, ActionDtoShape_371a5fb2096803df, ActionDtoShape_3c9604df80ad667b, ActionDtoShape_3f3a2f548ec84c5e, ActionDtoShape_43ff8ea337fa3619, ActionDtoShape_52807e1ada1eaa02, ActionDtoShape_58923060484088e1, ActionDtoShape_968a7793d24a089b, ActionDtoShape_c1e23f91831b23bd, ActionDtoShape_cab85d62746e1b1c, ActionDtoShape_cefc2e8b4aea04a0, ActionDtoShape_ebf6710e1667dc4b, ActionDtoShape_ecb7808c9463ba5e } from './pluginActionDtoShapes.generated.js';
 
 export type ArtifactsActionInputById = {
     readonly "artifact.create": {
@@ -93,7 +93,7 @@ export type ArtifactsActionInputById = {
         title?: string | undefined;
         mime?: string | undefined;
         kind?: string | undefined;
-        requestedCapabilities?: ActionDtoShape_f8d2142cb03d2ad4;
+        requestedCapabilities?: ActionDtoShape_cab85d62746e1b1c;
     };
     readonly "artifact.revisions.list": {
         artifactId: string;
@@ -117,11 +117,51 @@ export type ArtifactsActionInputById = {
         audience?: 'anonymous' | 'signed_in' | undefined;
         networkOff?: boolean | undefined;
         preserveExisting?: true | undefined;
+        commentMode?: 'off' | 'open' | 'view_only' | undefined;
+        commentVisibility?: 'everyone' | 'own_and_replies' | undefined;
         expiresAt?: number | undefined;
         maxUses?: number | undefined;
         isConsentRequired?: boolean | undefined;
     } & {
         clientId?: string | undefined;
+    };
+    readonly "artifact.public_link.update": {
+        shareId: string;
+        artifactId: string;
+        activation?: undefined | {
+            lookupId: string;
+            keys: {
+                sealedDiscussionKey: string;
+                dataEncryptionKey: string;
+                expectedOwnerContentPublicKeyFingerprint: string;
+                titleContent: ActionDtoShape_58923060484088e1;
+            };
+        };
+        commentMode?: 'off' | 'open' | 'view_only' | undefined;
+        commentVisibility?: 'everyone' | 'own_and_replies' | undefined;
+    };
+    readonly "artifact.public_link.comments.set_hidden": {
+        artifactId: string;
+        hidden: boolean;
+        shareId: string;
+        commentId: string;
+    };
+    readonly "artifact.public_link.comments.delete": {
+        artifactId: string;
+        shareId: string;
+        commentId: string;
+    };
+    readonly "artifact.public_link.comments.reply": {
+        artifactId: string;
+        comment: {
+            localId: string;
+            content: ActionDtoShape_58923060484088e1 | {
+                t: 'plain';
+                v: ActionDtoShape_051f738882fee3e4;
+            };
+            replyTo: string;
+        };
+        shareId: string;
     };
     readonly "artifact.public_link.list": {
         artifactId: string;
@@ -233,11 +273,29 @@ export type ArtifactsActionResultById = {
         page?: undefined | ActionDtoShape_00d26ddc7cdd3350;
     };
     readonly "artifact.public_link.create": {
-        publicShare: ActionDtoShape_0c7678e6d4d79877;
+        publicShare: ActionDtoShape_3f3a2f548ec84c5e;
         url?: string | undefined;
     };
+    readonly "artifact.public_link.update": {
+        publicShare: ActionDtoShape_3f3a2f548ec84c5e;
+    };
+    readonly "artifact.public_link.comments.set_hidden": {
+        success: true;
+    };
+    readonly "artifact.public_link.comments.delete": {
+        success: true;
+    };
+    readonly "artifact.public_link.comments.reply": {
+        comment: {
+            id: string;
+            content: ActionDtoShape_52807e1ada1eaa02;
+            mine: boolean;
+            createdAt: number;
+            replyTo?: string | undefined;
+        };
+    };
     readonly "artifact.public_link.list": {
-        publicShares: ActionDtoShape_0c7678e6d4d79877[];
+        publicShares: ActionDtoShape_3f3a2f548ec84c5e[];
     };
     readonly "artifact.public_link.revoke": {
         artifactId: string;
