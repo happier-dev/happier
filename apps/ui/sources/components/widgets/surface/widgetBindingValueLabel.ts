@@ -40,6 +40,7 @@ export function summarizeWidgetBindingReadings(readings: readonly (WidgetBinding
 
 /** A filesystem location is never used as the name of a binding. */
 const TYPED_LOCATION = /^(?:[\\/~]|[A-Za-z]:[\\/])/;
+const UUID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
 /** A value as people read it: text and numbers as they are, an object by its own name. */
 function describeWidgetBindingValue(value: JsonValue): string | null {
@@ -67,7 +68,7 @@ export function describeWidgetBindingPinValue(
     if (type && 'hostType' in type && !period) return null;
     const option = field.options?.find(entry => isSameInputOptionValue(entry.value, value));
     if (option) return option.label;
-    if (typeof value === 'string' && TYPED_LOCATION.test(value)) return null;
+    if (typeof value === 'string' && (TYPED_LOCATION.test(value) || UUID.test(value))) return null;
     if (period) return group ? describeHostInputTypePickerValue(type, value) : undefined;
     if (field.options || field.optionsSourceId || type) return null;
     return describeWidgetBindingValue(value);

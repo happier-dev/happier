@@ -16,6 +16,17 @@ vi.mock('@/sync/sync', async () => ({ sync: (await import('@/dev/testkit/mocks/s
 
 afterEach(() => standardCleanup());
 
+it('omits an unnamed UUID pin from the card header and keeps a labeled pin readable', async () => {
+  const value = 'fa23cbbb-40a9-4c55-8189-3acdb9a03f4e';
+  const instance = { bindings: { artifactId: { kind: 'value' as const, value } } };
+  const field = { path: 'artifactId', title: 'Saved view', widget: 'text' as const };
+  const hook = await renderHook(() => ({
+    unnamed: useWidgetInstanceBindingLabel(instance, { inputs: { fields: [field] } }),
+    named: useWidgetInstanceBindingLabel(instance, { inputs: { fields: [{ ...field, options: [{ value, label: 'Recent orders' }] }] } }),
+  }));
+  expect(hook.getCurrent()).toEqual({ unnamed: null, named: 'Recent orders' });
+});
+
 it('redacts private Session pin labels on sharing push without changing the binding and restores them', async () => {
   const previous = storage.getState();
   const session = createSessionFixture({ id: 'private-pin', serverId: 'home', metadata: { name: 'Secret invoices', path: '/private', host: 'host' } });

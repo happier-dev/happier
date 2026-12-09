@@ -123,13 +123,14 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
             ...write, title: 'Add analytics view to work board',
             confirmation: { title: 'Add this view to the work board?' }, inputSchema: placeInput,
             async run({ artifactId, accountId, serverId, boardId, instanceId }: ReturnType<typeof placeInput.parse>, context: ActionContext) {
-                await readAnalyticsView(context, artifactId);
+                const view = await readAnalyticsView(context, artifactId);
                 const placed = await context.services.actions.execute('widgets.item.add', {
                     surface: { serverId, accountId, owner: { kind: 'workBoard', boardId } },
                     instance: {
                         v: 1, id: instanceId,
                         definition: { kind: 'installed', surface: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_WIDGET_ID } },
                         bindings: { artifactId: { kind: 'value', value: artifactId } },
+                        displayName: view.title,
                     },
                 }, { signal: context.signal });
                 return projectNativeJsonValueForTransport(placed);

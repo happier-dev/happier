@@ -203,6 +203,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                 artifactId, serverId: surface.serverId, accountId: surface.accountId, boardId: surface.owner.boardId, instanceId: 'orders',
             }, owner);
             const placement = (await boardStore.readBoard(surface.owner.boardId))?.widgets?.[0]?.instance;
+            expect(placement?.displayName).toBe('Recent orders');
             expect(placement?.bindings).toEqual({ artifactId: { kind: 'value', value: artifactId } });
             expect(artifactWrites).toBe(1);
             expect(boardBoundary.updates).toHaveLength(1);
