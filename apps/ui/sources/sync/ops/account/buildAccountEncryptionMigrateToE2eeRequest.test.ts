@@ -5,7 +5,15 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { buildConnectedServiceCredentialRecord } from '@happier-dev/protocol/connect/build-connected-service-credential-record';
 import { deriveAccountMachineKeyFromRecoverySecret, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveSettingsSecretsKeyV1, encryptSecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
-import { createAccountEncryptionMigrateProofSigningInputV1 } from '@happier-dev/protocol/account/encryptionMigrate';
+import {
+  createAccountEncryptionMigrateProofSigningInputV1,
+  createAccountEncryptionMigrateRequestBindingDigestV1,
+  createAccountEncryptionMigrationContinuationV1,
+} from '@happier-dev/protocol/account/encryptionMigrate';
+import { createKeyChallengeProofSigningInputV3, type KeyChallengeContinuationV1 } from '@happier-dev/protocol/auth/keyChallenge';
+import { deriveAccountMlDsa65PublicKey, verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { authChallengeProofV3, deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
 import { openConnectedServiceCredentialCiphertext } from '@happier-dev/protocol/connect/connectedServiceCipher';
 import { SessionDraftDocumentV2Schema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 
@@ -91,6 +99,55 @@ function assertString(value: unknown, name: string): asserts value is string {
 }
 
 describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
+  it('binds the admitted recipient and Home to the migration continuation', async () => {
+    const secret = new Uint8Array(32).fill(9);
+    const locator = deriveAccountSigningPublicKey(secret);
+    const pqSigningPublicKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(secret));
+    const encoded = (size: number) => Buffer.alloc(size, 9).toString('base64url');
+    const homeId = 'srv_0123456789ABCDEFGHJKMNPQRS';
+    const targetAccountRecipient = { binding: { v: 1 as const, homeId,
+      accountId: CURRENTNESS.accountId, ed25519Pk: Buffer.from(locator).toString('base64url'),
+      mlDsa65Pk: Buffer.from(pqSigningPublicKey).toString('base64url'), xWingDraft11Pk: encoded(1216),
+      predecessorInstallations: [] }, incumbentSignature: encoded(64), possessionSignature: encoded(3309) };
+    const challenge = {
+      challengeId: 'challenge-123', nonce: 'nonce-abc',
+      issuedAt: '2026-08-22T12:00:00.000Z', expiresAt: '2026-08-22T12:05:00.000Z',
+      audience: { origin: 'https://selected.example.test', serverIdentityId: homeId },
+    };
+    const signContinuation = async (operation: KeyChallengeContinuationV1) => {
+      const { signature } = await authChallengeProofV3(secret, {
+        challenge, expectedAudience: challenge.audience, expectedAccountId: CURRENTNESS.accountId,
+        purpose: operation.kind, proofSuite: 'ml-dsa-65', credentialKind: 'account',
+        continuation: { operation, credentialKind: 'account' },
+      });
+      return { proofSuite: 'ml-dsa-65' as const, challengeId: challenge.challengeId,
+        signature: Buffer.from(signature).toString('base64') };
+    };
+    const input = { ...CURRENTNESS, credentials: createLegacyCredentials(), recipientProof: { targetAccountRecipient, signContinuation },
+      storageDirectives: EMPTY_STORAGE_DIRECTIVES,
+      keyProof: { ...CONTENT_KEY_PROOF, publicKey: Buffer.from(locator).toString('base64') },
+      expectedSettingsVersion: 7, settings: settingsParse({}), rawSettings: null, connectedServiceProfiles: [], automations: [],
+      fetchConnectedServiceCredentialPlain: async () => { throw new Error('unexpected credential read'); } };
+    const request = await buildAccountEncryptionMigrateToE2eeRequest(input);
+    expect(request.targetAccountRecipient).toEqual(targetAccountRecipient);
+    const keyProof = request.keyProof;
+    assert(keyProof && 'proofSuite' in keyProof);
+    expect(keyProof).toMatchObject({ proofSuite: 'ml-dsa-65', challengeId: challenge.challengeId });
+    const proofInput = { accountId: CURRENTNESS.accountId, sourceMode: 'plain' as const };
+    const verifies = async (payload: typeof request) => {
+      const operation = createAccountEncryptionMigrationContinuationV1(
+        createAccountEncryptionMigrateRequestBindingDigestV1({ ...proofInput, request: payload }));
+      return verifyAccountMlDsa65(createKeyChallengeProofSigningInputV3({
+        proofSuite: 'ml-dsa-65', purpose: operation.kind, credentialKind: 'account', locator,
+        challenge: { ...challenge, expectedAccountId: CURRENTNESS.accountId }, continuation: operation.digest,
+      }), Buffer.from(keyProof.signature, 'base64'), pqSigningPublicKey);
+    };
+    await expect(verifies(request)).resolves.toBe(true);
+    await expect(verifies({ ...request, targetAccountRecipient: {
+      ...targetAccountRecipient, binding: { ...targetAccountRecipient.binding, homeId: 'srv_different_home' },
+    } })).resolves.toBe(false);
+  });
+
   it('converts both populated Connected catalogs to E2EE without losing retained JSON', async () => {
     const credentials = createLegacyCredentials();
     const material = resolveAccountScopedCryptoMaterialFromCredentials(credentials);

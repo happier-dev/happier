@@ -341,7 +341,12 @@ export async function admitAccountPqEnrollmentInTx(
         throw error;
     }
     const state = await readAccountPqEnrollmentStateInTx(tx, accountId);
-    if (!state || state.mode !== "e2ee" || state.status === "rotated") return { status: "conflict" };
+    if (!state || state.status === "rotated") return { status: "conflict" };
+    if (state.mode === "plain") {
+        if (request.operation !== "prepare_pq_enrollment" || state.status !== "enrolled") return { status: "conflict" };
+        const enrollment = await verifyAccountPqEnrollmentV1(state.enrollment, state.expected);
+        return enrollment ? { status: "enrolled", enrollment } : { status: "conflict" };
+    }
     const { expected } = state;
     if (state.status === "enrolled") {
         if (request.operation === "enroll_pq") {

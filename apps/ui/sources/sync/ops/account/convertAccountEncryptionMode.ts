@@ -1,3 +1,12 @@
+import { requestAccountPqEnrollmentAtHome } from '@/auth/flows/enrollCreatedAccountPq';
+import { authChallengeProofV3 } from '@/auth/flows/challenge';
+import { KeyChallengeV2IssueResponseSchema } from '@happier-dev/protocol/auth/keyChallenge';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { verifyAccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { AccountRecipientKeyUnavailableError, projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { ConnectedServiceIdSchema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { z } from 'zod/mini';
 import { Modal } from '@/modal';
@@ -267,6 +276,59 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 )
                 : null;
         requireCurrentScope();
+        let recipientProof: Parameters<typeof buildAccountEncryptionMigrateToE2eeRequest>[0]['recipientProof'];
+        if (pqcWriterActivationEnabled && preparedE2eeKey) {
+            const expectedAudience = resolveHomeKeyChallengeExpectedAudience({ kind: 'saved_profile', profileRef: target.serverId });
+            if (!expectedAudience || preparedE2eeKey.requiresExternalAuthProof || isTokenOnlyAuthCredentials(credentials)) {
+                throw new AccountRecipientKeyUnavailableError('update_required');
+            }
+            const response = await requestAccountPqEnrollmentAtHome(
+                async (path, init, consume) => consume(await homeRequest(path, init, { retry: 'none' })),
+                { operation: 'prepare_pq_enrollment' }, params.signal,
+            );
+            requireCurrentScope();
+            if (response?.status !== 'enrolled') throw new AccountRecipientKeyUnavailableError('update_required');
+            // prepareKey compared this locator to the independent Account currentness fingerprint.
+            const ed25519Pk = encodeBase64(decodeBase64(preparedE2eeKey.keyProof.publicKey), 'base64url');
+            const admitted = await verifyAccountPqEnrollmentV1(response.enrollment, { homeId: expectedAudience.serverIdentityId, accountId, ed25519Pk });
+            if (!admitted) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+            const material = resolveAccountScopedCryptoMaterialFromCredentials(credentials, true);
+            try {
+                if (!material.contentRoot) throw new AccountRecipientKeyUnavailableError('update_required');
+                const recipientPublicKey = encodeBase64(await deriveAccountXWingDraft11PublicKey(material.contentRoot), 'base64url');
+                requireCurrentScope();
+                if (recipientPublicKey !== admitted.binding.xWingDraft11Pk) {
+                    throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+                }
+            } finally {
+                material.contentRoot?.fill(0);
+                if (material.type === 'legacy') material.secret.fill(0);
+                if (material.type === 'dataKey') material.machineKey.fill(0);
+            }
+            recipientProof = {
+                targetAccountRecipient: admitted,
+                signContinuation: async operation => {
+                    requireCurrentScope();
+                    const response = await homeRequest('/v1/auth/challenge', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ expectedAccountId: accountId, continuation: operation }),
+                        signal: params.signal,
+                    }, { includeAuth: false, retry: 'none' });
+                    if (!response.ok) throw new AccountRecipientKeyUnavailableError('update_required');
+                    const challenge = KeyChallengeV2IssueResponseSchema.parse(await response.json());
+                    requireCurrentScope();
+                    const { signature } = await authChallengeProofV3(preparedE2eeKey.seed, {
+                        proofSuite: 'ml-dsa-65', credentialKind: 'account', purpose: operation.kind,
+                        challenge, expectedAudience, expectedAccountId: accountId,
+                        continuation: { operation, credentialKind: 'account' },
+                    });
+                    requireCurrentScope();
+                    return { proofSuite: 'ml-dsa-65', challengeId: challenge.challengeId,
+                        signature: encodeBase64(signature, 'base64') };
+                },
+            };
+        }
         const sessionModes = new Map<string, Readonly<{ sessionId: string; encryptionMode: 'plain' | 'e2ee' }>>();
         const [
             machineRows,
@@ -328,6 +390,9 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                         ? sourceEncryption
                         : null,
                 targetEncryption,
+                ...(recipientProof ? {
+                    targetAccountRecipient: projectVerifiedOtherResourceRecipientV1(recipientProof.targetAccountRecipient.binding),
+                } : {}),
                 machines: machineRows,
                 todos: todoRows,
                 workspace: workspaceRows,
@@ -516,6 +581,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                     currentness
                         .contentKeyFingerprint,
                 storageDirectives,
+                recipientProof,
                 expectedSettingsVersion,
                 settings,
                 rawSettings,

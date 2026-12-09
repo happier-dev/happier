@@ -1,10 +1,21 @@
+import type { AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { isLegacyAuthCredentials } from '@/auth/storage/tokenStorage';
 import { stripLocalOnlyAccountSettings } from '@/sync/domains/settings/localOnlyAccountSettings';
 import type { Settings } from '@/sync/domains/settings/settings';
 import { normalizeVoiceSettingsServerDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import { ConnectedServiceCredentialRecordV1Schema, type ConnectedServiceCredentialRevisionBoundaryV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
-import { AccountEncryptionMigrateUnsignedRequestSchema, attachAccountEncryptionMigrateProofSignatureV1, createAccountEncryptionMigrateProofSigningInputV1, type AccountEncryptionMigrateTransitionPasswordCredential } from '@happier-dev/protocol/account/encryptionMigrate';
+import {
+  AccountEncryptionMigrateRequestSchema,
+  AccountEncryptionMigrateUnsignedRequestSchema,
+  attachAccountEncryptionMigrateProofSignatureV1,
+  createAccountEncryptionMigrateProofSigningInputV1,
+  createAccountEncryptionMigrateRequestBindingDigestV1,
+  createAccountEncryptionMigrationContinuationV1,
+  type AccountEncryptionMigrateKeyProof,
+  type AccountEncryptionMigrateTransitionPasswordCredential,
+} from '@happier-dev/protocol/account/encryptionMigrate';
+import type { KeyChallengeContinuationV1 } from '@happier-dev/protocol/auth/keyChallenge';
 import { assertConnectedServiceCredentialRecordBinding } from '@happier-dev/protocol/connect/connectedServiceCredentialBinding';
 import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealConnectedServiceCredentialCiphertext } from '@happier-dev/protocol/connect/connectedServiceCipher';
@@ -48,6 +59,13 @@ import { buildAccountEncryptionEntityCatalogDirectives, type AccountEncryptionEn
 import { buildAccountEncryptionConnectedAccountCatalogDirectives,
   type AccountEncryptionConnectedAccountCatalogMigrationCandidates } from './buildAccountEncryptionConnectedAccountCatalogDirectives';
 
+type MigrationRecipientProof = Readonly<{
+  targetAccountRecipient: AccountPqCurrentBindingProof;
+  signContinuation: (operation: KeyChallengeContinuationV1) => Promise<
+    Pick<Extract<AccountEncryptionMigrateKeyProof, { proofSuite: 'ml-dsa-65' }>, 'proofSuite' | 'challengeId' | 'signature'>
+  >;
+}>;
+
 type ConnectedServiceCredentialMetadataInput = Readonly<{
   kind: 'oauth' | 'token';
   providerEmail?: string | null;
@@ -87,6 +105,7 @@ export async function buildAccountEncryptionMigrateToE2eeRequest(params: Readonl
   providerConnections?: AccountEncryptionProviderConnectionsMigrationCandidate;
   mcpServerCatalog?: AccountEncryptionMcpServerCatalogMigrationCandidate;
   storageDirectives: AccountEncryptionMigrationStorageDirectives;
+  recipientProof?: MigrationRecipientProof;
   passwordCredential?: AccountEncryptionMigrateTransitionPasswordCredential;
   fetchConnectedServiceCredentialPlain: (args: Readonly<{ serviceId: ConnectedServiceId; profileId: string }>) => Promise<Readonly<{
     content: Readonly<{ t: 'plain'; v: unknown }>;
@@ -285,6 +304,7 @@ export async function buildAccountEncryptionMigrateToE2eeRequest(params: Readonl
         contentPublicKeySig: params.keyProof.contentPublicKeySig,
       },
       ...params.storageDirectives,
+      ...(params.recipientProof ? { targetAccountRecipient: params.recipientProof.targetAccountRecipient } : {}),
     ...entityCatalogs,
     ...connectedCatalogs,
       ...(params.passwordCredential ? { passwordCredential: params.passwordCredential } : {}),
@@ -300,6 +320,15 @@ export async function buildAccountEncryptionMigrateToE2eeRequest(params: Readonl
       ...(providerConnections ? { providerConnections } : {}),
       ...(mcpServerCatalog ? { mcpServerCatalog } : {}),
     });
+  if (params.recipientProof) {
+    const continuation = createAccountEncryptionMigrationContinuationV1(createAccountEncryptionMigrateRequestBindingDigestV1({
+      request: unsignedRequest, accountId: params.accountId, sourceMode: 'plain',
+    }));
+    const proof = await params.recipientProof.signContinuation(continuation);
+    return AccountEncryptionMigrateRequestSchema.parse({
+      ...unsignedRequest, keyProof: { ...unsignedRequest.keyProof, ...proof },
+    });
+  }
   const signature = params.keyProof.sign(
     createAccountEncryptionMigrateProofSigningInputV1({
       request: unsignedRequest,

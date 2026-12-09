@@ -444,8 +444,19 @@ describe("accountRoutes (encryption mode integration)", () => {
         });
     });
 
+    it("refuses an unenrolled Plain Account with retained keys", async () => {
+        const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "plain" } });
+        await withAuthenticatedTestApp(accountRoutes, async app => {
+            const prepare = await app.inject({ method: "PATCH", url: "/v1/account/encryption",
+                headers: { "x-test-user-id": account.id }, payload: { operation: "prepare_pq_enrollment" } });
+            expect(prepare.statusCode, prepare.body).toBe(409);
+            expect(prepare.json()).toEqual({ error: "account_pq_enrollment_conflict" });
+            expect(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toEqual(account);
+        });
+    });
+
     it.each(["empty", "unbound-offline-reader"] as const)(
-        "admits the Account binding once and evaluates the switch for reader set %s",
+        "admits the Account binding once and returns the retained Plain proof for reader set %s",
         async readerSet => {
             const incumbent = tweetnacl.sign.keyPair();
             const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
@@ -549,11 +560,12 @@ describe("accountRoutes (encryption mode integration)", () => {
                 });
                 expect(await openXWingBoxV1({ envelope, recipient, purpose: "daemon-root", context, kem })).toEqual(plaintext);
 
-                await db.account.update({ where: { id: accountId }, data: { encryptionMode: "plain" } });
+                const plain = await db.account.update({ where: { id: accountId }, data: { encryptionMode: "plain" } });
                 expect(await readRecipient()).toBeNull();
-                const retired = await requestEnrollment({ operation: "prepare_pq_enrollment" });
-                expect(retired.statusCode, retired.body).toBe(409);
-                expect(retired.json()).toEqual({ error: "account_pq_enrollment_conflict" });
+                expect(await submit({ operation: "prepare_pq_enrollment" })).toEqual(admitted);
+                const enrollWhilePlain = await requestEnrollment(payload);
+                expect(enrollWhilePlain.statusCode, enrollWhilePlain.body).toBe(409);
+                expect(await db.account.findUniqueOrThrow({ where: { id: accountId } })).toEqual(plain);
             });
         },
     );

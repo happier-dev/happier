@@ -9203,7 +9203,11 @@ A protected Plain-to-E2EE request signs `targetAccountRecipient` as part of the
 mode-change request. Under the Account fence, Home verifies that it matches the
 persisted enrollment and uses that target for Saved Secret, private-label and
 managed-preset conversion envelopes. If the target binding is missing or stale,
-Home returns `recipient_key_unavailable`. Enrollment is a prerequisite.
+Home returns `recipient_key_unavailable`. The Account mode controller asks the
+captured Home for the retained proof, checks the Home and Account identity,
+and verifies the locator and X-Wing public key against the restored Account
+key. The prepare operation returns only an already enrolled binding while the
+Account is Plain. Enrollment remains a separate prerequisite.
 
 The predecessor Session and membership-history repair preflight covers each
 target tuple and its Session owner's tuple under the same fence. A stored SELF

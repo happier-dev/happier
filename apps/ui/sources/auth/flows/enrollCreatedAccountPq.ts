@@ -20,6 +20,28 @@ export type CreatedAccountHome = Pick<Parameters<typeof createServerFetchAtEndpo
         isCurrent?: () => boolean;
     }>;
 
+type AccountPqEnrollmentHomeRequest = (
+    path: string, init: RequestInit, consume: (response: Response) => Promise<AccountPqEnrollmentMutationResponseV1 | null>,
+) => Promise<AccountPqEnrollmentMutationResponseV1 | null>;
+
+/** Use the caller’s already captured Home and Account for proof admission. */
+export function requestAccountPqEnrollmentAtHome(
+    request: AccountPqEnrollmentHomeRequest,
+    body: AccountPqEnrollmentMutationRequestV1,
+    signal?: AbortSignal,
+): Promise<AccountPqEnrollmentMutationResponseV1 | null> {
+    return request('/v1/account/encryption', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal,
+    }, async response => {
+        if (response.status === 409 && (await response.json().catch(() => null))?.error === 'account_pq_enrollment_conflict') return null;
+        if (!response.ok) throw new Error(`Account proof enrollment returned HTTP ${response.status}`);
+        return AccountPqEnrollmentMutationResponseV1Schema.parse(await response.json());
+    });
+}
+
 /** Enrolls the persisted original recovery credential after the launch gate. */
 export async function enrollCreatedAccountPq(home: CreatedAccountHome, token: string): Promise<void> {
     const readCredential = () => TokenStorage.getCredentialsForServerUrl(home.canonicalServerUrl, { serverId: home.serverId });
@@ -33,17 +55,9 @@ export async function enrollCreatedAccountPq(home: CreatedAccountHome, token: st
         ...(home.runtimeOrigin ? { runtimeOrigin: home.runtimeOrigin } : {}),
         ...(home.homeCarrier ? { homeCarrier: home.homeCarrier } : {}),
     });
-    const mutate = (body: AccountPqEnrollmentMutationRequestV1): Promise<AccountPqEnrollmentMutationResponseV1 | null> =>
-        request('/v1/account/encryption', {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body),
-        }, { retry: 'none' }, async response => {
-            if (response.status === 409 && body.operation === 'enroll_pq'
-                && (await response.json().catch(() => null))?.error === 'account_pq_enrollment_conflict') return null;
-            if (!response.ok) throw new Error(`Account proof enrollment returned HTTP ${response.status}`);
-            return AccountPqEnrollmentMutationResponseV1Schema.parse(await response.json());
-        });
+    const mutate = (body: AccountPqEnrollmentMutationRequestV1) => requestAccountPqEnrollmentAtHome(
+        (path, init, consume) => request(path, init, { retry: 'none' }, consume), body,
+    );
 
     const recoverySecret = decodeBase64(credentials.secret, 'base64url');
     try {
