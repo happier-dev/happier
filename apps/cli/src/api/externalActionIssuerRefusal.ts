@@ -1,5 +1,9 @@
 import { readActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { AGENT_START_REFUSAL_CODES_V1 } from '@happier-dev/protocol/account/settings/agentStartRefusalCodesV1';
 import { refuseExternalActionPhase } from '@/daemon/externalActions/externalActionPhase';
+
+const isAgentStartRefusalCode = (code: string | undefined): code is typeof AGENT_START_REFUSAL_CODES_V1[number] =>
+  (AGENT_START_REFUSAL_CODES_V1 as readonly (string | undefined)[]).includes(code);
 
 /** Diagnostic outcome of the incumbent issuer, never a second admission decision. */
 export type ExternalActionIssuerRefusal = Readonly<{
@@ -19,9 +23,10 @@ export function projectSessionActionIssuerRefusal(refusal: ExternalActionIssuerR
   const phase = `session.authorization.${refusal.phase}`;
   const errorCode = refusal.code ?? 'action_forbidden';
   const failureCause = refusal.failureCause ?? readActionFailureCauseV1({ phase, errorClass: 'Error', errorCode, httpStatus: null });
-  // Home already refused the target before minting; retain that owner's
-  // result instead of inventing a missing Account authorization.
-  if (refusal.code === 'target_unavailable') return {
+  // Home's Agent-start admission (target availability, Machine reach, ...)
+  // refused before minting; retain that owner's typed result and details
+  // instead of inventing a missing Account authorization.
+  if (isAgentStartRefusalCode(refusal.code)) return {
     ok: false, errorCode: refusal.code, error: refusal.code,
     ...(refusal.requestId === undefined ? {} : { requestId: refusal.requestId }),
     ...(refusal.details === undefined ? {} : { details: refusal.details }),

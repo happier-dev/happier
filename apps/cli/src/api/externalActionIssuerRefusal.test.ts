@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { projectExternalActionHttpError, projectExternalActionMachineReachDeniedV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import axios from '@/api/client/credentialAxios';
 
 import { mintExternalActionExecutionAuthorization } from './externalActionAuthorizationHttp';
@@ -31,6 +31,28 @@ describe('Session Action mint HTTP refusal', () => {
       .toMatchObject({ ok: false, errorCode: 'target_unavailable', requestId, failureCause: {
         phase: 'session.authorization.mint', errorClass: 'HttpStatusError', errorCode: 'target_unavailable', httpStatus: statusCode,
       } });
+  });
+
+  it('passes Home’s Machine reach refusal and its rule through without Account reconnect advice', async () => {
+    const requestId = 'sample-reach-refusal';
+    vi.spyOn(axios, 'post').mockResolvedValueOnce({
+      status: 403, data: projectExternalActionMachineReachDeniedV1({ rule: { kind: 'own_machine' } }, requestId),
+    });
+
+    const result = await mintExternalActionExecutionAuthorization({
+      actionId: 'session.spawn_new', machineId: 'other-machine',
+      serverHttpBaseUrl: 'https://home.invalid', pat: 'test-credential',
+      envelope: { v: 1, requestId, target: { kind: 'machine', machineId: 'other-machine' }, input: {} },
+      sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: 'sample-session', starterDepth: 0, turnDepth: 1 },
+        sourceTurnId: 'sample-turn', requestId, callerPermissionMode: null },
+    });
+
+    if (result.ok) throw new Error('Expected Home to refuse the mint');
+    expect(projectSessionActionIssuerRefusal({ ...result, phase: 'mint', requiredFact: 'home_minted_authorization' })).toEqual({
+      ok: false, errorCode: 'machine_reach_denied', error: 'machine_reach_denied', requestId,
+      details: { rule: { kind: 'own_machine' } },
+      failureCause: { phase: 'session.authorization.mint', errorClass: 'HttpStatusError', errorCode: 'machine_reach_denied', httpStatus: 403 },
+    });
   });
 
   it.each([
