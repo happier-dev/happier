@@ -14,6 +14,7 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { registerAccountHomeHttp } from './widgetApproval.testkit';
 import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
 import { executeAccountPluginAction } from './executeAccountPluginAction';
+import { runWithCliPluginActionDiscovery } from './cliPluginActionDiscoveryScope';
 import { createDaemonPluginActionExecutor } from './createDaemonPluginActionExecutor';
 import { actionSpecToActionDefinitionV1, projectActionDefinitionForExternalDiscovery, readCompleteActionSpecV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -600,6 +601,10 @@ it('resolves installed Machine author placement for an active reviewed child', a
     const app = fastify();
     const endpoint = 'http://installed-machine-placement.test';
     registerAccountHomeHttp(app, { accountId: 'owner', serverId: 'placement-home' });
+    let intentReads = 0;
+    app.addHook('onRequest', async request => {
+        if (request.url === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read']) intentReads++;
+    });
     app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'], async () =>
         PluginAvailabilityIntentReadActionOutputV1Schema.parse({ availabilityCursor: 1,
             hostingCapability: { enabled: true, maxArtifactBytes: 16 * 1024 * 1024, maxAccountBytes: 256 * 1024 * 1024 },
@@ -642,6 +647,9 @@ it('resolves installed Machine author placement for an active reviewed child', a
                 // Daemon IPC is the system boundary; keep the real schema
                 // projection and restoration on either side of that boundary.
                 requestPluginActionExecution: async request => {
+                    if (request.actionId === 'action.invoke') {
+                        return { matched: true, result: { ok: true, result: { machine: true } } };
+                    }
                     const input = getActionSpec('action.spec.get').inputSchema.parse(request.input);
                     const schemaPath = input && typeof input === 'object' && 'schemaPath' in input
                         && typeof input.schemaPath === 'string' ? input.schemaPath : undefined;
@@ -655,6 +663,16 @@ it('resolves installed Machine author placement for an active reviewed child', a
                 return result.result;
             } });
             expect(discovered).toEqual(definition);
+            if (id === `${plugin.manifest.id}/actions/read`) {
+                const before = intentReads;
+                const context = { surface: 'cli', actionRequestId: '91378551-ae66-4bce-b9f3-6cd3003a1578' } as const;
+                await runWithCliPluginActionDiscovery(context.actionRequestId, async () => {
+                    expect(await executor.execute('action.spec.get', { id }, context)).toMatchObject({ ok: true });
+                    expect(await executor.execute('action.invoke', { action, input: {} }, context))
+                        .toEqual({ ok: true, result: { machine: true } });
+                });
+                expect(intentReads - before).toBe(1);
+            }
         }
     } finally {
         restore();

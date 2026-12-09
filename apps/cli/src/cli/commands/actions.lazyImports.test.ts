@@ -4,6 +4,59 @@ import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 
 describe('Action command loading', () => {
+  it('refuses a disabled plugin Action during descriptor admission without loading the credentialed execution graph', async () => {
+    const repo = resolve(import.meta.dirname, '../../../../..');
+    const entry = resolve(import.meta.dirname, 'actions.ts');
+    const script = `
+      import { once } from 'node:events';
+      import { createServer } from 'node:http';
+      import { registerHooks } from 'node:module';
+      import { pathToFileURL } from 'node:url';
+      const pluginId = 'happier.analytics-views';
+      let intentReads = 0;
+      const server = createServer((request, response) => {
+        response.setHeader('content-type', 'application/json');
+        if (request.url === '/v2/account/settings') {
+          return response.end(JSON.stringify({ version: 1, content: { t: 'plain', v: {} } }));
+        }
+        if (request.method === 'POST' && request.url === '/v1/plugins/availability/intents/read') {
+          intentReads++;
+          return response.end(JSON.stringify({
+            availabilityCursor: 1, hostingCapability: { enabled: true, maxArtifactBytes: 16777216, maxAccountBytes: 268435456 },
+            intent: { pluginId, desiredVersion: '1.0.0', enabled: false, offlineUiHosting: 'enabled', revision: '1', writableCollections: [] },
+            release: null, uiArtifacts: [], packageAssets: [],
+          }));
+        }
+        response.writeHead(404).end('{}');
+      });
+      await once(server.listen(0, '127.0.0.1'), 'listening');
+      process.env.HAPPIER_SERVER_URL = 'http://127.0.0.1:' + server.address().port;
+      const loaded = [];
+      const hooks = registerHooks({ load(url, context, next) {
+        if (url.endsWith('/createCliActionExecutorFromCredentials.ts') || url.endsWith('/createCliActionExecutor.ts')) loaded.push(url);
+        return next(url, context);
+      } });
+      try {
+        const { handleActionsCommand } = await import(pathToFileURL(${JSON.stringify(entry)}).href);
+        const token = 'e30.' + Buffer.from(JSON.stringify({ sub: 'plugin-census-fixture', tokenEpoch: 0 })).toString('base64url') + '.signature';
+        await handleActionsCommand(['invoke', pluginId + '/actions/list', '--input-json', '{}', '--json'], {
+          readCredentialsFn: async () => ({ token, encryption: null, credentialProvenance: 'stored_session' }),
+        });
+        process.exitCode = 0;
+        console.log(JSON.stringify({ intentReads, heavyModuleLoads: loaded.length }));
+      } finally {
+        hooks.deregister();
+        server.close();
+      }
+    `;
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      '--import', resolve(repo, 'packages/cli-common/registerSourceRuntime.mjs'), '--input-type=module', '-e', script,
+    ], { env: { ...process.env, TSX_TSCONFIG_PATH: resolve(repo, 'apps/cli/tsconfig.json') } });
+    const [envelope, census] = stdout.trim().split('\n');
+    expect(JSON.parse(envelope!)).toMatchObject({ ok: false, error: { code: 'plugin_disabled' } });
+    expect(JSON.parse(census!)).toEqual({ intentReads: 1, heavyModuleLoads: 0 });
+  }, 120_000);
+
   it('does not load the Protocol root or execution kernel for a cancelled inbox.get', async () => {
     const repo = resolve(import.meta.dirname, '../../../../..');
     const entry = resolve(import.meta.dirname, 'actions.ts');

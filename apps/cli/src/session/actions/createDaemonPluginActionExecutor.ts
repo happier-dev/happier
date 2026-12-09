@@ -7,6 +7,7 @@ import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugin
 import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
 import { searchActionDefinitionSummaries } from '@happier-dev/protocol/actions/actionCatalog';
 import type { PluginActionExecuteRequest } from '@/plugins/daemon/controlRoutes';
+import { readCliPluginActionDiscovery } from './cliPluginActionDiscoveryScope';
 
 
 export type OccurrenceBoundActionExecutorContext = ActionExecutorContext & Readonly<{
@@ -224,6 +225,19 @@ export function createPluginActionExecutor(params: Readonly<{
         // adapter crosses to the daemon's internal contribution registry key.
         const attempt = await requestContributed(normalizedActionId, input, context);
         if (attempt.matched) {
+          if (normalizedActionId === 'action.spec.get' && attempt.result.ok) {
+            const scope = readCliPluginActionDiscovery(context?.actionRequestId);
+            const placement = scope?.placement;
+            if (scope && placement) {
+              const descriptor = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].safeParse(attempt.result.result);
+              if (descriptor.success && descriptor.data.actionSpec.executionPlacement === 'machine'
+                && descriptor.data.actionSpec.id === formatQualifiedPluginActionId({
+                  pluginId: placement.pluginId, localId: placement.localId,
+                })) {
+                scope.placement = { ...placement, machine: true };
+              }
+            }
+          }
           return attempt.result;
         }
       }

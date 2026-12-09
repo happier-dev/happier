@@ -24,7 +24,7 @@ import { ensureCliActionPolicySettings } from './ensureCliActionPolicySettings';
 import type { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
 import type { CliActionExactHomeTarget } from './createCliActionDeps';
 import axios from '@/api/client/credentialAxios';
-import { readCurrentMountedAccountPluginExecutionSelection } from '@/plugins/runtime/accountPluginActivationSource';
+import { readCurrentMountedAccountPluginExecutionSelection } from '@/plugins/runtime/readAccountPluginExecutionSelection';
 import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/merged';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -35,6 +35,7 @@ import type { StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createManagedProviderOperationAuthority } from '@/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority';
 import { canUseLocalRuntimeAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { readCliPluginActionDiscovery } from './cliPluginActionDiscoveryScope';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 
 type AccountPluginActionRuntimeRequest = Readonly<{
@@ -189,7 +190,19 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
     if (!search && pluginId) {
       // Discovery's Account custody owns bundled declarations too. A Machine
       // development source must not replace the Account catalog's declaration.
-      const selection = await readCurrentMountedAccountPluginExecutionSelection({ pluginId,
+      const discoveryScope = !authorization && !params.context?.externalActionCredential
+        && !params.context?.rpcSessionAuthorization && !params.context?.causalPermissionAuthority
+        && (!params.context?.actionCaller || params.context.actionCaller.kind === 'host')
+        && params.context?.surface === 'cli'
+        && (params.actionId === 'action.spec.get' || params.actionId === ACTION_INVOKE_ACTION_ID_V1)
+        ? readCliPluginActionDiscovery(params.context.actionRequestId) : undefined;
+      const previous = discoveryScope?.placement;
+      const reusable = previous && previous.pluginId === pluginId && previous.localId === localId
+        && previous.token === credentials.token && previous.serverHttpBaseUrl === serverHttpBaseUrl
+        && previous.lifetime === lifetime
+        && (params.actionId === 'action.spec.get' || previous.machine);
+      if (discoveryScope && params.actionId === ACTION_INVOKE_ACTION_ID_V1) delete discoveryScope.placement;
+      const selection = reusable ? previous.selection : await readCurrentMountedAccountPluginExecutionSelection({ pluginId,
         runtime: { credentials, serverHttpBaseUrl, isCurrent: async () => isCurrent() },
         ...(params.context?.signal ? { signal: params.context.signal } : {}) })
         .catch(unavailableSource);
@@ -221,6 +234,13 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
         return readDaemonDeclaration(selection.manifest, declaration);
       }
       const execution = declaration?.execution;
+      if (discoveryScope && params.actionId === 'action.spec.get' && localId
+        && execution?.target === 'daemon') {
+        // The dispatch owner confirms the returned Machine descriptor before
+        // this observation can be reused for the corresponding invocation.
+        discoveryScope.placement = { pluginId, localId, selection, lifetime, machine: reusable ? previous.machine : false,
+          token: credentials.token, serverHttpBaseUrl };
+      }
       if (selection.kind !== 'available' || typeof execution !== 'object' || execution === null || !('target' in execution)
         || execution.target !== 'account') return { matched: false, accountSelectionUnavailable: true,
           ...(typeof execution === 'object' && execution !== null && 'target' in execution

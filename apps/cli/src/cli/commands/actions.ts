@@ -466,12 +466,17 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
   const invocationInput = wait && localInvocation?.actionId === 'action.operations.get'
     ? { ...(localInput as Readonly<Record<string, unknown>>), waitForTerminal: true } : localInput;
   let approvalInput: unknown = invocationInput;
+  const readCredentials = fixedServer ? () => deps.readCredentialsForServerIdFn(fixedServer.serverId) : deps.readCredentialsFn;
+  if (contributed && credentials && deps.createExecutorFn === DEFAULT_DEPS.createExecutorFn) {
+    const { prepareCliPluginActionDiscovery } = await import('@/session/actions/prepareCliPluginActionDiscovery');
+    const refusal = await prepareCliPluginActionDiscovery({ action: contributed, requestId,
+      credentials, readCredentials, signal, serverApiUrl: fixedServer?.serverApiUrl });
+    if (refusal) unwrapOuterActionResult(refusal);
+  }
   const executorOptions = credentials ? {
     credentials,
     ...(serverIdentityId ? { serverIdentityId } : {}),
-    readCredentials: fixedServer
-      ? () => deps.readCredentialsForServerIdFn(fixedServer.serverId)
-      : deps.readCredentialsFn,
+    readCredentials,
     externalActionClient: true as const,
     ...(!isSecretRequest ? { onApprovalRequested: (await import('@/cli/actions/approvalPrompt')).createCliActionApprovalPresenter({
       actionId: requested, json, envelopeKind: 'actions_invoke', approve: hasInvokeOption(args, INVOKE_YES_FLAG),
@@ -732,7 +737,13 @@ export async function handleActionsCommand(
   // This producer supplies the same identity to dispatch and every failure,
   // including argument/authentication failures before an executor exists.
   const requestId = args[0] === 'invoke' ? readRawFlagValue(args, ACTION_CLI_REQUEST_ID_FLAG) ?? randomUUID() : undefined;
-  try { await execute(args, { ...DEFAULT_DEPS, ...deps }, signal, requestId); }
+  try {
+    const run = () => execute(args, { ...DEFAULT_DEPS, ...deps }, signal, requestId);
+    if (requestId && parseQualifiedPluginActionId(args[1] ?? '')) {
+      const { runWithCliPluginActionDiscovery } = await import('@/session/actions/cliPluginActionDiscoveryScope');
+      await runWithCliPluginActionDiscovery(requestId, run);
+    } else await run();
+  }
   catch (error) {
     const {
       formatCliActionFailureText,
