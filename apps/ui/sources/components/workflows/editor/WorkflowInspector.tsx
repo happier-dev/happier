@@ -9,7 +9,7 @@ import type { WorkflowRunAsTarget, WorkflowRunAsTargetKind } from '../run/workfl
 import type { WorkflowContinuityControls } from './WorkflowContinuityControls';
 import { WorkflowBlockOptions } from './WorkflowBlockOptions';
 import type { WorkflowSessionDrop } from './useWorkflowSessionBinding';
-import type { WorkflowStepPlace } from './WorkflowProjectTargetControl';
+import { WorkflowStepPlaceContext, type WorkflowStepPlace } from './WorkflowProjectTargetControl';
 
 /**
  * Step options (04 §5.2): a block's settings, anchored beside the step's control, or the shared sheet
@@ -66,5 +66,7 @@ export function WorkflowInspector(props: WorkflowInspectorProps): React.ReactEle
     // A subject that no longer resolves renders nothing and the host closes its presentation.
     if (block === null) return null;
     // Keyed by block so a pushed page (Result, Only run when) never carries over to another block.
-    return <WorkflowBlockOptions key={block.id} {...props} block={block} />;
+    return <WorkflowStepPlaceContext.Provider value={props.place ?? null}>
+        <WorkflowBlockOptions key={block.id} {...props} block={block} />
+    </WorkflowStepPlaceContext.Provider>;
 }

@@ -60,6 +60,12 @@ const anomalyConditionCopy = {
     anomalyHour: 'Same hour',
     anomalyWeekdayHour: 'Same weekday and hour',
     anomalyCooldownNote: 'Deleting or expiring run history resets cooldown. Overlapping runs can send duplicate notices.',
+    anomalyBacktest: 'Backtest last 30 days',
+    anomalyBacktestLoading: 'Running backtest…',
+    anomalyBacktestSummary: ({ anomalies, evaluated, skipped }: { anomalies: number; evaluated: number; skipped: number }) =>
+        `${anomalies} anomalies across ${evaluated} evaluated periods. ${skipped} periods without enough comparable data.`,
+    anomalyBacktestRefused: ({ refusal }: { refusal: string }) => `Backtest unavailable (${refusal}).`,
+    anomalyBacktestFailed: 'Couldn’t run the backtest.',
     anomalySentence: ({ source, score }: { source: string; score: number }) => `${source} is outside its recent normal range (score ≥ ${score})`,
 };
 

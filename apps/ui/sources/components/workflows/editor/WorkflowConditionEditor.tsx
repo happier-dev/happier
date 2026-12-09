@@ -35,6 +35,7 @@ import { WorkflowFieldSelect, WorkflowReferenceSentence } from './WorkflowStepDa
 import { WorkflowQuietAction } from './WorkflowStepInspector';
 import { WorkflowValuePicker } from './WorkflowValuePicker';
 import { WorkflowEventValueContext } from './WorkflowEventValueContext';
+import { WorkflowAnomalyBacktest } from './WorkflowAnomalyBacktest';
 
 const GROUP_MODE_LABEL_KEYS = {
     all: 'workflows.condition.allOf',
@@ -230,6 +231,7 @@ function ConditionRule(props: RuleContext & Readonly<{
                     if (Number.isSafeInteger(cooldownMs)) props.onChange({ ...condition, cooldownMs });
                 }} />
             <Text style={workflowEditorStyles.metaText}>{t('workflows.condition.anomalyCooldownNote')}</Text>
+            <WorkflowAnomalyBacktest condition={condition} draft={props.draft} testID={`${props.testIDPrefix}-preview-anomaly`} />
         </View>;
     }
     if (rule === null) return <ConditionNested {...props} />;
