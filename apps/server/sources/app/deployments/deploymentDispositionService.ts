@@ -29,7 +29,7 @@ import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protoc
 import { publishSavedSecretUsageChangesInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { prepareDeploymentAppMachineRevocationInTx } from './deploymentAppRevocation';
 import { resolveProjectSourceAudienceInTx, sourceOwner } from '@/app/projects/sources/projectSourceService';
-import { eraseHostedAnalyticsForEnvironmentInTx } from './hostedAnalyticsService';
+import { hasInFlightHostedAnalyticsForEnvironmentInTx, recordHostedAnalyticsEnvironmentErasureInTx } from './hostedAnalyticsService';
 
 type DispositionInput = Pick<DeploymentEnvironmentDeleteInputV1,
     'serverId' | 'environmentId' | 'expectedRevision' | 'requestKey' | 'detachKeepRunning'>;
@@ -464,6 +464,7 @@ export async function removeAdmittedDeploymentEnvironmentInTx(tx: Tx, input: Rea
             telemetryEventsEnabled: false, analyticsPublicKeyHash: null, ...clearedDeploymentTelemetryPendingAssignment,
             revision: { increment: 1 } } });
     if (changed.count !== 1) throw new Error('Locked deployment Environment changed during deletion');
+    await recordHostedAnalyticsEnvironmentErasureInTx(tx, analyticsScope, process.env);
     await publishSavedSecretUsageChangesInTx(tx,
         (readDeploymentBindingSavedSecretRevisionsV1(environment.referencedSavedSecretRevisions) ?? []).map(capture => capture.resourceId));
     const revision = environment.revision + 1;

@@ -55,6 +55,7 @@ import { AccountRouteAuthenticationForbiddenResponseSchema } from '../../utils/e
 import { deploymentLinkValidationFailure } from './deploymentValidation';
 import { PluginInstallationPublisherProofError, verifyPluginInstallationPublisherHeader } from '@/app/plugins/installations/publisherProof';
 import { deploymentFailure } from '@/app/deployments/deploymentAdmission';
+import { finishHostedAnalyticsEnvironmentErasure } from '@/app/deployments/hostedAnalyticsService';
 
 const environmentParams = z.strictObject({ environmentId: z.string().check(z.minLength(1)) });
 const receiptParams = z.extend(environmentParams, { deploymentId: z.string().check(z.minLength(1)) });
@@ -170,7 +171,9 @@ export function registerDeploymentRoutes(app: Fastify): void {
         // Terminal Account publication must see concurrent cursor updates, not an old snapshot.
         const result = await inTx(tx => deleteDeploymentEnvironmentInTx(tx, request.userId, request.body,
             readTeamOperationAuthenticationFromRequest(request), app.forwardManagedPluginWebhookToMachine), { isolationLevel: 'ReadCommitted' });
-        return reply.code(status(result)).send(result);
+        const settled = result.ok && !(await finishHostedAnalyticsEnvironmentErasure(result.environmentId, process.env))
+            ? deploymentFailure('deployment_conflict') : result;
+        return reply.code(status(settled)).send(settled);
     });
     app.post('/v1/deployments/environments/:environmentId/targets/:targetLinkId/unlink', {
         preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
@@ -443,7 +446,10 @@ export function registerDeploymentRoutes(app: Fastify): void {
         }));
         if (binding?.actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1 && stopAccepted && result.ok)
             reply.header(DEPLOYMENT_STOP_ACCEPTED_HEADER_V1, '1');
-        return reply.code(status(result)).send(result);
+        const settled = result.ok && 'environmentRemoved' in result && result.environmentRemoved
+            && !(await finishHostedAnalyticsEnvironmentErasure(result.environmentId, process.env))
+            ? deploymentFailure('deployment_conflict') : result;
+        return reply.code(status(settled)).send(settled);
     });
     app.post(DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, {
         preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,

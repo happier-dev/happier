@@ -25,6 +25,11 @@ import { readPlainDeploymentContentsInTx } from './deploymentStoredContent';
 const unavailable = refuse(503, 'hosted_analytics_not_configured');
 const storeUnavailable = refuse(503, 'analytics_store_unavailable');
 const usageTx = { transactionClass: 'hostedAnalyticsUsage' } as const;
+// The hosted insert has both a client deadline and a ClickHouse execution deadline.
+// Retain uncertain-write custody for one further deadline window before a final clear.
+const hostedInsertTimeoutMs = 30_000;
+const inFlightMarkerLifetimeMs = hostedInsertTimeoutMs * 2;
+const environmentErasurePrefix = 'hosted-analytics.environment-erasure.v1:';
 
 function refuse(status: number, code: string, detail?: Readonly<Record<string, unknown>>) {
     return { status, body: { ok: false as const, code, ...detail } };
@@ -39,37 +44,83 @@ function hostedPartition(owner: ProjectSourceOwnerV1, sourceCreatorAccountId: st
 const inFlightPrefix = (accountId: string, environmentId?: string) =>
     `hosted-analytics.inflight.v1:${accountId}:${environmentId ? `${environmentId}:` : ''}`;
 
+const activeInFlightSince = () => new Date(Date.now() - inFlightMarkerLifetimeMs);
+
 export async function hasInFlightHostedAnalyticsForEnvironmentInTx(tx: Tx, input: Readonly<{
     environmentId: string; source: ProjectSourceOwnerV1; sourceCreatorAccountId: string;
 }>): Promise<boolean> {
     const accountId = input.source.kind === 'account' ? input.source.accountId : input.sourceCreatorAccountId;
     return !!await tx.simpleCache.findFirst({
-        where: { key: { startsWith: inFlightPrefix(accountId, input.environmentId) } }, select: { key: true },
+        where: { key: { startsWith: inFlightPrefix(accountId, input.environmentId) }, createdAt: { gte: activeInFlightSince() } },
+        select: { key: true },
     });
 }
 
 /** Account retirement and Environment removal consume this admitted-write custody before external erasure. */
 export async function eraseHostedAnalyticsForAccount(accountId: string, env: NodeJS.ProcessEnv): Promise<boolean> {
-    const pending = await inReadSnapshot(tx => tx.simpleCache.findFirst({
-        where: { key: { startsWith: inFlightPrefix(accountId) } }, select: { key: true },
-    }), { singleStatementRead: true });
-    if (pending) return false;
+    const markers = await inReadSnapshot(tx => tx.simpleCache.findMany({
+        where: { key: { startsWith: inFlightPrefix(accountId) } }, select: { value: true, createdAt: true },
+    }));
+    if (markers.some(marker => marker.createdAt >= activeInFlightSince())) return false;
     const url = env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL?.trim();
     if (!url) return !requiresHappierCloudTerms(env);
-    await createClickHouseAnalyticsStore({ url }).clearAccount(accountId);
+    const clickhouse = createClickHouseAnalyticsStore({ url });
+    if (await clickhouse.hasRunningQueries(markers.map(marker => marker.value))) return false;
+    await clickhouse.clearAccount(accountId);
+    await inTx(tx => tx.simpleCache.deleteMany({ where: { key: { startsWith: inFlightPrefix(accountId) } } }), usageTx);
     return true;
 }
 
-/** Called under the Environment writer's row lock, before its tombstone can commit. */
-export async function eraseHostedAnalyticsForEnvironmentInTx(tx: Tx, input: Readonly<{
+/** Record the exact partition with the Environment tombstone; ClickHouse is touched after commit. */
+export async function recordHostedAnalyticsEnvironmentErasureInTx(tx: Tx, input: Readonly<{
     environmentId: string; source: ProjectSourceOwnerV1; sourceCreatorAccountId: string;
-}>, env: NodeJS.ProcessEnv): Promise<boolean> {
-    if (await hasInFlightHostedAnalyticsForEnvironmentInTx(tx, input)) return false;
+}>, env: NodeJS.ProcessEnv): Promise<void> {
     const url = env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL?.trim();
-    if (!url) return !requiresHappierCloudTerms(env);
-    await createClickHouseAnalyticsStore({ url }).clear(hostedPartition(input.source, input.sourceCreatorAccountId,
-        input.environmentId));
-    return true;
+    if (!url && !requiresHappierCloudTerms(env)) return;
+    await tx.simpleCache.create({ data: {
+        key: `${environmentErasurePrefix}${input.environmentId}`,
+        value: hostedPartition(input.source, input.sourceCreatorAccountId, input.environmentId),
+    } });
+}
+
+/** A committed tombstone closes admission; retries and the existing retention sweep finish the external delete. */
+export async function finishHostedAnalyticsEnvironmentErasure(environmentId: string, env: NodeJS.ProcessEnv): Promise<boolean> {
+    try {
+        const marker = await inReadSnapshot(tx => tx.simpleCache.findUnique({
+            where: { key: `${environmentErasurePrefix}${environmentId}` }, select: { key: true, value: true },
+        }), { singleStatementRead: true });
+        if (!marker) return true;
+        const inFlightPrefixForPartition = `hosted-analytics.inflight.v1:${marker.value.slice('hosted:'.length)}:`;
+        const inFlight = await inReadSnapshot(tx => tx.simpleCache.findMany({ where: {
+            key: { startsWith: inFlightPrefixForPartition },
+        }, select: { value: true, createdAt: true } }));
+        if (inFlight.some(write => write.createdAt >= activeInFlightSince())) return false;
+        const url = env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL?.trim();
+        if (url) {
+            const clickhouse = createClickHouseAnalyticsStore({ url });
+            if (await clickhouse.hasRunningQueries(inFlight.map(write => write.value))) return false;
+            await clickhouse.clear(marker.value);
+        } else if (requiresHappierCloudTerms(env)) {
+            return false;
+        }
+        await inTx(async tx => {
+            await tx.simpleCache.deleteMany({ where: { key: { startsWith: inFlightPrefixForPartition } } });
+            await tx.simpleCache.deleteMany({ where: { key: marker.key } });
+        }, usageTx);
+        return true;
+    } catch {
+        log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_environment_erasure_retry_failed' });
+        return false;
+    }
+}
+
+export async function finishPendingHostedAnalyticsEnvironmentErasures(env: NodeJS.ProcessEnv): Promise<void> {
+    const markers = await inReadSnapshot(tx => tx.simpleCache.findMany({
+        where: { key: { startsWith: environmentErasurePrefix } }, select: { key: true },
+    }));
+    for (const marker of markers) {
+        await finishHostedAnalyticsEnvironmentErasure(marker.key.slice(environmentErasurePrefix.length), env);
+    }
 }
 
 type PublicRequest = Readonly<{
@@ -115,7 +166,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
         ? HAPPIER_CLOUD_PLANS_CATALOG_V1.analytics.pro.retentionDays
         : resolveAnalyticsRetentionDays(env.HAPPIER_ANALYTICS_RETENTION_DAYS);
     const store = url ? createClickHouseAnalyticsStore({
-        url, retentionDays,
+        url, retentionDays, ingestTimeoutMs: hostedInsertTimeoutMs,
     }) : undefined;
     const budget = createAnalyticsIngressBudget(env, { enforceMonthlyQuota: false });
     const visitorSaltSecret = env.HAPPIER_ANALYTICS_VISITOR_SALT_SECRET?.trim() || undefined;
@@ -208,7 +259,8 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
             ownerKind: owner.kind, ownerId: owner.kind === 'account' ? owner.accountId : owner.teamId,
             metric: 'analytics_events', period: formatUtcUsagePeriod(now),
         };
-        const markerKey = `${inFlightPrefix(partitionAccountId, environmentId)}${randomUUID()}`;
+        const queryId = randomUUID();
+        const markerKey = `${inFlightPrefix(partitionAccountId, environmentId)}${queryId}`;
         const charged = await inTx(async tx => {
             // The Account fence orders this admission before retirement on every replica.
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, partitionAccountId, 'content');
@@ -232,7 +284,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
                 ...key, accountId, delta, limit, now, settleImmediately: true,
             });
             if (!settled.ok) return refuse(429, 'hosted_analytics_events_limit', { limit: settled.limit, current: settled.used });
-            await tx.simpleCache.create({ data: { key: markerKey, value: '1' } });
+            await tx.simpleCache.create({ data: { key: markerKey, value: queryId } });
             return undefined;
         }, usageTx);
         if (charged) return charged;
@@ -241,7 +293,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
         try {
             let accepted: number;
             try {
-                ({ accepted } = await clickhouse.ingest(partition, events));
+                ({ accepted } = await clickhouse.ingest(partition, events, queryId));
                 writeCompleted = true;
             } catch {
                 try {

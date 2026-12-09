@@ -3,6 +3,7 @@ import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { claimHostedDeploymentInTx, isHostedDeploymentExecutionActiveInTx, recoverStaleHostedDeploymentInTx, settleHostedDeploymentInTx,
     type HostedDeploymentExecution } from '@/app/deployments/deploymentService';
 import { deploymentWriteIsolationLevel } from '@/app/deployments/deploymentEnvironmentService';
+import { finishHostedAnalyticsEnvironmentErasure } from '@/app/deployments/hostedAnalyticsService';
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { getActivePrismaRuntime } from '@/storage/prisma';
@@ -44,9 +45,13 @@ async function runClaimedDeployment(job: HostedDeploymentExecution, signal: Abor
             : signal.aborted ? 'cancelled' : error instanceof PluginError ? error.code : 'provider_outcome_unknown' };
         state = 'outcome_unknown';
     }
-    await inTx(tx => settleHostedDeploymentInTx(tx, job, outcome, state), {
+    const environmentRemoved = await inTx(tx => settleHostedDeploymentInTx(tx, job, outcome, state), {
         ...queryScope, isolationLevel: deploymentWriteIsolationLevel(),
     });
+    if (environmentRemoved && !(await finishHostedAnalyticsEnvironmentErasure(job.environmentId, process.env))) {
+        warn({ module: 'hostedAnalytics', environmentId: job.environmentId },
+            'Environment analytics erasure remains pending after hosted teardown');
+    }
 }
 
 /** Drain reviewed receipts after a commit or reconnect. Idle queues have no timer. */

@@ -907,7 +907,7 @@ export async function settleHostedDeploymentInTx(tx: Tx, execution: HostedDeploy
     if (!hostedExecutions.has(execution) || !row || row.state !== 'running' || row.cancelRequestedAt
         || row.revision !== execution.revision || row.requestedByAccountId !== execution.requesterAccountId
         || row.actionOperationId !== execution.actionOperationId) return;
-    await settleAdmittedHostedDeploymentInTx(tx, execution.requesterAccountId, row, execution.receipt, outcome, state);
+    return await settleAdmittedHostedDeploymentInTx(tx, execution.requesterAccountId, row, execution.receipt, outcome, state);
 }
 
 export async function recoverStaleHostedDeploymentInTx(tx: Tx,
@@ -938,4 +938,5 @@ async function settleAdmittedHostedDeploymentInTx(tx: Tx, requesterAccountId: st
         ...(state === 'succeeded' ? { expectedTargetLinkRevision: operands.expectedTargetLinkRevision } : {}),
     }, { acceptedExecution: null, isController: true, hosted: { ...receipt, outcome } });
     if (!committed.ok) throw new Error('Hosted deployment receipt transition refused');
+    return committed.environmentRemoved === true;
 }

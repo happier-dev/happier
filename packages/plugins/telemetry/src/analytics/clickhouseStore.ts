@@ -110,10 +110,13 @@ function httpError(status?: number, clickhouseCode?: string | null) {
 export function createClickHouseAnalyticsStore(options: {
     url: string | URL;
     retentionDays?: number;
+    ingestTimeoutMs?: number;
     publish?: (partition: string) => void;
     fetch?: typeof globalThis.fetch;
 }): AnalyticsStore & { existingEventIds(partition: string, ids: readonly string[]): Promise<ReadonlySet<string>>;
-    clearAccount(accountId: string): Promise<void> } {
+    clearAccount(accountId: string): Promise<void>;
+    ingest(partition: string, events: readonly AnalyticsEventV1[], queryId?: string): Promise<{ accepted: number }>;
+    hasRunningQueries(queryIds: readonly string[]): Promise<boolean> } {
     const transport = options.fetch ?? globalThis.fetch;
 
     function connection() {
@@ -131,7 +134,7 @@ export function createClickHouseAnalyticsStore(options: {
         return { endpoint, headers };
     }
     let connected: ReturnType<typeof connection> | undefined;
-    async function send(sql: string, params: Bindings = {}, incoming?: FormData, signal?: AbortSignal) {
+    async function send(sql: string, params: Bindings = {}, incoming?: FormData, signal?: AbortSignal, queryId?: string) {
         try { connected ??= connection(); }
         catch { throw httpError(); }
         const { endpoint, headers } = connected;
@@ -140,10 +143,14 @@ export function createClickHouseAnalyticsStore(options: {
             url.searchParams.set(`param_${name}`, typeof value === 'string' ? escapeParameter(value) : String(value));
         }
         if (incoming) {
+            if (queryId) url.searchParams.set('query_id', queryId);
             url.searchParams.set('query', sql);
             url.searchParams.set('incoming_format', 'JSONEachRow');
             url.searchParams.set('incoming_structure', Object.entries(eventColumns)
                 .map(([name, type]) => `${name} ${name === 'at' ? 'Int64' : type}`).join(', '));
+            if (options.ingestTimeoutMs !== undefined) {
+                url.searchParams.set('max_execution_time', String(Math.ceil(options.ingestTimeoutMs / 1000)));
+            }
         }
         let response: Response;
         let body: string;
@@ -177,9 +184,9 @@ export function createClickHouseAnalyticsStore(options: {
         }
     }
 
-    async function request(sql: string, params: Bindings = {}, incoming?: FormData, signal?: AbortSignal) {
+    async function request(sql: string, params: Bindings = {}, incoming?: FormData, signal?: AbortSignal, queryId?: string) {
         await (ready ??= initialize(signal).catch(error => { ready = undefined; throw error; }));
-        return send(sql, params, incoming, signal);
+        return send(sql, params, incoming, signal, queryId);
     }
 
     let pendingClear = Promise.resolve();
@@ -255,6 +262,33 @@ export function createClickHouseAnalyticsStore(options: {
         return row?.at ?? null;
     }
 
+    async function ingest(partition: string, events: readonly AnalyticsEventV1[], queryId?: string) {
+        if (!events.length) return { accepted: 0 };
+        const seen = new Set<string>();
+        const rows = events.flatMap((event, position) => {
+            if (seen.has(event.id)) return [];
+            seen.add(event.id);
+            return [JSON.stringify(eventRow(partition, event, position))];
+        });
+        const incoming = new FormData();
+        incoming.set('incoming', new Blob([rows.join('\n')]), 'events.jsonl');
+        const columns = Object.keys(eventColumns);
+        const values = columns.map(column => column === 'at' ? "fromUnixTimestamp64Milli(at, 'UTC')" : column);
+        // ReplacingMergeTree(version) keeps the highest version per (partition, id).
+        // Subtracting now64(9) nanos from Int64 max makes deduplication first-write-wins across replicas.
+        const { headers } = await request(`
+            INSERT INTO analytics_events (${columns.join(', ')}, inserted_at, version)
+            SELECT ${values.join(', ')}, now64(9), toUInt64(9223372036854775807 - toUnixTimestamp64Nano(now64(9)))
+            FROM incoming SETTINGS async_insert = 0`.trim(), { partition }, incoming,
+            options.ingestTimeoutMs === undefined ? undefined : AbortSignal.timeout(options.ingestTimeoutMs), queryId);
+        const accepted = Number(JSON.parse(headers.get('X-ClickHouse-Summary') ?? '{}').written_rows);
+        if (!Number.isSafeInteger(accepted) || accepted < 0 || accepted > rows.length) {
+            throw new Error('ClickHouse did not report the number of inserted analytics events');
+        }
+        if (accepted) options.publish?.(partition);
+        return { accepted };
+    }
+
     return {
         async existingEventIds(partition: string, ids: readonly string[]): Promise<ReadonlySet<string>> {
             if (!ids.length) return new Set();
@@ -264,30 +298,13 @@ export function createClickHouseAnalyticsStore(options: {
             );
             return new Set(rows.map(row => row.id));
         },
-        async ingest(partition, events) {
-            if (!events.length) return { accepted: 0 };
-            const seen = new Set<string>();
-            const rows = events.flatMap((event, position) => {
-                if (seen.has(event.id)) return [];
-                seen.add(event.id);
-                return [JSON.stringify(eventRow(partition, event, position))];
-            });
-            const incoming = new FormData();
-            incoming.set('incoming', new Blob([rows.join('\n')]), 'events.jsonl');
-            const columns = Object.keys(eventColumns);
-            const values = columns.map(column => column === 'at' ? "fromUnixTimestamp64Milli(at, 'UTC')" : column);
-            // ReplacingMergeTree(version) keeps the highest version per (partition, id).
-            // Subtracting now64(9) nanos from Int64 max makes deduplication first-write-wins across replicas.
-            const { headers } = await request(`
-                INSERT INTO analytics_events (${columns.join(', ')}, inserted_at, version)
-                SELECT ${values.join(', ')}, now64(9), toUInt64(9223372036854775807 - toUnixTimestamp64Nano(now64(9)))
-                FROM incoming SETTINGS async_insert = 0`.trim(), { partition }, incoming);
-            const accepted = Number(JSON.parse(headers.get('X-ClickHouse-Summary') ?? '{}').written_rows);
-            if (!Number.isSafeInteger(accepted) || accepted < 0 || accepted > rows.length) {
-                throw new Error('ClickHouse did not report the number of inserted analytics events');
-            }
-            if (accepted) options.publish?.(partition);
-            return { accepted };
+        ingest,
+        async hasRunningQueries(queryIds) {
+            if (!queryIds.length) return false;
+            const rows = await query<{ query_id: string }>(
+                'SELECT query_id FROM system.processes WHERE query_id IN {queryIds:Array(String)} LIMIT 1',
+                { queryIds: JSON.stringify(queryIds) });
+            return rows.length > 0;
         },
         queryTrend: trend,
         async queryWebVitals(input) {

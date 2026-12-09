@@ -6,6 +6,7 @@ import { hasRetentionRulesThatRunWhenGlobalPolicyIsDisabled } from '@/app/retent
 import { resolveEffectiveRetentionEnabled } from '@/app/retention/config/retentionPolicyState';
 import { eraseExpiredBackupVaults } from '@/app/backupVault/lifecycle';
 import { finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
+import { finishPendingHostedAnalyticsEnvironmentErasures } from '@/app/deployments/hostedAnalyticsService';
 import { materializeDailyAccountCosts, refreshPriorDayVoiceCosts } from '@/app/economics/operatorCosts';
 
 import { runRetentionSweep } from './runRetentionSweep';
@@ -56,6 +57,7 @@ export function startRetentionWorker(params: Readonly<{
                 run: async () => {
                     // A committed erasure request has its own deletion authority.
                     await finishPendingAccountErasures();
+                    await finishPendingHostedAnalyticsEnvironmentErasures(env);
                     // Vault expiry follows its paid lapse window independently of the Home's retention policy.
                     await eraseExpiredBackupVaults(env);
                     if (!resolveEffectiveRetentionEnabled(policy) && !hasRetentionRulesThatRunWhenGlobalPolicyIsDisabled()) return;
