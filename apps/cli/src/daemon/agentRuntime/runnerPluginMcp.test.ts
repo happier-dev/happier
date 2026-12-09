@@ -11,6 +11,17 @@ import { createDaemonRunnerPluginMcp } from './runnerPluginMcp';
 import { createRunnerPluginMcpPort } from '@/agent/runtime/session/process/runnerPluginMcp';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
+it('preserves the daemon preparation refusal when the follow-up close also fails', async () => {
+  const runner = createRunnerPluginMcpPort({ sessionId: 'session-1', signal: new AbortController().signal,
+    // Both responses are from the daemon transport boundary.
+    dispatch: async operation => ({ ok: false, error: operation.kind === 'mcp.plugin.prepare'
+      ? { code: 'plugin_mcp_preparation_unavailable', message: 'Preparation refused' }
+      : { code: 'native_agent_privileged_effect_outcome_unknown', message: 'Close response lost' } }),
+  });
+  await expect(runner.port.prepare({ catalog: { v: 1, servers: [], bindings: [] }, directory: tmpdir() }))
+    .rejects.toMatchObject({ code: 'plugin_mcp_preparation_unavailable' });
+});
+
 it('lends the declared OAuth resource only to its live Session preparation', async () => {
   const serverId = 'plugin:acme.tools/docs';
   const remote = { url: 'https://docs.example.test/mcp', headers: {}, auth: { kind: 'oauth' as const } };

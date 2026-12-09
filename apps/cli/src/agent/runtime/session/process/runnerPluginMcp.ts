@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginMcpPort } from '@/mcp/runtime/pluginMcpPort';
+import { logger } from '@/ui/logger';
 import { parseMcpPluginItemIdV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { RunnerPluginMcpResultSchema, type RunnerPluginMcpOperation } from './runnerPluginMcpProtocol';
 import type { AgentRuntimeDaemonServiceResponseV1 } from './agentRuntimeDaemonServiceProtocol';
@@ -64,7 +65,13 @@ export function createRunnerPluginMcpPort(input: Readonly<{
           dispose,
         };
       } catch (error) {
-        await dispose();
+        try {
+          await dispose();
+        } catch (cleanupError) {
+          logger.infoFile('[mcp] Plugin MCP preparation retirement failed', {
+            code: isPluginError(cleanupError) ? cleanupError.code : 'plugin_mcp_retirement_failed',
+          });
+        }
         throw error;
       }
     },
