@@ -1274,7 +1274,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
                 placements: allLibraryPlacements(),
                 onUpdate: updateLibraryPlacements,
                 onReset: (placement: DesignLibraryPlacement) => refreshLibraryPlacement(placement, 'reset'),
-                onDetach: (placement: DesignLibraryPlacement) => refreshLibraryPlacement(placement, 'detach'),
+                onDetach: async (placement: DesignLibraryPlacement) => {
+                  await refreshLibraryPlacement(placement, 'detach');
+                },
                 onSwap: (placement: DesignLibraryPlacement, target: Readonly<{ systemId: string; blockId: string }>) =>
                   refreshLibraryPlacement(placement, 'swap', target),
                 swapTargets: swapTargetsForSystem,
