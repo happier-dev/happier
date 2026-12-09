@@ -910,11 +910,12 @@ export function projectExternalActionBoundPrincipal(binding: ExternalActionExecu
         if (!('authentication' in current)) return null;
         if (binding.workflowActionOrigin) return { accountId: binding.accountId, authentication: binding.authentication,
             authority: 'account_automation', workflowActionOrigin: binding.workflowActionOrigin };
-        return binding.sessionActionOrigin
-            ? { accountId: binding.accountId, authentication: binding.authentication,
-                authority: 'account_automation', sessionActionOrigin: binding.sessionActionOrigin }
-            : { accountId: binding.accountId, authentication: binding.authentication,
-                authority: narrowCredentialAuthority(readExternalActionBindingAuthority(binding, current.authority), authorityCeiling) };
+        if (binding.sessionActionOrigin) return { accountId: binding.accountId, authentication: binding.authentication,
+            authority: 'account_automation', sessionActionOrigin: binding.sessionActionOrigin };
+        const authentication = binding.authentication.kind === 'terminal'
+            ? { authentication: binding.authentication } : { authentication: binding.authentication };
+        return { accountId: binding.accountId, ...authentication,
+            authority: narrowCredentialAuthority(readExternalActionBindingAuthority(binding, current.authority), authorityCeiling) };
     }
     if ('authentication' in current) return null;
     return { accountId: binding.accountId, authority: 'account_automation', principalId: binding.principalId,
@@ -936,7 +937,9 @@ function projectVerifiedExternalActionBoundPrincipal(binding: ExternalActionExec
 function projectAcceptedDeploymentPrincipal(binding: ExternalActionExecutionAuthorizationBindingV1): VerifiedExternalActionPrincipal | null {
     const captured: VerifiedExternalActionPrincipal = 'authentication' in binding
         ? { accountId: binding.accountId,
-            authentication: binding.authentication, authority: readExternalActionBindingAuthority(binding),
+            ...(binding.authentication.kind === 'terminal'
+                ? { authentication: binding.authentication } : { authentication: binding.authentication }),
+            authority: readExternalActionBindingAuthority(binding),
             ...(binding.authentication.evidence ? { authenticationEvidence: binding.authentication.evidence } : {}) }
         : { accountId: binding.accountId, principalId: binding.principalId, credentialId: binding.credentialId,
             authority: 'account_automation', grant: binding.grant,
