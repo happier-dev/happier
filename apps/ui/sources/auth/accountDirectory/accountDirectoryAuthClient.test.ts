@@ -8,9 +8,19 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
 import { encodeBase64 } from '@/encryption/base64';
 import { createPasswordEnvelopeAadV1, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { deriveAccountXWingDraft11PublicKey, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
 import { deriveKey } from '@/encryption/deriveKey';
 import { sealAes256GcmBytes } from '@/encryption/aes256GcmBytes';
+import { sealRotatedPasswordEnvelope } from '@/auth/password/passwordEnvelope';
 
 // The network and browser storage are the boundaries. Feature probing and decoding, the auth-entry
 // client, the key challenge, the OAuth provider and TokenStorage custody all run their real owners.
@@ -675,8 +685,12 @@ describe('accountDirectoryAuthClient', () => {
         await expect(custody.decryptEncryptionKey!(encryptedDataKey)).resolves.toBeNull();
     });
 
-    it('retains the derived Directory content key from an encrypted password login across restart', async () => {
+    it.each(['classic', 'rotated'] as const)('opens a %s Directory label after encrypted password login and restart', async (kind) => {
         const { service } = directory;
+        serveFeatures(service.snapshot.features);
+        const accountId = 'encrypted-account';
+        const homeId = service.serverIdentityId;
+        const directoryToken = `header.${btoa(JSON.stringify({ sub: accountId }))}.signature`;
         const password = 'exact encrypted password';
         const root = new Uint8Array(32).fill(9);
         const secret = new Uint8Array(32).fill(4);
@@ -698,7 +712,31 @@ describe('accountDirectoryAuthClient', () => {
             aad: createPasswordEnvelopeAadV1(header),
             plaintext: secret,
         });
-        const envelope = { ...header, cipher: { ...header.cipher, ciphertext: encodePasswordCredentialFieldV1(ciphertext) } };
+        let envelope: unknown = { ...header, cipher: { ...header.cipher, ciphertext: encodePasswordCredentialFieldV1(ciphertext) } };
+        const predecessorSecret = kind === 'rotated' ? new Uint8Array(32).fill(3) : secret;
+        const randomBytes = (size: number) => crypto.getRandomValues(new Uint8Array(size));
+        const currentRoot = deriveAccountContentRootV2(secret);
+        const recipientPublicKey = await deriveAccountXWingDraft11PublicKey(currentRoot);
+        if (kind === 'rotated') {
+            const locator = deriveAccountSigningPublicKey(predecessorSecret);
+            const signingSeed = deriveAccountSigningSeedV2(secret);
+            const mlDsa65Pk = encodePasswordCredentialFieldV1(await deriveAccountMlDsa65PublicKey(signingSeed));
+            envelope = await sealRotatedPasswordEnvelope({ homeId, accountId, locator, mlDsa65Pk, secret, wrapKey, kdf, nonce: new Uint8Array(12) });
+            const predecessorRoot = deriveAccountContentRootV2(predecessorSecret);
+            const history = sealAccountRecoveryHistoryV1({ scope: { homeId, accountId, locator }, recoverySecret: secret,
+                legacyContentKey: deriveAccountMachineKeyFromRecoverySecret(predecessorSecret), legacySecretboxKey: predecessorSecret,
+                predecessorContentRoots: [predecessorRoot], randomBytes });
+            const binding = { v: 2 as const, homeId, accountId, ed25519Pk: encodePasswordCredentialFieldV1(locator), mlDsa65Pk,
+                xWingDraft11Pk: encodePasswordCredentialFieldV1(recipientPublicKey), previousBindingDigest: computeAccountRecoveryHistoryDigestV1(predecessorRoot),
+                historyDigest: computeAccountRecoveryHistoryDigestV1(history), expectedPasswordRevision: null, passwordEnvelopeDigest: null };
+            const possessionSignature = encodePasswordCredentialFieldV1(await signAccountMlDsa65(
+                createAccountRecoveryRotationPossessionSigningInputV1(binding), signingSeed, randomBytes));
+            network.routes.set(ACCOUNT_RECOVERY_HISTORY_PATH_V1, (_endpoint, _path, init) => {
+                expect(new Headers(init?.headers).get('authorization')).toBe('Bearer ordinary-home-token');
+                return json({ binding, possessionSignature, historyCapsule: encodePasswordCredentialFieldV1(history) });
+            });
+            network.routes.set('/v1/auth', () => json({ token: 'ordinary-home-token' }));
+        }
         const challenge = {
             challengeId: 'password-directory-challenge', nonce: 'password-directory-nonce',
             issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
@@ -719,14 +757,14 @@ describe('accountDirectoryAuthClient', () => {
             expect(JSON.parse(String(init?.body))).toEqual({
                 v: 1, email: 'person@example.test', authKey: encodePasswordCredentialFieldV1(authKey),
             });
-            return json({ envelope, expectedAccountId: 'encrypted-account', challenge });
+            return json({ envelope, expectedAccountId: accountId, challenge, ...(kind === 'rotated' ? { proofSuite: 'ml-dsa-65' } : {}) });
         });
         network.routes.set('/v1/auth/account-directory/challenge', () => json(challenge));
         network.routes.set('/v1/auth/account-directory', (_endpoint, _path, init) => {
             expect(JSON.parse(String(init?.body))).toMatchObject({
                 expectedAccountId: 'encrypted-account', challengeId: challenge.challengeId, requireExistingAccount: true,
             });
-            return json({ token: 'password-e2ee-directory-token' });
+            return json({ token: directoryToken });
         });
 
         await expect(accountDirectoryAuthClient.loginWithPassword({
@@ -737,14 +775,36 @@ describe('accountDirectoryAuthClient', () => {
             password,
             verifiedServerFeaturesSnapshot: service.snapshot,
         })).resolves.toEqual({
-            credentials: { token: 'password-e2ee-directory-token' },
+            credentials: { token: directoryToken },
             keyAuthSecret: secret,
         });
+        vi.stubGlobal('Worker', undefined);
         await expectRestartedDirectoryCustodyToOpen(
             { endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId },
-            secret,
+            predecessorSecret,
             new Uint8Array(32).fill(73),
         );
+        if (kind === 'rotated') {
+            const homeServerIdentityId = 'srv_private_home';
+            const value = 'Private Home after rotation';
+            const dataKey = new Uint8Array(32).fill(73);
+            const encryptedDataKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'private-label',
+                recipientPublicKey, kem: await loadXWingDraft11(), dataKey, randomBytes }), 'base64');
+            const stored = sealPrivateLabelV1({ mode: 'e2ee', binding: { entity: 'account_directory_home', field: 'label', id: homeServerIdentityId },
+                value, dataKey, randomBytes, recipients: [{ accountId, envelope: { encryptedDataKey,
+                    recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey) } }] });
+            const canonicalServerUrl = 'https://private-home.test';
+            network.routes.set('/v1/account-directory/homes', () => json({ v: 1, preferredHomeServerIdentityId: null,
+                homes: [{ v: 1, homeServerIdentityId, canonicalServerUrl, preferred: false, createdAtMs: 1, updatedAtMs: 1,
+                    connectionDescriptor: { v: 1, homeServerIdentityId, canonicalServerUrl, revision: 1,
+                        endpoints: [{ kind: 'https', url: canonicalServerUrl }] },
+                    label: projectPrivateLabelForRecipientV1({ stored, recipientAccountId: accountId }) }] }));
+            network.routes.set('/v1/account-directory/me', () => json({ v: 1, accountId, encryptionMode: 'e2ee',
+                displayName: null, avatar: null, linkedAuthenticationMethods: [], recoveryKey: 'key_only' }));
+            const { createAccountDirectoryClient } = await import('@/sync/api/accountDirectory/accountDirectoryClient');
+            await expect(createAccountDirectoryClient({ endpoint: service.endpointUrl, serverIdentityId: homeId }).listHomes())
+                .resolves.toMatchObject({ homes: [{ label: value }] });
+        }
     });
 
     it.each(['key', 'password'] as const)('refuses %s login before network or storage when a native signal is aborted', async (method) => {

@@ -2,7 +2,7 @@ import { lstat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import tweetnacl from 'tweetnacl';
 
-import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { assertOrganizationPolicyEndpointAllowed, type OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { configuration } from '@/configuration';
@@ -37,6 +37,8 @@ export type CliAccountServiceRestrictedCredential = Readonly<{
   token: string;
   /** Present only after a keyed Account authentication; Plain Accounts retain no key. */
   accountContentPrivateKey?: Uint8Array;
+  /** Current Account root for purpose-bound Directory recipient envelopes. */
+  accountContentRoot?: Uint8Array;
 }>;
 
 export type CliAccountServiceAuthenticationOutcome =
@@ -91,6 +93,7 @@ type StoredCliAccountServiceSessionV1 = Readonly<{
 type PersistedCliAccountServiceRestrictedCredentialV1 = Readonly<{
   token: string;
   accountContentPrivateKey?: string;
+  accountContentRoot?: string;
 }>;
 
 type PersistedCliAccountServiceSessionV1 = Readonly<{
@@ -225,41 +228,47 @@ function normalizeSelectionAuthority(value: unknown): CliAccountServiceSelection
   return { endpoint, serverIdentityId, canonicalServerUrl };
 }
 
+function isDirectoryCredentialRecord(value: unknown): value is Record<string, unknown> & { token: string } {
+  return isRecord(value) && typeof value.token === 'string' && value.token.trim().length > 0
+    && (hasExactKeys(value, ['token']) || hasExactKeys(value, ['token', 'accountContentPrivateKey'])
+      || hasExactKeys(value, ['token', 'accountContentPrivateKey', 'accountContentRoot']));
+}
+
 /** Validates live key material before it can enter the protected session owner. */
 function normalizeCredential(value: unknown): CliAccountServiceRestrictedCredential | null {
-  if (!isRecord(value) || (!hasExactKeys(value, ['token'])
-    && !hasExactKeys(value, ['token', 'accountContentPrivateKey']))) return null;
-  if (typeof value.token !== 'string' || !value.token.trim()) return null;
+  if (!isDirectoryCredentialRecord(value)) return null;
   if (!('accountContentPrivateKey' in value)) return { token: value.token };
   if (!(value.accountContentPrivateKey instanceof Uint8Array)
     || value.accountContentPrivateKey.byteLength !== tweetnacl.box.secretKeyLength) {
     return null;
   }
+  const { accountContentRoot } = value;
+  if ('accountContentRoot' in value && (!(accountContentRoot instanceof Uint8Array) || accountContentRoot.byteLength !== 32)) {
+    return null;
+  }
   return {
     token: value.token,
     accountContentPrivateKey: new Uint8Array(value.accountContentPrivateKey),
+    ...(accountContentRoot instanceof Uint8Array ? { accountContentRoot: new Uint8Array(accountContentRoot) } : {}),
   };
 }
 
 /** The persisted protected-record form encodes binary Account material as canonical base64. */
 function parsePersistedCredential(value: unknown): CliAccountServiceRestrictedCredential | null {
-  if (!isRecord(value) || (!hasExactKeys(value, ['token'])
-    && !hasExactKeys(value, ['token', 'accountContentPrivateKey']))) return null;
-  if (typeof value.token !== 'string' || !value.token.trim()) return null;
+  if (!isDirectoryCredentialRecord(value)) return null;
   if (!('accountContentPrivateKey' in value)) return { token: value.token };
-  if (typeof value.accountContentPrivateKey !== 'string') return null;
-  try {
-    const accountContentPrivateKey = decodeBase64(value.accountContentPrivateKey);
-    if (
-      accountContentPrivateKey.byteLength !== tweetnacl.box.secretKeyLength
-      || encodeBase64(accountContentPrivateKey) !== value.accountContentPrivateKey
-    ) {
-      return null;
-    }
-    return { token: value.token, accountContentPrivateKey };
-  } catch {
+  if (typeof value.accountContentPrivateKey !== 'string'
+    || readCanonicalPaddedBase64DecodedLength(value.accountContentPrivateKey) !== tweetnacl.box.secretKeyLength) return null;
+  const { accountContentRoot } = value;
+  if ('accountContentRoot' in value && (typeof accountContentRoot !== 'string'
+    || readCanonicalPaddedBase64DecodedLength(accountContentRoot) !== 32)) {
     return null;
   }
+  return {
+    token: value.token,
+    accountContentPrivateKey: decodeBase64(value.accountContentPrivateKey),
+    ...(typeof accountContentRoot === 'string' ? { accountContentRoot: decodeBase64(accountContentRoot) } : {}),
+  };
 }
 
 function persistCredential(
@@ -270,6 +279,7 @@ function persistCredential(
     ...(credential.accountContentPrivateKey
       ? { accountContentPrivateKey: encodeBase64(credential.accountContentPrivateKey) }
       : {}),
+    ...(credential.accountContentRoot ? { accountContentRoot: encodeBase64(credential.accountContentRoot) } : {}),
   };
 }
 

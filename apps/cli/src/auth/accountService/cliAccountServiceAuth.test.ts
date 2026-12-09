@@ -141,6 +141,7 @@ describe('CLI Account Service authentication', () => {
     expect(openCliPrivateLabel({ binding: labelBinding, label: projectPrivateLabelForRecipientV1({ stored: label, recipientAccountId: accountId }),
       accountKey: recovered.credential.accountContentPrivateKey,
       readPolicy: { kind: 'account-owned', contentEncryptionMode: 'e2ee' } })).toBe('Existing Home');
+    expect(recovered.credential).toHaveProperty('accountContentRoot', winningRoot);
   });
 
   it.each([
@@ -192,6 +193,7 @@ describe('CLI Account Service authentication', () => {
       if (status === 200) {
         await expect(result).resolves.toEqual({ kind: 'authenticated', credential: {
           token: 'restricted-directory-token', accountContentPrivateKey: deriveAccountMachineKeyFromRecoverySecret(recoveryKey),
+          accountContentRoot: deriveAccountContentRootV2(recoveryKey),
         } });
       } else if (status === 307 && crossOrigin) {
         await expect(result).rejects.toMatchObject({
@@ -200,6 +202,7 @@ describe('CLI Account Service authentication', () => {
       } else {
         await expect(result).resolves.toEqual({ kind: 'authenticated', credential: {
           token: 'redirected-directory-token', accountContentPrivateKey: deriveAccountMachineKeyFromRecoverySecret(recoveryKey),
+          accountContentRoot: deriveAccountContentRootV2(recoveryKey),
         } });
       }
       expect(proofReceived).toBe(true);
@@ -253,6 +256,7 @@ describe('CLI Account Service authentication', () => {
 
     expect(result).toEqual({ kind: 'authenticated', credential: {
       token: 'restricted-directory-token', accountContentPrivateKey: deriveAccountMachineKeyFromRecoverySecret(recoveryKey),
+      accountContentRoot: deriveAccountContentRootV2(recoveryKey),
     } });
     expect(request.mock.calls.map(([path]) => path)).toEqual([
       '/v1/auth/account-directory/challenge',
@@ -286,6 +290,7 @@ describe('CLI Account Service authentication', () => {
       credential: {
         token: 'new-restricted-directory-token',
         accountContentPrivateKey: deriveAccountMachineKeyFromRecoverySecret(generatedRecoveryKey),
+        accountContentRoot: deriveAccountContentRootV2(generatedRecoveryKey),
       },
       recoveryKey: generatedRecoveryKey,
     });
@@ -397,6 +402,7 @@ describe('CLI Account Service authentication', () => {
       credential: {
         token: 'keyed-directory-token',
         accountContentPrivateKey: deriveAccountMachineKeyFromRecoverySecret(recoveryKey),
+        accountContentRoot: deriveAccountContentRootV2(recoveryKey),
       },
       recoveryKey,
     });

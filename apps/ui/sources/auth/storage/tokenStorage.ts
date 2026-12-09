@@ -852,13 +852,15 @@ const credentialsCacheByKey = new Map<string, string>();
 const recoveryKeyReminderDismissedCacheByKey = new Map<string, string>();
 
 /**
- * The derived Account content-key pair retained by Account Directory custody.
+ * The Account content openers retained by Account Directory custody.
  * It is distinct from both the Directory bearer and the Home credential shape:
  * Directory transport remains token-only and Account mode remains server-owned.
  */
 export type AccountDirectoryRetainedContentKey = Readonly<{
     publicKey: string;
     machineKey: string;
+    /** Current Account root for the Directory private-label opener. */
+    contentRoot?: string;
     /** Explicit predecessor material may follow the canonical historical-mode rule. */
     custody?: 'historical';
 }>;
@@ -1206,6 +1208,9 @@ function parseAccountDirectoryRetainedContentKey(value: unknown): AccountDirecto
     const record = value as Record<string, unknown>;
     if (!isNonEmptyString(record.publicKey) || !isNonEmptyString(record.machineKey)) return null;
     if (record.custody !== undefined && record.custody !== 'historical') return null;
+    const { contentRoot } = record;
+    if (contentRoot !== undefined && (typeof contentRoot !== 'string'
+        || readCanonicalPaddedBase64DecodedLength(contentRoot) !== 32)) return null;
     try {
         const publicKey = decodeBase64(record.publicKey, 'base64');
         const machineKey = decodeBase64(record.machineKey, 'base64');
@@ -1215,6 +1220,7 @@ function parseAccountDirectoryRetainedContentKey(value: unknown): AccountDirecto
         return {
             publicKey: record.publicKey,
             machineKey: record.machineKey,
+            ...(typeof contentRoot === 'string' ? { contentRoot } : {}),
             ...(record.custody === 'historical' ? { custody: 'historical' as const } : {}),
         };
     } catch {
@@ -1301,6 +1307,7 @@ function areAccountDirectoryCredentialCustodyRecordsEqual(
     return left.credentials.token === right.credentials.token
         && left.retainedContentKey?.publicKey === right.retainedContentKey?.publicKey
         && left.retainedContentKey?.machineKey === right.retainedContentKey?.machineKey
+        && left.retainedContentKey?.contentRoot === right.retainedContentKey?.contentRoot
         && left.retainedContentKey?.custody === right.retainedContentKey?.custody;
 }
 
@@ -2724,15 +2731,30 @@ function createAccountDirectoryCredentialCustody(
         if (!isCurrent()) throw new Error('Account Service credential custody superseded');
         const retainedContentKey = record?.retainedContentKey;
         if (!retainedContentKey) return null;
-        const encryption = await Encryption.createFromContentKeyPair({
-            publicKey: decodeBase64(retainedContentKey.publicKey, 'base64'),
-            machineKey: decodeBase64(retainedContentKey.machineKey, 'base64'),
-        });
-        if (!isCurrent()) throw new Error('Account Service credential custody superseded');
-        return await encryption.decryptEncryptionKey(encryptedDataKey, {
-            signal,
-            shouldContinue: isCurrent,
-        });
+        const machineKey = decodeBase64(retainedContentKey.machineKey, 'base64');
+        const contentRoot = retainedContentKey.contentRoot === undefined
+            ? undefined : decodeBase64(retainedContentKey.contentRoot, 'base64');
+        try {
+            const encryption = await Encryption.createFromContentKeyPair({
+                publicKey: decodeBase64(retainedContentKey.publicKey, 'base64'),
+                machineKey,
+                contentRoot,
+            });
+            try {
+                if (!isCurrent()) throw new Error('Account Service credential custody superseded');
+                return await encryption.decryptEncryptionKey(encryptedDataKey, {
+                    signal,
+                    shouldContinue: isCurrent,
+                    dataKeyPurpose: 'private-label',
+                    workClass: 'interactive',
+                });
+            } finally {
+                encryption.retireAccountMaterial();
+            }
+        } finally {
+            machineKey.fill(0);
+            contentRoot?.fill(0);
+        }
     };
     const resolveContentEncryptionMode = async (
         readReportedMode: (signal?: AbortSignal) => Promise<'plain' | 'e2ee' | null>,

@@ -6,6 +6,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -133,13 +134,20 @@ async function signCliRecoveryChallenge(input: Readonly<{
   };
 }
 
-async function recoverDirectoryContentKey(input: Readonly<{
+function deriveDirectoryContentKeys(recoverySecret: Uint8Array) {
+  return {
+    accountContentPrivateKey: deriveAccountMachineKeyFromRecoverySecret(recoverySecret),
+    accountContentRoot: deriveAccountContentRootV2(recoverySecret),
+  };
+}
+
+async function recoverDirectoryContentKeys(input: Readonly<{
   service: CliAccountServiceSelection;
   request: NonNullable<AuthDependencies['request']>;
   key: RotatedCliAccountServiceRecoveryKey;
   directoryToken: string;
   signal?: AbortSignal;
-}>): Promise<Uint8Array | null> {
+}>): Promise<ReturnType<typeof deriveDirectoryContentKeys> | null> {
   const { service, request, key, directoryToken, signal } = input;
   const accountId = readAccountIdFromToken(directoryToken);
   if (!accountId) return null;
@@ -164,7 +172,15 @@ async function recoverDirectoryContentKey(input: Readonly<{
       homeId, accountId, locator: key.locator, contentRoot: currentRoot,
       read: (path, body) => post(path, body, ordinaryToken),
     });
-    return history?.legacyContentKey ?? null;
+    if (!history) return null;
+    try {
+      const currentRecipient = await deriveAccountXWingDraft11PublicKey(currentRoot);
+      signal?.throwIfAborted();
+      if (encodeBase64(currentRecipient, 'base64url') !== history.accountXWingPublicKey) return null;
+      return { accountContentPrivateKey: history.legacyContentKey.slice(), accountContentRoot: currentRoot.slice() };
+    } finally {
+      history.legacyContentKey.fill(0);
+    }
   } finally {
     currentRoot.fill(0);
   }
@@ -249,11 +265,11 @@ export async function authenticateCliAccountService(
         ? (authPayload as { token: string }).token.trim()
         : '';
       if (!token) return { kind: 'failed' };
-      const accountContentPrivateKey = rotatedKey
-        ? await recoverDirectoryContentKey({ service: input.service, request, key: rotatedKey, directoryToken: token, signal: input.signal })
-        : deriveAccountMachineKeyFromRecoverySecret(key);
-      if (!accountContentPrivateKey) return { kind: 'failed' };
-      return { kind: 'authenticated', credential: { token, accountContentPrivateKey },
+      const contentKeys = rotatedKey
+        ? await recoverDirectoryContentKeys({ service: input.service, request, key: rotatedKey, directoryToken: token, signal: input.signal })
+        : deriveDirectoryContentKeys(key);
+      if (!contentKeys) return { kind: 'failed' };
+      return { kind: 'authenticated', credential: { token, ...contentKeys },
         ...(generatedKey ? { recoveryKey: generatedKey } : {}) };
     }
 
@@ -381,9 +397,7 @@ export async function authenticateCliAccountService(
           kind: 'authenticated',
           credential: {
             token: finalized.data.token,
-            ...(recoveryKey
-              ? { accountContentPrivateKey: deriveAccountMachineKeyFromRecoverySecret(recoveryKey) }
-              : {}),
+            ...(recoveryKey ? deriveDirectoryContentKeys(recoveryKey) : {}),
           },
           ...(recoveryKey ? { recoveryKey } : {}),
         }

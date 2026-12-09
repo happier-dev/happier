@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import tweetnacl from 'tweetnacl';
 import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1, ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, AccountDirectoryHomesResponseV1Schema, AccountDirectoryMeResponseV1Schema, HomeLoginAssertionResponseV1Schema, HomeLoginCredentialPayloadV1Schema, HomeLoginRedemptionResultV1Schema, HOME_LOGIN_HTTP_PATH_V1, buildAccountDirectoryHomeLoginAssertionHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { AccountDirectoryCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/accountDirectoryCapabilities';
@@ -28,7 +29,7 @@ import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal, typ
 import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
 import { createStepPrinter } from '@happier-dev/cli-common/output';
 
-import { openCliPrivateLabel } from '@/api/privateLabels';
+import { openCliPrivateLabelForAccount } from '@/api/privateLabels';
 import { promptInput, promptSecretInput } from '@/terminal/prompts/promptInput';
 import { promptMultipleChoice } from '@/terminal/prompts/promptMultipleChoice';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -43,6 +44,7 @@ import {
 import {
   readStoredCredentialCustodyForServerId,
   writeStoredCredentialsForServerId,
+  type AccountEncryptionCredentials,
 } from '@/persistence';
 import { runWithServerProfileSelection } from '@/server/serverSelection';
 import { resolveCliHomeTarget } from '@/server/homeTarget';
@@ -121,15 +123,17 @@ class CliAccountDirectoryLabelUnavailableError extends Error {}
  * Directory homes. A null wire label is the server's legacy keyless bootstrap
  * marker, so it gets only a transient neutral display label.
  */
-function openAccountDirectoryHomes(input: Readonly<{
+async function openAccountDirectoryHomes(input: Readonly<{
   homes: readonly AccountDirectoryHomeEntryV1[];
   accountContentEncryptionMode: 'plain' | 'e2ee';
-  accountContentPrivateKey?: Uint8Array;
-}>): readonly OpenedAccountDirectoryHomeEntryV1[] {
-  return input.homes.map((home) => {
+  encryption: AccountEncryptionCredentials | null;
+  signal?: AbortSignal;
+}>): Promise<readonly OpenedAccountDirectoryHomeEntryV1[]> {
+  input.signal?.throwIfAborted();
+  const homes = await Promise.all(input.homes.map(async (home) => {
     const label = home.label === null
       ? 'Home'
-      : openCliPrivateLabel({
+      : await openCliPrivateLabelForAccount({
           binding: {
             entity: 'account_directory_home',
             field: 'label',
@@ -137,13 +141,13 @@ function openAccountDirectoryHomes(input: Readonly<{
           },
           label: home.label,
           readPolicy: { kind: 'account-owned', contentEncryptionMode: input.accountContentEncryptionMode },
-          ...(input.accountContentPrivateKey
-            ? { accountKey: input.accountContentPrivateKey }
-            : {}),
+          encryption: input.encryption,
         });
     if (!label) throw new CliAccountDirectoryLabelUnavailableError();
     return OpenedAccountDirectoryHomeEntryV1Schema.parse({ ...home, label });
-  });
+  }));
+  input.signal?.throwIfAborted();
+  return homes;
 }
 
 function readCommittedMaterialStageError(error: unknown): Readonly<{
@@ -702,14 +706,20 @@ export async function runCliAccountServiceSetupEntry(
           endpointUrl(requestOrigin, ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1),
           { headers: { Authorization: `Bearer ${credential.token}` }, signal },
         ));
+        const machineKey = credential.accountContentPrivateKey;
+        const encryption = machineKey ? {
+          type: 'dataKey' as const,
+          publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
+          machineKey,
+          contentRoot: credential.accountContentRoot,
+        } : null;
         const directory = {
           ...rawDirectory,
-          homes: openAccountDirectoryHomes({
+          homes: await openAccountDirectoryHomes({
             homes: rawDirectory.homes,
             accountContentEncryptionMode,
-            ...(credential.accountContentPrivateKey
-              ? { accountContentPrivateKey: credential.accountContentPrivateKey }
-              : {}),
+            encryption,
+            signal,
           }),
         };
         const completeCommittedHomeCredential = async (inputValue: Readonly<{

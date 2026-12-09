@@ -5,6 +5,7 @@ import {
     isTokenOnlyAuthCredentials,
     isLegacyAuthCredentials,
     isDataKeyAuthCredentials,
+    deriveRecoveryContentKey,
     readAccountE2eeCustody,
     TokenStorage,
     parseAccountContinuationIntent,
@@ -31,7 +32,7 @@ import { AccountDirectoryRequestError, isAccountDirectoryRelinkConflict } from '
 import { AccountDirectoryRouteErrorResponseV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
 import { loginEmailPassword } from '@/auth/password/loginEmailPassword';
-import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import tweetnacl from 'tweetnacl';
 import { isServerFeaturesProbeRetryable, probeServerFeaturesAtUrl, type ServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { AccountDirectoryCapabilitiesSchema, type AccountDirectoryCapabilities } from '@happier-dev/protocol/features/payload/capabilities/accountDirectoryCapabilities';
@@ -456,33 +457,44 @@ async function commitAccountDirectoryCredentials(
     return credentials;
 }
 
-/**
- * Directory transport stays token-only. When the authenticated source supplied
- * Account material, retain only its canonical derived content key so captured
- * Directory custody can open Account-scoped envelopes after restart.
- */
-async function deriveAccountDirectoryCredentialRetention(
+/** Retain the Account openers with local Directory custody. Transport uses only the bearer. */
+function deriveAccountDirectoryCredentialRetention(
     credentials: AuthCredentials,
-): Promise<AccountDirectoryCredentialRetention | undefined> {
-    if (!isLegacyAuthCredentials(credentials) && !isDataKeyAuthCredentials(credentials)) return undefined;
-    if (isLegacyAuthCredentials(credentials) && credentials.recoveryLocator) {
+): AccountDirectoryCredentialRetention | undefined {
+    if (isDataKeyAuthCredentials(credentials)) {
+        return {
+            retainedContentKey: {
+                ...credentials.encryption,
+                ...(readAccountE2eeCustody(credentials) === 'historical' ? { custody: 'historical' as const } : {}),
+            },
+        };
+    }
+    if (!isLegacyAuthCredentials(credentials)) return undefined;
+    const recoverySecret = decodeBase64(credentials.secret, 'base64url');
+    let machineKey: Uint8Array | undefined;
+    let contentRoot: Uint8Array | undefined;
+    try {
+        if (recoverySecret.length !== 32) throw new Error('Invalid recovery key length');
+        contentRoot = deriveAccountContentRootV2(recoverySecret);
+        const encodedRoot = encodeBase64(contentRoot, 'base64');
+        if (!credentials.recoveryLocator) {
+            return { retainedContentKey: { ...deriveRecoveryContentKey(recoverySecret), contentRoot: encodedRoot } };
+        }
+        // Password login has already matched this recovery secret to the signed current recipient.
         if (!credentials.legacyContentKey) throw new Error('Account recovery history is unavailable');
-        const machineKey = decodeBase64(credentials.legacyContentKey, 'base64url');
-        try {
-            return { retainedContentKey: {
+        machineKey = decodeBase64(credentials.legacyContentKey, 'base64url');
+        return {
+            retainedContentKey: {
                 publicKey: encodeBase64(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey, 'base64'),
                 machineKey: encodeBase64(machineKey, 'base64'),
-            } };
-        } finally { machineKey.fill(0); }
+                contentRoot: encodedRoot,
+            },
+        };
+    } finally {
+        recoverySecret.fill(0);
+        machineKey?.fill(0);
+        contentRoot?.fill(0);
     }
-    const encryption = await createEncryptionFromAuthCredentials(credentials);
-    return {
-        retainedContentKey: {
-            publicKey: encodeBase64(encryption.contentDataKey, 'base64'),
-            machineKey: encodeBase64(encryption.getContentPrivateKey(), 'base64'),
-            ...(readAccountE2eeCustody(credentials) === 'historical' ? { custody: 'historical' as const } : {}),
-        },
-    };
 }
 
 export const accountDirectoryAuthClient = {
@@ -603,7 +615,7 @@ export const accountDirectoryAuthClient = {
             throw new Error('Account Service returned non-Directory credentials');
         }
         input.signal?.throwIfAborted();
-        const retention = await deriveAccountDirectoryCredentialRetention({
+        const retention = deriveAccountDirectoryCredentialRetention({
             token: credentials.token,
             secret: encodeBase64(input.secret, 'base64url'),
         });
@@ -670,7 +682,7 @@ export const accountDirectoryAuthClient = {
             if (keyAuthSecret && keyAuthSecret.length !== 32) {
                 throw new HappyError('Password authentication failed', false, { kind: 'auth', code: 'authentication_failed' });
             }
-            const retention = await deriveAccountDirectoryCredentialRetention(credentials);
+            const retention = deriveAccountDirectoryCredentialRetention(credentials);
             input.signal?.throwIfAborted();
             const committed = await commitAccountDirectoryCredentials(
                 { endpoint: endpointUrl, serverIdentityId },

@@ -17,6 +17,7 @@ import { sealHomeEnrollmentTokenOther } from '@happier-dev/protocol/crypto/homeE
 import { readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { deriveAccountXWingDraft11PublicKey, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -204,13 +205,15 @@ function plainDirectoryLabel(value: string) {
   };
 }
 
-function encryptedDirectoryLabelForAccountKey(accountContentPrivateKey: Uint8Array) {
-  const recipientPublicKey = tweetnacl.box.keyPair.fromSecretKey(accountContentPrivateKey).publicKey;
+async function encryptedDirectoryLabelForAccountKey(accountContentPrivateKey: Uint8Array, contentRoot?: Uint8Array) {
+  const recipientPublicKey = contentRoot
+    ? await deriveAccountXWingDraft11PublicKey(contentRoot)
+    : tweetnacl.box.keyPair.fromSecretKey(accountContentPrivateKey).publicKey;
   const dataKey = new Uint8Array(32).fill(29);
   try {
     const envelope = sealEncryptedDataKeyEnvelopeV1({
       purpose: 'private-label',
-      suite: 'legacy',
+      ...(contentRoot ? { suite: 'other', kem: await loadXWingDraft11() } : { suite: 'legacy' }),
       dataKey,
       recipientPublicKey,
       randomBytes: (length) => new Uint8Array(length).fill(31),
@@ -328,6 +331,7 @@ async function configureProductionJourney(options: Readonly<{
   modeTransportFailure?: boolean;
   homeToken?: string;
   accountContentPrivateKey?: Uint8Array;
+  accountContentRoot?: Uint8Array;
   directoryLabel?: AccountDirectoryHomeEntryV1['label'];
   selection?: 'explicit' | 'preferred' | 'sole' | 'chooser';
   authenticatedObservationProvenance?: 'authenticated' | 'public';
@@ -366,6 +370,7 @@ async function configureProductionJourney(options: Readonly<{
       ...(options.accountContentPrivateKey
         ? { accountContentPrivateKey: options.accountContentPrivateKey }
         : {}),
+      ...(options.accountContentRoot ? { accountContentRoot: options.accountContentRoot } : {}),
     },
   });
 
@@ -673,13 +678,15 @@ describe('production CLI Account Service approval continuation', () => {
     expect(harness.continueMachineAndService).toHaveBeenCalledOnce();
   });
 
-  it('opens an E2EE Directory Home label with the retained Account key before shared selection', async () => {
+  it.each(['classic', 'rotated'] as const)('opens a %s Directory Home label from stored custody before shared selection', async (kind) => {
     const accountContentPrivateKey = new Uint8Array(32).fill(43);
+    const accountContentRoot = kind === 'rotated' ? new Uint8Array(32).fill(41) : undefined;
     const harness = await configureProductionJourney({
       immediateRedemption: true,
       accountContentPrivateKey,
+      accountContentRoot,
       directoryEncryptionMode: 'e2ee',
-      directoryLabel: encryptedDirectoryLabelForAccountKey(accountContentPrivateKey),
+      directoryLabel: await encryptedDirectoryLabelForAccountKey(accountContentPrivateKey, accountContentRoot),
     });
 
     await expect(runCliAccountServiceSetupEntry({

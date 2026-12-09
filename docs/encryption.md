@@ -4618,10 +4618,13 @@ The borrowed material serves read-only history and yields no metadata mutation
 snapshot. The mounted Session offers Continue, which creates a new Session.
 Background list and snapshot reads and key delivery cannot acquire
 historical custody. The CLI uses ordinary Home sign-in during explicit tagged
-backup recovery to open original Directory label material. The Account Directory
-credential keeps its existing authority, and pre-existing labels retain their
-ciphertext. This development writer remains behind the coordinated Account PQ
-activation until the corresponding reader and write-policy gates pass.
+backup recovery to open original Directory label material. The UI and CLI
+retain the original label key and the current Account content root in their
+existing local Directory credential stores. The current root opens X-Wing envelopes for
+`private-label`. Existing credentials without that root can still open classical
+labels. Sign in again to restore the current opener. Directory requests carry
+only the restricted bearer. The development writer remains behind the coordinated
+Account PQ activation, and pre-existing labels retain their ciphertext.
 
 Explicit CLI password and tagged recovery-key sign-in obtain the original
 content key from the signed history using the ordinary Home bearer. Identifiers
