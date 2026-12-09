@@ -2363,7 +2363,13 @@ export function createDevServerReloadExecutor({
         const restarted = await restartOnce(reloadPlan, context);
         if (restarted) {
           restartFailureTracker.reset();
-          if (preparedSourceRuntimeLaunchSpec) priorRuntimeServerLaunchSpec = preparedSourceRuntimeLaunchSpec;
+          if (preparedSourceRuntimeLaunchSpec) {
+            priorRuntimeServerLaunchSpec = preparedSourceRuntimeLaunchSpec;
+            if (sourceRuntimeOptions) {
+              const { retainAfterSourcePublication } = await import('../../build/build_source_runtime.mjs');
+              await retainAfterSourcePublication(sourceRuntimeOptions);
+            }
+          }
         }
         return { restarted };
       } catch (error) {

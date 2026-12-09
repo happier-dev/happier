@@ -2365,6 +2365,11 @@ and selected/loaded identity agreement plus actual readiness is still required.
 Preparation phases and selected/loaded identities do not replace service readiness
 or runtime lifecycle ownership.
 
+Successful watched server and daemon replacements also run source-bundle
+retention after activation. This gives retention a fresh view of the old
+process's references after the replacement. Selected, rollback and live
+process references continue to protect their bundles.
+
 The same pending request aggregates concurrent local-component phases. A component
 waiting on failed source input is inactive; a completed sibling does not keep that
 failed wait pending. When watched inputs advanced during a failed source attempt,

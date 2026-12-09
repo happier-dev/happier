@@ -366,16 +366,23 @@ export function createHappyCliReloadExecutor({
           runtimeState: await readStackRuntimeStateFileImpl(runtimeStatePath), cliHomeDir, skipped,
           stackName, serverUrl: internalServerUrl, env,
         }) : [];
-      const refreshIdentities = () => restartStackIdentityDaemons({ stackName, identities, skipped,
-        stackBaseDir: runtimeStatePath ? dirname(runtimeStatePath) : null }, {
-        startIdentityDaemonImpl: identity => launchSuccessor({
-          cliHomeDir: resolveCliHomeDirForIdentity({ cliHomeDir, identity }),
-          cliIdentity: identity,
-          env: { ...env, HAPPIER_STACK_CLI_IDENTITY: identity },
-          forceRestart: true, preserveSessionsOnRestart: true,
-          refreshSelectedSource: true,
-        }),
-      });
+      const settleReplacement = async result => {
+        const { started } = await restartStackIdentityDaemons({ stackName, identities, skipped,
+          stackBaseDir: runtimeStatePath ? dirname(runtimeStatePath) : null }, {
+          startIdentityDaemonImpl: identity => launchSuccessor({
+            cliHomeDir: resolveCliHomeDirForIdentity({ cliHomeDir, identity }),
+            cliIdentity: identity,
+            env: { ...env, HAPPIER_STACK_CLI_IDENTITY: identity },
+            forceRestart: true, preserveSessionsOnRestart: true,
+            refreshSelectedSource: true,
+          }),
+        });
+        if (sourceRuntimeOptions && (result.restarted || started.length > 0)) {
+          const { retainAfterSourcePublication } = await import('../../build/build_source_runtime.mjs');
+          await retainAfterSourcePublication(sourceRuntimeOptions);
+        }
+        return result;
+      };
       const ping = await pingDaemonImpl({
         cliHomeDir,
         serverUrl: internalServerUrl,
@@ -386,8 +393,7 @@ export function createHappyCliReloadExecutor({
       if (ping?.ok === true) {
         if (await readLoadedIdentity() === successor.identity) {
           logger.log('[local] watch: the healthy daemon already runs the current source generation; skipping restart.');
-          await refreshIdentities();
-          return { skipped: true, reason: 'daemon-source-already-active' };
+          return await settleReplacement({ skipped: true, reason: 'daemon-source-already-active' });
         }
         try {
           await launchSuccessor({
@@ -401,8 +407,7 @@ export function createHappyCliReloadExecutor({
           logger.warn('[local] watch: daemon control /restart is unavailable; keeping the current daemon running.');
           return { skipped: true, reason: 'daemon-control-restart-unavailable' };
         }
-        await refreshIdentities();
-        return { restarted: true, mode: 'overlap' };
+        return await settleReplacement({ restarted: true, mode: 'overlap' });
       }
 
       const canColdStart = await shouldColdStartAfterDaemonControlMiss(
@@ -416,8 +421,7 @@ export function createHappyCliReloadExecutor({
         return { skipped: true, reason: `daemon-control-unavailable:${ping?.reason ?? 'unknown'}` };
       }
       await launchSuccessor({ forceRestart: false, preserveExistingRunning: true });
-      await refreshIdentities();
-      return { restarted: true, mode: 'cold-start' };
+      return await settleReplacement({ restarted: true, mode: 'cold-start' });
     },
   };
 }

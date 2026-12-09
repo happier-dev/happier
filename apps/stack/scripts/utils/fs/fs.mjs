@@ -21,7 +21,8 @@ export function removeOwnedDirectorySync(directory, { force = true } = {}) {
   const options = { recursive: true, force };
   try { rmSync(directory, options); }
   catch (error) {
-    if (error.code !== 'EACCES' && error.code !== 'EPERM') throw error;
+    // Recursive removal can report a nonempty directory after leaving sealed descendants in place.
+    if (!['EACCES', 'EPERM', 'ENOTEMPTY'].includes(error.code)) throw error;
     makeOwnedDirectoriesWritable(directory);
     rmSync(directory, options);
   }

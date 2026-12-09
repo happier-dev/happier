@@ -1,7 +1,8 @@
 // @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdtemp, mkdir, realpath, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -16,6 +17,7 @@ import { createDevServerReloadDescriptors } from './server.mjs';
 import { resolveCliRuntimeLaunchSpec } from '../../runtime/launch/resolveCliRuntimeLaunchSpec.mjs';
 import { readHappyCliRuntimeInputFreshness } from '../proc/cli_runtime_inputs.mjs';
 import { startDevReloadCoordinator } from './devReloadCoordinator.mjs';
+import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 
 test('CLI reload descriptors own source inputs and exclude generated refresh outputs', async (t) => {
   const lexicalRoot = await mkdtemp(join(tmpdir(), 'hs-daemon-cli-inputs-'));
@@ -496,6 +498,41 @@ test('reload executor replaces a healthy daemon with the prepared source generat
   assert.equal(launches[0].preserveSessionsOnRestart, true);
   assert.deepEqual(launches[0].sourceRuntimeLaunchUpdate, sourceGeneration('gen-1'));
 });
+
+test('a watched source daemon replacement reclaims the previous bundle after the launch completes',
+  { skip: process.platform !== 'linux' }, async (t) => {
+    const fixture = await createTempFixture(t);
+    const stackBaseDir = fixture.path('stacks/dev');
+    const [obsolete, successor] = await Promise.all(['old', 'new'].map(async (name, index) => {
+      const cliDir = fixture.path('stacks/source-bundles', `runtime-${name}`);
+      const entrypoint = join(cliDir, 'entry.mjs');
+      const completion = join(cliDir, 'source-bundle.json');
+      await mkdir(cliDir, { recursive: true });
+      await writeFile(entrypoint, 'export {};');
+      await writeFile(completion, JSON.stringify({ component: 'daemon', cliDir, entrypoint }));
+      await utimes(completion, index + 1, index + 1);
+      return { cliDir, entrypoint };
+    }));
+    await mkdir(stackBaseDir, { recursive: true });
+    const runtimeStatePath = join(stackBaseDir, 'stack.runtime.json');
+    await writeFile(runtimeStatePath, JSON.stringify({ sourceRuntimeIdentities: { daemon: { loaded: 'old' } } }));
+    const executor = createHappyCliReloadExecutor({
+      startDaemon: true, cliHomeDir: join(stackBaseDir, 'cli'),
+      internalServerUrl: 'http://127.0.0.1:3009', runtimeStatePath, stackName: 'dev',
+      sourceRuntimeOptions: { repoDir: fixture.root, stackBaseDir },
+    }, {
+      prepareDevDaemonSourceRuntimeImpl: async () => ({ launch: successor, identity: 'new' }),
+      pingDaemonImpl: async () => ({ ok: true }),
+      startLocalDaemonWithAuthImpl: async () => {
+        assert.ok(existsSync(obsolete.entrypoint), 'the previous closure is available throughout launch');
+      },
+      logger: quietLogger,
+    });
+    await executor.build();
+    assert.deepEqual(await executor.restart(), { restarted: true, mode: 'overlap' });
+    assert.ok(existsSync(successor.entrypoint));
+    assert.equal(existsSync(obsolete.entrypoint), false);
+  });
 
 test('reload executor skips a healthy daemon that already loaded the prepared generation', async () => {
   const launches = [];

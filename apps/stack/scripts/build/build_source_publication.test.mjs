@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import fs, { existsSync } from 'node:fs';
-import { link, mkdir, open, readFile, readlink, rename, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, link, mkdir, open, readFile, readlink, rename, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -33,7 +33,12 @@ test('shared runtime reclaim pins cwd, fd and maps without pinning a hardlink in
     const [cwd, fd, maps, obsolete] = await Promise.all(['cwd', 'fd', 'maps', 'obsolete']
       .map((name, index) => completedBundle(stacksRoot, name, 1000 + index)));
     await completedBundle(stacksRoot, 'newest', 2000);
-    await link(fd.entrypoint, join(obsolete.directory, 'shared-payload'));
+  const sharedPayload = join(obsolete.directory, 'nested', 'shared-payload');
+    await mkdir(dirname(sharedPayload));
+    await link(fd.entrypoint, sharedPayload);
+    await chmod(fd.entrypoint, 0o444);
+    await chmod(dirname(sharedPayload), 0o555);
+    await chmod(obsolete.directory, 0o555);
     const fakePid = '31415';
     const proc = fixture.path('proc');
     await mkdir(join(proc, fakePid, 'fd'), { recursive: true });
@@ -51,11 +56,24 @@ test('shared runtime reclaim pins cwd, fd and maps without pinning a hardlink in
           /^\/proc(?:\/|$)/.test(String(path)) ? proc + String(path).slice(5) : path, ...args));
       }
     }
+    // Some hosts report ENOTEMPTY for a failed recursive removal. Model that
+    // filesystem result while keeping the sealed tree and hardlink real.
+    const rmSync = fs.rmSync;
+    let refused = false;
+    t.mock.method(fs, 'rmSync', (path, options) => {
+      if (!refused && String(path).startsWith(join(stacksRoot, 'source-bundles/.retired-runtime-obsolete-'))) {
+        refused = true;
+        throw Object.assign(new Error('sealed directory could not be removed'), { code: 'ENOTEMPTY' });
+      }
+      return rmSync(path, options);
+    });
     syncBuiltinESMExports();
     t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
     assert.deepEqual((await reclaimSourceBundles({ stacksRoot })).sharedRoots, [obsolete.directory]);
+    assert.ok(existsSync(sharedPayload), 'preview keeps the sealed payload on disk');
     assert.deepEqual((await reclaimSourceBundles({ stacksRoot, dryRun: false })).sharedRoots, [obsolete.directory]);
     for (const { entrypoint } of [cwd, fd, maps]) assert.ok(existsSync(entrypoint));
+    assert.equal((await stat(fd.entrypoint)).mode & 0o777, 0o444, 'cleanup preserves the live hardlink mode');
     assert.equal(existsSync(obsolete.directory), false);
   });
 
