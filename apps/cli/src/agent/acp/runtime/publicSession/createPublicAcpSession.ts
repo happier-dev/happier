@@ -4,6 +4,7 @@ import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessi
 import { createAcpProviderJournalFollower, createAcpProviderJournalReader } from '@/plugins/runtime/context/transcripts/acpProviderJournal';
 import type { MemberTranscriptFilesystemWithNativeHome } from '@/plugins/runtime/context/transcripts/fileFollowGrants';
 import { createPublicProviderTurns } from './providerTurns';
+import { requestAcpProcessFork } from './processFork';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { PluginAgentAcpTransportSchema } from '@happier-dev/protocol/plugins/contributions/agentAcpTransport';
@@ -852,9 +853,14 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const providerSteer = options.definition?.delivery?.steer;
   let inFlightSteerSupported = false;
   const historyFork = options.definition?.history?.fork;
+  const forkCommand = options.definition?.history?.forkCommand;
   const isHistoryForkSupported = (hasTarget = false) => {
-    if (!historyFork || (hasTarget && historyFork.fromMessage === false)) return false;
     const capabilities = backend.getNegotiatedSessionCapabilities();
+    if (forkCommand) {
+      const canAdopt = forkCommand.kind === 'jsonOutput' ? capabilities.resumeSession : capabilities.loadSession;
+      return !hasTarget && transport.kind === 'stdio' && dependencies.exec !== undefined && canAdopt;
+    }
+    if (!historyFork || (hasTarget && historyFork.fromMessage === false)) return false;
     if (historyFork.resumeSource && !capabilities.resumeSession) return false;
     const supportsTarget = historyFork.supportsNegotiatedTarget;
     if (!supportsTarget) return true;
@@ -2363,7 +2369,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         sessionCapabilities: {
           sessionListing: capabilities.listSessions ? 'supported' : 'unsupported',
           sessionFork: {
-            conversation: (historyFork ? historyForkSupported : capabilities.forkSession)
+            conversation: (historyFork || forkCommand ? historyForkSupported : capabilities.forkSession)
               ? 'supported'
               : 'unsupported',
             fromMessage: isHistoryForkSupported(true) ? 'supported' : 'unsupported',
@@ -2901,7 +2907,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         throw new Error('ACP execution-run V1 cannot fork from a source Run id');
       }
       const fork = historyFork;
-      if (!fork) {
+      if (!fork && !forkCommand) {
         if (request.source.target) {
           throw new Error('This ACP Agent cannot fork from an exact turn');
         }
@@ -2910,7 +2916,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           cwd: request.cwd,
         });
       }
-      if (fork.supportsNegotiatedTarget || fork.resumeSource) {
+      if (forkCommand || fork?.supportsNegotiatedTarget || fork?.resumeSource) {
         await backend.initializeForSessionOperation();
         assertComposerCurrent(dependencies);
       }
@@ -2933,25 +2939,41 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           ? { providerCheckpoint: request.source.target.providerCheckpoint }
           : {}),
       };
-      const params = AgentRuntimeJsonValueV1Schema.parse(
-        awaitableAdapter.buildForkParams
-          ? await awaitableAdapter.buildForkParams(forkInput)
-          : fork.buildParams(forkInput),
-      );
-      const response = AgentRuntimeJsonValueV1Schema.parse(
-        await requestAcpHistoryExtension({
-          methods: fork.methods,
-          params,
-          options: { signal: dependencies.signal },
-          assertCurrent: () => assertComposerCurrent(dependencies),
-          requestExtension: (method, extensionParams, extensionOptions) => (
-            backend.requestExtension(method, extensionParams, extensionOptions)
-          ),
-        }),
-      );
-      const forkedProviderSessionId = awaitableAdapter.readForkProviderSessionId
-        ? await awaitableAdapter.readForkProviderSessionId(response)
-        : fork.readProviderSessionId(response);
+      let response: JsonValue;
+      let forkedProviderSessionId: string | null;
+      if (forkCommand && dependencies.exec && transport.kind === 'stdio' && resolvedLaunch.kind === 'stdio') {
+        response = await requestAcpProcessFork({
+          command: forkCommand,
+          sourceProviderSessionId: forkInput.sourceProviderSessionId,
+          exec: dependencies.exec,
+          launch: { executable: transport.executable, cwd: request.cwd, env: resolvedLaunch.env },
+          options: { signal: dependencies.signal, nativeLaunch: dependencies.nativeLaunch },
+        });
+        assertComposerCurrent(dependencies);
+        forkedProviderSessionId = forkCommand.readProviderSessionId(response, forkInput.sourceProviderSessionId);
+      } else if (fork) {
+        const params = AgentRuntimeJsonValueV1Schema.parse(
+          awaitableAdapter.buildForkParams
+            ? await awaitableAdapter.buildForkParams(forkInput)
+            : fork.buildParams(forkInput),
+        );
+        response = AgentRuntimeJsonValueV1Schema.parse(
+          await requestAcpHistoryExtension({
+            methods: fork.methods,
+            params,
+            options: { signal: dependencies.signal },
+            assertCurrent: () => assertComposerCurrent(dependencies),
+            requestExtension: (method, extensionParams, extensionOptions) => (
+              backend.requestExtension(method, extensionParams, extensionOptions)
+            ),
+          }),
+        );
+        forkedProviderSessionId = awaitableAdapter.readForkProviderSessionId
+          ? await awaitableAdapter.readForkProviderSessionId(response)
+          : fork.readProviderSessionId(response);
+      } else {
+        throw new Error('The native fork command requires an admitted stdio launch');
+      }
       const validatedForkedProviderSessionId = readNonBlankOpaqueIdentifier(
         forkedProviderSessionId,
       );
@@ -2961,7 +2983,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       if (validatedForkedProviderSessionId === request.source.providerSessionId) {
         throw new Error('ACP history fork response did not include a distinct child provider session id');
       }
-      return await backend.loadExtensionForkSession(validatedForkedProviderSessionId, response);
+      return await backend.loadExtensionForkSession(
+        validatedForkedProviderSessionId, response, forkCommand?.kind === 'jsonOutput' ? true : undefined,
+      );
     };
     const opened = request.kind === 'create'
       ? await backend.startSession()

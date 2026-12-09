@@ -14,7 +14,7 @@ export const AGENT_DEFINITION = Object.freeze({
       // `fx acp` serves `session/list` alongside `session/new`, `session/load`
       // and `session/resume` (vercel-labs/fx `src/acp/server.zig`).
       sessionListing: 'supported',
-      sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
+      sessionFork: { conversation: 'supported', fromMessage: 'unsupported' },
       sessionRollback: { conversation: 'unsupported' },
     },
     handoff: { vendorStateTransfer: 'unsupported' },

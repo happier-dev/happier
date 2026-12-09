@@ -384,6 +384,19 @@ export type AgentAcpRuntimeDefinition = Readonly<{
       }>): JsonValue;
       readProviderSessionId(response: JsonValue): string | null;
     }>;
+    /** Fork latest through a vendor process, then open the returned child over ACP. */
+    forkCommand?: Readonly<{
+      buildArgs(sourceProviderSessionId: string): readonly string[];
+      readProviderSessionId(response: JsonValue, sourceProviderSessionId: string): string | null;
+    } & (
+      | { kind: 'jsonOutput'; isSourceUnavailable?(response: JsonValue): boolean }
+      | {
+          kind: 'contentLengthJsonRpc';
+          method: string;
+          buildParams(sourceProviderSessionId: string): JsonValue;
+          isSourceUnavailable?(error: unknown, sourceProviderSessionId: string): boolean;
+        }
+    )>;
     createConversationRollback?(
       session: AgentAcpHistorySession,
     ): AgentSessionConversationRollbackControl;

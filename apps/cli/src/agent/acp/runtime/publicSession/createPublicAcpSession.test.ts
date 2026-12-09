@@ -32,6 +32,10 @@ import { createKiloAgentRuntime } from '../../../../../../../packages/plugins/ki
 import { PLUGIN_MANIFEST as KILO_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/kilo/src/manifest';
 import { createDroidAgentRuntime } from '../../../../../../../packages/plugins/droid/src/agent/runtime/factory';
 import { PLUGIN_MANIFEST as DROID_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/droid/src/manifest';
+import { createFxAgentRuntime } from '../../../../../../../packages/plugins/fx/src/agent/runtime/factory';
+import { PLUGIN_MANIFEST as FX_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/fx/src/manifest';
+import { createCopilotAgentRuntime } from '../../../../../../../packages/plugins/copilot/src/agent/runtime/factory';
+import { PLUGIN_MANIFEST as COPILOT_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/copilot/src/manifest';
 import { createQwenAgentRuntime } from '../../../../../../../packages/plugins/qwen/src/agent/factory';
 import { PLUGIN_MANIFEST as QWEN_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/qwen/src/manifest';
 import { createKimiAgentRuntime } from '../../../../../../../packages/plugins/kimi/src/agent/runtime/factory';
@@ -145,6 +149,40 @@ function writePublicComposerAgent(dir: string): string {
       import { existsSync, readFileSync, writeFileSync } from 'node:fs';
       import { join } from 'node:path';
       const decoder = new TextDecoder();
+      if (process.argv[2] === 'session' && process.argv[3] === 'fork') {
+        const [idFlag, source, jsonFlag] = process.argv.slice(4);
+        const retained = JSON.parse(readFileSync(join(process.cwd(), 'native-session.json'), 'utf8'));
+        if (idFlag !== '--id' || source !== retained.id || jsonFlag !== '--json') {
+          console.log(JSON.stringify({ kind: 'session', error: 'record not found', code: 'SessionNotFound' }));
+          process.exit(1);
+        }
+        writeFileSync(join(process.cwd(), 'native-fork.json'), JSON.stringify({
+          id: 'provider-forked', previousInput: retained.previousInput,
+        }));
+        console.log(JSON.stringify({ kind: 'session_fork', source_id: source, fork_id: 'provider-forked' }));
+        process.exit(0);
+      }
+      if (process.argv[2] === '--headless' && process.argv[3] === '--stdio') {
+        let pending = Buffer.alloc(0);
+        process.stdin.on('data', chunk => {
+          pending = Buffer.concat([pending, chunk]);
+          const boundary = pending.indexOf('\\r\\n\\r\\n');
+          if (boundary < 0) return;
+          const length = Number(pending.subarray(0, boundary).toString().slice('Content-Length: '.length));
+          if (pending.length < boundary + 4 + length) return;
+          const request = JSON.parse(pending.subarray(boundary + 4, boundary + 4 + length).toString());
+          pending = pending.subarray(boundary + 4 + length);
+          const retained = JSON.parse(readFileSync(join(process.cwd(), 'native-session.json'), 'utf8'));
+          if (request.method !== 'sessions.fork' || request.params.sessionId !== retained.id || 'toEventId' in request.params) {
+            process.exit(1);
+          }
+          writeFileSync(join(process.cwd(), 'native-fork.json'), JSON.stringify({
+            id: 'provider-forked', previousInput: retained.previousInput,
+          }));
+          const wire = JSON.stringify({ jsonrpc: '2.0', id: request.id, result: { sessionId: 'provider-forked' } });
+          process.stdout.write('Content-Length: '+Buffer.byteLength(wire)+'\\r\\n\\r\\n'+wire);
+        });
+      } else {
       let buffer = '';
       const scenario = process.env.PUBLIC_ACP_SCENARIO || 'completed';
       const capturedStandardToolUpdates = ${JSON.stringify(SHARED_RAW_ACP_TOOL_TRANSITIONS.filter(fixture => fixture.expected.toolName === 'write_file').flatMap(fixture => fixture.updates))};
@@ -376,7 +414,9 @@ function writePublicComposerAgent(dir: string): string {
                         loadSession: true,
                         sessionCapabilities: { fork: {} },
                       }
-                    : scenario === 'kimi-native-reopen' || scenario === 'retained-qwen-native-fork'
+                    : scenario === 'retained-copilot-native-fork'
+                      ? { loadSession: true, sessionCapabilities: { close: {}, list: {} } }
+                    : scenario === 'kimi-native-reopen' || scenario === 'retained-qwen-native-fork' || scenario === 'retained-fx-native-fork'
                       ? { loadSession: true, sessionCapabilities: { resume: {} } }
                     : scenario.startsWith('history-fork')
                       || scenario.startsWith('agy-api-key-')
@@ -625,7 +665,7 @@ function writePublicComposerAgent(dir: string): string {
             retainedPreviousInput = retained.previousInput;
             if (nativeOpenMethod === 'session/load') userUpdate(retained.id, retainedPreviousInput);
             ok(request.id, { modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] } });
-          } else if (request.method === 'session/load' || scenario === 'retained-qwen-native-fork' && request.method === 'session/resume') {
+          } else if (request.method === 'session/load' || (scenario === 'retained-qwen-native-fork' || scenario === 'retained-fx-native-fork') && request.method === 'session/resume') {
             if (scenario === 'retained-qwen-native-fork') {
               if (!loadedQwenForkSource) {
                 const retained = JSON.parse(readFileSync(join(request.params.cwd, 'native-session.json'), 'utf8'));
@@ -642,6 +682,21 @@ function writePublicComposerAgent(dir: string): string {
                   continue;
                 }
               }
+            }
+            if (scenario === 'retained-fx-native-fork') {
+              const child = JSON.parse(readFileSync(join(request.params.cwd, 'native-fork.json'), 'utf8'));
+              if (request.method !== 'session/resume' || request.params.sessionId !== child.id) {
+                send({ jsonrpc: '2.0', id: request.id, error: { code: -32004, message: 'Unknown child session' } });
+                continue;
+              }
+            }
+            if (scenario === 'retained-copilot-native-fork') {
+              const child = JSON.parse(readFileSync(join(request.params.cwd, 'native-fork.json'), 'utf8'));
+              if (request.params.sessionId !== child.id) {
+                send({ jsonrpc: '2.0', id: request.id, error: { code: -32004, message: 'Unknown child session' } });
+                continue;
+              }
+              update(child.id, 'parent replay must not become a new child message');
             }
             if (scenario.startsWith('history-fork') && (
               request.params.sessionId !== 'provider-history-forked'
@@ -876,7 +931,7 @@ function writePublicComposerAgent(dir: string): string {
                 sessionId, update: { sessionUpdate: 'config_option_update', configOptions: [{ id: 'model', name: 'Model', type: 'select', currentValue: 'next', options: [] }] },
               } });
               ok(request.id, { stopReason: 'end_turn' });
-            } else if (scenario === 'retained-native-fork' || scenario === 'retained-qwen-native-fork') {
+            } else if (scenario === 'retained-native-fork' || scenario === 'retained-qwen-native-fork' || scenario === 'retained-fx-native-fork' || scenario === 'retained-copilot-native-fork') {
               const child = JSON.parse(readFileSync(join(request.params.cwd ?? process.cwd(), 'native-fork.json'), 'utf8'));
               if (sessionId !== child.id) {
                 send({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'Unknown fork child' } });
@@ -1412,6 +1467,7 @@ function writePublicComposerAgent(dir: string): string {
           }
         }
       });
+      }
     `,
   });
 }
@@ -5911,6 +5967,8 @@ describe('createPublicAcpSession', () => {
     { agentId: 'kilo', manifest: KILO_PLUGIN_MANIFEST, createRuntime: createKiloAgentRuntime, scenario: 'retained-native-fork' },
     { agentId: 'droid', manifest: DROID_PLUGIN_MANIFEST, createRuntime: createDroidAgentRuntime, scenario: 'retained-native-fork' },
     { agentId: 'qwen', manifest: QWEN_PLUGIN_MANIFEST, createRuntime: createQwenAgentRuntime, scenario: 'retained-qwen-native-fork' },
+    { agentId: 'fx', manifest: FX_PLUGIN_MANIFEST, createRuntime: createFxAgentRuntime, scenario: 'retained-fx-native-fork' },
+    { agentId: 'copilot', manifest: COPILOT_PLUGIN_MANIFEST, createRuntime: createCopilotAgentRuntime, scenario: 'retained-copilot-native-fork' },
   ])('opens a negotiated $agentId fork of a retained session and replies from the child history', async ({ agentId, manifest, createRuntime, scenario }) => {
     await withTempDir('happier-native-acp-fork-', async (dir) => {
       const fixture = createFixture(dir, scenario);
@@ -5925,12 +5983,19 @@ describe('createPublicAcpSession', () => {
         agent: { id: agent.id }, signal });
       if (!factory.sessions) throw new Error(`${agentId} Session factory missing`);
       const services = createUnavailablePluginServices();
+      const resolved = await fixture.resolve();
+      const exec = agentId === 'fx' || agentId === 'copilot' ? createStablePluginExecService({
+        signal,
+        isOccurrenceCurrent: () => true,
+        resolveExecutable: async () => ({ command: resolved.launch.executablePath, args: resolved.launch.args }),
+        resolvePath: async () => dir,
+      }) : undefined;
       const context = createAcpSessionRuntimeContextFixture({ agent, pluginId, sessionId, directory: dir, signal,
         services: { ...services, connectedAccounts: { ...services.connectedAccounts, async getBinding() { return null; } } },
         protocols: { acp: {
           open: (request, options) => createPublicAcpSession(request, {
             ...options, transport: fixture.options.transport,
-          }, { ...fixture.dependencies, agentId: agent.id, pluginId }),
+          }, { ...fixture.dependencies, agentId: agent.id, pluginId, ...(exec ? { exec } : {}) }),
           openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, options, fixture.dependencies),
         } },
       });

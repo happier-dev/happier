@@ -1,6 +1,8 @@
 import { STATUS_CODES } from 'node:http';
+import { isRecord } from '@happier-dev/plugin-sdk';
+import { readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 
-import type { AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
+import { buildAgentProviderLimitDiagnostic, type AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { COPILOT_ACP_STDERR_RULES, COPILOT_ACP_TIMEOUTS, COPILOT_ACP_TOOL_NAME_INFERENCE } from './transport.js';
 import { COPILOT_ACP_MODEL_CONTROLS } from './modelControls.js';
@@ -24,6 +26,20 @@ export const COPILOT_ACP_RUNTIME_DEFINITION = Object.freeze({
       } };
     },
   },
+  history: { forkCommand: {
+    kind: 'contentLengthJsonRpc',
+    buildArgs: () => ['--headless', '--stdio', '--no-auto-update'],
+    method: 'sessions.fork',
+    buildParams: sessionId => ({ sessionId }),
+    readProviderSessionId: response => isRecord(response) && typeof response.sessionId === 'string'
+      ? response.sessionId : null,
+    isSourceUnavailable: (error, sourceProviderSessionId) => {
+      const rejection = readJsonRpcApplicationRejection(error);
+      return rejection?.method === 'sessions.fork' && rejection.providerErrorCode === -32603
+        && error instanceof Error
+        && error.message.endsWith(`Cannot fork session ${sourceProviderSessionId}: no persisted or in-memory events found`);
+    },
+  } },
   timeouts: COPILOT_ACP_TIMEOUTS,
   toolNameInference: COPILOT_ACP_TOOL_NAME_INFERENCE,
   stderrRules: COPILOT_ACP_STDERR_RULES,

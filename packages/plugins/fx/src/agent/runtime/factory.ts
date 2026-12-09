@@ -1,5 +1,5 @@
 import { requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agents/runtime';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { isRecord, PluginError } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeOptions, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1, AgentRuntimeFactory, AgentSessionOpenRequest, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { FX_PERMISSION_MODE_MAPPING } from '../acp/permissionModes.js';
@@ -16,6 +16,14 @@ const options = {
   transport: { kind: 'stdio', executable: { kind: 'systemTool', id: FX_ACP_COMMAND.toolId }, args: [...FX_ACP_COMMAND.args] },
   definition: { modelConfigOptionId: 'model', allowExplicitUnlistedModels: true, permissionModeMapping: FX_PERMISSION_MODE_MAPPING,
     sessionUpdates: FX_SESSION_UPDATES, usage: FX_PROMPT_USAGE,
+    history: { forkCommand: {
+      kind: 'jsonOutput',
+      buildArgs: sourceProviderSessionId => ['session', 'fork', '--id', sourceProviderSessionId, '--json'],
+      readProviderSessionId: (response, sourceProviderSessionId) =>
+        isRecord(response) && response.kind === 'session_fork' && response.source_id === sourceProviderSessionId
+          && typeof response.fork_id === 'string' ? response.fork_id : null,
+      isSourceUnavailable: response => isRecord(response) && response.kind === 'session' && response.code === 'SessionNotFound',
+    } },
     mcp: { policy: 'pass_through' }, delivery: { steer: FX_ACP_STEERING } },
 } satisfies AgentAcpRuntimeOptions;
 

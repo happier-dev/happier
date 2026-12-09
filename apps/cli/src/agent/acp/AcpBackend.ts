@@ -1954,6 +1954,7 @@ export class AcpBackend implements CatalogAcpBackend {
   async loadExtensionForkSession(
     sessionId: SessionId,
     forkResponse: unknown,
+    requireResume?: true,
   ): Promise<StartSessionResult> {
     if (this.disposed) {
       throw new Error('Backend has been disposed');
@@ -1972,6 +1973,7 @@ export class AcpBackend implements CatalogAcpBackend {
       const sessionResponse = await this.loadSessionOnCurrentConnection(
         normalized,
         this.transport.getInitTimeout(),
+        requireResume ? { cwd: this.options.cwd, requireResume } : undefined,
       );
       this.acpSessionId = normalized;
       logger.debug(`[AcpBackend] Extension-forked session loaded: ${normalized}`);
