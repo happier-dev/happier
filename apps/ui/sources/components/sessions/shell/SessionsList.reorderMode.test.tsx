@@ -1,20 +1,9 @@
 import React, { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import type { Settings } from '@/sync/domains/settings/settings';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
-import {
-    buildSessionListIndexFromViewData,
-} from '@/sync/domains/sessionList/sessionListIndex';
-import { applySessionOrganizationLegacyTestSettings } from './sessionOrganizationProjectionTestFixture';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -72,9 +61,6 @@ const routerPushSpy = vi.fn();
 const openUniversalSearchSpy = vi.hoisted(() => vi.fn());
 const recoveryBannerMountSpy = vi.fn();
 const recoveryBannerUnmountSpy = vi.fn();
-const home = createHomeGovernanceHarness();
-installHomeGovernanceBoundaries(home);
-installDisconnectedServerSocketBoundary();
 let homeA: string;
 let storage: typeof import('@/sync/domains/state/storageStore').storage;
 let previousStorageState: ReturnType<typeof import('@/sync/domains/state/storageStore').storage.getState>;
@@ -155,6 +141,19 @@ installSessionShellCommonModuleMocks({
         return createTextModuleMock({ translate: (key) => key });
     },
 });
+// Runtime-bearing fixtures must load after the phone SDK boundary is configured.
+const { createSessionFixture, createSessionListRenderableSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+const { buildSessionOrganizationSessionKey } = await import('@/sync/domains/session/organization/keys');
+const { buildSessionListIndexFromViewData } = await import('@/sync/domains/sessionList/sessionListIndex');
+const { applySessionOrganizationLegacyTestSettings } = await import('./sessionOrganizationProjectionTestFixture');
+const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
+const { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+const { installDisconnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+const home = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(home);
+installDisconnectedServerSocketBoundary();
 vi.mock('@legendapp/list/react-native', async () => {
     const legendListModule = await import('@/dev/testkit/mocks/legendList');
     return { LegendList: legendListModule.createCapturingLegendListMock({ renderItems: true }).module.LegendList };
@@ -475,6 +474,7 @@ describe('SessionsList (inline reorder)', () => {
 
         const screen = await renderSessionsList();
 
+        expect((await import('react-native')).Dimensions.get('window').width).toBe(390);
         expect(recoveryBannerMountSpy).toHaveBeenCalledTimes(1);
         expect(recoveryBannerUnmountSpy).not.toHaveBeenCalled();
 
