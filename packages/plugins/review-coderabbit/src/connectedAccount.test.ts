@@ -2,11 +2,82 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { ConnectedAccountAuthenticationContext, ConnectedAccountReadContext, ConnectedAccountCredentialStore } from '@happier-dev/plugin-sdk/connected-accounts';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { PLUGIN_MANIFEST } from './manifest.js';
 import { activate } from './activate.js';
 
 describe('CodeRabbit vendor-owned manual login and selected native home', () => {
+  it.each(['connected', 'vendor-refused', 'launch-failed', 'launch-threw'] as const)(
+    'keeps the Agentic API key inside the login boundary when %s',
+    async scenario => {
+      const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+      const logs = [vi.spyOn(console, 'log'), vi.spyOn(console, 'info'), vi.spyOn(console, 'debug'),
+        vi.spyOn(console, 'warn'), vi.spyOn(console, 'error')];
+      try {
+        const runtime = kit.registration('connectedAccountDescriptors', 'coderabbit-account');
+        const mode = runtime?.authentication.modes['api-key'];
+        if (mode?.kind !== 'manual') throw new Error('Expected the Agentic API key mode');
+        const key = 'synthetic-agentic-key-never-observable';
+        const auth = JSON.stringify({ apiKey: key, region: 'eu' });
+        const values = new Map<string, string>();
+        const credentials: ConnectedAccountCredentialStore = {
+          async get(name) { return values.get(name) ?? null; },
+          async set(name, value) { values.set(name, value); },
+          async delete(name) { values.delete(name); },
+        };
+        let home = '';
+        const launches: (readonly string[])[] = [];
+        const observedOutput: string[] = [];
+        const hostLog = vi.fn();
+        const context = {
+          signal: new AbortController().signal, attemptCredentials: credentials, credentials,
+          services: { logger: { debug: hostLog, info: hostLog, warn: hostLog, error: hostLog },
+            exec: { async run(request: { args?: readonly string[]; env?: Readonly<Record<string, string>> },
+            options?: { outputDelivery?: string }) {
+            const args = request.args ?? [];
+            launches.push(args);
+            home = request.env?.HOME ?? '';
+            expect(Object.values(request.env ?? {})).not.toContain(key);
+            const login = args.includes('login');
+            const echo = login ? `Vendor echo: ${args.join(' ')}` : '{"type":"status","phase":"auth","authenticated":true}';
+            if (options?.outputDelivery === 'invocation') observedOutput.push(echo);
+            if (login && scenario === 'launch-threw') throw new Error(echo);
+            if (login && scenario === 'launch-failed') return {
+              termination: { observed: { kind: 'failed', diagnostic: { code: 'plugin_exec_spawn_failed', message: echo, details: { command: echo } } } },
+            };
+            if (login && scenario === 'connected') {
+              await mkdir(join(home, '.coderabbit'), { recursive: true });
+              await writeFile(join(home, '.coderabbit/auth.json'), auth, { mode: 0o600 });
+            }
+            return { termination: { observed: { kind: 'exit', exitCode: login && scenario === 'vendor-refused' ? 1 : 0 } },
+              stdout: new TextEncoder().encode(echo), stderr: new TextEncoder().encode(echo) };
+          } } },
+        } as unknown as ConnectedAccountAuthenticationContext & ConnectedAccountReadContext;
+        const result = await mode.complete({ fields: { region: 'eu', apiKey: key } }, context);
+        expect(launches[0]).toEqual(['auth', 'login', '--api-key', key, '--region', 'eu']);
+        expect(launches.slice(1).flat().includes(key)).toBe(false);
+        expect(JSON.stringify({ result, invocationOutput: observedOutput,
+          logs: [...logs.flatMap(log => log.mock.calls), ...hostLog.mock.calls] })).not.toContain(key);
+        await expect(readFile(join(home, '.coderabbit/auth.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+        if (scenario !== 'connected') {
+          expect(result.status).toBe('unavailable');
+          expect(values.size).toBe(0);
+          return;
+        }
+        expect(result).toMatchObject({ status: 'connected', credentialKind: 'token' });
+        expect(await runtime?.status(context)).toMatchObject({ status: 'connected', credentialKind: 'token' });
+        const materialized = await runtime?.materialize({ kind: 'files', fileIds: ['.coderabbit/auth.json'] }, context);
+        expect(materialized?.kind).toBe('files');
+        if (materialized?.kind !== 'files') throw new Error('Expected a native login file');
+        expect(new TextDecoder().decode(materialized.files['.coderabbit/auth.json'])).toBe(auth);
+        expect(materialized.secretValues).toContain(key);
+      } finally {
+        for (const log of logs) log.mockRestore();
+        await kit.dispose();
+      }
+    },
+  );
+
   it.each([true, false, 'tool-unavailable'] as const)('settles only a vendor-verified login (%s), keeping auth in existing custody', async authenticated => {
     const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     try {

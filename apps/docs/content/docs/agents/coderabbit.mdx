@@ -45,9 +45,11 @@ a usable browser login there. If login expires, reconnect the account before
 starting another review. Happier does not substitute the machine's login when
 a selected account fails.
 
-CodeRabbit also documents Agentic API keys, but Happier's connected-account
-integration currently supports browser login only. Setting
-`CODERABBIT_API_KEY` has not been established as a supported review transport.
+For headless sign-in, choose **Agentic API key** and select the region where
+you created the key. CodeRabbit requires the key as an argument to its login
+command. Other processes on the selected machine may be able to see it while
+that command runs. The login writes the same managed authentication file that
+Happier uses for subsequent reviews. [CodeRabbit headless CLI integration](https://docs.coderabbit.ai/cli/headless-cli-integration)
 
 For an explicitly selected machine login, follow the vendor's
 [authentication instructions](https://docs.coderabbit.ai/cli/reference#auth)

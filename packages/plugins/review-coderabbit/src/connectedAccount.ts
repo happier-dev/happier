@@ -59,42 +59,86 @@ const unavailable = () => ({ status: 'unavailable' as const, diagnostic: {
   message: 'Complete CodeRabbit browser sign-in on this Machine, then reconnect the account.',
 } });
 
+const apiKeyUnavailable = () => ({ status: 'unavailable' as const, diagnostic: {
+  code: 'coderabbit_api_key_login_failed', severity: 'error' as const,
+  message: 'CodeRabbit could not verify the Agentic API key. Check the key and its region, then try again.',
+} });
+
+type NativeLogin = { kind: 'oauth' } | { kind: 'token'; apiKey: string };
+
+async function completeNativeLogin(
+  region: string | undefined,
+  credential: NativeLogin,
+  context: ConnectedAccountAuthenticationContext,
+  options?: Readonly<{ signal?: AbortSignal }>,
+) {
+  const signal = options?.signal ?? context.signal;
+  signal.throwIfAborted();
+  const unavailableForMode = credential.kind === 'token' ? apiKeyUnavailable : unavailable;
+  if (region !== 'us' && region !== 'eu') return unavailableForMode();
+  const directory = createSecureTempDirectorySync({ prefix: 'coderabbit-login' });
+  try {
+    const env = codeRabbitHomeEnvironment(directory.path);
+    // CodeRabbit accepts an Agentic key in argv only. Capture and discard the login output.
+    // The later status check and reviews authenticate with the vendor-owned login file.
+    const login = await context.services.exec.run({
+      executable: { kind: 'systemTool', id: CODERABBIT_SYSTEM_TOOL_ID },
+      args: ['auth', 'login', ...(credential.kind === 'token' ? ['--api-key', credential.apiKey] : ['--agent']), '--region', region],
+      cwd: directory.path, env,
+    }, { signal, outputDelivery: 'captured' });
+    signal.throwIfAborted();
+    if (login.termination.observed.kind === 'failed') {
+      return credential.kind === 'token' ? apiKeyUnavailable()
+        : { status: 'unavailable' as const, diagnostic: login.termination.observed.diagnostic };
+    }
+    if (login.termination.observed.kind !== 'exit' || login.termination.observed.exitCode !== 0) return unavailableForMode();
+    const status = await context.services.exec.run({ executable: { kind: 'systemTool', id: CODERABBIT_SYSTEM_TOOL_ID },
+      args: ['auth', 'status', '--agent'], cwd: directory.path, env }, { signal, outputDelivery: 'captured' });
+    signal.throwIfAborted();
+    if (status.termination.observed.kind === 'failed') {
+      return credential.kind === 'token' ? apiKeyUnavailable()
+        : { status: 'unavailable' as const, diagnostic: status.termination.observed.diagnostic };
+    }
+    if (status.termination.observed.kind !== 'exit' || status.termination.observed.exitCode !== 0
+      || readCodeRabbitAuthStatus(new TextDecoder().decode(status.stdout)).state !== 'logged_in') return unavailableForMode();
+    // This vendor-owned temporary HOME is outside FileSystemService's workspace,
+    // project and pluginData roots. Read its opaque login file through native fs.
+    let auth: Buffer;
+    try { auth = await readFile(join(directory.path, CODERABBIT_AUTH_FILE), { signal }); }
+    catch { signal.throwIfAborted(); return unavailableForMode(); }
+    if (!auth.length) return unavailableForMode();
+    await stageCodeRabbitNativeAuth(context.attemptCredentials, auth, { signal });
+    if (credential.kind === 'token') {
+      // Register the exact input for the host's transcript redaction even if a future
+      // vendor login file uses a different property name or stores an exchanged token.
+      await context.attemptCredentials.set('apiKey', credential.apiKey, { signal });
+      await context.attemptCredentials.set('credentialKind', credential.kind, { signal });
+    }
+    return { status: 'connected' as const, credentialKind: credential.kind, displayName: 'CodeRabbit', scopes: [] };
+  } catch (error) {
+    signal.throwIfAborted();
+    if (credential.kind === 'oauth') throw error;
+    // A native launch exception can echo command arguments. Keep it inside this boundary.
+    return apiKeyUnavailable();
+  } finally { directory.cleanup(); }
+}
+
 /** The vendor owns its localhost callback and opaque auth file; the host owns custody. */
 export const CODERABBIT_ACCOUNT_RUNTIME: ConnectedAccountRuntime = {
   authentication: { modes: {
     'native-login': { kind: 'manual', async complete(input, context, options) {
-      const signal = options?.signal ?? context.signal;
-      signal.throwIfAborted();
-      const region = input.fields.region;
-      if (region !== 'us' && region !== 'eu') return unavailable();
-      const directory = createSecureTempDirectorySync({ prefix: 'coderabbit-login' });
-      try {
-        const env = codeRabbitHomeEnvironment(directory.path);
-        const login = await context.services.exec.run({ executable: { kind: 'systemTool', id: CODERABBIT_SYSTEM_TOOL_ID },
-          args: ['auth', 'login', '--agent', '--region', region], cwd: directory.path, env }, { signal });
-        signal.throwIfAborted();
-        if (login.termination.observed.kind === 'failed') return { status: 'unavailable', diagnostic: login.termination.observed.diagnostic };
-        if (login.termination.observed.kind !== 'exit' || login.termination.observed.exitCode !== 0) return unavailable();
-        const status = await context.services.exec.run({ executable: { kind: 'systemTool', id: CODERABBIT_SYSTEM_TOOL_ID },
-          args: ['auth', 'status', '--agent'], cwd: directory.path, env }, { signal });
-        signal.throwIfAborted();
-        if (status.termination.observed.kind === 'failed') return { status: 'unavailable', diagnostic: status.termination.observed.diagnostic };
-        if (status.termination.observed.kind !== 'exit' || status.termination.observed.exitCode !== 0
-          || readCodeRabbitAuthStatus(new TextDecoder().decode(status.stdout)).state !== 'logged_in') return unavailable();
-        // This vendor-owned temporary HOME is outside FileSystemService's workspace,
-        // project and pluginData roots. Read its opaque login file through native fs.
-        let auth: Buffer;
-        try { auth = await readFile(join(directory.path, CODERABBIT_AUTH_FILE), { signal }); }
-        catch { signal.throwIfAborted(); return unavailable(); }
-        if (!auth.length) return unavailable();
-        await stageCodeRabbitNativeAuth(context.attemptCredentials, auth, { signal });
-        return { status: 'connected', credentialKind: 'oauth', displayName: 'CodeRabbit', scopes: [] };
-      } finally { directory.cleanup(); }
+      return completeNativeLogin(input.fields.region, { kind: 'oauth' }, context, options);
+    } },
+    'api-key': { kind: 'manual', async complete(input, context, options) {
+      const apiKey = input.fields.apiKey?.trim();
+      if (!apiKey) return apiKeyUnavailable();
+      return completeNativeLogin(input.fields.region, { kind: 'token', apiKey }, context, options);
     } },
   } },
   async status(context, options) {
-    return await context.credentials.get('nativeAuth', options)
-      ? { status: 'connected', displayName: 'CodeRabbit', credentialKind: 'oauth' } : unavailable();
+    if (!await context.credentials.get('nativeAuth', options)) return unavailable();
+    const kind = await context.credentials.get('credentialKind', options);
+    return { status: 'connected', displayName: 'CodeRabbit', credentialKind: kind === 'token' ? 'token' : 'oauth' };
   },
   async refresh() { return { status: 'reconnectRequired' }; },
   async revoke() { return { status: 'remoteUnsupported' }; },

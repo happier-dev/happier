@@ -14,6 +14,11 @@ const createCodeRabbitRuntime: AgentRuntimeFactory = () => Object.freeze({
   executionRuns: createCodeRabbitExecutionRunFactory(),
 });
 
+const codeRabbitRegionField = { id: 'region', title: 'Region', schema: { type: 'string', enum: ['us', 'eu'] },
+  default: 'us', secret: false, presentation: { control: 'select', options: [
+    { value: 'us', title: 'US' }, { value: 'eu', title: 'EU' },
+  ] } } as const;
+
 export const CODERABBIT_PLUGIN = definePlugin({
   id: 'happier.review.coderabbit',
   version: '0.0.0',
@@ -49,10 +54,14 @@ export const CODERABBIT_PLUGIN = definePlugin({
           outcomeReconciliation: 'none', secretCredentialKeys: [CODERABBIT_NATIVE_AUTH_CONTENT_KEY],
           setup: { url: 'https://docs.coderabbit.ai/cli',
             checklist: ['CodeRabbit opens a browser on the selected Machine. Complete sign-in there; Happier keeps the login in a private managed home.'] },
-          fields: [{ id: 'region', title: 'Region', schema: { type: 'string', enum: ['us', 'eu'] },
-            default: 'us', secret: false, presentation: { control: 'select', options: [
-              { value: 'us', title: 'US' }, { value: 'eu', title: 'EU' },
-            ] } }],
+          fields: [codeRabbitRegionField],
+        }, {
+          id: 'api-key', kind: 'manual', title: 'Agentic API key', apiKey: true,
+          outcomeReconciliation: 'none', secretCredentialKeys: [CODERABBIT_NATIVE_AUTH_CONTENT_KEY, 'apiKey'],
+          setup: { url: 'https://docs.coderabbit.ai/cli/headless-cli-integration',
+            checklist: ['Choose the region where you created the Agentic API key. Processes on the selected Machine may see the key while CodeRabbit signs in.'] },
+          fields: [codeRabbitRegionField, { id: 'apiKey', title: 'Agentic API key',
+            schema: { type: 'string', minLength: 1 }, secret: true }],
         }] },
       },
       runtime: CODERABBIT_ACCOUNT_RUNTIME,
@@ -63,7 +72,7 @@ export const CODERABBIT_PLUGIN = definePlugin({
       declaration: {
         title: 'CodeRabbit',
         connectedAccounts: [{ purpose: CODERABBIT_ACCOUNT_PURPOSE, service: CODERABBIT_ACCOUNT_SERVICE_ID,
-          required: false, materializationKinds: ['files'], credentialKinds: ['oauth'] }],
+          required: false, materializationKinds: ['files'], credentialKinds: ['oauth', 'token'] }],
         runtime: { kind: 'custom' },
         cli: {
           executable: {

@@ -15776,14 +15776,17 @@ existing New round confirmation presents the selected profile's cost option.
 ### Native review scope preflight (0.3 development)
 
 CodeRabbit declares its own connected-account purpose, separate from model
-Providers. Its manual authentication mode runs vendor-owned `auth login --agent`
-in a private acquisition home, verifies native auth status, and imports the
-opaque `.coderabbit/auth.json` file into existing connected-account custody.
+Providers. The browser mode runs vendor-owned `auth login --agent`. The
+Agentic API-key mode uses the vendor's regional key login in the same private
+acquisition home. Both verify native auth status and import the opaque
+`.coderabbit/auth.json` file into existing connected-account custody.
 The existing purpose materializer and SDK native-home descriptor deliver that
 file into the selected review home. The native adapter consumes the admitted
 launch environment; it does not select credentials or retry with Machine auth.
-This is vendor-run browser authorization, not host-managed OAuth. Environment
-API-key review transport was not established with CLI 0.9.6 and is not offered.
+The vendor accepts the Agentic API key in login process arguments. Same-host
+processes may observe the key while that login runs. Happier captures native
+login output without publishing it, returns a secret-free key login failure,
+and runs reviews from the native file without placing the key in review arguments.
 
 CodeRabbit's adapter preflight consumes the host SCM Action's checkout facts
 once when admitting a captured comparison. A whole working-tree comparison must
