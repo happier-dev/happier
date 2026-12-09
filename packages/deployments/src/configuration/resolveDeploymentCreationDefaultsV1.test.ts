@@ -21,6 +21,53 @@ describe('deployment creation defaults', () => {
     expect(resolve({ projectOwner, target: ownServer,
       account: { accountId: 'owner', defaults: { telemetry: { metrics: true } } } }).values).not.toHaveProperty('telemetry');
   });
+  it('resolves project default telemetryMachineId with explicit precedence and skips account defaults', () => {
+    const project = DeploymentCreationDefaultsV1Schema.parse({ telemetryMachineId: 'project-collector' });
+    const result = resolve({ projectOwner, projectSourceId: 'source', target: ownServer,
+      projectDefaults: { projectSourceId: 'source', deploymentDefaults: project } });
+    expect(result.values).toMatchObject({ telemetryMachineId: 'project-collector' });
+    expect(result.sources).toMatchObject({ telemetryMachineId: 'project' });
+    expect(resolve({ projectOwner, projectSourceId: 'source', target: ownServer,
+      projectDefaults: { projectSourceId: 'source', deploymentDefaults: project },
+      explicit: { telemetryMachineId: 'explicit-collector' } })).toMatchObject({
+      values: { telemetryMachineId: 'explicit-collector' }, sources: { telemetryMachineId: 'explicit' },
+    });
+    expect(resolve({ projectOwner, target: ownServer }).values).not.toHaveProperty('telemetryMachineId');
+    expect(resolve({ projectOwner, target: ownServer,
+      account: { accountId: 'owner', defaults: { telemetryMachineId: 'account-collector' } } }).values).not.toHaveProperty('telemetryMachineId');
+  });
+  it('snapshots saved alert destinations once with Project precedence and skips personal defaults for Teams', () => {
+    const account = DeploymentCreationDefaultsV1Schema.parse({ alertChannels: [{ channelId: 'happier.channel.slack/alerts',
+      destination: { connectionId: 'account-slack', endpoint: { kind: 'shared', audience: 'shared', id: 'slack:T1:channel:C1' } } }] });
+    const project = DeploymentCreationDefaultsV1Schema.parse({ alertChannels: [] });
+    const result = resolve({ projectOwner, projectSourceId: 'source', target: ownServer,
+      account: { accountId: 'owner', defaults: account }, projectDefaults: { projectSourceId: 'source', deploymentDefaults: project } });
+    expect(result.values).toMatchObject({ alertChannels: [] });
+    expect(result.sources).toMatchObject({ alertChannels: 'project' });
+    expect(resolve({ projectOwner: { kind: 'team', teamId: 'team' }, target: ownServer,
+      account: { accountId: 'owner', defaults: account } }).values).not.toHaveProperty('alertChannels');
+  });
+  it('resolves preview and backup first-setup choices with the same precedence and frozen review values', () => {
+    const preferences = DeploymentCreationDefaultsV1Schema.parse({
+      previewMachineId: 'preview-host', previewDatabase: 'own',
+      backupDestination: { pluginId: 'backup.storage', localId: 's3' },
+      backupSchedule: { kind: 'cron', scheduleExpr: '0 3 * * *', everyMs: null, timezone: 'UTC' },
+      backupRetention: { kind: 'keep', daily: 14, weekly: 8 },
+    });
+    const result = resolve({ projectSourceId: 'source', projectOwner, target: ownServer,
+      account: { accountId: 'owner', defaults: preferences },
+      projectDefaults: { projectSourceId: 'source', deploymentDefaults: { previewDatabase: 'branch' } },
+      explicit: { backupSchedule: null },
+    });
+    expect(result.values).toMatchObject({ ...preferences, previewDatabase: 'branch', backupSchedule: null });
+    expect(result.sources).toMatchObject({ previewMachineId: 'account', previewDatabase: 'project',
+      backupDestination: 'account', backupSchedule: 'explicit', backupRetention: 'account' });
+    if (preferences.backupRetention?.kind === 'keep') preferences.backupRetention.daily = 99;
+    expect(result.values.backupRetention).toEqual({ kind: 'keep', daily: 14, weekly: 8 });
+    expect(resolve({ projectOwner: { kind: 'team', teamId: 'team' }, target: ownServer,
+      account: { accountId: 'owner', defaults: preferences } }).values).not.toHaveProperty('previewMachineId');
+  });
+
   it('resolves strict partial layers per field, preserving an explicit zero and review source', () => {
     const result = resolve({ projectSourceId: 'source', projectOwner, target: ownServer,
       explicit: DeploymentCreationDefaultsV1Schema.parse({ retainPreviousDeployments: 0 }),

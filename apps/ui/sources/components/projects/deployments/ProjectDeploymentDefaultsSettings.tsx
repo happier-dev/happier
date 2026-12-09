@@ -109,6 +109,7 @@ export function ProjectDeploymentDefaultsSettings(props: Readonly<{ lifetime: Se
             ? renderDeploymentDefaultsEditorRows({ serverId: lifetime.scope.serverId, preferences, resolved,
                 inheritLabel: t(ownAccount ? 'projects.deployments.defaultsEditor.useAccount' : 'projects.deployments.defaultsEditor.useBuiltin'),
                 resetLabel: t(ownAccount ? 'projects.deployments.defaultsEditor.resetAccount' : 'projects.deployments.defaultsEditor.resetBuiltin'),
+                showTelemetryCollector: true,
                 disabled: !value.canManage || !execution.ready || Boolean(error), onChange: next => { void save(next); } })
             : !error ? <SurfaceStateCard kind={ownAccount && account.error ? 'error' : 'loading'} title={t('projects.deployments.creationDefaults')}
             {...(ownAccount && account.error ? { action: { label: t('common.retry'), onPress: account.retry } } : {})} /> : null}

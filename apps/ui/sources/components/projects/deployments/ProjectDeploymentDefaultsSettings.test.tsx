@@ -8,6 +8,7 @@ import { createSecretSettingsTestHarness } from '@/components/settings/secrets/s
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -285,5 +286,61 @@ describe('Project deployment defaults', () => {
             context.dispose();
             await account.dispose();
         }
+    });
+
+    it('renders, selects, and clears the Project default telemetry collector through projects.deploymentDefaults.set', async () => {
+        const { ProjectDeploymentDefaultsOutputV1Schema, ProjectDeploymentDefaultsSetInputV1Schema } = await import('@happier-dev/protocol/projects/projectDeploymentDefaultsV1');
+        const baseline = settingsParse({
+            actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'artifact.create': ['ui'], 'projects.deploymentDefaults.set': ['ui'] } },
+        });
+        let metadata = ProjectDeploymentDefaultsOutputV1Schema.parse({ ok: true, projectSourceId: 'source-telemetry', sourceRevision: 1, revision: 0, content: null });
+        const account = await createSecretSettingsTestHarness({ mode: 'plain', settings: baseline, handleRequest: async (path, init) => {
+            if (path.startsWith('/v1/projects/sources/source-telemetry')) {
+                return Response.json({ ok: true, canManage: true,
+                    source: { id: 'source-telemetry', revision: 1, name: 'App', owner: { kind: 'account', accountId: 'account-a' },
+                        audience: [], createdByAccountId: 'account-a', defaultRef: 'main' } });
+            }
+            if (path.startsWith('/v1/projects/source-telemetry/deployment-defaults')) {
+                if (init?.method === 'PUT') {
+                    const input = ProjectDeploymentDefaultsSetInputV1Schema.parse(JSON.parse(String(init.body)));
+                    if (!metadata.ok || input.expectedRevision !== metadata.revision || input.expectedSourceRevision !== metadata.sourceRevision)
+                        return Response.json({ ok: false, error: 'project_defaults_conflict' }, { status: 409 });
+                    metadata = { ...metadata, revision: metadata.revision + 1, content: input.content };
+                }
+                return Response.json(metadata);
+            }
+            return null;
+        } });
+        account.artifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+            id: 'project-defaults-telemetry', title: 'App', isDecrypted: true,
+            header: { kind: 'project-deployment-defaults.v1', title: 'App' },
+            body: JSON.stringify({ projectSourceId: 'source-telemetry', deploymentDefaults: { telemetryMachineId: 'collector-initial' } }),
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }, account.scope.accountId));
+        metadata = ProjectDeploymentDefaultsOutputV1Schema.parse({
+            ok: true, projectSourceId: 'source-telemetry', sourceRevision: 1, revision: 1,
+            content: { contentArtifactId: 'project-defaults-telemetry', contentHeaderVersion: 1, contentBodyVersion: 1 },
+        });
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { ProjectDeploymentDefaultsSettings } = await import('./ProjectDeploymentDefaultsSettings');
+        const context = await captureLazyActionAccountContext(account.scope.serverId);
+        const readPreferences = async () => {
+            if (!metadata.ok || !metadata.content) return {};
+            const artifact = await context.readArtifactContent(metadata.content.contentArtifactId);
+            return JSON.parse(String(artifact?.body)).deploymentDefaults;
+        };
+        try {
+            const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}><ProjectDeploymentDefaultsSettings
+                lifetime={context.accountLifetime} sourceId="source-telemetry" demand={{ mounted: true, visible: true, focused: true }} /></InjectedAuthProvider>);
+            const collectorRow = () => screen.findAllByType(SessionMachineField).find(row => row.props.testID === 'deployment-defaults.telemetryCollector');
+            await vi.waitFor(() => expect(collectorRow()?.props.machineId).toBe('collector-initial'));
+            expect(collectorRow()?.props.disabled).toBe(false);
+            await act(async () => collectorRow()!.props.onSelectMachine!(createMachineFixture({ id: 'collector-next' })));
+            await vi.waitFor(async () => expect(await readPreferences()).toEqual({ telemetryMachineId: 'collector-next' }));
+            await vi.waitFor(() => expect(collectorRow()?.props.machineId).toBe('collector-next'));
+            await act(async () => collectorRow()!.props.defaultChoice!.onChoose());
+            await vi.waitFor(() => expect(metadata.ok && metadata.content).toBeNull());
+            await vi.waitFor(() => expect(collectorRow()?.props.machineId).toBeNull());
+        } finally { standardCleanup(); context.dispose(); await account.dispose(); }
     });
 });

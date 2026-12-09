@@ -52,6 +52,7 @@ export function DeploymentDefaultsEditorSections(props: Readonly<{
   /** The foot's one reset ("Reset to Happier's defaults"). */
   resetLabel: string;
   disabled: boolean;
+  showTelemetryCollector?: boolean;
   onChange: React.Dispatch<React.SetStateAction<Preferences>>;
   sourceLabel: (source: DeploymentCreationDefaultSourceV1 | undefined) => string | undefined;
 }>) {
@@ -154,6 +155,15 @@ export function DeploymentDefaultsEditorSections(props: Readonly<{
         defaultChoice={{ title: props.inheritLabel, value: controller ?? resolved.values.controllerMachineId ?? target,
           onChoose: () => change('controllerMachineId', undefined) }}
         awayMachinesChoosable disabled={props.disabled} onSelectMachine={machine => change('controllerMachineId', machine.id)} />
+      {props.showTelemetryCollector ? <SessionMachineField testID="deployment-defaults.telemetryCollector" serverId={props.serverId}
+        title={t('projects.deployments.review.telemetryCollector')}
+        machineId={preferences.telemetryMachineId ?? null}
+        machineName={resolved.values.telemetryMachineId ?? preferences.telemetryMachineId ?? null}
+        subtitle={origin(resolved.sources.telemetryMachineId)}
+        defaultChoice={{ title: t('projects.deployments.settingsSections.previewsDataNone'),
+          value: t('projects.deployments.settingsSections.previewsDataNone'),
+          onChoose: () => change('telemetryMachineId', undefined) }}
+        awayMachinesChoosable disabled={props.disabled} onSelectMachine={machine => change('telemetryMachineId', machine.id)} /> : null}
       <FieldValueItem testID="deployment-defaults.retention" fieldTestID="deployment-defaults.retention.input"
         title={t('projects.deployments.defaultsEditor.retention')}
         subtitle={origin(resolved.sources.retainPreviousDeployments)}

@@ -38,15 +38,35 @@ export function resolveDeploymentCreationDefaultsV1(input: DeploymentCreationDef
     input.target.kind === 'ownServer' ? firstRuntime : input.target.creatingMachineId);
   const retention = resolveValue(input.explicit?.retainPreviousDeployments, project?.retainPreviousDeployments,
     account?.retainPreviousDeployments, DEFAULT_DEPLOYMENT_RETAIN_PREVIOUS_DEPLOYMENTS_V1);
+  const telemetryMachine = resolveValue(input.explicit?.telemetryMachineId, project?.telemetryMachineId, undefined, undefined);
   const telemetry = resolveValue(input.explicit?.telemetry, project?.telemetry, undefined, undefined);
+  const configured: DeploymentCreationDefaultsV1 = {};
+  const configuredSources: ResolvedDeploymentCreationDefaultsV1['sources'] = {};
+  function resolveConfigured<K extends keyof DeploymentCreationDefaultsV1>(key: K) {
+    const resolved = resolveValue(input.explicit?.[key], project?.[key], account?.[key], undefined);
+    if (resolved.value === undefined) return;
+    // Nested schedule, destination and retention choices are invocation snapshots too.
+    configured[key] = structuredClone(resolved.value);
+    configuredSources[key] = resolved.source;
+  }
+  resolveConfigured('previewMachineId');
+  resolveConfigured('previewDatabase');
+  resolveConfigured('backupDestination');
+  resolveConfigured('backupSchedule');
+  resolveConfigured('backupRetention');
+  resolveConfigured('alertChannels');
   return {
     values: {
+      ...configured,
+      ...(telemetryMachine.value !== undefined ? { telemetryMachineId: telemetryMachine.value } : {}),
       ...(telemetry.value !== undefined ? { telemetry: structuredClone(telemetry.value) } : {}),
       ...(build.value !== undefined ? { buildMachineId: build.value } : {}),
       ...(controller.value !== undefined ? { controllerMachineId: controller.value } : {}),
       retainPreviousDeployments: retention.value,
     },
     sources: {
+      ...configuredSources,
+      ...(telemetryMachine.value !== undefined ? { telemetryMachineId: telemetryMachine.source } : {}),
       ...(telemetry.value !== undefined ? { telemetry: telemetry.source } : {}),
       ...(build.value !== undefined ? { buildMachineId: build.source } : {}),
       ...(controller.value !== undefined ? { controllerMachineId: controller.source } : {}),
