@@ -2668,7 +2668,7 @@ Add dependencies to the package that imports them:
 - If `apps/cli` imports a library directly, add it to `apps/cli/package.json#dependencies`.
 - Do not mirror protocol-only dependencies into `apps/cli` merely because CLI bundles protocol.
 
-Bundled workspaces are copied into the host package and are not installed by npm as independent workspace packages. The bundler vendors their external runtime dependencies based on each bundled workspace's own `package.json`.
+Bundled workspaces are copied into the host package and are not installed by npm as independent workspace packages. The bundler vendors their external runtime dependencies based on each bundled workspace's own `package.json`. When an installed third-party dependency is outside its requester's declared range, vendoring requires the same physical pnpm installation's lockfile to record both an exact override pin and the matching requester dependency edge. Package identity remains mandatory.
 
 ## Internal dependency closure
 

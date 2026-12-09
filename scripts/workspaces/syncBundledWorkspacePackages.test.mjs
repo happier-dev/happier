@@ -1705,6 +1705,52 @@ test('vendorBundledPackageRuntimeDependenciesFallback preserves a valid npm alia
   }
 });
 
+test('vendoring accepts a PNPM override only for its exact installed requester edge', () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), 'happier-vendor-pnpm-override-'));
+  try {
+    const installedModules = resolve(repoRoot, '.happier/deps/generation/node_modules');
+    const manifest = (name, version, dependencies) => {
+      const dir = resolve(installedModules, name);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(resolve(dir, 'package.json'), JSON.stringify({ name, version, dependencies }));
+      return resolve(dir, 'package.json');
+    };
+    const declared = { 'child-dep': '^5.0.0' };
+    const requester = manifest('requester', '1.0.0', declared);
+    const otherRequester = manifest('other-requester', '1.0.0', declared);
+    const installed = manifest('child-dep', '6.0.0');
+    const yamlManifest = createRequire(import.meta.url).resolve('yaml/package.json');
+    symlinkSync(dirname(yamlManifest), resolve(installedModules, 'yaml'), 'junction');
+    mkdirSync(resolve(installedModules, '.pnpm'));
+    writeFileSync(resolve(installedModules, '.pnpm/lock.yaml'), `lockfileVersion: '9.0'
+importers: { '.': {} }
+overrides:
+  child-dep: 6.0.0
+snapshots:
+  requester@1.0.0:
+    dependencies:
+      child-dep: 6.0.0
+  other-requester@1.0.0:
+    dependencies:
+      child-dep: 5.3.0
+`);
+    const destPackageDir = resolve(repoRoot, 'output');
+    const vendor = srcPackageJsonPath => vendorBundledPackageRuntimeDependenciesFallback({
+      srcPackageJsonPath, destPackageDir, dereferenceRootDir: repoRoot,
+    });
+    vendor(requester);
+    const published = resolve(destPackageDir, 'node_modules/child-dep/package.json');
+    assert.equal(readFileSync(published, 'utf8'), readFileSync(installed, 'utf8'));
+
+    assert.throws(() => vendor(otherRequester), /child-dep@6\.0\.0 does not satisfy declared range/);
+    manifest('child-dep', '7.0.0');
+    assert.throws(() => vendor(requester), /child-dep@7\.0\.0 does not satisfy declared range/);
+    assert.equal(JSON.parse(readFileSync(published, 'utf8')).version, '6.0.0');
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
 test('vendorBundledPackageRuntimeDependenciesFallback terminates cyclic dependency ancestry and permits read-only inspection', () => {
   const repoRoot = mkdtempSync(join(tmpdir(), 'happier-sync-bundled-workspaces-fallback-cycle-'));
   try {

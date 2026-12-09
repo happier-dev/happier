@@ -15,7 +15,7 @@ import {
 } from 'node:fs';
 import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import semver from 'semver';
 
@@ -610,10 +610,54 @@ function parseNpmAliasSpec(spec) {
   return packageName && versionSpec ? { packageName, versionSpec } : null;
 }
 
+function readInstalledPnpmGraph(installedModules, lockfilePath) {
+  // Use the author installation's YAML reader only when its graph could explain
+  // a range mismatch. Shipped tooling without an installed lock uses semver alone.
+  let parseAllDocuments;
+  try {
+    ({ parseAllDocuments } = createRequire(resolve(installedModules, '..', 'package.json'))('yaml'));
+  } catch (error) {
+    if (error?.code === 'MODULE_NOT_FOUND') return null;
+    throw error;
+  }
+  const documents = parseAllDocuments(readFileSync(lockfilePath, 'utf8'));
+  if (documents.some(document => document.errors.length)) return null;
+  const graph = documents.at(-1)?.toJS();
+  return String(graph?.lockfileVersion) === '9.0' ? graph : null;
+}
+
+function matchesInstalledRuntimeOverride({
+  dependency, actualVersion, resolvedPackageJsonPath, dependencyResolveFrom, installedPnpmGraphs,
+}) {
+  if (!semver.valid(actualVersion)) return false;
+  const requesterPath = realpathSync(dependencyResolveFrom);
+  const targetPath = realpathSync(resolvedPackageJsonPath);
+  for (let dir = dirname(requesterPath); dir !== dirname(dir); dir = dirname(dir)) {
+    if (basename(dir) !== 'node_modules') continue;
+    const lockfilePath = resolve(dir, '.pnpm', 'lock.yaml');
+    if (!existsSync(lockfilePath)) continue;
+    const targetFromInstall = relative(dir, targetPath);
+    if (targetFromInstall === '..' || targetFromInstall.startsWith(`..${sep}`)
+      || isAbsolute(targetFromInstall) || realpathSync(lockfilePath) !== lockfilePath) return false;
+    if (!installedPnpmGraphs.has(lockfilePath)) {
+      installedPnpmGraphs.set(lockfilePath, readInstalledPnpmGraph(dir, lockfilePath));
+    }
+    const graph = installedPnpmGraphs.get(lockfilePath);
+    if (graph?.overrides?.[dependency.name] !== actualVersion) return false;
+    const requester = readJson(requesterPath);
+    const snapshot = graph.snapshots?.[`${requester.name}@${requester.version}`];
+    const dependencyKind = dependency.optional ? 'optionalDependencies' : 'dependencies';
+    return snapshot?.[dependencyKind]?.[dependency.name] === actualVersion;
+  }
+  return false;
+}
+
 export function assertResolvedRuntimeDependencyMatchesDeclaration({
   dependency,
   resolvedPackageJsonPath,
   resolvedPackageJson,
+  dependencyResolveFrom,
+  installedPnpmGraphs,
 }) {
   const alias = parseNpmAliasSpec(dependency.declaredSpec);
   const expectedPackageName = alias?.packageName ?? dependency.name;
@@ -633,12 +677,14 @@ export function assertResolvedRuntimeDependencyMatchesDeclaration({
 
   const actualVersion =
     typeof resolvedPackageJson?.version === 'string' ? resolvedPackageJson.version : '';
-  if (!semver.satisfies(actualVersion, validRange)) {
-    throw new Error(
-      `Resolved runtime dependency ${dependency.name}@${actualVersion || '<missing>'} `
-        + `does not satisfy declared range ${versionSpec} (${resolvedPackageJsonPath})`,
-    );
-  }
+  if (semver.satisfies(actualVersion, validRange)) return;
+  if (dependencyResolveFrom && matchesInstalledRuntimeOverride({
+    dependency, actualVersion, resolvedPackageJsonPath, dependencyResolveFrom, installedPnpmGraphs,
+  })) return;
+  throw new Error(
+    `Resolved runtime dependency ${dependency.name}@${actualVersion || '<missing>'} `
+      + `does not satisfy declared range ${versionSpec} (${resolvedPackageJsonPath})`,
+  );
 }
 
 function readOwnSourceRevisionTree(physicalApprovedRoot) {
@@ -879,7 +925,11 @@ export function collectRuntimeDependencyEdges({ packageJson, resolveFromPackageJ
   }));
 }
 
-export function vendorRuntimeDependencyTree({
+export function vendorRuntimeDependencyTree(options) {
+  return vendorRuntimeDependencyBranch(options, new Map());
+}
+
+function vendorRuntimeDependencyBranch({
   packageJsonPath,
   resolveFromPackageJsonPath = packageJsonPath,
   destNodeModulesDir,
@@ -890,7 +940,7 @@ export function vendorRuntimeDependencyTree({
   dereferenceRootDir,
   excludeRootDependencies = [],
   inspectOnly = false,
-}) {
+}, installedPnpmGraphs) {
   const packageJson = readJson(packageJsonPath);
   if (!inspectOnly) mkdirSync(destNodeModulesDir, { recursive: true });
 
@@ -913,6 +963,8 @@ export function vendorRuntimeDependencyTree({
       dependency,
       resolvedPackageJsonPath: resolvedPackage.packageJsonPath,
       resolvedPackageJson: resolvedPackage.packageJson,
+      dependencyResolveFrom,
+      installedPnpmGraphs,
     });
 
     const physicalSourcePackageDir = realpathSync(resolvedPackage.packageDir);
@@ -936,7 +988,7 @@ export function vendorRuntimeDependencyTree({
       dereferenceRootDir: dereferenceRootDir ?? resolvedPackage.packageDir,
     });
 
-    vendorRuntimeDependencyTree({
+    vendorRuntimeDependencyBranch({
       packageJsonPath: resolvedPackage.packageJsonPath,
       resolveFromPackageJsonPath: physicalSourcePackageJsonPath,
       destNodeModulesDir: resolve(depDestDir, 'node_modules'),
@@ -946,6 +998,6 @@ export function vendorRuntimeDependencyTree({
       validateResolvedPackage,
       dereferenceRootDir,
       inspectOnly,
-    });
+    }, installedPnpmGraphs);
   }
 }
