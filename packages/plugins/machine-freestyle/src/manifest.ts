@@ -70,7 +70,7 @@ export const PLUGIN = definePlugin({
       async run(input): Promise<MachineProvisionerOptionsResultV1> {
         const snapshot = input.snapshotId ?? 'freestyle/ubuntu';
         return { base: { launch: { snapshotId: snapshot }, guestPlatform: 'linux' as const, retention },
-          dimensions: { size: [], image: [{ id: snapshot, title: snapshot, guestPlatform: 'linux' as const, assignments: [], nativeFacts: {
+          dimensions: { size: [], image: [{ id: snapshot, title: snapshot, guestPlatform: 'linux' as const, assignments: [{ path: 'snapshotId', value: snapshot }], nativeFacts: {
             image: { id: snapshot, title: snapshot }, preparationGuest: { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: FREESTYLE_PREPARATION_HOME },
           } }], location: [], network: [], duration: [] } };
       } },

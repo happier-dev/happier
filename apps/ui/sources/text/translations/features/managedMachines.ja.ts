@@ -2,6 +2,9 @@ import { managedMachinesEn, type ManagedMachinesTranslations } from '../managedM
 
 export const managedMachines: ManagedMachinesTranslations = {
     managedRetention: {
+        runningDuration: "実行時間",
+        durationCustomBody: "単位を付けて時間を入力してください：ms、s、min、h、d。",
+        durationCustomInvalid: "プロバイダーの保存単位に正確に変換できる時間を入力してください。",
         configuredLimits: ({ provider, lifetime, idle }: { provider: string; lifetime: string; idle?: string }) => `${provider} はこのサンドボックスを最大 ${lifetime} 後${idle ? `、または ${idle} のアイドル状態の後` : ''}に終了します。終了するとファイルは失われます。`,
         deletionRemindersTitle: "削除のリマインダー",
         deletionReminderLeadTime: "削除前に通知",

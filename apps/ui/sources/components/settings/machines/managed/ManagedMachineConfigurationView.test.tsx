@@ -663,6 +663,91 @@ describe('mounted managed configurator', () => {
       expect(screen.tree.findAllByType(HappierField).filter(node => node.props.label === t('managedOneOff.name'))).toHaveLength(1);
     } finally { await screen.unmount(); }
   });
+  it.each(['e2b', 'freestyle'] as const)('shows one editable real %s image and a human duration with exact custom values (REREVIEW-G G2)', async vendor => {
+    const { PLUGIN } = vendor === 'e2b'
+      ? await import('../../../../../../../packages/plugins/machine-e2b/src/manifest')
+      : await import('../../../../../../../packages/plugins/machine-freestyle/src/manifest');
+    const descriptor = MachineProvisionerContributionV1Schema.parse(PLUGIN.manifest.contributes.machineProvisioners![0]);
+    const contribution = { pluginId: PLUGIN.manifest.id, localId: descriptor.id };
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: `https://${vendor}-one-choice.example`,
+      serverIdentityId: `srv_${vendor}_one_choice`, accountId: 'owner', currentAccount: true });
+    await publishPresetEditorDeclaration(serverId, PluginPortableReleaseManifestV1Schema.parse(PLUGIN.manifest));
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: 'host', installationId: 'installation' })]);
+    const { ACCOUNT_ID } = vendor === 'e2b'
+      ? await import('../../../../../../../packages/plugins/machine-e2b/src/account')
+      : await import('../../../../../../../packages/plugins/machine-freestyle/src/account');
+    harness.answer(serverId, 'GET /v4/connect/qualified/accounts', { body: { service: { pluginId: PLUGIN.manifest.id, localId: ACCOUNT_ID }, accounts: [] } });
+    const options = PLUGIN.manifest.contributes.actions!.find(action => action.id === descriptor.actions.options)!;
+    const action = PluginProjectedActionV2Schema.parse({ id: options.id, title: options.title, scopes: options.scopes,
+      surfaces: options.surfaces, execution: options.execution, dangerLevel: options.dangerLevel,
+      pluginId: PLUGIN.manifest.id, occurrenceId: vendor, available: true, inputHints: normalizePluginActionInputHintsV2(options.inputHints) });
+    const projection = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1, projection: {
+      ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE, agentsById: {}, diagnostics: [],
+      installedPackagesById: { [action.pluginId]: { ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE.installedPackagesById['acme.review'], id: action.pluginId } },
+      actionsById: { [buildQualifiedPluginContributionKey({ pluginId: action.pluginId, localId: action.id })]: action } } });
+    nativeBoundary.rpc.mockImplementation(async (request: { method: string }) =>
+      request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE ? projection
+        : request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ ? { ok: true, inputSchema: options.inputSchema }
+          : { ok: false, code: 'unsupported' });
+    const provider = await createPluginTestkit({ manifest: PLUGIN.manifest, module: PLUGIN });
+    onTestFinished(() => provider.dispose());
+    for (const [actionId, result] of [
+      ['machines.provisioners.list', { controller: defaultController, provisioners: [{ contribution, occurrenceId: vendor,
+        credentialPurposes: [], acquireExecutionTarget: 'daemon', descriptor }] }],
+      ['machines.provisioners.check', { available: true }],
+    ] as const) await answerProvisionerAction(serverId, `/v1/actions/${actionId}`, { select: value => {
+      const request = readProvisionerRequest(value);
+      return { body: { v: 1, actionId, requestId: request.requestId, execution: { ok: true, result } } };
+    } });
+    await answerProvisionerAction(serverId, '/v1/actions/machines.provisioners.options', { select: async value => {
+      const request = readProvisionerRequest(value);
+      const input = ProvisionerOptionsInputV1Schema.parse(request.input);
+      const result = await provider.invokeAction('options', input.selectors, { surface: 'plugin' });
+      return { body: { v: 1, actionId: 'machines.provisioners.options', requestId: request.requestId, execution: { ok: true, result } } };
+    } });
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { HappierInputField } = await import('@happier-dev/plugin-ui/presentation');
+    const { PolicyValueSelect } = await import('@/components/machines/policy/PolicyValueSelect');
+    const { Modal } = await import('@/modal');
+    const use = vi.fn();
+    const sheetFooter = vi.fn<(footer: React.ReactNode | null) => void>();
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey(contribution)} initialController={defaultController}
+      onUse={use} startsSession sheetFooter={sheetFooter} flowHeading={() => undefined} onCancel={vi.fn()} />);
+    const imagePath = vendor === 'e2b' ? 'templateId' : 'snapshotId';
+    const imageInputs = () => screen.tree.findAllByType(HappierInputField).filter(node => node.props.field.path === imagePath);
+    try {
+      await waitForHomeGovernance(() => expect(imageInputs()).toHaveLength(1));
+      expect(screen.findByTestId('managed-config.flow.image')).toBeNull();
+      await act(async () => imageInputs()[0]!.props.onChange('private/custom-image'));
+      await waitForHomeGovernance(() => expect(imageInputs()[0]!.props.value).toBe('private/custom-image'));
+      await screen.pressByTestIdAsync('managed-config.flow.more');
+      expect(imageInputs()).toHaveLength(1);
+      expect(screen.findByTestId('managed-config.flow.image')).toBeNull();
+      if (vendor === 'e2b') {
+        expect(screen.findByTestId('managed-config.field:timeoutSeconds')).toBeNull();
+        const duration = () => screen.tree.findAllByType(PolicyValueSelect).find(node => node.props.testID === 'managed-config.flow.duration');
+        expect(duration()?.props.value).toBe('5 min');
+        // The native prompt is the platform input boundary; the duration parser and draft owner stay real.
+        for (const [entered, seconds, label] of [['17 min', 1020, '17 min'], ['301 s', 301, '301 s']] as const) {
+          vi.mocked(Modal.prompt).mockResolvedValueOnce(entered);
+          await act(async () => duration()!.props.onCustom());
+          await waitForHomeGovernance(() => expect(readProvisionerRequest(harness.requestsFor('/v1/actions/machines.provisioners.options').at(-1)?.input).input)
+            .toMatchObject({ selectors: { templateId: 'private/custom-image', timeoutSeconds: seconds } }));
+          await waitForHomeGovernance(() => expect(duration()?.props.value).toBe(label));
+        }
+        // Conversion accepts zero; the real Action schema owns its minimum and leaves the refusal visible.
+        vi.mocked(Modal.prompt).mockResolvedValueOnce('0 s');
+        await act(async () => duration()!.props.onCustom());
+        await waitForHomeGovernance(() => expect(duration()?.props.value).toBe('0 min'));
+        const footerScreen = await renderScreen(<>{sheetFooter.mock.calls.at(-1)?.[0]}</>);
+        try {
+          expect(footerScreen.findByTestId('managed-config.use')?.props.disabled).toBe(true);
+          expect(footerScreen.getTextContent()).toContain(t('managedRetention.runningDuration'));
+        } finally { await footerScreen.unmount(); }
+      }
+    } finally { await screen.unmount(); }
+  });
   it('as the one-off flow\'s second step, keeps its shape while a typed size resolves and names a value the provider refuses once (REREVIEW-C-1207 #1, #2)', async () => {
     const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1280, height: 844, scale: 1, fontScale: 1 });
     restoreViewport = () => viewport.mockRestore();

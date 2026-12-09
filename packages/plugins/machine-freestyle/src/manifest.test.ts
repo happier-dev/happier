@@ -49,3 +49,15 @@ it.each(['network', 'credential'] as const)('Check reports %s failure and Option
     expect(JSON.stringify({ check, options })).not.toContain('private-');
   } finally { await kit.dispose(); }
 });
+
+// REREVIEW-G G2: the host uses assignments to replace an echoed image with its editable field.
+it.each([undefined, 'private/custom-image'])('declares the exact editable image assignment for %s', async image => {
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry.PLUGIN });
+  try {
+    const options = MachineProvisionerOptionsResultV1Schema.parse(await kit.invokeAction('options',
+      image === undefined ? {} : { snapshotId: image }, { surface: 'plugin' }));
+    const value = image ?? 'freestyle/ubuntu';
+    expect(options.base?.launch).toMatchObject({ snapshotId: value });
+    expect(options.dimensions.image).toMatchObject([{ id: value, assignments: [{ path: 'snapshotId', value }] }]);
+  } finally { await kit.dispose(); }
+});

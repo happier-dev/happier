@@ -2,6 +2,9 @@ import { managedMachinesEn, type ManagedMachinesTranslations } from '../managedM
 
 export const managedMachines: ManagedMachinesTranslations = {
     managedRetention: {
+        runningDuration: "Laufzeit",
+        durationCustomBody: "Gib eine Dauer mit Einheit ein: ms, s, min, h oder d.",
+        durationCustomInvalid: "Gib eine Dauer ein, die sich genau in die Einheit des Anbieters umrechnen lässt.",
         configuredLimits: ({ provider, lifetime, idle }: { provider: string; lifetime: string; idle?: string }) => `${provider} beendet diese Sandbox nach höchstens ${lifetime}${idle ? ` oder nach ${idle} Inaktivität` : ''}. Dabei gehen ihre Dateien verloren.`,
         deletionRemindersTitle: "Löschungserinnerungen",
         deletionReminderLeadTime: "Vor der Löschung erinnern",

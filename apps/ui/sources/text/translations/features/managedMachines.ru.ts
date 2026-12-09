@@ -2,6 +2,9 @@ import { managedMachinesEn, type ManagedMachinesTranslations } from '../managedM
 
 export const managedMachines: ManagedMachinesTranslations = {
     managedRetention: {
+        runningDuration: "Время работы",
+        durationCustomBody: "Введите длительность с единицей: ms, s, min, h или d.",
+        durationCustomInvalid: "Введите длительность, точно переводимую в единицу провайдера.",
         configuredLimits: ({ provider, lifetime, idle }: { provider: string; lifetime: string; idle?: string }) => `${provider} завершает работу этой песочницы не позднее чем через ${lifetime}${idle ? ` или после ${idle} бездействия` : ''}. При завершении её файлы теряются.`,
         deletionRemindersTitle: "Напоминания об удалении",
         deletionReminderLeadTime: "Напомнить перед удалением",

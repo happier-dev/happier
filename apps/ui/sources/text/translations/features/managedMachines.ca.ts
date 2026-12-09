@@ -2,6 +2,9 @@ import { managedMachinesEn, type ManagedMachinesTranslations } from '../managedM
 
 export const managedMachines: ManagedMachinesTranslations = {
     managedRetention: {
+        runningDuration: "Durada en funcionament",
+        durationCustomBody: "Introdueix una durada amb una unitat: ms, s, min, h o d.",
+        durationCustomInvalid: "Introdueix una durada que es pugui convertir exactament a la unitat del proveïdor.",
         configuredLimits: ({ provider, lifetime, idle }: { provider: string; lifetime: string; idle?: string }) => `${provider} finalitza aquest entorn aïllat al cap de ${lifetime} com a màxim${idle ? `, o després de ${idle} d’inactivitat` : ''}. Els fitxers es perden quan finalitza.`,
         deletionRemindersTitle: "Recordatoris de supressió",
         deletionReminderLeadTime: "Recorda-m’ho abans de suprimir",

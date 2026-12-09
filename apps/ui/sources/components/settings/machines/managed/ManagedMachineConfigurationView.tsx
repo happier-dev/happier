@@ -125,6 +125,7 @@ import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemePro
 import { Text } from '@/components/ui/text/Text';
 import { ManagedMachineKeepControl, ManagedMachineKeepWake } from './ManagedMachineKeepControl';
 import { ManagedFlowSwitchLine } from './ManagedFlowSwitchLine';
+import { ManagedNativeDurationField } from './ManagedNativeDurationField';
 import { FactStrip } from '@/components/ui/lists/FactStrip';
 import { resolveConnectedServiceSettingsErrorMessage } from '../../connectedServices/connectedServiceSettingsErrors';
 import { resolveConnectedAccountPurposeSetupHandoff, type ConnectedAccountPurposeSetupHandoff } from '@/sync/domains/connectedServices/connectedAccountPurposeSetup';
@@ -1564,9 +1565,16 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // A flow step (lab machine-pick-1204 o-2): only what has no default, as field pairs on the sheet; what has a default
     // waits behind More settings; keeping it as a preset rides along with the one primary.
     const flowLaunchField = (field: (typeof launchFields)[number], wide = false) => {
-        const cell = <ActionInputFields key={`launch:${field.path}`} fields={[field]} frame={props.flowHeading ? 'field' : undefined}
-            input={fieldInput} editable={launchEditable} busy={busy} resolveFieldOptions={fieldOptions.resolveOptions}
-            resolveFieldTestID={candidate => `managed-config.field:${candidate.path}`} onPatch={patchLaunch} />;
+        const duration = !finiteOnly && provisioner.descriptor.nativeDurationInput?.path === field.path
+            ? provisioner.descriptor.nativeDurationInput : undefined;
+        const cell = duration ? <ManagedNativeDurationField key={`launch:${field.path}`} testID="managed-config.flow.duration"
+            value={readInputPath(fieldInput, field.path)} unit={duration.unit}
+            description={field.description ? localized(provisioner.contribution.pluginId, field.description) : undefined}
+            disabled={!launchEditable || busy || field.disabled === true}
+            onChange={value => patchLaunch(writeInputPath(fieldInput, field.path, value))} />
+            : <ActionInputFields key={`launch:${field.path}`} fields={[field]} frame={props.flowHeading ? 'field' : undefined}
+                input={fieldInput} editable={launchEditable} busy={busy} resolveFieldOptions={fieldOptions.resolveOptions}
+                resolveFieldTestID={candidate => `managed-config.field:${candidate.path}`} onPatch={patchLaunch} />;
         return field.description || wide ? <ManagedFlowWideField key={`launch:${field.path}`}>{cell}</ManagedFlowWideField> : cell;
     };
     const flowStepBody = needsMachine && props.onConnectMachine

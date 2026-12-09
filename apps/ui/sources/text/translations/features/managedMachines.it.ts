@@ -2,6 +2,9 @@ import { managedMachinesEn, type ManagedMachinesTranslations } from '../managedM
 
 export const managedMachines: ManagedMachinesTranslations = {
     managedRetention: {
+        runningDuration: "Durata di esecuzione",
+        durationCustomBody: "Inserisci una durata con un’unità: ms, s, min, h o d.",
+        durationCustomInvalid: "Inserisci una durata convertibile esattamente nell’unità del fornitore.",
         configuredLimits: ({ provider, lifetime, idle }: { provider: string; lifetime: string; idle?: string }) => `${provider} termina questo ambiente isolato dopo al massimo ${lifetime}${idle ? `, o dopo ${idle} di inattività` : ''}. I suoi file vengono persi quando termina.`,
         deletionRemindersTitle: "Promemoria di eliminazione",
         deletionReminderLeadTime: "Ricordami prima dell’eliminazione",

@@ -2,6 +2,9 @@ import { managedMachinesEn, type ManagedMachinesTranslations } from '../managedM
 
 export const managedMachines: ManagedMachinesTranslations = {
     managedRetention: {
+        runningDuration: "运行时长",
+        durationCustomBody: "请输入带单位的时长：ms、s、min、h 或 d。",
+        durationCustomInvalid: "请输入可精确转换为提供商存储单位的时长。",
         configuredLimits: ({ provider, lifetime, idle }: { provider: string; lifetime: string; idle?: string }) => `${provider} 会在最多 ${lifetime} 后${idle ? `，或空闲 ${idle} 后` : ''}结束此沙箱。沙箱结束时，其文件会丢失。`,
         deletionRemindersTitle: "删除提醒",
         deletionReminderLeadTime: "在删除前提醒我",

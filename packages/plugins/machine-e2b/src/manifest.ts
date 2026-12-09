@@ -75,7 +75,7 @@ export const PLUGIN = definePlugin({
       async run(input): Promise<MachineProvisionerOptionsResultV1> {
         const launch = E2bLaunchSchema.parse({ templateId: input.templateId ?? 'base', timeoutSeconds: input.timeoutSeconds ?? 300 });
         return { base: { launch, guestPlatform: 'linux' as const, retention: RETENTION }, dimensions: { size: [], location: [], network: [],
-          image: [{ id: launch.templateId, title: launch.templateId, assignments: [], guestPlatform: 'linux' as const, nativeFacts: {
+          image: [{ id: launch.templateId, title: launch.templateId, assignments: [{ path: 'templateId', value: launch.templateId }], guestPlatform: 'linux' as const, nativeFacts: {
             preparationGuest: { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: E2B_PREPARATION_HOME },
             image: { id: launch.templateId, title: launch.templateId },
           } }],

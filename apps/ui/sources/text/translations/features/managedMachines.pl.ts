@@ -2,6 +2,9 @@ import { managedMachinesEn, type ManagedMachinesTranslations } from '../managedM
 
 export const managedMachines: ManagedMachinesTranslations = {
     managedRetention: {
+        runningDuration: "Czas działania",
+        durationCustomBody: "Podaj czas z jednostką: ms, s, min, h lub d.",
+        durationCustomInvalid: "Podaj czas, który można dokładnie przeliczyć na jednostkę dostawcy.",
         configuredLimits: ({ provider, lifetime, idle }: { provider: string; lifetime: string; idle?: string }) => `${provider} kończy działanie tej piaskownicy najpóźniej po ${lifetime}${idle ? ` lub po ${idle} bezczynności` : ''}. Jej pliki zostają wtedy utracone.`,
         deletionRemindersTitle: "Przypomnienia o usunięciu",
         deletionReminderLeadTime: "Przypomnij przed usunięciem",

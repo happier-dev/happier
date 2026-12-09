@@ -12,6 +12,9 @@ const indefiniteArticle = (word: string): string => (/^[aeiou]/i.test(word) || /
 
 export const managedMachinesEn = {
     managedRetention: {
+        runningDuration: "Running duration",
+        durationCustomBody: "Enter a duration with a unit: ms, s, min, h or d.",
+        durationCustomInvalid: "Enter a duration with a unit that converts exactly to the provider’s stored unit.",
         configuredLimits: ({ provider, lifetime, idle }: { provider: string; lifetime: string; idle?: string }) => `${provider} ends this sandbox after at most ${lifetime}${idle ? `, or after ${idle} idle` : ''}. Its files are lost when it ends.`,
         deletionRemindersTitle: "Deletion reminders",
         deletionReminderLeadTime: "Remind me before deletion",
