@@ -17,7 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { createTestAuth } from '../../src/testkit/auth';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
@@ -37,7 +37,24 @@ type Caller = 'driver' | 'daemon' | 'host' | 'holder' | 'indexer' | 'agent' | `o
 type CountedRequest = Readonly<{ caller: Caller; method: string; route: string }>;
 
 const TURNS = 3;
+// Every Node process of the stack (server, daemon, host, Memory worker, Agent) counts its timer fires per site.
+const TIMER_CENSUS_PRELOAD = fileURLToPath(new URL('../../src/testkit/process/timerFireCensusPreload.mjs', import.meta.url));
+type TimerCensusSnapshot = Readonly<{ pid: number; fires: Readonly<Record<string, number>> }>;
 const IDLE_WINDOW_MS = 60_000;
+const IDLE_TIMER_BUDGET = {
+    // Composed nl3 source census: 328, 15, 8, 1 respectively. Snapshots can differ
+    // by up to three seconds (one-second publication and two-second final flush).
+    // For the server, allow 150 + 30 fires for its observed 20 ms and 100 ms
+    // timer sites, plus one phase boundary for each of its nine observed sites.
+    server: 517,
+    // These roles' steady timers have periods of at least 15 seconds. The
+    // daemon's five 30-second transport instances each get one phase boundary.
+    daemon: 24,
+    host: 11,
+    indexer: 2,
+} as const;
+type TimerRole = keyof typeof IDLE_TIMER_BUDGET;
+const REQUIRED_TIMER_ROLES = ['server', 'daemon', 'host'] as const;
 
 /** Route shape with ids collapsed, so counts group by endpoint. */
 function routeOf(path: string): string {
@@ -139,7 +156,10 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
     const unattributed: string[] = [];
     let f2: { requests: CountedRequest[]; launches: string[][]; newProcesses: Caller[] } | null = null;
     const f1Turns: CountedRequest[][] = [];
+    let runTurns: () => Promise<void>;
     let f4: CountedRequest[] | null = null;
+    let f4Timers: { role: string; site: string; fires: number }[] = [];
+    let f4ObservedRoles: ReadonlySet<string>;
 
     const counted = (entries: readonly RecordedHttpProxyRequest[]): CountedRequest[] => entries.map((entry) => ({
         caller: (entry.clientPort === null ? undefined : callerByPort.get(entry.clientPort)) ?? 'other:unattributed',
@@ -162,7 +182,16 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
 
     beforeAll(async () => {
         const testDir = run.testDir(`p03redesign-flow-shapes-${randomUUID()}`);
-        server = await startServerLight({ testDir, dbProvider: 'sqlite' });
+        const timerCensusDir = resolve(join(testDir, 'timer-census'));
+        const withTimerCensus = (nodeOptions: string | undefined) => ({
+            NODE_OPTIONS: [nodeOptions, `--import=${pathToFileURL(TIMER_CENSUS_PRELOAD).href}`].filter(Boolean).join(' '),
+            HAPPIER_E2E_TIMER_CENSUS_DIR: timerCensusDir,
+        });
+        server = await startServerLight({ testDir, dbProvider: 'sqlite', extraEnv: withTimerCensus(process.env.NODE_OPTIONS) });
+        const readTimerCensus = (): TimerCensusSnapshot[] => {
+            return readdirSync(timerCensusDir).filter((name) => name.endsWith('.json'))
+                .map((name) => JSON.parse(readFileSync(join(timerCensusDir, name), 'utf8')) as TimerCensusSnapshot);
+        };
         const auth = await createTestAuth(server.baseUrl);
         let daemonPid = -1;
         let proxyPort = -1;
@@ -216,6 +245,7 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
             HAPPIER_WEBAPP_URL: proxy.baseUrl,
             HAPPIER_CLAUDE_PATH: join(launchDir, 'claude.js'),
             HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeLog,
+            ...withTimerCensus(process.env.NODE_OPTIONS),
         };
         daemon = await startTestDaemon({ testDir, happyHomeDir: daemonHomeDir, env, cleanupDescendantsOnExit: true });
         daemonPid = daemon.state.pid;
@@ -240,6 +270,34 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
         // Session 1 starts the host; F2 measures Session 2 on the warm host.
         await spawn('workspace-1');
         await quiesce(5_000, 180_000);
+        // F4: settled idle window with one idle Session. Census files are rewritten within 1 s of a change.
+        await sleep(2_000);
+        const processesBeforeIdle = processTable();
+        const serverPid = server.proc.child.pid ?? -1;
+        const serverTree = descendantsOf(serverPid, processesBeforeIdle);
+        const timersBefore = new Map(readTimerCensus().map((snapshot) => [snapshot.pid, snapshot.fires]));
+        proxy.clear();
+        await sleep(IDLE_WINDOW_MS);
+        f4 = counted(proxy.entries());
+        await sleep(2_000);
+        const table = processTable();
+        const serverTreeAfter = descendantsOf(serverPid, table);
+        const observedRoles = new Set<string>();
+        f4Timers = readTimerCensus().flatMap((snapshot) => {
+            const command = table.get(snapshot.pid)?.command ?? processesBeforeIdle.get(snapshot.pid)?.command ?? '';
+            const role = serverTree.has(snapshot.pid) || serverTreeAfter.has(snapshot.pid) ? 'server'
+                : classify(snapshot.pid, daemonPid, command);
+            if (timersBefore.has(snapshot.pid)) observedRoles.add(role);
+            const before = timersBefore.get(snapshot.pid) ?? {};
+            return Object.entries(snapshot.fires).map(([site, fires]) => ({
+                role: role.startsWith('other:') && site.includes('/memoryIndexerServiceEntry.') ? 'indexer' : role,
+                site,
+                fires: fires - (before[site] ?? 0),
+            }))
+                .filter((entry) => entry.fires > 0);
+        });
+        f4ObservedRoles = observedRoles;
+
         unattributed.length = 0;
         const launchesBefore = (await readLaunches()).length;
         const before = processTable();
@@ -255,32 +313,30 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
                 .map((pid) => classify(pid, daemonPid, after.get(pid)?.command ?? '')),
         };
 
-        // F1: steady Turns on Session 2 (the first Turn's birth metadata writes are measured too).
-        for (let turn = 0; turn < TURNS; turn += 1) {
-            const resultsBefore = await turnResults();
-            proxy.clear();
-            const localId = randomUUID();
-            const ciphertext = encryptLegacyBase64({
-                role: 'user', content: { type: 'text', text: `p03redesign-f1-${turn}` }, localId, meta: { source: 'ui', sentFrom: 'e2e' },
-            }, auth.accountSigningSeed);
-            const enqueued = await enqueuePendingQueueV2({
-                baseUrl: proxy.baseUrl, token: auth.token, sessionId, localId, ciphertext, messageRole: 'user',
-                requestedAction: { v: 1, kind: 'send_now' },
-            });
-            if (enqueued.status !== 200) throw new Error(`enqueue failed: ${enqueued.status}`);
-            const startedAt = Date.now();
-            while (await turnResults() <= resultsBefore) {
-                if (Date.now() - startedAt > 120_000) throw new Error(`Turn ${turn} produced no result`);
-                await sleep(200);
+        runTurns = async () => {
+            // F1: steady Turns on Session 2 (the first Turn's birth metadata writes are measured too).
+            for (let turn = 0; turn < TURNS; turn += 1) {
+                const resultsBefore = await turnResults();
+                proxy.clear();
+                const localId = randomUUID();
+                const ciphertext = encryptLegacyBase64({
+                    role: 'user', content: { type: 'text', text: `p03redesign-f1-${turn}` }, localId, meta: { source: 'ui', sentFrom: 'e2e' },
+                }, auth.accountSigningSeed);
+                const enqueued = await enqueuePendingQueueV2({
+                    baseUrl: proxy.baseUrl, token: auth.token, sessionId, localId, ciphertext, messageRole: 'user',
+                    requestedAction: { v: 1, kind: 'send_now' },
+                });
+                if (enqueued.status !== 200) throw new Error(`enqueue failed: ${enqueued.status}`);
+                const startedAt = Date.now();
+                while (await turnResults() <= resultsBefore) {
+                    if (Date.now() - startedAt > 120_000) throw new Error(`Turn ${turn} produced no result`);
+                    await sleep(200);
+                }
+                await quiesce(5_000, 120_000);
+                f1Turns.push(counted(proxy.entries()));
             }
-            await quiesce(5_000, 120_000);
-            f1Turns.push(counted(proxy.entries()));
-        }
 
-        // F4: settled idle window with one idle Session.
-        proxy.clear();
-        await sleep(IDLE_WINDOW_MS);
-        f4 = counted(proxy.entries());
+        };
     }, 900_000);
 
     afterAll(async () => {
@@ -290,7 +346,7 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
     }, 120_000);
 
     it('attributes every request at the server boundary to its calling process', () => {
-        const all = [...(f2?.requests ?? []), ...f1Turns.flat(), ...(f4 ?? [])];
+        const all = [...(f2?.requests ?? []), ...(f4 ?? [])];
         expect(all.length).toBeGreaterThan(0);
         expect({ unattributed, unknownCallers: all.filter((r) => r.caller.startsWith('other:')).map((r) => `${r.caller} ${r.route}`) })
             .toEqual({ unattributed: [], unknownCallers: [] });
@@ -325,41 +381,63 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
         });
     });
 
-    // F1 target (PLAN Gate §1, Design §F1) for a steady Turn with 0 followers and 0 origin runs:
-    // HTTP/Turn = E + d + a + r with E = driver enqueue + host claim, d ≤ 1 Turn-status read; a (daemon feed reads) and the
-    // named residual r are recorded, not targeted. Every other term is 0: mode reads, host feed reads (h), own transcript
-    // catch-up, pending list before claim, usage POST, Memory indexer page reads, daemon Memory Session reads,
-    // follow route reads (F), workflow origin pulls (R).
-    it.fails('p03redesign.F1: a steady Turn costs only enqueue, claim and the recorded terms', () => {
-        console.info(`[p03redesign.F1] perTurn=${JSON.stringify(f1Turns.map((turn) => ({ total: turn.length, ...tally(turn) })))}`);
-        const steady = f1Turns.slice(1);
-        const perTurn = (predicate: (r: CountedRequest) => boolean) => steady.flat().filter(predicate).length / steady.length;
-        expect({
-            modeReads: perTurn(isModeRead),
-            hostFeedReads: perTurn((r) => r.caller === 'host' && isFeedRead(r)),
-            hostTranscriptReads: perTurn((r) => r.caller === 'host' && r.method === 'GET' && /\/messages/u.test(r.route)),
-            pendingListReads: perTurn((r) => r.caller !== 'driver' && r.method === 'GET' && /\/pending/u.test(r.route)),
-            usageHttp: perTurn((r) => /usage/u.test(r.route) && r.method === 'POST'),
-            indexerReads: perTurn((r) => r.caller === 'indexer'),
-            daemonNonFeedReads: perTurn((r) => r.caller === 'daemon' && !isFeedRead(r)),
-            followRouteReads: perTurn((r) => /follow/u.test(r.route)),
-            workflowOriginPulls: perTurn((r) => /workflow|execution-runs|origin/u.test(r.route)),
-        }).toEqual({
-            modeReads: 0,
-            hostFeedReads: 0,
-            hostTranscriptReads: 0,
-            pendingListReads: 0,
-            usageHttp: 0,
-            indexerReads: 0,
-            daemonNonFeedReads: 0,
-            followRouteReads: 0,
-            workflowOriginPulls: 0,
+    describe('steady Turns', () => {
+        beforeAll(async () => {
+            const previousUnattributed = unattributed.length;
+            await runTurns();
+            expect(unattributed.slice(previousUnattributed)).toEqual([]);
+            expect(f1Turns.flat().filter((request) => request.caller.startsWith('other:'))).toEqual([]);
+        }, 900_000);
+
+        // F1 target (PLAN Gate §1, Design §F1) for a steady Turn with 0 followers and 0 origin runs:
+        // HTTP/Turn = E + d + a + r with E = driver enqueue + host claim, d ≤ 1 Turn-status read; a (daemon feed reads) and the
+        // named residual r are recorded, not targeted. Every other term is 0: mode reads, host feed reads (h), own transcript
+        // catch-up, pending list before claim, usage POST, Memory indexer page reads, daemon Memory Session reads,
+        // follow route reads (F), workflow origin pulls (R).
+        it.fails('p03redesign.F1: a steady Turn costs only enqueue, claim and the recorded terms', () => {
+            console.info(`[p03redesign.F1] perTurn=${JSON.stringify(f1Turns.map((turn) => ({ total: turn.length, ...tally(turn) })))}`);
+            const steady = f1Turns.slice(1);
+            const perTurn = (predicate: (r: CountedRequest) => boolean) => steady.flat().filter(predicate).length / steady.length;
+            expect({
+                modeReads: perTurn(isModeRead),
+                hostFeedReads: perTurn((r) => r.caller === 'host' && isFeedRead(r)),
+                hostTranscriptReads: perTurn((r) => r.caller === 'host' && r.method === 'GET' && /\/messages/u.test(r.route)),
+                pendingListReads: perTurn((r) => r.caller !== 'driver' && r.method === 'GET' && /\/pending/u.test(r.route)),
+                usageHttp: perTurn((r) => /usage/u.test(r.route) && r.method === 'POST'),
+                indexerReads: perTurn((r) => r.caller === 'indexer'),
+                daemonNonFeedReads: perTurn((r) => r.caller === 'daemon' && !isFeedRead(r)),
+                followRouteReads: perTurn((r) => /follow/u.test(r.route)),
+                workflowOriginPulls: perTurn((r) => /workflow|execution-runs|origin/u.test(r.route)),
+            }).toEqual({
+                modeReads: 0,
+                hostFeedReads: 0,
+                hostTranscriptReads: 0,
+                pendingListReads: 0,
+                usageHttp: 0,
+                indexerReads: 0,
+                daemonNonFeedReads: 0,
+                followRouteReads: 0,
+                workflowOriginPulls: 0,
+            });
         });
+
     });
 
     // F4 target (PLAN Gate §1): settled idle `requests/min = 0` from every caller; liveness travels on sockets.
-    it.fails('p03redesign.F4: a settled stack with one idle Session sends 0 HTTP requests per minute', () => {
+    it('p03redesign.F4: a settled stack with one idle Session sends 0 HTTP requests per minute', () => {
         console.info(`[p03redesign.F4] window=${IDLE_WINDOW_MS}ms requests=${f4!.length} ${JSON.stringify(tally(f4!))}`);
-        expect(f4!.length * 60_000 / IDLE_WINDOW_MS).toBe(0);
+        expect(f4!.length).toBe(0);
+    });
+
+    it('p03redesign.F4: limits settled idle timer fires by role', () => {
+        const firesByRole = new Map<string, number>();
+        for (const { role, fires } of f4Timers) firesByRole.set(role, (firesByRole.get(role) ?? 0) + fires);
+        console.info(`[p03redesign.F4.timers] window=${IDLE_WINDOW_MS}ms firesByRole=${JSON.stringify(Object.fromEntries(firesByRole))} sites=${JSON.stringify(f4Timers.toSorted((a, b) => b.fires - a.fires))}`);
+
+        expect(REQUIRED_TIMER_ROLES.filter(role => !f4ObservedRoles.has(role)), 'roles missing census snapshots').toEqual([]);
+        expect([...firesByRole.keys()].filter(role => !Object.hasOwn(IDLE_TIMER_BUDGET, role)), 'unbudgeted timer roles').toEqual([]);
+        for (const role of Object.keys(IDLE_TIMER_BUDGET) as TimerRole[]) {
+            expect(firesByRole.get(role) ?? 0, `${role} timer fires in one idle minute`).toBeLessThanOrEqual(IDLE_TIMER_BUDGET[role]);
+        }
     });
 });
