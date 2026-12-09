@@ -359,8 +359,7 @@ it('publishes one owner Worktree finding and keeps guest findings in Capture', a
       const guestProject = { ...project, projectId: guestWorkspace.facts.projectKey };
       const guestSource = { kind: 'worktree' as const, ...guestProject, workspaceId: guestWorkspace.workspace.workspaceId };
       const guestWorkspaceControl = { target: fixture.machine.target, workspaceDir: guestRoot };
-      const { sessionId } = await fixture.assertKnownGoodSessionControl(guest, guestWorkspaceControl,
-        { target: { kind: 'builtInAgent', agentId: 'claude' } });
+      const { sessionId } = await fixture.assertKnownGoodSessionControl(guest, guestWorkspaceControl);
       const guestService = await readService(guest, guestRoot, sessionId);
       const guestTarget = DatabaseWorktreeTargetV1Schema.parse({ ...databaseTarget, accountId: guestId,
         projectKey: guestProject.projectId, workspace: guestWorkspace.workspace,
