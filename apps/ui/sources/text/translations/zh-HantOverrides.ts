@@ -7248,12 +7248,12 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       runTheAgent: "執行代理",
       agentInWorkspace: "在工作區中",
       agentOnController: ({ machine }: { machine: string }) => `從 ${machine}`,
-      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `代理及其登入留在 ${workspace}`,
+      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `登入和工具留在 ${workspace}`,
       agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `代理及其登入留在 ${machine}；檔案、Shell 和建置在 ${workspace} 中執行`,
+        `登入在 ${machine}，工具在 ${workspace}`,
       agentControllerUnavailable: ({ machine }: { machine: string }) => `此代理無法從 ${machine} 執行`,
       agentControllerUnavailableOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `代理及其登入留在 ${workspace}；此代理無法從 ${machine} 執行`,
+        `登入和工具留在 ${workspace}；此代理無法從 ${machine} 執行`,
       theWorkspace: "工作區",
       workspaceFallbackName: "工作區",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `代理在 ${machine} · 在 ${workspace} 中工作`,

@@ -150,8 +150,8 @@ export function OutcomeRow(
     /** A control that reads as the sentence's first words (the Project files verb phrase). */
     lead?: React.ReactNode;
     /**
-     * The sentence after the lead is the consequence itself (the Agent choice): it wraps under the control on a
-     * narrow line instead of keeping one cut line.
+     * The sentence after the lead is the consequence itself (the Agent choice): it always takes its own line under
+     * the control and wraps there, so switching the choice never moves it beside or under the control.
      */
     wrapsAfterLead?: boolean;
     glyph: IconName;
@@ -179,7 +179,8 @@ export function OutcomeRow(
           {props.lead}
           {/* After a verb phrase the sentence keeps one line (lab sbx-outcome phone). Alone it wraps whole: a status
               sentence (an offline Machine's) is never cut mid-sentence (WF-ACCEPT-1118B item 7). */}
-          <Text style={props.warning ? styles.warning : styles.text} {...(props.lead && !props.wrapsAfterLead ? { numberOfLines: 1 } : {})}
+          <Text style={[props.warning ? styles.warning : styles.text, props.lead && props.wrapsAfterLead ? styles.ownLine : null]}
+            {...(props.lead && !props.wrapsAfterLead ? { numberOfLines: 1 } : {})}
             {...(typeof props.text === 'string' ? { accessibilityLabel: props.text } : {})}>
             {props.text}
           </Text>
@@ -230,6 +231,7 @@ const styles = StyleSheet.create((theme) => ({
   link: { flexShrink: 0 },
   mark: { height: Typography.variant('meta').lineHeight, justifyContent: 'center' },
   text: { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 1 },
+  ownLine: { flexBasis: '100%' },
   warning: {
     ...Typography.variant('meta'),
     color: theme.colors.state.warning.textForeground,

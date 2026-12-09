@@ -9228,12 +9228,12 @@ const enNewSession = {
     runTheAgent: "Run the agent",
     agentInWorkspace: "In the workspace",
     agentOnController: ({ machine }: { machine: string }) => `From ${machine}`,
-    agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `The agent and its sign-in stay in ${workspace}`,
+    agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `Sign-in and tools stay in ${workspace}`,
     agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
-      `The agent and its sign-in stay on ${machine}; files, shell and builds run in ${workspace}`,
+      `Sign-in on ${machine}, tools in ${workspace}`,
     agentControllerUnavailable: ({ machine }: { machine: string }) => `This agent can’t run from ${machine}`,
     agentControllerUnavailableOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
-      `The agent and its sign-in stay in ${workspace}; this agent can’t run from ${machine}`,
+      `Sign-in and tools stay in ${workspace}; this agent can’t run from ${machine}`,
     theWorkspace: "the workspace",
     workspaceFallbackName: "Workspace",
     sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agent on ${machine} · working in ${workspace}`,
