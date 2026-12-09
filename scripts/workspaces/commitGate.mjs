@@ -119,6 +119,20 @@ export async function runCommitGate({ repo, base, tree, env = process.env, phase
     const lockfile = commitLockfile({ repo, base, tree, checkOfflineStore: false });
     if (lockfile.findings.length) return refusal('lockfile', lockfile.findings);
   }
+  // Path status uses --no-renames, so a rename is a deletion and an addition.
+  const protocolSourceShapeChanged = paths.some(({ path, status }) =>
+    path.startsWith('packages/protocol/src/') && (status === 'A' || status === 'D'));
+  if (protocolSourceShapeChanged) {
+    const { checkCommitGeneratedOutputFreshness } = await import('./commitTreeEntryLoads.mjs');
+    const findings = await checkCommitGeneratedOutputFreshness({
+      repo, tree, protocolOnly: true, paths: ['packages/protocol'],
+      env: { ...env, HAPPIER_WORKSPACE_BUILD_MODE: 'strict' },
+    });
+    if (findings.length) return refusal('Protocol exports', [
+      ...findings,
+      'Regenerate with pnpm --filter @happier-dev/protocol generate:exports and include the generated files in the packet.',
+    ]);
+  }
   return pass;
 }
 

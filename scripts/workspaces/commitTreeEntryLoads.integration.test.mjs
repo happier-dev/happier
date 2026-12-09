@@ -923,6 +923,21 @@ test('rolling Action DTO drift is attributed to the introducing commit, reused a
   assert.equal(posts.length, 1);
 });
 
+test('the publication gate refuses stale Protocol exports after a source file is added', { timeout: 900_000 }, async t => {
+  const c = await sharedCheckout(t);
+  const added = 'packages/protocol/src/zzCommitGateExportsFixture.ts';
+  const tree = c.packet({ [added]: 'export const gateFixture = true;\n' });
+  // Only the candidate contains the new public subpath.
+  fs.unlinkSync(path.join(c.dir, added));
+  const stale = await runCommitGate({ repo: c.dir, base: c.head, tree });
+  assert.equal(stale.verdict, 'refused', JSON.stringify(stale));
+  assert.match(stale.findings.join('\n'), /pnpm --filter @happier-dev\/protocol generate:exports/u);
+
+  // Removing the extra source restores the already-generated projection.
+  const fresh = await runCommitGate({ repo: c.dir, base: tree, tree: c.head });
+  assert.equal(fresh.verdict, 'pass', JSON.stringify(fresh));
+});
+
 test('a non-runtime local import closure finding refuses the exact tree before entry probes', async t => {
   const entry = 'packages/protocol/src/index.ts';
   const { repo, tree: base, write } = miniatureRevision(t, {
