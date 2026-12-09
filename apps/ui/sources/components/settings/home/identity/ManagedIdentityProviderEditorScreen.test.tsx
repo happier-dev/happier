@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { findTestInstanceByTypeContainingText } from '@/dev/testkit/render/renderScreen';
 
 import { ManagedIdentityProviderV1Schema, MANAGED_IDENTITY_PROVIDER_ACTION_PATHS_V1, type ManagedIdentityProviderV1 } from '@happier-dev/protocol/identity/providers';
@@ -26,6 +26,10 @@ vi.mock('@/text', async () => {
 });
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
+// Resolve the real Action and review graphs before per-case interaction deadlines.
+const restoreActionExecutorLoader = await (await import('@/dev/testkit/harness/actionHomesHttpHarness')).installRealActionExecutorModuleLoader();
+await import('@/components/approvals/ActionConfirmationReview');
+afterAll(restoreActionExecutorLoader);
 const {
     EMPTY_MANAGED_OIDC_PROVIDER_DRAFT,
     ManagedOidcProviderEditorContent,

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useEffect } from 'react';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, answerDiscussionThreadForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -16,6 +16,10 @@ import { resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
+// Resolve the real Action and review graphs before per-case interaction deadlines.
+const restoreActionExecutorLoader = await (await import('@/dev/testkit/harness/actionHomesHttpHarness')).installRealActionExecutorModuleLoader();
+await import('@/components/approvals/ActionConfirmationReview');
+afterAll(restoreActionExecutorLoader);
 installDisconnectedServerSocketBoundary();
 const { createDiscussionClient } = await import('@/sync/api/discussions/discussionActions');
 const { createDiscussionRepository } = await import('@/sync/ops/discussions/discussionRepository');

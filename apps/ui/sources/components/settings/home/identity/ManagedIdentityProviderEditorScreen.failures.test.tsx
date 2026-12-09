@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ManagedIdentityProviderErrorCodeV1Schema, ManagedIdentityProviderV1Schema, type ManagedIdentityProviderV1 } from '@happier-dev/protocol/identity/providers';
 import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { findTestInstanceByTypeContainingText } from '@/dev/testkit/render/renderScreen';
@@ -17,6 +17,10 @@ vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createT
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
+// Resolve the real Action and review graphs before per-case interaction deadlines.
+const restoreActionExecutorLoader = await (await import('@/dev/testkit/harness/actionHomesHttpHarness')).installRealActionExecutorModuleLoader();
+await import('@/components/approvals/ActionConfirmationReview');
+afterAll(restoreActionExecutorLoader);
 const { ManagedOidcProviderEditorContent } = await import('./ManagedIdentityProviderEditorScreen');
 const { Modal } = await import('@/modal');
 let serverId: string;
