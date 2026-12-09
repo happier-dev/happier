@@ -915,6 +915,8 @@ export async function createArtifact(params: {
 }
 
 type CreateArtifactTxParams = {
+    /** Issued only by the Home Account notice writer under the Account content fence. */
+    homeSealedNotice?: true;
     /** Only the hosted deployment owner may explicitly disclose these two kinds. */
     hostedDeploymentContent?: true;
     actorUserId: string;
@@ -1112,6 +1114,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
         body: params.body,
         dataEncryptionKey: params.dataEncryptionKey,
         kind: params.kind,
+        homeSealedNotice: params.homeSealedNotice,
     })
     ) {
         return { ok: false, error: "invalid-params" };

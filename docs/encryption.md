@@ -5913,16 +5913,18 @@ Content the Home seals itself follows one owner read,
 the Account write switch (refused if a recovery rotation proof exists without
 the switch), or OTHER to the current signed X-Wing binding once
 `accountScopedWriteV2At` is set. Account notices wrap their key with purpose
-`account-notice`; only a stored `account_notice.v1` kind may carry an
-OTHER owner key, and the Inbox opens it with that purpose. Plugin webhook
+`account-notice` under the Account content fence. Only the Home notice writer
+may use an OTHER owner key for `account_notice.v1`, and the Inbox opens it
+with that purpose. Plugin webhook
 deliveries store `{ t: 'encrypted-other', c }`, an X-Wing box with purpose
 `webhook-delivery` bounded at 36,701,297 bytes; `{ t: 'encrypted' }` stays the
 BOX bundle to the classical key. Admission re-reads the recipient under the
 Account content fence and refuses an envelope whose kind or key fingerprint no
 longer matches. Hosted Machine keys are server-sealed to the same recipient, and
-a supplied LEGACY wrap is refused for a rotated requester. The notice recipient
-is read before the Artifact write: a rotation in between leaves a notice the
-retained history reader can still open.
+a supplied LEGACY wrap is refused for a rotated requester. A pending webhook
+sealed to the classical binding can reach `content_unavailable` after the
+worker re-pairs with the rotated Account and loses access to that binding.
+The sender can submit a new delivery after the worker re-pairs.
 
 At the unreleased 0.3 cutover, a legacy Home bearer can reconnect an existing
 Machine with its stored installation identity. It cannot register a Machine,

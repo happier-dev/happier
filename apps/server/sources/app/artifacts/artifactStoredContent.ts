@@ -96,8 +96,9 @@ export function artifactStoredContentMatchesAccountMode(params: Readonly<{
     header: Uint8Array;
     body: Uint8Array;
     dataEncryptionKey: Uint8Array;
-    /** The public stored kind; only a Home-written Account notice may carry an OTHER owner key. */
     kind?: string | null;
+    /** Internal authority supplied by the Account notice writer. */
+    homeSealedNotice?: true;
 }>): boolean {
     const plain = isPlainArtifactDataKeyBytes(params.dataEncryptionKey);
     if ((params.mode === "plain") !== plain) return false;
@@ -110,7 +111,8 @@ export function artifactStoredContentMatchesAccountMode(params: Readonly<{
         const ownerTag = readEncryptedDataKeyEnvelopeV1Tag(params.dataEncryptionKey);
         // The Home has no content root, so the notices it writes to a switched Account
         // are wrapped OTHER to that Account's current PQ key (`writeAccountNotice`).
-        const homeSealedNotice = ownerTag === ENCRYPTED_DATA_KEY_OTHER_TAG
+        const homeSealedNotice = params.homeSealedNotice === true
+            && ownerTag === ENCRYPTED_DATA_KEY_OTHER_TAG
             && decodeArtifactKindV1(params.kind).kindHint === ACCOUNT_NOTICE_ARTIFACT_KIND_V1;
         if (ownerTag !== ENCRYPTED_DATA_KEY_LEGACY_TAG && ownerTag !== ENCRYPTED_DATA_KEY_SELF_TAG && !homeSealedNotice) return false;
     }

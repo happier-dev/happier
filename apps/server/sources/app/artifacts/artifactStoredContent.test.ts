@@ -2,6 +2,8 @@ import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     encodePlainArtifactStoredContent,
 } from "@happier-dev/protocol";
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from "@happier-dev/protocol/activity/accountNoticeArtifactKindsV1";
+import { deriveArtifactStoredKindV1 } from "@happier-dev/protocol/artifacts/artifactKindV1";
 import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { createXWingDraft11Recipient, loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
 import * as privacyKit from "privacy-kit";
@@ -41,6 +43,9 @@ it("admits protected Artifact writes only with an exact owner envelope", async (
         recipientPublicKey: recipient.publicKey, kem: await loadXWingDraft11(), randomBytes: tweetnacl.randomBytes });
     expect(artifactStoredContentMatchesAccountMode({ ...content, dataEncryptionKey: selfEnvelope })).toBe(true);
     expect(artifactStoredContentMatchesAccountMode({ ...content, dataEncryptionKey: otherEnvelope })).toBe(false);
+    expect(artifactStoredContentMatchesAccountMode({ ...content, dataEncryptionKey: otherEnvelope,
+        kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }),
+    })).toBe(false);
     expect(artifactStoredContentMatchesAccountMode({
         ...content, dataEncryptionKey: ownerEnvelope.subarray(0, -1),
     })).toBe(false);

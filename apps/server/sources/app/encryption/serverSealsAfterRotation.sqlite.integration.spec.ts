@@ -14,6 +14,7 @@ import { readAccountSealRecipientInTx } from "@/app/encryption/accountRecipientE
 import { db } from "@/storage/db";
 import { inReadSnapshot } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { captureSqliteTransactionModes } from "@/testkit/observeSqliteRequests";
 import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 
 vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({ pqcWriterActivationEnabled: true }));
@@ -32,7 +33,10 @@ describe("Home-written seals after Account recovery key rotation", () => {
         const rotated = await createRotatedE2eeAccount({ seed: 41 });
         const body = AccountNoticeArtifactBodyV1Schema.parse({ v: 1, source: { kind: "host", topic: "account_sign_in" },
             type: "update", resolved: false, signInId: "sign-in-after-rotation" });
-        const artifactId = await writeAccountNotice({ accountId: rotated.accountId, title: "New sign-in", body, logModule: "test" });
+        const { result: artifactId, readSnapshots, writeTransactions } = await captureSqliteTransactionModes("Account",
+            () => writeAccountNotice({ accountId: rotated.accountId, title: "New sign-in", body, logModule: "test" }));
+        expect(readSnapshots).toBe(0);
+        expect(writeTransactions).toBe(1);
         expect(artifactId).not.toBeNull();
         const stored = await db.artifact.findUniqueOrThrow({ where: { id: artifactId! }, select: { dataEncryptionKey: true } });
         const envelope = new Uint8Array(stored.dataEncryptionKey);
