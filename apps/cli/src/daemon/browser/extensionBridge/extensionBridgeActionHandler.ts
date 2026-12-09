@@ -7,8 +7,13 @@ import {
   BrowserBridgeStatusInputV1Schema,
   BrowserBridgeStatusResultV1Schema,
 } from '@happier-dev/protocol/actions/browserBridgeActions';
+import {
+  DEFAULT_BROWSER_TARGET_PERMISSION_POLICY_V1,
+  evaluateUserBrowserExtensionPolicyV1,
+  type BrowserUserBrowserExtensionPolicyV1,
+} from '@happier-dev/protocol/browser/policy/v1';
 
-import { browserCommandScope } from '../control/types';
+import { browserCommandScope, type BrowserCommandScope } from '../control/types';
 import {
   redactExtensionBridgeCapturePayload,
   type ExtensionBridgeControlAdapter,
@@ -49,6 +54,9 @@ export type CreateExtensionBridgeActionHandlerInput = Readonly<{
   onCaptureAccepted?: (
     capture: ExtensionBridgeCapturePayload & Readonly<{ redacted: true }>,
   ) => Promise<void> | void;
+  userBrowserExtensionPolicy?:
+    | BrowserUserBrowserExtensionPolicyV1
+    | ((scope: BrowserCommandScope) => BrowserUserBrowserExtensionPolicyV1 | undefined);
 }>;
 
 export function createExtensionBridgeActionHandler(
@@ -65,8 +73,22 @@ export function createExtensionBridgeActionHandler(
     }
   });
 
+  function resolveExtensionPolicy(scope: BrowserCommandScope): BrowserUserBrowserExtensionPolicyV1 {
+    const raw = typeof options.userBrowserExtensionPolicy === 'function'
+      ? options.userBrowserExtensionPolicy(scope)
+      : options.userBrowserExtensionPolicy;
+    return raw ?? DEFAULT_BROWSER_TARGET_PERMISSION_POLICY_V1.userBrowserExtension;
+  }
+
   const unsubscribeCaptures = options.onCaptureAccepted
     ? options.bridge.subscribeCaptures(async (rawCapture) => {
+        const policyDecision = evaluateUserBrowserExtensionPolicyV1(
+          resolveExtensionPolicy(browserCommandScope(undefined)),
+          'capture',
+        );
+        if (!policyDecision.allowed) {
+          throw new Error(policyDecision.message);
+        }
         const redactedCapture = redactExtensionBridgeCapturePayload(rawCapture);
         await options.onCaptureAccepted!(redactedCapture);
       })
@@ -97,8 +119,9 @@ export function createExtensionBridgeActionHandler(
           };
         }
         const connected = options.bridge.isConnected();
+        const policy = resolveExtensionPolicy(scope);
         return BrowserBridgeStatusResultV1Schema.parse({
-          status: connected ? 'connected' : 'disconnected',
+          status: policy === 'deny' ? 'policy_disabled' : connected ? 'connected' : 'disconnected',
           attachedTabCount: connected ? attachedTargetIds.size : 0,
         });
       }
@@ -154,6 +177,14 @@ export function createExtensionBridgeActionHandler(
             status: 'failed',
             errorCode: 'permission_denied',
             message: decision.message,
+          };
+        }
+        const policyDecision = evaluateUserBrowserExtensionPolicyV1(resolveExtensionPolicy(scope), 'attach');
+        if (!policyDecision.allowed) {
+          return {
+            status: 'failed',
+            errorCode: 'permission_denied',
+            message: policyDecision.message,
           };
         }
         try {
@@ -238,6 +269,14 @@ export function createExtensionBridgeActionHandler(
             status: 'failed',
             errorCode: 'permission_denied',
             message: decision.message,
+          };
+        }
+        const capturePolicyDecision = evaluateUserBrowserExtensionPolicyV1(resolveExtensionPolicy(scope), 'capture');
+        if (!capturePolicyDecision.allowed) {
+          return {
+            status: 'failed',
+            errorCode: 'permission_denied',
+            message: capturePolicyDecision.message,
           };
         }
         const rawCapture: ExtensionBridgeCapturePayload = {

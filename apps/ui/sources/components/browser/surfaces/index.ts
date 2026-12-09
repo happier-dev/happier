@@ -7,10 +7,16 @@ export { BrowserSurfaceFallback } from './BrowserSurfaceFallback';
 export { BrowserSurfaceOpenButton } from './BrowserSurfaceOpenButton';
 export { BrowserTargetSwitcher } from './BrowserTargetSwitcher';
 export type {
+    BrowserBridgeConnectionStatus,
     BrowserTargetChoice,
     BrowserTargetControlOwner,
     BrowserTargetSwitcherProps,
 } from './BrowserTargetSwitcher';
+export { useBrowserTargetSwitcherProps } from './useBrowserTargetSwitcherProps';
+export type {
+    BrowserTargetSwitcherActionExecutor,
+    UseBrowserTargetSwitcherPropsInput,
+} from './useBrowserTargetSwitcherProps';
 export {
     BrowserDetailsSurface,
     createBrowserViewDetailsSurfaceRenderer,

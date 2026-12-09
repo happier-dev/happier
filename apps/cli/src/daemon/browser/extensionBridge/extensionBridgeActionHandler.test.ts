@@ -688,4 +688,143 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       await boundServer.stop();
     }
   });
+
+  it('enforces canonical feature gating and userBrowserExtension Team policy (allow | capture_only | deny) at admission while preserving status and detach', async () => {
+    const custodianAccountId = 'acct-custodian-policy';
+    const custodianContext = {
+      authorization: {
+        kind: 'session.browser' as const,
+        actorAccountId: custodianAccountId,
+        custodianAccountId,
+      },
+    };
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId });
+    const acceptedCaptures: Array<ExtensionBridgeCapturePayload & Readonly<{ redacted: true }>> = [];
+    let currentPolicy: 'allow' | 'capture_only' | 'deny' = 'allow';
+
+    const handler = createExtensionBridgeActionHandler({
+      bridge,
+      custodianAccountId,
+      userBrowserExtensionPolicy: () => currentPolicy,
+      onCaptureAccepted: (capture) => {
+        acceptedCaptures.push(capture);
+      },
+    });
+
+    try {
+      // 1. Disabled browser.automation feature refuses attachTab before bridge dispatch, while status & detachAll stay available.
+      const disabledFeatureExecute = createBrowserDaemonRuntimeActionExecutor({
+        bridge: handler,
+        featureGate: { isEnabled: () => false, refresh: async () => {} },
+      });
+      expect(
+        await disabledFeatureExecute({
+          actionId: 'browser.bridge.attachTab',
+          input: { browserSessionId: 'sess-policy', tabId: 42 },
+          context: custodianContext,
+        }),
+      ).toMatchObject({
+        ok: false,
+        errorCode: 'runtime_action_disabled',
+      });
+      expect(
+        await disabledFeatureExecute({
+          actionId: 'browser.bridge.status',
+          input: {},
+          context: custodianContext,
+        }),
+      ).toEqual({
+        status: 'disconnected',
+        attachedTabCount: 0,
+      });
+
+      // 2. Team policy = capture_only refuses attachTab with permission_denied, permits captureToTarget, preserves status.
+      const enabledFeatureExecute = createBrowserDaemonRuntimeActionExecutor({
+        bridge: handler,
+        featureGate: { isEnabled: () => true, refresh: async () => {} },
+      });
+      currentPolicy = 'capture_only';
+      expect(
+        await enabledFeatureExecute({
+          actionId: 'browser.bridge.attachTab',
+          input: { browserSessionId: 'sess-policy', tabId: 42 },
+          context: custodianContext,
+        }),
+      ).toMatchObject({
+        status: 'failed',
+        errorCode: 'permission_denied',
+      });
+      expect(
+        await enabledFeatureExecute({
+          actionId: 'browser.bridge.captureToTarget',
+          input: {
+            mode: 'tab',
+            destination: 'active_session',
+            sessionId: 'sess-policy',
+            payload: { text: 'Allowed in capture_only' },
+          },
+          context: custodianContext,
+        }),
+      ).toEqual({
+        status: 'captured',
+        destination: 'active_session',
+        sessionId: 'sess-policy',
+        redacted: true,
+      });
+      expect(acceptedCaptures).toHaveLength(1);
+
+      // 3. Team policy = deny refuses both attachTab and captureToTarget, reports policy_disabled on status, and preserves detachAll.
+      currentPolicy = 'deny';
+      expect(
+        await enabledFeatureExecute({
+          actionId: 'browser.bridge.attachTab',
+          input: { browserSessionId: 'sess-policy', tabId: 42 },
+          context: custodianContext,
+        }),
+      ).toMatchObject({
+        status: 'failed',
+        errorCode: 'permission_denied',
+      });
+      expect(
+        await enabledFeatureExecute({
+          actionId: 'browser.bridge.captureToTarget',
+          input: {
+            mode: 'tab',
+            destination: 'active_session',
+            sessionId: 'sess-policy',
+            payload: { text: 'Blocked in deny' },
+          },
+          context: custodianContext,
+        }),
+      ).toMatchObject({
+        status: 'failed',
+        errorCode: 'permission_denied',
+      });
+      expect(acceptedCaptures).toHaveLength(1);
+      expect(
+        await enabledFeatureExecute({
+          actionId: 'browser.bridge.status',
+          input: {},
+          context: custodianContext,
+        }),
+      ).toEqual({
+        status: 'policy_disabled',
+        attachedTabCount: 0,
+      });
+      // detachAll attempts bridge.detachAll (not refused by policy_denied — returns adapter_unavailable when disconnected)
+      expect(
+        await enabledFeatureExecute({
+          actionId: 'browser.bridge.detachAll',
+          input: {},
+          context: custodianContext,
+        }),
+      ).toMatchObject({
+        status: 'failed',
+        errorCode: 'adapter_unavailable',
+      });
+    } finally {
+      handler.dispose();
+      bridge.dispose();
+    }
+  });
 });

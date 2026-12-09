@@ -48,7 +48,7 @@ export type BrowserAdapterSelection =
         // the Session's Machine through the daemon view-open owner, streamed back into this view.
         ok: true;
         outcome: 'managedBrowser';
-        adapterKind: 'externalUrl';
+        adapterKind: 'externalUrl' | 'userBrowserExtension';
         url: string;
       }>
     | Readonly<{
@@ -80,6 +80,8 @@ export type SelectBrowserTargetAdapterInput = Readonly<{
     nativeViewCaptureHandlerRegistered?: boolean;
     /** The Session's Machine can open a managed Browser for this open (its machine Action route). */
     managedBrowserAvailable?: boolean;
+    /** The user's signed-in browser companion extension is connected on this Machine. */
+    userBrowserAvailable?: boolean;
     engineOverride?: BrowserOpenEngineOverride;
 }>;
 
@@ -220,6 +222,13 @@ export function selectBrowserTargetAdapter(input: SelectBrowserTargetAdapterInpu
         case 'externalUrl': {
             // A person's explicit switch for this one open. Web never embeds an external site by
             // choice (owner ruling 2026-11-07), so it has no embedded switch.
+            if (input.engineOverride === 'userBrowser') {
+                return input.userBrowserAvailable === true
+                    ? { ok: true, outcome: 'managedBrowser', adapterKind: 'userBrowserExtension', url: input.target.url }
+                    : unavailable('userBrowserExtension', resolveBrowserAdapterUnavailableReason({
+                        adapterKind: 'userBrowserExtension', targetKind: input.target.kind,
+                    }));
+            }
             if (input.engineOverride === 'managed') {
                 return input.managedBrowserAvailable === true
                     ? { ok: true, outcome: 'managedBrowser', adapterKind: 'externalUrl', url: input.target.url }

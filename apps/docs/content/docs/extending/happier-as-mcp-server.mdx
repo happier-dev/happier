@@ -1,6 +1,6 @@
 ---
 title: Happier MCP (external)
-description: Run Happier as an external stdio MCP server so editors and agents can start/manage sessions and execute Happier actions.
+description: Connect external MCP clients to Happier over local stdio (`happier mcp serve`) or the 0.3 development Remote Home `/mcp` endpoint.
 ---
 
 Happier can run its own **external MCP server** so other MCP hosts (editors, agents, automations) can control Happier:
@@ -33,6 +33,41 @@ Exposure does not change permissions or approvals. The MCP process reads Account
 settings at startup; restart it after changing these preferences.
 
 This direct/discoverable exposure model is for Happier action-backed tools. It does not make tools from MCP servers managed inside Happier discoverable-only; those custom tools remain controlled from **Settings → MCP servers**.
+
+## Remote Home `/mcp` endpoint (0.3 development)
+
+In **unreleased 0.3 development**, a Happier Home server also mounts a remote HTTP MCP endpoint at `/mcp` alongside its local `happier mcp serve` stdio server.
+
+### Discovery and protocol versions
+
+- **Endpoint**: `POST <home-url>/mcp`
+- **Server card**: `GET <home-url>/.well-known/mcp/server-card.json`
+- **Protocol versions**: negotiates `2025-11-25` and `2026-07-28`.
+
+The remote endpoint exposes the same canonical Happier Action catalog with read-only and destructive safety annotations. Home-domain reads run directly on Home; Machine-scoped Actions dispatch through your connected daemon. On end-to-end encrypted Accounts, operations that require Machine-held keys return a typed refusal when no authorized Machine is online.
+
+### Authenticate with an Account API token
+
+Pass a scoped Account API token in the `Authorization` header:
+
+```bash
+curl -X POST https://api.your-home.example/mcp \
+  -H "Authorization: Bearer <your-api-token>" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"curl","version":"1.0"}}}'
+```
+
+Revoking the API token in Account settings immediately refuses subsequent `/mcp` requests.
+
+### OAuth 2.1 + PKCE metadata (0.3 development)
+
+The Home server advertises standard OAuth 2.1 discovery metadata for remote MCP connectors:
+
+- `GET /.well-known/oauth-protected-resource` and `GET /.well-known/oauth-protected-resource/mcp`
+- `GET /.well-known/oauth-authorization-server`
+- `POST /oauth/mcp/token` (PKCE S256 verification and Client ID Metadata Document validation, issuing revocable Account API token grants)
+
+**Current development status:** The OAuth metadata, CIMD validation, PKCE token exchange, and token revocation APIs are implemented on Home, while the interactive browser consent screen for `/oauth/mcp/authorize` and public cloud connector validation remain in progress. Use an Account API token for direct remote `/mcp` connections until the browser consent flow is complete.
 
 ## Run the server
 

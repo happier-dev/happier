@@ -40,6 +40,8 @@ import {
     mergeBrowserSurfaceProductModels,
 } from './BrowserSurfaceHost';
 import type { BrowserSurfaceProductModels, BrowserSurfaceViewStateChange } from './BrowserSurfaceHost';
+import type { BrowserTargetChoice, BrowserTargetSwitcherProps } from './BrowserTargetSwitcher';
+import { useBrowserTargetSwitcherProps } from './useBrowserTargetSwitcherProps';
 import {
     createBrowserSurfaceSessionId,
     readBrowserViewDetailsResource,
@@ -108,6 +110,7 @@ export type BrowserDetailsSurfaceRendererOptions = Readonly<{
     allowExternalUrlBrowsing?: boolean;
     supplementalDiagnostics?: BrowserPreviewProxyDiagnosticsProjection | null;
     browserRecording?: React.ComponentProps<typeof BrowserSurfaceHost>['browserRecording'];
+    targetSwitcher?: BrowserTargetSwitcherProps | null;
     nowMs?: () => number;
 }>;
 
@@ -209,6 +212,7 @@ export function BrowserDetailsSurface(props: Readonly<{
     allowExternalUrlBrowsing?: boolean;
     supplementalDiagnostics?: BrowserPreviewProxyDiagnosticsProjection | null;
     browserRecording?: React.ComponentProps<typeof BrowserSurfaceHost>['browserRecording'];
+    targetSwitcher?: BrowserTargetSwitcherProps | null;
     onViewTargetChange?: (input: BrowserDetailsSurfaceViewTargetChange) => void;
     onViewStateChange?: (input: BrowserSurfaceViewStateChange) => void;
     nowMs?: () => number;
@@ -267,6 +271,20 @@ export function BrowserDetailsSurface(props: Readonly<{
         serverId: props.serverId,
         sessionId: props.pluginBrowserActionSessionId,
     });
+    const [selectedTargetOverride, setSelectedTargetOverride] = React.useState<BrowserTargetChoice | undefined>(undefined);
+    const effectiveEngineOverride = selectedTargetOverride ?? engineOverride;
+    const liveTargetSwitcher = useBrowserTargetSwitcherProps({
+        enabled: props.targetSwitcher === undefined && props.visible !== false && props.active !== false && Boolean(props.machineId),
+        machineId: props.machineId,
+        serverId: props.serverId,
+        sessionId: props.sessionId ?? props.pluginBrowserActionSessionId,
+        browserSessionId,
+        viewId,
+        initialTarget: engineOverride === 'userBrowser' ? 'userBrowser' : 'managed',
+        onSelectTarget: setSelectedTargetOverride,
+        sendDaemonCommand,
+    });
+    const resolvedTargetSwitcher = props.targetSwitcher !== undefined ? props.targetSwitcher : liveTargetSwitcher;
     const mergedProductModels = React.useMemo(() => mergeBrowserSurfaceProductModels(props.productModels, {
         browserRecording: props.browserRecording,
         supplementalDiagnostics: props.supplementalDiagnostics,
@@ -297,7 +315,7 @@ export function BrowserDetailsSurface(props: Readonly<{
         desktopWebViewAvailability?.available === true ? 'desktop-webview-available' : 'desktop-webview-unavailable',
         desktopWebViewAvailability?.disabledReasons.join(',') ?? 'no-native-reason',
         props.allowExternalUrlBrowsing === false ? 'external-disabled' : 'external-enabled',
-        engineOverride ?? 'default-engine',
+        effectiveEngineOverride ?? 'default-engine',
     ].join(':');
     const initialBrowserState = React.useMemo(
         () => createInitialBrowserState({
@@ -312,13 +330,13 @@ export function BrowserDetailsSurface(props: Readonly<{
             platform,
             currentUrl,
             currentUrlExpiresAt,
-            engineOverride,
+            engineOverride: effectiveEngineOverride,
         }),
         [
             browserSessionId,
             currentUrl,
             currentUrlExpiresAt,
-            engineOverride,
+            effectiveEngineOverride,
             browserFeatureDecision,
             browserProfile,
             desktopWebViewAvailability,
@@ -367,6 +385,7 @@ export function BrowserDetailsSurface(props: Readonly<{
             desktopWebViewAvailability={desktopWebViewAvailability}
             allowExternalUrlBrowsing={props.allowExternalUrlBrowsing}
             sendDaemonCommand={sendDaemonCommand}
+            targetSwitcher={resolvedTargetSwitcher}
             subscribeBrowserEvents={productModels?.browserContext?.daemonControl?.subscribeBrowserEvents}
             onViewTargetChange={props.onViewTargetChange}
             onViewStateChange={props.onViewStateChange}
@@ -501,6 +520,7 @@ export function createBrowserViewDetailsSurfaceRenderer(
                     onCloseTab={input.callbacks.closeTab ? () => input.callbacks.closeTab?.(input.tab.key) : undefined}
                     onViewTargetChange={handleViewTargetChange}
                     onViewStateChange={handleViewStateChange}
+                    targetSwitcher={options.targetSwitcher}
                     nowMs={options.nowMs}
                     testID="browser-view-details-surface"
                 />

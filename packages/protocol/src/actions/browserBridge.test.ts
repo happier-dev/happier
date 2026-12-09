@@ -10,8 +10,14 @@ import { ActionSpecSchema, getActionSpec } from './actionSpecs.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { ApprovalProfileV1Schema } from './approvalProfiles.js';
 import { evaluateBrowserBridgeAttachTabCustody } from './browserBridgeActions.js';
+import { getActionRequiredServerFeatureId } from './actionRequiredServerFeature.js';
 import { BrowserSemanticAdapterKindV1Schema } from '../browser/adapters/kinds.js';
 import { BrowserDaemonViewV1Schema, BrowserOpenViewCommandV1Schema } from '../browser/control/v1.js';
+import {
+  BrowserTargetPermissionPolicyV1Schema,
+  DEFAULT_BROWSER_TARGET_PERMISSION_POLICY_V1,
+  evaluateUserBrowserExtensionPolicyV1,
+} from '../browser/policy/v1.js';
 
 describe('browser.bridge.* Action specs and 6-surface parity', () => {
   it('registers userBrowserExtension adapter kind and userBrowser engineOverride additively', () => {
@@ -172,5 +178,30 @@ describe('browser.bridge.* Action specs and 6-surface parity', () => {
         payload: {},
       }).success,
     ).toBe(false);
+  });
+
+  it('defines userBrowserExtension policy (allow | capture_only | deny) on BrowserTargetPermissionPolicyV1 and gates browser.bridge.attachTab on browser.automation', () => {
+    expect(DEFAULT_BROWSER_TARGET_PERMISSION_POLICY_V1.userBrowserExtension).toBe('allow');
+    expect(BrowserTargetPermissionPolicyV1Schema.parse({}).userBrowserExtension).toBe('allow');
+    expect(BrowserTargetPermissionPolicyV1Schema.parse({ userBrowserExtension: 'capture_only' }).userBrowserExtension).toBe('capture_only');
+    expect(BrowserTargetPermissionPolicyV1Schema.parse({ userBrowserExtension: 'deny' }).userBrowserExtension).toBe('deny');
+    expect(BrowserTargetPermissionPolicyV1Schema.safeParse({ userBrowserExtension: 'invalid' }).success).toBe(false);
+
+    expect(evaluateUserBrowserExtensionPolicyV1('allow', 'attach')).toEqual({ allowed: true });
+    expect(evaluateUserBrowserExtensionPolicyV1('allow', 'capture')).toEqual({ allowed: true });
+    expect(evaluateUserBrowserExtensionPolicyV1('capture_only', 'attach')).toMatchObject({ allowed: false, errorCode: 'policy_denied' });
+    expect(evaluateUserBrowserExtensionPolicyV1('capture_only', 'capture')).toEqual({ allowed: true });
+    expect(evaluateUserBrowserExtensionPolicyV1('capture_only', 'status')).toEqual({ allowed: true });
+    expect(evaluateUserBrowserExtensionPolicyV1('capture_only', 'detach')).toEqual({ allowed: true });
+    expect(evaluateUserBrowserExtensionPolicyV1('deny', 'attach')).toMatchObject({ allowed: false, errorCode: 'policy_denied' });
+    expect(evaluateUserBrowserExtensionPolicyV1('deny', 'capture')).toMatchObject({ allowed: false, errorCode: 'policy_denied' });
+    expect(evaluateUserBrowserExtensionPolicyV1('deny', 'status')).toEqual({ allowed: true });
+    expect(evaluateUserBrowserExtensionPolicyV1('deny', 'detach')).toEqual({ allowed: true });
+
+    expect(getActionRequiredServerFeatureId('browser.bridge.attachTab')).toBe('browser.automation');
+    expect(getActionRequiredServerFeatureId('browser.bridge.status')).toBeNull();
+    expect(getActionRequiredServerFeatureId('browser.bridge.detachAll')).toBeNull();
+    expect(getActionRequiredServerFeatureId('browser.bridge.installHost')).toBeNull();
+    expect(getActionRequiredServerFeatureId('browser.bridge.captureToTarget')).toBeNull();
   });
 });

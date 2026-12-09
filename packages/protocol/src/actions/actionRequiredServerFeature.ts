@@ -122,7 +122,7 @@ export function getActionRequiredServerFeatureId(
   if (isRemoteHostActionIdV1(actionId)) return 'remoteHosts.management';
   if ((ACTION_ID_FAMILIES_V1.session_agent_transition as readonly string[]).includes(actionId)) return 'sessions.agentSwitching';
   const presentHumanUi = context?.surface === 'ui' && context.authority === 'present_user';
-  if (browserAutomationActionIds.has(actionId) || (browserNavigationActionIds.has(actionId) && !presentHumanUi)) {
+  if (actionId === 'browser.bridge.attachTab' || browserAutomationActionIds.has(actionId) || (browserNavigationActionIds.has(actionId) && !presentHumanUi)) {
     return 'browser.automation';
   }
   if (actionId === 'artifact.public_link.join') return null;

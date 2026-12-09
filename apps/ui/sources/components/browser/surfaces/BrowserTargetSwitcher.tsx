@@ -6,13 +6,16 @@ import { t } from '@/text';
 
 export type BrowserTargetChoice = 'userBrowser' | 'managed';
 export type BrowserTargetControlOwner = 'agent' | 'human';
+export type BrowserBridgeConnectionStatus = 'connected' | 'disconnected' | 'not_installed' | 'policy_disabled';
 
 export type BrowserTargetSwitcherProps = Readonly<{
     selectedTarget: BrowserTargetChoice;
     extensionConnected: boolean;
+    bridgeStatus?: BrowserBridgeConnectionStatus;
     controlOwner: BrowserTargetControlOwner;
     groupLabel?: string | null;
     onSelectTarget: (target: BrowserTargetChoice) => void;
+    onInstallHost?: () => void;
     onTakeControl?: () => void;
     onHandBack?: () => void;
     testID?: string;
@@ -179,6 +182,28 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                             </Pressable>
                         );
                     })}
+
+                    {props.bridgeStatus !== 'policy_disabled' && !props.extensionConnected && props.onInstallHost ? (
+                        <Pressable
+                            accessibilityRole="button"
+                            onPress={() => {
+                                setMenuOpen(false);
+                                props.onInstallHost?.();
+                            }}
+                            style={[
+                                styles.option,
+                                { borderTopWidth: 1, borderTopColor: theme.colors.divider },
+                            ]}
+                            testID="browser-target-install-host"
+                        >
+                            <Text style={[styles.optionTitle, { color: theme.colors.text.primary }]}>
+                                Install native host
+                            </Text>
+                            <Text style={[styles.optionConsequence, { color: theme.colors.text.secondary }]}>
+                                Connect your signed-in browser extension to this Machine.
+                            </Text>
+                        </Pressable>
+                    ) : null}
 
                     <View
                         style={[styles.footer, { borderTopColor: theme.colors.divider }]}

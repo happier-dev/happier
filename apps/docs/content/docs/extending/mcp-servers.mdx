@@ -225,15 +225,24 @@ happier mcp found --machine <machine-id> --provider codex
 
 Use `happier mcp servers --help` and subcommand help for current arguments and the generated [host Action catalog](/plugins/api/host-actions) for the complete schema reference.
 
+## MCP Events and triggers (0.3 development)
+
+In **unreleased 0.3 development**, Happier includes protocol and Home ingress support for MCP 2026 event delivery:
+
+- **Dual protocol support**: Happier's MCP boundary negotiates both `2025-11-25` and `2026-07-28`, preserving legacy `resources/subscribe` watch flows alongside 2026 discovery and event schemas.
+- **Offline Home webhook ingress**: Home verifies Standard Webhooks signatures on configured MCP webhook endpoints and routes verified deliveries into canonical Automation admission with event-ID deduplication, even while your Machines are offline.
+
+**Current development status:** Daemon-side MCP event catalog discovery, automatic `events/subscribe` registration, and finite-TTL subscription renewal are still being wired into the production daemon and Workflow authoring UI.
+
 ## Happier as an MCP server
 
-Happier can also expose its own control surface to an external MCP client:
+Happier can also expose its own control surface to an external MCP client over local stdio (`happier mcp serve`) or, in unreleased 0.3 development, over the Remote Home `/mcp` endpoint:
 
 ```bash
 happier mcp serve
 ```
 
-See [Happier as an MCP server](/extending/happier-as-mcp-server) for setup.
+See [Happier as an MCP server](/extending/happier-as-mcp-server) for local stdio setup, Remote Home `/mcp` API-token configuration, and OAuth 2.1 + PKCE status.
 
 ## Related
 

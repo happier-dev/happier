@@ -112,6 +112,7 @@ onBrowserStoragePurgeOwnerReady?: (
 extensionBridge?: ExtensionCdpControlTransport;
 extensionBridgeCustodianAccountId?: string;
 onExtensionBridgeCapture?: CreateExtensionBridgeActionHandlerInput['onCaptureAccepted'];
+userBrowserExtensionPolicy?: CreateExtensionBridgeActionHandlerInput['userBrowserExtensionPolicy'];
 processEnv: NodeJS.ProcessEnv;
 }>;
   runtimeActionRouteProviderTarget: Readonly<{
@@ -247,6 +248,9 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         bridge: params.extensionBridge,
         ...(params.extensionBridgeCustodianAccountId
           ? { custodianAccountId: params.extensionBridgeCustodianAccountId }
+          : {}),
+        ...(params.userBrowserExtensionPolicy !== undefined
+          ? { userBrowserExtensionPolicy: params.userBrowserExtensionPolicy }
           : {}),
         ...(extensionBridgeControlAdapter
           ? { adapter: extensionBridgeControlAdapter }

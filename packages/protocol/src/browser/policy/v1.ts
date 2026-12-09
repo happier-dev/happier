@@ -27,6 +27,9 @@ export type BrowserPolicyReasonCodeV1 = z.infer<typeof BrowserPolicyReasonCodeV1
 export const BrowserPermissionActionPolicyV1Schema = z.enum(['deny', 'prompt', 'allow']);
 export type BrowserPermissionActionPolicyV1 = z.infer<typeof BrowserPermissionActionPolicyV1Schema>;
 
+export const BrowserUserBrowserExtensionPolicyV1Schema = z.enum(['allow', 'capture_only', 'deny']);
+export type BrowserUserBrowserExtensionPolicyV1 = z.infer<typeof BrowserUserBrowserExtensionPolicyV1Schema>;
+
 export const BrowserTargetPermissionPolicyV1Schema = z.strictObject({
     downloads: z._default(z.optional(BrowserPermissionActionPolicyV1Schema), 'deny'),
     uploads: z._default(z.optional(BrowserPermissionActionPolicyV1Schema), 'deny'),
@@ -36,6 +39,7 @@ export const BrowserTargetPermissionPolicyV1Schema = z.strictObject({
     fileAccess: z._default(z.optional(BrowserPermissionActionPolicyV1Schema), 'deny'),
     popups: z._default(z.optional(BrowserPermissionActionPolicyV1Schema), 'deny'),
     browserUse: z._default(z.optional(BrowserPermissionActionPolicyV1Schema), 'prompt'),
+    userBrowserExtension: z._default(z.optional(BrowserUserBrowserExtensionPolicyV1Schema), 'allow'),
   });
 export type BrowserTargetPermissionPolicyV1 = z.infer<typeof BrowserTargetPermissionPolicyV1Schema>;
 
@@ -48,7 +52,40 @@ export const DEFAULT_BROWSER_TARGET_PERMISSION_POLICY_V1: BrowserTargetPermissio
   fileAccess: 'deny',
   popups: 'deny',
   browserUse: 'prompt',
+  userBrowserExtension: 'allow',
 };
+
+export type BrowserExtensionPolicyOperationV1 = 'attach' | 'capture' | 'status' | 'detach';
+
+export type BrowserExtensionPolicyDecisionV1 = Readonly<
+  | { allowed: true }
+  | { allowed: false; errorCode: 'policy_denied'; message: string }
+>;
+
+export function evaluateUserBrowserExtensionPolicyV1(
+  policy: BrowserUserBrowserExtensionPolicyV1 | undefined,
+  operation: BrowserExtensionPolicyOperationV1,
+): BrowserExtensionPolicyDecisionV1 {
+  if (operation === 'status' || operation === 'detach') {
+    return { allowed: true };
+  }
+  const effective = policy ?? DEFAULT_BROWSER_TARGET_PERMISSION_POLICY_V1.userBrowserExtension;
+  if (effective === 'deny') {
+    return {
+      allowed: false,
+      errorCode: 'policy_denied',
+      message: 'User browser extension access is denied by policy.',
+    };
+  }
+  if (effective === 'capture_only' && operation === 'attach') {
+    return {
+      allowed: false,
+      errorCode: 'policy_denied',
+      message: 'User browser extension policy allows capture only; tab attachment is disabled.',
+    };
+  }
+  return { allowed: true };
+}
 
 export const BrowserOriginSecurityLevelV1Schema = z.enum([
   'unknown',
