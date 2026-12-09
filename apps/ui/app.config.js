@@ -647,6 +647,7 @@ const baseExpoConfig = {
         updates: updatesConfig,
         ...(devClientSilentLaunch === true ? { developmentClient: { silentLaunch: true } } : {}),
         experiments: {
+            chunking: { mode: "granular" },
             typedRoutes: true
         },
         extra: {

@@ -75,6 +75,10 @@ async function main() {
         },
       );
 
+      await execOrThrow(process.execPath, [
+        'apps/ui/scripts/perf/measureWebEntry.mjs', `--from-export=${distDir}`, '--verify-async-chunks',
+      ], { cwd: repoRoot });
+
       // Lane 06 A8: the browser Iroh SharedWorker and the generated wasm-bindgen
       // boundary are staged into THIS build's web output, after the export
       // produced it. They are never staged into a source tree the export copies:

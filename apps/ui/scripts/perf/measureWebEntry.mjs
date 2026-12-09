@@ -14,6 +14,7 @@ import { getDefaultAutostartPaths } from '../../../stack/scripts/utils/paths/pat
 import { SOURCE_WEB_EXPORT_ADMISSION_CLASS } from '../../../stack/scripts/utils/dev_targets/remote_commands.mjs';
 import { readWebBootFiles } from '../../../stack/scripts/perf/regression.mjs';
 import { withBuildInputDependencies, withSingleTrailingBuildPass } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
+import { verifyWebChunkCost } from './webChunkCost.mjs';
 
 // Use Expo's real export driver and Metro's own source-map consumer. This is
 // measurement tooling: it changes neither app imports nor bundler chunk policy.
@@ -26,6 +27,7 @@ const fromExport = process.argv.find(argument => argument.startsWith('--from-exp
 const exportWorkerDir = process.argv.find(argument => argument.startsWith('--export-worker='))?.slice('--export-worker='.length);
 const verifyNoSyncEngine = process.argv.includes('--verify-no-sync-engine');
 const verifyNoDemo = process.argv.includes('--verify-no-demo');
+const verifyAsyncChunks = process.argv.includes('--verify-async-chunks');
 const nativeExport = process.argv.find(argument => argument.startsWith('--native-from-export='))?.slice('--native-from-export='.length);
 const nativeOnly = Boolean(nativeExport && !fromExport && !exportWorkerDir);
 const outputDir = fromExport ? dirname(resolve(fromExport)) : exportWorkerDir ? resolve(exportWorkerDir)
@@ -121,6 +123,12 @@ if (verifyNoSyncEngine) {
         label: 'Demo bundles must exclude the concrete Sync engine',
     });
     console.log(JSON.stringify({ demoBuildChunks, syncEngineBytes: 0 }));
+    process.exit(0);
+}
+
+if (verifyAsyncChunks) {
+    assert.ok(webOutputDir, '--verify-async-chunks requires a web export');
+    console.log(JSON.stringify({ webChunkCost: await verifyWebChunkCost(webOutputDir) }));
     process.exit(0);
 }
 
