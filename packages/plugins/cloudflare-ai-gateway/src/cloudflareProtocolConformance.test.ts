@@ -56,6 +56,33 @@ it.each(['openai-chat', 'openai-responses', 'anthropic'] as const)('uses the acc
   expect(transport?.additionalCredentials ?? []).toEqual([]);
 });
 
+it.each([
+  ['openai-chat', OPENCODE_MANIFEST],
+  ['openai-responses', CODEX_MANIFEST],
+  ['anthropic', CLAUDE_MANIFEST],
+] as const)('offers Cloudflare Auto Router controls on the account %s route', (protocol, manifest) => {
+  const providerId = protocol === 'openai-chat' ? 'cloudflare-ai-gateway' : 'cloudflare-ai-gateway-account';
+  const provider = ProviderContributionV1Schema.parse(CLOUDFLARE_MANIFEST.contributes.providers.find(row => row.id === providerId));
+  const endpoint = provider.endpointTemplates.find(row => row.protocol === protocol);
+  const target = manifest.contributes.agents[0]!;
+  if (!endpoint || !target.providerRequirements) throw new Error('Expected the Agent and account wire family');
+
+  const alias = { id: 'cloudflare/auto', name: 'Cloudflare Auto Router' };
+  const { result } = resolveProviderBindingCompatibilityWithFingerprintV1({
+    agentTargetKey: `agent:${manifest.id}/${target.id}`,
+    agent: target.providerRequirements,
+    adapterVersion: 1,
+    endpoints: [endpoint],
+    credential: provider.credential,
+    model: alias,
+  });
+  expect(result).toMatchObject({ status: 'experimental', selectedProtocol: protocol });
+  expect(endpoint.publicHeaderHints).toHaveProperty('cf-aig-allowed-models');
+  expect(endpoint.publicHeaderHints).toHaveProperty('cf-aig-allowed-providers');
+  expect(endpoint.publicHeaderHints).toHaveProperty('cf-aig-no-session-affinity');
+  expect(endpoint.publicHeaders).not.toHaveProperty('cf-aig-no-session-affinity');
+});
+
 it('admits published Cloudflare dynamic routes only on the account Chat wire', () => {
   const model = { id: 'dynamic/support', name: 'Support route' };
   const account = ProviderContributionV1Schema.parse(CLOUDFLARE_MANIFEST.contributes.providers.find(row => row.id === 'cloudflare-ai-gateway-account'));

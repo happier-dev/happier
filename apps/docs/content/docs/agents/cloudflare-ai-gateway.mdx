@@ -120,6 +120,12 @@ Billing settings before a test turn. Happier applies the existing default
 prepaid-billing restriction to this connection. The gateway decides which
 underlying model runs. [Cloudflare Auto Router](https://developers.cloudflare.com/ai-gateway/features/routing/auto-router/)
 
+On an account connection, you can also enter `cloudflare/auto` as a manual
+model for Chat Completions, Responses, or Messages. Set `cf-aig-gateway-id`
+and use the account token with Workers AI Read permission. These routes
+offer the same optional model, provider, and affinity controls in their
+connection headers. [Cloudflare account REST API](https://developers.cloudflare.com/ai-gateway/usage/rest-api/)
+
 ## Connect Kilo through OpenRouter
 
 1. In **Settings → Providers**, choose **Cloudflare AI Gateway (OpenRouter)** and add a connection.

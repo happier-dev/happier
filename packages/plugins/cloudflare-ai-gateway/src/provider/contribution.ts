@@ -11,6 +11,11 @@ const publicHeaderHints = {
   'cf-aig-no-wholesale': 'True prevents third-party prepaid credit fallback.',
   'cf-aig-skip-cache': 'True bypasses response caching; upstream prompt caching is separate.',
 };
+const autoRouterHeaderHints = {
+  'cf-aig-allowed-models': 'Limit routing to comma-separated model IDs or patterns.',
+  'cf-aig-allowed-providers': 'Limit routing to comma-separated provider IDs.',
+  'cf-aig-no-session-affinity': 'True selects a model for each request instead of pinning one for the turn.',
+};
 const accountAddress = {
   origin: 'https://api.cloudflare.com',
   pathSegments: ['client', 'v4', 'accounts', null, 'ai', 'v1'],
@@ -20,8 +25,8 @@ const accountGatewayHeaders = {
   publicHeaders,
   publicHeaderHints: {
     ...publicHeaderHints,
+    ...autoRouterHeaderHints,
     'cf-aig-gateway-id': 'Select the Cloudflare gateway for account requests.',
-    'cf-aig-allowed-providers': 'Limit routing to comma-separated provider IDs.',
     'cf-aig-provider-order': 'Try these comma-separated provider IDs first, in order.',
     'cf-aig-provider-sort': 'Set to price to try remaining providers from lowest to highest token price.',
   },
@@ -181,9 +186,7 @@ export const CLOUDFLARE_AI_GATEWAY_AUTO_ROUTER_CONTRIBUTION = {
     publicHeaders,
     publicHeaderHints: {
       ...publicHeaderHints,
-      'cf-aig-allowed-models': 'Limit routing to comma-separated model IDs or patterns.',
-      'cf-aig-allowed-providers': 'Limit routing to comma-separated provider slugs.',
-      'cf-aig-no-session-affinity': 'True disables affinity for this connection.',
+      ...autoRouterHeaderHints,
     },
     capabilities: {
       streaming: 'supported',
