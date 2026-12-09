@@ -3,8 +3,9 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { installPopoverCommonModuleMocks } from './popoverTestHelpers';
+
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
 const viewport = vi.hoisted(() => ({ width: 1440, height: 1000 }));
 const dimensionSubscriptions = vi.hoisted(() => new Set<() => void>());
@@ -23,6 +24,7 @@ installPopoverCommonModuleMocks({
     }),
 });
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+const { motionTokens } = await import('@/components/ui/motion/motionTokens');
 const { Popover } = await import('./Popover');
 const { FloatingOverlaySheetContext } = await import('@/components/ui/overlays/FloatingOverlay');
 const { View } = await import('react-native');
@@ -93,6 +95,58 @@ describe('Popover content across its anchored and sheet presentations', () => {
             container.remove(); anchor.remove();
         }
         expect(dimensionSubscriptions.size).toBe(0);
+    });
+
+    it.each([false, true])('keeps the filter options through selection and Escape (Still: %s)', async (still) => {
+        vi.useFakeTimers();
+        setReducedMotionPreferenceOverride(still);
+        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 200, 160, 40));
+        const container = document.createElement('div');
+        document.body.append(container);
+        const root = createRoot(container);
+        const { SelectionListFilterChip } = await import('@/components/ui/selectionList/SelectionListFilterChips');
+        const selected = vi.fn();
+        const optionReads = vi.fn(() => 'First result');
+        function Harness() {
+            const [open, setOpen] = React.useState(false);
+            const [round, setRound] = React.useState(0);
+            const options = open ? [{
+                id: 'value',
+                get label() { return round === 0 ? optionReads() : 'Fresh result'; },
+            }] : [{ id: 'closed', label: 'Closed data' }];
+            return <SelectionListFilterChip filter={{ id: 'retained-chip', label: 'Filter', open,
+                options, onOpenChange: (next) => {
+                    setOpen(next);
+                    if (!next) setRound(1);
+                }, onChange: selected }} />;
+        }
+        const trigger = () => document.querySelector<HTMLElement>('[data-testid="selection-list-filter:retained-chip"]')!;
+        const row = () => document.querySelector<HTMLElement>('[data-testid="selection-list-filter:retained-chip:value"]');
+        const settle = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(400); }); };
+        try {
+            await act(async () => { root.render(<Harness />); });
+            expect(row()).toBeNull();
+            expect(optionReads).not.toHaveBeenCalled();
+            for (const close of ['selection', 'escape'] as const) {
+                await act(async () => { trigger().focus(); trigger().click(); });
+                await settle();
+                const opened = row();
+                expect(opened?.textContent).toContain(close === 'selection' ? 'First result' : 'Fresh result');
+                await act(async () => {
+                    if (close === 'selection') opened?.click();
+                    else document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+                });
+                expect(trigger().getAttribute('aria-expanded')).toBe('false');
+                if (!still) expect(row()).toBe(opened);
+                await settle();
+                expect(row()).toBeNull();
+                expect(document.activeElement).toBe(trigger());
+            }
+            expect(selected).toHaveBeenCalledExactlyOnceWith('value');
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+        }
     });
 
     it('retains a pushed web body through its phone step exit, then releases its presentation', async () => {

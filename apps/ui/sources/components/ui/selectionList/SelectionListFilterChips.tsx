@@ -75,23 +75,6 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
     const toggledOn = toggleable && filter.selected === true;
     const testID = filter.testID ?? `selection-list-filter:${filter.id}`;
 
-    const optionsStep = React.useMemo<SelectionListStep | null>(() => open && canOpen && filter.options && !filter.renderPopoverContent ? {
-        id: `filter:${filter.id}`,
-        sections: [{
-            kind: 'static',
-            id: `filter:${filter.id}:options`,
-            resultHint: filter.resultHint,
-            options: filter.options.map((option) => ({
-                id: option.id,
-                label: option.label,
-                ...(option.subtitle ? { subtitle: option.subtitle } : {}),
-                ...(option.icon ? { icon: option.icon } : {}),
-                ...(option.accessory ? { rightAccessory: option.accessory } : {}),
-                ...(option.disabled ? { disabled: true } : {}),
-                testID: `${testID}:${option.id}`,
-            })),
-        }],
-    } : null, [canOpen, filter.id, filter.options, filter.renderPopoverContent, filter.resultHint, open, testID]);
     const { onChange } = filter;
     const multiple = filter.selectedIds !== undefined;
     const handleSelect = React.useCallback((id: string, _option: SelectionListOption, context?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => {
@@ -220,28 +203,71 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
                     <FloatingOverlay maxHeight={maxHeight} surfaceChrome="theme" scrollEnabled={false}>
                         {filter.renderPopoverContent
                             ? filter.renderPopoverContent({ close: closeFromUi, maxHeight })
-                            : optionsStep ? (
-                                <SelectionList
-                                    currentUiContextCommandScope={commandScope ? `${commandScope}.list` : undefined}
-                                    currentUiContextForegroundOverlay
-                                    testID={`${testID}.list`}
-                                    rootStep={optionsStep}
-                                    {...(filter.selectedIds
-                                        ? { selection: { kind: 'multiple' as const, selectedIds: filter.selectedIds } }
-                                        : { selectedOptionId: filter.selectedId ?? null })}
-                                    onSelect={handleSelect}
-                                    onRequestClose={closeFromUi}
-                                    listAccessibilityLabel={filter.label}
-                                    maxHeight={maxHeight}
-                                    disableTransitions
-                                />
-                            ) : null}
+                            : <FilterChipOptions
+                                open={open && canOpen}
+                                filter={filter}
+                                testID={testID}
+                                maxHeight={maxHeight}
+                                commandScope={commandScope}
+                                onSelect={handleSelect}
+                                onClose={closeFromUi}
+                            />}
                     </FloatingOverlay>
                 )}
             </Popover>
         </>
     );
 });
+
+/** Popover mounts this only for presentation and retains it through the exit. */
+function FilterChipOptions({
+    open, filter: currentFilter, testID, maxHeight, commandScope, onSelect, onClose,
+}: Readonly<{
+    open: boolean;
+    filter: SelectionListFilter;
+    testID: string;
+    maxHeight: number;
+    commandScope: string | undefined;
+    onSelect: NonNullable<React.ComponentProps<typeof SelectionList>['onSelect']>;
+    onClose(context?: ActionExecutorContext): void;
+}>) {
+    const [lastOpenFilter, setLastOpenFilter] = React.useState(currentFilter);
+    if (open && lastOpenFilter !== currentFilter) setLastOpenFilter(currentFilter);
+    const filter = open ? currentFilter : lastOpenFilter;
+    const optionsStep = React.useMemo<SelectionListStep>(() => ({
+        id: `filter:${filter.id}`,
+        sections: [{
+            kind: 'static',
+            id: `filter:${filter.id}:options`,
+            resultHint: filter.resultHint,
+            options: (filter.options ?? []).map((option) => ({
+                id: option.id,
+                label: option.label,
+                ...(option.subtitle ? { subtitle: option.subtitle } : {}),
+                ...(option.icon ? { icon: option.icon } : {}),
+                ...(option.accessory ? { rightAccessory: option.accessory } : {}),
+                ...(option.disabled ? { disabled: true } : {}),
+                testID: `${testID}:${option.id}`,
+            })),
+        }],
+    }), [filter.id, filter.options, filter.resultHint, testID]);
+    return (
+        <SelectionList
+            currentUiContextCommandScope={open && commandScope ? `${commandScope}.list` : undefined}
+            currentUiContextForegroundOverlay
+            testID={`${testID}.list`}
+            rootStep={optionsStep}
+            {...(filter.selectedIds
+                ? { selection: { kind: 'multiple' as const, selectedIds: filter.selectedIds } }
+                : { selectedOptionId: filter.selectedId ?? null })}
+            onSelect={onSelect}
+            onRequestClose={onClose}
+            listAccessibilityLabel={filter.label}
+            maxHeight={maxHeight}
+            disableTransitions
+        />
+    );
+}
 
 /**
  * A list's filter chips, beside the field (`placement="inline"`) or on a row of their own beneath it

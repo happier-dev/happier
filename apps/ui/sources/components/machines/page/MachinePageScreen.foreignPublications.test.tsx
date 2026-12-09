@@ -16,12 +16,21 @@ const probe = vi.hoisted(() => ({
     settingsCommits: 0,
     exactPresenceObservers: 0,
     replacementCaptionReaders: 0,
+    replacementCandidateEvaluations: 0,
     params: { id: 'page-machine', serverId: 'srv_machine_foreign', tab: 'overview' },
 }));
 vi.mock('@/sync/store/hooks', async importOriginal => {
     const actual = await importOriginal<typeof import('@/sync/store/hooks')>();
     return {
         ...actual,
+        useMachineListForServerSelection: ((serverId, select, demand) => {
+            const replacement = /useMachineReplacementActions/.test(new Error().stack ?? '');
+            const counted = React.useCallback<typeof select>(machines => {
+                if (replacement && machines.length > 0) probe.replacementCandidateEvaluations++;
+                return select(machines);
+            }, [replacement, select]);
+            return actual.useMachineListForServerSelection(serverId, counted, demand);
+        }) satisfies typeof actual.useMachineListForServerSelection,
         useServerScopedMachineLabel: (...args: Parameters<typeof actual.useServerScopedMachineLabel>) => {
             const caption = args[0] === probe.params.serverId && args[1] === 'new-machine';
             React.useEffect(() => {
@@ -115,6 +124,23 @@ it('gives an already-replaced Machine one caption reader on Settings', async () 
     await vi.waitFor(() => expect(screen.findHostByTestId('machine-replacement-repair-undo')).not.toBeNull());
     expect(screen.getTextContent()).toContain('Replacement desk');
     expect(probe.replacementCaptionReaders).toBe(1);
+
+    const publish = async (rows: readonly Machine[]) => {
+        await act(async () => publishMachineInventoryForTest({ serverId, accountId }, [...rows]));
+    };
+    probe.replacementCandidateEvaluations = 0;
+    const added = createMachineFixture({ id: 'later-machine', isShared: false });
+    await publish([old, next, added]);
+    expect.soft(probe.replacementCandidateEvaluations, 'header and Settings Undo ignore launch-list changes').toBe(0);
+    expect(screen.findHostByTestId('machine-replacement-repair-undo')).not.toBeNull();
+
+    const cleared = { ...old, replacedByMachineId: null };
+    await publish([cleared]);
+    expect(screen.findHostByTestId('machine-replacement-repair-undo')).toBeNull();
+    expect(screen.findHostByTestId('machine-replacement-repair-open')).toBeNull();
+    await publish([cleared, added]);
+    expect(screen.findHostByTestId('machine-replacement-repair-open')).not.toBeNull();
+    expect(probe.replacementCandidateEvaluations).toBeGreaterThan(0);
 });
 
 it('shares one exact presence observer across the wide header, tab counts, and Settings body', async () => {

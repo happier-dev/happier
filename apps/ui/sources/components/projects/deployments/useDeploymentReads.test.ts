@@ -7,7 +7,7 @@ import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { createRenderCommitCounter, useRenderCommitCounter } from '@/dev/testkit/performance/counts';
-import { useEnvironmentRollbackMenu, useDeploymentAttemptHistory, useDeploymentCollection, useDeploymentEnvironment, useDeploymentEnvironmentDomains, useDeploymentHistory, useDeploymentReceipt, useSessionDeploymentChip } from './useDeploymentReads';
+import { useEnvironmentRollbackMenu, useDeploymentAttemptHistory, useDeploymentCollection, useDeploymentEnvironment, useDeploymentEnvironmentDomains, useDeploymentEnvironmentTitles, useDeploymentHistory, useDeploymentReceipt, useSessionDeploymentChip } from './useDeploymentReads';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { useSessionActionOperations } from '@/sync/domains/actionOperations/useActionOperations';
 import { projectDeploymentHealthAggregateV1, type DeploymentHealthServicesObservationV1 } from '@happier-dev/deployments';
@@ -56,6 +56,44 @@ function createBoundary() {
     };
     return { transport, row, receipt, detail, get reads() { return reads; } };
 }
+
+it('holds admitted overlapping titles while an exact window loads and drops names on partial or refused reads', async () => {
+    const boundary = createBoundary();
+    const first = { environment: { ...boundary.row, id: 'a' }, title: 'Private A' };
+    const shared = { environment: { ...boundary.row, id: 'b' }, title: 'Previously admitted B' };
+    const redacted = { environment: { ...shared.environment, contentRedacted: true as const }, title: 'Shared environment' };
+    const next = createDeferred<Awaited<ReturnType<DeploymentReadTransportV1['listEnvironments']>>>();
+    const vectors: (readonly string[])[] = [];
+    const controller = createDeploymentReadControllerV1({ scope, transport: { ...boundary.transport,
+        listEnvironments: async (_scope, query) => {
+            const ids = query.environmentIds ?? [];
+            vectors.push(ids);
+            if (ids.includes('c')) return next.promise;
+            if (ids.includes('d')) return { ok: false, failure: { code: 'deployment_access_denied', retryable: false } };
+            return { ok: true, value: { items: [first, shared], nextCursor: null } };
+        },
+    } });
+    const read = await renderHook(({ ids }: { ids: readonly string[] }) => useDeploymentEnvironmentTitles(controller, ids, shown),
+        { initialProps: { ids: ['a', 'b'] } });
+    try {
+        await flushHookEffects();
+        expect([...read.getCurrent()]).toEqual([['a', 'Private A'], ['b', 'Previously admitted B']]);
+        await read.rerender({ ids: ['b', 'c'] });
+        expect([...read.getCurrent()]).toEqual([['b', 'Previously admitted B']]);
+        next.resolve({ ok: true, value: { items: [redacted], nextCursor: null, coverage: 'partial' } });
+        await flushHookEffects();
+        expect([...read.getCurrent()]).toEqual([['b', 'Shared environment']]);
+        await read.rerender({ ids: ['b', 'd'] });
+        await flushHookEffects();
+        expect([...read.getCurrent()]).toEqual([]);
+        await read.rerender({ ids: ['b', 'a'] });
+        await flushHookEffects();
+        expect([...read.getCurrent()]).toEqual([['a', 'Private A'], ['b', 'Previously admitted B']]);
+        expect(vectors).toEqual([['a', 'b'], ['b', 'c'], ['b', 'd']]);
+        await act(async () => controller.retire());
+        expect([...read.getCurrent()]).toEqual([]);
+    } finally { await read.unmount(); controller.retire(); }
+});
 
 describe('deployment React demand', () => {
     it('opens no health watch for a historical Receipt and follows the serving pointer as it changes', async () => {

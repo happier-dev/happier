@@ -619,7 +619,7 @@ export function useMachineReplacementActions(target: MachinePageTarget, accountS
     const [replacingMachineId, setReplacingMachineId] = React.useState<string | null>(null);
     const [isClearingReplacement, setIsClearingReplacement] = React.useState(false);
     const replacedById = machine?.replacedByMachineId;
-    const hasCandidates = useMachineListForServerSelection(target.serverId, React.useCallback(
+    const hasCandidates = useMachineListForServerSelection(replacedById ? null : target.serverId, React.useCallback(
         (machines: readonly Machine[]) => Boolean(machineId) && machines.some((candidate) => isReplacementCandidate(candidate, machineId)),
         [machineId]));
 

@@ -2840,7 +2840,7 @@ export function useActiveMachineFacts(enabled = true, presented = true): Machine
  * `select` must be stable and return a value comparable with `Object.is`; it reruns only when the list changes.
  * Field demand uses caller-held membership and the exact Machine field owner, so unrelated publications do no selection work.
  */
-export function useMachineListForServerSelection<T>(serverId: string, select: (machines: readonly Machine[]) => T,
+export function useMachineListForServerSelection<T>(serverId: string | null, select: (machines: readonly Machine[]) => T,
   demand?: Readonly<{ machineIds: readonly string[]; fields: readonly {
     [Section in keyof MachineFieldContent]: Readonly<{ section: Section; field: keyof MachineFieldContent[Section] }>
   }[keyof MachineFieldContent][] }>,
@@ -2854,7 +2854,8 @@ export function useMachineListForServerSelection<T>(serverId: string, select: (m
       // including incidental renders caused by a sibling inventory subscription.
       if (demand && last && !refresh) return last.value;
       // Demanded fields can include the resource channel the launch list holds back, so they read the raw rows.
-      const list = demand ? readMachineListForServer(state, serverId) : owner.home(state, serverId, 'launch');
+      const list = serverId === null ? null
+        : demand ? readMachineListForServer(state, serverId) : owner.home(state, serverId, 'launch');
       if (last?.list === list) return last.value;
       last = { list, value: select((demand ? selectVisibleMachines(list) : list) ?? emptyArray as Machine[]) };
       return last.value;
@@ -2862,6 +2863,7 @@ export function useMachineListForServerSelection<T>(serverId: string, select: (m
   }, [demand, owner, select, serverId]);
   const getSnapshot = React.useCallback(() => selector(store.getState()), [selector, store]);
   const subscribe = React.useCallback((listener: () => void) => {
+    if (serverId === null) return () => {};
     if (!demand) return store.subscribe(listener, { machineListByServerId: true });
     const refresh = () => { selector(store.getState(), true); listener(); };
     const stop = subscribeMachineFields(store, { ...demand, serverId }, refresh);

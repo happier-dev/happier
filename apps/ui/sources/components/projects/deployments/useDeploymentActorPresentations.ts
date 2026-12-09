@@ -6,12 +6,12 @@ import { useDiscussionParticipantProfiles } from '@/components/discussions/useDi
 import { resolveAccountActorPresentation, resolveUnknownAccountActorName } from '@/sync/domains/account/accountActorPresentation';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
 import { refreshWorkflowRunsByIds } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { readAutomationDefinitionDisplaysByIds } from '@/sync/engine/automations/syncAutomations';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
+import { buildSessionListReachabilityRenderableKey, useSessionListRowRenderablesForItems } from '@/sync/store/hooks';
 
 export type DeploymentActorPresentation = Readonly<{
     actorKind: ActionActorV1['actorKind'] | null;
@@ -35,28 +35,32 @@ export function useDeploymentActorPresentations(input: Readonly<{
         () => accountLifetime?.isCurrent() === true && areServerAccountScopesEqual(accountLifetime.scope, scope),
         () => false);
     const active = input.active && isCurrent;
-    const accountIds = active ? actors.flatMap(actor => actor?.actorKind === 'person' ? [actor.accountId]
+    const accountIds = React.useMemo(() => active ? actors.flatMap(actor => actor?.actorKind === 'person' ? [actor.accountId]
         : actor?.onBehalfOf && areServerProfileIdentifiersEquivalent(actor.onBehalfOf.serverId, scope.serverId)
-            ? [actor.onBehalfOf.accountId] : []) : [];
+            ? [actor.onBehalfOf.accountId] : []) : [], [active, actors, scope.serverId]);
     const people = useDiscussionParticipantProfiles({ scope, roster: null, accountIds,
         enabled: active && accountIds.length > 0, accountLifetime });
 
-    const sessionIdsKey = JSON.stringify(active ? [...new Set(actors.flatMap(actor => actor?.actorKind === 'agent' ? [actor.sessionId] : []))].sort() : []);
+    const sessionIdsKey = React.useMemo(() => JSON.stringify(active
+        ? [...new Set(actors.flatMap(actor => actor?.actorKind === 'agent' ? [actor.sessionId] : []))].sort() : []), [active, actors]);
     const sessionIds = React.useMemo<readonly string[]>(() => JSON.parse(sessionIdsKey), [sessionIdsKey]);
     const addresses = React.useMemo(() => sessionIds.map(sessionId => ({ serverId: scope.serverId, sessionId })), [sessionIds, scope.serverId]);
     useSessionContentDemand(addresses, { tag: 'deployment-actor-presentations', hydrate: 'unsettled',
         contentDemand: 'list-display', active });
-    const targets = useStorage(useShallow(state => sessionIds.map(sessionId =>
-        readSessionListRowForServerId(state.sessionListRowsByServerId, scope.serverId, sessionId)?.agentTargetKey ?? null)));
-    const namesBySessionId = React.useMemo(() => new Map(sessionIds.map((sessionId, index) => {
-        const target = targets[index];
+    const sessionItems = React.useMemo(() => addresses.map(address => ({ type: 'session' as const, ...address })), [addresses]);
+    const rows = useSessionListRowRenderablesForItems(sessionItems);
+    const namesBySessionId = React.useMemo(() => new Map(addresses.map(({ serverId, sessionId }) => {
+        const key = buildSessionListReachabilityRenderableKey(serverId, sessionId);
+        const target = key === null ? null : rows.get(key)?.agentTargetKey;
         return [sessionId, target ? resolveAgentCatalogTitle(target) : null] as const;
-    })), [sessionIds, targets]);
+    })), [addresses, rows]);
 
-    const runIdsKey = JSON.stringify(active ? [...new Set(actors.flatMap(actor => actor?.actorKind === 'workflow' ? [actor.runId] : []))].sort() : []);
+    const runIdsKey = React.useMemo(() => JSON.stringify(active
+        ? [...new Set(actors.flatMap(actor => actor?.actorKind === 'workflow' ? [actor.runId] : []))].sort() : []), [active, actors]);
     const runIds = React.useMemo<readonly string[]>(() => JSON.parse(runIdsKey), [runIdsKey]);
-    const automationReferencesKey = JSON.stringify(active ? actors.flatMap(actor => actor?.actorKind === 'workflow' && actor.automationId
-        ? [[actor.runId, actor.automationId]] : []).sort() : []);
+    const automationReferencesKey = React.useMemo(() => JSON.stringify(active
+        ? actors.flatMap(actor => actor?.actorKind === 'workflow' && actor.automationId
+            ? [[actor.runId, actor.automationId]] : []).sort() : []), [active, actors]);
     const automationReferences = React.useMemo<readonly (readonly [string, string])[]>(() => JSON.parse(automationReferencesKey), [automationReferencesKey]);
     const automationIds = React.useMemo(() => [...new Set(automationReferences.map(([, automationId]) => automationId))], [automationReferences]);
     const [automationDisplayRead, setAutomationDisplayRead] = React.useState<Readonly<{
@@ -66,19 +70,21 @@ export function useDeploymentActorPresentations(input: Readonly<{
     // A raw direct detail can retain its server-readable placeholder name.
     // Store pushes invalidate the display observation; only the opener supplies names.
     const automationDisplaySignals = useStorage(useShallow(state => {
+        if (automationIds.length === 0) return [];
         const inScope = Boolean(state.profileScope && areServerAccountScopesEqual(state.profileScope, scope));
         return automationIds.flatMap(automationId => {
             const definition = inScope ? state.automations[automationId] : null;
             return definition ? [definition.templateVersion, definition.name] : [null, null];
         });
-    }));
+    }), { automations: automationIds, ...(automationIds.length > 0 ? { profileScope: true } : {}) });
     const namesByAutomationId = React.useMemo(() => new Map(active && automationDisplayRead?.lifetime === accountLifetime
         ? automationDisplayRead.names.map(value => [value.automationId, value.displayName] as const) : []),
     [active, accountLifetime, automationDisplayRead]);
-    const runTitles = useStorage(useShallow(state => runIds.map(runId => {
-        const metadata = state.workflowRunsById[workflowRunStoreKey(runId, scope)]?.metadata;
+    const runKeys = React.useMemo(() => runIds.map(runId => workflowRunStoreKey(runId, scope)), [runIds, scope]);
+    const runTitles = useStorage(useShallow(state => runKeys.map(key => {
+        const metadata = state.workflowRunsById[key]?.metadata;
         return metadata?.kind === 'available' ? metadata.value.title : null;
-    })));
+    })), { workflowRunsById: runKeys });
     const namesByRunId = React.useMemo(() => new Map(runIds.map((runId, index) => [runId, runTitles[index] ?? null] as const)), [runIds, runTitles]);
     React.useEffect(() => {
         if (!active || !accountLifetime || runIds.length === 0) return;

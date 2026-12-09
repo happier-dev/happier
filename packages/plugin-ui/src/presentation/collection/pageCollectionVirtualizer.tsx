@@ -21,7 +21,7 @@ import { placementHeightAt, placementOffsetAt, useCellPlacement, type CellPlacem
 export type PageCollectionGeometry = Readonly<{
   rowHeight(key: string): number; headerHeight: number; width: number | null; defaultRowHeight: number;
   rowGapPx?: number;
-  /** Independently tabbable controls in a flat row sequence. */
+  /** Independently tabbable controls in authored rows, with optional decorative headings. */
   rowTabOrder?: boolean;
   /** A flat sequence read down the lead column, then down the trailing column. */
   orderedColumns?: Readonly<{ gap: number; minColumnWidth: number; stackedGap: number }>;
@@ -420,12 +420,18 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
   }, [handle, request.onHandle]);
 
   // A group of authored row controls uses the page's Tab order, outside List's roving focus owner.
-  const flatRowTabs = geometry.rowTabOrder === true && request.kind === 'flat'
-    && request.renderRows === undefined && geometry.directory === undefined;
-  const rowTabs = orderedColumns !== undefined || flatRowTabs;
+  const authoredRowTabs = geometry.rowTabOrder === true && geometry.directory === undefined
+    && (request.kind === 'flat' ? request.renderRows === undefined : request.renderSectionRows === undefined);
+  const rowTabs = orderedColumns !== undefined || authoredRowTabs;
+  const sectionTabOrder = useMemo(() => {
+    if (!authoredRowTabs || request.kind !== 'sections') return null;
+    const keys = [...cellIndex.cellOfKey.keys()];
+    return { keys, index: new Map(keys.map((key, index) => [key, index])) };
+  }, [authoredRowTabs, cellIndex, request.kind]);
   const orderedTab = useOrderedCollectionTab({
-    active: rowTabs && cells.length > 0 && presented, root, index: cellIndex.cellOfKey,
-    keyAt: at => cells[at]?.keys[0], reveal: positionRow,
+    active: rowTabs && cells.length > 0 && presented, root,
+    index: sectionTabOrder?.index ?? cellIndex.cellOfKey,
+    keyAt: at => sectionTabOrder ? sectionTabOrder.keys[at] : cells[at]?.keys[0], reveal: positionRow,
   });
 
   const flatDirectory = request.kind === 'flat' && request.renderRows === undefined && geometry.directory?.flatItems === true
@@ -468,11 +474,14 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
     retainedKeys?.forEach(pin);
     // Browser Tab enters at the logical endpoints, even after an independent scroll.
     if (Platform.OS === 'web' && rowTabs && cells.length > 0) {
-      pin(cells[0]!.keys[0]!);
-      pin(cells[cells.length - 1]!.keys[0]!);
+      const keys = sectionTabOrder?.keys;
+      const firstKey = keys ? keys[0] : cells[0]?.keys[0];
+      const lastKey = keys ? keys[keys.length - 1] : cells[cells.length - 1]?.keys[0];
+      if (firstKey !== undefined) pin(firstKey);
+      if (lastKey !== undefined) pin(lastKey);
     }
     return pinned;
-  }, [cellIndex, cells, outsideWindow, retainedKeys, rowTabs]);
+  }, [cellIndex, cells, outsideWindow, retainedKeys, rowTabs, sectionTabOrder]);
   // Moving focus within the window does not change the physically drawn cells.
   const readInteractionPin = (key: string | null) => {
     const at = key === null ? undefined : cellIndex.cellOfKey.get(key);
@@ -508,13 +517,13 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
     const renderCell = (at: number) => {
       const cell = cells[at]!;
       return (
-      <View key={cell.key} {...(rowTabs ? { dataSet: { collectionRow: cell.key } } : undefined)}
+      <View key={cell.key} {...(rowTabs ? { dataSet: cell.header ? { collectionHeading: true } : { collectionRow: cell.keys[0] } } : undefined)}
         style={cell.gap ? { paddingBottom: cell.gap } : undefined}
         onLayout={(event: HappierLayoutChangeEvent) => recordHeight(at, event.nativeEvent.layout.height)}>
         {cell.header && request.kind === 'sections'
           ? cell.part ? request.renderPartHeading?.(cell.sectionIndex!) ?? null : request.renderSectionHeader(cell.sectionIndex!)
           : geometry.directory === undefined ? (cell.items[0] === undefined ? null : request.renderItem(cell.items[0], cell.index, cell.sectionIndex,
-              flatRowTabs ? rowPresented(at) : undefined))
+              authoredRowTabs ? rowPresented(at) : undefined))
           : <CatalogDirectory columns={cell.columns}
               columnGapPx={geometry.directory.columnGapPx} spanLoneRow={false}
               {...(geometry.directory.lineTestID === undefined ? {} : { lineTestID: geometry.directory.lineTestID })}
@@ -616,7 +625,7 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
       if (totalHeight > renderedEnd) content.push(spacer('end', totalHeight - renderedEnd));
     }
     return content;
-  }, [cellIndex, cells, first, last, firstTrailing, lastTrailing, flatDirectory, flatRowTabs, focusedPin, geometry.directory, halfColumnGap,
+  }, [cellIndex, cells, first, last, firstTrailing, lastTrailing, flatDirectory, authoredRowTabs, focusedPin, geometry.directory, halfColumnGap,
     orderedColumns, orderedOffsetAt, outsideWindow, pinnedCells, placement, recordHeight, request, requestedPin,
     rowTabs, sideBySide, split, totalHeight]);
   // A flat list's own sheet (`renderRows`) holds its rows' collection element, beside the sheet's totals.

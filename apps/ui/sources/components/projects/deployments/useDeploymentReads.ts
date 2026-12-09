@@ -121,6 +121,32 @@ export function useDeploymentCollection(controller: DeploymentReadControllerV1 |
     return React.useMemo(() => ({ ...page, setHealthEnvironmentIds }), [page, setHealthEnvironmentIds]);
 }
 
+const NO_ENVIRONMENT_TITLES: ReadonlyMap<string, string> = new Map();
+
+/** Keep the exact name lease and its last admitted overlap with the account read owner. */
+export function useDeploymentEnvironmentTitles(controller: DeploymentReadControllerV1 | null, environmentIds: readonly string[],
+    demand: DeploymentReadDemandV1): ReadonlyMap<string, string> {
+    const { snapshot } = useDeploymentCollection(environmentIds.length > 0 ? controller : null, demand,
+        { environmentIds, namesOnly: true });
+    const admitted = React.useRef<{ controller: DeploymentReadControllerV1; ids: readonly string[] } | null>(null);
+    React.useLayoutEffect(() => {
+        if (!controller || snapshot.status === 'unavailable') admitted.current = null;
+        else if (snapshot.status === 'ready') admitted.current = { controller, ids: environmentIds };
+    }, [controller, environmentIds, snapshot.status]);
+    const previous = admitted.current;
+    const pending = snapshot.status === 'idle' || snapshot.status === 'loading';
+    // An unsettled vector can show only overlapping ready records from this same controller.
+    // Once its own coverage settles, omissions, redactions and refusals replace that overlap.
+    const borrowed = pending && controller && previous?.controller === controller
+        ? controller.getCollectionSnapshot({ environmentIds: previous.ids, namesOnly: true }) : null;
+    const items = snapshot.status === 'ready' ? snapshot.value?.items : borrowed?.status === 'ready' ? borrowed.value?.items : undefined;
+    return React.useMemo(() => {
+        if (!items?.length || environmentIds.length === 0) return NO_ENVIRONMENT_TITLES;
+        const requested = new Set(environmentIds);
+        return new Map(items.flatMap(({ environment, title }) => requested.has(environment.id) ? [[environment.id, title] as const] : []));
+    }, [environmentIds, items]);
+}
+
 export function useDeploymentDomainPage(controller: DeploymentReadControllerV1 | null, demand: DeploymentReadDemandV1,
     query: DeploymentAccountDomainPageQueryV1 = {}) {
     const domainIds = query.domainIds === undefined ? undefined : [...new Set(query.domainIds)].sort();

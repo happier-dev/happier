@@ -422,25 +422,50 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
         }
         return { ok: true as const, value: page };
     };
+    type NamedEnvironment = DeploymentEnvironmentNamePage['items'][number];
+    let lastNameWindow: Readonly<{ key: string; items: ReadonlyMap<string, NamedEnvironment> }> | undefined;
     async function readEnvironmentNamePage(scope: DeploymentReadScopeV1,
         query: Parameters<typeof readEnvironmentPageMetadata>[1], options: DeploymentReadOptionsV1,
-        account: LazyActionAccountContext): Promise<DeploymentReadResultV1<DeploymentEnvironmentNamePage>> {
+        account: LazyActionAccountContext, windowKey?: string): Promise<DeploymentReadResultV1<DeploymentEnvironmentNamePage>> {
         // A saved identity is named from the list the viewer can read, including a Team member with view access.
         const metadata = await readEnvironmentPageMetadata(scope, query, options);
-        if (!metadata.ok) return metadata;
+        if (!metadata.ok) {
+            if (windowKey !== undefined) lastNameWindow = undefined;
+            return metadata;
+        }
         const page = metadata.value;
-        const headers = await readArtifactsByRow(page.items.map(row => row.contentRedacted === true ? null : row.contentArtifactId),
+        // A new window can reuse versioned titles only after the current list admits their content.
+        // A refresh of the same selection reads its headers again.
+        const previous = windowKey !== undefined && lastNameWindow?.key !== windowKey ? lastNameWindow?.items : undefined;
+        const retainedNames = page.items.map(row => {
+            const prior = previous?.get(row.id);
+            if (!prior || row.contentRedacted === true || prior.contentRedacted === true
+                || prior.contentArtifactId !== row.contentArtifactId || prior.contentHeaderVersion !== row.contentHeaderVersion
+                || prior.contentBodyVersion !== row.contentBodyVersion) return undefined;
+            return prior.name;
+        });
+        const headers = await readArtifactsByRow(page.items.map((row, index) =>
+            row.contentRedacted === true || retainedNames[index] !== undefined ? null : row.contentArtifactId),
             ids => account.readArtifactHeaders(ids, { signal: options.signal }));
-        const items: DeploymentEnvironmentNamePage['items'][number][] = [];
+        const items: NamedEnvironment[] = [];
         let coverage = page.coverage;
         for (const [index, environment] of page.items.entries()) {
             if (environment.contentRedacted === true) {
                 items.push({ ...environment, name: SHARED_ENVIRONMENT_FALLBACK_TITLE });
                 continue;
             }
+            const retainedName = retainedNames[index];
+            if (retainedName !== undefined) {
+                items.push({ ...environment, name: retainedName });
+                continue;
+            }
             const label = readEnvironmentName(environment, headers[index]);
             if (!label.ok) { coverage = 'partial'; continue; }
             items.push({ ...environment, name: label.title });
+        }
+        if (windowKey !== undefined) {
+            options.signal.throwIfAborted();
+            lastNameWindow = { key: windowKey, items: new Map(items.map(item => [item.id, item])) };
         }
         return { ok: true, value: { items, nextCursor: page.nextCursor, coverage,
             ...(page.runtimeTargetLinks === undefined ? {} : { runtimeTargetLinks: page.runtimeTargetLinks }),
@@ -997,7 +1022,9 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             : scoped(scope, options, async account => {
             const { includeDatabaseMoveCandidates, namesOnly, ...metadataQuery } = query;
             if (namesOnly) {
-                const page = await readEnvironmentNamePage(scope, metadataQuery, options, account);
+                const windowKey = metadataQuery.environmentIds !== undefined && metadataQuery.cursor === undefined
+                    ? JSON.stringify([scope.projectSourceId, metadataQuery]) : undefined;
+                const page = await readEnvironmentNamePage(scope, metadataQuery, options, account, windowKey);
                 if (!page.ok) return page;
                 return { ok: true, value: { ...page.value,
                     items: page.value.items.map(({ name: title, ...environment }) => ({ title, environment })) } };

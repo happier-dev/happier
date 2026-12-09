@@ -66,6 +66,9 @@ installHomeGovernanceBoundaries(homes);
 const { MachineFleetActivityView } = await import('./MachineFleetActivityView');
 const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { getVisibleSessionListSurfaces } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+const { createSessionListRenderableSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
@@ -96,37 +99,74 @@ it.each([390, 860])('windows 330 real Activity receipts and opens a revealed rec
   await publishMachineInventoryForTest(scope, [machine]);
   await homes.setActionPolicy(serverId, 'machines.activity.list', 'ui', 'allowed');
   machineRpc.mockResolvedValue({ items: [], nextCursor: null });
-  const environment = createDeploymentEnvironmentHeaderV1({ serverId: 'srv_fleet_activity_paged' });
+  const environments = Array.from({ length: 330 }, (_, index) => createDeploymentEnvironmentHeaderV1({
+    serverId: 'srv_fleet_activity_paged',
+    id: `activity-environment-${index}`,
+    contentArtifactId: `activity-environment-header-${index}`,
+  }));
   const baseTime = Date.UTC(2026, 11, 8, 3);
   const timestampAt = (index: number) => baseTime - index * 300_000;
   const receipt = createDeploymentReceiptDetailV1();
   const account = await captureLazyActionAccountContext(serverId);
   try {
-    await account.createArtifactDocument({
-      artifactId: receipt.deployment.contentArtifactId,
-      header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Release history', steps: receipt.content.steps },
-      body: JSON.stringify(receipt.content),
-    });
+    for (let index = 0; index < environments.length; index++) {
+      await account.createArtifactDocument({
+        artifactId: environments[index]!.contentArtifactId,
+        header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: `History target ${index}` },
+        body: '{}',
+      });
+    }
+    for (let index = 0; index < environments.length; index++) {
+      await account.createArtifactDocument({
+        artifactId: `activity-receipt-artifact-${index}`,
+        header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Release history', steps: receipt.content.steps },
+        body: JSON.stringify({ ...receipt.content, actor: { actorKind: 'agent', sessionId: `activity-actor-${index}` } }),
+      });
+    }
   } finally {
     account.dispose();
   }
   const rows = Array.from({ length: 330 }, (_, index) => createDeploymentReceiptHeaderV1({
-    ...receipt.deployment, id: `release-${index}`, environmentId: environment.id,
+    ...receipt.deployment, id: `release-${index}`, environmentId: environments[index]!.id,
+    contentArtifactId: `activity-receipt-artifact-${index}`,
     requestKey: `release-request-${index}`, actionOperationId: `release-operation-${index}`,
     requestedAtMs: timestampAt(index),
     startedAtMs: timestampAt(index) + 1,
     settledAtMs: timestampAt(index) + 2,
   }));
+  const claude = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'claude' });
+  const codex = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' });
+  let targetVisits = 0;
+  const makeActor = (id: string, agentTargetKey = claude) => ({
+    ...createSessionListRenderableSessionFixture({ id, agentTargetKey }),
+    get agentTargetKey() { targetVisits++; return agentTargetKey; },
+  });
+  const actorRows = Object.fromEntries(rows.map((_, index) => {
+    const id = `activity-actor-${index}`;
+    return [id, makeActor(id)];
+  }));
+  storage.setState({ sessionListRowsByServerId: { [serverId]: actorRows } });
+  const actorDemand = () => getVisibleSessionListSurfaces().filter(({ sessionId }) => sessionId.startsWith('activity-actor-'));
   const timestamps = new Set(rows.map(row => row.requestedAtMs));
-  homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: [environment], nextCursor: null, coverage: 'complete' } });
+  const namesVectors: string[][] = [];
+  homes.answer(serverId, '/v1/deployments/environments', {
+    select: (_input, request) => {
+      const ids = new URL(request.url).searchParams.getAll('environmentIds');
+      if (ids.length > 0) namesVectors.push(ids);
+      const wanted = new Set(ids);
+      return { body: { ok: true, items: ids.length === 0 ? environments : environments.filter(row => wanted.has(row.id)),
+        nextCursor: null, coverage: 'complete' } };
+    },
+  });
   let pageReads = 0;
   homes.answer(serverId, `POST ${DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1}`, {
     select: input => {
       const { limitPerEnvironment = 30, requestedAtToMs } = DeploymentReceiptReadBatchInputV1Schema.parse(input);
       const eligible = rows.filter(row => requestedAtToMs === undefined || row.requestedAtMs < requestedAtToMs);
       pageReads++;
-      return { body: { ok: true, results: [{ environmentId: environment.id,
-        items: eligible.slice(0, limitPerEnvironment), nextCursor: eligible.length > limitPerEnvironment ? 'older' : null }] } };
+      const advancing = eligible.slice(0, limitPerEnvironment + 1);
+      return { body: { ok: true, results: advancing.map(row => ({ environmentId: row.environmentId,
+        items: [row], nextCursor: null })) } };
     },
   });
   const dates = await import('@/utils/datetime/cachedIntlFormatters');
@@ -157,9 +197,23 @@ it.each([390, 860])('windows 330 real Activity receipts and opens a revealed rec
     const mounted = () => screen.findAll(node => typeof node.type === 'string'
       && typeof node.props.testID === 'string' && node.props.testID.startsWith('machines.activity.receipt.release-'));
     expect.soft(pageReads).toBe(10);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('History target 0'));
+    expect.soft(Math.max(...namesVectors.map(ids => ids.length)), 'largest names vector after 300 receipts').toBeLessThan(35);
+    const actorsAfterTen = actorDemand().length;
+    expect.soft(actorsAfterTen, 'display demand after 300 distinct actors').toBeLessThan(35);
+    targetVisits = 0;
+    await act(async () => storage.setState({ sessionListRowsByServerId: {
+      [serverId]: { ...actorRows, unrelated: createSessionListRenderableSessionFixture({ id: 'unrelated' }) },
+    } }));
+    const unrelatedTargets = targetVisits;
+    expect.soft(unrelatedTargets, 'target visits after an unrelated Session row changes').toBe(0);
+    await act(async () => storage.setState({ sessionListRowsByServerId: {
+      [serverId]: { ...actorRows, 'activity-actor-0': makeActor('activity-actor-0', codex) },
+    } }));
+    expect.soft(screen.getTextContent().includes('Codex'), 'visible actor rename').toBe(true);
     const mountedAfterTen = mounted().length;
     expect.soft(mountedAfterTen, 'mounted row bodies after 300 receipts').toBeLessThan(35);
-    expect.soft(activityReaders.active, 'active receipt name readers').toBe(mounted().length);
+    expect.soft(activityReaders.active, 'at most two passive tab endpoints').toBeGreaterThanOrEqual(mounted().length - 2);
     expect.soft(activityReaders.active, 'offscreen rows have no name readers').toBeLessThan(35);
     expect(Boolean(screen.findHostByTestId(reveal))).toBe(false);
     const scroll = async (position: number) => await act(async () => {
@@ -169,20 +223,30 @@ it.each([390, 860])('windows 330 real Activity receipts and opens a revealed rec
     await scroll(56 * 3);
     scrollTo.mockClear();
     expect(screen.findHostByTestId(reading)).not.toBeNull();
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('History target 3'));
+    const vectorsBeforeOlder = namesVectors.length;
     formats.mockClear();
     await act(async () => screen.pressByTestId(older));
     await vi.waitFor(() => expect(screen.findHostByTestId(older)).toBeNull());
     expect.soft(pageReads).toBe(11);
+    const growthOnOlder = namesVectors.slice(vectorsBeforeOlder).map(ids => ids.length);
+    expect.soft(growthOnOlder, 'Older adds no title query when the drawn keys hold').toEqual([]);
     const preparations = formats.mock.calls.filter(([value]) => typeof value === 'number' && timestamps.has(value)).length;
     expect.soft(preparations, 'row preparations on Older').toBeLessThan(35);
     console.info('Activity viewport cost', { width, mountedAfterTen, mountedAfterOlder: mounted().length,
-      activeNameReaders: activityReaders.active, preparations });
+      activeNameReaders: activityReaders.active, preparations, actorsAfterTen, unrelatedTargets, nameVectorSizes: namesVectors.map(ids => ids.length), growthOnOlder });
     expect(scrollTo).not.toHaveBeenCalled();
     expect(screen.findHostByTestId(reading)).not.toBeNull();
     await scroll(210 * 56);
     await vi.waitFor(() => expect(screen.findHostByTestId(reveal)).not.toBeNull());
-    expect.soft(screen.findHostByTestId(first)).toBeNull();
+    expect.soft(Boolean(screen.findHostByTestId(first)), 'passive first tab endpoint remains mounted').toBe(true);
+    expect.soft(actorDemand().some(({ sessionId }) => sessionId === 'activity-actor-0'), 'passive endpoints do not demand actors').toBe(false);
+    expect(actorDemand().some(({ sessionId }) => sessionId === 'activity-actor-210')).toBe(true);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Claude'));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('History target 210'));
+    expect.soft(namesVectors.at(-1)?.length, 'drawn title vector after scrolling').toBeLessThan(40);
     await act(async () => screen.pressByTestId(reveal));
+    const environment = environments[210]!;
     expect(push).toHaveBeenLastCalledWith({
       pathname: '/deployments/[projectSourceId]',
       params: {
@@ -190,6 +254,19 @@ it.each([390, 860])('windows 330 real Activity receipts and opens a revealed rec
         deploymentEnvironment: environment.id, deployment: 'release-210',
       },
     });
+    const beforeReturn = namesVectors.length;
+    await scroll(56 * 3);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('History target 3'));
+    expect.soft(namesVectors.length, 'return to an already admitted title window').toBe(beforeReturn);
+    const titleHeaderBatches = homes.requests.flatMap(({ path, input }) =>
+      path === '/v1/artifacts/read' && input && typeof input === 'object'
+        && 'projection' in input && input.projection === 'headers'
+        && 'artifactIds' in input && Array.isArray(input.artifactIds)
+        ? [input.artifactIds.filter((id: unknown) => typeof id === 'string' && id.startsWith('activity-environment-header-')).length] : []);
+    expect.soft(Math.max(...titleHeaderBatches), 'Environment title header batches').toBeLessThan(40);
+    expect.soft(titleHeaderBatches.reduce((total, count) => total + count, 0), 'overlapping admitted title headers are opened once')
+      .toBe(new Set(namesVectors.flat()).size);
+    console.info('Activity title header batches', { width, titleHeaderBatches });
   } finally {
     await screen.unmount();
     formats.mockRestore();
@@ -575,8 +652,15 @@ it('stays O(1) on deployment receipt reads and artifacts/read across a 60-Enviro
     expect(perEnvDeploymentReads).toHaveLength(0);
     // Bounded O(1) batched artifact reads: 1 for <=30 visible receipts + 1 header-only read for visible Environment titles.
     expect(artifactReads.length).toBeLessThanOrEqual(2);
-    // Title inventory lookup is strictly scoped to the 29 unique Environments among the 30 visible receipts, not the full 60-Environment fleet.
-    expect(titleEnvIds).toHaveLength(29);
+    const drawnReceiptIds = new Set(screen.findAll(node => typeof node.type === 'string'
+      && typeof node.props.testID === 'string' && node.props.testID.startsWith('machines.activity.receipt.'))
+      .map(node => String(node.props.testID).slice('machines.activity.receipt.'.length)));
+    const drawnEnvironmentIds = new Set(allReceipts.filter(row => drawnReceiptIds.has(row.deployment.id))
+      .map(row => row.deployment.environmentId));
+    expect(titleEnvIds).toContain(newestEnv.id);
+    expect(titleEnvIds.length).toBeLessThan(29);
+    expect(titleEnvIds.every(id => drawnEnvironmentIds.has(id))).toBe(true);
+    expect(drawnEnvironmentIds.size - titleEnvIds.length).toBeLessThanOrEqual(2);
   } finally {
     await screen.unmount();
   }

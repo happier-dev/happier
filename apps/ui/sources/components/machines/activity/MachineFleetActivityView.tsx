@@ -25,7 +25,8 @@ import {
   deploymentStateLabel,
   deploymentWorkStatus,
 } from '@/components/projects/deployments/deploymentPresentation';
-import { useDeploymentInventory } from '@/components/projects/deployments/useDeploymentProject';
+import { useDeploymentAccountController } from '@/components/projects/deployments/useDeploymentProject';
+import { useDeploymentEnvironmentTitles } from '@/components/projects/deployments/useDeploymentReads';
 import { useDeploymentActorPresentations } from '@/components/projects/deployments/useDeploymentActorPresentations';
 import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader';
 import { Avatar } from '@/components/ui/avatar/Avatar';
@@ -62,7 +63,7 @@ import { FLEET_ACTIVITY_WHEN, fleetActivityWhenRange, type FleetActivityWhen } f
 import { useFleetActivityPage } from './useFleetActivityPage';
 
 const s = 'machineFleetActivity' as const;
-const NO_TITLES: ReadonlyMap<string, string> = new Map();
+const NO_WINDOW_ITEMS: readonly DeploymentActivityItemV1[] = Object.freeze([]);
 /** The actor's mark on the rail: an avatar for a person, the same size as the rail's glyphs. */
 const MARK_PX = 18;
 const ALL_MACHINES = '__all__';
@@ -139,40 +140,6 @@ export function MachineFleetActivityView() {
     presented,
     filter,
   );
-  // Deployment inventory only supplies decrypted Environment titles for visible receipt rows;
-  // an empty or operations-only feed does not duplicate the Activity read's /v1/deployments/environments GET,
-  // and a receipt feed requests header-only names strictly for the visible receipt Environments.
-  const receiptEnvironmentIds = React.useMemo(() => {
-    const ids = new Set<string>();
-    for (const item of state.items) {
-      if (item.kind === 'receipt') ids.add(item.environment.id);
-    }
-    return [...ids].sort();
-  }, [state.items]);
-  const hasReceipts = receiptEnvironmentIds.length > 0;
-  const demand = React.useMemo(
-    () => ({
-      mounted: true,
-      visible: presented && hasReceipts,
-      focused: presented && hasReceipts,
-    }),
-    [hasReceipts, presented],
-  );
-  const inventoryQuery = React.useMemo(
-    () => ({ environmentIds: receiptEnvironmentIds, namesOnly: true as const }),
-    [receiptEnvironmentIds],
-  );
-  const inventory = useDeploymentInventory(lifetime, demand, inventoryQuery);
-  const inventoryItems = inventory.snapshot.value?.items;
-  const titles = React.useMemo(
-    () =>
-      inventoryItems
-        ? new Map(
-            inventoryItems.map((item) => [item.environment.id, item.title]),
-          )
-        : NO_TITLES,
-    [inventoryItems],
-  );
   const days = React.useMemo(
     () =>
       buildSessionListDateGroups({
@@ -218,14 +185,6 @@ export function MachineFleetActivityView() {
       }).sort((a, b) => Number(b.self) - Number(a.self)),
     [accountIds, lifetime, profiles.accounts],
   );
-  // Who did each row is its captured actor through the one actor display owner (owner ruling 11-15 05:14Z); the
-  // requester only feeds the Who filter above. Unknown history stays unknown.
-  const itemActors = React.useMemo(() => state.items.map(activityItemActor), [state.items]);
-  const actorPresentations = useDeploymentActorPresentations({ actors: itemActors, scope: lifetime?.scope ?? NO_SCOPE,
-    accountLifetime: lifetime, active: presented && lifetime !== null });
-  const actors = React.useMemo(() => new Map(state.items.map((item, index) => [item.id,
-    activityActorView(itemActors[index], actorPresentations[index], lifetime, profiles.accounts)] as const)),
-  [actorPresentations, itemActors, lifetime, profiles.accounts, state.items]);
   const openReceipt = React.useCallback(
     (environmentId: string, projectSourceId: string, deploymentId: string) =>
       router.push(
@@ -349,9 +308,8 @@ export function MachineFleetActivityView() {
             <ActivityDays
               days={days}
               lifetime={lifetime}
-              titles={titles}
               onOpenReceipt={openReceipt}
-              actors={actors}
+              accounts={profiles.accounts}
               active={presented}
               language={language}
             />
@@ -386,23 +344,38 @@ type ActivityDay = ReturnType<typeof buildSessionListDateGroups<DeploymentActivi
 
 /** Day headings and their rails share the existing physical page scroller. */
 const ActivityDays = React.memo(function ActivityDays({
-  days, lifetime, titles, actors, onOpenReceipt, active, language,
+  days, lifetime, accounts, onOpenReceipt, active, language,
 }: Readonly<{
   days: readonly ActivityDay[];
   lifetime: ServerAccountScopeLifetime;
-  titles: ReadonlyMap<string, string>;
   onOpenReceipt: RowProps['onOpenReceipt'];
-  actors: ReadonlyMap<string, ActivityActorView>;
+  accounts: ReturnType<typeof useDiscussionParticipantProfiles>['accounts'];
   active: boolean;
   language: ReturnType<typeof getPreferredLanguage>;
 }>) {
   const tracker = useOptionalPluginUiScrollActivityTracker();
   const width = React.useContext(PageFrameWidthsContext)?.column ?? null;
   const geometry = React.useMemo<PageCollectionGeometry>(() => ({
-    width, headerHeight: ACTIVITY_DAY_ESTIMATE, defaultRowHeight: ACTIVITY_ROW_ESTIMATE, rowHeight: activityRowEstimate,
+    width, headerHeight: ACTIVITY_DAY_ESTIMATE, defaultRowHeight: ACTIVITY_ROW_ESTIMATE, rowHeight: activityRowEstimate, rowTabOrder: true,
   }), [width]);
   const sections = React.useMemo(() => days.map(day => ({ key: day.dateKey, title: day.title, data: day.items })), [days]);
   const scope = lifetime.scope;
+  const [windowItems, setWindowItems] = React.useState(NO_WINDOW_ITEMS);
+  const onWindowItemsChange = React.useCallback((next: readonly DeploymentActivityItemV1[]) => {
+    setWindowItems(previous => previous.length === next.length && previous.every((item, index) => item === next[index])
+      ? previous : next);
+  }, []);
+  // The Who filter owns its loaded membership. The rows demand display names for their drawn actors only.
+  const itemActors = React.useMemo(() => windowItems.map(activityItemActor), [windowItems]);
+  const actorPresentations = useDeploymentActorPresentations({ actors: itemActors, scope, accountLifetime: lifetime, active });
+  const actors = React.useMemo(() => new Map(windowItems.map((item, index) => [item.id,
+    activityActorView(itemActors[index] ?? null, actorPresentations[index], lifetime, accounts)] as const)),
+  [accounts, actorPresentations, itemActors, lifetime, windowItems]);
+  const environmentIds = React.useMemo(() => [...new Set(windowItems.flatMap(item =>
+    item.kind === 'receipt' ? [item.environment.id] : []))].sort(), [windowItems]);
+  const demand = React.useMemo(() => ({ mounted: true, visible: active, focused: active }), [active]);
+  const deploymentController = useDeploymentAccountController(lifetime, environmentIds.length > 0, demand);
+  const titles = useDeploymentEnvironmentTitles(deploymentController, environmentIds, demand);
   const request = React.useMemo<CollectionVirtualizerRequest<DeploymentActivityItemV1>>(() => ({
     kind: 'sections', role: 'list', accessibilityRole: 'list', accessibilityLabel: t(`${s}.title`),
     sections, keyForItem: activityKey, onHandle: ignoreHandle, testID: 'machines.activity.timeline',
@@ -412,18 +385,19 @@ const ActivityDays = React.memo(function ActivityDays({
         <TimelineHeading><Text variant="meta" style={styles.dayTitle}>{title}</Text></TimelineHeading>
       </View>;
     },
-    renderItem: (item, index, sectionIndex) => (
+    renderItem: (item, index, sectionIndex, rowPresented) => (
       <ActivityTimelineRow item={item} scope={scope} actor={actors.get(item.id) ?? UNKNOWN_ACTOR}
         first={index === 0} last={index === sections[sectionIndex!]!.data.length - 1}
         environmentTitle={item.kind === 'receipt' ? titles.get(item.environment.id) ?? null : null}
-        onOpenReceipt={onOpenReceipt} language={language} />
+        onOpenReceipt={onOpenReceipt} language={language} presented={rowPresented !== false} />
     ),
   }), [sections, scope, actors, titles, onOpenReceipt, language]);
   if (!tracker) return null;
   return (
     <CorePluginUiPresentationScope>
       <View style={styles.card}>
-        <PageCollectionVirtualizer request={request} geometry={geometry} tracker={tracker} tabStopKey={null} active={active} />
+        <PageCollectionVirtualizer request={request} geometry={geometry} tracker={tracker} tabStopKey={null} active={active}
+          onWindowItemsChange={onWindowItemsChange} />
       </View>
     </CorePluginUiPresentationScope>
   );
@@ -431,6 +405,7 @@ const ActivityDays = React.memo(function ActivityDays({
 
 type RowProps = Readonly<{
   item: DeploymentActivityItemV1;
+  presented: boolean;
   scope: ServerAccountScope;
   actor: ActivityActorView;
   environmentTitle: string | null;
@@ -605,7 +580,7 @@ function ActivitySecondary(props: RowProps) {
       : (item.receipt.machineIds?.[0] ?? null);
   const machine = useServerScopedMachineLabel(
     props.scope.serverId,
-    machineId,
+    props.presented ? machineId : null,
   );
   const where = machine ? t(`${s}.onMachine`, { machine }) : null;
   const state =

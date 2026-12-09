@@ -57,13 +57,18 @@ async function bundleFixture() {
         }
         function Fixture() {
           const flat = window.flatWidth !== undefined;
-          const boundaries = flat || window.orderedWidth !== undefined;
+          const sectioned = window.sectionWidth !== undefined;
+          const boundaries = flat || sectioned || window.orderedWidth !== undefined;
+          const history = Array.from({ length: 330 }, (_, index) => String(index));
+          const sections = Array.from({ length: 11 }, (_, index) => ({
+            key: 'day-' + index, title: 'Day ' + index, data: history.slice(index * 30, (index + 1) * 30),
+          }));
           const [fleet, showFleet] = useState(true);
           const [tree, showTree] = useState(false);
           window.showFleet = showFleet;
           window.showTree = showTree;
           const [rows, setRows] = useState(ids);
-          const [width, setWidth] = useState(window.flatWidth ?? window.orderedWidth ?? 520);
+          const [width, setWidth] = useState(window.sectionWidth ?? window.flatWidth ?? window.orderedWidth ?? 520);
           const [expanded, setExpanded] = useState(false);
           window.reorder = () => setRows([ids[1], ids[0], ...ids.slice(2)]);
           window.expand = () => setExpanded(true);
@@ -74,16 +79,21 @@ async function bundleFixture() {
           const renderItem = (id, _index, _section, rowPresented = true) => {
             window.wrapperPreparations = (window.wrapperPreparations ?? 0) + 1;
             return <div data-testid={id + '-activity'} data-presented={String(rowPresented)} style={{ height: id === '0' && expanded ? 64 : 40 }}>
-              <button data-testid={id + '-open'}>Open</button>
-              <button data-testid={id + '-action'}>{action}</button>
+              {sectioned ? <a href={'#receipt-' + id} data-testid={id + '-open'}>Receipt {id}</a>
+                : <button data-testid={id + '-open'}>Open</button>}
+              {sectioned ? <a href={'#operation-' + id} data-testid={id + '-action'}>Operation {id}</a>
+                : <button data-testid={id + '-action'}>{action}</button>}
             </div>;
           };
           return <div style={{ width }}>{tree ? <Tree /> : null}
             {boundaries ? <button id="before-machines">Previous control</button> : null}
             {fleet ? <PageCollectionVirtualizer
-            request={{ kind: 'flat', role: 'group', items: rows, keyForItem, renderItem, onHandle: noHandle }}
-            geometry={{ width, rowHeight, defaultRowHeight: 40, headerHeight: 0,
-              rowTabOrder: flat, orderedColumns: flat ? undefined : { gap: 10, minColumnWidth: 140, stackedGap: 10 } }}
+            request={sectioned
+              ? { kind: 'sections', role: 'list', sections, keyForItem, renderItem, onHandle: noHandle,
+                renderSectionHeader: index => <div style={{ height: 20 }}>{sections[index].title}</div> }
+              : { kind: 'flat', role: 'group', items: rows, keyForItem, renderItem, onHandle: noHandle }}
+            geometry={{ width, rowHeight, defaultRowHeight: 40, headerHeight: sectioned ? 20 : 0,
+              rowTabOrder: flat || sectioned, orderedColumns: flat || sectioned ? undefined : { gap: 10, minColumnWidth: 140, stackedGap: 10 } }}
             tracker={tracker} retainedKeys={boundaries ? undefined : retainedKeys} tabStopKey={null}
             onWindowItemsChange={items => { window.nearItems = items; }} /> : null}
             {boundaries ? <button id="all-machines">All Machines</button> : null}
@@ -101,12 +111,13 @@ async function bundleFixture() {
   return outputFiles[0].text;
 }
 
-async function mount(t, browser, fixture, flatWidth, orderedWidth) {
-  const page = await browser.newPage();
+async function mount(t, browser, fixture, flatWidth, orderedWidth, sectionWidth) {
+  const page = await browser.newPage(sectionWidth ? { viewport: { width: sectionWidth, height: 900 } } : {});
   t.after(() => page.close());
   await page.setContent('<input id="editor" aria-label="Editor"><div id="scroller" style="height:160px;overflow:auto"><div id="root"></div></div>');
-  await page.evaluate(({ flatWidth, orderedWidth }) => {
+  await page.evaluate(({ flatWidth, orderedWidth, sectionWidth }) => {
     window.flatWidth = flatWidth;
+    window.sectionWidth = sectionWidth;
     window.orderedWidth = orderedWidth;
     const capture = new Map();
     const counters = { callbacks: 0, timers: 0 };
@@ -134,7 +145,7 @@ async function mount(t, browser, fixture, flatWidth, orderedWidth) {
     };
     window.captureCounts = () => ({ pointer: capture.get('pointerdown')?.size ?? 0,
       key: capture.get('keydown')?.size ?? 0, ...counters });
-  }, { flatWidth, orderedWidth });
+  }, { flatWidth, orderedWidth, sectionWidth });
   await page.addScriptTag({ content: fixture });
   await page.getByTestId('0-open').waitFor();
   return page;
@@ -404,3 +415,48 @@ test('ordered Collection keeps the reading edge after a measured disclosure and 
   await page.waitForFunction(() => document.querySelector('[data-collection-row="1"]').style.top === '64px');
   assert.deepEqual(await position(), { offset: 77, inset: 13 });
 });
+
+for (const width of [860, 390]) {
+  test(`330 sectioned history rows traverse a day and draw edge at ${width}px`, async t => {
+    const fixture = await bundleFixture();
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await mount(t, browser, fixture, undefined, undefined, width);
+    const scroller = page.locator('#scroller');
+    const before = page.locator('#before-machines');
+    const after = page.locator('#all-machines');
+    const wheel = async (delta, predicate) => {
+      await scroller.hover({ position: { x: 120, y: 80 } });
+      await page.mouse.wheel(0, delta);
+      await page.waitForFunction(predicate);
+    };
+    await before.focus();
+    await wheel(1050, () => window.nearItems?.includes('28') && !window.nearItems.includes('30'));
+    await page.keyboard.press('Tab');
+    assert.equal(await activeControl(page), '0-open');
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await activeControl(page), 'before-machines');
+    await wheel(1090 - await scroller.evaluate(node => node.scrollTop), () => window.nearItems.includes('29'));
+    await page.getByTestId('29-open').focus();
+    await page.keyboard.press('Tab');
+    assert.equal(await activeControl(page), '29-action', 'native order within the row');
+    await wheel(-await scroller.evaluate(node => node.scrollTop), () => !window.nearItems.includes('29'));
+    assert.equal(await activeControl(page), '29-action', 'wheel does not unmount the focused row');
+    assert.equal(await page.getByTestId('30-open').count(), 0);
+    await page.keyboard.press('Tab');
+    assert.equal(await activeControl(page), '30-open', 'forward across the gap and day');
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await activeControl(page), '29-action', 'reverse across the day');
+    await page.keyboard.press('Enter');
+    assert.equal(new URL(page.url()).hash, '#operation-29');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    assert.equal(new URL(page.url()).hash, '#receipt-30');
+    await after.focus();
+    await wheel(-900, () => !window.nearItems.includes('329'));
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await activeControl(page), '329-action');
+    await page.keyboard.press('Tab');
+    assert.equal(await activeControl(page), 'all-machines');
+  });
+}

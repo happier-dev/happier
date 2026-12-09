@@ -57,7 +57,9 @@ export function useOrderedCollectionTab(options: Readonly<{
       if (from === undefined) return;
       const next = keyAt(from + (event.shiftKey ? -1 : 1));
       if (next === undefined) return;
-      const adjacent = event.shiftKey ? row.previousElementSibling : row.nextElementSibling;
+      const sibling = (element: Element) => event.shiftKey ? element.previousElementSibling : element.nextElementSibling;
+      let adjacent = sibling(row);
+      while (adjacent instanceof HTMLElement && adjacent.hasAttribute('data-collection-heading')) adjacent = sibling(adjacent);
       if (adjacent instanceof HTMLElement && adjacent.dataset.collectionRow === next) return;
       const controls = listWebFocusableElements(row);
       if (event.target !== controls[event.shiftKey ? 0 : controls.length - 1]) return;
