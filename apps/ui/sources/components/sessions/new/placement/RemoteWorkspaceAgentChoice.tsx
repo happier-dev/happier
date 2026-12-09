@@ -49,6 +49,8 @@ export function RemoteWorkspaceAgentChoice(
           if (next !== props.agent) props.onSelect(next);
         }}
         compact
+        // Inline in a sentence there is no row width to share: each option hugs its words.
+        segmentSizing="content"
         role="radiogroup"
         accessibilityLabel={label}
         testIDPrefix={props.testID}
@@ -64,5 +66,5 @@ const styles = StyleSheet.create((theme) => ({
     columnGap: theme.space.s8,
     flexShrink: 0,
   },
-  label: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
+  label: { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 0 },
 }));
