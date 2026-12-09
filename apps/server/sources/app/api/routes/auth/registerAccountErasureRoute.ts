@@ -27,9 +27,13 @@ export function registerAccountErasureRoute(app: Fastify, deps: Readonly<{ fetch
         async (request, reply) => {
             const [storeCancellations, preview] = await Promise.all([
                 readStoreCancellations(request, request.userId),
-                inTx(async tx => ({ ...await readAccountErasurePreviewInTx(tx, request.userId),
-                    managedResources: await readManualAccountManagedResourceDependenciesInTx(tx, request.userId),
-                    erasureBlocked: (await readAccountErasureBlockingPreconditionInTx(tx, request.userId)).status === 'rejected' })),
+                inTx(async tx => {
+                    const precondition = await readAccountErasureBlockingPreconditionInTx(tx, request.userId);
+                    return { ...await readAccountErasurePreviewInTx(tx, request.userId),
+                        managedResources: await readManualAccountManagedResourceDependenciesInTx(tx, request.userId),
+                        erasureBlocked: precondition.status === 'rejected'
+                            || precondition.transitionActive || precondition.uploadPending };
+                }),
             ]);
             return await reply.send({ ...preview, ...(storeCancellations.length ? { storeCancellations } : {}) });
         },

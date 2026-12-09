@@ -3335,24 +3335,26 @@ export async function admitAccountDataEraseThroughEncryptionTransitionInTx(
     if (fence.status === "account_not_found") return fence;
     if (fence.status === "account_inconsistent") return fence;
 
-    const active = await params.tx.accountEncryptionTransition.findFirst({
-        where: { activeAccountId: params.accountId },
-        select: { id: true },
-    });
-    if (!active) return { status: "ready" };
+    const activeId = await readActiveAccountEncryptionTransitionIdInTx(params.tx, params.accountId);
+    if (!activeId) return { status: "ready" };
 
     await cancelAccountEncryptionTransitionCoordinatorInTx({
         tx: params.tx,
         accountId: params.accountId,
-        transitionId: active.id,
+        transitionId: activeId,
         ...(params.now ? { now: params.now } : {}),
     });
 
-    const remaining = await params.tx.accountEncryptionTransition.findFirst({
-        where: { activeAccountId: params.accountId },
-        select: { id: true },
-    });
-    return remaining
+    return await readActiveAccountEncryptionTransitionIdInTx(params.tx, params.accountId)
         ? { status: "transition_cleanup_pending" }
         : { status: "ready" };
+}
+
+/** Read-only projection for erasure preview; transition cancellation remains with admission. */
+export async function readActiveAccountEncryptionTransitionIdInTx(tx: Tx, accountId: string): Promise<string | null> {
+    const active = await tx.accountEncryptionTransition.findFirst({
+        where: { activeAccountId: accountId },
+        select: { id: true },
+    });
+    return active?.id ?? null;
 }

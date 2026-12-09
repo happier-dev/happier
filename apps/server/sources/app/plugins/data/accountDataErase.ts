@@ -36,7 +36,7 @@ import {
 import { acquireAccountLifecycleAdmissionInTx, setAccountStatusInTx } from "@/app/home/governance/accountLifecycle";
 import { publishHomeGovernanceChangedInTx } from "@/app/home/governance/governanceChanges";
 import { readPluginsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
-import { admitAccountDataEraseThroughEncryptionTransitionInTx } from "@/app/encryption/accountEncryptionTransitionCoordinator";
+import { admitAccountDataEraseThroughEncryptionTransitionInTx, readActiveAccountEncryptionTransitionIdInTx } from "@/app/encryption/accountEncryptionTransitionCoordinator";
 import { cleanupPluginWebhooksForAccountDeletionTxV1 } from "@/app/plugins/webhooks/accountDeletion";
 import { deleteDefaultAccountPetPrivateObject } from "@/app/pets/accountPetLibraryRuntime";
 import { deleteSessionWithRecipientsInTx } from "@/app/session/delete/deleteOwnedSession";
@@ -830,7 +830,12 @@ export async function readAccountErasureBlockingPreconditionInTx(tx: Tx, account
         accountId, preflight: true,
     });
     if (deploymentCleanup.status === "rejected") return deploymentCleanup;
-    return { status: "ok" as const, soleOwnerTeams: teamOwnership.soleOwnerTeams ?? [] };
+    const [activeTransitionId, uploadPending] = await Promise.all([
+        readActiveAccountEncryptionTransitionIdInTx(tx, accountId),
+        hasPendingAccountPrivateFileUploadInTx(tx, accountId),
+    ]);
+    return { status: "ok" as const, soleOwnerTeams: teamOwnership.soleOwnerTeams ?? [],
+        transitionActive: activeTransitionId !== null, uploadPending };
 }
 
 async function eraseAccount(input: AccountErasureRequest, invocation: "request" | "resume"): Promise<DeleteAccountForErasureResult> {
@@ -920,7 +925,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         // Keep the caller's authentication usable for retry while a different API
         // replica owns pending IO. The Account fence prevents a new candidate
         // from being captured between this check and the terminal disable.
-        if (await hasPendingAccountPrivateFileUploadInTx(tx, input.accountId)) {
+        if (precondition.uploadPending) {
             return { status: "rejected" as const, code: "account_erasure_upload_pending" as const };
         }
 

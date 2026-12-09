@@ -25,6 +25,7 @@ describe("registerAccountErasureRoute", () => {
         vi.restoreAllMocks();
         vi.unstubAllEnvs();
         await db.uploadedFile.deleteMany();
+        await db.accountEncryptionTransition.deleteMany();
         await db.deployment.deleteMany();
         await db.deploymentTargetLink.deleteMany();
         await db.deploymentEnvironment.deleteMany();
@@ -265,6 +266,37 @@ describe("registerAccountErasureRoute", () => {
         });
         expect(await db.account.findUnique({ where: { id: "last-owner" } })).not.toBeNull();
         expect(disconnect).not.toHaveBeenCalled();
+    });
+
+    it("previews an active encryption transition as unsafe for upstream revoke without cancelling it", async () => {
+        await createAccount("transition-owner");
+        const transition = await db.accountEncryptionTransition.create({ data: {
+            accountId: "transition-owner", fromEncryptionMode: "plain", toEncryptionMode: "e2ee",
+            sourceAccountVersion: 0, sourceSettingsVersion: 0, status: "preparing", activeAccountId: "transition-owner",
+            preparedAt: new Date(), expiresAt: new Date(Date.now() + 60_000),
+        } });
+        await withAuthenticatedTestApp(app => registerAccountErasureRoute(app), async app => {
+            const preview = await app.inject({ method: "GET", url: ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1,
+                headers: { "x-test-user-id": "transition-owner" } });
+            expect(preview.statusCode).toBe(200);
+            expect(AccountErasurePreviewResponseV1Schema.parse(preview.json()).erasureBlocked).toBe(true);
+        });
+        expect(await db.accountEncryptionTransition.findUnique({ where: { id: transition.id },
+            select: { activeAccountId: true, status: true } })).toEqual({ activeAccountId: "transition-owner", status: "preparing" });
+    });
+
+    it("previews a pending private upload as unsafe for upstream revoke", async () => {
+        await createAccount("upload-owner");
+        await db.uploadedFile.create({ data: {
+            accountId: "upload-owner", path: "pending-upload", reuseKey: "artifact-blob-writing-v1:pending-upload",
+        } });
+        await withAuthenticatedTestApp(app => registerAccountErasureRoute(app), async app => {
+            const preview = await app.inject({ method: "GET", url: ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1,
+                headers: { "x-test-user-id": "upload-owner" } });
+            expect(preview.statusCode).toBe(200);
+            expect(AccountErasurePreviewResponseV1Schema.parse(preview.json()).erasureBlocked).toBe(true);
+        });
+        expect(await db.uploadedFile.count({ where: { accountId: "upload-owner" } })).toBe(1);
     });
 
     it("returns the owned provider target that blocks cleanup", async () => {
