@@ -241,10 +241,14 @@ async function readyConnection(
   return { api, identity };
 }
 
+const DISCORD_REQUIRED_PERMISSION_LABEL_BY_ID = new Map<string, string>(
+  DISCORD_REQUIRED_PERMISSIONS.map((permission) => [permission.id, permission.label] as const),
+);
+const DISCORD_PRINCIPAL_QUERY_RE = /^(?:<@!?(\d+)>|(?:discord:user:)?(\d+))$/;
+const DISCORD_EXACT_ID_RE = /^[0-9]+$/;
+
 function permissionLabels(permissionIds: readonly string[]): string {
-  const labels = permissionIds.map((permissionId) => (
-    DISCORD_REQUIRED_PERMISSIONS.find((permission) => permission.id === permissionId)?.label
-  ));
+  const labels = permissionIds.map((permissionId) => DISCORD_REQUIRED_PERMISSION_LABEL_BY_ID.get(permissionId));
   if (labels.some((label) => label === undefined)) return 'the required Discord permissions';
   const definedLabels = labels as string[];
   if (definedLabels.length <= 1) return definedLabels[0] ?? 'the required Discord permissions';
@@ -404,18 +408,19 @@ export async function setupDiscordChannels(
   if ('kind' in api) {
     throw new PluginError({ code: `discord_bot_${api.reason}`, message: api.diagnostic ?? 'Discord is unavailable.' });
   }
-  const identity = await api.getIdentity({ signal: context.signal });
+  // Gateway Bot is the current authority for the Identify session-start
+  // budget and URL. Setup does not persist this transient transport fact, but
+  // it verifies that a selected bot can obtain it before core creates a socket
+  // connection that would otherwise fail only in the background service.
+  const [identity, gateway] = await Promise.all([
+    api.getIdentity({ signal: context.signal }),
+    api.getGatewayBot({ signal: context.signal }),
+  ]);
   context.signal.throwIfAborted();
   if ('kind' in identity) {
     const failure = failureFromApi(identity);
     throw new PluginError({ code: `discord_bot_${failure.reason}`, message: failure.diagnostic ?? 'Discord is unavailable.' });
   }
-  // Gateway Bot is the current authority for the Identify session-start
-  // budget and URL. Setup does not persist this transient transport fact, but
-  // it verifies that a selected bot can obtain it before core creates a socket
-  // connection that would otherwise fail only in the background service.
-  const gateway = await api.getGatewayBot({ signal: context.signal });
-  context.signal.throwIfAborted();
   if ('kind' in gateway) {
     const failure = failureFromApi(gateway);
     throw new PluginError({ code: `discord_gateway_${failure.reason}`, message: failure.diagnostic ?? 'Discord Gateway is unavailable.' });
@@ -433,15 +438,28 @@ export async function testDiscordConnection(input: unknown, context: PluginInvoc
       diagnostic: 'Discord Channels supports socket transport only.',
     });
   }
-  const ready = await readyConnection(context, connection, true);
-  if ('kind' in ready) return ready;
-  const gateway = await ready.api.getGatewayBot({ signal: context.signal });
+  const config = readDiscordConnectionConfiguration(connection);
+  if ('kind' in config) return config;
+  const api = await createExactDiscordBotApi(context, connection.credentialRef!);
+  if ('kind' in api) return api;
+  const [identity, gateway] = await Promise.all([
+    api.getIdentity({ signal: context.signal }),
+    api.getGatewayBot({ signal: context.signal }),
+  ]);
   context.signal.throwIfAborted();
+  if ('kind' in identity) return failureFromApi(identity);
+  if (
+    parseConnectionKey(connection.providerConnectionKey) !== identity.applicationId
+    || config.applicationId !== identity.applicationId
+    || config.botUserId !== identity.botUserId
+  ) {
+    return invalidConfiguration('The selected Discord bot no longer matches this Channel connection.');
+  }
   if ('kind' in gateway) return failureFromApi(gateway);
   return ConversationConnectionTestResultV1Schema.parse({
     kind: 'ready',
-    integrationPrincipal: { id: `discord:bot:${ready.identity.botUserId}`, label: ready.identity.botLabel },
-    providerConnectionKey: `${DISCORD_CONNECTION_KEY_PREFIX}${ready.identity.applicationId}`,
+    integrationPrincipal: { id: `discord:bot:${identity.botUserId}`, label: identity.botLabel },
+    providerConnectionKey: `${DISCORD_CONNECTION_KEY_PREFIX}${identity.applicationId}`,
   });
 }
 
@@ -456,7 +474,7 @@ export async function resolveDiscordPrincipal(input: unknown, context: PluginInv
   const channelId = readDiscordChannelEndpointId(request.endpoint.id);
   if (!channelId) return invalidConfiguration('The Discord channel identity is invalid.');
   const query = request.query.trim();
-  const match = /^(?:<@!?(\d+)>|(?:discord:user:)?(\d+))$/.exec(query);
+  const match = DISCORD_PRINCIPAL_QUERY_RE.exec(query);
   const userId = match?.[1] ?? match?.[2];
   if (!userId) return { kind: 'resolved', candidates: [] };
   const ready = await readyConnection(context, request);
@@ -494,7 +512,7 @@ export async function resolveDiscordHostEndpoint(input: unknown, context: Plugin
     query: request.query, knownChannels: channels,
     ...(request.kinds === undefined ? {} : { kinds: request.kinds }),
   });
-  const isExactIdQuery = /^[0-9]+$/.test(request.query.trim());
+  const isExactIdQuery = DISCORD_EXACT_ID_RE.test(request.query.trim());
   const permittedCandidates: typeof candidates[number][] = [];
   for (let index = 0; index < candidates.length;) {
     const wave: typeof candidates[number][] = [];
@@ -620,9 +638,10 @@ export async function fetchDiscordAttachment(input: unknown, context: PluginInvo
   context.signal.throwIfAborted();
   if (native === null) return { kind: 'notReady', reason: 'unsupported', diagnostic: 'Discord message is no longer available.' };
   if ('kind' in native) return failureFromApi(native);
+  const nativeById = new Map(native.map((candidate) => [candidate.id, candidate] as const));
   const matched: { reference: typeof references[number]; attachment: typeof native[number] }[] = [];
   for (const reference of references) {
-    const attachment = native.find(candidate => candidate.id === reference.nativeAttachmentId);
+    const attachment = nativeById.get(reference.nativeAttachmentId);
     if (attachment === undefined) return { kind: 'notReady', reason: 'unsupported', diagnostic: 'Discord attachment is no longer part of this message.' };
     matched.push({ reference, attachment });
   }

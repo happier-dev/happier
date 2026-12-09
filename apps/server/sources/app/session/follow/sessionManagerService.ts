@@ -6,7 +6,7 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 import type { SessionManagerSetResultV1, SessionManagerOptionsV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { FollowPolicyV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { resolveEffectiveSessionAccessForSessionsInTx, type EffectiveSessionAccess } from '@/app/session/access/sessionAccess';
-import { evaluateCurrentSessionContextPairInTx, mayInjectSessionContextInTx, mayInjectSessionContextForDestinationsInTx } from '@/app/session/access/sessionContextInjection';
+import { evaluateCurrentSessionContextPairsInTx, mayInjectSessionContextInTx, mayInjectSessionContextForDestinationsInTx } from '@/app/session/access/sessionContextInjection';
 import { acquireSessionManagerHomeFenceInTx } from './sessionManagerFence';
 import { publishPendingManagerNoticesInTx } from './sessionManagerNotice';
 import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
@@ -99,10 +99,13 @@ async function readManagerCyclesInTx(tx: Tx, sessionId: string, managerSessionId
     const parents = new Map<string, string | null>();
     let frontier = [...new Set(managerSessionIds)].filter(id => id !== sessionId);
     while (frontier.length > 0) {
-        const edges = await tx.sessionFollowEdge.findMany({
-            where: { relation: 'manager', sourceSessionId: { in: frontier } },
-            select: { sourceSessionId: true, destinationSessionId: true },
-        });
+        const edges: Array<{ sourceSessionId: string | null; destinationSessionId: string }> = [];
+        for (const chunk of portableQueryChunks({ values: frontier, bindingsPerValue: 1, fixedBindings: 2 })) {
+            edges.push(...await tx.sessionFollowEdge.findMany({
+                where: { relation: 'manager', sourceSessionId: { in: [...chunk] } },
+                select: { sourceSessionId: true, destinationSessionId: true },
+            }));
+        }
         for (const id of frontier) parents.set(id, null);
         for (const edge of edges.filter(hasSessionFollowSessionSource)) parents.set(edge.sourceSessionId, edge.destinationSessionId);
         frontier = [...new Set(edges.map(edge => edge.destinationSessionId))].filter(id => id !== sessionId && !parents.has(id));
@@ -239,9 +242,13 @@ export async function attachCreatedSessionManagerInTx(tx: Tx, input: Omit<Sessio
 export async function removeUnsafeSessionManagerEdgesForAccessChangeInTx(tx: Tx, input: Readonly<{ sessionId: string }>): Promise<number> {
     const edges = await tx.sessionFollowEdge.findMany({ where: { relation: 'manager', OR: [{ sourceSessionId: input.sessionId }, { destinationSessionId: input.sessionId }] },
         select: { sourceSessionId: true, destinationSessionId: true } });
+    const sessionEdges = edges.filter(hasSessionFollowSessionSource);
+    if (sessionEdges.length === 0) return 0;
+    const decisions = await evaluateCurrentSessionContextPairsInTx(tx, sessionEdges);
     const unsafeEdges: Array<Readonly<{ sourceSessionId: string; destinationSessionId: string }>> = [];
-    for (const edge of edges.filter(hasSessionFollowSessionSource)) {
-        if ((await evaluateCurrentSessionContextPairInTx(tx, edge)).ok) continue;
+    for (let index = 0; index < sessionEdges.length; index += 1) {
+        if (decisions[index]!.ok) continue;
+        const edge = sessionEdges[index]!;
         unsafeEdges.push({ sourceSessionId: edge.sourceSessionId, destinationSessionId: edge.destinationSessionId });
     }
     if (unsafeEdges.length === 0) return 0;

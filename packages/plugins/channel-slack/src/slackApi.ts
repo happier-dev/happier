@@ -20,6 +20,12 @@ const INVALID_CONFIGURATION: SlackApiFailure = Object.freeze({ kind: 'notReady',
 const CREDENTIAL_ERRORS = new Set(['invalid_auth', 'not_authed', 'token_revoked', 'token_expired', 'account_inactive', 'not_allowed_token_type']);
 const PERMISSION_ERRORS = new Set(['missing_scope', 'no_permission', 'not_in_channel', 'access_denied', 'restricted_action', 'ekm_access_denied', 'team_access_not_granted', 'cant_update_message']);
 const UNCERTAIN_ERRORS = new Set(['internal_error', 'fatal_error', 'service_unavailable']);
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+const SLACK_ID_RE = /^[A-Z0-9]+$/;
+const SLACK_MESSAGE_TS_RE = /^[0-9]+\.[0-9]+$/;
+const RETRY_AFTER_NUMERIC_RE = /^[0-9]+(?:\.[0-9]+)?$/;
+const SLACK_UPLOAD_CONCURRENCY = 4;
 
 function record(value: unknown): value is JsonRecord {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -30,11 +36,11 @@ function text(value: unknown): string | null {
 }
 
 function slackId(value: unknown): value is string {
-  return typeof value === 'string' && /^[A-Z0-9]+$/.test(value);
+  return typeof value === 'string' && SLACK_ID_RE.test(value);
 }
 
 function messageTs(value: unknown): value is string {
-  return typeof value === 'string' && /^[0-9]+\.[0-9]+$/.test(value);
+  return typeof value === 'string' && SLACK_MESSAGE_TS_RE.test(value);
 }
 
 function slackUrl(value: unknown, protocol: 'https:' | 'wss:'): URL | null {
@@ -49,8 +55,16 @@ function slackUrl(value: unknown, protocol: 'https:' | 'wss:'): URL | null {
 }
 
 function retryAfterMs(headers: Readonly<Record<string, string>>): number | undefined {
-  const header = Object.entries(headers).find(([name]) => name.toLowerCase() === 'retry-after')?.[1];
-  if (header === undefined || !/^[0-9]+(?:\.[0-9]+)?$/.test(header.trim())) return undefined;
+  let header = headers['retry-after'] ?? headers['Retry-After'];
+  if (header === undefined) {
+    for (const name in headers) {
+      if (Object.hasOwn(headers, name) && name.toLowerCase() === 'retry-after') {
+        header = headers[name];
+        break;
+      }
+    }
+  }
+  if (header === undefined || !RETRY_AFTER_NUMERIC_RE.test(header.trim())) return undefined;
   return parseRetryAfterHeader(header, { nowMs: 0 }).retryAfterMs ?? undefined;
 }
 
@@ -92,10 +106,10 @@ export function createSlackApi(input: Readonly<{ credentials: SlackCredentials; 
           Authorization: `Bearer ${method === 'apps.connections.open' ? input.credentials.appToken : input.credentials.botToken}`,
           ...(post ? { 'Content-Type': 'application/json; charset=utf-8' } : {}),
         },
-        ...(post ? { body: new TextEncoder().encode(JSON.stringify(parameters)) } : {}),
+        ...(post ? { body: UTF8_ENCODER.encode(JSON.stringify(parameters)) } : {}),
       }, options);
       let body: unknown = null;
-      try { body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.body)); } catch { /* Invalid provider response. */ }
+      try { body = JSON.parse(UTF8_FATAL_DECODER.decode(response.body)); } catch { /* Invalid provider response. */ }
       return { status: response.status, headers: response.headers, body };
     } catch (error) {
       // Keep the cause without request URLs, tokens or response bytes. A lost
@@ -152,21 +166,66 @@ export function createSlackApi(input: Readonly<{ credentials: SlackCredentials; 
       if (!slackId(upload.channelId) || upload.files.length === 0 || (upload.threadTs !== undefined && !messageTs(upload.threadTs))) {
         return { kind: 'notDelivered', retry: 'never' };
       }
-      const files: { id: string; title: string }[] = [];
       for (const file of upload.files) {
         if (!file.filename || !file.mime) return { kind: 'notDelivered', retry: 'never' };
-        const prepared = await read('files.getUploadURLExternal', { filename: file.filename, length: file.bytes.byteLength }, options);
-        if (!prepared.ok) return prepared.failure;
-        const url = slackUrl(prepared.body.upload_url, 'https:');
-        const id = text(prepared.body.file_id);
-        if (!url || !id || !slackId(id)) return { kind: 'outcomeUnknown' };
-        try {
-          const uploaded = await input.http.request({ url: url.href, method: 'POST', redirect: 'error',
-            headers: { 'content-type': file.mime }, body: file.bytes }, options);
-          if (uploaded.status < 200 || uploaded.status >= 300) return { kind: 'outcomeUnknown' };
-        } catch { return { kind: 'outcomeUnknown' }; }
-        files.push({ id, title: file.filename });
       }
+      const controller = new AbortController();
+      const parentSignal = options?.signal;
+      const onParentAbort = () => controller.abort(parentSignal?.reason);
+      if (parentSignal?.aborted) {
+        controller.abort(parentSignal.reason);
+      } else {
+        parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+      }
+      const workerOptions: RequestOptions = { signal: controller.signal };
+      const uploadedFiles = new Array<{ id: string; title: string } | undefined>(upload.files.length);
+      const failures = new Array<ConversationDeliveryResultV1 | undefined>(upload.files.length);
+      let nextIndex = 0;
+      try {
+        const workerCount = Math.min(SLACK_UPLOAD_CONCURRENCY, upload.files.length);
+        await Promise.all(Array.from({ length: workerCount }, async () => {
+          while (!controller.signal.aborted) {
+            const index = nextIndex;
+            nextIndex += 1;
+            if (index >= upload.files.length) return;
+            const file = upload.files[index]!;
+            const prepared = await read('files.getUploadURLExternal', { filename: file.filename, length: file.bytes.byteLength }, workerOptions);
+            if (!prepared.ok) {
+              failures[index] = prepared.failure;
+              controller.abort();
+              return;
+            }
+            const url = slackUrl(prepared.body.upload_url, 'https:');
+            const id = text(prepared.body.file_id);
+            if (!url || !id || !slackId(id)) {
+              failures[index] = { kind: 'outcomeUnknown' };
+              controller.abort();
+              return;
+            }
+            try {
+              const uploaded = await input.http.request({ url: url.href, method: 'POST', redirect: 'error',
+                headers: { 'content-type': file.mime }, body: file.bytes }, workerOptions);
+              if (uploaded.status < 200 || uploaded.status >= 300) {
+                failures[index] = { kind: 'outcomeUnknown' };
+                controller.abort();
+                return;
+              }
+            } catch {
+              failures[index] = { kind: 'outcomeUnknown' };
+              controller.abort();
+              return;
+            }
+            uploadedFiles[index] = { id, title: file.filename };
+          }
+        }));
+      } finally {
+        parentSignal?.removeEventListener('abort', onParentAbort);
+      }
+      for (const failed of failures) {
+        if (failed !== undefined) return failed;
+      }
+      if (parentSignal?.aborted) return { kind: 'notReady', reason: 'network' };
+      const files = uploadedFiles as { id: string; title: string }[];
       const completed = await request('files.completeUploadExternal', { files, channel_id: upload.channelId,
         initial_comment: upload.text, ...(upload.threadTs === undefined ? {} : { thread_ts: upload.threadTs }) }, options);
       return completed && completed.status >= 200 && completed.status < 300 && record(completed.body) && completed.body.ok === true

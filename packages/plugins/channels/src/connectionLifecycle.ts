@@ -33,9 +33,53 @@ export const ConversationConnectionTransportOriginV1JsonSchema: PluginJsonSchema
   required: ['serverIdentityId', 'machineId'],
   additionalProperties: false,
 };
+const routingSchemaProperties = PluginMachineExecutionRoutingV1JsonSchema.properties!;
+const CANONICAL_SERVER_IDENTITY_ID_MIN = routingSchemaProperties.serverIdentityId!.minLength ?? 1;
+const CANONICAL_SERVER_IDENTITY_ID_MAX = routingSchemaProperties.serverIdentityId!.maxLength ?? 256;
+const CANONICAL_SERVER_IDENTITY_ID_RE = new RegExp(routingSchemaProperties.serverIdentityId!.pattern!);
+const CANONICAL_MACHINE_ID_MIN = routingSchemaProperties.machineId!.minLength ?? 1;
+const CANONICAL_MACHINE_ID_MAX = routingSchemaProperties.machineId!.maxLength ?? 256;
+const CANONICAL_MACHINE_ID_RE = new RegExp(routingSchemaProperties.machineId!.pattern!);
+const CANONICAL_PLUGIN_ID_MIN = routingSchemaProperties.pluginId!.minLength ?? 3;
+const CANONICAL_PLUGIN_ID_MAX = routingSchemaProperties.pluginId!.maxLength ?? 256;
+const CANONICAL_PLUGIN_ID_RE = new RegExp(routingSchemaProperties.pluginId!.pattern!);
+const CANONICAL_SHA256_DIGEST_RE = /^sha256:[a-f0-9]{64}$/;
+const CANONICAL_MANAGED_INSTALL_SOURCES = new Set(['npm', 'archive', 'localPath', 'git']);
+
+function hasExactOwnKeyCount(value: object, expectedKeys: number): boolean {
+  let count = 0;
+  for (const key in value) {
+    if (Object.hasOwn(value, key)) {
+      count += 1;
+      if (count > expectedKeys) return false;
+    }
+  }
+  return count === expectedKeys;
+}
+
+function isPlainRecordWithKeyCount(value: unknown, expectedKeys: number): value is Readonly<Record<string, unknown>> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return (proto === Object.prototype || proto === null) && hasExactOwnKeyCount(value, expectedKeys);
+}
+
+function isCanonicalServerIdentityId(value: unknown): value is string {
+  return typeof value === 'string'
+    && value.length >= CANONICAL_SERVER_IDENTITY_ID_MIN
+    && value.length <= CANONICAL_SERVER_IDENTITY_ID_MAX
+    && CANONICAL_SERVER_IDENTITY_ID_RE.test(value);
+}
+
 const placementValidator = compilePluginJsonSchema(ConversationConnectionTransportOriginV1JsonSchema);
 export const ConversationConnectionTransportOriginV1Schema = {
   parse(value: unknown): ConversationConnectionTransportOriginV1 {
+    if (
+      isPlainRecordWithKeyCount(value, 2)
+      && isCanonicalServerIdentityId(value.serverIdentityId)
+      && isCanonicalMachineOrMaterializationId(value.machineId)
+    ) {
+      return value as ConversationConnectionTransportOriginV1;
+    }
     if (!isValidPluginJsonSchemaValue(placementValidator, value)) throw new Error('Invalid Channels transport placement.');
     return value as ConversationConnectionTransportOriginV1;
   },
@@ -51,26 +95,26 @@ export function getConversationConnectionTransportOrigin(origin: PluginMachineEx
 }
 
 export function getConversationConnectionExecutionRouting(origin: ConversationConnectionTransportOriginV1, providerPluginId: string): PluginMachineExecutionRoutingV1 {
+  if (
+    isPlainRecordWithKeyCount(origin, 2)
+    && isCanonicalServerIdentityId(origin.serverIdentityId)
+    && isCanonicalMachineOrMaterializationId(origin.machineId)
+    && isCanonicalPluginId(providerPluginId)
+    && !providerPluginId.includes('__proto__')
+    && !providerPluginId.includes('constructor')
+    && !providerPluginId.includes('prototype')
+  ) {
+    return {
+      serverIdentityId: origin.serverIdentityId,
+      machineId: origin.machineId,
+      pluginId: providerPluginId,
+    };
+  }
   return PluginMachineExecutionRoutingV1Schema.parse({ ...origin, pluginId: providerPluginId });
 }
 
 export function areConversationConnectionTransportOriginsEqual(left: ConversationConnectionTransportOriginV1, right: ConversationConnectionTransportOriginV1): boolean {
   return left.serverIdentityId === right.serverIdentityId && left.machineId === right.machineId;
-}
-
-const routingSchemaProperties = PluginMachineExecutionRoutingV1JsonSchema.properties!;
-const CANONICAL_SERVER_IDENTITY_ID_RE = new RegExp(routingSchemaProperties.serverIdentityId!.pattern!);
-const CANONICAL_MACHINE_ID_MIN = routingSchemaProperties.machineId!.minLength ?? 1;
-const CANONICAL_MACHINE_ID_MAX = routingSchemaProperties.machineId!.maxLength ?? 256;
-const CANONICAL_MACHINE_ID_RE = new RegExp(routingSchemaProperties.machineId!.pattern!);
-const CANONICAL_PLUGIN_ID_MIN = routingSchemaProperties.pluginId!.minLength ?? 3;
-const CANONICAL_PLUGIN_ID_MAX = routingSchemaProperties.pluginId!.maxLength ?? 256;
-const CANONICAL_PLUGIN_ID_RE = new RegExp(routingSchemaProperties.pluginId!.pattern!);
-const CANONICAL_SHA256_DIGEST_RE = /^sha256:[a-f0-9]{64}$/;
-const CANONICAL_MANAGED_INSTALL_SOURCES = new Set(['npm', 'archive', 'localPath', 'git']);
-
-function isPlainRecordWithKeyCount(value: unknown, expectedKeys: number): value is Readonly<Record<string, unknown>> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === expectedKeys;
 }
 
 function isCanonicalTrimmedIdentity(value: unknown): value is string {

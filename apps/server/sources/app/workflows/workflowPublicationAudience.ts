@@ -14,6 +14,7 @@ import { readManagedWakePublicationAccountIdsInTx } from "@/app/machines/managed
 import { resolveArtifactAudiencesInTx } from '@/app/artifacts/artifactAccessService';
 import type { AutomationDefinitionCreateRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import {
+    resolveWorkflowRunAdmissionRecipientAccountIdsBatchInTx,
     resolveWorkflowRunAdmissionRecipientAccountIdsInTx,
     resolveWorkflowRunAdmissionVisibilityInTx,
 } from "./workflowRunAccess";
@@ -323,13 +324,33 @@ export async function getWorkflowPublicationAudienceInTx(tx: Tx, scope: Workflow
     // inputs share that decision only within this capture, recheck or precommit.
     const runRecipientsByAuthority = new Map<string, readonly string[]>();
     if (shouldIncludeWorkflowRunRecipients) {
+        const pendingAuthorities: Array<Readonly<{
+            authority: string;
+            run: Readonly<{ accountId: string; sourceArtifactId: string | null; visibleTeamId: string | null }>;
+        }>> = [];
+        const seenAuthorities = new Set<string>();
         for (const run of runs) {
             if (run.workflowCustodyState === null) continue;
             const authority = JSON.stringify([run.accountId, run.sourceArtifactId, run.visibleTeamId]);
-            if (runRecipientsByAuthority.has(authority)) continue;
-            const recipients = await resolveWorkflowRunAdmissionRecipientAccountIdsInTx(tx, run);
-            runRecipientsByAuthority.set(authority, recipients);
+            if (seenAuthorities.has(authority)) continue;
+            seenAuthorities.add(authority);
+            pendingAuthorities.push({ authority, run });
+        }
+        if (pendingAuthorities.length === 1) {
+            const single = pendingAuthorities[0]!;
+            const recipients = await resolveWorkflowRunAdmissionRecipientAccountIdsInTx(tx, single.run);
+            runRecipientsByAuthority.set(single.authority, recipients);
             for (const accountId of recipients) accountIds.add(accountId);
+        } else if (pendingAuthorities.length > 1) {
+            const batched = await resolveWorkflowRunAdmissionRecipientAccountIdsBatchInTx(
+                tx,
+                pendingAuthorities.map(entry => entry.run),
+            );
+            for (let i = 0; i < pendingAuthorities.length; i += 1) {
+                const recipients = batched[i]!;
+                runRecipientsByAuthority.set(pendingAuthorities[i]!.authority, recipients);
+                for (const accountId of recipients) accountIds.add(accountId);
+            }
         }
     }
     if (scope.admission) {

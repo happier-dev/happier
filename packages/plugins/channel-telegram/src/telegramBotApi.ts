@@ -4,6 +4,12 @@ import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 
 const TELEGRAM_BOT_API_BASE_URL = 'https://api.telegram.org';
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_DECODER = new TextDecoder();
+const OFFSET_DIGITS_RE = /^[0-9]+$/;
+const URI_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/iu;
+const INVALID_PATH_SEGMENT_RE = /[/\\\u0000-\u001f]/u;
+const WEBHOOK_SECRET_TOKEN_RE = /^[A-Za-z0-9_-]{1,256}$/u;
 const TELEGRAM_CHANNEL_UPDATE_TYPES = ['message', 'edited_message'] as const;
 // Cloud Bot API getFile boundary: https://core.telegram.org/bots/api#getfile
 // Exact bytes: telegram-bot-api/Client.h MAX_DOWNLOAD_FILE_SIZE = 20 << 20.
@@ -205,7 +211,7 @@ function parseBotApiEnvelope(body: Uint8Array):
     }>
   | null {
   try {
-    const parsed: unknown = JSON.parse(new TextDecoder().decode(body));
+    const parsed: unknown = JSON.parse(UTF8_DECODER.decode(body));
     if (!isRecord(parsed) || typeof parsed.ok !== 'boolean') return null;
     if (parsed.ok) return { ok: true, result: parsed.result };
 
@@ -266,7 +272,7 @@ function mapSendFailure(envelope: Exclude<ReturnType<typeof parseBotApiEnvelope>
 
 function parseOffset(value: string, allowInitialTail = false): number | null {
   if (allowInitialTail && value === '-1') return -1;
-  if (!/^[0-9]+$/.test(value)) return null;
+  if (!OFFSET_DIGITS_RE.test(value)) return null;
   const offset = Number(value);
   return Number.isSafeInteger(offset) && offset >= 0 && offset <= TELEGRAM_MAX_UPDATE_OFFSET
     ? offset
@@ -304,12 +310,14 @@ function parseTextEntities(value: unknown, text: string | null): readonly Telegr
 
 function parseIncomingAttachments(message: JsonRecord, messageId: string): readonly TelegramIncomingAttachment[] {
   const attachments: TelegramIncomingAttachment[] = [];
+  const seenFileIds = new Set<string>();
   const uniqueIds = new Set<string>();
   function add(value: unknown, name: string, mediaType: string): void {
     if (!isRecord(value)) return;
     const fileId = readString(value.file_id);
     const uniqueId = readString(value.file_unique_id);
-    if (!fileId || attachments.some(file => file.fileId === fileId) || (uniqueId && uniqueIds.has(uniqueId))) return;
+    if (!fileId || seenFileIds.has(fileId) || (uniqueId && uniqueIds.has(uniqueId))) return;
+    seenFileIds.add(fileId);
     if (uniqueId) uniqueIds.add(uniqueId);
     const size = readSafeInteger(value.file_size);
     attachments.push({ fileId, name: readString(value.file_name)?.trim() || name,
@@ -318,14 +326,20 @@ function parseIncomingAttachments(message: JsonRecord, messageId: string): reado
     });
   }
   if (Array.isArray(message.photo)) {
-    const photos = message.photo.filter((value): value is JsonRecord => {
-      if (!isRecord(value) || !readString(value.file_id)) return false;
+    let bestPhoto: JsonRecord | undefined;
+    let bestArea = -1;
+    for (const value of message.photo) {
+      if (!isRecord(value) || !readString(value.file_id)) continue;
       const width = readSafeInteger(value.width);
       const height = readSafeInteger(value.height);
-      return width !== null && width > 0 && height !== null && height > 0;
-    });
-    photos.sort((a, b) => Number(b.width) * Number(b.height) - Number(a.width) * Number(a.height));
-    add(photos[0], `photo-${messageId}.jpg`, 'image/jpeg');
+      if (width === null || width <= 0 || height === null || height <= 0) continue;
+      const area = width * height;
+      if (area > bestArea) {
+        bestArea = area;
+        bestPhoto = value;
+      }
+    }
+    if (bestPhoto !== undefined) add(bestPhoto, `photo-${messageId}.jpg`, 'image/jpeg');
   }
   // Telegram also populates document for animations (Bot API Message contract).
   add(message.animation, `animation-${messageId}.mp4`, 'video/mp4');
@@ -461,7 +475,7 @@ export function readTelegramUpdate(value: unknown): TelegramUpdate | null {
 }
 
 function jsonBody(value: unknown): Uint8Array {
-  return new TextEncoder().encode(JSON.stringify(value));
+  return UTF8_ENCODER.encode(JSON.stringify(value));
 }
 
 export function createTelegramBotApi(input: Readonly<{
@@ -547,13 +561,13 @@ export function createTelegramBotApi(input: Readonly<{
       const size = result ? readSafeInteger(result.file_size) : null;
       if (size !== null && size > TELEGRAM_MAX_DOWNLOAD_FILE_BYTES) return unsupported;
       const path = result ? readString(result.file_path) : null;
-      if (!path || path.startsWith('/') || /^[a-z][a-z0-9+.-]*:/iu.test(path) || path.includes('\\') || path.includes('?') || path.includes('#')) return unsupported;
+      if (!path || path.startsWith('/') || URI_SCHEME_RE.test(path) || path.includes('\\') || path.includes('?') || path.includes('#')) return unsupported;
       // Decode each segment before checking traversal, then encode it as one
       // path segment. No native path can change the authenticated file origin.
       let segments: string[];
       try { segments = path.split('/').map(segment => decodeURIComponent(segment)); }
       catch { return unsupported; }
-      if (segments.some(segment => !segment || segment === '.' || segment === '..' || /[/\\\u0000-\u001f]/u.test(segment))) return unsupported;
+      if (segments.some(segment => !segment || segment === '.' || segment === '..' || INVALID_PATH_SEGMENT_RE.test(segment))) return unsupported;
       const url = `${TELEGRAM_BOT_API_BASE_URL}/file/bot${token}/${segments.map(segment => encodeURIComponent(segment)).join('/')}`;
       try {
         const response = await input.http.request({ url, method: 'GET', redirect: 'error' }, options);
@@ -604,7 +618,7 @@ export function createTelegramBotApi(input: Readonly<{
 
     async setWebhook({ url, secretToken }, options) {
       const target = URL.parse(url);
-      if (target?.protocol !== 'https:' || target.username || target.password || !/^[A-Za-z0-9_-]{1,256}$/u.test(secretToken)) {
+      if (target?.protocol !== 'https:' || target.username || target.password || !WEBHOOK_SECRET_TOKEN_RE.test(secretToken)) {
         return { kind: 'notReady', reason: 'invalidConfiguration' };
       }
       // Telegram suspends getUpdates until the separately confirmed deleteWebhook.
@@ -685,15 +699,17 @@ export function createTelegramBotApi(input: Readonly<{
       if (!Array.isArray(envelope.result)) {
         return { kind: 'notReady', reason: 'invalidConfiguration', diagnostic: 'Telegram returned invalid updates.' };
       }
-      const updates = envelope.result.map(readTelegramUpdate);
-      if (updates.some((update) => update === null)) {
-        return { kind: 'notReady', reason: 'invalidConfiguration', diagnostic: 'Telegram returned an invalid update.' };
+      const normalizedUpdates: TelegramUpdate[] = [];
+      let highestUpdateId = offset < 0 ? -1 : offset - 1;
+      for (const rawUpdate of envelope.result) {
+        const update = readTelegramUpdate(rawUpdate);
+        if (update === null) {
+          return { kind: 'notReady', reason: 'invalidConfiguration', diagnostic: 'Telegram returned an invalid update.' };
+        }
+        normalizedUpdates.push(update);
+        const updateIdNum = Number(update.updateId);
+        if (updateIdNum > highestUpdateId) highestUpdateId = updateIdNum;
       }
-      const normalizedUpdates = updates as TelegramUpdate[];
-      const highestUpdateId = normalizedUpdates.reduce(
-        (highest, update) => Math.max(highest, Number(update.updateId)),
-        offset < 0 ? -1 : offset - 1,
-      );
       return {
         kind: 'updates',
         updates: normalizedUpdates,

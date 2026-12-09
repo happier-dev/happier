@@ -306,9 +306,10 @@ async function admitWorkflowRunLifecycleWatchersTx(
         const terminal = AUTOMATION_RUN_TERMINAL_STATES.some(state => state === source.state);
         const invocationAttention = source.state !== "cancelled" && attentionRunIds.has(source.id);
         const baseSource = { kind: "workflow_run", runId: source.id } as const;
-        const canonicalSource = createCanonicalJsonSigningInput(baseSource);
         const occurredAt = source.updatedAt.getTime();
         const originTriggerIds = originTriggerIdsByRunId.get(source.id) ?? new Set<string>();
+        let terminalEvidence: AutomationRunLifecycleOccurrenceEvidenceV1 | undefined;
+        let attentionEvidence: AutomationRunLifecycleOccurrenceEvidenceV1 | undefined;
 
         for (const row of watchersByRunId.get(source.id) ?? []) {
             const accountId = row.automation.accountId;
@@ -317,15 +318,20 @@ async function admitWorkflowRunLifecycleWatchersTx(
             const definition = decodedByTriggerId.get(row.id) ?? decodeAutomationRunLifecycleConfiguration(row);
             const attention = invocationAttention || workflowRunFailureUnseen(source, accountId);
             if (definition.condition === "terminal" ? !terminal : !attention) continue;
-            if (createCanonicalJsonSigningInput(definition.source) !== canonicalSource) continue;
-            const evidence = AutomationRunLifecycleOccurrenceEvidenceV1Schema.parse({
-                v: 1,
-                kind: "runLifecycle",
-                source: baseSource,
-                condition: definition.condition,
-                sourceRevision: source.revision,
-                occurredAt,
-            });
+            if (definition.source.kind !== "workflow_run" || definition.source.runId !== source.id) continue;
+            let evidence = definition.condition === "terminal" ? terminalEvidence : attentionEvidence;
+            if (evidence === undefined) {
+                evidence = AutomationRunLifecycleOccurrenceEvidenceV1Schema.parse({
+                    v: 1,
+                    kind: "runLifecycle",
+                    source: baseSource,
+                    condition: definition.condition,
+                    sourceRevision: source.revision,
+                    occurredAt,
+                });
+                if (definition.condition === "terminal") terminalEvidence = evidence;
+                else attentionEvidence = evidence;
+            }
             const list = matchesByAccount.get(accountId);
             if (list) list.push({ row, evidence });
             else matchesByAccount.set(accountId, [{ row, evidence }]);
@@ -400,22 +406,30 @@ export async function prepareWorkflowRunLifecyclePoolSelections(params: Readonly
         requestsByAccount.set(watcher.automation.accountId, requests);
     }
     const selections = new Map<string, ReadonlyMap<string, AutomationPresetPoolSelection>>();
+    const pendingResolutions: Array<Promise<readonly [string, ReadonlyMap<string, AutomationPresetPoolSelection>]>> = [];
     for (const [accountId, requests] of requestsByAccount) {
         const presetRequests = requests.filter(request => request.hasPresetTarget);
         if (presetRequests.length === 0) {
             selections.set(accountId, new Map());
             continue;
         }
-        selections.set(accountId, await resolveAutomationPresetPoolSelections({
-            accountId,
-            requests: presetRequests.map(({ automationId, requestKey, executionRecipe }) => ({
-                automationId,
-                requestKey,
-                ...(executionRecipe ? { executionRecipe } : {}),
-            })),
-            io: params.io,
-            forwardRpcForUser: params.forwardRpcForUser,
-        }));
+        pendingResolutions.push(
+            resolveAutomationPresetPoolSelections({
+                accountId,
+                requests: presetRequests.map(({ automationId, requestKey, executionRecipe }) => ({
+                    automationId,
+                    requestKey,
+                    ...(executionRecipe ? { executionRecipe } : {}),
+                })),
+                io: params.io,
+                forwardRpcForUser: params.forwardRpcForUser,
+            }).then((resolved) => [accountId, resolved] as const),
+        );
+    }
+    if (pendingResolutions.length > 0) {
+        for (const [accountId, resolved] of await Promise.all(pendingResolutions)) {
+            selections.set(accountId, resolved);
+        }
     }
     return selections;
 }

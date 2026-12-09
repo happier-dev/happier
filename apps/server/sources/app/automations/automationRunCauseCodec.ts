@@ -1,5 +1,9 @@
 import { decodeStoredText } from '@/storage/storedContent';
-import { AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import { MAX_AUTOMATION_OCCURRED_AT_MS } from '@happier-dev/protocol/automations/automationOccurredAtV1';
+import {
+    AUTOMATION_SESSION_LIFECYCLE_MAX_MATCH_COUNT,
+    AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1,
+} from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { AutomationRunCauseSchema, type AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import type { Prisma } from "@prisma/client";
 
@@ -50,6 +54,231 @@ export function projectAutomationOriginRun(row: StoredAutomationRunRow): Automat
     return { ...run, resultEnvelope: decodeStoredText(row.resultEnvelope, resultEnvelopeBytes) } as AutomationRunItem;
 }
 
+const OCCURRENCE_KEY_V1_RE = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+const SOURCE_SELECTOR_UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const PLUGIN_ID_RE = /^(?!.*(?:^|\.)(?:__proto__|constructor|prototype)(?:\.|$))[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
+const PLUGIN_LOCAL_ID_RE = /^[a-z0-9]+(?:[-/][a-z0-9]+)*$/;
+const ASCII_PRINTABLE_RE = /^[\x21-\x7e]+$/;
+const SESSION_LIFECYCLE_TURN_EVENT_SET = new Set<string>([
+    "parentTurnStarted",
+    "parentTurnCompleted",
+    "parentTurnFailed",
+    "parentTurnCancelled",
+]);
+const SESSION_LIFECYCLE_SIGNAL_EVENT_SET = new Set<string>(AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1);
+const SESSION_LIFECYCLE_REQUEST_KIND_SET = new Set<string>(["permission", "user_action"]);
+const SESSION_LIFECYCLE_ATTENTION_KIND_SET = new Set<string>(["decision", "approval", "blocked"]);
+
+function hasExactOwnKeyCount(value: object, expectedKeys: number): boolean {
+    let count = 0;
+    for (const key in value) {
+        if (Object.hasOwn(value, key)) {
+            count += 1;
+            if (count > expectedKeys) return false;
+        }
+    }
+    return count === expectedKeys;
+}
+
+function isPlainRecordWithKeyCount(value: unknown, expectedKeys: number): value is Readonly<Record<string, unknown>> {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+    const proto = Object.getPrototypeOf(value);
+    return (proto === Object.prototype || proto === null) && hasExactOwnKeyCount(value, expectedKeys);
+}
+
+function isCanonicalOccurredAt(value: unknown): value is number {
+    return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= MAX_AUTOMATION_OCCURRED_AT_MS;
+}
+
+function isCanonicalTriggerRevision(value: unknown): value is number {
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isCanonicalIdentifier(value: unknown): value is string {
+    return typeof value === "string" && value.length >= 1 && value.length <= 191 && value.trim() === value;
+}
+
+function isCanonicalAsciiWorkflowRunId(value: unknown): value is string {
+    return typeof value === "string" && value.length >= 1 && value.length <= 191 && ASCII_PRINTABLE_RE.test(value);
+}
+
+function isCanonicalOccurrenceKey(value: unknown): value is string {
+    return typeof value === "string" && value.length === 43 && OCCURRENCE_KEY_V1_RE.test(value);
+}
+
+function isCanonicalSourceSelectorId(value: unknown): value is string {
+    return typeof value === "string" && value.length === 36 && SOURCE_SELECTOR_UUID_V4_RE.test(value);
+}
+
+function isCanonicalPluginId(value: unknown): value is string {
+    return typeof value === "string" && value.length >= 3 && value.length <= 256 && PLUGIN_ID_RE.test(value);
+}
+
+function isCanonicalPluginLocalId(value: unknown): value is string {
+    return typeof value === "string" && value.length >= 1 && value.length <= 256 && PLUGIN_LOCAL_ID_RE.test(value);
+}
+
+function isCanonicalSessionLifecyclePolicy(value: unknown): boolean {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return false;
+    const record = value as Readonly<Record<string, unknown>>;
+    if (record.kind === "currentTurn" || record.kind === "firstMatch" || record.kind === "everyMatch") {
+        return hasExactOwnKeyCount(record, 1);
+    }
+    if (record.kind === "nextMatches") {
+        return hasExactOwnKeyCount(record, 2)
+            && typeof record.count === "number"
+            && Number.isInteger(record.count)
+            && record.count >= 1
+            && record.count <= AUTOMATION_SESSION_LIFECYCLE_MAX_MATCH_COUNT;
+    }
+    return false;
+}
+
+function isCanonicalSessionLifecycleEvidence(value: unknown): boolean {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return false;
+    const record = value as Readonly<Record<string, unknown>>;
+    const event = record.event;
+    if (typeof event !== "string" || !isCanonicalIdentifier(record.sourceSessionId) || !isCanonicalSessionLifecyclePolicy(record.policy)) {
+        return false;
+    }
+    if (SESSION_LIFECYCLE_TURN_EVENT_SET.has(event)) {
+        return hasExactOwnKeyCount(record, 4) && isCanonicalIdentifier(record.sourceTurnId);
+    }
+    if (event === "sessionStarted") {
+        return hasExactOwnKeyCount(record, 3);
+    }
+    if (event === "sessionArchived") {
+        if (Object.hasOwn(record, "originRunId")) {
+            return hasExactOwnKeyCount(record, 4) && isCanonicalAsciiWorkflowRunId(record.originRunId);
+        }
+        return hasExactOwnKeyCount(record, 3);
+    }
+    if (event === "userActionRequired") {
+        if (!isCanonicalIdentifier(record.sourceTurnId)
+            || !isCanonicalIdentifier(record.requestId)
+            || typeof record.requestKind !== "string"
+            || !SESSION_LIFECYCLE_REQUEST_KIND_SET.has(record.requestKind)) {
+            return false;
+        }
+        if (Object.hasOwn(record, "attentionKind")) {
+            return hasExactOwnKeyCount(record, 7)
+                && typeof record.attentionKind === "string"
+                && SESSION_LIFECYCLE_ATTENTION_KIND_SET.has(record.attentionKind);
+        }
+        return hasExactOwnKeyCount(record, 6);
+    }
+    if (SESSION_LIFECYCLE_SIGNAL_EVENT_SET.has(event)) {
+        if (Object.hasOwn(record, "sourceTurnId")) {
+            return hasExactOwnKeyCount(record, 4) && isCanonicalIdentifier(record.sourceTurnId);
+        }
+        return hasExactOwnKeyCount(record, 3);
+    }
+    return false;
+}
+
+function isCanonicalRunLifecycleSource(value: unknown): boolean {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return false;
+    const record = value as Readonly<Record<string, unknown>>;
+    if (record.kind === "workflow_run") {
+        return hasExactOwnKeyCount(record, 2) && isCanonicalIdentifier(record.runId);
+    }
+    if (record.kind === "execution_run") {
+        if (Object.hasOwn(record, "observation")) return false;
+        if (!isCanonicalIdentifier(record.machineId) || !isCanonicalIdentifier(record.runId)) return false;
+        if (Object.hasOwn(record, "sessionId")) {
+            return hasExactOwnKeyCount(record, 4) && isCanonicalIdentifier(record.sessionId);
+        }
+        return hasExactOwnKeyCount(record, 3);
+    }
+    return false;
+}
+
+function isCanonicalRunLifecycleEvidence(value: unknown): boolean {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return false;
+    const record = value as Readonly<Record<string, unknown>>;
+    if ((record.condition !== "terminal" && record.condition !== "needs_attention")
+        || !isCanonicalTriggerRevision(record.sourceRevision)
+        || !isCanonicalRunLifecycleSource(record.source)) {
+        return false;
+    }
+    if (Object.hasOwn(record, "originRunId")) {
+        return hasExactOwnKeyCount(record, 4) && isCanonicalIdentifier(record.originRunId);
+    }
+    return hasExactOwnKeyCount(record, 3);
+}
+
+/**
+ * Fail-closed fast path for canonical AutomationRunCause objects. Any untrimmed
+ * string, extra key, action arm, non-ASCII workflow ID, or malformed input
+ * falls back to the canonical Zod union schema unchanged.
+ */
+function parseCanonicalAutomationRunCause(candidate: unknown): AutomationRunCause | null {
+    if (candidate === null || typeof candidate !== "object" || Array.isArray(candidate)) return null;
+    const proto = Object.getPrototypeOf(candidate);
+    if (proto !== Object.prototype && proto !== null) return null;
+    const record = candidate as Readonly<Record<string, unknown>>;
+    if (record.kind === "manual") {
+        return hasExactOwnKeyCount(record, 2) && isCanonicalOccurredAt(record.invokedAt)
+            ? record as unknown as AutomationRunCause
+            : null;
+    }
+    if (record.kind === "conversation") {
+        if (!isCanonicalOccurrenceKey(record.occurrenceKey) || !isCanonicalOccurredAt(record.occurredAt)) return null;
+        if (Object.hasOwn(record, "triggerId")) {
+            return hasExactOwnKeyCount(record, 4) && isCanonicalIdentifier(record.triggerId)
+                ? record as unknown as AutomationRunCause
+                : null;
+        }
+        return hasExactOwnKeyCount(record, 3) ? record as unknown as AutomationRunCause : null;
+    }
+    if (record.kind !== "trigger") return null;
+    if (!hasExactOwnKeyCount(record, 7)
+        || !isCanonicalIdentifier(record.triggerId)
+        || !isCanonicalTriggerRevision(record.triggerRevision)
+        || !isCanonicalOccurrenceKey(record.occurrenceKey)
+        || !isCanonicalOccurredAt(record.occurredAt)) {
+        return null;
+    }
+    if (record.triggerKind === "schedule") {
+        return isPlainRecordWithKeyCount(record.evidence, 1)
+            && isCanonicalOccurredAt(record.evidence.scheduledFor)
+            ? record as unknown as AutomationRunCause
+            : null;
+    }
+    if (record.triggerKind === "pluginEvent") {
+        return isPlainRecordWithKeyCount(record.evidence, 2)
+            && isCanonicalSourceSelectorId(record.evidence.sourceSelectorId)
+            && isPlainRecordWithKeyCount(record.evidence.eventRef, 2)
+            && isCanonicalPluginId(record.evidence.eventRef.pluginId)
+            && isCanonicalPluginLocalId(record.evidence.eventRef.localId)
+            ? record as unknown as AutomationRunCause
+            : null;
+    }
+    if (record.triggerKind === "sessionLifecycle") {
+        return isCanonicalSessionLifecycleEvidence(record.evidence)
+            ? record as unknown as AutomationRunCause
+            : null;
+    }
+    if (record.triggerKind === "runLifecycle") {
+        return isCanonicalRunLifecycleEvidence(record.evidence)
+            ? record as unknown as AutomationRunCause
+            : null;
+    }
+    return null;
+}
+
+function parseAutomationRunCause(candidate: unknown): AutomationRunCause {
+    return parseCanonicalAutomationRunCause(candidate) ?? AutomationRunCauseSchema.parse(candidate);
+}
+
 function required<T>(value: T | null, field: string): T {
     if (value === null) throw new Error(`Automation Run cause has no ${field}`);
     return value;
@@ -64,13 +293,13 @@ export function decodeAutomationRunCause(row: CauseRow): AutomationRunCause | nu
         throw new Error("Automation Run has invalid origin correspondence");
     }
     if (row.causeKind === "manual") {
-        return AutomationRunCauseSchema.parse({
+        return parseAutomationRunCause({
             kind: "manual",
             invokedAt: (row.causeOccurredAt ?? row.createdAt).getTime(),
         });
     }
     if (row.causeKind === "conversation") {
-        return AutomationRunCauseSchema.parse({
+        return parseAutomationRunCause({
             kind: "conversation",
             ...(row.triggerId === null ? {} : { triggerId: row.triggerId }),
             occurrenceKey: required(row.occurrenceKey, "occurrenceKey"),
@@ -86,14 +315,14 @@ export function decodeAutomationRunCause(row: CauseRow): AutomationRunCause | nu
         occurredAt: required(row.causeOccurredAt, "causeOccurredAt").getTime(),
     };
     if (row.causeTriggerKind === "schedule") {
-        return AutomationRunCauseSchema.parse({
+        return parseAutomationRunCause({
             ...common,
             triggerKind: "schedule",
             evidence: { scheduledFor: required(row.causeScheduledFor, "causeScheduledFor").getTime() },
         });
     }
     if (row.causeTriggerKind === "pluginEvent") {
-        return AutomationRunCauseSchema.parse({
+        return parseAutomationRunCause({
             ...common,
             triggerKind: "pluginEvent",
             evidence: {
@@ -123,8 +352,8 @@ export function decodeAutomationRunCause(row: CauseRow): AutomationRunCause | nu
             row.causeSessionLifecycleEvent,
             "causeSessionLifecycleEvent",
         );
-        const isSignalEvent = (AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1 as readonly string[]).includes(event);
-        return AutomationRunCauseSchema.parse({
+        const isSignalEvent = SESSION_LIFECYCLE_SIGNAL_EVENT_SET.has(event);
+        return parseAutomationRunCause({
             ...common,
             triggerKind: "sessionLifecycle",
             evidence: {
@@ -154,7 +383,7 @@ export function decodeAutomationRunCause(row: CauseRow): AutomationRunCause | nu
         });
     }
     if (row.causeTriggerKind === "runLifecycle") {
-        return AutomationRunCauseSchema.parse({ ...common, triggerKind: "runLifecycle",
+        return parseAutomationRunCause({ ...common, triggerKind: "runLifecycle",
             evidence: JSON.parse(required(row.causeRunLifecycleEvidenceJson, "causeRunLifecycleEvidenceJson")) });
     }
     if (row.causeTriggerKind === "action") {
@@ -180,7 +409,7 @@ export function retainedV2OriginKindForRun(run: CauseRow): "scheduled" | "manual
 
 /** The sole immutable cause to physical-row encoder. */
 export function encodeAutomationRunCause(causeInput: AutomationRunCause) {
-    const cause = AutomationRunCauseSchema.parse(causeInput);
+    const cause = parseAutomationRunCause(causeInput);
     if (cause.kind === "manual") {
         return {
             triggerId: null,

@@ -38,10 +38,46 @@ function attachmentMime(mediaType: string): string {
   return mediaType.split(';', 1)[0]!.trim().toLowerCase();
 }
 
+const UTF8_DECODER = new TextDecoder('utf-8');
+const CHARSET_RE = /charset\s*=\s*["']?([^\s;"']+)/i;
+const CHANNEL_ATTACHMENT_FETCH_CONCURRENCY = 4;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  signal: AbortSignal,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  if (items.length === 0) return results;
+  let nextIndex = 0;
+  let failed = false;
+  const workerCount = Math.min(concurrency, items.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (!failed) {
+      signal.throwIfAborted();
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= items.length) return;
+      try {
+        results[index] = await fn(items[index]!, index);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  }));
+  return results;
+}
+
 async function inlineText(bytes: Uint8Array, mediaType: string): Promise<string | undefined> {
   const mime = attachmentMime(mediaType);
   if (mime.startsWith('text/')) {
-    const charset = /charset\s*=\s*["']?([^\s;"']+)/i.exec(mediaType)?.[1] ?? 'utf-8';
+    const charset = CHARSET_RE.exec(mediaType)?.[1];
+    const normalizedCharset = charset?.toLowerCase();
+    if (!normalizedCharset || normalizedCharset === 'utf-8' || normalizedCharset === 'utf8') {
+      return UTF8_DECODER.decode(bytes);
+    }
     return new TextDecoder(charset).decode(bytes);
   }
   if (mime === 'application/pdf') {
@@ -136,13 +172,10 @@ export async function readChannelFileInputs(
   const values = attachments.map(attachment => ChannelFileValueV1Schema.parse(attachment.value.value));
   const fetch = operationFiles(values, context);
   const readConnection = operationConnections(context);
-  const files = [];
-  for (const [index, value] of values.entries()) {
-    context.signal.throwIfAborted();
+  return mapWithConcurrency(values, CHANNEL_ATTACHMENT_FETCH_CONCURRENCY, context.signal, async (value, index) => {
     const connection = await readConnection(value);
-    files.push({ key: attachments[index]!.value.key, descriptor: value.descriptor, bytes: await fetch(value, connection) });
-  }
-  return files;
+    return { key: attachments[index]!.value.key, descriptor: value.descriptor, bytes: await fetch(value, connection) };
+  });
 }
 
 /** Remote Sessions keep inline text at admission; local dispatch consumes bytes and text together. */
@@ -159,15 +192,15 @@ export async function prepareChannelFileSessionInput(input: Readonly<{
   const readConnection = operationConnections(context);
   const session = await context.services.sessions.get(input.sessionId, { signal: context.signal });
   const summary = await session?.summary({ signal: context.signal });
-  for (const value of values) {
-    context.signal.throwIfAborted();
-    const mime = attachmentMime(value.descriptor.mediaType);
-    if (!mime.startsWith('text/') && mime !== 'application/pdf') continue;
+  const inlineSections = await mapWithConcurrency(values, CHANNEL_ATTACHMENT_FETCH_CONCURRENCY, context.signal, async (value) => {
     const connection = await readConnection(value);
-    if (summary?.machineId === connection.transportOrigin.machineId) continue;
+    if (summary?.machineId === connection.transportOrigin.machineId) return undefined;
     const text = await inlineText(await fetch(value, connection), value.descriptor.mediaType);
     context.signal.throwIfAborted();
-    if (text !== undefined) sections.push(attachmentContext(value, { text }));
+    return text === undefined ? undefined : attachmentContext(value, { text });
+  });
+  for (const section of inlineSections) {
+    if (section !== undefined) sections.push(section);
   }
   return { text: sections.join('\n\n') };
 }
@@ -200,8 +233,10 @@ async function resolveChannelFiles(
     const value = parsedValues[index]!;
     try {
       context.signal.throwIfAborted();
-      const connection = await readConnection(value);
-      const { session, summary } = await readSessionOnce();
+      const [connection, { session, summary }] = await Promise.all([
+        readConnection(value),
+        readSessionOnce(),
+      ]);
       const sameMachine = summary.machineId === connection.transportOrigin.machineId;
       let file: Awaited<ReturnType<SessionHandle['materializeAttachment']>> | undefined;
       let text: string | undefined;

@@ -780,6 +780,7 @@ export async function replaceAccountSessionVoiceInclusions(input: Readonly<{
         const existingBySessionId = new Map(existing.map(row => [row.sessionId, row] as const));
         let changed = false;
         const noPolicyRemovalSessionIds: string[] = [];
+        const policyRemovalsByJson = new Map<string, string[]>();
         for (const row of existing) {
             if (!row.following || desired.has(row.sessionId)) continue;
             if (resolveAccountVoiceSelection(row) === null && !row.includeInVoice) continue;
@@ -787,15 +788,10 @@ export async function replaceAccountSessionVoiceInclusions(input: Readonly<{
             if (!policy) {
                 noPolicyRemovalSessionIds.push(row.sessionId);
             } else {
-                await tx.accountSessionFollow.update({
-                    where: { accountId_sessionId: { accountId: input.accountId, sessionId: row.sessionId } },
-                    data: {
-                        includeInVoice: false,
-                        voiceDeliveredFrontier: null,
-                        followPolicy: JSON.stringify(editFollowPolicyV1(policy, { kind: 'voice', enabled: false })),
-                    },
-                    select: { sessionId: true },
-                });
+                const serializedFollowPolicy = JSON.stringify(editFollowPolicyV1(policy, { kind: 'voice', enabled: false }));
+                const bucket = policyRemovalsByJson.get(serializedFollowPolicy);
+                if (bucket) bucket.push(row.sessionId);
+                else policyRemovalsByJson.set(serializedFollowPolicy, [row.sessionId]);
             }
             changed = true;
         }
@@ -807,6 +803,14 @@ export async function replaceAccountSessionVoiceInclusions(input: Readonly<{
                 });
             }
         }
+        for (const [followPolicy, removalSessionIds] of policyRemovalsByJson) {
+            for (const chunk of portableQueryChunks({ values: removalSessionIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+                await tx.accountSessionFollow.updateMany({
+                    where: { accountId: input.accountId, sessionId: { in: [...chunk] } },
+                    data: { includeInVoice: false, voiceDeliveredFrontier: null, followPolicy },
+                });
+            }
+        }
         const newFollowRows: Array<{
             accountId: string;
             sessionId: string;
@@ -815,6 +819,7 @@ export async function replaceAccountSessionVoiceInclusions(input: Readonly<{
             followPolicy: string;
             voiceDeliveredFrontier: null;
         }> = [];
+        const existingUpdatesByPolicy = new Map<string, string[]>();
         const trackingEntries: Array<Readonly<{ sessionId: string; wasTracked: boolean; visibleSessionSeq: number }>> = [];
         for (const sessionId of sessionIds) {
             const key = { accountId: input.accountId, sessionId };
@@ -840,22 +845,28 @@ export async function replaceAccountSessionVoiceInclusions(input: Readonly<{
                     voiceDeliveredFrontier: null,
                 });
             } else {
-                await tx.accountSessionFollow.update({
-                    where: { accountId_sessionId: key },
-                    data: {
-                        following: true,
-                        hasPersistentFollow: true,
-                        includeInVoice: false,
-                        followPolicy: serializedPolicy,
-                        voiceDeliveredFrontier: null,
-                    },
-                    select: { sessionId: true },
-                });
+                const bucket = existingUpdatesByPolicy.get(serializedPolicy);
+                if (bucket) bucket.push(sessionId);
+                else existingUpdatesByPolicy.set(serializedPolicy, [sessionId]);
             }
             if (!wasTracked) {
                 trackingEntries.push({ sessionId, wasTracked, visibleSessionSeq: session.visibleSessionSeq });
             }
             changed = true;
+        }
+        for (const [followPolicy, updateSessionIds] of existingUpdatesByPolicy) {
+            for (const chunk of portableQueryChunks({ values: updateSessionIds, bindingsPerValue: 1, fixedBindings: 6 })) {
+                await tx.accountSessionFollow.updateMany({
+                    where: { accountId: input.accountId, sessionId: { in: [...chunk] } },
+                    data: {
+                        following: true,
+                        hasPersistentFollow: true,
+                        includeInVoice: false,
+                        followPolicy,
+                        voiceDeliveredFrontier: null,
+                    },
+                });
+            }
         }
         if (newFollowRows.length > 0) {
             for (const chunk of portableQueryChunks({ values: newFollowRows, bindingsPerValue: 8, fixedBindings: 0 })) {
@@ -917,9 +928,15 @@ export async function setSessionAutoFollowPreferences(input: Readonly<{
 export async function removeAccountSessionFollowsOnAccessLossInTx(tx: Tx, input: Readonly<{
     sessionId: string; accountIds: readonly string[];
 }>): Promise<number> {
-    const candidates = await tx.accountSessionFollow.findMany({ where: {
-        sessionId: input.sessionId, accountId: { in: [...new Set(input.accountIds)] }, following: true,
-    }, select: { accountId: true } });
+    const uniqueAccountIds = [...new Set(input.accountIds)];
+    if (uniqueAccountIds.length === 0) return 0;
+    const candidates: Array<{ accountId: string }> = [];
+    for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+        candidates.push(...await tx.accountSessionFollow.findMany({
+            where: { sessionId: input.sessionId, accountId: { in: [...chunk] }, following: true },
+            select: { accountId: true },
+        }));
+    }
     if (candidates.length === 0) return 0;
     const access = await resolveStructuralSessionAccessForAccountsInTx(tx, {
         sessionId: input.sessionId, accountIds: candidates.map(row => row.accountId),
@@ -928,9 +945,15 @@ export async function removeAccountSessionFollowsOnAccessLossInTx(tx: Tx, input:
         .map(row => row.accountId)
         .filter(accountId => access.get(accountId)?.capabilities.readTranscript !== true);
     if (revoked.length === 0) return 0;
-    const result = await tx.accountSessionFollow.deleteMany({ where: { sessionId: input.sessionId, accountId: { in: revoked }, following: true } });
+    let removedCount = 0;
+    for (const chunk of portableQueryChunks({ values: revoked, bindingsPerValue: 1, fixedBindings: 3 })) {
+        const result = await tx.accountSessionFollow.deleteMany({
+            where: { sessionId: input.sessionId, accountId: { in: [...chunk] }, following: true },
+        });
+        removedCount += result.count;
+    }
     await markSessionFollowsChangedForAccountsInTx(tx, revoked);
-    return result.count;
+    return removedCount;
 }
 
 const VOICE_SOURCE_SELECT = {
