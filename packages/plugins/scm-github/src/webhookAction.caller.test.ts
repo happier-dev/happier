@@ -176,11 +176,12 @@ describe('GitHub webhook Action caller admission', () => {
     expect((admissions[0]![1] as Readonly<{ definitions: readonly unknown[] }>).definitions).toHaveLength(
       definitions.length,
     );
-    expect(sourceListInputs).toEqual(definitions.map((_, index) => (
-      index === 0
-        ? { transport: { kind: 'durablePush' } }
-        : { transport: { kind: 'durablePush' }, cursor: `page-${index}` }
-    )));
+    const { eventRef, sourceContractVersion, sourceInstanceId } = definitions[0]!;
+    expect(sourceListInputs).toEqual(definitions.map((_, index) => ({
+      transport: { kind: 'durablePush' },
+      source: { eventRef, sourceContractVersion, sourceInstanceId },
+      ...(index === 0 ? {} : { cursor: `page-${index}` }),
+    })));
   });
 
   it('propagates cancellation from a failed admission instead of turning it into a retry', async () => {
