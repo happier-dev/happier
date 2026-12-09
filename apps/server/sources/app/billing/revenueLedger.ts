@@ -210,7 +210,9 @@ export async function recordRevenueCatEvent(event: RevenueCatWebhookEvent, env: 
     const absoluteCents = Math.abs(Math.round(price * 100));
     if (!occurredAt) return;
     const plans = resolveLimitTable(env);
-    const nativeReferral = plans.ok ? getNativeReferralReceipt(event, env, plans.config) : null;
+    const nativeReferral = plans.ok && plans.config
+        ? getNativeReferralReceipt(event, env, plans.config)
+        : null;
     if (absoluteCents === 0 && !nativeReferral?.appleOffer) return;
     const candidateId = event.app_user_id;
     const accountId = candidateId && isAccountIdForStorageKey(candidateId) ? candidateId : null;

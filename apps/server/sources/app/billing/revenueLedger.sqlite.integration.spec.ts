@@ -5,6 +5,7 @@ import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { db } from '@/storage/db';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { billingRoutes } from './registerBillingRoutes';
+import { recordRevenueCatEvent } from './revenueLedger';
 
 const signingKey = Buffer.from('revenue-ledger-polar-fixture-key');
 
@@ -87,6 +88,23 @@ describe('verified revenue movements on SQLite', () => {
                     { accountId: null, grossCents: -200 }, { accountId: null, grossCents: -100 },
                     { accountId: null, grossCents: 1400 }]);
         } finally { await app.close(); }
+    });
+
+    it('records a verified RevenueCat purchase when the Home only has base limits', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const eventId = randomUUID();
+        const purchasedAt = new Date('2026-03-01T12:00:00.000Z');
+
+        await recordRevenueCatEvent({
+            id: eventId, type: 'INITIAL_PURCHASE', app_user_id: account.id,
+            transaction_id: eventId, original_transaction_id: eventId,
+            environment: 'PRODUCTION', store: 'APP_STORE', is_family_share: false,
+            product_id: 'uncatalogued-product', currency: 'USD', price_in_purchased_currency: 2.99,
+            purchased_at_ms: purchasedAt.getTime(),
+        }, { HAPPIER_SESSION_PINS__MAX: '20' });
+
+        await expect(db.billingRevenueEntry.findUnique({ where: { id: `revenuecat:event:${eventId}` } }))
+            .resolves.toMatchObject({ accountId: account.id, grossCents: 299, nativeReferralChain: null });
     });
 
     it('keeps charged RevenueCat renewals sharing a transaction distinct and links a refund by purchase time', async () => {
