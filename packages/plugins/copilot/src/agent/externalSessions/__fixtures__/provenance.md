@@ -22,3 +22,9 @@ invalidates prior readers instead of appending abandoned content.
 Release check: an installed Copilot CLI creates an ordinary local Session,
 then direct search → Open/Find, compaction/resume, append and native indexing
 removal are exercised without export or starting a turn merely to read.
+`copilot-1.0.123-initial.jsonl` and `copilot-1.0.123-append.jsonl` came from the
+stable Linux CLI (`@github/copilot-linux-x64` 1.0.123). Two prompt-mode runs in a
+disposable native home used `--sync-session=off`. The second used `--resume` and
+the first event file was an exact byte prefix of the second. The fixtures keep
+event order, IDs, timestamps, and visible messages. Workspace paths were replaced
+and nonessential internal payloads were omitted.

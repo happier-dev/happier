@@ -9,13 +9,13 @@ import { COPILOT_PLUGIN } from '../../manifest.js';
 
 const directories: string[] = [];
 afterEach(async () => { vi.restoreAllMocks(); await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
-async function fixture() {
+async function fixture(fileName = 'copilot-v1-events.jsonl', nativeId = 'native') {
   const directory = await mkdtemp(join(tmpdir(), 'happier-copilot-reader-'));
   directories.push(directory);
   const homeDir = join(directory, '.copilot');
-  const file = join(homeDir, 'session-state', 'native', 'events.jsonl');
-  await mkdir(join(homeDir, 'session-state', 'native'), { recursive: true });
-  const body = await readFile(new URL('./__fixtures__/copilot-v1-events.jsonl', import.meta.url), 'utf8');
+  const file = join(homeDir, 'session-state', nativeId, 'events.jsonl');
+  await mkdir(join(homeDir, 'session-state', nativeId), { recursive: true });
+  const body = await readFile(new URL(`./__fixtures__/${fileName}`, import.meta.url), 'utf8');
   await writeFile(file, body);
   let registered: AgentExternalSessionsContribution | undefined;
   await COPILOT_PLUGIN.activate({ agents: { register() {}, registerExternalSessions(_id: string, contribution: AgentExternalSessionsContribution) {
@@ -36,6 +36,32 @@ function row(id: string, text: string) {
 }
 
 describe('Copilot native event history contribution', () => {
+  it('browses and imports a Copilot 1.0.123 conversation, then follows its resumed turn', async () => {
+    const remoteSessionId = '38c772d9-22be-4e69-b733-2e7f9595662f';
+    const { reader, request, file } = await fixture('copilot-1.0.123-initial.jsonl', remoteSessionId);
+    const session = { ...request, remoteSessionId };
+    expect(await reader.listCandidates({ ...request, searchTarget: 'content', searchTerm: 'Happier history fixture' }))
+      .toMatchObject({ ok: true, value: { contentCoverage: 'complete',
+        candidates: [{ remoteSessionId, match: { snippet: expect.stringContaining('Happier history fixture') } }],
+      } });
+    expect(await reader.resolveLinkIdentity(session)).toMatchObject({ ok: true, value: { remoteSessionId } });
+    const page = await reader.pageTranscript({ ...session, direction: 'older' });
+    expect(page).toMatchObject({ ok: true, value: { items: [
+      { raw: { role: 'user', content: { text: expect.stringContaining('Happier history fixture') } } },
+      { raw: { role: 'agent', content: { data: { message: 'Happier history fixture' } } } },
+    ] } });
+    if (!page.ok || !page.value.tailCursor) throw new Error('Current Copilot session had no tail cursor');
+    expect(page.value.diagnostics ?? []).toEqual([]);
+    await appendFile(file, await readFile(new URL('./__fixtures__/copilot-1.0.123-append.jsonl', import.meta.url)));
+    const after = await reader.readAfterTranscript({ ...session, cursor: page.value.tailCursor });
+    expect(after).toMatchObject({ ok: true, value: { outcome: 'advanced', hasMore: false, items: [
+      { raw: { role: 'user', content: { text: expect.stringContaining('Happier history follow fixture') } } },
+      { raw: { role: 'agent', content: { data: { message: 'Happier history follow fixture' } } } },
+    ] } });
+    if (!after.ok || after.value.outcome !== 'advanced') throw new Error('Current Copilot session could not be followed');
+    expect(await reader.readAfterTranscript({ ...session, cursor: after.value.nextCursor }))
+      .toMatchObject({ ok: true, value: { outcome: 'already_current' } });
+  });
 
   it.each(['page', 'follow'] as const)('keeps the scanner malformed UTF-8 diagnostic in %s', async operation => {
     const f = await fixture();

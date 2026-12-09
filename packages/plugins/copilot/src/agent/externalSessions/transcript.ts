@@ -13,6 +13,8 @@ const BOOKKEEPING = new Set([
   'session.title_changed', 'session.model_change', 'session.mode_changed', 'session.plan_changed', 'session.handoff',
   'session.compaction_start', 'session.compaction_complete', 'session.truncation', 'session.context_changed', 'session.usage_info',
   'session.usage_checkpoint', 'session.usage_record', 'session.task_complete', 'session.context_cleared',
+  // Persisted by current CLI runs as model instructions and tool declarations.
+  'instruction.update', 'session.tool_baseline',
   'system.message', 'assistant.turn_start', 'assistant.turn_end', 'assistant.usage', 'assistant.intent',
   'assistant.reasoning', 'assistant.reasoning_delta', 'assistant.message_delta', 'assistant.message_start',
   'tool.execution_start', 'tool.execution_partial_result', 'tool.execution_progress', 'tool.user_requested',
