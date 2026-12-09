@@ -64,7 +64,9 @@ export class RedisStreamsRoomEmitter implements SocketRoomEmitter {
             ? [room]
             : room.length <= 1
                 ? room
-                : [...new Set(room)];
+                : room.length === 2
+                    ? (room[0] === room[1] ? [room[0]!] : room)
+                    : [...new Set(room)];
         return this.createBroadcastOperator(rooms, EMPTY_STRING_LIST);
     }
 

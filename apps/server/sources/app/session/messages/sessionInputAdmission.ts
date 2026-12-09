@@ -243,8 +243,64 @@ export async function resolveCommittedSessionInputMachineTargetInTx(tx: Tx,
     return current && sameMachineTarget(current, stored) ? stored : undefined;
 }
 
+function isCanonicalAsciiAccountId(value: unknown): value is string {
+    if (typeof value !== 'string') return false;
+    const len = value.length;
+    if (len === 0 || len > 191) return false;
+    let hasNonSpace = false;
+    for (let i = 0; i < len; i += 1) {
+        const code = value.charCodeAt(i);
+        // Printable ASCII (0x20..0x7e) is always 1 UTF-8 byte per code unit and NFC-normalized.
+        if (code < 0x20 || code > 0x7e) return false;
+        if (code !== 0x20) hasNonSpace = true;
+    }
+    return hasNonSpace;
+}
+
+function tryParseCanonicalStoredReceiptFast(value: unknown): SessionInputAdmissionReceiptV1 | undefined {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return undefined;
+    const record = value as Record<string, unknown>;
+    if (record.v !== 1) return undefined;
+    if (record.issuer === 'authenticatedAccount') {
+        const relationship = record.sessionRelationship;
+        if (relationship !== 'owner' && relationship !== 'sharedEditor' && relationship !== 'sharedAdmin') {
+            return undefined;
+        }
+        const actorAccountId = record.actorAccountId;
+        if (!isCanonicalAsciiAccountId(actorAccountId)) return undefined;
+        let keyCount = 0;
+        for (const key in record) {
+            if (key !== 'v' && key !== 'issuer' && key !== 'actorAccountId' && key !== 'sessionRelationship') {
+                return undefined;
+            }
+            keyCount += 1;
+        }
+        if (keyCount !== 4) return undefined;
+        return {
+            v: 1,
+            issuer: 'authenticatedAccount',
+            actorAccountId,
+            sessionRelationship: relationship,
+        };
+    }
+    if (record.issuer === 'authenticatedMachine') {
+        let keyCount = 0;
+        for (const key in record) {
+            if (key !== 'v' && key !== 'issuer') return undefined;
+            keyCount += 1;
+        }
+        if (keyCount !== 2) return undefined;
+        return { v: 1, issuer: 'authenticatedMachine' };
+    }
+    return undefined;
+}
+
 export function readStoredSessionInputAdmissionReceipt(value: unknown): SessionInputAdmissionReceiptV1 | undefined {
     if (value === null || value === undefined) return undefined;
+    const fast = tryParseCanonicalStoredReceiptFast(value);
+    if (fast !== undefined) return fast;
     const parsed = getStoredReceiptSchema().safeParse(value);
     return parsed.success ? parsed.data : undefined;
 }
@@ -312,13 +368,18 @@ export function buildSessionInputAdmissionReceipt(input: (
 /** Shared transcript readers receive attribution, never the native-only private rule proof. */
 export function projectSessionInputAdmissionReceipt(value: unknown): Readonly<{ inputAdmissionReceipt?: SessionInputAdmissionReceiptV1 }> {
     if (value === null || value === undefined) return {};
+    const fast = tryParseCanonicalStoredReceiptFast(value);
+    if (fast !== undefined) return { inputAdmissionReceipt: fast };
     let publicReceipt: unknown = value;
     if (typeof value === 'object' && !Array.isArray(value)) {
-        // These server-private witnesses never enter the transcript contract.
-        // Retained receipts predate selectedDelivery; do not re-admit their
-        // private custody merely to read the independently validated attribution.
-        const { followSources: _privateFollowSources, followRelations: _privateFollowRelations, ...attribution } = value as Record<string, unknown>;
-        publicReceipt = attribution;
+        const record = value as Record<string, unknown>;
+        if ('followSources' in record || 'followRelations' in record) {
+            // These server-private witnesses never enter the transcript contract.
+            // Retained receipts predate selectedDelivery; do not re-admit their
+            // private custody merely to read the independently validated attribution.
+            const { followSources: _privateFollowSources, followRelations: _privateFollowRelations, ...attribution } = record;
+            publicReceipt = attribution;
+        }
     }
     return { inputAdmissionReceipt: getStoredReceiptSchema().parse(publicReceipt) };
 }

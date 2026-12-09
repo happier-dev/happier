@@ -154,19 +154,28 @@ export function captureAccountStoredContentCompatibilityForHttpRequest(
     return evaluation;
 }
 
+const LEGACY_MISSING_ACCOUNT_STORED_CONTENT_COMPATIBILITY: AccountStoredContentCompatibilityEvaluation = Object.freeze({
+    supportsCurrentProtocol: false,
+    supportsPluginDataProtocol: false,
+    supportsSessionAccessWitnessProtocol: false,
+    supportsMachinePoolChangeProtocol: false,
+    supportsSavedSecretResourceChangeProtocol: false,
+    outcome: 'legacy-missing',
+    declaration: null,
+    upgradeRequired: Object.freeze({
+        error: CLIENT_UPGRADE_REQUIRED_ERROR_CODE,
+        requirement: Object.freeze({
+            v: 1 as const,
+            kind: 'account-stored-content' as const,
+            minimumProtocolVersion: ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION_V2,
+        }),
+    }),
+});
+
 export function readAccountStoredContentCompatibilityForHttpRequest(
     request: Pick<FastifyRequest, 'accountStoredContentCompatibility'>,
 ): AccountStoredContentCompatibilityEvaluation {
-    return request.accountStoredContentCompatibility ?? {
-        supportsCurrentProtocol: false,
-        supportsPluginDataProtocol: false,
-        supportsSessionAccessWitnessProtocol: false,
-        supportsMachinePoolChangeProtocol: false,
-        supportsSavedSecretResourceChangeProtocol: false,
-        outcome: 'legacy-missing',
-        declaration: null,
-        upgradeRequired: buildAccountStoredContentUpgradeRequired(),
-    };
+    return request.accountStoredContentCompatibility ?? LEGACY_MISSING_ACCOUNT_STORED_CONTENT_COMPATIBILITY;
 }
 
 export async function enforceCurrentAccountStoredContentCompatibilityForHttpRequest(
@@ -227,19 +236,16 @@ export function writeAccountStoredContentCompatibilityForSocket(
         compatibility.evaluation;
 }
 
+export function readAccountStoredContentCompatibilityForSocketData(
+    data: Socket['data'] | undefined,
+): AccountStoredContentCompatibilityEvaluation {
+    return data?.accountStoredContentCompatibility ?? LEGACY_MISSING_ACCOUNT_STORED_CONTENT_COMPATIBILITY;
+}
+
 export function readAccountStoredContentCompatibilityForSocket(
     socket: Readonly<{ data?: Socket['data'] }>,
 ): AccountStoredContentCompatibilityEvaluation {
-    return socket.data?.accountStoredContentCompatibility ?? {
-        supportsCurrentProtocol: false,
-        supportsPluginDataProtocol: false,
-        supportsSessionAccessWitnessProtocol: false,
-        supportsMachinePoolChangeProtocol: false,
-        supportsSavedSecretResourceChangeProtocol: false,
-        outcome: 'legacy-missing',
-        declaration: null,
-        upgradeRequired: buildAccountStoredContentUpgradeRequired(),
-    };
+    return readAccountStoredContentCompatibilityForSocketData(socket.data);
 }
 
 export function buildAccountStoredContentSocketUpgradeError(

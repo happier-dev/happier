@@ -369,13 +369,28 @@ function orderObjectWithOrder(order: DeclaredOrder, source: Record<string, unkno
         }
         if (!changed) return source;
     }
-    sourceKeys ??= Object.keys(source);
     const ordered: Record<string, unknown> = {};
+    if (isPlain) {
+        for (let index = 0; index < keyCount; index++) {
+            const key = keys[index]!;
+            const raw = source[key];
+            if (raw !== undefined || (key in source && Object.hasOwn(source, key))) {
+                ordered[key] = values !== undefined
+                    ? (values.has(key) ? values.get(key) : raw)
+                    : (key === singleChangedKey ? singleChangedValue : raw);
+            }
+        }
+        for (const key in source) {
+            if (keyIndices[key] === undefined) ordered[key] = source[key];
+        }
+        return ordered;
+    }
+    sourceKeys ??= Object.keys(source);
     let copied = 0;
     for (let index = 0; index < keyCount; index++) {
         const key = keys[index]!;
         const raw = source[key];
-        if ((isPlain && raw !== undefined) || Object.hasOwn(source, key)) {
+        if (Object.hasOwn(source, key)) {
             ordered[key] = values !== undefined
                 ? (values.has(key) ? values.get(key) : raw)
                 : (key === singleChangedKey ? singleChangedValue : raw);

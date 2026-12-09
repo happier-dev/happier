@@ -2211,12 +2211,20 @@ async function createSessionMessageAttempt(
                         message: { sequenceDomain: "session_transcript", messageSeq: created.seq }, sourceAccountId: actorUserId,
                     });
                 }
-                afterTx(tx, () => scheduleSessionActivityRemoteAlerts({
-                    sessionId,
-                    event: "human_message",
-                    committedMessage: { domain: "session_transcript", seq: created.seq },
-                    sourceAccountId: actorUserId,
-                }));
+                // Remote alerts never notify `sourceAccountId` about its own human post.
+                // When the owner posts on a Session with no other active follower, skip the
+                // post-commit recipient/device census completely across all dialects.
+                if (
+                    access.sessionOwnerId !== actorUserId
+                    || followCandidates.activelyFollowingAccountIds.some((accountId) => accountId !== actorUserId)
+                ) {
+                    afterTx(tx, () => scheduleSessionActivityRemoteAlerts({
+                        sessionId,
+                        event: "human_message",
+                        committedMessage: { domain: "session_transcript", seq: created.seq },
+                        sourceAccountId: actorUserId,
+                    }));
+                }
             }
             const readyProjection = await updateSessionMessageActivityProjection(tx, {
                 sessionId,

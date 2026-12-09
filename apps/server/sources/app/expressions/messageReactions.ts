@@ -12,20 +12,51 @@ import { resolveStoredContentKindForSessionEncryptionMode, type SessionEncryptio
 import { normalizeSessionStoredMessageContentForStorage } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import type { EnqueuePendingMessageResult } from '@/app/session/pending/pendingMessageService';
 import type { Tx } from '@/storage/inTx';
-import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 
 const reactionFactSelect = {
     targetKind: true, targetId: true, actorId: true, equalityToken: true, encryptedPayload: true,
 } as const;
+
+const REACTION_TARGET_IN_BUCKETS = [1, 4, 16, 64, 256] as const;
+
+/**
+ * Pad variable-length IN lists to fixed power-of-4 buckets (repeating the first ID)
+ * within the portable bind limit so page reads collapse into <=5 stable SQL query shapes
+ * across PostgreSQL, MySQL, and SQLite with identical set semantics.
+ */
+function padReactionTargetIdsForBucket(ids: readonly string[], maxChunkSize: number): string[] {
+    const len = ids.length;
+    if (len <= 1) return [...ids];
+    let target = len;
+    for (let i = 0; i < REACTION_TARGET_IN_BUCKETS.length; i += 1) {
+        const bucket = REACTION_TARGET_IN_BUCKETS[i]!;
+        if (bucket >= len && bucket <= maxChunkSize) {
+            target = bucket;
+            break;
+        }
+    }
+    if (target === len) return [...ids];
+    const padded = new Array<string>(target);
+    for (let i = 0; i < len; i += 1) padded[i] = ids[i]!;
+    const fill = ids[0]!;
+    for (let i = len; i < target; i += 1) padded[i] = fill;
+    return padded;
+}
 
 /** Batch against the admitted message IDs using the fact identity's target prefix. */
 export async function readMessageReactionsForTargetsInTx(
     tx: Tx, targetKind: ReactionTargetKindV1, targetIds: readonly string[], options?: { failOnMalformed?: true },
 ) {
     const factsByTarget = new Map<string, ReactionFactV1[]>();
-    for (const ids of portableQueryChunks({ values: [...new Set(targetIds)], bindingsPerValue: 1, fixedBindings: 1 })) {
+    if (targetIds.length === 0) return factsByTarget;
+    const maxChunkSize = portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 1 });
+    const chunks = targetIds.length === 1
+        ? [targetIds]
+        : portableQueryChunks({ values: [...new Set(targetIds)], bindingsPerValue: 1, fixedBindings: 1 });
+    for (const ids of chunks) {
         const rows = await tx.messageReaction.findMany({
-            where: { targetKind, targetId: { in: [...ids] } },
+            where: { targetKind, targetId: { in: padReactionTargetIdsForBucket(ids, maxChunkSize) } },
             orderBy: [{ targetId: 'asc' }, { actorId: 'asc' }, { equalityToken: 'asc' }],
             select: reactionFactSelect,
         });
@@ -159,9 +190,14 @@ export async function readPublicShareGuestReactionsForTargetsInTx(
     tx: Tx, targetIds: readonly string[], options?: { failOnMalformed?: true },
 ): Promise<Map<string, ReactionFactV1[]>> {
     const factsByTarget = new Map<string, ReactionFactV1[]>();
-    for (const ids of portableQueryChunks({ values: [...new Set(targetIds)], bindingsPerValue: 1, fixedBindings: 0 })) {
+    if (targetIds.length === 0) return factsByTarget;
+    const maxChunkSize = portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 0 });
+    const chunks = targetIds.length === 1
+        ? [targetIds]
+        : portableQueryChunks({ values: [...new Set(targetIds)], bindingsPerValue: 1, fixedBindings: 0 });
+    for (const ids of chunks) {
         const rows = await tx.publicShareGuestReaction.findMany({
-            where: { targetId: { in: [...ids] } },
+            where: { targetId: { in: padReactionTargetIdsForBucket(ids, maxChunkSize) } },
             orderBy: [{ targetId: 'asc' }, { guestGrantId: 'asc' }, { equalityToken: 'asc' }],
             select: { targetId: true, guestGrantId: true, equalityToken: true, encryptedPayload: true },
         });

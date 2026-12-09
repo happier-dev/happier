@@ -179,8 +179,9 @@ export async function submitSessionActivityRemoteAlerts(
         }
         return rows;
     };
+    const excluded = new Set(params.excludeAccountIds ?? []);
     // Without a one-shot Follow occurrence a recipient's only effect here is a
-    // push to its devices, so Accounts without one are not evaluated at all.
+    // push to its devices, so Accounts without one (or excluded / self-authored) are not evaluated at all.
     const narrowed: { devices?: Awaited<ReturnType<typeof readDevices>> } = {};
     const recipients = await listSessionPersonalEventRecipients({
         sessionId: params.sessionId,
@@ -191,7 +192,11 @@ export async function submitSessionActivityRemoteAlerts(
         targetAccountIds: [...new Set([...(params.targetAccountIds ?? []), ...acceptedOnceAccountIds])],
     }, alertEvent !== null && !params.finishedOccurrence && !params.onceOccurrence && acceptedOnceAccountIds.size === 0 ? {
         narrowCandidates: async accountIds => {
-            const devices = await readDevices(accountIds);
+            const eligibleAccountIds = params.sourceAccountId !== undefined || excluded.size > 0
+                ? accountIds.filter(accountId => accountId !== params.sourceAccountId && !excluded.has(accountId))
+                : accountIds;
+            if (eligibleAccountIds.length === 0) return [];
+            const devices = await readDevices(eligibleAccountIds);
             narrowed.devices = devices;
             return [...new Set(devices.map(device => device.accountId))];
         },
@@ -206,7 +211,6 @@ export async function submitSessionActivityRemoteAlerts(
         alertEventType: alertEvent.type,
         runtimeComposition: params.runtimeComposition,
     });
-    const excluded = new Set(params.excludeAccountIds ?? []);
     const followByAccountId = new Map<string, ResolveFollowDeliveryV1Params>();
     const candidates: string[] = [];
     const finishedRecipients = new Set<string>();

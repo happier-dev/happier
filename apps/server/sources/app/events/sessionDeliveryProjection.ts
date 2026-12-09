@@ -4,7 +4,7 @@ import { buildSessionMessageObservationFactsV1, classifySessionEventDelivery, ty
 import { ACCOUNT_STORED_CONTENT_SESSION_TURN_WAITING_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 
 import { appliesDurableMessageAppends, consumesSessionLatestMessage, consumesSessionPersonalEvents, readSessionSocketConsumption } from '@/app/api/socket/sessionConsumption';
-import { readAccountStoredContentCompatibilityForSocket } from '@/app/clientCompatibility/accountStoredContentCompatibility';
+import { readAccountStoredContentCompatibilityForSocketData } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { projectSessionTurnWaitingCompatibility } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
 import { log } from '@/utils/logging/log';
 import type { SocketRoomEventName } from './socketRoomEmitter';
@@ -17,6 +17,7 @@ const deltaProjectionByDelivery = new WeakMap<object, unknown>();
 const strippedAppendProjectionByDelivery = new WeakMap<object, unknown>();
 const apiTokenViewerProjectionByDelivery = new WeakMap<object, unknown>();
 const turnWaitingProjectionByDelivery = new WeakMap<object, unknown>();
+const viewerOnlySessionUpdateByDelivery = new WeakMap<object, boolean>();
 
 function projectOncePerDelivery(
     projections: WeakMap<object, unknown>,
@@ -31,7 +32,7 @@ function projectOncePerDelivery(
 
 function projectPayloadForSocket(data: Socket['data'], payload: unknown): unknown {
     if (!payload || typeof payload !== 'object') return payload;
-    const compatibility = readAccountStoredContentCompatibilityForSocket({ data });
+    const compatibility = readAccountStoredContentCompatibilityForSocketData(data);
     if ((compatibility.declaration?.protocolVersion ?? 0) < ACCOUNT_STORED_CONTENT_SESSION_TURN_WAITING_PROTOCOL_VERSION) {
         payload = projectOncePerDelivery(turnWaitingProjectionByDelivery, payload, () =>
             projectSessionTurnWaitingCompatibility(payload, compatibility));
@@ -81,16 +82,29 @@ function isNonSyncSessionScopedSocket(data: Socket['data']): boolean {
 }
 
 function isViewerOnlySessionUpdatePayload(payload: Readonly<Record<string, unknown>>): boolean {
+    const cached = viewerOnlySessionUpdateByDelivery.get(payload);
+    if (cached !== undefined) return cached;
     const body = payload.body;
-    if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        viewerOnlySessionUpdateByDelivery.set(payload, false);
+        return false;
+    }
     const record = body as Readonly<Record<string, unknown>>;
-    if (record.t !== 'update-session') return false;
+    if (record.t !== 'update-session') {
+        viewerOnlySessionUpdateByDelivery.set(payload, false);
+        return false;
+    }
     let hasViewerField = false;
-    for (const [key, value] of Object.entries(record)) {
-        if (value === undefined) continue;
-        if (!VIEWER_ONLY_SESSION_UPDATE_KEYS.has(key)) return false;
+    for (const key in record) {
+        if (!Object.hasOwn(record, key)) continue;
+        if (record[key] === undefined) continue;
+        if (!VIEWER_ONLY_SESSION_UPDATE_KEYS.has(key)) {
+            viewerOnlySessionUpdateByDelivery.set(payload, false);
+            return false;
+        }
         if (key === 'viewer' || key === 'lastViewedSessionSeq') hasViewerField = true;
     }
+    viewerOnlySessionUpdateByDelivery.set(payload, hasViewerField);
     return hasViewerField;
 }
 
@@ -145,11 +159,13 @@ export function projectSessionDeliveryForSocket(
             && isSessionOwner
             && classifySessionEventDelivery({ event: body.t, consumption: readSessionSocketConsumption(data, sessionId) }).delivery === 'hint'
             && body.metadata && typeof body.metadata === 'object' && 'version' in body.metadata) {
-            const { metadata, ownerMetadata: _ownerMetadata, ...projection } = body;
-            return projectPayloadForSocket(data, projectOncePerDelivery(omittedMetadataProjectionByDelivery, record, () => ({ ...record, body: {
-                ...projection, metadataDocument: 'omitted', metadataVersion: metadata.version,
-                metadataLayoutVersion: body.metadataLayoutVersion ?? metadataLayoutVersion,
-            } })));
+            return projectPayloadForSocket(data, projectOncePerDelivery(omittedMetadataProjectionByDelivery, record, () => {
+                const { metadata, ownerMetadata: _ownerMetadata, ...projection } = body;
+                return { ...record, body: {
+                    ...projection, metadataDocument: 'omitted', metadataVersion: (metadata as { version: unknown }).version,
+                    metadataLayoutVersion: body.metadataLayoutVersion ?? metadataLayoutVersion,
+                } };
+            }));
         }
         if (body.t === 'new-message' || body.t === 'message-updated') {
             if (body.delivery !== 'full' && body.delivery !== 'hint') {
@@ -157,29 +173,33 @@ export function projectSessionDeliveryForSocket(
                 return null;
             }
             const decision = classifySessionEventDelivery({ event: body.t, consumption: readSessionSocketConsumption(data, sessionId) });
-            const { append, ...fullBody } = body;
             if (decision.delivery === 'hint' && body.delivery === 'full'
                 && !(body.t === 'new-message' && consumesSessionLatestMessage(data, sessionId)
                     && isSessionListPreviewMessage(body.message as SessionMessageV1))) {
                 // Protected forwarding carries the canonical producer's already-serialized full row.
-                return projectOncePerDelivery(hintProjectionByDelivery, record, () => (
-                    { ...record, body: { ...fullBody, delivery: 'hint', message: buildSessionMessageObservationFactsV1(body.message as SessionMessageV1) } }
-                ));
+                return projectOncePerDelivery(hintProjectionByDelivery, record, () => {
+                    const { append: _append, ...fullBody } = body;
+                    return { ...record, body: { ...fullBody, delivery: 'hint', message: buildSessionMessageObservationFactsV1(body.message as SessionMessageV1) } };
+                });
             }
+            const append = body.append;
             if (append !== undefined) {
                 // A revision's producer append: only what changed reaches a consumer that applies
                 // it against the named base; every other full-body consumer keeps the full row.
                 if (appliesDurableMessageAppends(data) && isMessageUpdateAppend(append)) {
-                    const { base, content } = append;
-                    return projectPayloadForSocket(data, projectOncePerDelivery(deltaProjectionByDelivery, record, () => ({
-                        ...record, body: {
-                            ...fullBody, delivery: 'delta', message: { ...(body.message as Record<string, unknown>), content }, base,
-                        },
-                    })));
+                    return projectPayloadForSocket(data, projectOncePerDelivery(deltaProjectionByDelivery, record, () => {
+                        const { append: _append, ...fullBody } = body;
+                        return {
+                            ...record, body: {
+                                ...fullBody, delivery: 'delta', message: { ...(body.message as Record<string, unknown>), content: append.content }, base: append.base,
+                            },
+                        };
+                    }));
                 }
-                return projectPayloadForSocket(data, projectOncePerDelivery(strippedAppendProjectionByDelivery, record, () => (
-                    { ...record, body: fullBody }
-                )));
+                return projectPayloadForSocket(data, projectOncePerDelivery(strippedAppendProjectionByDelivery, record, () => {
+                    const { append: _append, ...fullBody } = body;
+                    return { ...record, body: fullBody };
+                }));
             }
         }
     }

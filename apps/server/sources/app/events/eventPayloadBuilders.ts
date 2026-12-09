@@ -69,29 +69,40 @@ type UpdateMessagePayloadOptions = Readonly<{
 type SerializedUpdateMessage = SessionMessageV1 & { localId: string | null; updatedAt: number };
 
 function serializeUpdateMessage(message: UpdateMessagePayloadInput, options?: UpdateMessagePayloadOptions): SerializedUpdateMessage {
-    return {
+    const serialized: Record<string, unknown> = {
         id: message.id,
         seq: message.seq,
         content: message.content,
         localId: message.localId,
-        ...(typeof message.messageRole === "string" ? { messageRole: message.messageRole } : {}),
-        ...(typeof message.sidechainId === "string" && message.sidechainId ? { sidechainId: message.sidechainId } : {}),
-        ...(message.deliveryResolution ? { deliveryResolution: message.deliveryResolution } : {}),
-        ...projectSessionFollowWakeBatchDelivery(message),
-        ...(options?.attentionImpact ? { attentionImpact: options.attentionImpact } : {}),
-        createdAt: message.createdAt.getTime(),
-        updatedAt: message.updatedAt.getTime(),
-        ...(message.sourceCreatedAt ? { sourceCreatedAt: message.sourceCreatedAt.getTime() } : {}),
-        ...(message.sourceUpdatedAt ? { sourceUpdatedAt: message.sourceUpdatedAt.getTime() } : {}),
-        ...(message.transcriptObservationProvenance
-            ? { transcriptObservationProvenance: message.transcriptObservationProvenance }
-            : {}),
-        // Explicit object-or-null from a current producer; omitted only when the
-        // publisher predates the projection. Deliberately whitelisted rather
-        // than spread, so private source-row fields cannot reach the wire.
-        ...("accountActor" in message ? { accountActor: message.accountActor ?? null } : {}),
-        ...projectSessionInputAdmissionReceipt(message.inputAdmissionReceipt),
     };
+    if (typeof message.messageRole === "string") serialized.messageRole = message.messageRole;
+    if (typeof message.sidechainId === "string" && message.sidechainId) serialized.sidechainId = message.sidechainId;
+    if (message.deliveryResolution) serialized.deliveryResolution = message.deliveryResolution;
+    if (message.localId !== null) {
+        const followDelivery = projectSessionFollowWakeBatchDelivery(message);
+        if (followDelivery.followDeliveryProjection !== undefined) {
+            serialized.followDeliveryProjection = followDelivery.followDeliveryProjection;
+        }
+    }
+    if (options?.attentionImpact) serialized.attentionImpact = options.attentionImpact;
+    serialized.createdAt = message.createdAt.getTime();
+    serialized.updatedAt = message.updatedAt.getTime();
+    if (message.sourceCreatedAt) serialized.sourceCreatedAt = message.sourceCreatedAt.getTime();
+    if (message.sourceUpdatedAt) serialized.sourceUpdatedAt = message.sourceUpdatedAt.getTime();
+    if (message.transcriptObservationProvenance) {
+        serialized.transcriptObservationProvenance = message.transcriptObservationProvenance;
+    }
+    // Explicit object-or-null from a current producer; omitted only when the
+    // publisher predates the projection. Deliberately whitelisted rather
+    // than spread, so private source-row fields cannot reach the wire.
+    if ("accountActor" in message) serialized.accountActor = message.accountActor ?? null;
+    if (message.inputAdmissionReceipt !== null && message.inputAdmissionReceipt !== undefined) {
+        const projectedReceipt = projectSessionInputAdmissionReceipt(message.inputAdmissionReceipt);
+        if (projectedReceipt.inputAdmissionReceipt !== undefined) {
+            serialized.inputAdmissionReceipt = projectedReceipt.inputAdmissionReceipt;
+        }
+    }
+    return serialized as SerializedUpdateMessage;
 }
 
 /**
@@ -286,66 +297,62 @@ export function buildUpdateSessionUpdate(
     if (runtimeActivity.kind === "invalid") {
         throw new Error("Invalid Runtime Activity projection");
     }
-    const runtimeActivityFields = runtimeActivity.kind === "valid"
-        ? {
-            runtimeActivityState: runtimeActivity.projection.state,
-            runtimeActivityActiveCount: runtimeActivity.projection.activeCount,
-            runtimeActivityScheduledWake: runtimeActivity.projection.scheduledWake,
-            runtimeActivityObservedAt: runtimeActivity.projection.observedAt,
-            runtimeActivityRevision: runtimeActivity.projection.revision,
+    const body: Record<string, unknown> = { t: 'update-session' };
+    if (projection?.viewer) body.viewer = projection.viewer;
+    body.id = sessionId;
+    // Compatibility: some clients use `sid` for sessionId.
+    body.sid = sessionId;
+    body.metadata = metadata;
+    body.agentState = agentState;
+    if (projection) {
+        if (projection.currentStorageState) body.currentStorageState = projection.currentStorageState;
+        if ("active" in projection) body.active = projection.active;
+        if (typeof projection.activeAt === "number") body.activeAt = projection.activeAt;
+        if (typeof projection.lastViewedSessionSeq === 'number') body.lastViewedSessionSeq = projection.lastViewedSessionSeq;
+        if (typeof projection.pendingPermissionRequestCount === 'number') {
+            body.pendingPermissionRequestCount = projection.pendingPermissionRequestCount;
         }
-        : {};
+        if (typeof projection.pendingUserActionRequestCount === 'number') {
+            body.pendingUserActionRequestCount = projection.pendingUserActionRequestCount;
+        }
+        if (typeof projection.pendingRequestObservedAt === 'number' || projection.pendingRequestObservedAt === null) {
+            body.pendingRequestObservedAt = projection.pendingRequestObservedAt;
+        }
+        if (typeof projection.latestReadyEventSeq === 'number' || projection.latestReadyEventSeq === null) {
+            body.latestReadyEventSeq = projection.latestReadyEventSeq;
+        }
+        if (typeof projection.latestReadyEventAt === 'number' || projection.latestReadyEventAt === null) {
+            body.latestReadyEventAt = projection.latestReadyEventAt;
+        }
+        if (projection.latestReadyEventLocalId) body.latestReadyEventLocalId = projection.latestReadyEventLocalId;
+        if ('latestTurnId' in projection) body.latestTurnId = projection.latestTurnId ?? null;
+        if ('latestTurnStatus' in projection) body.latestTurnStatus = projection.latestTurnStatus ?? null;
+        if ('latestTurnStatusObservedAt' in projection) {
+            body.latestTurnStatusObservedAt = projection.latestTurnStatusObservedAt ?? null;
+        }
+        if (projection.lifecycleStateReason) body.lifecycleStateReason = projection.lifecycleStateReason;
+        if ('lastRuntimeIssue' in projection) body.lastRuntimeIssue = projection.lastRuntimeIssue ?? null;
+        if (Array.isArray(projection.rollbackEligibleTurnStarts)) {
+            body.rollbackEligibleTurnStarts = projection.rollbackEligibleTurnStarts;
+        }
+        if (runtimeActivity.kind === "valid") {
+            body.runtimeActivityState = runtimeActivity.projection.state;
+            body.runtimeActivityActiveCount = runtimeActivity.projection.activeCount;
+            body.runtimeActivityScheduledWake = runtimeActivity.projection.scheduledWake;
+            body.runtimeActivityObservedAt = runtimeActivity.projection.observedAt;
+            body.runtimeActivityRevision = runtimeActivity.projection.revision;
+        }
+        if (typeof projection.meaningfulActivityAt === "number" && Number.isFinite(projection.meaningfulActivityAt)) {
+            body.meaningfulActivityAt = projection.meaningfulActivityAt;
+        }
+        if (typeof projection.archivedAt === 'number' || projection.archivedAt === null) {
+            body.archivedAt = projection.archivedAt;
+        }
+    }
     return {
         id: updateId,
         seq: updateSeq,
-        body: {
-            t: 'update-session',
-            ...(projection?.viewer ? { viewer: projection.viewer } : {}),
-            id: sessionId,
-            // Compatibility: some clients use `sid` for sessionId.
-            sid: sessionId,
-            metadata,
-            agentState,
-            ...(projection?.currentStorageState ? { currentStorageState: projection.currentStorageState } : {}),
-            ...(projection && "active" in projection ? { active: projection.active } : {}),
-            ...(typeof projection?.activeAt === "number" ? { activeAt: projection.activeAt } : {}),
-            ...(typeof projection?.lastViewedSessionSeq === 'number' ? { lastViewedSessionSeq: projection.lastViewedSessionSeq } : {}),
-            ...(typeof projection?.pendingPermissionRequestCount === 'number'
-                ? { pendingPermissionRequestCount: projection.pendingPermissionRequestCount }
-                : {}),
-            ...(typeof projection?.pendingUserActionRequestCount === 'number'
-                ? { pendingUserActionRequestCount: projection.pendingUserActionRequestCount }
-                : {}),
-            ...(typeof projection?.pendingRequestObservedAt === 'number' || projection?.pendingRequestObservedAt === null
-                ? { pendingRequestObservedAt: projection.pendingRequestObservedAt }
-                : {}),
-            ...(typeof projection?.latestReadyEventSeq === 'number' || projection?.latestReadyEventSeq === null
-                ? { latestReadyEventSeq: projection.latestReadyEventSeq }
-                : {}),
-            ...(typeof projection?.latestReadyEventAt === 'number' || projection?.latestReadyEventAt === null
-                ? { latestReadyEventAt: projection.latestReadyEventAt }
-                : {}),
-            ...(projection?.latestReadyEventLocalId
-                ? { latestReadyEventLocalId: projection.latestReadyEventLocalId }
-                : {}),
-            ...(projection && 'latestTurnId' in projection ? { latestTurnId: projection.latestTurnId ?? null } : {}),
-            ...(projection && 'latestTurnStatus' in projection ? { latestTurnStatus: projection.latestTurnStatus ?? null } : {}),
-            ...(projection && 'latestTurnStatusObservedAt' in projection
-                ? { latestTurnStatusObservedAt: projection.latestTurnStatusObservedAt ?? null }
-                : {}),
-            ...(projection?.lifecycleStateReason ? { lifecycleStateReason: projection.lifecycleStateReason } : {}),
-            ...(projection && 'lastRuntimeIssue' in projection ? { lastRuntimeIssue: projection.lastRuntimeIssue ?? null } : {}),
-            ...(Array.isArray(projection?.rollbackEligibleTurnStarts)
-                ? { rollbackEligibleTurnStarts: projection.rollbackEligibleTurnStarts }
-                : {}),
-            ...runtimeActivityFields,
-            ...(typeof projection?.meaningfulActivityAt === "number" && Number.isFinite(projection.meaningfulActivityAt)
-                ? { meaningfulActivityAt: projection.meaningfulActivityAt }
-                : {}),
-            ...(typeof projection?.archivedAt === 'number' || projection?.archivedAt === null
-                ? { archivedAt: projection.archivedAt }
-                : {}),
-        },
+        body: body as UpdatePayload['body'],
         createdAt: Date.now()
     };
 }
@@ -436,31 +443,30 @@ export function buildPendingChangedUpdate(
     const meaningfulActivityAt = data.meaningfulActivityAt instanceof Date
         ? data.meaningfulActivityAt.getTime()
         : data.meaningfulActivityAt;
+    const body: Record<string, unknown> = {
+        t: "pending-changed",
+        // Compatibility: some clients use `sid` or `sessionId`.
+        sid: data.sessionId,
+        sessionId: data.sessionId,
+        pendingVersion: data.pendingVersion,
+        pendingCount: data.pendingCount,
+    };
+    if (typeof data.pendingBlockedCount === "number") body.pendingBlockedCount = data.pendingBlockedCount;
+    if (data.recipient) body.recipient = data.recipient;
+    if (data.pendingExecutionRunIds?.length) body.pendingExecutionRunIds = [...data.pendingExecutionRunIds];
+    if (typeof data.changedByAccountId === "string") body.changedByAccountId = data.changedByAccountId;
+    if (typeof data.pendingActivationRequestId === "string") body.pendingActivationRequestId = data.pendingActivationRequestId;
+    if (data.pendingActivationAuthorization !== undefined) {
+        body.pendingActivationAuthorization = data.pendingActivationAuthorization;
+    }
+    if (data.managedWakeTargetV1) body.managedWakeTargetV1 = data.managedWakeTargetV1;
+    if (typeof meaningfulActivityAt === "number" && Number.isFinite(meaningfulActivityAt)) {
+        body.meaningfulActivityAt = meaningfulActivityAt;
+    }
     return {
         id: updateId,
         seq: updateSeq,
-        body: {
-            t: "pending-changed",
-            // Compatibility: some clients use `sid` or `sessionId`.
-            sid: data.sessionId,
-            sessionId: data.sessionId,
-            pendingVersion: data.pendingVersion,
-            pendingCount: data.pendingCount,
-            ...(typeof data.pendingBlockedCount === "number" ? { pendingBlockedCount: data.pendingBlockedCount } : {}),
-            ...(data.recipient ? { recipient: data.recipient } : {}),
-            ...(data.pendingExecutionRunIds?.length ? { pendingExecutionRunIds: [...data.pendingExecutionRunIds] } : {}),
-            ...(typeof data.changedByAccountId === "string" ? { changedByAccountId: data.changedByAccountId } : {}),
-            ...(typeof data.pendingActivationRequestId === "string"
-                ? { pendingActivationRequestId: data.pendingActivationRequestId }
-                : {}),
-            ...(data.pendingActivationAuthorization !== undefined
-                ? { pendingActivationAuthorization: data.pendingActivationAuthorization }
-                : {}),
-            ...(data.managedWakeTargetV1 ? { managedWakeTargetV1: data.managedWakeTargetV1 } : {}),
-            ...(typeof meaningfulActivityAt === "number" && Number.isFinite(meaningfulActivityAt)
-                ? { meaningfulActivityAt }
-                : {}),
-        },
+        body: body as UpdatePayload['body'],
         createdAt: Date.now(),
     };
 }
@@ -518,24 +524,28 @@ export function buildAccountChangeWakeUpdate(
         /** Every change's row facts are pushed to this Session's audience. */
         rowFactsPushedSessionId?: string }>,
 ): UpdatePayload {
-    return {
-        id: updateId,
-        seq: changeCursor,
-        ...(changes?.discussionSettingsChangedIds ? { discussionSettingsChangedIds: [...changes.discussionSettingsChangedIds] } : {}),
-        ...(changes?.discussionAppend ? { discussionAppend: changes.discussionAppend } : {}),
-        ...(changes?.teamIds ? { teamIds: changes.teamIds } : {}),
-        ...(changes?.deploymentSavedCheckEnvironmentIds
-            ? { deploymentSavedCheckEnvironmentIds: changes.deploymentSavedCheckEnvironmentIds } : {}),
-        ...(changes?.teamSharedResourcesAffect === false ? { teamSharedResourcesAffect: false as const } : {}),
-        ...(changes?.managedMachineChanges !== undefined ? { managedMachineChanges: changes.managedMachineChanges } : {}),
-        body: { t: 'account-change', ...(changes ? {
-            changeKinds: [...changes.changeKinds], entityIds: [...changes.entityIds],
-            ...(changes.artifactKinds !== undefined ? { artifactKinds: [...changes.artifactKinds] } : {}),
-            ...(changes.sessionSystemRecords !== undefined ? { sessionSystemRecords: [...changes.sessionSystemRecords] } : {}),
-            ...(changes.rowFactsPushedSessionId !== undefined ? { rowFactsPushedSessionId: changes.rowFactsPushedSessionId } : {}),
-        } : {}) },
-        createdAt: Date.now(),
-    };
+    const body: Record<string, unknown> = { t: 'account-change' };
+    if (changes) {
+        body.changeKinds = [...changes.changeKinds];
+        body.entityIds = [...changes.entityIds];
+        if (changes.artifactKinds !== undefined) body.artifactKinds = [...changes.artifactKinds];
+        if (changes.sessionSystemRecords !== undefined) body.sessionSystemRecords = [...changes.sessionSystemRecords];
+        if (changes.rowFactsPushedSessionId !== undefined) body.rowFactsPushedSessionId = changes.rowFactsPushedSessionId;
+    }
+    const payload: Record<string, unknown> = { id: updateId, seq: changeCursor };
+    if (changes) {
+        if (changes.discussionSettingsChangedIds) payload.discussionSettingsChangedIds = [...changes.discussionSettingsChangedIds];
+        if (changes.discussionAppend) payload.discussionAppend = changes.discussionAppend;
+        if (changes.teamIds) payload.teamIds = changes.teamIds;
+        if (changes.deploymentSavedCheckEnvironmentIds) {
+            payload.deploymentSavedCheckEnvironmentIds = changes.deploymentSavedCheckEnvironmentIds;
+        }
+        if (changes.teamSharedResourcesAffect === false) payload.teamSharedResourcesAffect = false;
+        if (changes.managedMachineChanges !== undefined) payload.managedMachineChanges = changes.managedMachineChanges;
+    }
+    payload.body = body;
+    payload.createdAt = Date.now();
+    return payload as unknown as UpdatePayload;
 }
 
 export function buildAccountSettingsChangedUpdate(settingsVersion: number, updateSeq: number, updateId: string,
@@ -650,13 +660,10 @@ export function buildUpdateMachineUpdate(
 
 /** An omitted `thinking` leaves the receiver's thinking state untouched (a pure liveness heartbeat). */
 export function buildSessionActivityEphemeral(sessionId: string, active: boolean, activeAt: number, thinking?: boolean): EphemeralPayload {
-    return {
-        type: 'activity',
-        id: sessionId,
-        active,
-        activeAt,
-        ...(thinking === undefined ? {} : { thinking }),
-    };
+    if (thinking === undefined) {
+        return { type: 'activity', id: sessionId, active, activeAt };
+    }
+    return { type: 'activity', id: sessionId, active, activeAt, thinking };
 }
 
 export function buildMachineActivityEphemeral(machineId: string, active: boolean, activeAt: number): EphemeralPayload {

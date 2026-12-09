@@ -987,23 +987,30 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
                 omitViewer: false,
             });
             const isOwner = admission.access.level === 'owner';
-            const withManager = {
-                ...mapped,
-                pendingReviewRuns: Number(raw.pending_review_runs),
-                managedSessions: { ...EMPTY_MANAGED_SESSIONS },
-                ...(includeReceivedRuleCount && ruleReceiverCounts !== null && session.accountId === userId
-                    ? { receivedRuleCount: ruleReceiverCounts.get(session.id) ?? 0 }
-                    : {}),
-            };
-            delete withManager.manager;
-            const payload = {
-                session: assembleProjectedSessionRecord(isOwner ? {
-                    ...withManager,
+            const receivedRuleCount = includeReceivedRuleCount && ruleReceiverCounts !== null && session.accountId === userId
+                ? ruleReceiverCounts.get(session.id) ?? 0
+                : undefined;
+            const baseRecord = isOwner
+                ? {
                     acceptedTeamCredentialBinding: null,
                     primaryTeamId: session.primaryTeamId ?? null,
-                    pendingActivationAuthorization: undefined,
+                    ...mapped,
+                    managedSessions: { ...EMPTY_MANAGED_SESSIONS },
+                    pendingReviewRuns: Number(raw.pending_review_runs),
+                    ...(receivedRuleCount !== undefined ? { receivedRuleCount } : {}),
                     pendingExecutionRunIds: parseQueuedPendingRunIds(raw.pending_run_ids),
-                } : withManager),
+                }
+                : {
+                    ...mapped,
+                    managedSessions: { ...EMPTY_MANAGED_SESSIONS },
+                    pendingReviewRuns: Number(raw.pending_review_runs),
+                    ...(receivedRuleCount !== undefined ? { receivedRuleCount } : {}),
+                };
+            if ('manager' in baseRecord) {
+                delete baseRecord.manager;
+            }
+            const payload = {
+                session: assembleProjectedSessionRecord(baseRecord),
             };
             result.set(session.id, { kind: 'found', session: payload.session, observationCursor });
         } catch (error) {
