@@ -177,7 +177,6 @@ export function AgentInputChipPickerDetailPane(
 
 const stylesheet = StyleSheet.create((theme) => ({
   detailPane: {
-    flex: 1,
     gap: 10,
     backgroundColor: theme.colors.surface.base,
   },

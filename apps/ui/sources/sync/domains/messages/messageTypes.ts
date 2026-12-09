@@ -93,3 +93,7 @@ export type ToolCallMessage = {
 } & TranscriptObservationMetadata;
 
 export type Message = UserTextMessage | AgentTextMessage | ToolCallMessage | ModeSwitchMessage;
+
+export function isThinkingTranscriptMessage(message: Message | undefined): boolean {
+    return message?.kind === 'agent-text' && message.isThinking === true;
+}

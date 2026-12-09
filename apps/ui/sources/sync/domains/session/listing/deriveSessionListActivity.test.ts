@@ -120,6 +120,16 @@ describe('deriveSessionListAttentionState', () => {
         }))).toBe('action_required');
     });
 
+    it('shows the primary turn failure when pending delivery is also blocked', () => {
+        expect(deriveSessionListAttentionState(input({
+            sessionState: 'failed',
+            latestTurnStatus: 'failed',
+            lastRuntimeIssue: runtimeIssue,
+            pendingCount: 2,
+            pendingBlockedCount: 1,
+        }))).toBe('failed');
+    });
+
     it('treats resuming sessions as active attention before generic pending activity', () => {
         expect(deriveSessionListAttentionState(input({
             pendingCount: 2,

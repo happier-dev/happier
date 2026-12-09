@@ -25,6 +25,13 @@ function agentMessage(id: string, createdAt: number): AgentTextMessage {
     };
 }
 
+function thinkingMessage(id: string, createdAt: number): AgentTextMessage {
+    return {
+        ...agentMessage(id, createdAt),
+        isThinking: true,
+    };
+}
+
 function contextCompactionEventMessage(
     id: string,
     createdAt: number,
@@ -196,6 +203,67 @@ describe('buildTranscriptTurns', () => {
         if (turn2?.content[0]?.kind === 'message') {
             expect(turn2.content[0].messageId).toBe('a3');
         }
+    });
+
+    it('groups consecutive tools across thinking rows but not assistant text', () => {
+        const chronological: Message[] = [
+            userMessage('u1', 1),
+            toolMessage({ id: 't1', createdAt: 2, state: 'completed' }),
+            thinkingMessage('thinking-1', 3),
+            toolMessage({ id: 't2', createdAt: 4, state: 'completed' }),
+            agentMessage('a1', 5),
+            toolMessage({ id: 't3', createdAt: 6, state: 'completed' }),
+        ];
+        const messagesById = Object.fromEntries(chronological.map((m) => [m.id, m]));
+
+        const turns = buildTranscriptTurns({
+            messageIdsOldestFirst: chronological.map((m) => m.id),
+            messagesById,
+            groupToolCalls: true,
+            toolCallsGroupStrategy: 'consecutive_tools',
+        });
+
+        expect(turns).toHaveLength(1);
+        expect(turns[0]?.content.map((content) => content.kind)).toEqual(['tool_calls', 'message', 'message', 'tool_calls']);
+        if (turns[0]?.content[0]?.kind === 'tool_calls') {
+            expect(turns[0].content[0].toolMessageIds).toEqual(['t1', 't2']);
+        }
+        if (turns[0]?.content[3]?.kind === 'tool_calls') {
+            expect(turns[0].content[3].toolMessageIds).toEqual(['t3']);
+        }
+    });
+
+    it('preserves the open group across streamed Thinking until the row becomes a reply', () => {
+        const thinking = { ...agentMessage('thinking', 3), isThinking: true };
+        const messages: Message[] = [
+            userMessage('prompt', 1),
+            toolMessage({ id: 'first', createdAt: 2, state: 'completed' }),
+            thinking,
+            toolMessage({ id: 'second', createdAt: 4, state: 'completed' }),
+        ];
+        const ids = messages.map((message) => message.id);
+        const messagesById = Object.fromEntries(messages.map((message) => [message.id, message]));
+        const opts = { groupToolCalls: true, toolCallsGroupStrategy: 'consecutive_tools' as const };
+        const prefix = buildTranscriptTurnsCached({ ...opts, messagesById, messageIdsOldestFirst: ids.slice(0, 3), cache: null });
+        const appended = buildTranscriptTurnsCached({ ...opts, messagesById, messageIdsOldestFirst: ids, cache: prefix });
+        expect(appended.turns[0]?.content).toEqual([
+            expect.objectContaining({ kind: 'tool_calls', toolMessageIds: ['first', 'second'] }),
+            { kind: 'message', messageId: 'thinking' },
+        ]);
+        const streamed = buildTranscriptTurnsCached({
+            ...opts, messageIdsOldestFirst: ids, cache: appended,
+            messagesById: { ...messagesById, thinking: { ...thinking, text: 'more thinking' } },
+        });
+        expect(streamed.turns).toBe(appended.turns);
+        const changed = buildTranscriptTurnsCached({
+            ...opts, messageIdsOldestFirst: ids, cache: streamed,
+            messagesById: { ...messagesById, thinking: { ...thinking, isThinking: false } },
+        });
+        expect(changed.turns[0]?.content).toEqual([
+            expect.objectContaining({ kind: 'tool_calls', toolMessageIds: ['first'] }),
+            { kind: 'message', messageId: 'thinking' },
+            expect.objectContaining({ kind: 'tool_calls', toolMessageIds: ['second'] }),
+        ]);
     });
 
     it('creates an orphan turn for assistant/tool messages before the first user message', () => {

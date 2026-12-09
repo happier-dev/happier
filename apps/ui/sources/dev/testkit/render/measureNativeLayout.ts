@@ -36,6 +36,7 @@ export function measureNativeLayout(root: ReactTestInstance, width: number, text
         if (typeof style.minHeight === 'number') node.setMinHeight(style.minHeight);
         if (typeof style.width === 'number' || style.width === '100%') node.setWidth(style.width);
         if (typeof style.height === 'number') node.setHeight(style.height);
+        if (typeof style.maxHeight === 'number') node.setMaxHeight(style.maxHeight);
         if (typeof style.maxWidth === 'number' || style.maxWidth === '100%') node.setMaxWidth(style.maxWidth);
         if (typeof style.gap === 'number') node.setGap(Yoga.GUTTER_ALL, style.gap);
         for (const [key, edge] of [
