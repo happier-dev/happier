@@ -31,7 +31,8 @@ import {
 } from './updateAccountSettingsV2WithRetry';
 import type { AccountSettingsCache } from './accountSettingsCache';
 import * as settingsContentOwner from './updateAccountSettingsV2WithRetry';
-import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_HEADER, ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_VALUE, AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { deriveAccountRemoteAlertPolicyV1 } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileTransferV1';
 import {
   deriveSettingsSecretsKeyForCredentials,
@@ -80,6 +81,26 @@ function mutableConfigurationForTest(): {
 
 describe('updateAccountSettingsV2WithRetry', () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it.each([true, false])('keeps an opted-in alert policy current on a negotiated write (supported=%s)', async (supported) => {
+    const raw = { sessionRemoteAlertsEnabled: true, machineOfflineAlertsV1: { machineIds: ['machine-1'] } };
+    vi.spyOn(axios, 'get').mockResolvedValue({
+      status: 200,
+      headers: supported ? { [ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_HEADER]: ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_VALUE } : {},
+      data: { version: 7, content: { t: 'plain', v: raw } },
+    });
+    const submit = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { success: true, version: 8 } });
+    const result = await updateAccountSettingsV2OnceAgainstLatest({
+      credentials: createTokenOnlyCredentialsStub(),
+      deps: { resolveAccountEncryptionMode: resolvePlainAccountEncryptionMode },
+      mutate: current => ({ ...current, analyticsOptOut: true }),
+    });
+
+    expect(result).toMatchObject({ status: 'applied', version: 8 });
+    const submitted = AccountSettingsV2UpdateRequestSchema.parse(submit.mock.calls[0]?.[1]);
+    expect(submitted).toMatchObject({ expectedVersion: 7, content: { v: { analyticsOptOut: true } } });
+    expect(submitted.remoteAlertPolicy).toEqual(supported ? deriveAccountRemoteAlertPolicyV1(raw) : undefined);
+  });
 
   it('updates current-only Account Settings under exact root custody without reading recovery history', async () => {
     const contentRoot = new Uint8Array(32).fill(81);

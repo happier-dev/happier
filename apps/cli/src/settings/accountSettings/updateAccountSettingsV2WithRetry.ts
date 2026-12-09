@@ -12,8 +12,10 @@ import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLo
 import { logger } from '@/ui/logger';
 import { applyAccountSettingMutationV1 } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateRequestSchema, AccountSettingsV2UpdateResponseSchema,
+import { ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_HEADER, ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_VALUE,
+  AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateRequestSchema, AccountSettingsV2UpdateResponseSchema,
   type AccountSettingsV2UpdateRequest } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { deriveAccountRemoteAlertPolicyV1 } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import { AccountSettingsPersistedObjectSchema } from '@happier-dev/protocol/account/settings/accountSettingsPersistedObject';
 import { sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule, usesAccountScopedV2Writes, type AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resealAccountSettingsSecrets, resealSecretsDeepV1, unsealSecretsDeepWithKeysV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
@@ -250,10 +252,16 @@ export async function parseSettingsFromContent(params: Readonly<{
   throw new AccountSettingsContentUnreadableError();
 }
 
-type AccountSettingsUpdateRequestV2 = Readonly<Pick<AccountSettingsV2UpdateRequest, 'expectedVersion' | 'content' | 'expectedProfileTransferRevision'>>;
+type AccountSettingsUpdateRequestV2 = Readonly<Pick<AccountSettingsV2UpdateRequest,
+  'expectedVersion' | 'content' | 'expectedProfileTransferRevision' | 'remoteAlertPolicy'>>;
+type AccountSettingsV2WriteBaseline = Readonly<{
+  content: AccountSettingsStoredContentEnvelope | null;
+  version: number;
+  supportsRemoteAlertPolicy?: boolean;
+}>;
 
 export type AccountSettingsUpdateV2Deps = Readonly<{
-  fetchSettings?: () => Promise<{ content: AccountSettingsStoredContentEnvelope | null; version: number }>;
+  fetchSettings?: () => Promise<AccountSettingsV2WriteBaseline>;
   updateSettings?: (req: AccountSettingsUpdateRequestV2) => Promise<AccountSettingsV2UpdateResponse>;
   resolveAccountEncryptionMode?: () => Promise<'plain' | 'e2ee'>;
   randomBytes?: (n: number) => Uint8Array;
@@ -328,8 +336,8 @@ export type AccountSettingsMutationSuccess = Extract<AccountSettingsMutationResu
 type AccountSettingsWriteAuthority = Readonly<{ mode: 'plain' | 'e2ee' }> & AccountScopedWritePolicy;
 
 type ResolvedAccountSettingsV2UpdateDeps = Readonly<{
-  fetchSettings(): Promise<{ content: AccountSettingsStoredContentEnvelope | null; version: number }>;
-  rereadSettings(): Promise<{ content: AccountSettingsStoredContentEnvelope | null; version: number }>;
+  fetchSettings(): Promise<AccountSettingsV2WriteBaseline>;
+  rereadSettings(): Promise<AccountSettingsV2WriteBaseline>;
   updateSettings(req: AccountSettingsUpdateRequestV2): Promise<AccountSettingsV2UpdateResponse>;
   resolveAccountSettingsWriteAuthority(): Promise<AccountSettingsWriteAuthority>;
   resolveAccountEncryptionModeForReadback(): Promise<'plain' | 'e2ee'>;
@@ -399,7 +407,12 @@ function resolveAccountSettingsV2UpdateDeps(params: Readonly<{
     }
     const parsed = AccountSettingsV2GetResponseSchema.safeParse(response.data);
     if (!parsed.success) throw new Error('Failed to parse account settings v2 response');
-    return { content: parsed.data.content, version: parsed.data.version };
+    return {
+      content: parsed.data.content,
+      version: parsed.data.version,
+      supportsRemoteAlertPolicy: response.headers?.[ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_HEADER]
+        === ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_VALUE,
+    };
   };
 
   const fetchSettings = params.deps?.fetchSettings
@@ -630,6 +643,20 @@ async function prepareAccountSettingsV2Mutation(params: Readonly<{
   });
 }
 
+function prepareAccountSettingsV2UpdateRequest(
+  prepared: Pick<Awaited<ReturnType<typeof prepareAccountSettingsV2Mutation>>, 'content' | 'raw'>,
+  expectedVersion: number,
+  expectedProfileTransferRevision: AccountSettingsV2UpdateRequest['expectedProfileTransferRevision'],
+  supportsRemoteAlertPolicy: boolean | undefined,
+): AccountSettingsUpdateRequestV2 {
+  return {
+    expectedVersion,
+    content: prepared.content,
+    ...(expectedProfileTransferRevision !== undefined ? { expectedProfileTransferRevision } : {}),
+    ...(supportsRemoteAlertPolicy ? { remoteAlertPolicy: deriveAccountRemoteAlertPolicyV1(prepared.raw) } : {}),
+  };
+}
+
 function cancelledBeforeSubmission(): AccountSettingsMutationResult {
   return Object.freeze({ status: 'cancelled' as const, submitted: false as const });
 }
@@ -791,8 +818,9 @@ export async function updateAccountSettingsV2WithRetry(
       return Object.freeze({ status: 'unchanged' as const, version, settings: prepared.settings });
     }
 
-    const updateRequest = { expectedVersion: version, content: prepared.content,
-      ...(params.expectedProfileTransferRevision !== undefined ? { expectedProfileTransferRevision: params.expectedProfileTransferRevision } : {}) };
+    const updateRequest = prepareAccountSettingsV2UpdateRequest(
+      prepared, version, params.expectedProfileTransferRevision, fetched.supportsRemoteAlertPolicy,
+    );
     if (!accountSettingsV2WriteFitsProtocolLimits(updateRequest)) {
       return Object.freeze({ status: 'invalid' as const, reason: 'tooLarge' as const });
     }
@@ -893,8 +921,9 @@ async function updateAccountSettingsV2OnceInternal(
     return Object.freeze({ status: 'unchanged', version: fetched.version, settings: prepared.settings });
   }
 
-  const updateRequest = { expectedVersion: fetched.version, content: prepared.content,
-    ...(params.expectedProfileTransferRevision !== undefined ? { expectedProfileTransferRevision: params.expectedProfileTransferRevision } : {}) };
+  const updateRequest = prepareAccountSettingsV2UpdateRequest(
+    prepared, fetched.version, params.expectedProfileTransferRevision, fetched.supportsRemoteAlertPolicy,
+  );
   if (!accountSettingsV2WriteFitsProtocolLimits(updateRequest)) {
     return Object.freeze({ status: 'invalid', reason: 'tooLarge' });
   }
