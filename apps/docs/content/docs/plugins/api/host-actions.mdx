@@ -338,6 +338,26 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 No field hints are published. Use the typed input accepted by `execute`.
 
+## `account.plugins.availability.intent.read`
+
+**Read an Account plugin intent** — Read the selected plugin intent, including the current writable Collection versions and contract digests.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `pluginId` (text, required): Plugin
+- `omitDeclarations` (boolean): Omit declarations
+- `declarationDigests` (text_list): Declaration digests
+- `includeManagedResources` (boolean): Include managed resources
+- `controller` (json): Controller
+- `homeId` (text): Home id
+- `managedResourceDispositions` (json): Managed resource dispositions
+
 ## `account.plugins.availability.intent.set`
 
 **Set the Projects that can use a plugin** — Set the plugin’s Project scope on your Account. Use null to allow every Project and supply the revision of the intent you are editing.
@@ -15963,7 +15983,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `optional` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -23418,6 +23438,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `lasting` (boolean): Lasting decision
 - `requestId` (text): Request to withdraw
 - `withdraw` (text): Withdrawal reason
+- `recommendation` (json): Recommendation
 - `reason` (json): Reason
 
 ## `session.notes.set`

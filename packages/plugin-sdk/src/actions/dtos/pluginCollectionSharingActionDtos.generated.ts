@@ -10,6 +10,7 @@ export type PluginCollectionSharingActionInputById = {
         cursor?: string | undefined;
         limit?: number | undefined;
         projection?: 'identity' | undefined;
+        sharedWithTeamId?: string | undefined;
         query?: undefined | {
             order: 'asc' | 'desc';
             index: string;
@@ -22,7 +23,6 @@ export type PluginCollectionSharingActionInputById = {
             cursor?: string | undefined;
             limit?: number | undefined;
         };
-        sharedWithTeamId?: string | undefined;
     } & {
         clientId?: string | undefined;
     };
@@ -85,8 +85,8 @@ export type PluginCollectionSharingActionResultById = {
     readonly "plugins.collections.shared.put": ActionDtoShape_f2fdf9e2a9b7c0a4;
     readonly "plugins.collections.shared.grants.list": {
         ownerAccountId: string;
-        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
         grants: ActionDtoShape_23fc1acfacd95e01[];
+        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
     };
     readonly "plugins.collections.shared.grants.set": {
         changed: boolean;

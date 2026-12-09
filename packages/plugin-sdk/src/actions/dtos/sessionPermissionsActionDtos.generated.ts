@@ -74,6 +74,7 @@ export type SessionPermissionsActionInputById = {
         questions: (ActionDtoShape_451297481004ebf0)[];
         sessionId?: string | undefined;
         assumption?: string | undefined;
+        recommendation?: string | undefined;
         lasting?: boolean | undefined;
         reason?: string | undefined;
         title?: string | undefined;

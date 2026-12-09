@@ -59,8 +59,8 @@ export type FilesystemActionInputById = {
             path: string;
             machineId: string;
             serverId: string;
-            rootPath: string;
             sourceId: string;
+            rootPath: string;
             sizeBytes: number;
             sha256: string;
             kind: 'entry_tree';
@@ -126,9 +126,9 @@ export type FilesystemActionInputById = {
                 kind: 'managed';
                 v: 2;
                 serverId: string;
+                managedId: string;
                 rootPath: string;
                 controller: ActionDtoShape_76daaff9e5f83ee9;
-                managedId: string;
             };
             directory: string;
         };
