@@ -12,7 +12,7 @@ import {
   createAgentExternalSessionsProducerOverflowFailure,
   createExternalSessionCandidateArrayByteCounter,
 } from '@happier-dev/plugin-sdk/sessions/external';
-import { createExternalSessionUnsupportedTranscriptItem, hashOrderedChatRecordPrefix, pageOrderedChatRecords } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import { createExternalSessionUnsupportedTranscriptItem, hashOrderedChatRecordPrefix, pageOrderedChatRecords, verifyOrderedChatRecordPrefix } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { decodeCursorCliMessage, readCursorSqliteStoreSignature, type CursorConversationSource } from './cliStore.js';
 
@@ -313,7 +313,7 @@ export async function pageCursorAppTranscript(store: CursorAppStore, request: Ag
       const conversation = readConversation(db, request.remoteSessionId);
       if (!conversation) return { ok: false, code: 'candidate_not_found' } as const;
       const { bubbleIds, settled: total } = conversation;
-      if (previous && (previous.position > total || hashOrderedChatRecordPrefix(bubbleIds, previous.position) !== previous.prefix)) return { ok: false, code: 'source_invalid' } as const;
+      if (previous && !verifyOrderedChatRecordPrefix(bubbleIds, previous, total)) return { ok: false, code: 'source_invalid' } as const;
       const bubble = db.prepare(BUBBLE_FIELDS);
       const cursor = (position: number) => encodeJson({ v: 1, kind: 'cursorAppStore', dataDir: store.dataDir, id: request.remoteSessionId,
         position, prefix: hashOrderedChatRecordPrefix(bubbleIds, position), signature } satisfies StoreCursor);

@@ -4,7 +4,7 @@ import type {
   AgentExternalSessionsPageTranscriptRequest, AgentExternalSessionsReadAfterTranscriptRequest, AgentExternalSessionsResult,
   AgentExternalSessionsReadAfterTranscriptResult, AgentExternalSessionsTranscriptPage,
 } from '@happier-dev/plugin-sdk/sessions/external';
-import { hashOrderedChatRecordPrefix, pageOrderedChatRecords } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import { hashOrderedChatRecordPrefix, pageOrderedChatRecords, verifyOrderedChatRecordPrefix } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { canonicalizePath, isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import {
@@ -92,7 +92,7 @@ export async function pageCursorCliStoreTranscript(
     return withReadOnlyCursorCliStoreIndex(store, (index) => {
       const { messageIds } = index;
       const total = messageIds.length;
-      if (previous && (previous.position > total || hashOrderedChatRecordPrefix(messageIds, previous.position) !== previous.prefix)) {
+      if (previous && !verifyOrderedChatRecordPrefix(messageIds, previous)) {
         return { ok: false as const, code: 'source_invalid' as const };
       }
       const cursor = (position: number) => encode({

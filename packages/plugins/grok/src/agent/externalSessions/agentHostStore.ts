@@ -7,6 +7,7 @@ import {
   OrderedChatBlobFormatError,
   pageOrderedChatRecords,
   projectOrderedChatBlobMessage,
+  verifyOrderedChatRecordPrefix,
   type OrderedChatBlobMessage,
 } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type {
@@ -170,7 +171,7 @@ function pageHostSnapshot(
   prior: HostCursor | null,
 ) {
   return withGrokHostIndex(session, summary, (ids, readMessage) => {
-    if (prior && (prior.position > ids.length || hashOrderedChatRecordPrefix(ids, prior.position) !== prior.prefix)) {
+    if (prior && !verifyOrderedChatRecordPrefix(ids, prior)) {
       return null;
     }
     const result = pageOrderedChatRecords({

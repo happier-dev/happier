@@ -64,6 +64,12 @@ export function createOrderedChatBlobIndex(readBlob: (id: string) => Uint8Array,
 /** Fingerprint an ordered prefix of stable native chat record IDs. */
 export const hashOrderedChatRecordPrefix = (ids: readonly string[], end: number) => createHash('sha256').update(ids.slice(0, end).join(',')).digest('base64url');
 
+export function verifyOrderedChatRecordPrefix(
+  ids: readonly string[], cursor: Readonly<{ position: number; prefix: string }>, settled = ids.length,
+): boolean {
+  return cursor.position <= settled && hashOrderedChatRecordPrefix(ids, cursor.position) === cursor.prefix;
+}
+
 export type OrderedChatBlobMessage = Readonly<{ items: readonly AgentExternalSessionTranscriptItem[]; textParts: readonly Readonly<{ id: string; text: string; position: number }>[]; partial: boolean }>;
 
 /**
