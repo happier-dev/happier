@@ -840,13 +840,16 @@ export async function settleAcceptedSessionFollowInputInTx(tx: Tx, input: Readon
         return;
     }
     if (!('sourceRequests' in delivery.original)) return;
+    const managerReasons = (input.receipt.followRelations ?? []).filter(reason => reason.relation === 'manager');
+    if (managerReasons.length === 0) return;
+    const edge = await tx.sessionFollowEdge.findUnique({ where: { destinationSessionId_sourceSessionId_relation: {
+        destinationSessionId: input.destinationSessionId, sourceSessionId: delivery.original.sourceSessionId, relation: 'manager',
+    } } });
+    if (!edge) return;
+    const edgeAttachedAtMs = edge.attachedAt.getTime();
     const relations: SessionFollowInputRelation[] = [];
-    for (const reason of input.receipt.followRelations ?? []) {
-        if (reason.relation !== 'manager') continue;
-        const edge = await tx.sessionFollowEdge.findUnique({ where: { destinationSessionId_sourceSessionId_relation: {
-            destinationSessionId: input.destinationSessionId, sourceSessionId: delivery.original.sourceSessionId, relation: 'manager',
-        } } });
-        if (edge && edge.attachedAt.getTime() === reason.attachedAt) relations.push(edge);
+    for (const reason of managerReasons) {
+        if (edgeAttachedAtMs === reason.attachedAt) relations.push(edge);
     }
     if (!relations.length) return;
     await settleSessionFollowInputReasonsInTx(tx, { progresses: [], relations,

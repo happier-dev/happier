@@ -505,9 +505,11 @@ async function pruneAccountSettingsSnapshots(
     }
     if (stale.length === 0) return;
 
-    await tx.accountSettingsSnapshot.deleteMany({
-        where: {
-            id: { in: stale },
-        },
-    });
+    for (const staleChunk of portableQueryChunks({ values: stale, bindingsPerValue: 1 })) {
+        await tx.accountSettingsSnapshot.deleteMany({
+            where: {
+                id: { in: [...staleChunk] },
+            },
+        });
+    }
 }

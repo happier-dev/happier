@@ -50,6 +50,11 @@ const WorkosGroupSchema = z.object({
     name: ExternalLabelSchema.check(z.minLength(1)),
     updatedAt: NonEmptyStringSchema,
 });
+const WorkosGroupMembershipEventDataSchema = z.object({
+    directoryId: NonEmptyStringSchema,
+    user: WorkosUserSchema,
+    group: WorkosGroupSchema,
+});
 const WorkosDirectorySchema = z.object({
     id: ExternalIdSchema,
     organizationId: z.optional(NonEmptyStringSchema.check(z.maxLength(512))),
@@ -397,11 +402,7 @@ async function prepareEvent(params: Readonly<{
         case "dsync.group.user_added":
         case "dsync.group.user_removed": {
             const attemptId = randomUUID();
-            const membership = z.object({
-                directoryId: NonEmptyStringSchema,
-                user: WorkosUserSchema,
-                group: WorkosGroupSchema,
-            }).safeParse(params.envelope.data);
+            const membership = WorkosGroupMembershipEventDataSchema.safeParse(params.envelope.data);
             if (!membership.success) return { status: "invalid", code: "directory_snapshot_incomplete" };
             if (
                 membership.data.directoryId !== params.context.directoryId

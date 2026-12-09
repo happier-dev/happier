@@ -20,6 +20,7 @@ import { resolveManagedIdentityNetworkPolicyInTx } from "@/app/auth/providers/ma
 import { readHomeGovernancePolicyInTx } from "@/app/home/governance/governancePolicy";
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { isSeatedTeamRole, resolveTeamMembershipContextsInTx } from '@/app/teams/memberships/effectiveMembership';
 import type { TeamDirectorySourceState } from "@/storage/enums.generated";
 import { getActivePrismaRuntime } from "@/storage/prisma";
@@ -481,40 +482,50 @@ export async function listGitHubAppRegistrations(
             orderBy: [{ createdAt: "asc" }, { id: "asc" }],
             select: registrationSelect,
         });
-        const installations = rows.length === 0
-            ? []
-            : await tx.gitHubAppInstallation.findMany({
-                where: { registrationId: { in: rows.map((row) => row.id) } },
-                orderBy: [{ registrationId: "asc" }, { id: "asc" }],
-                select: {
-                    ...installationSelect,
-                    identityProviderInstances: {
-                        // The requirement projection must see this owner's own
-                        // identity consumers, so a Team-owned App reads its
-                        // Team's instances rather than the Home's.
-                        where: { ownerTeamId: ownerTeamId(params.owner) },
-                        select: {
-                            id: true,
-                            enabled: true,
-                            ownerTeamId: true,
-                            connections: {
-                                select: {
-                                    id: true,
-                                    enabled: true,
-                                    team: { select: { id: true, name: true } },
-                                },
+        const readInstallationsChunk = (registrationIds: readonly string[]) => tx.gitHubAppInstallation.findMany({
+            where: { registrationId: { in: [...registrationIds] } },
+            orderBy: [{ registrationId: "asc" }, { id: "asc" }],
+            select: {
+                ...installationSelect,
+                identityProviderInstances: {
+                    // The requirement projection must see this owner's own
+                    // identity consumers, so a Team-owned App reads its
+                    // Team's instances rather than the Home's.
+                    where: { ownerTeamId: ownerTeamId(params.owner) },
+                    select: {
+                        id: true,
+                        enabled: true,
+                        ownerTeamId: true,
+                        connections: {
+                            select: {
+                                id: true,
+                                enabled: true,
+                                team: { select: { id: true, name: true } },
                             },
                         },
                     },
-                    directorySources: {
-                        select: {
-                            id: true,
-                            state: true,
-                            team: { select: { id: true, name: true } },
-                        },
+                },
+                directorySources: {
+                    select: {
+                        id: true,
+                        state: true,
+                        team: { select: { id: true, name: true } },
                     },
                 },
-            });
+            },
+        });
+        const registrationIds = rows.map((row) => row.id);
+        const installationChunks = portableQueryChunks({ values: registrationIds, bindingsPerValue: 1, fixedBindings: 4 });
+        const installations: Awaited<ReturnType<typeof readInstallationsChunk>> = [];
+        for (const idChunk of installationChunks) {
+            installations.push(...await readInstallationsChunk(idChunk));
+        }
+        if (installationChunks.length > 1) {
+            installations.sort((left, right) =>
+                (left.registrationId < right.registrationId ? -1 : left.registrationId > right.registrationId ? 1 : 0)
+                || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
+            );
+        }
         return {
             status: "ready",
             registrations: rows.map((row) => projectRegistration(row, decryptRegistrationSecrets(row))),
@@ -737,17 +748,27 @@ export async function listGitHubAppCloneSources(params: Readonly<{
             const homeRegistrations = await tx.gitHubAppRegistration.findMany({
                 where: { ...where, ownerTeamId: null }, select,
             });
-            const teamRegistrations = teamIds.length === 0 ? [] : await tx.gitHubAppRegistration.findMany({
-                where: { ...where, ownerTeamId: { in: teamIds } }, select,
-            });
+            const teamRegistrations: typeof homeRegistrations = [];
+            for (const teamIdChunk of portableQueryChunks({ values: [...new Set(teamIds)], bindingsPerValue: 1, fixedBindings: 4 })) {
+                teamRegistrations.push(...await tx.gitHubAppRegistration.findMany({
+                    where: { ...where, ownerTeamId: { in: [...teamIdChunk] } }, select,
+                }));
+            }
             const registrations = [...homeRegistrations, ...teamRegistrations].filter(row => !!row.githubAppSlug);
             if (registrations.length === 0) return { kind: 'installations' as const, installations: [] };
             const registrationById = new Map(registrations.map(row => [row.id, row]));
-            const rows = await tx.gitHubAppInstallation.findMany({
-                where: { registrationId: { in: registrations.map(row => row.id) }, state: 'verified', suspendedAt: null },
-                select: { id: true, registrationId: true, githubOrganizationLogin: true },
-                orderBy: { id: 'asc' },
-            });
+            const regChunks = portableQueryChunks({ values: registrations.map(row => row.id), bindingsPerValue: 1, fixedBindings: 4 });
+            const rows: Array<{ id: string; registrationId: string; githubOrganizationLogin: string }> = [];
+            for (const regChunk of regChunks) {
+                rows.push(...await tx.gitHubAppInstallation.findMany({
+                    where: { registrationId: { in: [...regChunk] }, state: 'verified', suspendedAt: null },
+                    select: { id: true, registrationId: true, githubOrganizationLogin: true },
+                    orderBy: { id: 'asc' },
+                }));
+            }
+            if (regChunks.length > 1) {
+                rows.sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+            }
             return { kind: 'installations' as const, installations: rows.map(row => {
                 const registration = registrationById.get(row.registrationId)!;
                 return { id: row.id, owner: registration.ownerTeamId

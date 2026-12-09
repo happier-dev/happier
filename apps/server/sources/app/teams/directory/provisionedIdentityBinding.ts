@@ -130,12 +130,17 @@ export async function prepareProvisionedIdentityRebindForAccountReplacementInTx(
         where: { boundAccountId: input.oldAccountId },
         select: { id: true, teamMembershipId: true, source: { select: { teamId: true } } },
     });
-    const attachedToTransferredMemberships = membershipIds.length === 0
-        ? []
-        : await tx.teamProvisionedIdentity.findMany({
-            where: { teamMembershipId: { in: membershipIds } },
+    const attachedToTransferredMemberships: Array<{
+        boundAccountId: string | null;
+        teamMembershipId: string | null;
+        source: { teamId: string };
+    }> = [];
+    for (const membershipChunk of portableQueryChunks({ values: membershipIds, bindingsPerValue: 1 })) {
+        attachedToTransferredMemberships.push(...await tx.teamProvisionedIdentity.findMany({
+            where: { teamMembershipId: { in: [...membershipChunk] } },
             select: { boundAccountId: true, teamMembershipId: true, source: { select: { teamId: true } } },
-        });
+        }));
+    }
 
     const conflictTeamIds = new Set<string>();
     for (const identity of boundToOld) {
@@ -169,11 +174,15 @@ export async function rebindPreparedProvisionedIdentitiesForAccountReplacementIn
     }>,
 ): Promise<void> {
     if (input.identityIds.length === 0) return;
-    const moved = await tx.teamProvisionedIdentity.updateMany({
-        where: { id: { in: [...input.identityIds] }, boundAccountId: input.oldAccountId },
-        data: { boundAccountId: input.replacementAccountId },
-    });
-    if (moved.count !== input.identityIds.length) {
+    let movedCount = 0;
+    for (const idChunk of portableQueryChunks({ values: input.identityIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+        const moved = await tx.teamProvisionedIdentity.updateMany({
+            where: { id: { in: [...idChunk] }, boundAccountId: input.oldAccountId },
+            data: { boundAccountId: input.replacementAccountId },
+        });
+        movedCount += moved.count;
+    }
+    if (movedCount !== input.identityIds.length) {
         throw new Error("Provisioned identity binding changed during provider Account replacement");
     }
 }

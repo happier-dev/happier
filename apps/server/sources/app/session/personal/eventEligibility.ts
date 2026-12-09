@@ -89,10 +89,17 @@ export async function listSessionPersonalEventRecipientsInTx(tx: Tx, params: Ses
     const allCandidateIds = [...new Set([session.accountId, ...following, ...targets])];
     const candidateIds = options?.narrowCandidates ? await options.narrowCandidates(allCandidateIds) : allCandidateIds;
     if (candidateIds.length === 0) return [];
-    const accounts = await tx.account.findMany({ where: { id: { in: [...candidateIds] }, status: "active" }, select: {
-        id: true, sessionAutoFollowAssigned: true, sessionAutoFollowDirect: true,
-        sessionAutoFollowTeam: true, sessionAutoFollowGroup: true,
-    } });
+    const readAccountChunk = (ids: readonly string[]) => tx.account.findMany({
+        where: { id: { in: [...ids] }, status: "active" },
+        select: {
+            id: true, sessionAutoFollowAssigned: true, sessionAutoFollowDirect: true,
+            sessionAutoFollowTeam: true, sessionAutoFollowGroup: true,
+        },
+    });
+    const accounts: Awaited<ReturnType<typeof readAccountChunk>> = [];
+    for (const ids of portableQueryChunks({ values: candidateIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        accounts.push(...await readAccountChunk(ids));
+    }
     // Only the committed targeted assignment uses operational defaults here.
     // Ongoing source occurrences remain with the authorized daemon/client rule
     // evaluator, which alone opens private arbitrary rule definitions.

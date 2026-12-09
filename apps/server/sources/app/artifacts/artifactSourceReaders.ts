@@ -501,7 +501,13 @@ export async function readArtifactSourcePublicationReadersInTx(tx: Tx, input: Re
         ? await prepareProjectSourcePublicationInTx(tx, input.actorAccountId, admitted, input.projectSourcePatch) : admitted;
     if (!publication.ok) return null;
     const [audience = []] = await resolveProjectSourceAudiencesInTx(tx, [publication.source]);
-    const accounts = await tx.account.findMany({ where: { id: { in: audience } }, select: { id: true, status: true } });
+    const accounts: Array<{ id: string; status: AccountStatus }> = [];
+    for (const idChunk of portableQueryChunks({ values: [...new Set(audience)], bindingsPerValue: 1 })) {
+        accounts.push(...await tx.account.findMany({
+            where: { id: { in: [...idChunk] } },
+            select: { id: true, status: true },
+        }));
+    }
     return projectArtifactSourceReadersFromFacts({ artifact: input.artifact,
         reference: { projectSourceId: admitted.source.id, contentArtifactId: input.artifact.id, expectedStoredKind: PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 },
         admittedSource: publication, readers: accounts.map(account => ({ accountId: account.id, account: { status: account.status } })) });

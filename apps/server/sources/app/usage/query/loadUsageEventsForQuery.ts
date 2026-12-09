@@ -105,12 +105,41 @@ export async function loadUsageEventEvidenceForQuery(tx: Tx, accountId: string,
 
 export async function loadRetainedLegacyUsageReports(tx: Tx, accountId: string,
     request: Pick<UsageAnalyticsQueryRequest, 'dateRange' | 'filters'>) {
-    return await tx.usageReport.findMany({ where: {
-        accountId,
-        sessionId: request.filters?.sessionIds?.length ? { in: request.filters.sessionIds } : undefined,
-        updatedAt: request.dateRange?.endMs === undefined ? undefined : { lt: new Date(request.dateRange.endMs) },
-    }, orderBy: legacyUsageReportCanonicalOrder,
-    select: usageReportSelect });
+    const updatedAt = request.dateRange?.endMs === undefined ? undefined : { lt: new Date(request.dateRange.endMs) };
+    const sessionIds = request.filters?.sessionIds?.length ? [...new Set(request.filters.sessionIds)] : undefined;
+    if (!sessionIds) {
+        return await tx.usageReport.findMany({
+            where: { accountId, updatedAt },
+            orderBy: legacyUsageReportCanonicalOrder,
+            select: usageReportSelect,
+        });
+    }
+    const chunks = portableQueryChunks({
+        values: sessionIds,
+        bindingsPerValue: 1,
+        fixedBindings: 3 + (updatedAt ? 1 : 0),
+    });
+    if (chunks.length === 1) {
+        return await tx.usageReport.findMany({
+            where: { accountId, sessionId: { in: [...chunks[0]!] }, updatedAt },
+            orderBy: legacyUsageReportCanonicalOrder,
+            select: usageReportSelect,
+        });
+    }
+    const rows: Prisma.UsageReportGetPayload<{ select: typeof usageReportSelect }>[] = [];
+    for (const chunk of chunks) {
+        rows.push(...await tx.usageReport.findMany({
+            where: { accountId, sessionId: { in: [...chunk] }, updatedAt },
+            orderBy: legacyUsageReportCanonicalOrder,
+            select: usageReportSelect,
+        }));
+    }
+    rows.sort((left, right) =>
+        right.updatedAt.getTime() - left.updatedAt.getTime()
+        || right.createdAt.getTime() - left.createdAt.getTime()
+        || (right.id < left.id ? -1 : right.id > left.id ? 1 : 0),
+    );
+    return rows;
 }
 
 /** Keep historical replay evidence while avoiding Prisma's per-row model projection on PostgreSQL. */

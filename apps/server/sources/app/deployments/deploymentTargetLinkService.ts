@@ -287,21 +287,26 @@ export async function migrateTargetLinkArtifactGrantsInTx(
     const existingKeys = new Set(existing.map(grantKey));
     const toCreate = toMigrate.filter(grant => !existingKeys.has(grantKey(grant)));
     if (toCreate.length > 0) {
-        await tx.artifactGrant.createMany({
-            data: toCreate.map(grant => ({
-                artifactId: input.toArtifactId,
-                principalKind: grant.principalKind,
-                accountId: grant.accountId,
-                teamId: grant.teamId,
-                teamGroupId: grant.teamGroupId,
-                accessLevel: grant.accessLevel,
-                createdByAccountId: grant.createdByAccountId,
-            })),
+        for (const grantChunk of portableQueryChunks({ values: toCreate, bindingsPerValue: 10 })) {
+            await tx.artifactGrant.createMany({
+                data: grantChunk.map(grant => ({
+                    artifactId: input.toArtifactId,
+                    principalKind: grant.principalKind,
+                    accountId: grant.accountId,
+                    teamId: grant.teamId,
+                    teamGroupId: grant.teamGroupId,
+                    accessLevel: grant.accessLevel,
+                    createdByAccountId: grant.createdByAccountId,
+                })),
+            });
+        }
+    }
+    const deleteIds = toMigrate.map(grant => grant.id);
+    for (const idChunk of portableQueryChunks({ values: deleteIds, bindingsPerValue: 1 })) {
+        await tx.artifactGrant.deleteMany({
+            where: { id: { in: [...idChunk] } },
         });
     }
-    await tx.artifactGrant.deleteMany({
-        where: { id: { in: toMigrate.map(grant => grant.id) } },
-    });
     const migratedGrantees = await readReceiptLinkGranteesInTx(tx, { linkIds: [input.toLinkId] });
     const migratedAccountIds = [...(migratedGrantees.get(input.toLinkId) ?? [])];
     if (migratedAccountIds.length > 0) {

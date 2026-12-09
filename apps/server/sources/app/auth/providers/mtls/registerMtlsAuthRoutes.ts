@@ -41,6 +41,19 @@ import { FreshAccountProvisionAbort } from '@/app/auth/provisionFreshAccountInTx
 
 type ForwardedMtlsIdentity = NonNullable<ReturnType<typeof resolveMtlsIdentityFromForwardedHeaders>>;
 
+const MTLS_STEP_UP_REQUEST_SCHEMA = z.discriminatedUnion("purpose", [
+    z.strictObject({
+        purpose: z.literal("account_encryption_first_key"),
+        proofHash: z.string().check(z.regex(/^[0-9a-f]{64}$/)),
+        requestDigest: AccountEncryptionMigrateExternalAuthBindingDigestV1Schema,
+    }),
+    z.strictObject({
+        purpose: z.literal("account_password_enrollment"),
+        proofHash: z.string().check(z.regex(/^[0-9a-f]{64}$/)),
+        requestDigest: PasswordCredentialMutationDigestV1Schema,
+    }),
+]);
+
 function effectivePort(url: URL): string {
     if (url.port) return url.port;
     const protocol = url.protocol.toLowerCase();
@@ -406,20 +419,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
             const isStepUpRequest = ["account_encryption_first_key", "account_password_enrollment"].includes(String(
                 (request.body as { purpose?: unknown } | undefined)?.purpose ?? "",
             ));
-            const stepUpCandidate = z.discriminatedUnion("purpose", [
-                z.strictObject({
-                    purpose: z.literal("account_encryption_first_key"),
-                    proofHash:
-                        z.string().check(z.regex(/^[0-9a-f]{64}$/)),
-                    requestDigest:
-                        AccountEncryptionMigrateExternalAuthBindingDigestV1Schema,
-                }),
-                z.strictObject({
-                    purpose: z.literal("account_password_enrollment"),
-                    proofHash: z.string().check(z.regex(/^[0-9a-f]{64}$/)),
-                    requestDigest: PasswordCredentialMutationDigestV1Schema,
-                }),
-            ]).safeParse(request.body);
+            const stepUpCandidate = MTLS_STEP_UP_REQUEST_SCHEMA.safeParse(request.body);
             if (
                 isStepUpRequest
                 && !stepUpCandidate.success

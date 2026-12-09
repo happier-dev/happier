@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod/mini';
 import { afterTx, inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { acquireGlobalLock, MIN_GLOBAL_LOCK_TTL_MS, startGlobalLockLeaseMaintenance } from '@/storage/globalLock';
 import { createPolarClient, readPolarConfig, type PolarClient } from '@/app/billing/polarClient';
 import { isPossibleActiveBackupVaultSubscription } from '@/app/billing/polarProductFacts';
@@ -75,8 +76,15 @@ export function projectBackupVaultLapse(raw: string | null | undefined): BackupV
 /** Batch projection of the existing Vault lapse marker for owner Billing views. */
 export async function readBackupVaultLapsesInTx(tx: Tx, accountIds: readonly string[]): Promise<Map<string, BackupVaultLapse>> {
     const ids = [...new Set(accountIds)];
-    const rows = await tx.simpleCache.findMany({ where: { key: { in: ids.map(lapseKey) } }, select: { key: true, value: true } });
-    const byKey = new Map(rows.map(row => [row.key, row.value]));
+    if (ids.length === 0) return new Map();
+    const byKey = new Map<string, string>();
+    for (const idChunk of portableQueryChunks({ values: ids, bindingsPerValue: 1 })) {
+        const rows = await tx.simpleCache.findMany({
+            where: { key: { in: idChunk.map(lapseKey) } },
+            select: { key: true, value: true },
+        });
+        for (const row of rows) byKey.set(row.key, row.value);
+    }
     return new Map(ids.map(accountId => [accountId, projectBackupVaultLapse(byKey.get(lapseKey(accountId)))]));
 }
 
@@ -106,9 +114,9 @@ export async function clearBackupVaultLapseInTx(tx: Tx, accountId: string): Prom
 
 async function clearLapseRecordsInTx(tx: Tx, accountId: string): Promise<void> {
     // Pre-lease workers could leave this legacy marker indefinitely after exiting.
-    await tx.simpleCache.deleteMany({ where: { key: deletingKey(accountId) } });
-    await tx.simpleCache.deleteMany({ where: { key: lapseKey(accountId) } });
-    await tx.simpleCache.deleteMany({ where: { key: lapsePurchaseKey(accountId) } });
+    await tx.simpleCache.deleteMany({
+        where: { key: { in: [deletingKey(accountId), lapseKey(accountId), lapsePurchaseKey(accountId)] } },
+    });
     await tx.simpleCache.deleteMany({ where: { key: { startsWith: `backup-vault.notice.v1:${accountId}:` } } });
 }
 
@@ -154,7 +162,10 @@ export async function eraseBackupVaultForAccount(accountId: string, env: NodeJS.
         }
         await inTx(async tx => {
             await clearLapseRecordsInTx(tx, accountId);
-            await tx.simpleCache.deleteMany({ where: { key: { in: [markerKey(accountId), generationKey(accountId), ...retired.map(row => row.key)] } } });
+            const keysToDelete = [markerKey(accountId), generationKey(accountId), ...retired.map(row => row.key)];
+            for (const keyChunk of portableQueryChunks({ values: keysToDelete, bindingsPerValue: 1 })) {
+                await tx.simpleCache.deleteMany({ where: { key: { in: [...keyChunk] } } });
+            }
         }, { isolationLevel: 'Serializable' });
         return true;
     } catch { return false; }

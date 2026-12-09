@@ -414,20 +414,27 @@ export async function readGitHubAppRegistrationTeamIdsInTx(tx: Tx, registrationI
     });
     if (installations.length === 0) return [];
     const installationIds = installations.map(({ id }) => id);
-    const [identityConnections, directorySources] = await Promise.all([
-        tx.teamIdentityConnection.findMany({
-            where: {
-                providerInstance: { githubAppInstallationId: { in: installationIds } },
-            },
-            select: { teamId: true },
-        }),
-        tx.teamDirectorySource.findMany({
-            where: { githubAppInstallationId: { in: installationIds } },
-            select: { teamId: true },
-        }),
-    ]);
-    return [...new Set([
-            ...identityConnections.flatMap(({ teamId }) => teamId === null ? [] : [teamId]),
-            ...directorySources.map(({ teamId }) => teamId),
-        ])].sort();
+    const teamIds = new Set<string>();
+    for (const idChunk of portableQueryChunks({ values: installationIds, bindingsPerValue: 1 })) {
+        const ids = [...idChunk];
+        const [identityConnections, directorySources] = await Promise.all([
+            tx.teamIdentityConnection.findMany({
+                where: {
+                    providerInstance: { githubAppInstallationId: { in: ids } },
+                },
+                select: { teamId: true },
+            }),
+            tx.teamDirectorySource.findMany({
+                where: { githubAppInstallationId: { in: ids } },
+                select: { teamId: true },
+            }),
+        ]);
+        for (const { teamId } of identityConnections) {
+            if (teamId !== null) teamIds.add(teamId);
+        }
+        for (const { teamId } of directorySources) {
+            teamIds.add(teamId);
+        }
+    }
+    return [...teamIds].sort();
 }

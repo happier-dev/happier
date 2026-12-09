@@ -52,10 +52,20 @@ async function readPrincipalGrantInTx(tx: Tx, taskId: string, principal: Princip
 
 /** Census and roster share one captured readiness derivation and envelope load. */
 async function readTaskRecipientFactsInTx(tx: Tx, taskId: string, audience: readonly string[]) {
-    const [accounts, envelopes] = await Promise.all([
-        tx.account.findMany({ where: { id: { in: [...audience] } }, select: RECIPIENT_READINESS_SELECT, orderBy: { id: 'asc' } }),
-        tx.taskKeyEnvelope.findMany({ where: { taskId } }),
-    ]);
+    const uniqueAudience = [...new Set(audience)];
+    const chunks = portableQueryChunks({ values: uniqueAudience, bindingsPerValue: 1, fixedBindings: 2 });
+    const accounts: RecipientReadinessRow[] = [];
+    for (const ids of chunks) {
+        accounts.push(...await tx.account.findMany({
+            where: { id: { in: [...ids] } },
+            select: RECIPIENT_READINESS_SELECT,
+            orderBy: { id: 'asc' },
+        }));
+    }
+    if (chunks.length > 1) {
+        accounts.sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+    }
+    const envelopes = await tx.taskKeyEnvelope.findMany({ where: { taskId } });
     const projectedAccounts = await projectTaskRecipientAccountsInTx(tx, accounts, envelopes);
     return { projectedAccounts, envelopes };
 }

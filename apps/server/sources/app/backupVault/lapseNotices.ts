@@ -12,6 +12,7 @@ import { readBackupVaultConfig } from '@/app/plans/backupVaultConfig';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { log } from '@/utils/logging/log';
 import { lapsePurchaseKey, parseBackupVaultLapsePurchase } from './lapsePurchase';
 import { BACKUP_VAULT_WARNING_MS, backupVaultDeletionDeadline, backupVaultLapseKey } from './lapseWindow';
@@ -100,9 +101,15 @@ export async function deliverDueBackupVaultLapseNotices(input: NoticeDelivery & 
     const keys = candidates.flatMap(candidate => candidate.phases.flatMap(({ artifactKey, pushKey, emailKey }) =>
         [artifactKey, pushKey, emailKey]));
     if (keys.length === 0) return;
-    const receipts = await inReadSnapshot(tx => tx.simpleCache.findMany({
-        where: { key: { in: keys } }, select: { key: true, value: true, createdAt: true },
-    }));
+    const receipts = await inReadSnapshot(async tx => {
+        const rows: Array<{ key: string; value: string; createdAt: Date }> = [];
+        for (const keyChunk of portableQueryChunks({ values: keys, bindingsPerValue: 1 })) {
+            rows.push(...await tx.simpleCache.findMany({
+                where: { key: { in: [...keyChunk] } }, select: { key: true, value: true, createdAt: true },
+            }));
+        }
+        return rows;
+    });
     const sent = new Map(receipts.map(row => [row.key, row]));
     for (const candidate of candidates) {
         const phases = candidate.phases.filter(({ artifactKey, pushKey, emailKey }) =>
@@ -133,6 +140,8 @@ async function deliverPendingNotices(
     const warningAt = warningNeedsEmail ? undefined : readWarningSentAt(warningInbox, warningEmail);
     const deletionAt = new Date(backupVaultDeletionDeadline(lapsedMs, warningAt ?? input.now.getTime()));
     let polarRead: ReturnType<typeof readPolarMailRecipient> | undefined;
+    let phonesRead: Promise<Array<{ token: string; clientServerUrl: string | null }>> | undefined;
+    let serverIdRead: Promise<string> | undefined;
     for (const { phase, artifactKey, pushKey, emailKey } of lapse.phases) {
         const title = phase === 'read_only' ? 'Your Backup Vault is now read-only' : 'Your Backup Vault backups are scheduled for deletion';
         const body = phase === 'read_only'
@@ -150,9 +159,9 @@ async function deliverPendingNotices(
         }
         if (!sent.has(pushKey)) {
             try {
-                const phones = await db.accountPushToken.findMany({ where: { accountId },
-                    select: { token: true, clientServerUrl: true } });
-                const serverId = artifactId && phones.length ? await getOrCreateServerIdentityId() : null;
+                const phones = await (phonesRead ??= db.accountPushToken.findMany({ where: { accountId },
+                    select: { token: true, clientServerUrl: true } }));
+                const serverId = artifactId && phones.length ? await (serverIdRead ??= getOrCreateServerIdentityId()) : null;
                 const result = await sendAccountExpoPushMessages(phones.map(phone => ({
                     accountId, token: phone.token,
                     message: { to: phone.token, title, body,

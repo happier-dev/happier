@@ -125,21 +125,73 @@ export async function capturePluginCollectionUsageInTx(input: Readonly<{
 }>): Promise<PluginCollectionUsageSnapshot> {
     const collections = input.collections.filter(group => group.rowIds.length > 0);
     if (collections.length === 0) return { rows: [], indexEntries: [] };
-    const rows = await input.tx.pluginCollectionRow.findMany({
-        where: { accountId: input.accountId, deletedAt: null, OR: collections.map(group => ({
-            pluginId: group.pluginId, collectionId: group.collectionId, rowId: { in: [...group.rowIds] },
-        })) },
+    const rowChunks = collections.flatMap(group => {
+        const uniqueRowIds = [...new Set(group.rowIds)];
+        return portableQueryChunks({ values: uniqueRowIds, bindingsPerValue: 1, fixedBindings: 6 }).map(rowIdChunk => ({
+            pluginId: group.pluginId,
+            collectionId: group.collectionId,
+            rowIds: [...rowIdChunk],
+        }));
+    });
+    const readRowBatch = (batch: typeof rowChunks) => input.tx.pluginCollectionRow.findMany({
+        where: {
+            accountId: input.accountId,
+            deletedAt: null,
+            OR: batch.map(group => ({
+                pluginId: group.pluginId,
+                collectionId: group.collectionId,
+                rowId: { in: group.rowIds },
+            })),
+        },
         select: { pluginId: true, collectionId: true, rowId: true, contractId: true, contentEnvelope: true,
             projections: { select: { fieldId: true, typedEncodedValue: true } } },
     });
+    const rows: Awaited<ReturnType<typeof readRowBatch>> = [];
+    for (const batch of portableQueryChunks({
+        values: rowChunks,
+        bindingsPerValue: group => group.rowIds.length + 2,
+        fixedBindings: 4,
+    })) {
+        rows.push(...await readRowBatch([...batch]));
+    }
     const entryCollections = collections.filter(group => group.indexStateIds === undefined || group.indexStateIds.length > 0);
-    const indexEntries = entryCollections.length === 0 ? [] : await input.tx.pluginCollectionIndexEntry.findMany({
-        where: { OR: entryCollections.map(group => ({ rowId: { in: [...group.rowIds] },
-            ...(group.indexStateIds === undefined ? {} : { indexStateId: { in: [...group.indexStateIds] } }),
-            indexState: { accountId: input.accountId, pluginId: group.pluginId, collectionId: group.collectionId },
-        })) },
-        select: { indexStateId: true, encodedSortKey: true },
+    const entryChunks = entryCollections.flatMap(group => {
+        const uniqueRowIds = [...new Set(group.rowIds)];
+        const uniqueStateIds = group.indexStateIds === undefined ? undefined : [...new Set(group.indexStateIds)];
+        const stateChunks = uniqueStateIds === undefined
+            ? [undefined]
+            : portableQueryChunks({ values: uniqueStateIds, bindingsPerValue: 1, fixedBindings: 8 });
+        return stateChunks.flatMap(stateChunk => {
+            const stateBindings = stateChunk ? stateChunk.length : 0;
+            return portableQueryChunks({
+                values: uniqueRowIds,
+                bindingsPerValue: 1,
+                fixedBindings: 8 + stateBindings,
+            }).map(rowIdChunk => ({
+                pluginId: group.pluginId,
+                collectionId: group.collectionId,
+                rowIds: [...rowIdChunk],
+                indexStateIds: stateChunk ? [...stateChunk] : undefined,
+            }));
+        });
     });
+    const indexEntries: Array<{ indexStateId: string; encodedSortKey: Uint8Array }> = [];
+    for (const batch of portableQueryChunks({
+        values: entryChunks,
+        bindingsPerValue: group => group.rowIds.length + (group.indexStateIds?.length ?? 0) + 3,
+        fixedBindings: 4,
+    })) {
+        indexEntries.push(...await input.tx.pluginCollectionIndexEntry.findMany({
+            where: {
+                OR: batch.map(group => ({
+                    rowId: { in: group.rowIds },
+                    ...(group.indexStateIds === undefined ? {} : { indexStateId: { in: group.indexStateIds } }),
+                    indexState: { accountId: input.accountId, pluginId: group.pluginId, collectionId: group.collectionId },
+                })),
+            },
+            select: { indexStateId: true, encodedSortKey: true },
+        }));
+    }
     return buildPluginCollectionUsageSnapshot({ rows, indexEntries });
 }
 
@@ -334,7 +386,14 @@ type PluginCollectionIndexUsageScope = Readonly<{
 
 async function readIndexUsageSummariesInTx(input: PluginCollectionIndexUsageScope) {
     if (input.indexStateIds.length === 0) return [];
-    const states = await input.tx.pluginCollectionIndexState.findMany({ where: { accountId: input.accountId, id: { in: [...input.indexStateIds] } }, include: { contract: true } });
+    const readStatesChunk = (ids: readonly string[]) => input.tx.pluginCollectionIndexState.findMany({
+        where: { accountId: input.accountId, id: { in: [...ids] } },
+        include: { contract: true },
+    });
+    const states: Awaited<ReturnType<typeof readStatesChunk>> = [];
+    for (const idChunk of portableQueryChunks({ values: [...new Set(input.indexStateIds)], bindingsPerValue: 1, fixedBindings: 2 })) {
+        states.push(...await readStatesChunk(idChunk));
+    }
     const prefixesByContractId = new Map<string, readonly PluginCollectionDeclaredQuotaPrefix[]>();
     return states.map(state => {
         let contractPrefixes = prefixesByContractId.get(state.contractId);

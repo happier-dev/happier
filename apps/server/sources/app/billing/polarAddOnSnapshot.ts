@@ -1,5 +1,6 @@
 import { readPendingAlwaysOnAddOnChangesInTx, type PendingAlwaysOnAddOnChange } from '@/app/plans/alwaysOnAddOnChange';
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 import { LIVE_SUBSCRIPTION_STATUSES } from './billingFacts';
 import type { PolarSubscription } from './polarClient';
@@ -32,13 +33,17 @@ export async function finishAddOnChangesSeenInBillingSnapshotInTx(
     tx: Tx, input: ObservedAlwaysOnAddOnChanges,
 ): Promise<void> {
     if (input.observedChangeIds.length === 0) return;
+    const observedIds = new Set(input.observedChangeIds);
     const pending = await readPendingAlwaysOnAddOnChangesInTx(tx, input.accountId);
     const finished = pending.filter(change => {
-        if (!input.observedChangeIds.includes(change.id)) return false;
+        if (!observedIds.has(change.id)) return false;
         const observed = readPolarAddOnEffect(change, input.subscriptions);
         return observed.primaryGone || (observed.unitsConfirmed && observed.openRevocations.length === 0);
     });
     if (finished.length > 0) {
-        await tx.alwaysOnAddOnChange.deleteMany({ where: { id: { in: finished.map(change => change.id) } } });
+        const finishedIds = finished.map(change => change.id);
+        for (const idChunk of portableQueryChunks({ values: finishedIds, bindingsPerValue: 1 })) {
+            await tx.alwaysOnAddOnChange.deleteMany({ where: { id: { in: [...idChunk] } } });
+        }
     }
 }

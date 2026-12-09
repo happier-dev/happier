@@ -220,10 +220,14 @@ export async function readSessionFinishedTurnsInTx(
         return isSessionAwarenessTurnFinishedV1(primary.lifecycle.latestTurnStatus, primary.operational);
     });
     if (candidates.length === 0) return finished;
-    const workers = await tx.sessionFollowEdge.findMany({
-        where: { relation: 'manager', destinationSessionId: { in: candidates.map(session => session.id) } },
-        select: FINISHED_TURN_WORKER_SELECT,
-    });
+    const candidateIds = [...new Set(candidates.map(session => session.id))];
+    const workers: FinishedTurnWorker[] = [];
+    for (const ids of portableQueryChunks({ values: candidateIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        workers.push(...await tx.sessionFollowEdge.findMany({
+            where: { relation: 'manager', destinationSessionId: { in: [...ids] } },
+            select: FINISHED_TURN_WORKER_SELECT,
+        }));
+    }
     const workersByManager = new Map<string, typeof workers>();
     for (const edge of workers) {
         const reports = workersByManager.get(edge.destinationSessionId) ?? [];

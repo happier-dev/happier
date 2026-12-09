@@ -5,6 +5,7 @@ import { deleteMessageReactionsForMessageIdsInTx } from '@/app/expressions/delet
 import { createRecoverableExternalSessionHistoricalImportMessageWhere } from '@/app/session/externalSessionHistoricalImportCommand';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { notifySessionTranscriptMutationAfterCommit } from '@/app/session/sessionTranscriptMutationObserver';
 import { readElapsedSessionRetentionNoticeAccounts, type SessionRetentionNoticeIdentity } from '@/app/retention/sessionRetentionNoticeDelivery';
 
@@ -217,36 +218,44 @@ async function deleteExpiredSidechainBatch(params: {
             return { deleted: 0, protected: true };
         }
 
-        const result = await tx.sessionMessage.deleteMany({
-            where: {
-                id: { in: rows.map((row) => row.id) },
-                ...params.cursor,
-                createdAt: { lt: params.cutoff },
-                session: {
-                    ...(params.sessionWhere ? { AND: [params.sessionWhere] } : {}),
-                    messages: {
-                        none: {
-                            sidechainId: params.cursor.sidechainId,
-                            createdAt: { gte: params.cutoff },
+        const rowIds = rows.map((row) => row.id);
+        let deletedCount = 0;
+        for (const idChunk of portableQueryChunks({ values: rowIds, bindingsPerValue: 1, fixedBindings: 16 })) {
+            const result = await tx.sessionMessage.deleteMany({
+                where: {
+                    id: { in: [...idChunk] },
+                    ...params.cursor,
+                    createdAt: { lt: params.cutoff },
+                    session: {
+                        ...(params.sessionWhere ? { AND: [params.sessionWhere] } : {}),
+                        messages: {
+                            none: {
+                                sidechainId: params.cursor.sidechainId,
+                                createdAt: { gte: params.cutoff },
+                            },
                         },
                     },
                 },
-            },
-        });
-        if (result.count > 0) {
-            const survivors = await tx.sessionMessage.findMany({
-                where: { id: { in: rows.map((row) => row.id) } },
-                select: { id: true },
             });
-            const survivorIds = new Set(survivors.map((row) => row.id));
-            const deletedMessageIds = rows.map((row) => row.id).filter((id) => !survivorIds.has(id));
+            deletedCount += result.count;
+        }
+        if (deletedCount > 0) {
+            const survivorIds = new Set<string>();
+            for (const idChunk of portableQueryChunks({ values: rowIds, bindingsPerValue: 1 })) {
+                const survivors = await tx.sessionMessage.findMany({
+                    where: { id: { in: [...idChunk] } },
+                    select: { id: true },
+                });
+                for (const row of survivors) survivorIds.add(row.id);
+            }
+            const deletedMessageIds = rowIds.filter((id) => !survivorIds.has(id));
             await deleteMessageReactionsForMessageIdsInTx(tx, deletedMessageIds);
             notifySessionTranscriptMutationAfterCommit(tx, {
                 kind: 'remove-messages',
                 messageIds: deletedMessageIds,
             });
         }
-        return { deleted: result.count, protected: false };
+        return { deleted: deletedCount, protected: false };
     }, { isolationLevel: 'ReadCommitted' });
 }
 

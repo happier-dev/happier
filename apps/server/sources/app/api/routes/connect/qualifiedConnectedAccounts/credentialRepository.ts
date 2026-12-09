@@ -1992,37 +1992,57 @@ async function listQualifiedConnectedAccountEntriesByFilterInTx(
     // Identifiers below are fixed schema names; account/service values remain bound.
     const identifier = (name: string) => prismaRuntime.raw(`${quote}${name}${quote}`);
     const sql = prismaRuntime.sql;
-    const serviceFilter = servicesByDigest === null
-        ? prismaRuntime.empty
-        : servicesByDigest.size === 0
-            ? sql`AND 1 = 0`
-            : sql`AND ${identifier("qualified_service_digest")} IN (${prismaRuntime.join([...servicesByDigest.keys()])})`;
+    if (servicesByDigest !== null && servicesByDigest.size === 0) return [];
     // Prisma select cannot project byte-column presence. Keep the sidecar check
     // in this same statement snapshot without transferring either content body.
     const selectedRows: QualifiedConnectedAccountListRow[] = [];
-    const identityChunks = refsByDigest === null ? [null]
-        : portableQueryChunks({ values: [...refsByDigest.keys()], bindingsPerValue: 1, fixedBindings: 1 });
-    for (const identities of identityChunks) {
-        const identityFilter = identities === null ? prismaRuntime.empty
-            : sql`AND ${identifier('qualified_identity_digest')} IN (${prismaRuntime.join([...identities])})`;
-        const chunkRows = await tx.$queryRaw<QualifiedConnectedAccountListRow[]>(sql`
-        SELECT ${identifier("id")},
-            ${identifier("service_plugin_id")} AS ${identifier("servicePluginId")},
-            ${identifier("service_local_id")} AS ${identifier("serviceLocalId")},
-            ${identifier("qualified_service_digest")} AS ${identifier("qualifiedServiceDigest")},
-            ${identifier("connected_account_id")} AS ${identifier("connectedAccountId")},
-            ${identifier("qualified_identity_digest")} AS ${identifier("qualifiedIdentityDigest")},
-            ${identifier("authentication_mode_id")} AS ${identifier("authenticationModeId")},
-            ${identifier("configuration_revision")} AS ${identifier("configurationRevision")},
-            CASE WHEN ${identifier("configuration_content")} IS NULL THEN 0 ELSE 1 END AS ${identifier("configurationContentPresent")},
-            ${identifier("metadata")}, ${identifier("expiresAt")}, ${identifier("lastUsedAt")}
-        FROM ${identifier("ServiceAccountToken")}
-        WHERE ${identifier("accountId")} = ${params.accountId}
-            ${serviceFilter}
-            ${identityFilter}
-        ORDER BY ${identifier("connected_account_id")} ASC, ${identifier("id")} ASC
-        `);
-        for (const row of chunkRows) selectedRows.push(row);
+    const serviceChunks = servicesByDigest === null ? [null]
+        : portableQueryChunks({
+            values: [...servicesByDigest.keys()],
+            bindingsPerValue: 1,
+            fixedBindings: refsByDigest === null ? 1 : 2,
+        });
+    let totalChunkQueries = 0;
+    for (const serviceDigests of serviceChunks) {
+        const serviceFilter = serviceDigests === null
+            ? prismaRuntime.empty
+            : sql`AND ${identifier("qualified_service_digest")} IN (${prismaRuntime.join([...serviceDigests])})`;
+        const serviceBindings = serviceDigests === null ? 0 : serviceDigests.length;
+        const identityChunks = refsByDigest === null ? [null]
+            : portableQueryChunks({
+                values: [...refsByDigest.keys()],
+                bindingsPerValue: 1,
+                fixedBindings: 1 + serviceBindings,
+            });
+        for (const identities of identityChunks) {
+            totalChunkQueries += 1;
+            const identityFilter = identities === null ? prismaRuntime.empty
+                : sql`AND ${identifier('qualified_identity_digest')} IN (${prismaRuntime.join([...identities])})`;
+            const chunkRows = await tx.$queryRaw<QualifiedConnectedAccountListRow[]>(sql`
+            SELECT ${identifier("id")},
+                ${identifier("service_plugin_id")} AS ${identifier("servicePluginId")},
+                ${identifier("service_local_id")} AS ${identifier("serviceLocalId")},
+                ${identifier("qualified_service_digest")} AS ${identifier("qualifiedServiceDigest")},
+                ${identifier("connected_account_id")} AS ${identifier("connectedAccountId")},
+                ${identifier("qualified_identity_digest")} AS ${identifier("qualifiedIdentityDigest")},
+                ${identifier("authentication_mode_id")} AS ${identifier("authenticationModeId")},
+                ${identifier("configuration_revision")} AS ${identifier("configurationRevision")},
+                CASE WHEN ${identifier("configuration_content")} IS NULL THEN 0 ELSE 1 END AS ${identifier("configurationContentPresent")},
+                ${identifier("metadata")}, ${identifier("expiresAt")}, ${identifier("lastUsedAt")}
+            FROM ${identifier("ServiceAccountToken")}
+            WHERE ${identifier("accountId")} = ${params.accountId}
+                ${serviceFilter}
+                ${identityFilter}
+            ORDER BY ${identifier("connected_account_id")} ASC, ${identifier("id")} ASC
+            `);
+            for (const row of chunkRows) selectedRows.push(row);
+        }
+    }
+    if (totalChunkQueries > 1) {
+        selectedRows.sort((left, right) =>
+            (left.connectedAccountId < right.connectedAccountId ? -1 : left.connectedAccountId > right.connectedAccountId ? 1 : 0)
+            || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
+        );
     }
     const rows = selectedRows.filter((row) => {
         const canonicalValues = [

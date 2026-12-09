@@ -1,6 +1,7 @@
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
 
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { endTeamPlanForMemberInTx } from "@/app/plans/accountPlanEntitlement";
 import { acquireAccountLifecycleAdmissionInTx } from "./accountLifecycle";
 import { captureSessionAccessMembershipImpactsInTx, applySessionAccessMembershipImpactsInTx } from "@/app/session/access/sessionAccessMembershipImpact";
@@ -122,11 +123,13 @@ export async function replaceAccountForProviderResetInTx(
     const affectedTeamIds = [...new Set(affectedMemberships.map((membership) => membership.teamId))].sort();
     const conflictTeamIds = new Set<string>();
     if (affectedTeamIds.length > 0) {
-        const collisions = await tx.teamMembership.findMany({
-            where: { accountId: input.replacement.accountId, teamId: { in: affectedTeamIds } },
-            select: { teamId: true },
-        });
-        for (const collision of collisions) conflictTeamIds.add(collision.teamId);
+        for (const teamIdChunk of portableQueryChunks({ values: affectedTeamIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+            const collisions = await tx.teamMembership.findMany({
+                where: { accountId: input.replacement.accountId, teamId: { in: [...teamIdChunk] } },
+                select: { teamId: true },
+            });
+            for (const collision of collisions) conflictTeamIds.add(collision.teamId);
+        }
     }
     const identityRebind = await prepareProvisionedIdentityRebindForAccountReplacementInTx(tx, {
         oldAccountId: input.oldAccountId,

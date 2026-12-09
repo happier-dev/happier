@@ -294,11 +294,17 @@ export function createAutomationRunRetentionRule(): RetentionRule {
             });
             const receiptCandidates = receiptCandidatesWithLookahead.slice(0, limit);
             if (params.dryRun) dryRunReceiptOffset += receiptCandidates.length;
-            const receiptDeleted = params.dryRun
-                ? receiptCandidates.length
-                : (await db.automationWorkerClaimReceipt.deleteMany({
-                    where: { id: { in: receiptCandidates.map((receipt) => receipt.id) } },
-                })).count;
+            let receiptDeleted = 0;
+            if (params.dryRun) {
+                receiptDeleted = receiptCandidates.length;
+            } else {
+                const receiptIds = receiptCandidates.map((receipt) => receipt.id);
+                for (const idChunk of portableQueryChunks({ values: receiptIds, bindingsPerValue: 1 })) {
+                    receiptDeleted += (await db.automationWorkerClaimReceipt.deleteMany({
+                        where: { id: { in: [...idChunk] } },
+                    })).count;
+                }
+            }
             const runLimit = Math.max(0, limit - receiptDeleted);
             const candidatesWithLookahead = await db.automationRun.findMany({
                 where: {

@@ -680,11 +680,18 @@ export async function withdrawDiscussionInputRepliesInTx(tx: Tx, params: Readonl
         : (await tx.discussionParticipant.findMany({ where: { discussionId: params.discussionId }, select: { sessionId: true } }))
             .flatMap(row => row.sessionId ? [row.sessionId] : []);
     if (!sessionIds.length) return;
-    const where = { sessionId: { in: sessionIds }, replyDisposition: { in: ['observing', 'return_pending', 'inline'] } };
-    const [pending, messages] = await Promise.all([
-        tx.sessionPendingMessage.findMany({ where, select: { sessionId: true, localId: true } }),
-        tx.sessionMessage.findMany({ where, select: { sessionId: true, localId: true } }),
-    ]);
+    const uniqueSessionIds = [...new Set(sessionIds)];
+    const pending: Array<{ sessionId: string; localId: string | null }> = [];
+    const messages: Array<{ sessionId: string; localId: string | null }> = [];
+    for (const chunk of portableQueryChunks({ values: uniqueSessionIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+        const where = { sessionId: { in: [...chunk] }, replyDisposition: { in: ['observing', 'return_pending', 'inline'] } };
+        const [pendingChunk, messagesChunk] = await Promise.all([
+            tx.sessionPendingMessage.findMany({ where, select: { sessionId: true, localId: true } }),
+            tx.sessionMessage.findMany({ where, select: { sessionId: true, localId: true } }),
+        ]);
+        pending.push(...pendingChunk);
+        messages.push(...messagesChunk);
+    }
     const keys: ReplyKey[] = [];
     const seen = new Set<string>();
     for (const row of [...pending, ...messages]) {

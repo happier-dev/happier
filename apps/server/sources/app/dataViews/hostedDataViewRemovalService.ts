@@ -2,6 +2,7 @@ import type { z } from 'zod/mini';
 import type { HostedDataViewRemoveResultV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { acquireArtifactPublicationLocksInTx, resolveArtifactAccessInTx } from '@/app/artifacts/artifactAccessService';
 import { inTx, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { workflowRunSqlIdentifier } from '@/app/workflows/workflowRunAttention';
 
@@ -13,12 +14,14 @@ export async function removeHostedDataViewsForArtifactInTx(tx: Tx, input: Readon
     const views = await tx.dataView.findMany({ where: input, select: { id: true } });
     if (views.length === 0) return;
     const ids = views.map(view => view.id);
-    await tx.dataView.deleteMany({ where: { accountId: input.accountId, id: { in: ids } } });
-    await tx.automationRun.updateMany({
-        where: { accountId: input.accountId, cloudDataViewId: { in: ids },
-            dataViewResultCiphertext: { not: null } },
-        data: { dataViewResultCiphertext: null, dataViewResultRowCount: null },
-    });
+    for (const idChunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 4 })) {
+        await tx.dataView.deleteMany({ where: { accountId: input.accountId, id: { in: [...idChunk] } } });
+        await tx.automationRun.updateMany({
+            where: { accountId: input.accountId, cloudDataViewId: { in: [...idChunk] },
+                dataViewResultCiphertext: { not: null } },
+            data: { dataViewResultCiphertext: null, dataViewResultRowCount: null },
+        });
+    }
 }
 
 /** Lock the consented copy while settling a projection so withdrawal either erases it or wins first. */

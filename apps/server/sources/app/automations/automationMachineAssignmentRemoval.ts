@@ -114,7 +114,8 @@ export async function readAutomationMachinesAssignmentRemovalPublicationAudience
     const machineIds = [...new Set(machines.map(machine => machine.machineId))];
     const definitions: Array<{ id: string; accountId: string; assignments: Array<{ machineId: string }> }> = [];
     const runs: Array<{ id: string; accountId: string; assignments: Array<{ machineId: string }> }> = [];
-    for (const ids of automationPortableQueryChunks({ values: machineIds, bindingsPerValue: 1, fixedBindings: AUTOMATION_RUN_TERMINAL_STATES.length + 2 })) {
+    // `idList` appears in both the outer `assignments.some` filter and the nested `assignments` select.
+    for (const ids of automationPortableQueryChunks({ values: machineIds, bindingsPerValue: 2, fixedBindings: AUTOMATION_RUN_TERMINAL_STATES.length + 2 })) {
         const idList = [...ids];
         const [chunkDefs, chunkRuns] = await Promise.all([
             tx.automation.findMany({
@@ -763,19 +764,35 @@ async function settleRunsStrandedByDurableMachineLossTx(params: Readonly<{
     });
     if (strandedRunIds.length === 0) return;
 
-    const strandedRuns = (await Promise.all(automationPortableQueryChunks({
-        values: strandedRunIds,
+    const strandedRunRows: Array<Awaited<ReturnType<typeof params.tx.automationRun.findMany<{ select: typeof automationRunItemSelect }>>>[number]> = [];
+    const terminalFixed = AUTOMATION_RUN_TERMINAL_STATES.length + 2;
+    const accountChunks = automationPortableQueryChunks({
+        values: accountIds,
         bindingsPerValue: 1,
-        fixedBindings: accountIds.length + AUTOMATION_RUN_TERMINAL_STATES.length,
-    }).map((chunk) => params.tx.automationRun.findMany({
-        where: {
-            id: { in: [...chunk] },
-            accountId: { in: accountIds },
-            state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
-        },
-        select: automationRunItemSelect,
-        orderBy: [{ id: "asc" }],
-    })))).flat();
+        fixedBindings: terminalFixed + 1,
+    });
+    for (const accountChunk of accountChunks) {
+        const chunkRunIds = automationPortableQueryChunks({
+            values: strandedRunIds,
+            bindingsPerValue: 1,
+            fixedBindings: accountChunk.length + terminalFixed,
+        });
+        for (const chunk of chunkRunIds) {
+            strandedRunRows.push(...await params.tx.automationRun.findMany({
+                where: {
+                    id: { in: [...chunk] },
+                    accountId: { in: [...accountChunk] },
+                    state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
+                },
+                select: automationRunItemSelect,
+                orderBy: [{ id: "asc" }],
+            }));
+        }
+    }
+    if (accountChunks.length > 1) {
+        strandedRunRows.sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+    }
+    const strandedRuns = strandedRunRows;
     if (strandedRuns.length === 0) return;
 
     type StrandedRunRow = (typeof strandedRuns)[number];

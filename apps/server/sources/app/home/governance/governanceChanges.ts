@@ -1,5 +1,6 @@
 import { acquireAccountChangePublicationLocksInTx, markAccountProjectionChanges } from "@/app/changes/markAccountChanged";
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { acquireAccountSessionOwnerMetadataFencesInTx, type AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import {
     buildHomeGovernanceChangeHintV1,
@@ -16,17 +17,29 @@ export async function readHomeGovernanceChangeAccountIdsInTx(
     }>,
 ): Promise<readonly string[]> {
     const excluded = new Set(options?.excludeAccountIds ?? []);
-    const viewers = await tx.account.findMany({
-        where: {
-            status: "active",
-            ...(options?.audience === "all_active_accounts"
-                ? {}
-                : { homeRole: { in: ["owner", "admin"] } }),
-            ...(options?.accountIds ? { id: { in: [...options.accountIds] } } : {}),
-        },
-        select: { id: true },
-    });
-    return viewers.map(viewer => viewer.id).filter(accountId => !excluded.has(accountId));
+    const roleFilter = options?.audience === "all_active_accounts"
+        ? {}
+        : { homeRole: { in: ["owner", "admin"] as ("owner" | "admin")[] } };
+    if (!options?.accountIds) {
+        const viewers = await tx.account.findMany({
+            where: { status: "active", ...roleFilter },
+            select: { id: true },
+        });
+        return viewers.map(viewer => viewer.id).filter(accountId => !excluded.has(accountId));
+    }
+    const uniqueAccountIds = [...new Set(options.accountIds)];
+    if (uniqueAccountIds.length === 0) return [];
+    const viewerIds: string[] = [];
+    for (const idChunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+        const viewers = await tx.account.findMany({
+            where: { status: "active", ...roleFilter, id: { in: [...idChunk] } },
+            select: { id: true },
+        });
+        for (const viewer of viewers) {
+            if (!excluded.has(viewer.id)) viewerIds.push(viewer.id);
+        }
+    }
+    return viewerIds;
 }
 
 /** Role and owner mutations admit their complete Home projection before domain work. */

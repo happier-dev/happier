@@ -447,16 +447,20 @@ export async function advanceCaughtUpViewerReadCursorsInTx(
             previous,
         ));
     }
-    const { count } = await tx.accountSessionReadState.updateMany({
-        where: {
-            sessionId: params.sessionId,
-            accountId: { in: accountIds },
-            account: { status: "active" },
-            lastViewedSessionSeq: { gte: previous, lt: next },
-        },
-        data: { lastViewedSessionSeq: next, unreadSince: null },
-    });
-    return count;
+    let totalCount = 0;
+    for (const accountChunk of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 6 })) {
+        const { count } = await tx.accountSessionReadState.updateMany({
+            where: {
+                sessionId: params.sessionId,
+                accountId: { in: [...accountChunk] },
+                account: { status: "active" },
+                lastViewedSessionSeq: { gte: previous, lt: next },
+            },
+            data: { lastViewedSessionSeq: next, unreadSince: null },
+        });
+        totalCount += count;
+    }
+    return totalCount;
 }
 
 /**
@@ -483,17 +487,21 @@ export async function stampViewerUnreadEntryInTx(
             visible,
         ));
     }
-    const { count } = await tx.accountSessionReadState.updateMany({
-        where: {
-            sessionId: params.sessionId,
-            unreadSince: null,
-            accountId: { in: accountIds },
-            account: { status: "active" },
-            lastViewedSessionSeq: { lt: visible },
-        },
-        data: { unreadSince: params.at },
-    });
-    return count;
+    let totalCount = 0;
+    for (const accountChunk of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 6 })) {
+        const { count } = await tx.accountSessionReadState.updateMany({
+            where: {
+                sessionId: params.sessionId,
+                unreadSince: null,
+                accountId: { in: [...accountChunk] },
+                account: { status: "active" },
+                lastViewedSessionSeq: { lt: visible },
+            },
+            data: { unreadSince: params.at },
+        });
+        totalCount += count;
+    }
+    return totalCount;
 }
 
 /**
