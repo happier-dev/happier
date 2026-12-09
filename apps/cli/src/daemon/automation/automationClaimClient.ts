@@ -2,6 +2,7 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import axios from '@/api/client/credentialAxios';
 import type {
   AutomationAccountCurrentnessWitnessV1,
+  AutomationV3WorkerClaimRequest,
   AutomationV3WorkerClaimResponse,
   AutomationV3WorkerAssignmentsResponse,
   AutomationRunLifecycleOccurrenceEvidenceV1,
@@ -233,12 +234,13 @@ export function createAutomationClaimClient(params: {
       if (!AutomationExecutionRunLifecycleReportResponseSchema.parse(response.data).consumed) throw new Error('run_source_admission_ineligible');
     },
 
-    async claimRun(paramsClaim: { machineId: string; leaseDurationMs: number; scope?: 'session_scoped' | 'workflow' | 'execution' }): Promise<AutomationClaimRunResponse> {
+    async claimRun(paramsClaim: AutomationV3WorkerClaimRequest & { leaseDurationMs: number }): Promise<AutomationClaimRunResponse> {
       const baseUrl = readBaseUrl();
       const body = {
         machineId: paramsClaim.machineId,
         leaseDurationMs: paramsClaim.leaseDurationMs,
         ...(paramsClaim.scope !== undefined ? { scope: paramsClaim.scope } : {}),
+        ...(paramsClaim.restrictedRunGrant ? { restrictedRunGrant: paramsClaim.restrictedRunGrant } : {}),
       };
       const headers = await workerHeaders({ method: 'POST', path: '/v3/automations/runs/claim', body });
       const request = { headers: { ...headers, [AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER]: '1' }, timeout: 15_000 };

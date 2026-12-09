@@ -289,6 +289,23 @@ describe('createAutomationClaimClient', () => {
         workflowAcceptedSnapshotEnvelope: 'accepted' } });
   });
 
+  it('signs the complete installation-scoped first Run claim', async () => {
+    const restrictedRunGrant = {
+      v: 1 as const, homeId: 'home', accountId: 'account', automationId: 'automation-1',
+      templateVersion: 4, armingGrantId: 'f4961f70-6fb9-4eab-88dd-e69e934a9ed7',
+      runId: 'first-run', automationRunId: 'first-run', managedId: 'allocation',
+      machineId: 'machine-1', installationId: 'installation', sealedContent: 'sealed',
+      originProof: { signature: 'detached-account-proof' },
+    };
+    axiosPost.mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
+    const createPublisherHeader = vi.fn(async () => null);
+    const client = createAutomationClaimClient({ token: 'restricted-token', createPublisherHeader });
+    await client.claimRun({ machineId: 'machine-1', leaseDurationMs: 30_000, scope: 'workflow', restrictedRunGrant });
+    const body = { machineId: 'machine-1', leaseDurationMs: 30_000, scope: 'workflow', restrictedRunGrant };
+    expect(createPublisherHeader).toHaveBeenCalledWith(expect.objectContaining({ body }));
+    expect(axiosPost).toHaveBeenCalledWith(expect.stringMatching(/\/v3\/automations\/runs\/claim$/), body, expect.anything());
+  });
+
   it('claims only session-scoped work and preserves its scope and previous review checkpoint', async () => {
     axiosGet.mockResolvedValue({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
     axiosPost.mockResolvedValue({ data: {
