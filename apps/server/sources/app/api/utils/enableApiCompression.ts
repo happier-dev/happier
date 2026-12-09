@@ -3,18 +3,33 @@ import type { FastifyBaseLogger, FastifyInstance, RawReplyDefaultExpression, Raw
 
 import { isServerApiPathname } from './serverApiPath';
 
+const COMPRESSIBLE_PUBLIC_ROUTES = new Set<string>([
+    '/s/:id',
+    '/s/:id/viewer.js',
+    '/s/_viewer/:id.js',
+    '/mcp',
+    '/.well-known/mcp/server-card.json',
+]);
+
+const COMPRESSIBLE_FINITE_NDJSON_ROUTES = new Set<string>([
+    '/v2/usage/query-batch',
+    '/v2/usage/session-evidence',
+    '/v4/connect/qualified/provider-account-usage/batch',
+    '/v4/connect/qualified/provider-account-usage/history',
+]);
+
 export async function enableApiCompression<Logger extends FastifyBaseLogger>(
     app: FastifyInstance<RawServerDefault, RawRequestDefaultExpression, RawReplyDefaultExpression, Logger>,
 ): Promise<void> {
     const encodings = ['br', 'gzip', 'identity'] satisfies NonNullable<Parameters<typeof compress>[1]['encodings']>;
     app.addHook('onRoute', (route) => {
         // UI sidecars and Engine.IO own their encodings and streaming lifetimes.
-        if (!isServerApiPathname(route.url)
+        if ((!isServerApiPathname(route.url) && !COMPRESSIBLE_PUBLIC_ROUTES.has(route.url))
             || route.url === '/v1/updates'
             || route.url.startsWith('/v1/updates/')) {
             route.compress = false;
-        } else if ((route.url === '/v2/usage/query-batch' || route.url === '/v2/usage/session-evidence') && route.compress !== false) {
-            // Finite Usage batches carry JSON lines, which the MIME database
+        } else if (COMPRESSIBLE_FINITE_NDJSON_ROUTES.has(route.url) && route.compress !== false) {
+            // Finite NDJSON responses carry JSON lines, which the MIME database
             // does not classify as compressible. Other API types keep defaults.
             route.compress = {
                 // Route options are normalized with plugin defaults, so carry

@@ -9,6 +9,7 @@ import { type Fastify } from '../../types';
 import { featuresSchema, type FeaturesResponse } from '@/app/features/types';
 import { resolveFeaturesFromEnvReadOnly } from '@/app/features/registry';
 import { admitImmutableResponse } from '@/app/api/utils/enableSchemaValidation';
+import { makeHttpEntityTag, matchesHttpIfNoneMatch } from '@/app/api/utils/httpEntityTag';
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import {
     applyPublicSignupProvisioningRestrictionsToFeaturesPayload,
@@ -59,6 +60,7 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
         homeSearchKey: string;
         fileStorageKey: string;
         admittedPayload: FeaturesResponse;
+        etag: string;
     }>;
     const admittedFeaturesCache: AdmittedFeaturesCacheEntry[] = [];
     const ADMITTED_FEATURES_CACHE_MAX_ENTRIES = 8;
@@ -152,6 +154,10 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
                     if (i > 0) {
                         admittedFeaturesCache.splice(i, 1);
                         admittedFeaturesCache.unshift(entry);
+                    }
+                    reply.header("ETag", entry.etag);
+                    if (matchesHttpIfNoneMatch(request.headers["if-none-match"], entry.etag)) {
+                        return reply.code(304).send();
                     }
                     return reply.send(entry.admittedPayload);
                 }
@@ -252,6 +258,7 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
         });
         if (canUseAdmittedCache) {
             const admittedPayload = admitImmutableResponse(featuresSchema, assembledResponse);
+            const etag = makeHttpEntityTag(JSON.stringify(admittedPayload));
             admittedFeaturesCache.unshift({
                 environmentPayload,
                 effectiveHomeMethods,
@@ -260,11 +267,21 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
                 homeSearchKey,
                 fileStorageKey,
                 admittedPayload,
+                etag,
             });
             if (admittedFeaturesCache.length > ADMITTED_FEATURES_CACHE_MAX_ENTRIES) {
                 admittedFeaturesCache.length = ADMITTED_FEATURES_CACHE_MAX_ENTRIES;
             }
+            reply.header("ETag", etag);
+            if (matchesHttpIfNoneMatch(request.headers["if-none-match"], etag)) {
+                return reply.code(304).send();
+            }
             return reply.send(admittedPayload);
+        }
+        const etag = makeHttpEntityTag(JSON.stringify(assembledResponse));
+        reply.header("ETag", etag);
+        if (matchesHttpIfNoneMatch(request.headers["if-none-match"], etag)) {
+            return reply.code(304).send();
         }
         return reply.send(assembledResponse);
     };

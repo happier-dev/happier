@@ -5,7 +5,7 @@ import axios from '@/api/client/credentialAxios';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionOutputV1Schema,
   type PluginAvailabilityMaterializationsReadActionInputV1 } from '@happier-dev/protocol/plugins/availability/actions';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
-import type { PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability/v1';
+import { PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE, type PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectedSkillEntryV1Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { getPluginMachineExecutionOriginRef, resolvePluginContentSuppliesV1,
   type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
@@ -46,7 +46,7 @@ export async function readAccountPluginSkills(input: AccountPluginSkillRead): Pr
     .flatMap(id => parseQualifiedPluginContributionKey(id.slice('plugin:'.length))?.pluginId ?? []))] : undefined;
   const readInput: PluginAvailabilityMaterializationsReadActionInputV1 = addressedPluginIds ? { pluginIds: addressedPluginIds } : {};
   const response = await axios.post<unknown>(`${serverHttpBaseUrl}${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']}`, readInput, {
-    headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${input.credentials.token}` },
+    headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${input.credentials.token}`, Accept: PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE },
     timeout: 0, ...(input.signal ? { signal: input.signal } : {}),
   }).catch(() => { input.signal?.throwIfAborted(); return unavailable(); });
   const parsedInventory = PluginAvailabilityMaterializationsReadActionOutputV1Schema.safeParse(response.data);

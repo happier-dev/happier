@@ -18,6 +18,7 @@ import type { StoredCredentials } from '@/persistence';
 import { resolvePublishedMachineContentCodec } from './machineDataEncryptionKey';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
+import { PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE } from '@happier-dev/protocol/plugins/availability/v1';
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -288,7 +289,7 @@ export async function listCurrentAccountAdministrationMachines(params: Parameter
         if (!headers) throw new Error('Requester plugin inventory authority is unavailable');
         const home = normalizeServerHttpBaseUrl(params.serverHttpBaseUrl ?? projection?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl());
         const response = await axios.post(`${home}${path}`, body, {
-          headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...headers },
+          headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Accept: PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE, ...headers },
           timeout: 0, ...(params.signal ? { signal: params.signal } : {}),
         });
         params.signal?.throwIfAborted();

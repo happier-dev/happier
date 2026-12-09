@@ -323,11 +323,12 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
         const scope = lifetime.scope;
         const materializationsBody = await postJson(
             authority,
-            PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'],
+            `${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']}?${PLUGIN_AVAILABILITY_GROUP_REPORT_TIME_QUERY}=1`,
             { pluginIds },
             signal,
             'materializations',
             scope,
+            PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
         );
         const outcomes = await intentOutcomes;
         // Admission (manifest validation) is the cost of a read: a superseded body is dropped unread.
@@ -432,7 +433,7 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
                 const path = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'];
                 const censusPath = knownPluginIds.size === 0
                     ? `${path}?${PLUGIN_AVAILABILITY_GROUP_REPORT_TIME_QUERY}=1&${PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY}=1&${PLUGIN_AVAILABILITY_OMIT_INTENT_DECLARATIONS_QUERY}=1`
-                    : path;
+                    : `${path}?${PLUGIN_AVAILABILITY_GROUP_REPORT_TIME_QUERY}=1`;
                 const materializationsBody = await postJson(
                     capturedAuthority,
                     censusPath,

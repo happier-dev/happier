@@ -27,6 +27,7 @@ import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_HEADER, ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_VALUE, ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { resolveAccountRemoteAlertPolicyCurrentness } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import { recordAssembledResponse } from "@/app/api/utils/enableSchemaValidation";
+import { makeHttpEntityTag, matchesHttpIfNoneMatch } from "@/app/api/utils/httpEntityTag";
 
 const AccountSettingsV1Get200Schema = z.object({
     settings: z.nullable(z.string()),
@@ -56,6 +57,7 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
         schema: {
             response: {
                 200: AccountSettingsV1Get200Schema,
+                304: z.optional(z.null()),
                 400: z.object({ error: z.literal("plain_account_requires_settings_v2") }),
                 503: AccountSettingsStorageUnavailableResponseSchema,
                 500: z.object({
@@ -94,8 +96,14 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                 return reply.code(400).send({ error: "plain_account_requires_settings_v2" });
             }
 
-            reply.header(ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER,
-                resolveAccountRemoteAlertPolicyCurrentness(user.remoteAlertPolicy, user.settingsVersion).status);
+            const remoteAlertPolicyStatus =
+                resolveAccountRemoteAlertPolicyCurrentness(user.remoteAlertPolicy, user.settingsVersion).status;
+            reply.header(ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER, remoteAlertPolicyStatus);
+            const etag = makeHttpEntityTag(`v1:${mode}:${user.settingsVersion}:${remoteAlertPolicyStatus}:${user.settings ?? ""}`);
+            reply.header("ETag", etag);
+            if (matchesHttpIfNoneMatch(request.headers["if-none-match"], etag)) {
+                return reply.code(304).send(undefined);
+            }
             return reply.send(recordAssembledResponse(AccountSettingsV1Get200Schema, {
                 settings: user.settings,
                 settingsVersion: user.settingsVersion,
@@ -215,6 +223,7 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
         schema: {
             response: {
                 200: AccountSettingsV2GetResponseSchema,
+                304: z.optional(z.null()),
                 503: AccountSettingsStorageUnavailableResponseSchema,
                 500: z.object({ error: z.literal("internal") }),
             },
@@ -242,10 +251,16 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                     error: "account_settings_storage_unavailable",
                 });
             }
+            const remoteAlertPolicyStatus =
+                resolveAccountRemoteAlertPolicyCurrentness(user.remoteAlertPolicy, user.settingsVersion).status;
             reply.header(ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_HEADER, ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_VALUE);
-            reply.header(ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER,
-                resolveAccountRemoteAlertPolicyCurrentness(user.remoteAlertPolicy, user.settingsVersion).status);
+            reply.header(ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER, remoteAlertPolicyStatus);
             const mode = currentness.currentness.encryptionMode;
+            const etag = makeHttpEntityTag(`v2:${mode}:${user.settingsVersion}:${remoteAlertPolicyStatus}:${user.settings ?? ""}`);
+            reply.header("ETag", etag);
+            if (matchesHttpIfNoneMatch(request.headers["if-none-match"], etag)) {
+                return reply.code(304).send(undefined);
+            }
             if (mode === "e2ee") {
                 return reply.send(recordAssembledResponse(AccountSettingsV2GetResponseSchema, {
                     content: user.settings ? { t: "encrypted" as const, c: user.settings } : null,

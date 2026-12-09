@@ -24,6 +24,7 @@ import { enforceCurrentAccountStoredContentCompatibilityForHttpRequest } from "@
 import { createServerFeatureGatedRouteApp, isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { recordAssembledResponse } from '@/app/api/utils/enableSchemaValidation';
+import { makeHttpEntityTag, matchesHttpIfNoneMatch } from '@/app/api/utils/httpEntityTag';
 import { requirePresentUser } from '@/app/api/utils/requirePresentUser';
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1, SessionOrganizationBatchRequestV1Schema, SessionOrganizationBatchResponseV1Schema } from '@happier-dev/protocol/sessions/organization/batch';
 import {
@@ -75,6 +76,7 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
         schema: {
             response: {
                 200: SessionOrganizationSnapshotResponseSchema,
+                304: z.optional(z.null()),
                 400: z.object({ error: z.literal("invalid-session-organization-snapshot-request") }),
                 403: AccountRouteAuthenticationForbiddenResponseSchema,
                 426: AnyClientUpgradeRequiredV1Schema,
@@ -129,6 +131,11 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
         }
 
         const responsePayload = { snapshot };
+        const etag = makeHttpEntityTag(JSON.stringify(responsePayload));
+        reply.header("ETag", etag);
+        if (matchesHttpIfNoneMatch(request.headers["if-none-match"], etag)) {
+            return reply.code(304).send(undefined);
+        }
         const isEmptySnapshot = snapshot.schemaVersion === 1
             && Number.isSafeInteger(snapshot.version)
             && snapshot.version >= 0
