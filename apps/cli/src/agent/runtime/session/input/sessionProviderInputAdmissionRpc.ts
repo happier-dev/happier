@@ -2,26 +2,28 @@ import type { RpcHandlerRegistrar } from '@/api/rpc/types';
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { randomUUID } from 'node:crypto';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_IDS, isExecutionRunStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { z } from 'zod/mini';
 
 import type { SessionProviderInputConsumer } from './_types';
+import { SessionInputLiveWorkSchema } from './sessionInputLiveWorkSchema';
+export { SessionInputLiveWorkSchema };
 import { registerSessionGuardNoticeRpc, type SessionGuardNoticeOwner } from './sessionGuardNoticeRpc';
 import { readSessionRunnerRestartAdmissionCurrent, SessionRunnerRestartAdmissionIdentitySchema,
   type SessionRunnerRestartAdmissionAttempt, type SessionRunnerRestartAdmissionIdentity } from '@/daemon/plannedRunnerRestart/sessionRunnerRestartAdmission';
 
-// Read on the first restart hold: `getActionSpec` builds the whole Action
-// catalog, which at module evaluation every importing process would pay.
-let runCreationMethods: readonly string[] | undefined;
-function readRunCreationMethods(): readonly string[] {
-  return runCreationMethods ??= ACTION_IDS.filter(isExecutionRunStartActionIdV1)
-    .flatMap(id => {
+// Load actionSpecs only on the first planned restart hold so Session startup
+// never pays for the full Action catalog module graph or normalization cost.
+let runCreationMethodsPromise: Promise<readonly string[]> | undefined;
+function readRunCreationMethods(): Promise<readonly string[]> {
+  return runCreationMethodsPromise ??= import('@happier-dev/protocol/actions/actionSpecs').then(({ getActionSpec }) =>
+    ACTION_IDS.filter(isExecutionRunStartActionIdV1).flatMap(id => {
       const { bindings } = getActionSpec(id);
       return [bindings?.rpcMethod, ...(bindings?.rpcMethodAliases ?? [])].filter((method): method is string => typeof method === 'string');
-    });
+    }),
+  );
 }
 const restartAdmissionRequestSchema = z.strictObject({
   action: z.enum(['restart_hold', 'restart_prepare']),
@@ -109,7 +111,9 @@ export function createSessionRunnerRestartAdmission(readRpc: () => RpcHandlerMan
     };
     try {
       const rpc = readRpc();
-      release = rpc.pauseRequestAdmission(readRunCreationMethods(), {
+      const methods = await readRunCreationMethods();
+      if (holdSignal.aborted || held !== preparing) return { status: 'unavailable' as const };
+      release = rpc.pauseRequestAdmission(methods, {
         details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
         revalidate: preparing.revalidate,
         wait: async callerSignal => {
@@ -119,7 +123,7 @@ export function createSessionRunnerRestartAdmission(readRpc: () => RpcHandlerMan
           }
         },
       });
-      await rpc.waitForIdle(holdSignal, readRunCreationMethods());
+      await rpc.waitForIdle(holdSignal, methods);
       holdSignal.throwIfAborted();
       preparing.resolve();
       // This request remains in flight after readiness. Existing RPC cancellation
@@ -187,15 +191,7 @@ export async function prepareSessionRunnerRestartAdmission(params: Readonly<{
   return null;
 }
 
-export const SessionInputLiveWorkSchema = z.strictObject({
-  nativeRuntimeActivity: z.optional(z.enum(['active', 'settled', 'unknown'])),
-  session: z.enum(['active', 'settled', 'unknown']),
-  input: z.enum(['active', 'settled', 'unknown']),
-  agents: z.optional(z.enum(['active', 'settled', 'unknown'])),
-  attention: z.optional(z.enum(['active', 'settled', 'unknown'])),
-  agentsActiveCount: z.optional(z.number().check(z.int(), z.nonnegative())),
-  settledAt: z.optional(z.number().check(z.int(), z.nonnegative())),
-});
+
 
 const groupEnforceSchema = z.object({
   action: z.literal('enforce'),

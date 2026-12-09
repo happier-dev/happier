@@ -1,4 +1,4 @@
-import { DEFAULT_AGENT_ID } from '@happier-dev/agents';
+import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readHostAdmittedReviewedChildRoleV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';

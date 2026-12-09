@@ -32,6 +32,7 @@ const AnalysisStateSchema = z.strictObject({
   totalParts: z.optional(z.number().check(z.int(), z.nonnegative())),
 });
 type AnalysisState = z.infer<typeof AnalysisStateSchema>;
+const ScmDiffSummaryOutputKindListSchema = z.array(ScmDiffSummaryOutputKindSchema);
 
 export function hasActiveDiffSummaryAnalysis(input: unknown): boolean {
   const state = AnalysisStateSchema.safeParse(record(input).scmAnalysis);
@@ -167,7 +168,11 @@ function splitCurrent(comparison: ScmComparison, state: AnalysisState): boolean 
     const afterEnd = source.indexOf('\n', to);
     // Duplicate orientation shrinks with the real fragment, including when a
     // native line itself exceeds the window. All original bytes remain in parts.
-    const width = Array.from(source.slice(from, to)).length;
+    let width = 0;
+    for (let offset = from; offset < to; offset += 1) {
+      width += 1;
+      if (source.codePointAt(offset)! > 0xffff) offset += 1;
+    }
     return { path, startOffset: from, endOffset: to, hunkHeader,
       contextBefore: Array.from(source.slice(beforeStart, from)).slice(-width).join(''),
       contextAfter: Array.from(source.slice(to, afterEnd < 0 ? source.length : afterEnd + 1)).slice(0, width).join('') };
@@ -351,7 +356,7 @@ export function advanceDiffSummaryAnalysis(params: ExecutionRunProfileTurnComple
   const metadata = ScmDiffSummaryMetadataSchema.safeParse(input.metadata);
   if (!captured.success || !metadata.success) return null;
   const comparison = captured.data;
-  const outputs = z.array(ScmDiffSummaryOutputKindSchema).parse(input.outputs ?? ['summary']);
+  const outputs = ScmDiffSummaryOutputKindListSchema.parse(input.outputs ?? ['summary']);
   const saved = AnalysisStateSchema.safeParse(input.scmAnalysis);
   if (!saved.success && !params.diagnostic) return null;
   if (!saved.success && params.previousStructuredMeta) {
@@ -453,9 +458,12 @@ export function advanceDiffSummaryAnalysis(params: ExecutionRunProfileTurnComple
   const result = ScmDiffSummaryGenerateOutputSchema.parse({ success: true, sourceKey: comparison.id,
     metadata: metadata.data, comparison, requestedOutputs: outputs, outputs: progress, runId: params.start.runId,
     ...(value.summaryMarkdown ? { summaryMarkdown: value.summaryMarkdown } : {}),
-    analysis: { suppliedChangeRefs: state.supplied, analysedChangeRefs: state.analysed,
-      remainingChangeRefs: allRefs(comparison).filter((ref) => !state.analysed.includes(ref)),
-      parts: readDiffSummaryPartProgress({ scmAnalysis: state }) },
+    analysis: (() => {
+      const analysedSet = new Set(state.analysed);
+      return { suppliedChangeRefs: state.supplied, analysedChangeRefs: state.analysed,
+        remainingChangeRefs: allRefs(comparison).filter((ref) => !analysedSet.has(ref)),
+        parts: readDiffSummaryPartProgress({ scmAnalysis: state }) };
+    })(),
     producer: { kind: 'generation', runId: params.start.runId, ...(modelId ? { modelId } : {}) },
   });
   const nextLocalId = `scm-analysis-part:${params.start.runId}:${params.turnId}`;

@@ -9,7 +9,7 @@ import type { ActionId, ActionsSettingsV1, ApprovalRequestOriginV1, BrowserScree
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { APPROVAL_REQUEST_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { describeWorkflowApprovalReadText } from '@happier-dev/protocol/actions';
+import { describeWorkflowApprovalReadText } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { BrowserScreenshotMediaReferenceV1Schema } from '@happier-dev/protocol/browser/context/v1';
 import { SessionImageMediaReferenceV1Schema } from '@happier-dev/protocol/sessions/media/imageReferenceV1';
 import { decodeTerminalStreamBytesFrame, TerminalStreamReadOkResponseSchema } from '@happier-dev/protocol/terminal/stream';

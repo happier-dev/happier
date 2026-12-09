@@ -11,13 +11,8 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSa
 import { acquireSavedSecretMaterializerForOperation, readSavedSecretMaterializerForOperation } from '@/settings/secrets/savedSecretCatalogRead';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
-export class NotificationChannelCatalogUnavailableError extends Error {
-  readonly code = 'notification_channel_catalog_unavailable' as const;
-  constructor(readonly reason: string) {
-    super('Notification channel catalog is unavailable');
-    this.name = 'NotificationChannelCatalogUnavailableError';
-  }
-}
+import { NotificationChannelCatalogUnavailableError } from './notificationChannelCatalogUnavailableError';
+export { NotificationChannelCatalogUnavailableError };
 
 async function observeCurrent(read: (signal?: AbortSignal) => boolean | Promise<boolean>, signal?: AbortSignal) {
   signal?.throwIfAborted();

@@ -33,10 +33,11 @@ import { launchDetachedHappierProcess } from '../spawn/launchDetachedHappierProc
 import { buildChildExitBeforeWebhookFailure } from '../spawn/childStderrDiagnostic';
 import type { ChildExit } from '../sessions/onChildExited';
 import type { TrackedSession } from '../types';
-import { SessionInputLiveWorkSchema } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
+import { SessionInputLiveWorkSchema } from '@/agent/runtime/session/input/sessionInputLiveWorkSchema';
 import type { SessionInputLiveWork } from '@/agent/runtime/session/input/_types';
 
 const SESSION_HOST_COMMAND = 'session-host';
+const SESSION_HOST_READY_PATTERN = new RegExp(`^${SESSION_HOST_READY_LINE} (\\d+)$`);
 
 /** Whether a process command line is this daemon's session host (`happier session-host`). */
 export function isSessionHostProcessCommand(command: string | undefined): boolean {
@@ -152,7 +153,6 @@ function createHostedSessionHandle(host: RunningHost, trackingKey: string, sessi
  */
 function waitForHostReady(child: ChildProcess): Promise<number | null> {
   return new Promise((resolve) => {
-    const ready = new RegExp(`^${SESSION_HOST_READY_LINE} (\\d+)$`);
     let settled = false;
     let rl: ReturnType<typeof createInterface> | null = null;
     const finish = (pid: number | null) => {
@@ -168,7 +168,7 @@ function waitForHostReady(child: ChildProcess): Promise<number | null> {
     if (child.stdout) {
       rl = createInterface({ input: child.stdout });
       rl.on('line', (line) => {
-        const match = ready.exec(line);
+        const match = SESSION_HOST_READY_PATTERN.exec(line);
         if (match) finish(Number(match[1]));
       });
     }
@@ -323,6 +323,7 @@ export function createDaemonSessionHost(params: Readonly<{
         errorMessage: `Session host PID ${host.pid} exited before it was ready`,
       } };
     }
+    const pendingAdmissions: Promise<unknown>[] = [];
     const features = params.homeFeaturesSource;
     if (features) {
       let stream = homeFeaturesStreams.get(host);
@@ -334,23 +335,28 @@ export function createDaemonSessionHost(params: Readonly<{
         });
         stream = opened;
       }
-      await stream.admitted;
+      pendingAdmissions.push(stream.admitted);
     }
     let releaseProtectedCurrentness: (() => void) | null = null;
     const source = protectedSource ?? (request.launch?.account ? params.readAccountCurrentnessSource?.(request.launch.account) : undefined);
+    let currentnessStream: CurrentnessStream | undefined;
+    let currentnessStreamsForHost: Map<string, CurrentnessStream> | undefined;
+    let currentnessKey: string | undefined;
+    let isPerSessionScope = false;
     if (source) {
       let streams = currentnessStreams.get(host);
       if (!streams) {
         streams = new Map();
         currentnessStreams.set(host, streams);
       }
-      const isPerSessionScope = 'requester' in source.scope;
-      const key = isPerSessionScope ? 'session:' + source.scope.requester.sessionId : 'installed';
+      currentnessStreamsForHost = streams;
+      const key = 'requester' in source.scope ? 'session:' + source.scope.requester.sessionId : 'installed';
+      isPerSessionScope = 'requester' in source.scope;
+      currentnessKey = key;
       const previous = streams.get(key);
-      let stream: CurrentnessStream;
       if (previous?.subscribe === source.subscribe && JSON.stringify(previous.scope) === JSON.stringify(source.scope)) {
-        stream = previous;
-        await stream.connection.admitted;
+        currentnessStream = previous;
+        pendingAdmissions.push(previous.connection.admitted);
       } else {
         previous?.connection.release();
         const opened: CurrentnessStream = {
@@ -362,22 +368,27 @@ export function createDaemonSessionHost(params: Readonly<{
         void opened.connection.closed.then(() => {
           if (streams.get(key) === opened) streams.delete(key);
         });
-        stream = opened;
-        await stream.connection.admitted;
+        currentnessStream = opened;
+        pendingAdmissions.push(opened.connection.admitted);
       }
-      if (isPerSessionScope) {
-        stream.activeSessions += 1;
-        let released = false;
-        releaseProtectedCurrentness = () => {
-          if (released) return;
-          released = true;
-          stream.activeSessions = Math.max(0, stream.activeSessions - 1);
-          if (stream.activeSessions === 0) {
-            if (streams.get(key) === stream) streams.delete(key);
-            stream.connection.release();
-          }
-        };
-      }
+    }
+    if (pendingAdmissions.length === 1) await pendingAdmissions[0];
+    else if (pendingAdmissions.length > 1) await Promise.all(pendingAdmissions);
+    if (currentnessStream && currentnessStreamsForHost && currentnessKey && isPerSessionScope) {
+      const stream = currentnessStream;
+      const streams = currentnessStreamsForHost;
+      const key = currentnessKey;
+      stream.activeSessions += 1;
+      let released = false;
+      releaseProtectedCurrentness = () => {
+        if (released) return;
+        released = true;
+        stream.activeSessions = Math.max(0, stream.activeSessions - 1);
+        if (stream.activeSessions === 0) {
+          if (streams.get(key) === stream) streams.delete(key);
+          stream.connection.release();
+        }
+      };
     }
     usedHosts.add(host);
     const session = addLocalSessionHostSession({ hostPid: host.pid, request });

@@ -17,11 +17,10 @@ import { readStackSkillIdsV1 } from '@happier-dev/protocol/prompts/library/skill
 import { SessionPromptStackV1StoredSchema, SessionDisabledInheritedEntryIdsV1Schema } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { PromptStackEntryV1 } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import { isPromptStackSystemAppendPlacementV1 } from '@happier-dev/protocol/prompts/library/promptPlacementV1';
-import { withCliPromptLibraryArtifactReader, type CliPromptLibraryArtifactReaderOptions } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
+import type { CliPromptLibraryArtifactReaderOptions } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, isActiveAccountSettingsSnapshotLifetimeCurrent,
   readAccountPromptStackSources, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { resolveSessionProjectPromptStack } from '@/agent/prompting/coding/sessionProjectPromptStack';
 import { normalizeLegacySessionModeMetadataCompat } from './startup/normalizeLegacySessionModeMetadataCompat';
 import type { SessionCapabilitySelectionV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
@@ -79,17 +78,22 @@ export async function prepareSessionStackSkillMigration(metadata: unknown,
     else if (Reflect.get(record, 'projectId') !== undefined || Reflect.get(record, 'workspaceId') !== undefined) {
       const machineId = Reflect.get(record, 'machineId');
       const directory = Reflect.get(record, 'path');
-      try { inherited.push(...(await resolveSessionProjectPromptStack({ credentials: options.credentials, metadata,
-        machineId: typeof machineId === 'string' ? machineId : '', directory: typeof directory === 'string' ? directory : undefined,
-        serverId: options.serverId ?? options.credentials.requesterSessionCredentialScope?.serverId,
-        operationContext: operation, signal: options.signal })).entries); }
+      try {
+        const { resolveSessionProjectPromptStack } = await import('@/agent/prompting/coding/sessionProjectPromptStack');
+        inherited.push(...(await resolveSessionProjectPromptStack({ credentials: options.credentials, metadata,
+          machineId: typeof machineId === 'string' ? machineId : '', directory: typeof directory === 'string' ? directory : undefined,
+          serverId: options.serverId ?? options.credentials.requesterSessionCredentialScope?.serverId,
+          operationContext: operation, signal: options.signal })).entries);
+      }
       catch { options.signal?.throwIfAborted(); return { status: 'unavailable' }; }
     }
   }
-  inherited = inherited.filter(entry => disabledIds.includes(entry.id));
+  const disabledIdSet = new Set(disabledIds);
+  inherited = inherited.filter(entry => disabledIdSet.has(entry.id));
   if (!await isCurrent()) return { status: 'unavailable' };
   if (![...inherited, ...(entries.success ? entries.data : [])].some(entry => entry.ref.kind === 'bundle'
     && isPromptStackSystemAppendPlacementV1(entry.placement))) return { status: 'ready' };
+  const { withCliPromptLibraryArtifactReader } = await import('@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks');
   const classified = await withCliPromptLibraryArtifactReader(async reader => {
     // Required exclusions must not depend on unrelated positive Session attachments.
     const exclusions = await readStackSkillIdsV1(inherited, { readArtifact: reader.readArtifact });

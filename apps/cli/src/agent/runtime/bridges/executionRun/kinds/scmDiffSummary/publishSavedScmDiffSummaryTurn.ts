@@ -159,9 +159,12 @@ export async function publishSavedScmDiffSummaryTurn(params: ExecutionRunProfile
     runId: params.start.runId, generatedAtMs: params.finishedAtMs,
     ...(modelId ? { modelId } : {}),
     ...(!pending.stopIds && !pending.reviewExplanation ? { outputEnvelope: {
-      analysis: { suppliedChangeRefs: supplied, analysedChangeRefs: supplied,
-        remainingChangeRefs: comparison.inventory.files.flatMap(file => file.occurrences.map(change => change.id))
-          .filter(ref => !supplied.includes(ref)) },
+      analysis: (() => {
+        const suppliedSet = new Set(supplied);
+        return { suppliedChangeRefs: supplied, analysedChangeRefs: supplied,
+          remainingChangeRefs: comparison.inventory.files.flatMap(file => file.occurrences.map(change => change.id))
+            .filter(ref => !suppliedSet.has(ref)) };
+      })(),
       producer: buildScmDiffSummaryTurnProducer(params),
     } } : {}) });
   if (!response.success) await scmDiffSummaryResultStore.abandonInput({ ...saved.scope, inputId: pending.inputId });

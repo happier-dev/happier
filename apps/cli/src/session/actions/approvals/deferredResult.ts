@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { describeWorkflowApprovalRequestText } from '@happier-dev/protocol/actions';
+import { describeWorkflowApprovalRequestText } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
 import { buildActionExecuteResultFromRecordedApprovalExecution, type createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema,

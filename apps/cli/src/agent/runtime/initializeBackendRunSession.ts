@@ -7,7 +7,7 @@ import type { ApiSessionClient } from '@/api/session/sessionClient'
 import type { AgentState, Metadata, SessionCreationOutcome } from '@/api/types'
 import type { SessionAttachMetadataIdentityPolicy } from '@happier-dev/protocol'
 import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail'
-import { createBaseSessionForAttach } from '@/agent/runtime/createBaseSessionForAttach'
+import type { createBaseSessionForAttach } from '@/agent/runtime/createBaseSessionForAttach'
 import {
   applyStartupMetadataUpdateToSession,
   prepareSessionStackSkillMigration,
@@ -26,15 +26,11 @@ import {
   sendTerminalFallbackMessageIfNeeded,
   DaemonSessionReadinessError,
 } from '@/agent/runtime/startupSideEffects'
-import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue'
 import { retireSessionRunnerMetadata } from '@/session/metadata/sessionRunnerMetadata'
-import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle'
-import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents'
 import { readSessionStartupSpawnNonceFromEnv } from '@/session/runtime/control/sessionControlEnvironment'
 import {
   createPendingFirstInputCommitter,
 } from '@/daemon/spawn/pendingFirstInput'
-import { bindHerdrAgentIfNeeded } from '@/integrations/herdr/bindManagedSession'
 import { readSessionCreateOriginFromEnv } from '@/session/shared/sessionCreateOrigin'
 import { readSessionCreateManagerFromEnv } from '@/session/shared/sessionCreateManager'
 import { readSessionCreateRolesFromEnv } from '@/session/shared/sessionCreateRoles'
@@ -209,7 +205,6 @@ export async function initializeBackendRunSession(
     startupPhaseStartedAt = now
   }
   recordStartupPhase('entered')
-  const createBaseSessionForAttachFn = deps.createBaseSessionForAttachFn ?? createBaseSessionForAttach
   const applyStartupMetadataUpdateToSessionFn = deps.applyStartupMetadataUpdateToSessionFn ?? applyStartupMetadataUpdateToSession
   const reportSessionToDaemonIfRunningFn = deps.reportSessionToDaemonIfRunningFn ?? reportSessionToDaemonIfRunning
   const reportSessionStartupFailureToDaemonIfRunningFn =
@@ -293,6 +288,11 @@ export async function initializeBackendRunSession(
               && current.hostPid === metadata.hostPid
               && current.hostProcessStartTimeMs === metadata.hostProcessStartTimeMs
           if (matchesReportedRunner(session.getMetadataSnapshot())) {
+            const [{ resolveAgentIdFromSessionMetadata }, { createSessionTurnLifecycle }, { classifyPrimarySessionRuntimeIssue }] = await Promise.all([
+              import('@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata'),
+              import('@/agent/runtime/session/turn/lifecycle'),
+              import('@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue'),
+            ])
             const agentId = resolveAgentIdFromSessionMetadata(metadata) ?? undefined
             await createSessionTurnLifecycle({ session, agentId }).failTurn({ allocateWhenIdle: true,
               issue: classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error, provider: agentId }),
@@ -326,7 +326,8 @@ export async function initializeBackendRunSession(
       return
     }
     const bindTerminalAgent = async () => {
-      if (!opts.terminalAgentLabel) return
+      if (!opts.terminalAgentLabel || terminal?.mode !== 'herdr') return
+      const { bindHerdrAgentIfNeeded } = await import('@/integrations/herdr/bindManagedSession')
       await bindHerdrAgentIfNeeded({
         session: sessionToUse,
         sessionId,
@@ -378,6 +379,8 @@ export async function initializeBackendRunSession(
     await claimSessionRunnerOwnership(existingSessionId)
     throwIfAborted()
     recordStartupPhase('runner_ownership')
+    const createBaseSessionForAttachFn = deps.createBaseSessionForAttachFn
+      ?? (await import('@/agent/runtime/createBaseSessionForAttach')).createBaseSessionForAttach
     const baseSession = await createBaseSessionForAttachFn({
       existingSessionId,
       metadata: opts.metadata,

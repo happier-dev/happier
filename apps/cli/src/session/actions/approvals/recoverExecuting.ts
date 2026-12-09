@@ -21,6 +21,7 @@ export async function recoverExecutingApprovals(input: Readonly<{
   });
   let settled = 0;
   let failed = 0;
+  const tasks: Array<Promise<boolean>> = [];
   for (const artifact of selected.items) {
     const parsed = typeof artifact.body === 'string'
       ? approvalArtifactBodyMatchesHeaderV1(artifact.header, artifact.body) : null;
@@ -31,18 +32,22 @@ export async function recoverExecutingApprovals(input: Readonly<{
     // A restart cannot retire an app or original Session/CLI invocation.
     if (parsed.request.status !== 'executing' || executor.kind !== 'daemon'
       || executor.machineId !== input.machineId) continue;
-    try {
-      const executedAtMs = Math.max(Date.now(), parsed.request.updatedAtMs);
-      const result = parsed.family === 'target_action'
-        ? await input.targetActionApprovalsUpdate({ artifactId: artifact.artifactId,
-          request: targetActionOutcomeUnknown(parsed.request, executedAtMs) })
-        : await input.approvalsUpdate({ artifactId: artifact.artifactId, serverId: null, expectedStatus: 'executing',
-          request: { ...settleApprovalRequestReplayInputs(parsed.request), status: 'outcome_unknown', updatedAtMs: executedAtMs,
-            execution: { executedAtMs, ok: false,
-              errorCode: 'approval_execution_outcome_unknown', error: 'approval_execution_outcome_unknown' } } });
-      if (result.ok) settled++;
+    const executedAtMs = Math.max(Date.now(), parsed.request.updatedAtMs);
+    const updatePromise = parsed.family === 'target_action'
+      ? input.targetActionApprovalsUpdate({ artifactId: artifact.artifactId,
+        request: targetActionOutcomeUnknown(parsed.request, executedAtMs) })
+      : input.approvalsUpdate({ artifactId: artifact.artifactId, serverId: null, expectedStatus: 'executing',
+        request: { ...settleApprovalRequestReplayInputs(parsed.request), status: 'outcome_unknown', updatedAtMs: executedAtMs,
+          execution: { executedAtMs, ok: false,
+            errorCode: 'approval_execution_outcome_unknown', error: 'approval_execution_outcome_unknown' } } });
+    tasks.push(updatePromise.then(result => result.ok, () => false));
+  }
+  if (tasks.length > 0) {
+    const outcomes = await Promise.all(tasks);
+    for (const ok of outcomes) {
+      if (ok) settled++;
       else failed++;
-    } catch { failed++; }
+    }
   }
   return { settled, failed, coverage: selected.coverage };
 }

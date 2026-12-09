@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions';
+import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionRequestId';
 import * as z from 'zod/mini';
 import { createSessionAgentTitleWriteGuard, SessionAgentTitleUpdateDenied } from '@/agent/permissions/codingPromptTitlePermission';
 import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';

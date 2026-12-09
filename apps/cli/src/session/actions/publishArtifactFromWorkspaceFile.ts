@@ -97,13 +97,14 @@ async function readArtifactFromSource(params: ReadArtifactWorkspaceFileInput, wo
   // Realpath containment alone allows in-root symlinks. Publication refuses every link
   // component within the proven root rather than copying a link's mutable destination.
   let componentPath = params.caller.directory;
-  if ((await workspace.lstat(componentPath)).isSymbolicLink()) throw forbidden();
+  let sourceStats = await workspace.lstat(componentPath);
+  if (sourceStats.isSymbolicLink()) throw forbidden();
   for (const component of sourceRelativePath.split(sep).filter(Boolean)) {
     componentPath = join(componentPath, component);
     params.signal?.throwIfAborted();
-    if ((await workspace.lstat(componentPath)).isSymbolicLink()) throw forbidden();
+    sourceStats = await workspace.lstat(componentPath);
+    if (sourceStats.isSymbolicLink()) throw forbidden();
   }
-  const sourceStats = await workspace.lstat(sourcePath);
   if (sourceStats.isSymbolicLink() || (!sourceStats.isFile() && !sourceStats.isDirectory())) throw forbidden();
   if (sourceStats.isDirectory()) {
     if (params.entrypoint === undefined || !isArtifactHtmlBundleEntrypointV1(params.entrypoint)) throw forbidden();
@@ -148,21 +149,23 @@ async function readArtifactFromSource(params: ReadArtifactWorkspaceFileInput, wo
       const prepared = prepareArtifactWorkspaceFileV1({ caller: params.caller, file, input: params });
       return { ...file, bundle: prepared.bundle, content: prepared };
     }
-    const files: Array<Readonly<{ key: string; bytes: Uint8Array }>> = [];
-    const visit = async (directory: string): Promise<void> => {
+    const visit = async (directory: string): Promise<Array<Readonly<{ key: string; bytes: Uint8Array }>>> => {
       params.signal?.throwIfAborted();
       const entries = (await workspace.readdir(directory)).map(entry => entry.name).sort();
-      for (const entry of entries) {
-        params.signal?.throwIfAborted();
-        const path = join(directory, entry);
-        const stats = await workspace.lstat(path);
-        if (stats.isSymbolicLink()) throw forbidden();
-        if (stats.isDirectory()) { await visit(path); continue; }
-        if (!stats.isFile()) throw forbidden();
-        files.push({ key: relative(sourcePath, path).split(sep).join('/'), bytes: await readFile(path) });
+      const paths = entries.map(entry => join(directory, entry));
+      const statList = await Promise.all(paths.map(path => workspace.lstat(path)));
+      params.signal?.throwIfAborted();
+      for (const stats of statList) {
+        if (stats.isSymbolicLink() || (!stats.isDirectory() && !stats.isFile())) throw forbidden();
       }
+      const nested = await Promise.all(paths.map(async (path, index) => {
+        const stats = statList[index]!;
+        if (stats.isDirectory()) return await visit(path);
+        return [{ key: relative(sourcePath, path).split(sep).join('/'), bytes: await readFile(path) }];
+      }));
+      return nested.flat();
     };
-    await visit(sourcePath);
+    const files = await visit(sourcePath);
     params.signal?.throwIfAborted();
     const bundle = assembleArtifactHtmlBundleV1({ entrypoint: params.entrypoint!, files });
     const bytes = Buffer.from(JSON.stringify(bundle), 'utf8');

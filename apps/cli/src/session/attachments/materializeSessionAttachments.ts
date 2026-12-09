@@ -17,7 +17,6 @@ export async function materializeSessionAttachments<TFile>(input: Readonly<{
   resolveSessionAttachment: Parameters<typeof projectRawIngressSessionAttachmentsV1>[0]['resolveSessionAttachment'];
   signal: AbortSignal;
 }>): Promise<ReturnType<typeof projectRawIngressSessionAttachmentsV1>> {
-  const selected: SessionAttachmentHandleV1[] = [];
   const unavailable = () => new Error('session_attachment_materialization_unavailable');
   const relativePath = (value: string) => {
     const path = normalizeAttachmentRelativePathV1(value);
@@ -41,25 +40,24 @@ export async function materializeSessionAttachments<TFile>(input: Readonly<{
       || issued.sha256 !== createHash('sha256').update(bytes).digest('hex')))) throw unavailable();
     return handle.data;
   };
-  for (const attachment of input.attachments) {
+  const selected = await Promise.all(input.attachments.map(async (attachment) => {
     input.signal.throwIfAborted();
     if (attachment.kind === 'file') {
-      selected.push(await upload(await input.readFile(attachment.file), { fileName: attachment.name, attachmentId: attachment.id }));
-      continue;
+      return await upload(await input.readFile(attachment.file), { fileName: attachment.name, attachmentId: attachment.id });
     }
     // Like the incumbent file target's random filename prefix, each preparation
     // allocates a fresh root so a partial/previous attempt cannot block retry.
     const root = relativePath(`${randomUUID()}/${sanitizeAttachmentFileName(attachment.name)}`);
     const entries = attachment.entries.map(entry => ({ ...entry, relativePath: relativePath(entry.relativePath) }));
     const directories = attachment.directories.map(relativePath);
-    for (const entry of entries) {
+    await Promise.all(entries.map(async (entry) => {
       await upload(await input.readFile(entry.file), {
         fileName: entry.relativePath.split('/').at(-1)!, relativePath: `${root}/${entry.relativePath}`,
       });
-    }
-    selected.push(await upload(new Uint8Array(), { fileName: attachment.name, attachmentId: attachment.id,
-      relativePath: root, directoryEntries: directories }));
-  }
+    }));
+    return await upload(new Uint8Array(), { fileName: attachment.name, attachmentId: attachment.id,
+      relativePath: root, directoryEntries: directories });
+  }));
   return projectIssuedAttachments({ sessionId: input.sessionId, text: '',
     meta: { happierStructuredInputV1: { v: 1, sessionAttachments: selected } },
     resolveSessionAttachment: input.resolveSessionAttachment });

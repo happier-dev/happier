@@ -1001,20 +1001,24 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
       let disclosedCheckpoints = consumedThroughByRenderedMessageCount;
       if (input.disclosure && mayQuoteSourceMessages) {
         const disclosure = input.disclosure;
-        const permitted = summaries.filter((_summary, index) => (
-          disclosure.includeUserMessagesInSnippets || !summaryIsUserMessage[index]
-        ));
-        disclosedSummaries = selectsVoiceOriginals ? permitted.slice(0, disclosure.snippetsMaxMessages)
-          : permitted.slice(-disclosure.snippetsMaxMessages);
-        const firstDeferred = selectsVoiceOriginals ? permitted[disclosure.snippetsMaxMessages] : undefined;
+        const permittedEntries: Array<Readonly<{ summary: (typeof summaries)[number]; index: number }>> = [];
+        for (let index = 0; index < summaries.length; index += 1) {
+          if (disclosure.includeUserMessagesInSnippets || !summaryIsUserMessage[index]) {
+            permittedEntries.push({ summary: summaries[index]!, index });
+          }
+        }
+        const selectedEntries = selectsVoiceOriginals ? permittedEntries.slice(0, disclosure.snippetsMaxMessages)
+          : permittedEntries.slice(-disclosure.snippetsMaxMessages);
+        disclosedSummaries = selectedEntries.map((entry) => entry.summary);
+        const firstDeferred = selectsVoiceOriginals ? permittedEntries[disclosure.snippetsMaxMessages] : undefined;
         const representedThrough = firstDeferred
-          ? consumedThroughByRenderedMessageCount[summaries.indexOf(firstDeferred)]!
+          ? consumedThroughByRenderedMessageCount[firstDeferred.index]!
           : consumedTranscriptSeq;
-        disclosedCheckpoints = disclosedSummaries.length === 0
+        disclosedCheckpoints = selectedEntries.length === 0
           ? [representedThrough]
           : [
-              ...disclosedSummaries.map((summary) => selectsVoiceOriginals
-                ? consumedThroughByRenderedMessageCount[summaries.indexOf(summary)]! : summary.seq - 1),
+              ...selectedEntries.map((entry) => selectsVoiceOriginals
+                ? consumedThroughByRenderedMessageCount[entry.index]! : entry.summary.seq - 1),
               representedThrough,
             ];
       }

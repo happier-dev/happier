@@ -11,7 +11,7 @@ import { createSessionSystemRecordPayloadService } from '@/session/systemRecords
 import type { ActivityNotificationEvent } from '@/notifications/activity/activityNotificationEvent';
 import { commitRuntimeSessionEvent } from '@/agent/runtime/session/transcripts/publishRuntimeSessionEvent';
 import type { RuntimeTranscriptProjectionSession } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
-import { NotificationChannelCatalogUnavailableError } from '@/notifications/activity/dispatchActivityNotification';
+import { NotificationChannelCatalogUnavailableError } from '@/notifications/activity/notificationChannelCatalogUnavailableError';
 import { logger } from '@/ui/logger';
 
 export type SessionGuardNoticeOwner = Readonly<{

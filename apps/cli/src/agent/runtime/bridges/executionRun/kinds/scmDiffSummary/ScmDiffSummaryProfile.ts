@@ -71,6 +71,8 @@ function completeScmDiffSummaryTurn({ start, previousStructuredMeta }: Pick<Exec
     file.occurrences.filter((change) => change.evidence?.state === 'available'
       || (!change.evidence && file.evidence.state === 'available')).map((change) => change.id)) : [];
   if (!parsed || !metadata.success) {
+    const analysedRefSet = previous?.success && previous.data.analysis?.analysedChangeRefs
+      ? new Set(previous.data.analysis.analysedChangeRefs) : null;
     const failure = ScmDiffSummaryGenerateOutputSchema.parse({
       success: false, error: 'Invalid diff summary output', errorCode: 'SUMMARY_FAILED', sourceKey,
       ...(checkpointReceiptId ? { checkpointReceiptId } : {}),
@@ -80,7 +82,7 @@ function completeScmDiffSummaryTurn({ start, previousStructuredMeta }: Pick<Exec
           suppliedChangeRefs: [...new Set([...(previous?.success ? previous.data.analysis?.suppliedChangeRefs ?? [] : []), ...supplied])],
           analysedChangeRefs: previous?.success ? previous.data.analysis?.analysedChangeRefs ?? [] : [],
           remainingChangeRefs: comparison.data.inventory.files.flatMap((file) => file.occurrences.map((change) => change.id))
-            .filter((ref) => !previous?.success || !previous.data.analysis?.analysedChangeRefs.includes(ref)),
+            .filter((ref) => !analysedRefSet || !analysedRefSet.has(ref)),
         },
         outputs: Object.fromEntries(requestedOutputs.map((kind) => [kind, {
           ...(previous?.success ? previous.data.outputs?.[kind] : {}),
@@ -115,10 +117,13 @@ function completeScmDiffSummaryTurn({ start, previousStructuredMeta }: Pick<Exec
     ...(parsed.suggestedPrBody ? { suggestedPrBody: parsed.suggestedPrBody } : {}),
     ...(comparison.success ? {
       comparison: comparison.data, requestedOutputs, outputs, runId: start.runId,
-      analysis: { suppliedChangeRefs: supplied, analysedChangeRefs: supplied,
-        remainingChangeRefs: comparison.data.inventory.files.flatMap((file) => file.occurrences.map((change) => change.id))
-          .filter((ref) => !supplied.includes(ref)),
-      },
+      analysis: (() => {
+        const suppliedSet = new Set(supplied);
+        return { suppliedChangeRefs: supplied, analysedChangeRefs: supplied,
+          remainingChangeRefs: comparison.data.inventory.files.flatMap((file) => file.occurrences.map((change) => change.id))
+            .filter((ref) => !suppliedSet.has(ref)),
+        };
+      })(),
       producer: { kind: 'generation', runId: start.runId,
         ...(modelId ? { modelId } : {}) },
     } : {}),
@@ -209,7 +214,8 @@ export const ScmDiffSummaryProfile: ExecutionRunIntentProfile = bindScmExecution
       'Surrounding-file reads do not add change references or establish analysis coverage. Captured references and host coverage remain authoritative.',
     ].join('\n') : '';
     const userInstructions = typeof input.instructions === 'string' ? input.instructions : request.instructions;
-    const selectedStops = input.stopIds ? saved.output.outputs?.walkthrough?.value?.stops.filter(stop => input.stopIds!.includes(stop.id)) : undefined;
+    const stopIdSet = input.stopIds ? new Set(input.stopIds) : undefined;
+    const selectedStops = stopIdSet ? saved.output.outputs?.walkthrough?.value?.stops.filter(stop => stopIdSet.has(stop.id)) : undefined;
     if (input.stopIds && selectedStops?.length !== input.stopIds.length) throw new Error('Selected stops are unavailable in the saved revision');
     const promptComparison = scopeScmDiffSummaryComparison(context.comparison, selectedStops ? new Set(selectedStops.flatMap(stop => stop.changeRefs)) : null);
     const explanationInput = input.reviewExplanationInputId ? await scmDiffSummaryResultStore.readInput({ ...scope,
@@ -235,7 +241,10 @@ export const ScmDiffSummaryProfile: ExecutionRunIntentProfile = bindScmExecution
     ] : [])].filter(Boolean).join('\n');
     const instructions = buildDiffSummaryPrompt({
         metadata: context.metadata,
-        files: selectedStops ? context.files.filter(file => promptComparison.inventory.files.some(selected => selected.path === file.path)) : context.files,
+        files: selectedStops ? (() => {
+          const selectedFilePaths = new Set(promptComparison.inventory.files.map(selected => selected.path));
+          return context.files.filter(file => selectedFilePaths.has(file.path));
+        })() : context.files,
         comparison: promptComparison,
         outputs: input.outputs,
         instructions: userInstructions,
@@ -315,8 +324,12 @@ export const ScmDiffSummaryProfile: ExecutionRunIntentProfile = bindScmExecution
         || outputs.length !== 1 || outputs[0] !== 'walkthrough'
         || explanationInput.outputs.length !== 1 || explanationInput.outputs[0] !== 'walkthrough'
         || !stopIds.length || stopIds.length !== explanationInput.stopIds?.length
-        || stopIds.some(id => !explanationInput.stopIds?.includes(id))
-        || targets?.length !== stopIds.length || targets.some(target => !stopIds.includes(target.stopId))) {
+        || (() => {
+          const explanationStopIdSet = new Set(explanationInput.stopIds ?? []);
+          const stopIdSet = new Set(stopIds);
+          return stopIds.some(id => !explanationStopIdSet.has(id))
+            || targets?.length !== stopIds.length || targets.some(target => !stopIdSet.has(target.stopId));
+        })()) {
         throw new Error('The saved finding explanation request is unavailable for this exact revision and selection');
       }
     }
