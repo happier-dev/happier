@@ -1,8 +1,6 @@
 import { getPriority } from 'node:os';
-import { randomUUID } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { join, posix } from 'node:path';
-import { parseProcessOwnerTag, type ParsedProcessOwnerTag } from '@/processes/ownerTag';
 
 import { execFileWithDeadline } from '@happier-dev/cli-common/process';
 import type { MachineGuardStateV1 } from '@happier-dev/protocol/machines/guard/guardStateV1';
@@ -12,45 +10,11 @@ import {
   HAPPIER_CRITICAL_SLICE_NAME,
 } from '@happier-dev/cli-common/service';
 
+export { createHappierLinuxScopeName, parseHappierLinuxScopeName } from '@/processes/ownerTag';
+
 const SYSTEMD_USER_RESOURCE_GOVERNOR_PROBE_TIMEOUT_MS = 1_000;
 const HAPPIER_JOBS_SLICE_NAME = 'happier-jobs.slice';
 
-// systemd unit escaping is byte-based; '/' maps to '-' and literal '-' escapes.
-function escapeScopeOwnerId(value: string): string {
-  return [...Buffer.from(value)].map((byte, index) =>
-    (byte >= 65 && byte <= 90 || byte >= 97 && byte <= 122 || byte >= 48 && byte <= 57
-      || byte === 58 || byte === 95 || byte === 46 && index > 0)
-      ? String.fromCharCode(byte) : byte === 47 ? '-' : `\\x${byte.toString(16).padStart(2, '0')}`,
-  ).join('');
-}
-
-export function createHappierLinuxScopeName(ownerTag: string | undefined): string | undefined {
-  const parsed = parseProcessOwnerTag(ownerTag);
-  if (!parsed) return undefined;
-  return `happier-${parsed.kind}-${parsed.daemonScopeKey}.${escapeScopeOwnerId(parsed.ownerId)}-${randomUUID().replaceAll('-', '')}.scope`;
-}
-
-export function parseHappierLinuxScopeName(scopeName: string): ParsedProcessOwnerTag | null {
-  const match = /^happier-([a-z_]+)-([0-9a-f]{12})\.(.+)-([0-9a-f]{32})\.scope$/.exec(scopeName);
-  if (!match) return null;
-  const encoded = match[3]!;
-  const bytes: number[] = [];
-  for (let index = 0; index < encoded.length; index += 1) {
-    const byte = encoded.charCodeAt(index);
-    if (encoded[index] === '\\') {
-      const escaped = /^\\x([0-9a-f]{2})/.exec(encoded.slice(index));
-      if (!escaped) return null;
-      bytes.push(Number.parseInt(escaped[1]!, 16));
-      index += 3;
-    } else {
-      if (byte > 127) return null;
-      bytes.push(byte === 45 ? 47 : byte);
-    }
-  }
-  const ownerId = Buffer.from(bytes).toString('utf8');
-  if (escapeScopeOwnerId(ownerId) !== encoded) return null;
-  return parseProcessOwnerTag(`v1.${match[2]}.${match[1]}.${ownerId}`);
-}
 const HAPPIER_JOBS_SLICE_EXPECTED_PROPERTIES = [
   ['CPUWeight', '50'],
   ['IOWeight', '50'],

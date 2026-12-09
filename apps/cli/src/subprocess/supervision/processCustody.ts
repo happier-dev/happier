@@ -13,8 +13,10 @@ import {
 export { PROCESS_CUSTODY_RUNTIME_BINARY_BASE_NAME } from '@happier-dev/cli-common/process';
 
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
-import { parseProcessOwnerTag, PROCESS_OWNER_ENV_KEY, resolveProcessOwnerScopeKey } from '@/processes/ownerTag';
+import { createWindowsJobCustodyName, parseProcessOwnerTag, PROCESS_OWNER_ENV_KEY, resolveProcessOwnerScopeKey } from '@/processes/ownerTag';
 import { configuration } from '@/configuration';
+
+export { createWindowsJobCustodyName, parseWindowsJobCustodyOwnerTag } from '@/processes/ownerTag';
 
 /**
  * The one native-custody owner behind SVC09's exact process-tree custody.
@@ -184,32 +186,6 @@ export const CUSTODY_TERMINATE_TIMEOUT_MS = 5_000;
 
 function isPositiveSafeInteger(value: unknown): value is number {
     return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
-}
-
-/**
- * Canonical owner-tag names for existing-owner joins; incumbent finite/service
- * launch retains its generation-unique, path-safe invocation identity.
- */
-export function createWindowsJobCustodyName(instanceId: string): string {
-    if (parseProcessOwnerTag(instanceId)) {
-        return `Local\\happier-owner-${Buffer.from(instanceId, 'utf8').toString('base64url')}`;
-    }
-    const normalized = instanceId.trim();
-    if (!normalized || /[^\w-]/u.test(normalized)) {
-        throw new TypeError('Windows job custody requires a path-safe instance identity');
-    }
-    return `Local\\happier-svc09-${normalized}`;
-}
-
-/** Only canonical owner-tag names participate in the new holder projection. */
-export function parseWindowsJobCustodyOwnerTag(jobName: string): string | null {
-    const prefix = 'Local\\happier-owner-';
-    if (!jobName.startsWith(prefix)) return null;
-    const encoded = jobName.slice(prefix.length);
-    if (!/^[A-Za-z0-9_-]+$/.test(encoded)) return null;
-    const tag = Buffer.from(encoded, 'base64url').toString('utf8');
-    if (!parseProcessOwnerTag(tag) || createWindowsJobCustodyName(tag) !== jobName) return null;
-    return tag;
 }
 
 export type ProcessCustodyJoinedJob = Readonly<{

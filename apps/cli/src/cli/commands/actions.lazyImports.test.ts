@@ -4,6 +4,32 @@ import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 
 describe('Action command loading', () => {
+  it('loads no process launch implementation when importing CLI dispatch', async () => {
+    const repo = resolve(import.meta.dirname, '../../../../..');
+    const entry = resolve(import.meta.dirname, '../dispatch.ts');
+    const script = `
+      import { registerHooks } from 'node:module';
+      import { pathToFileURL } from 'node:url';
+      const launchModules = new Set(['systemdUserResourceGovernor.ts', 'processCustody.ts']);
+      const loaded = [];
+      const hooks = registerHooks({ load(url, context, next) {
+        const name = url.split('/').at(-1);
+        if (launchModules.has(name)) loaded.push(name);
+        return next(url, context);
+      } });
+      try {
+        await import(pathToFileURL(${JSON.stringify(entry)}).href);
+        console.log(JSON.stringify(loaded));
+      } finally {
+        hooks.deregister();
+      }
+    `;
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      '--import', resolve(repo, 'packages/cli-common/registerSourceRuntime.mjs'), '--input-type=module', '-e', script,
+    ], { env: { ...process.env, TSX_TSCONFIG_PATH: resolve(repo, 'apps/cli/tsconfig.json') } });
+    expect(JSON.parse(stdout.trim())).toEqual([]);
+  }, 120_000);
+
   it('refuses a disabled plugin Action during descriptor admission without loading the credentialed execution graph', async () => {
     const repo = resolve(import.meta.dirname, '../../../../..');
     const entry = resolve(import.meta.dirname, 'actions.ts');

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { ProcessOwnerRefV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 
 import { configuration } from '@/configuration';
@@ -90,4 +90,67 @@ export function withHostProcessOwnerEnvironment<T extends string | undefined>(
   for (const key of Object.keys(result)) if (key.toUpperCase() === PROCESS_OWNER_ENV_KEY) delete result[key];
   result[PROCESS_OWNER_ENV_KEY] = processOwnerTag;
   return result;
+}
+
+// systemd unit escaping is byte-based; '/' maps to '-' and literal '-' escapes.
+function escapeScopeOwnerId(value: string): string {
+  return [...Buffer.from(value)].map((byte, index) =>
+    (byte >= 65 && byte <= 90 || byte >= 97 && byte <= 122 || byte >= 48 && byte <= 57
+      || byte === 58 || byte === 95 || byte === 46 && index > 0)
+      ? String.fromCharCode(byte) : byte === 47 ? '-' : `\\x${byte.toString(16).padStart(2, '0')}`,
+  ).join('');
+}
+
+export function createHappierLinuxScopeName(ownerTag: string | undefined): string | undefined {
+  const parsed = parseProcessOwnerTag(ownerTag);
+  if (!parsed) return undefined;
+  return `happier-${parsed.kind}-${parsed.daemonScopeKey}.${escapeScopeOwnerId(parsed.ownerId)}-${randomUUID().replaceAll('-', '')}.scope`;
+}
+
+export function parseHappierLinuxScopeName(scopeName: string): ParsedProcessOwnerTag | null {
+  const match = /^happier-([a-z_]+)-([0-9a-f]{12})\.(.+)-([0-9a-f]{32})\.scope$/.exec(scopeName);
+  if (!match) return null;
+  const encoded = match[3]!;
+  const bytes: number[] = [];
+  for (let index = 0; index < encoded.length; index += 1) {
+    const byte = encoded.charCodeAt(index);
+    if (encoded[index] === '\\') {
+      const escaped = /^\\x([0-9a-f]{2})/.exec(encoded.slice(index));
+      if (!escaped) return null;
+      bytes.push(Number.parseInt(escaped[1]!, 16));
+      index += 3;
+    } else {
+      if (byte > 127) return null;
+      bytes.push(byte === 45 ? 47 : byte);
+    }
+  }
+  const ownerId = Buffer.from(bytes).toString('utf8');
+  if (escapeScopeOwnerId(ownerId) !== encoded) return null;
+  return parseProcessOwnerTag(`v1.${match[2]}.${match[1]}.${ownerId}`);
+}
+
+/**
+ * Canonical owner-tag names for existing-owner joins; incumbent finite/service
+ * launch retains its generation-unique, path-safe invocation identity.
+ */
+export function createWindowsJobCustodyName(instanceId: string): string {
+    if (parseProcessOwnerTag(instanceId)) {
+        return `Local\\happier-owner-${Buffer.from(instanceId, 'utf8').toString('base64url')}`;
+    }
+    const normalized = instanceId.trim();
+    if (!normalized || /[^\w-]/u.test(normalized)) {
+        throw new TypeError('Windows job custody requires a path-safe instance identity');
+    }
+    return `Local\\happier-svc09-${normalized}`;
+}
+
+/** Only canonical owner-tag names participate in the new holder projection. */
+export function parseWindowsJobCustodyOwnerTag(jobName: string): string | null {
+    const prefix = 'Local\\happier-owner-';
+    if (!jobName.startsWith(prefix)) return null;
+    const encoded = jobName.slice(prefix.length);
+    if (!/^[A-Za-z0-9_-]+$/.test(encoded)) return null;
+    const tag = Buffer.from(encoded, 'base64url').toString('utf8');
+    if (!parseProcessOwnerTag(tag) || createWindowsJobCustodyName(tag) !== jobName) return null;
+    return tag;
 }

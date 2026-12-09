@@ -1,7 +1,6 @@
 import { isBaseCredentialDiagnosticKey, splitSensitiveDiagnosticKeySegments } from '@happier-dev/protocol/diagnostics/sensitive-keys';
 import { isSensitiveCliValueFlag, SENSITIVE_CLI_VALUE_FLAG_NAMES } from '@/auth/cliApiToken';
-import { parseHappierLinuxScopeName } from '@/daemon/platform/linux/systemdUserResourceGovernor';
-import { parseWindowsJobCustodyOwnerTag } from '@/subprocess/supervision/processCustody';
+import { parseHappierLinuxScopeName, parseWindowsJobCustodyOwnerTag } from '@/processes/ownerTag';
 
 // A shell word may join quoted/unquoted fragments or contain escaped whitespace.
 const SECRET_VALUE_SOURCE = String.raw`(?:"(?:\\[\s\S]|[^"\\])*(?:"|$)|'[^']*(?:'|$)|\\[\s\S]|[^\s"'\\])*`;

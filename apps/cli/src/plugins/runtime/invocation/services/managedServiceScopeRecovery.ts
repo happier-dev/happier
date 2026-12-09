@@ -1,5 +1,5 @@
 import { configuration } from '@/configuration';
-import { parseHappierLinuxScopeName } from '@/daemon/platform/linux/systemdUserResourceGovernor';
+import { parseHappierLinuxScopeName } from '@/processes/ownerTag';
 import type { createProcessOwnershipRuntime } from '@/daemon/processes/ownership/processOwnershipRuntime';
 import { equalProcessStart } from '@/daemon/processes/ownership/types';
 import { resolveProcessOwnerScopeKey } from '@/processes/ownerTag';

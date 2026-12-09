@@ -4,7 +4,7 @@ import type { ProcessCensusSnapshot, ProcessStartIdentity } from '@/processes/ce
 import { parseProcessOwnerTag, resolveProcessOwnerScopeKey, type ProcessOwnerRef } from '@/processes/ownerTag';
 import { ancestorsOf, indexCensus } from '@/processes/tree/processTree';
 import { compareProcessPrincipals } from '@/processes/ownership/principal';
-import { parseHappierLinuxScopeName } from '@/daemon/platform/linux/systemdUserResourceGovernor';
+import { parseHappierLinuxScopeName } from '@/processes/ownerTag';
 import type { TerminalProcessRegistry } from '@/daemon/local/services/inventory/terminalRegistry';
 import type { DaemonSessionMarker } from '@/daemon/sessionRegistry';
 import type { TrackedSession } from '@/daemon/types';

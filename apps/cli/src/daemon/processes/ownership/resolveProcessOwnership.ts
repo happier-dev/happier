@@ -1,7 +1,5 @@
 import type { ProcessCensusSnapshot, ProcessPrincipal } from '@/processes/census/processCensus';
-import { parseProcessOwnerTag } from '@/processes/ownerTag';
-import { parseHappierLinuxScopeName } from '@/daemon/platform/linux/systemdUserResourceGovernor';
-import { parseWindowsJobCustodyOwnerTag } from '@/subprocess/supervision/processCustody';
+import { parseHappierLinuxScopeName, parseProcessOwnerTag, parseWindowsJobCustodyOwnerTag } from '@/processes/ownerTag';
 import { compareProcessPrincipals } from '@/processes/ownership/principal';
 import { ancestorsOf, indexCensus } from '@/processes/tree/processTree';
 import { getPathRemainderWithinBase } from '@/session/handoff/paths/sessionHandoffPathNormalization';
