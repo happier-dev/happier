@@ -28,6 +28,7 @@ export function isExpressionShortcodeQuery(query: string): boolean {
 function projectPackShortcodeRow(
   item: PackExpressionItem,
   group: string,
+  itemType: 'emoji' | 'sticker',
 ): AutocompleteSuggestion {
   const token = `:${item.ref.label}:`;
   return {
@@ -37,6 +38,8 @@ function projectPackShortcodeRow(
     label: token,
     description: item.packTitle,
     group,
+    expressionRef: item.ref,
+    expressionItemType: itemType,
     icon: React.createElement(MediaPicture, {
       uri: item.uri,
       accessibilityLabel: item.ref.label,
@@ -60,7 +63,7 @@ export function resolveExpressionShortcodeSuggestions(
   const emojiGroup = t('agentInput.expressions.typeEmoji');
   const stickerGroup = t('agentInput.expressions.typeSticker');
   return [
-    ...results.customEmoji.map((item) => projectPackShortcodeRow(item, emojiGroup)),
+    ...results.customEmoji.map((item) => projectPackShortcodeRow(item, emojiGroup, 'emoji')),
     ...results.unicode.map((entry): AutocompleteSuggestion => ({
       kind: 'expression',
       key: `unicode:${entry.emoji}`,
@@ -70,6 +73,6 @@ export function resolveExpressionShortcodeSuggestions(
       group: emojiGroup,
       icon: React.createElement(Text, { variant: 'body' }, entry.emoji),
     })),
-    ...results.stickers.map((item) => projectPackShortcodeRow(item, stickerGroup)),
+    ...results.stickers.map((item) => projectPackShortcodeRow(item, stickerGroup, 'sticker')),
   ].slice(0, limit);
 }

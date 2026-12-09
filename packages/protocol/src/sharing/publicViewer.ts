@@ -14,3 +14,6 @@ export { openSessionDataKeyBundle, openSessionDataKeyBundleV0, sealSessionDataKe
 export { sealBoxBundle } from '../crypto/boxBundle.js';
 export { DiscussionTextMessageContentV1Schema } from '../discussions/content.js';
 export { decodePlainArtifactStoredContent, isPlainArtifactStoredContent } from '../storage/artifactStoredContent.js';
+export { deriveMessageReactionEqualityTokenV1 } from '../expressions/reactionEqualityV1.js';
+export { formatExpressionFallbackV1 } from '../expressions/expressionRefV1.js';
+export { MessageReactionV1Schema, type MessageReactionV1 } from '../expressions/reactionsV1.js';

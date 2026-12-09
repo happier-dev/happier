@@ -11,6 +11,11 @@ export function buildDiscussionMessageReactionsPathV1(discussionId: string, mess
     .replace(':messageId', encodeURIComponent(messageId));
 }
 
+export function buildSessionMessageReactionsPathV1(sessionId: string, messageId: string): string {
+  return SESSION_MESSAGE_REACTIONS_PATH.replace(':sessionId', encodeURIComponent(sessionId))
+    .replace(':messageId', encodeURIComponent(messageId));
+}
+
 export const ReactionTargetKindV1Schema = z.enum(['discussion_message', 'session_message']);
 export type ReactionTargetKindV1 = z.infer<typeof ReactionTargetKindV1Schema>;
 

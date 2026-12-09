@@ -1872,4 +1872,90 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
       expect(view.lastOps()).toEqual([{ op: 'set_styles', nodeId: hero, styles: { 'justify-content': 'flex-start', 'align-items': 'flex-end' } }]);
     } finally { await view.unmount(); }
   });
+
+  it('offers private Ask agent on a Studio link-review thread without exposing Resolve', async () => {
+    const work = createPricingWork();
+    const hero = name(work, 'Hero');
+    const onAskAgent = vi.fn(async () => undefined);
+    const parent = { kind: 'link-review', artifactId: 'preview-1', shareId: 'share-1', commentId: 'comment-1' };
+    const editor = await mount({
+      work,
+      chrome: 'studio',
+      onAskAgent,
+      comments: [{
+        id: 'link:share-1:comment-1',
+        source: 'link',
+        frameId,
+        nodeId: hero,
+        where: 'Pricing › Hero',
+        count: 1,
+        resolved: false,
+        parent,
+        messages: [{
+          id: 'comment-1',
+          author: { name: 'Pat', initials: 'PA', color: '#446688', relation: 'Guest (unverified)' },
+          at: 'just now',
+          text: 'Could the headline contrast be stronger?',
+        }],
+      }],
+    });
+    try {
+      const pin = editor.container.querySelector<HTMLButtonElement>('.dce-pin')!;
+      expect(pin).not.toBeNull();
+      await act(async () => pin.click());
+      const ask = editor.button('Ask agent');
+      expect(ask).toBeDefined();
+      expect(editor.button('Resolve')).toBeUndefined();
+      await act(async () => ask!.click());
+      expect(onAskAgent).toHaveBeenCalledWith({ frameId, nodeId: hero }, '', parent);
+    } finally { await editor.unmount(); }
+  });
+
+  it('F-C2: folds the right Inspector rail into a compact icon strip while Side Chat is docked without overwriting rightPinned', async () => {
+    const work = createPricingWork();
+    const editor = await mount({
+      work,
+      chrome: 'studio',
+      sideChatDocked: false,
+    });
+    try {
+      // Default pinned Inspector renders the full right rail.
+      expect(editor.container.querySelector('.dce-rail.r:not(.dce-rail-strip)')).not.toBeNull();
+      expect(editor.container.querySelector('[data-testid="design-inspector-strip"]')).toBeNull();
+
+      // Docking Side Chat folds the Inspector to its compact icon strip.
+      await act(async () => {
+        editor.root.render(
+          <DesignCanvasEditor
+            title="Pricing hero"
+            work={work}
+            chrome="studio"
+            onEdit={editor.onEdit}
+            onMix={editor.onMix}
+            readCode={async () => ''}
+            sideChatDocked
+          />,
+        );
+      });
+      expect(editor.container.querySelector('[data-testid="design-inspector-strip"]')).not.toBeNull();
+      expect(editor.container.querySelector('.dce-rail.r:not(.dce-rail-strip)')).toBeNull();
+
+      // Undocking Side Chat restores the full pinned Inspector rail (pin preference preserved).
+      await act(async () => {
+        editor.root.render(
+          <DesignCanvasEditor
+            title="Pricing hero"
+            work={work}
+            chrome="studio"
+            onEdit={editor.onEdit}
+            onMix={editor.onMix}
+            readCode={async () => ''}
+            sideChatDocked={false}
+          />,
+        );
+      });
+      expect(editor.container.querySelector('[data-testid="design-inspector-strip"]')).toBeNull();
+      expect(editor.container.querySelector('.dce-rail.r:not(.dce-rail-strip)')).not.toBeNull();
+    } finally { await editor.unmount(); }
+  });
 });

@@ -1,4 +1,4 @@
-import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
+import { getArtifactKindPolicyV1 } from '../artifacts/artifactSharingV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { encodeBase64 } from '../crypto/base64.js';
@@ -22,7 +22,7 @@ export const StoredContentPublicShareKeyDerivationV1Schema = lazyZodSchema(() =>
 export const PublicShareCommentModeV1Schema = lazyZodSchema(() => z.enum(['off', 'view_only', 'open']));
 export const PublicShareCommentVisibilityV1Schema = lazyZodSchema(() => z.enum(['own_and_replies', 'everyone']));
 export function defaultArtifactPublicShareCommentModeV1(kind: unknown): 'open' | 'off' {
-  return kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1 ? 'open' : 'off';
+  return getArtifactKindPolicyV1(kind).publicLinkAllowed ? 'open' : 'off';
 }
 
 export const PublicShareCommentSettingsV1Schema = lazyZodSchema(() => z.strictObject({

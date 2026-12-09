@@ -1,5 +1,6 @@
 import type { SessionSideQuestionTarget } from '@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionUiState';
 import type * as React from 'react';
+import type { PackAssetExpressionRefV1 } from '@happier-dev/protocol/expressions/expressionRefV1';
 import type { ComposerStructuredInputMentionPayload } from '@/components/sessions/agentInput/structuredInputMentions';
 import type { PromptInvocationSuggestionMetadata } from '@/sync/domains/input/slashCommands/promptInvocationSuggestion';
 import type { PluginContributedActionDescriptor } from '@/components/plugins/actions/pluginContributedActionController';
@@ -29,6 +30,9 @@ export type AutocompleteSuggestion = Readonly<{
      * it is deliberately NOT a second declaration of the same union (SB-4).
      */
     structuredInput?: ComposerStructuredInputMentionPayload;
+    /** Immutable installed-pack reference carried by a `:shortcode:` expression suggestion. */
+    expressionRef?: PackAssetExpressionRefV1;
+    expressionItemType?: 'emoji' | 'sticker';
     promptInvocation?: PromptInvocationSuggestionMetadata;
     sideQuestionRecall?: SessionSideQuestionTarget;
     /**

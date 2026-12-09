@@ -56,6 +56,8 @@ import {
 import { COMPOSER_SUGGESTION_KIND_DEADLINE_MS } from './composerSuggestionDeadlines';
 import { buildSkillComposerGroups, pickSkillComposerRow, type SkillComposerSource } from '@/sync/domains/skills/skillComposerGroups';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import type { ExpressionAttachmentHandler } from '@/components/expressions/ExpressionComposerControl';
+import { buildExpressionAttachment } from '@/components/expressions/expressionChoice';
 import { buildComposerFileReferenceSelection, buildComposerSessionReferenceSelection, buildContributedComposerReferenceSelection,
     buildComposerSkillReferenceSelection, buildComposerVendorPluginReferenceSelection } from '@/sync/domains/input/composerReferenceSelection';
 
@@ -236,6 +238,8 @@ export type ComposerSuggestionApplySelectionArgs = Readonly<{
     onContributedActionSuggestionSelect?: (
         action: PluginContributedActionDescriptor,
     ) => Promise<PluginContributedActionOpenOutcome> | PluginContributedActionOpenOutcome;
+    /** Mounted host callback that attaches an immutable pack expression chosen from `:shortcode:`. */
+    onExpressionAttachment?: ExpressionAttachmentHandler | null;
 }>;
 
 export type ComposerSuggestionKindDefinition = Readonly<{
@@ -1005,6 +1009,22 @@ const COMPOSER_SUGGESTION_KIND_DEFINITIONS = {
                 import('@/components/store/catalog/storeAssetsInstalled'),
             ]);
             return resolveExpressionShortcodeSuggestions(context.query, context.limit, readInstalledAssetPacksSnapshot());
+        },
+        applySelection: async (args) => {
+            const ref = args.suggestion.expressionRef;
+            if (!ref || !args.onExpressionAttachment) return { handled: false };
+            const sticker = args.suggestion.expressionItemType === 'sticker';
+            const typeLabel = sticker
+                ? t('agentInput.expressions.typeSticker')
+                : t('agentInput.expressions.typeEmoji');
+            args.onExpressionAttachment(buildExpressionAttachment(ref, typeLabel), sticker ? 'send' : 'draft');
+            const start = args.activeWord?.offset ?? args.selection.start;
+            const end = args.activeWord?.endOffset ?? args.selection.end;
+            return {
+                handled: true,
+                text: args.inputText.slice(0, start) + args.inputText.slice(end),
+                cursorPosition: start,
+            };
         },
     },
 } as const satisfies Record<ComposerSuggestionKindId, ComposerSuggestionKindDefinition>;

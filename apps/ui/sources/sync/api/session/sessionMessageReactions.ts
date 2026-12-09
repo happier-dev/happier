@@ -1,0 +1,192 @@
+import * as React from 'react';
+import {
+    buildSessionMessageReactionsPathV1,
+    MessageReactionMutationResponseV1Schema,
+    MessageReactionMutationV1Schema,
+    type MessageReactionChangeV1,
+    type MessageReactionV1,
+    type OpenedMessageReactionV1,
+    type ReactionFactV1,
+} from '@happier-dev/protocol/expressions/reactionsV1';
+
+import {
+    openMessageReactions,
+    openReactionWithContentContext,
+    sealReactionWithContentContext,
+} from '@/sync/encryption/messageReactionContent';
+
+const EMPTY_REACTIONS: readonly OpenedMessageReactionV1[] = Object.freeze([]);
+
+type Listener = () => void;
+const reactionsByKey = new Map<string, readonly OpenedMessageReactionV1[]>();
+const listenersByKey = new Map<string, Set<Listener>>();
+
+function reactionStoreKey(sessionId: string, messageId: string): string {
+    return `${sessionId}\u0000${messageId}`;
+}
+
+function notifyKey(key: string): void {
+    const listeners = listenersByKey.get(key);
+    if (!listeners) return;
+    for (const listener of listeners) listener();
+}
+
+export function readSessionMessageReactions(sessionId: string, messageId: string): readonly OpenedMessageReactionV1[] {
+    return reactionsByKey.get(reactionStoreKey(sessionId, messageId)) ?? EMPTY_REACTIONS;
+}
+
+export function setSessionMessageReactions(
+    sessionId: string,
+    messageId: string,
+    reactions: readonly OpenedMessageReactionV1[],
+): void {
+    const key = reactionStoreKey(sessionId, messageId);
+    if (reactions.length === 0) {
+        if (!reactionsByKey.has(key)) return;
+        reactionsByKey.delete(key);
+    } else {
+        reactionsByKey.set(key, reactions);
+    }
+    notifyKey(key);
+}
+
+export function clearSessionMessageReactions(): void {
+    const keys = [...reactionsByKey.keys()];
+    reactionsByKey.clear();
+    for (const key of keys) notifyKey(key);
+}
+
+/** Narrow per-message subscription so reacting on one message never re-renders sibling transcript rows. */
+export function useSessionMessageReactions(sessionId: string, messageId: string): readonly OpenedMessageReactionV1[] {
+    const key = reactionStoreKey(sessionId, messageId);
+    return React.useSyncExternalStore(
+        React.useCallback((listener: Listener) => {
+            let set = listenersByKey.get(key);
+            if (!set) {
+                set = new Set();
+                listenersByKey.set(key, set);
+            }
+            set.add(listener);
+            return () => {
+                set?.delete(listener);
+                if (set && set.size === 0) listenersByKey.delete(key);
+            };
+        }, [key]),
+        () => reactionsByKey.get(key) ?? EMPTY_REACTIONS,
+        () => EMPTY_REACTIONS,
+    );
+}
+
+export type SessionReactionEncryption = Readonly<{
+    sealMessageReaction(
+        targetId: string,
+        actorId: string,
+        reaction: MessageReactionV1,
+    ): Promise<Readonly<{ equalityToken: string; encryptedPayload: { t: 'encrypted'; c: string } | { t: 'plain'; v: MessageReactionV1 } }> | null>;
+    openMessageReaction(fact: ReactionFactV1): Promise<MessageReactionV1 | null>;
+}>;
+
+export type SessionMessageReactionMutationOutcome = Readonly<
+    | {
+        kind: 'succeeded';
+        value: readonly OpenedMessageReactionV1[];
+        wakeStatus?: 'fact_only' | 'queued' | 'removed' | 'already_delivered' | 'delivery_unknown';
+    }
+    | { kind: 'failed'; errorCode: string }
+>;
+
+async function openSessionFacts(
+    messageId: string,
+    facts: readonly ReactionFactV1[],
+    encryption: SessionReactionEncryption | null,
+): Promise<readonly OpenedMessageReactionV1[]> {
+    const target = { targetKind: 'session_message' as const, targetId: messageId };
+    return openMessageReactions(target, facts, (fact) =>
+        encryption ? encryption.openMessageReaction(fact) : openReactionWithContentContext(fact, { mode: 'plain' }, null),
+    );
+}
+
+/** Opens and publishes server-projected reaction facts from a fetched Session messages page. */
+export async function publishSessionMessagePageReactions(
+    sessionId: string,
+    messages: readonly Readonly<{ id: string; reactions?: readonly ReactionFactV1[] }>[],
+    encryption: SessionReactionEncryption | null,
+): Promise<void> {
+    await Promise.all(
+        messages.map(async (message) => {
+            if (!message.reactions || message.reactions.length === 0) return;
+            const opened = await openSessionFacts(message.id, message.reactions, encryption);
+            setSessionMessageReactions(sessionId, message.id, opened);
+        }),
+    );
+}
+
+export type SessionReactionRequest = (path: string, init: RequestInit) => Promise<Response>;
+
+/**
+ * Canonical Session reaction mutation owner: seals the reaction with the Session's own content context,
+ * PUTs `/v1/sessions/:sessionId/messages/:messageId/reactions`, opens settled facts, and updates the per-message store.
+ */
+export async function mutateSessionMessageReaction(input: Readonly<{
+    sessionId: string;
+    messageId: string;
+    actorId: string;
+    encryptionMode: 'plain' | 'e2ee';
+    encryption: SessionReactionEncryption | null;
+    request: SessionReactionRequest;
+    change: MessageReactionChangeV1;
+    signal?: AbortSignal;
+}>): Promise<SessionMessageReactionMutationOutcome> {
+    const { sessionId, messageId, actorId, encryptionMode, encryption, request, change, signal } = input;
+    if (encryptionMode === 'e2ee' && !encryption) {
+        return { kind: 'failed', errorCode: 'session_content_unavailable' };
+    }
+    try {
+        let body: unknown = change;
+        if (change.operation !== 'remove') {
+            const sealed = encryptionMode === 'e2ee'
+                ? await encryption!.sealMessageReaction(messageId, actorId, change.reaction)
+                : await sealReactionWithContentContext({ targetKind: 'session_message', targetId: messageId, actorId }, change.reaction, { mode: 'plain' }, null);
+            if (!sealed) return { kind: 'failed', errorCode: 'session_content_unavailable' };
+            body = {
+                operation: 'add',
+                ...sealed,
+                ...(change.operation === 'replace' ? { replacesEqualityToken: change.replacesEqualityToken } : {}),
+            };
+        }
+        const mutation = MessageReactionMutationV1Schema.safeParse(body);
+        if (!mutation.success) return { kind: 'failed', errorCode: 'invalid_parameters' };
+        const response = await request(buildSessionMessageReactionsPathV1(sessionId, messageId), {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(mutation.data),
+            signal,
+        });
+        let raw: unknown = null;
+        try { raw = await response.json(); } catch { /* Checked by response status below. */ }
+        if (!response.ok) {
+            const code = raw !== null && typeof raw === 'object' && 'error' in raw && typeof (raw as { error: unknown }).error === 'string'
+                ? (raw as { error: string }).error
+                : 'outcome_unknown';
+            return { kind: 'failed', errorCode: code };
+        }
+        const parsed = MessageReactionMutationResponseV1Schema.safeParse(raw);
+        if (!parsed.success) return { kind: 'failed', errorCode: 'outcome_unknown' };
+        const opened = await openSessionFacts(messageId, parsed.data.facts, encryptionMode === 'e2ee' ? encryption : null);
+        setSessionMessageReactions(sessionId, messageId, opened);
+        return {
+            kind: 'succeeded',
+            value: opened,
+            ...(parsed.data.wakeStatus ? { wakeStatus: parsed.data.wakeStatus } : {}),
+        };
+    } catch (error) {
+        return {
+            kind: 'failed',
+            errorCode: signal?.aborted
+                ? 'canceled'
+                : error instanceof Error && 'code' in error && typeof error.code === 'string'
+                    ? error.code
+                    : 'outcome_unknown',
+        };
+    }
+}

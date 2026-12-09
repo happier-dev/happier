@@ -24,6 +24,8 @@ export type PresentationNotice = Readonly<{
     key: string;
     message: string;
     severity: PresentationNoticeSeverity;
+    /** Optional canonical failure/refusal code preserved from the owning mutation or action. */
+    code?: string;
     /**
      * The identity mark of what the notice is about (a Session's avatar, a document's glyph), drawn
      * before the message. Presentation only: the host gives it no behaviour.

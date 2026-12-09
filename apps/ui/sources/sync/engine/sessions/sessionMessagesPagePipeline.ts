@@ -4,6 +4,7 @@ import { fetchSessionMessagesPage } from '@happier-dev/sync-client';
 import type { DecryptOptions } from '@/sync/encryption/encryptor';
 import { createSessionEncryptionUnavailableError } from '@/sync/encryption/sessionEncryptionUnavailableError';
 import { applyTranscriptAccountActorMetadata, qualifyTranscriptAccountActor } from "@happier-dev/session-core/messages";
+import { publishSessionMessagePageReactions, type SessionReactionEncryption } from '@/sync/api/session/sessionMessageReactions';
 import { isLegacyMemoryArtifactTranscriptRow } from './legacyMemoryArtifactTranscriptRows';
 import {
     readStoredSessionMessage,
@@ -694,6 +695,12 @@ export async function runSessionMessagesPagePipeline(params: {
         throw new SessionMessagePageDecryptionError(params.sessionId);
     }
     params.onMessagesPage?.(data);
+    if (data.messages.some((message) => message.reactions && message.reactions.length > 0)) {
+        const reactionEncryption = encryption && typeof (encryption as Partial<SessionReactionEncryption>).openMessageReaction === 'function'
+            ? (encryption as unknown as SessionReactionEncryption)
+            : null;
+        void publishSessionMessagePageReactions(params.sessionId, data.messages, reactionEncryption);
+    }
 
     const appliedMessageIds: string[] = new Array(normalizedMessages.length);
     const appliedSeqs: number[] = [];

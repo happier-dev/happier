@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { buildStoredContentPublicShareUrlV1, generateStoredContentPublicShareMaterialV1,
-  readStoredContentPublicShareSecretV1, StoredContentPublicShareCreateRequestV1Schema,
-  StoredContentPublicShareReadResponseV1Schema } from './storedContentPublicShareV1.js';
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
+import { buildStoredContentPublicShareUrlV1, defaultArtifactPublicShareCommentModeV1,
+  generateStoredContentPublicShareMaterialV1, readStoredContentPublicShareSecretV1,
+  StoredContentPublicShareCreateRequestV1Schema, StoredContentPublicShareReadResponseV1Schema } from './storedContentPublicShareV1.js';
 
 describe('stored-content fragment capabilities', () => {
   it('preserves a self-hosted Home UI path when issuing a signed-in Artifact link', () => {
@@ -41,5 +42,12 @@ describe('stored-content fragment capabilities', () => {
     expect(StoredContentPublicShareReadResponseV1Schema.safeParse(value).success).toBe(true);
     expect(StoredContentPublicShareReadResponseV1Schema.safeParse({...value,subject:{kind:'session',id:'s'}}).success).toBe(false);
     expect(StoredContentPublicShareReadResponseV1Schema.safeParse({...value,encryptionMode:'e2ee'}).success).toBe(false);
+  });
+  it('defaults comments open for every public-link-eligible Artifact kind and off for private-only kinds (r10 OD-A1)', () => {
+    expect(defaultArtifactPublicShareCommentModeV1(DESIGN_PREVIEW_ARTIFACT_KIND_V1)).toBe('open');
+    expect(defaultArtifactPublicShareCommentModeV1(undefined)).toBe('open');
+    expect(defaultArtifactPublicShareCommentModeV1('html')).toBe('open');
+    expect(defaultArtifactPublicShareCommentModeV1('workflow-definition.v1')).toBe('open');
+    expect(defaultArtifactPublicShareCommentModeV1(DESIGN_WORK_ARTIFACT_KIND_V1)).toBe('off');
   });
 });

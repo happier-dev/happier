@@ -1314,8 +1314,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       // Anchored beside its pin, kept inside the canvas; on a phone it is the bottom sheet's body.
       placement={chrome === 'touch' ? 'sheet' : 'anchored'}
       style={chrome === 'touch' ? {} : thread.x < 0 ? { right: 16, top: 16 } : { left: `max(8px, min(${thread.x + 12}px, calc(100% - 388px)))`, top: `max(8px, min(${thread.y}px, calc(100% - 440px)))` }}
-      // A preview-link thread is the guests' conversation; it is moderated, not handed to an agent or resolved.
-      canAskAgent={Boolean(props.onAskAgent && openedThread?.source !== 'link' && (openedThread || (chrome === 'touch' && thread.threadId === null)))}
+      // A preview-link thread is moderated (not resolved); the owner can still privately Ask agent via Side Chat.
+      canAskAgent={Boolean(props.onAskAgent && (openedThread || (chrome === 'touch' && thread.threadId === null)))}
       onReply={(text) => props.onComment?.({ frameId: thread.frameId, nodeId: thread.nodeId }, text, openedThread?.parent ?? null)}
       onAskAgent={async (text) => {
         const threadId = await props.onAskAgent?.({ frameId: thread.frameId, nodeId: thread.nodeId }, text, openedThread?.parent ?? null);

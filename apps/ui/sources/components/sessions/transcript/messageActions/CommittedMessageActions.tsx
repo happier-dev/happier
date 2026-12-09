@@ -27,6 +27,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { RowActionHoverHost } from './rowActionRevealHost';
 import { isTranscriptRowBodyTap, openTranscriptRowTouchActions, toggleTranscriptRowTouchActions, useTranscriptRowNativeTap } from './transcriptRowTouchReveal';
 import { ReadAloudReadinessSubscription } from './ReadAloudReadinessSubscription';
+import { SessionMessageReactionsStrip } from '../reactions/SessionMessageReactionsStrip';
 import { TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS, registerTranscriptMessageCursorActions, type TranscriptMessageCursorAction } from '../messageCursor/transcriptMessageCursorStore';
 
 type Props = Omit<CommittedMessageActionInput, 'openSavePrompt' | 'openSaveDecision'> & Readonly<{
@@ -210,8 +211,9 @@ export function CommittedMessageActions(props: Props) {
     </MessageActionRow>;
     // A Discussion started on this answer (lab T3-D) stays under the answer, ahead of its hover actions.
     const markers = <DiscussionSourceMarkers source={committedMessage} navigate={source.navigate} />;
+    const reactionsStrip = <SessionMessageReactionsStrip sessionId={props.sessionId} serverId={props.serverId ?? source.serverId} messageId={props.message.id} />;
     const contents = <>
-        {props.children(<>{markers}{row}</>)}
+        {props.children(<>{markers}{reactionsStrip}{row}</>)}
         {hasNativeMenu ? <ContextMenu
             open={menuOpen} onOpenChange={setMenuOpen} anchorRef={anchorRef}
             items={items} onSelect={perform} placement="auto" variant="slim" showCategoryTitles={false}

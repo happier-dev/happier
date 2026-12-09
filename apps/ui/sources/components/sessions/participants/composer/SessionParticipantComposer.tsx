@@ -1041,6 +1041,13 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                 statusBadges={statusBadges}
                 attachmentRowItems={attachmentRowItems}
                 onAttachmentsAdded={attachmentsUploadsEnabled ? transferDraftManager.addWebFiles : undefined}
+                onExpressionAttachment={(attachment) => {
+                    const current = readParticipantDocument();
+                    updateParticipantComposerDocument({
+                        ...current,
+                        attachments: [...current.attachments, attachment],
+                    }, true);
+                }}
                 hasSendableAttachments={
                     composerAttachmentViews.some((attachment) => attachment.availability.status === 'ready')
                     || transferDraftManager.hasSendableAttachments

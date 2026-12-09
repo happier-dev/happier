@@ -1,8 +1,10 @@
 /// <reference lib="dom" />
 
 import type { ArtifactReviewAnchorsV1, ArtifactReviewLayerV1, ArtifactReviewPinV1 } from '@happier-dev/plugin-sdk/ui';
-import type { PublicShareReviewOpenV1 } from '@happier-dev/protocol/sharing/public-viewer';
-import type { PublicShareGuestComment, PublicShareReviewClient, PublicShareReviewFailure, PublicShareReviewPin } from './publicShareReviewClient';
+import { formatExpressionFallbackV1, type MessageReactionV1, type PublicShareReviewOpenV1 } from '@happier-dev/protocol/sharing/public-viewer';
+import type { PublicShareGuestComment, PublicShareGuestCommentReaction, PublicShareReviewClient, PublicShareReviewFailure, PublicShareReviewPin } from './publicShareReviewClient';
+
+const GUEST_QUICK_REACTIONS: readonly string[] = ['👍', '❤️', '🎉', '👀'];
 
 const GUEST_NAME_KEY = 'happier.publicShare.guestName';
 const FAILURE_COPY: Readonly<Record<PublicShareReviewFailure, string>> = {
@@ -173,6 +175,43 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             return true;
         });
     }
+    function toggleReaction(comment: PublicShareGuestComment, reaction: MessageReactionV1, existing?: PublicShareGuestCommentReaction) {
+        if (!canPost()) return;
+        void act(async () => {
+            const result = await client.react(
+                comment.id,
+                existing?.mine && existing.viewerToken
+                    ? { operation: 'remove', equalityToken: existing.viewerToken }
+                    : { operation: 'add', reaction },
+            );
+            if (!result.ok) { fail(result.failure); return false; }
+            comments = comments.map(entry => entry.id === comment.id ? { ...entry, reactions: result.value } : entry);
+            return true;
+        });
+    }
+    function reactionBar(comment: PublicShareGuestComment): HTMLElement | null {
+        if (comment.reactions.length === 0 && !canPost()) return null;
+        const bar = element('div', { 'data-comment-reactions': '' });
+        for (const pill of comment.reactions) {
+            const glyph = pill.reaction.kind === 'unicode' ? pill.reaction.emoji : formatExpressionFallbackV1(pill.reaction);
+            const btn = button(`${glyph} ${pill.count}`, () => toggleReaction(comment, pill.reaction, pill), {
+                'data-reaction-pill': pill.key,
+                'aria-pressed': String(pill.mine),
+                ...(canPost() ? {} : { disabled: '' }),
+            });
+            bar.append(btn);
+        }
+        if (canPost()) {
+            for (const emoji of GUEST_QUICK_REACTIONS) {
+                if (comment.reactions.some(pill => pill.reaction.kind === 'unicode' && pill.reaction.emoji === emoji)) continue;
+                bar.append(button(emoji, () => toggleReaction(comment, { kind: 'unicode', emoji }), {
+                    'data-reaction-add': emoji,
+                    'aria-label': `React with ${emoji}`,
+                }));
+            }
+        }
+        return bar;
+    }
     function line(comment: PublicShareGuestComment, root: boolean, now: number): HTMLElement {
         const node = element('div', { 'data-comment': '' });
         const top = element('div', { 'data-comment-head': '' });
@@ -207,6 +246,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             const where = anchors?.describe(comment.opened.pin);
             node.append(element('p', { 'data-comment-where': '' }, where ?? (anchors ? 'On an earlier version' : '')));
         }
+        const reactions = reactionBar(comment);
+        if (reactions) node.append(reactions);
         if (deleting === comment.id) {
             const row = element('div', { 'data-comment-actions': '' });
             row.append(element('span', {}, 'Delete this comment?'), button('Delete', () => {

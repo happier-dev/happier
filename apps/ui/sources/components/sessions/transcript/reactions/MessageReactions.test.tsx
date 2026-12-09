@@ -149,4 +149,71 @@ describe('MessageReactions', () => {
       }),
     ]);
   });
+
+  it('renders an authorized custom-emoji glyph payload when resolved and falls back to label otherwise (E-R-04)', async () => {
+    const { MessageReactions } = await import('./MessageReactions');
+    const screen = await renderScreen(
+      <MessageReactions
+        testID="reactions"
+        messageId="m1"
+        reactions={reactions}
+        viewerAccountId="me"
+        mutate={async () => ({ kind: 'succeeded' })}
+        resolveAssetUri={(reaction) =>
+          reaction.packId === 'team-pack' && reaction.assetId === 'ship'
+            ? 'data:image/png;base64,iVBORw0KGgo='
+            : null
+        }
+      />,
+    );
+    const { messageReactionKey } = await import('./messageReactionSummary');
+    const customPill = pill(
+      screen,
+      messageReactionKey({
+        kind: 'pack_asset',
+        packId: 'team-pack',
+        assetId: 'ship',
+        version: '1',
+        label: 'acme-ship-it',
+      }),
+    );
+    expect(customPill).toBeTruthy();
+    const image = customPill?.findAll(
+      (node) => node.props?.uri === 'data:image/png;base64,iVBORw0KGgo=' || node.props?.source?.uri === 'data:image/png;base64,iVBORw0KGgo=',
+    );
+    expect(image?.length).toBeGreaterThan(0);
+    expect(screen.getTextContent()).not.toContain(':acme-ship-it:');
+  });
+
+  it('passes through distinct typed failure causes and preserves uncertainty instead of collapsing to one generic notice (E-R-05)', async () => {
+    const mutate = vi
+      .fn<
+        (change: unknown) => Promise<{ kind: string; errorCode?: string; message?: string }>
+      >()
+      .mockResolvedValueOnce({ kind: 'failed', errorCode: 'discussion_content_unavailable' })
+      .mockResolvedValueOnce({ kind: 'failed', errorCode: 'outcome_unknown' })
+      .mockResolvedValueOnce({ kind: 'failed', errorCode: 'canceled' });
+    const screen = await renderReactions(mutate);
+    await act(async () => {
+      await pill(screen, 'unicode:🚀')?.props.onPress();
+    });
+    await act(async () => {
+      await pill(screen, 'unicode:🚀')?.props.onPress();
+    });
+    await act(async () => {
+      await pill(screen, 'unicode:🚀')?.props.onPress();
+    });
+    expect(notices).toHaveLength(2);
+    expect(notices[0]).toMatchObject({
+      severity: 'error',
+      code: 'discussion_content_unavailable',
+    });
+    expect(notices[1]).toMatchObject({
+      severity: 'warning',
+      code: 'outcome_unknown',
+    });
+    expect((notices[0] as { message: string }).message).not.toBe(
+      (notices[1] as { message: string }).message,
+    );
+  });
 });

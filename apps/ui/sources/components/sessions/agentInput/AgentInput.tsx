@@ -2741,6 +2741,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 selection: currentInputState.selection,
                 activeWord: activeWordForSelection ?? null,
                 onContributedActionSuggestionSelect: props.onContributedActionSuggestionSelect,
+                onExpressionAttachment: props.onExpressionAttachment,
             }).then((result) => {
                 if (!inputRef.current || !isSelectionCurrent()) return;
                 if (result.handled) {

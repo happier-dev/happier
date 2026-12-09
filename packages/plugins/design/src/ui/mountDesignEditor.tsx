@@ -573,6 +573,29 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   async function askAgent(target: { frameId: string; nodeId: string }, text: string, parent: unknown) {
     if (!input.sessionId && !input.hostApi) return;
+    if (isDesignLinkReviewParent(parent)) {
+      if (root && !input.signal.aborted && input.hostApi) {
+        try {
+          const linkThread = projected?.comments.find(entry => entry.source === 'link' && entry.parent === parent);
+          await openAgent(text.trim() || 'Please look at this guest review comment.', {
+            target: nodeRef(target),
+            untrustedLinkReview: {
+              artifactId: parent.artifactId,
+              shareId: parent.shareId,
+              commentId: parent.commentId,
+              comments: (linkThread?.messages ?? []).map(message => ({
+                id: message.id,
+                author: message.author.name,
+                text: message.text,
+              })),
+            },
+          });
+        } catch (error) {
+          if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'Could not open Side Chat.'));
+        }
+      }
+      return undefined;
+    }
     const created = !parent && text ? await comment(DESIGN_ACTION_IDS.commentsReply, target, text, null, {}) : undefined;
     const committedParent = DiscussionMessageRefV1Schema.safeParse(parent ?? created);
     if (committedParent.success && root && !input.signal.aborted) {

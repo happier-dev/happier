@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { deriveBoxPublicKeyFromSeed, openBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import { encodePlainArtifactStoredContent, sealPublicShareDataKeyV1 } from '@happier-dev/protocol';
 import { decodeBase64, encodeBase64, openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/sharing/public-viewer';
 import { loadPublicShareViewerContent } from './publicShareViewerClient';
@@ -70,7 +71,7 @@ describe('public share guest review client', () => {
         const email = openBoxBundle({ bundle: decodeBase64(body.email.c), recipientSecretKeyOrSeed: ownerSeed });
         expect(email && new TextDecoder().decode(email)).toBe('ada@example.test');
         expect(result).toEqual({ ok: true, value: { id: 'comment-1', replyTo: null, mine: true, createdAt: 1,
-            opened: { name: 'Ada', text: 'Show yearly prices', pin } } });
+            opened: { name: 'Ada', text: 'Show yearly prices', pin }, reactions: [] } });
     });
 
     it.each([['plain', { t: 'plain', v: 'ada@example.test' }], ['hidden', undefined]] as const)(
@@ -130,5 +131,74 @@ describe('public share guest review client', () => {
         expect(reviews.readable).toBe(false);
         expect(await reviews.post({ text: 'Hi', name: 'Ada' })).toEqual({ ok: false, failure: 'invalid' });
         expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('opens reaction facts from list and mutates guest reactions via PUT /comments/:messageId/reactions', async () => {
+        const review = encryptedReview();
+        const commentCipher = encodeBase64(await sealSessionDataKeyBundleV0({ v: 1, parts: [{ t: 'text', text: 'Ship it' }],
+            publicReview: { name: 'Ben' } }, reviewKey));
+        const thumbs = { kind: 'unicode' as const, emoji: '👍' };
+        const ownerToken = deriveMessageReactionEqualityTokenV1({ targetKind: 'discussion_message', targetId: 'c1', actorId: 'owner-1' }, thumbs, reviewKey);
+        const ownerCipher = encodeBase64(await sealSessionDataKeyBundleV0(thumbs, reviewKey));
+        const guestToken = deriveMessageReactionEqualityTokenV1({ targetKind: 'discussion_message', targetId: 'c1', actorId: 'guest-grant-1' }, thumbs, reviewKey);
+        const guestCipher = encodeBase64(await sealSessionDataKeyBundleV0(thumbs, reviewKey));
+        const fetch = vi.fn<BrowserFetch>()
+            .mockResolvedValueOnce(json({
+                ...review,
+                guestActorId: 'guest-grant-1',
+                nextBeforeSeq: null,
+                comments: [{
+                    id: 'c1', content: { t: 'encrypted', c: commentCipher }, mine: false, createdAt: 10,
+                    reactions: [{
+                        targetKind: 'discussion_message', targetId: 'c1', actorId: 'owner-1',
+                        equalityToken: ownerToken, encryptedPayload: { t: 'encrypted', c: ownerCipher },
+                        mine: false,
+                    }],
+                }],
+            }))
+            .mockResolvedValueOnce(json({
+                facts: [
+                    { targetKind: 'discussion_message', targetId: 'c1', actorId: 'owner-1', equalityToken: ownerToken,
+                        encryptedPayload: { t: 'encrypted', c: ownerCipher }, mine: false },
+                    { targetKind: 'discussion_message', targetId: 'c1', actorId: 'guest-grant-1', equalityToken: guestToken,
+                        encryptedPayload: { t: 'encrypted', c: guestCipher }, mine: true },
+                ],
+            }))
+            .mockResolvedValueOnce(json({
+                facts: [
+                    { targetKind: 'discussion_message', targetId: 'c1', actorId: 'owner-1', equalityToken: ownerToken,
+                        encryptedPayload: { t: 'encrypted', c: ownerCipher }, mine: false },
+                ],
+            }));
+        const reviews = client(review, fetch);
+        const listed = await reviews.list();
+        expect(listed.ok).toBe(true);
+        if (!listed.ok) return;
+        expect(listed.value.comments[0]!.reactions).toEqual([
+            { key: 'u:👍', reaction: thumbs, count: 1, mine: false, viewerToken: null },
+        ]);
+
+        const added = await reviews.react('c1', { operation: 'add', reaction: thumbs });
+        expect(added).toEqual({
+            ok: true,
+            value: [{ key: 'u:👍', reaction: thumbs, count: 2, mine: true, viewerToken: guestToken }],
+        });
+        const [putUrl, putInit] = fetch.mock.calls[1]!;
+        expect(String(putUrl)).toBe('https://share.example.test/v1/public-shares/look%20up/comments/c1/reactions?consent=true');
+        expect(putInit?.method).toBe('PUT');
+        expect(putInit?.credentials).toBe('omit');
+        expect(new Headers(putInit?.headers).get(PUBLIC_SHARE_GUEST_SECRET_HEADER)).toBe(guestSecret);
+        const putBody = JSON.parse(String(putInit?.body));
+        expect(putBody.operation).toBe('add');
+        expect(putBody.equalityToken).toBe(guestToken);
+        expect(putBody.encryptedPayload.t).toBe('encrypted');
+
+        const removed = await reviews.react('c1', { operation: 'remove', equalityToken: guestToken });
+        expect(removed).toEqual({
+            ok: true,
+            value: [{ key: 'u:👍', reaction: thumbs, count: 1, mine: false, viewerToken: null }],
+        });
+        const removeBody = JSON.parse(String(fetch.mock.calls[2]![1]?.body));
+        expect(removeBody).toEqual({ operation: 'remove', equalityToken: guestToken });
     });
 });

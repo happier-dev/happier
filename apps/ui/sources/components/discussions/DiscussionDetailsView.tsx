@@ -2135,6 +2135,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                 attachments={attachments} removedAttachments={message.removedAttachments} /> : null}
             {reactionPills.length > 0 ? <View ref={reactorsAnchorRef} collapsable={false}>
                 <MessageReactionPills testID={`session-discussion-reactions-${message.id}`} pills={reactionPills}
+                    accountLifetime={props.accountLifetime}
                     disabled={!reactable || reactionToggle.busy} onToggle={pickReaction} onOpenReactors={(key) => setReactorsTab({ key })} />
             </View> : null}
             {/* Open run belongs to the Run: its header under the asking message carries it, and no reply repeats it

@@ -99,6 +99,65 @@ describe(':shortcode: suggestions', () => {
     expect(unicodeIndex).toBeGreaterThan(0);
     expect(stickerIndex).toBeGreaterThan(unicodeIndex);
   });
+
+  it('preserves the immutable pack/asset/version ref on pack shortcode suggestions and applies it via onExpressionAttachment', async () => {
+    const emojiPack = {
+      packId: 'crew-emoji',
+      title: 'Crew Emoji',
+      pack: {
+        kind: 'asset' as const,
+        itemType: 'emoji' as const,
+        version: '3',
+        items: [{ id: 'shipit', label: 'ship', mediaType: 'image/png' as const, contentBase64: 'Z2lm' }],
+      },
+    };
+    const stickerPack = {
+      packId: 'other-stickers',
+      title: 'Other Stickers',
+      pack: {
+        kind: 'asset' as const,
+        itemType: 'sticker' as const,
+        version: '2',
+        items: [{ id: 'ship-sticker', label: 'ship', mediaType: 'image/png' as const, contentBase64: 'Z2lm' }],
+      },
+    };
+    const rows = resolveExpressionShortcodeSuggestions('ship', 12, [emojiPack, stickerPack]);
+    const customEmoji = rows.find((row) => row.key.includes('crew-emoji'));
+    const customSticker = rows.find((row) => row.key.includes('other-stickers'));
+    expect(customEmoji?.expressionRef).toEqual({
+      kind: 'pack_asset',
+      packId: 'crew-emoji',
+      assetId: 'shipit',
+      version: '3',
+      label: 'ship',
+    });
+    expect(customSticker?.expressionRef).toEqual({
+      kind: 'pack_asset',
+      packId: 'other-stickers',
+      assetId: 'ship-sticker',
+      version: '2',
+      label: 'ship',
+    });
+    const expressionKind = resolveComposerSuggestionKindsForTrigger(DISCUSSION_COMPOSER_SUGGESTION_KINDS, ':')[0]!;
+    expect(expressionKind.applySelection).toBeTypeOf('function');
+    const attached: Array<{ attachment: unknown; delivery: string }> = [];
+    const result = await expressionKind.applySelection!({
+      suggestion: customEmoji!,
+      inputText: 'hello :shi',
+      selection: { start: 10, end: 10 },
+      activeWord: { activeWord: ':shi', word: ':shi', offset: 6, length: 4, endOffset: 10 },
+      onExpressionAttachment: (attachment, delivery) => {
+        attached.push({ attachment, delivery });
+      },
+    });
+    expect(result).toEqual({ handled: true, text: 'hello ', cursorPosition: 6 });
+    expect(attached).toHaveLength(1);
+    expect(attached[0]!.delivery).toBe('draft');
+    expect(attached[0]!.attachment).toMatchObject({
+      attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1,
+      value: { kind: 'pack_asset', packId: 'crew-emoji', assetId: 'shipit', version: '3', label: 'ship' },
+    });
+  });
 });
 
 describe('posted linked GIF projection', () => {

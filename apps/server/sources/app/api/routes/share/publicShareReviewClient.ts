@@ -1,9 +1,10 @@
 /// <reference lib="dom" />
 
 import {
-    decodeBase64, encodeBase64, openPublicShareDataKeyV1, openSessionDataKeyBundleV0, sealBoxBundle, sealSessionDataKeyBundleV0,
-    DiscussionTextMessageContentV1Schema, PublicShareReviewCommentResultV1Schema, PublicShareReviewGuestCommentsV1Schema,
-    PublicShareReviewMutationResultV1Schema, type PublicShareReviewCommentV1, type PublicShareReviewOpenV1,
+    decodeBase64, deriveMessageReactionEqualityTokenV1, encodeBase64, openPublicShareDataKeyV1, openSessionDataKeyBundleV0, sealBoxBundle, sealSessionDataKeyBundleV0,
+    DiscussionTextMessageContentV1Schema, MessageReactionV1Schema, PublicShareReviewCommentResultV1Schema, PublicShareReviewGuestCommentsV1Schema,
+    PublicShareReviewMutationResultV1Schema, PublicShareReviewReactionMutationResponseV1Schema,
+    type MessageReactionV1, type PublicShareReviewCommentReactionV1, type PublicShareReviewCommentV1, type PublicShareReviewOpenV1,
 } from '@happier-dev/protocol/sharing/public-viewer';
 
 export const PUBLIC_SHARE_GUEST_SECRET_HEADER = 'x-public-share-guest-secret';
@@ -28,10 +29,22 @@ export function readPublicShareGuestSecret(storage: GuestStorage | null, lookupI
 }
 
 export type PublicShareReviewPin = Readonly<{ frameId: string; nodeId: string; x: number; y: number }>;
+export type PublicShareGuestCommentReaction = Readonly<{
+    key: string;
+    reaction: MessageReactionV1;
+    count: number;
+    mine: boolean;
+    viewerToken: string | null;
+}>;
+export type PublicShareGuestReactionChange = Readonly<
+    | { operation: 'add'; reaction: MessageReactionV1 }
+    | { operation: 'remove'; equalityToken: string }
+>;
 export type PublicShareGuestComment = Readonly<{
     id: string; replyTo: string | null; mine: boolean; createdAt: number;
     /** Null when this device cannot open the comment (wrong key or a damaged body). */
     opened: Readonly<{ name: string; text: string; pin: PublicShareReviewPin | null }> | null;
+    reactions: readonly PublicShareGuestCommentReaction[];
 }>;
 export type PublicShareReviewFailure = 'comments_disabled' | 'unavailable' | 'network_error' | 'invalid';
 export type PublicShareReviewResult<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; failure: PublicShareReviewFailure }>;
@@ -47,7 +60,12 @@ export type PublicShareReviewClient = Readonly<{
     post(draft: PublicShareCommentDraft): Promise<PublicShareReviewResult<PublicShareGuestComment>>;
     edit(comment: PublicShareGuestComment, text: string): Promise<PublicShareReviewResult<PublicShareGuestComment>>;
     remove(commentId: string): Promise<PublicShareReviewResult<null>>;
+    react(commentId: string, change: PublicShareGuestReactionChange): Promise<PublicShareReviewResult<readonly PublicShareGuestCommentReaction[]>>;
 }>;
+
+function reactionKey(reaction: MessageReactionV1): string {
+    return reaction.kind === 'unicode' ? `u:${reaction.emoji}` : `p:${reaction.packId}:${reaction.version}:${reaction.assetId}`;
+}
 
 /** The guest's comment requests on one admitted link: the same credential-free fetch as the content read, plus the guest secret. */
 export function createPublicShareReviewClient(input: Readonly<{
@@ -55,12 +73,13 @@ export function createPublicShareReviewClient(input: Readonly<{
     review: PublicShareReviewOpenV1; fetch: typeof fetch; randomBytes: (length: number) => Uint8Array;
 }>): PublicShareReviewClient {
     let review = input.review;
+    let guestActorId: string | null = null;
     const key = review.sealedDiscussionKey
         ? openPublicShareDataKeyV1({ encryptedDataKey: review.sealedDiscussionKey, secret: input.fragmentSecret }) : null;
     const readable = input.encrypted ? key !== null : true;
     const base = `/v1/public-shares/${encodeURIComponent(input.lookupId)}/comments`;
 
-    async function request(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, query: Record<string, string>, body?: unknown) {
+    async function request(method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', path: string, query: Record<string, string>, body?: unknown) {
         const url = new URL(path, input.origin);
         if (input.consent) url.searchParams.set('consent', 'true');
         for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value);
@@ -83,6 +102,46 @@ export function createPublicShareReviewClient(input: Readonly<{
                 : 'invalid' as const };
     }
 
+    async function openReactions(messageId: string, rows: readonly PublicShareReviewCommentReactionV1[] | undefined): Promise<readonly PublicShareGuestCommentReaction[]> {
+        if (!rows || rows.length === 0) return [];
+        const groups = new Map<string, { reaction: MessageReactionV1; count: number; mine: boolean; viewerToken: string | null }>();
+        for (const row of rows) {
+            if (row.targetKind !== 'discussion_message' || row.targetId !== messageId) continue;
+            let raw: unknown = null;
+            try {
+                if (row.encryptedPayload.t === 'plain') {
+                    if (input.encrypted) continue;
+                    raw = row.encryptedPayload.v;
+                } else if (key) {
+                    const opened = await openSessionDataKeyBundleV0(decodeBase64(row.encryptedPayload.c), key);
+                    if (opened.status === 'authenticated') raw = opened.value;
+                }
+            } catch { raw = null; }
+            const parsed = MessageReactionV1Schema.safeParse(raw);
+            if (!parsed.success) continue;
+            const expected = deriveMessageReactionEqualityTokenV1(
+                { targetKind: 'discussion_message', targetId: messageId, actorId: row.actorId },
+                parsed.data,
+                key,
+            );
+            if (expected !== row.equalityToken) continue;
+            const k = reactionKey(parsed.data);
+            const existing = groups.get(k);
+            if (existing) {
+                existing.count += 1;
+                if (row.mine) { existing.mine = true; existing.viewerToken = row.equalityToken; }
+            } else {
+                groups.set(k, {
+                    reaction: parsed.data,
+                    count: 1,
+                    mine: row.mine,
+                    viewerToken: row.mine ? row.equalityToken : null,
+                });
+            }
+        }
+        return [...groups.entries()].map(([k, group]) => ({ key: k, ...group }));
+    }
+
     async function open(row: PublicShareReviewCommentV1): Promise<PublicShareGuestComment> {
         let value: unknown = null;
         try {
@@ -95,8 +154,11 @@ export function createPublicShareReviewClient(input: Readonly<{
         const parsed = DiscussionTextMessageContentV1Schema.safeParse(value);
         const display = parsed.success ? parsed.data.publicReview : undefined;
         const text = parsed.success ? parsed.data.parts.flatMap(part => part.t === 'text' ? [part.text] : []).join('') : '';
-        return { id: row.id, replyTo: row.replyTo ?? null, mine: row.mine, createdAt: row.createdAt,
-            opened: display && text ? { name: display.name, text, pin: display.pin ?? null } : null };
+        return {
+            id: row.id, replyTo: row.replyTo ?? null, mine: row.mine, createdAt: row.createdAt,
+            opened: display && text ? { name: display.name, text, pin: display.pin ?? null } : null,
+            reactions: await openReactions(row.id, row.reactions),
+        };
     }
 
     async function content(text: string, name: string, pin: PublicShareReviewPin | null | undefined) {
@@ -120,7 +182,8 @@ export function createPublicShareReviewClient(input: Readonly<{
             if (!response.ok) return response;
             const parsed = PublicShareReviewGuestCommentsV1Schema.safeParse(response.raw);
             if (!parsed.success) return { ok: false, failure: 'invalid' };
-            const { comments, nextBeforeSeq, ...open_ } = parsed.data;
+            const { comments, nextBeforeSeq, guestActorId: actorId, ...open_ } = parsed.data;
+            if (actorId) guestActorId = actorId;
             review = open_;
             return { ok: true, value: { review, comments: await Promise.all(comments.map(open)), nextBeforeSeq } };
         },
@@ -149,6 +212,29 @@ export function createPublicShareReviewClient(input: Readonly<{
             const response = await request('DELETE', `${base}/${encodeURIComponent(commentId)}`, {});
             if (!response.ok) return response;
             return PublicShareReviewMutationResultV1Schema.safeParse(response.raw).success ? { ok: true, value: null } : { ok: false, failure: 'invalid' };
+        },
+        async react(commentId, change) {
+            if (!readable) return { ok: false, failure: 'invalid' };
+            let body: unknown;
+            if (change.operation === 'remove') {
+                body = { operation: 'remove', equalityToken: change.equalityToken };
+            } else {
+                if (!guestActorId) return { ok: false, failure: 'invalid' };
+                const equalityToken = deriveMessageReactionEqualityTokenV1(
+                    { targetKind: 'discussion_message', targetId: commentId, actorId: guestActorId },
+                    change.reaction,
+                    key,
+                );
+                const encryptedPayload = key
+                    ? { t: 'encrypted' as const, c: encodeBase64(await sealSessionDataKeyBundleV0(change.reaction, key)) }
+                    : { t: 'plain' as const, v: change.reaction };
+                body = { operation: 'add', equalityToken, encryptedPayload };
+            }
+            const response = await request('PUT', `${base}/${encodeURIComponent(commentId)}/reactions`, {}, body);
+            if (!response.ok) return response;
+            const parsed = PublicShareReviewReactionMutationResponseV1Schema.safeParse(response.raw);
+            if (!parsed.success) return { ok: false, failure: 'invalid' };
+            return { ok: true, value: await openReactions(commentId, parsed.data.facts) };
         },
     };
 }
