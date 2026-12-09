@@ -176,9 +176,7 @@ function readMetadata(ref: SubagentRefV1): PluginServiceMetadata | null {
   return { ...value, sourceCustody: sourceCustody.data } as PluginServiceMetadata;
 }
 
-function projectSummary(ref: SubagentRefV1): SubagentSummary | null {
-  const metadata = readMetadata(ref);
-  if (!metadata) return null;
+function projectSummaryFromMetadata(ref: SubagentRefV1, metadata: PluginServiceMetadata): SubagentSummary {
   return Object.freeze({
     id: ref.id,
     parentSessionId: ref.parentSessionId,
@@ -188,15 +186,20 @@ function projectSummary(ref: SubagentRefV1): SubagentSummary | null {
   });
 }
 
-function projectOwnedSummary(ref: SubagentRefV1, identity: PluginSubagentHostIdentity): SubagentSummary | null {
+function projectSummary(ref: SubagentRefV1): SubagentSummary | null {
   const metadata = readMetadata(ref);
-  if (!metadata || identityKey(identity) !== identityKey({
+  return metadata ? projectSummaryFromMetadata(ref, metadata) : null;
+}
+
+function projectOwnedSummary(ref: SubagentRefV1, expectedIdentityKey: string): SubagentSummary | null {
+  const metadata = readMetadata(ref);
+  if (!metadata || expectedIdentityKey !== identityKey({
     pluginId: metadata.pluginId,
     contributionId: metadata.contributionId,
     sourceCustody: metadata.sourceCustody,
     parentSessionId: ref.parentSessionId,
   })) return null;
-  return projectSummary(ref);
+  return projectSummaryFromMetadata(ref, metadata);
 }
 
 export function createPluginSubagentsService(params: Readonly<{
@@ -207,6 +210,7 @@ export function createPluginSubagentsService(params: Readonly<{
 }>): PluginSubagentsHostService {
   const state = stateFor(params.store);
   const snapshots = new Map<string, ListSnapshot>();
+  const ownIdentityKey = identityKey(params.identity);
 
   const current = (): boolean => {
     try { return params.isCurrent() === true; } catch { return false; }
@@ -219,9 +223,15 @@ export function createPluginSubagentsService(params: Readonly<{
     if (value !== params.identity.parentSessionId) fail('plugin_subagent_parent_forbidden', 'Subagent parent session is outside this invocation');
     return value;
   };
-  const mirrorSummary = async (summary: PluginSubagentDurableSummary, observationId: string): Promise<SubagentSummary> => {
+  const mirrorSummary = async (
+    summary: PluginSubagentDurableSummary,
+    observationId: string,
+    preloaded?: Readonly<{ byId: ReadonlyMap<string, SubagentRefV1>; complete: boolean }>,
+  ): Promise<SubagentSummary> => {
     // Receipts replay immutable operation results. Their revision is not the current projection.
-    const existing = await params.store.get({ id: summary.id, parentSessionId: summary.parentSessionId });
+    const existing = preloaded
+      ? preloaded.byId.get(summary.id) ?? (preloaded.complete ? null : await params.store.get({ id: summary.id, parentSessionId: summary.parentSessionId }))
+      : await params.store.get({ id: summary.id, parentSessionId: summary.parentSessionId });
     const existingMetadata = existing ? readMetadata(existing) : null;
     if (existingMetadata && Number(existingMetadata.revision) >= Number(summary.revision)) {
       const { revision: _revision, ...receipt } = summary;
@@ -254,12 +264,18 @@ export function createPluginSubagentsService(params: Readonly<{
   };
   const reconcile = async (signal?: AbortSignal): Promise<void> => {
     if (!params.durableCustody) return;
-    const summaries = await params.durableCustody.list({ scope: identityKey(params.identity), signal });
+    const summaries = await params.durableCustody.list({ scope: ownIdentityKey, signal });
     if (signal?.aborted) fail('plugin_operation_aborted');
     assertCurrent();
+    if (summaries.length === 0) return;
     await withWriteLock(state, async () => {
+      const existingRefs = await params.store.list({ parentSessionId: params.identity.parentSessionId, limit: 256 });
+      const preloaded = {
+        byId: new Map(existingRefs.map((ref) => [ref.id, ref] as const)),
+        complete: existingRefs.length < 256,
+      };
       for (const summary of summaries) {
-        await mirrorSummary(summary, summary.id);
+        await mirrorSummary(summary, summary.id, preloaded);
       }
     });
     assertCurrent();
@@ -294,7 +310,7 @@ export function createPluginSubagentsService(params: Readonly<{
         const refs = await params.store.list({ parentSessionId, ...(groupId ? { groupId } : {}), limit: 256 });
         if (query.signal?.aborted) fail('plugin_operation_aborted');
         assertCurrent();
-        const items = refs.map((ref) => projectOwnedSummary(ref, params.identity)).filter((summary): summary is SubagentSummary => summary !== null)
+        const items = refs.map((ref) => projectOwnedSummary(ref, ownIdentityKey)).filter((summary): summary is SubagentSummary => summary !== null)
           .sort((a, b) => a.id.localeCompare(b.id));
         snapshot = Object.freeze({ queryKey, items: Object.freeze(items), offset: 0 });
       }
@@ -319,7 +335,7 @@ export function createPluginSubagentsService(params: Readonly<{
       const ref = await params.store.get({ id, parentSessionId });
       if (options.signal?.aborted) fail('plugin_operation_aborted');
       assertCurrent();
-      return ref ? projectOwnedSummary(ref, params.identity) : null;
+      return ref ? projectOwnedSummary(ref, ownIdentityKey) : null;
     },
     async observe(input: SubagentObservation, options: Readonly<{ signal?: AbortSignal }> = {}) {
       assertCurrent();
@@ -328,7 +344,7 @@ export function createPluginSubagentsService(params: Readonly<{
       const observation = normalizeObservation(input);
       const id = qualifiedId(params.identity, observation.observationId);
       return await withWriteLock(state, async () => {
-        const scope = identityKey(params.identity);
+        const scope = ownIdentityKey;
         const normalizedGroupId = observation.groupId === undefined
           ? undefined
           : params.durableCustody!.normalizeGroupId(observation.groupId);
@@ -373,7 +389,7 @@ export function createPluginSubagentsService(params: Readonly<{
           if (event.kind === 'snapshot') {
             ownedIds.clear();
             for (const ref of event.subagents ?? []) {
-              const item = projectOwnedSummary(ref, params.identity);
+              const item = projectOwnedSummary(ref, ownIdentityKey);
               if (item) ownedIds.add(item.id);
             }
             emit({ kind: 'snapshot' });
@@ -383,7 +399,7 @@ export function createPluginSubagentsService(params: Readonly<{
             if (event.id && ownedIds.delete(event.id)) emit({ kind: 'removed', id: event.id });
             return;
           }
-          const item = event.subagent ? projectOwnedSummary(event.subagent, params.identity) : null;
+          const item = event.subagent ? projectOwnedSummary(event.subagent, ownIdentityKey) : null;
           if (item) {
             ownedIds.add(item.id);
             emit({ kind: 'upserted', item });

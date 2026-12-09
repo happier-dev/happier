@@ -115,8 +115,8 @@ describe('Session-scoped Machine access after a dropped cluster access-loss push
             expect(controlReads).toBe(0);
             // One signal for node B's Pub/Sub subscriber, not its root or Stream reader.
             expect(passes).toHaveLength(1);
-            // One access read per local Session-scoped socket.
-            expect(backstopReads).toBe(sockets.length);
+            // One batched AccessKey read for this account's local Session-scoped sockets.
+            expect(backstopReads).toBe(1);
             const refusalCounter = countAccessKeyReads();
             try {
                 for (const entry of sockets) expect(await callAllowed(entry)).toBe(false);

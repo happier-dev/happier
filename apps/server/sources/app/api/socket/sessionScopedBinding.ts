@@ -13,6 +13,7 @@ import { buildMachineAdmissionFactsSelect, projectActiveMachineAdmissionFromFact
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { warn } from "@/utils/logging/log";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 /** One current exact tuple, with the facts its binding and Machine admission owners reuse. */
 export async function readCurrentSessionScopedMachineAccessFactsInTx(params: Readonly<{
@@ -102,13 +103,16 @@ export async function hasCurrentMachineAccessForSessionInTx(params: Readonly<{
         },
         select: {
             machineId: true,
-            machine: { select: { revokedAt: true, replacedByMachineId: true } },
-            session: { select: { accountId: true } },
+            machine: { select: withMachineContentSelect(buildMachineAdmissionFactsSelect(params.accountId)) },
+            session: { select: { accountId: true, originKind: true, originRunId: true } },
         },
     });
     for (const key of accessKeys) {
         if (key.session.accountId === params.accountId && await readSessionMachineBindingStateInTx(params.tx, {
             accountId: params.accountId, sessionId: params.sessionId, machineId: key.machineId,
+        }, {
+            session: key.session,
+            machine: decodeMachineStoredContent(key.machine),
         }) === "available") return true;
     }
     return false;
@@ -448,15 +452,80 @@ export async function confirmSessionScopedMachineAccess(params: Readonly<{
  * socket that is still admitted, and withdraw any that lost it. Nothing runs on the RPC path.
  */
 export async function reconfirmSessionScopedMachineAccess(sockets: Iterable<Pick<Socket, 'data'>>): Promise<void> {
+    const candidatesByAccount = new Map<string, Array<{
+        socket: Pick<Socket, 'data'>;
+        binding: Readonly<{ sessionId: string; machineId: string }>;
+    }>>();
     for (const socket of [...sockets]) {
         if (withdrawnSessionScopedMachineAccess.has(socket)) continue;
         const accountId = (socket.data as { userId?: unknown } | undefined)?.userId;
         if (typeof accountId !== "string") continue;
+        const binding = readSessionScopedSocketBinding(socket);
+        if (binding?.proof !== "machine-access-key" || !binding.machineId) continue;
+        const list = candidatesByAccount.get(accountId);
+        const entry = { socket, binding: { sessionId: binding.sessionId, machineId: binding.machineId } };
+        if (list) list.push(entry);
+        else candidatesByAccount.set(accountId, [entry]);
+    }
+
+    for (const [accountId, entries] of candidatesByAccount) {
+        const machineIds = [...new Set(entries.map(entry => entry.binding.machineId))];
+        const sessionIds = [...new Set(entries.map(entry => entry.binding.sessionId))];
+        const factsByPair = new Map<string, NonNullable<CurrentSessionScopedMachineAccessFacts>>();
+        let batchLoaded = true;
         try {
-            await confirmSessionScopedMachineAccess({ socket, accountId });
-        } catch (error) {
-            warn({ module: "session-scoped-binding", event: "access_reconfirm_failed", error },
-                "Session-scoped Machine access re-check after Redis resubscription failed; the access stays admitted");
+            for (const machineChunk of portableQueryChunks({ values: machineIds, bindingsPerValue: 1, fixedBindings: 16 })) {
+                for (const sessionChunk of portableQueryChunks({
+                    values: sessionIds,
+                    bindingsPerValue: 1,
+                    fixedBindings: machineChunk.length + 16,
+                })) {
+                    const rows = await db.accessKey.findMany({
+                        where: {
+                            accountId,
+                            machineId: { in: [...machineChunk] },
+                            sessionId: { in: [...sessionChunk] },
+                        },
+                        select: {
+                            machineId: true,
+                            sessionId: true,
+                            machine: { select: withMachineContentSelect(buildMachineAdmissionFactsSelect(accountId)) },
+                            session: { select: { accountId: true, originKind: true, originRunId: true } },
+                        },
+                    });
+                    for (const row of rows) {
+                        factsByPair.set(JSON.stringify([row.machineId, row.sessionId]), {
+                            session: row.session,
+                            machine: decodeMachineStoredContent(row.machine),
+                        });
+                    }
+                }
+            }
+        } catch {
+            batchLoaded = false;
+        }
+
+        for (const { socket, binding } of entries) {
+            if (withdrawnSessionScopedMachineAccess.has(socket)) continue;
+            try {
+                if (batchLoaded) {
+                    const currentFacts = factsByPair.get(JSON.stringify([binding.machineId, binding.sessionId])) ?? null;
+                    if (!await hasCurrentSessionScopedMachineAccessInTx({
+                        tx: db,
+                        accountId,
+                        sessionId: binding.sessionId,
+                        machineId: binding.machineId,
+                        currentFacts,
+                    })) {
+                        withdrawnSessionScopedMachineAccess.add(socket);
+                    }
+                } else {
+                    await confirmSessionScopedMachineAccess({ socket, accountId });
+                }
+            } catch (error) {
+                warn({ module: "session-scoped-binding", event: "access_reconfirm_failed", error },
+                    "Session-scoped Machine access re-check after Redis resubscription failed; the access stays admitted");
+            }
         }
     }
 }

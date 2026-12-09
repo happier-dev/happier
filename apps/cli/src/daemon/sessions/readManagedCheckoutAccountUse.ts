@@ -41,6 +41,8 @@ async function readExactCheckoutUse(input: Readonly<{
   }
 }
 
+const READ_MANAGED_ID_CONCURRENCY = 8;
+
 async function readCompleteAccountUse(input: Readonly<{
   machineId: string;
   readManagedId?: (sessionId: string) => Promise<string | null>;
@@ -53,11 +55,28 @@ async function readCompleteAccountUse(input: Readonly<{
     for (;;) {
       const page = await input.fetchPage(cursor);
       if (page.membershipUnavailableReason) return null;
+      const toProbe: string[] = [];
       for (const session of page.sessions) {
         if (!session.computerMachineBinding) uses.push({ id: session.id, managedId: null });
         else if (session.computerMachineBinding.machineId === input.machineId) {
-          uses.push({ id: session.id, managedId: input.readManagedId ? await input.readManagedId(session.id) : null });
+          if (input.readManagedId) toProbe.push(session.id);
+          else uses.push({ id: session.id, managedId: null });
         }
+      }
+      if (toProbe.length > 0 && input.readManagedId) {
+        const readManagedId = input.readManagedId;
+        const resolved = new Array<ActiveSessionUse>(toProbe.length);
+        let nextIndex = 0;
+        const workerCount = Math.min(READ_MANAGED_ID_CONCURRENCY, toProbe.length);
+        await Promise.all(Array.from({ length: workerCount }, async () => {
+          for (;;) {
+            const index = nextIndex++;
+            if (index >= toProbe.length) return;
+            const id = toProbe[index]!;
+            resolved[index] = { id, managedId: await readManagedId(id) };
+          }
+        }));
+        uses.push(...resolved);
       }
       if (!page.hasNext) return uses;
       if (!page.nextCursor || seen.has(page.nextCursor)) return null;

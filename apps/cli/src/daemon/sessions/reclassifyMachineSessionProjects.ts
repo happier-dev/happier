@@ -13,6 +13,21 @@ import type { ProjectAccountRowsSnapshotListener } from '@/workspaces/projectAcc
 type CensusSnapshot = Readonly<{ scopeKey: string; workspaceRefs: readonly WorkspaceRefV1[] }>;
 export type MachineSessionCandidatePage = Readonly<{ sessions: readonly RawSessionRecord[]; hasNext: boolean; nextCursor: string | null }>;
 
+const RECLASSIFY_WRITE_CONCURRENCY = 8;
+
+async function runBounded<T>(items: readonly T[], concurrency: number, work: (item: T) => Promise<void>): Promise<void> {
+  if (items.length === 0) return;
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, items.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    for (;;) {
+      const index = nextIndex++;
+      if (index >= items.length) return;
+      await work(items[index]!);
+    }
+  }));
+}
+
 /**
  * When this Machine's accepted checkouts change (a folder opened as a Project, or a checkout forgotten),
  * the daemon reclassifies the Sessions it owns on this Machine at once instead of at their next start.
@@ -41,30 +56,37 @@ export function createMachineSessionProjectReclassification(input: Readonly<{
     const arrived = [...after].some(([key, ref]) => before.get(key)?.rootPath !== ref.rootPath);
     const retired = [...before].filter(([key, ref]) => after.get(key)?.rootPath !== ref.rootPath).map(([, ref]) => ref);
     if (!arrived && retired.length === 0) return;
-    const serverId = await input.resolveHomeServerId();
+    const [serverId, currentness] = await Promise.all([
+      input.resolveHomeServerId(),
+      fetchAccountEncryptionCurrentness({ credentials: input.credentials, token: input.credentials.token }),
+    ]);
     if (!serverId) return;
-    const currentness = await fetchAccountEncryptionCurrentness({ credentials: input.credentials, token: input.credentials.token });
     const refs = next.workspaceRefs;
     const retiredIds = new Set(retired.map(ref => ref.id));
     const failures: unknown[] = [];
     const visit = async (projectKeys: NonNullable<SessionListQueryV1['projectKeys']>, apply: (row: RawSessionRecord, metadata: Record<string, unknown>) => Promise<void>) => {
-      for (const storage of ['active', 'archived'] as const) {
+      await Promise.all((['active', 'archived'] as const).map(async (storage) => {
         let cursor: string | undefined;
         do {
           input.signal?.throwIfAborted();
           const page = await readCandidates({ v: 1, storage, includeInactive: true, scope: 'all_accessible', attention: 'any',
             audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, projectKeys, includeAttention: false, ...(cursor ? { cursor } : {}) }, input.signal);
+          const eligible: Array<Readonly<{ row: RawSessionRecord; metadata: Record<string, unknown> }>> = [];
           for (const row of page.sessions) {
             if (readSessionAccessProjectionRoleV1(row) !== 'owner') continue;
             const metadata = tryDecryptSessionOwnerMetadataView({ credentials: input.credentials,
               accountEncryptionMode: currentness.mode, rawSession: row });
             if (!metadata || metadata.machineId !== input.machineId) continue;
-            // One Session losing its CAS (changed checkout, lost authority) must not strand the others.
-            try { await apply(row, metadata); } catch (error) { failures.push(error); }
+            eligible.push({ row, metadata });
           }
+          // One Session losing its CAS (changed checkout, lost authority) must not strand the others.
+          await runBounded(eligible, RECLASSIFY_WRITE_CONCURRENCY, async ({ row, metadata }) => {
+            input.signal?.throwIfAborted();
+            try { await apply(row, metadata); } catch (error) { failures.push(error); }
+          });
           cursor = page.hasNext && page.nextCursor ? page.nextCursor : undefined;
         } while (cursor);
-      }
+      }));
     };
     const publish = { credentials: input.credentials, serverId, workspaceRefs: refs, accountEncryptionCurrentness: currentness,
       currentness: { ...(input.signal ? { signal: input.signal } : {}) } };

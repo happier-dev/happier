@@ -40,6 +40,27 @@ function failure(ruleId: string, result: ActionExecuteResult): SessionCoordinato
         : ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success ? 'approval_required' : 'invalid_response' };
 }
 
+const COORDINATOR_RULE_MUTATION_CONCURRENCY = 8;
+
+async function mapBounded<T, R>(
+    items: readonly T[],
+    concurrency: number,
+    work: (item: T) => Promise<R>,
+): Promise<R[]> {
+    if (items.length === 0) return [];
+    const results = new Array<R>(items.length);
+    let nextIndex = 0;
+    const workerCount = Math.min(concurrency, items.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+        for (;;) {
+            const index = nextIndex++;
+            if (index >= items.length) return;
+            results[index] = await work(items[index]!);
+        }
+    }));
+    return results;
+}
+
 export const sessionCoordinatorActions = {
     enable(sessionId: string, options: Omit<SessionCoordinatorEnableInputV1, 'sessionId'>, scope?: SessionScope): Promise<ActionExecuteResult> {
         const address = addressFor(sessionId, scope);
@@ -60,32 +81,48 @@ export const sessionCoordinatorActions = {
             errorCode: failure('', result).errorCode, result };
         const plan = planSessionCoordinatorRuleRemoval(address, snapshot.data);
         if (plan.status === 'unavailable') return { status: 'unavailable', coverage: plan.coverage, undo, failures };
-        for (const previous of plan.rules) {
+        const outcomes = await mapBounded(plan.rules, COORDINATOR_RULE_MUTATION_CONCURRENCY, async (previous) => {
             const input = { receiver: previous.receiver,
                 source: { kind: 'rule' as const, ruleId: previous.ruleId }, expectedVersion: previous.version };
             const removal = await dispatch(address, 'follow.remove', input);
             try {
                 const parsed = parseSessionFollowActionResponse('follow.remove', input, removal.ok ? removal.result : undefined);
                 if (!('version' in parsed)) throw new Error('invalid_response');
-                if (parsed.changed) removed.push({ previous, expectedVersion: parsed.version });
-            } catch { failures.push(failure(previous.ruleId, removal)); }
+                return { ok: true as const, removed: parsed.changed ? { previous, expectedVersion: parsed.version } : null };
+            } catch {
+                return { ok: false as const, failure: failure(previous.ruleId, removal) };
+            }
+        });
+        for (const outcome of outcomes) {
+            if (outcome.ok) {
+                if (outcome.removed) removed.push(outcome.removed);
+            } else {
+                failures.push(outcome.failure);
+            }
         }
         return { status: failures.length ? 'partial' : 'stopped', coverage: 'complete', undo, failures };
     },
 
     async undoStop(undo: SessionCoordinatorUndo): Promise<SessionCoordinatorRestoreResult> {
         if (!undo.address) return { status: 'unavailable', restoredRuleIds: [], failures: [] };
+        const address = undo.address;
         const restoredRuleIds: string[] = [];
         const failures: SessionCoordinatorControlFailure[] = [];
-        for (const removed of undo.removed) {
+        const outcomes = await mapBounded(undo.removed, COORDINATOR_RULE_MUTATION_CONCURRENCY, async (removed) => {
             const input = createSessionCoordinatorRestoreInput(removed);
-            const result = await dispatch(undo.address, 'follow.set', input);
+            const result = await dispatch(address, 'follow.set', input);
             try {
                 // The shared consumer checks identity, receiver, CAS and definition, not just the DTO shape.
                 const restored = parseSessionFollowActionResponse('follow.set', input, result.ok ? result.result : undefined);
                 if (!('rule' in restored)) throw new Error('invalid_response');
-                restoredRuleIds.push(restored.rule.ruleId);
-            } catch { failures.push(failure(removed.previous.ruleId, result)); }
+                return { ok: true as const, ruleId: restored.rule.ruleId };
+            } catch {
+                return { ok: false as const, failure: failure(removed.previous.ruleId, result) };
+            }
+        });
+        for (const outcome of outcomes) {
+            if (outcome.ok) restoredRuleIds.push(outcome.ruleId);
+            else failures.push(outcome.failure);
         }
         return { status: failures.length ? 'partial' : 'restored', restoredRuleIds, failures };
     },

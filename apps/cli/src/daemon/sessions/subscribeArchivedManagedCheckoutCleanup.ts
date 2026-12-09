@@ -2,6 +2,21 @@ import type { ApiMachineClient } from '@/api/apiMachine';
 import { logger } from '@/ui/logger';
 import { createManagedCheckoutAccountUsePass, type ManagedCheckoutAccountUsePass } from './readManagedCheckoutAccountUse';
 
+const CLEANUP_CONCURRENCY = 8;
+
+async function runBounded<T>(items: readonly T[], concurrency: number, work: (item: T, index: number) => Promise<void>): Promise<void> {
+  if (items.length === 0) return;
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, items.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    for (;;) {
+      const index = nextIndex++;
+      if (index >= items.length) return;
+      await work(items[index]!, index);
+    }
+  }));
+}
+
 /** Archive updates wake cleanup; retained directory and requester custody IDs repair missed hints on reconnect. */
 export function subscribeArchivedManagedCheckoutCleanup(input: Readonly<{
   onSessionArchivedStateChange: ApiMachineClient['onSessionArchivedStateChange'];
@@ -18,23 +33,29 @@ export function subscribeArchivedManagedCheckoutCleanup(input: Readonly<{
   });
   return {
     async reconcile(signal) {
-      const retainedSessionIds = await input.listRetainedSessionIds();
-      let requesterSessionIds: readonly string[] = [];
-      try {
-        const discovered = await input.listRequesterSessionIds();
-        if (discovered) requesterSessionIds = discovered;
-        else logger.warn('[DAEMON RUN] Archived managed checkout requester custody discovery unavailable');
-      } catch (error) {
-        logger.warn('[DAEMON RUN] Archived managed checkout requester custody discovery unavailable', error);
-      }
-      const failedSessionIds: string[] = [];
+      const [retainedSessionIds, requesterSessionIds] = await Promise.all([
+        input.listRetainedSessionIds(),
+        (async (): Promise<readonly string[]> => {
+          try {
+            const discovered = await input.listRequesterSessionIds();
+            if (discovered) return discovered;
+            logger.warn('[DAEMON RUN] Archived managed checkout requester custody discovery unavailable');
+            return [];
+          } catch (error) {
+            logger.warn('[DAEMON RUN] Archived managed checkout requester custody discovery unavailable', error);
+            return [];
+          }
+        })(),
+      ]);
+      const sessionIds = [...new Set([...retainedSessionIds, ...requesterSessionIds])];
+      const failedByIndex = new Array<string | undefined>(sessionIds.length);
       const pass = createManagedCheckoutAccountUsePass();
-      for (const sessionId of new Set([...retainedSessionIds, ...requesterSessionIds])) {
+      await runBounded(sessionIds, CLEANUP_CONCURRENCY, async (sessionId, index) => {
         signal?.throwIfAborted();
         try { await input.cleanup(sessionId, pass); }
-        catch { failedSessionIds.push(sessionId); }
-      }
-      return { failedSessionIds };
+        catch { failedByIndex[index] = sessionId; }
+      });
+      return { failedSessionIds: failedByIndex.filter((id): id is string => id !== undefined) };
     },
     dispose: unsubscribe,
   };
@@ -51,13 +72,13 @@ export function createArchivedManagedCheckoutExitRetry(cleanup: (sessionId: stri
     async onSessionExit() {
       const candidates = [...pending];
       pending.clear();
-      for (const sessionId of candidates) {
+      await runBounded(candidates, CLEANUP_CONCURRENCY, async (sessionId) => {
         try { await cleanup(sessionId); }
         catch (error) {
           pending.add(sessionId);
           logger.warn('[DAEMON RUN] Archived managed checkout exit retry failed', { sessionId, error });
         }
-      }
+      });
     },
   };
 }

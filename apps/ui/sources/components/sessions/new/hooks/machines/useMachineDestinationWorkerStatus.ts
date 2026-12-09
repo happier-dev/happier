@@ -43,73 +43,108 @@ export function useMachineDestinationWorkerStatus(params: Readonly<{
     const scope = binding?.isCurrent() ? binding.scope : null;
     const machines = params.groups.flatMap(group => request && group.serverId === request.workspace.serverId
         && !group.loading && !group.signedOut && !group.error ? group.machines : []);
-    const machineIds = new Set(machines.map(machine => machine.id));
-    const controllerIds = new Set(purpose === 'finite'
-        ? params.managedMachines?.filter(managed => managed.enrolledMachineId
-            && machineIds.has(managed.enrolledMachineId) && managed.wakeOnAcceptedMessage)
-            .flatMap(managed => managed.controller ? [managed.controller.machineId] : []) : []);
+    const machinesById = new Map<string, WorkerStatusMachine>();
+    for (const machine of machines) machinesById.set(machine.id, machine);
+    const controllerIds = new Set<string>();
+    if (purpose === 'finite' && params.managedMachines) {
+        for (const managed of params.managedMachines) {
+            if (managed.enrolledMachineId && machinesById.has(managed.enrolledMachineId)
+                && managed.wakeOnAcceptedMessage && managed.controller) {
+                controllerIds.add(managed.controller.machineId);
+            }
+        }
+    }
     const controllers = useMachineListForServer(request?.workspace.serverId ?? '', purpose === 'finite' && controllerIds.size > 0);
-    const presenceMachines = new Map<string, MachineDisplayRenderable>([
-        ...machines.map(machine => [machine.id, machine] as const),
-        ...(controllers ?? []).filter(machine => controllerIds.has(machine.id)).map(machine => [machine.id, machine] as const),
-    ]);
-    const presenceIdsKey = JSON.stringify([...presenceMachines.keys()].sort());
+    const controllersById = new Map<string, Machine>();
+    if (controllers) {
+        for (const controller of controllers) {
+            if (controllerIds.has(controller.id)) controllersById.set(controller.id, controller);
+        }
+    }
+    const presenceMachines = new Map<string, MachineDisplayRenderable>();
+    for (const [id, machine] of machinesById) presenceMachines.set(id, machine);
+    for (const [id, controller] of controllersById) presenceMachines.set(id, controller);
+    const presenceIds = [...presenceMachines.keys()].sort();
+    const presenceIdsKey = presenceIds.join('\u0000');
+    const presenceIdSetRef = React.useRef<ReadonlySet<string>>(new Set());
+    presenceIdSetRef.current = new Set(presenceIds);
     const subscribePresence = React.useCallback((listener: () => void) => {
-        if (!scope || presenceIdsKey === '[]') return () => {};
-        const ids = new Set(JSON.parse(presenceIdsKey) as string[]);
+        if (!scope || presenceIdsKey.length === 0) return () => {};
+        const ids = presenceIdSetRef.current;
         return subscribeMachineRequestReachability(change => {
             if (change && (change.scope.serverId !== scope.serverId || change.scope.accountId !== scope.accountId
                 || change.machineIds && !change.machineIds.some(id => ids.has(id)))) return;
             listener();
         });
     }, [scope, presenceIdsKey]);
-    const readPresence = () => JSON.stringify([...presenceMachines].map(([id, machine]) => [id,
-        resolveMachinePickerPresence(machine, undefined, scope).selectable]));
+    const readPresence = () => {
+        let signature = '';
+        for (const [id, machine] of presenceMachines) {
+            signature += `${id}:${resolveMachinePickerPresence(machine, undefined, scope).selectable ? '1' : '0'}|`;
+        }
+        return signature;
+    };
     // Request observations are qualified by this demand. A global revision is
     // not a change to any candidate's admission facts.
     React.useSyncExternalStore(subscribePresence, readPresence, readPresence);
     const wakes = new Map<string, 'asleep' | 'starting'>();
-    if (purpose === 'finite' && binding?.isCurrent()) {
-        for (const managed of params.managedMachines ?? []) {
+    if (purpose === 'finite' && binding?.isCurrent() && params.managedMachines) {
+        for (const managed of params.managedMachines) {
             const controllerPair = managed.controller;
             if (!controllerPair || !managed.enrolledMachineId || !managed.wakeOnAcceptedMessage) continue;
-            const guest = machines.find(machine => machine.id === managed.enrolledMachineId);
+            const guest = machinesById.get(managed.enrolledMachineId);
             if (!guest || resolveMachinePickerPresence(guest, undefined, scope).selectable) continue;
-            const controller = controllers?.find(machine => machine.id === controllerPair.machineId
-                && machine.installationId === controllerPair.installationId && !machine.revokedAt && !machine.replacedByMachineId
-                && resolveMachinePickerPresence(machine, undefined, scope).selectable
-                && (machine.isShared !== true || machine.access?.role === 'manage' && machine.access.accessState === 'ready'));
+            const candidateController = controllersById.get(controllerPair.machineId);
+            const controller = candidateController
+                && candidateController.installationId === controllerPair.installationId
+                && !candidateController.revokedAt && !candidateController.replacedByMachineId
+                && resolveMachinePickerPresence(candidateController, undefined, scope).selectable
+                && (candidateController.isShared !== true
+                    || candidateController.access?.role === 'manage' && candidateController.access.accessState === 'ready')
+                ? candidateController
+                : undefined;
             const state = controller && resolveManagedMachineWakeStateV1(managed, managed.enrolledMachineId);
             if (state) wakes.set(managed.enrolledMachineId, state);
         }
     }
     // A Machine the person doesn't own is never status-read in the background: its status route is
     // custodian-only, and the Move or Run's own admission and review decide at the point of effect.
-    const candidates = new Map(machines.filter(machine => machine.isShared !== true
-        && resolveMachinePickerPresence(machine, undefined, scope).selectable)
-        .map(machine => [machine.id, machine] as const));
+    const candidates = new Map<string, WorkerStatusMachine>();
+    for (const [id, machine] of machinesById) {
+        if (machine.isShared !== true && resolveMachinePickerPresence(machine, undefined, scope).selectable) {
+            candidates.set(id, machine);
+        }
+    }
     const candidateIds = [...candidates.keys()].sort();
-    const candidateHints = new Map(candidateIds.map(id => {
-        const machine = candidates.get(id)!;
-        // These are admitted producer revisions/access hints, not load or
-        // eligibility. Heartbeat activeAt never causes another status demand.
-        return [id, [machine.metadataVersion, machine.daemonStateVersion ?? null,
-            machine.operationProtocolCapabilitiesRevision ?? null, machine.isShared ?? false,
-            machine.access ?? null, machine.availability ?? null]] as const;
-    }));
-    const candidateIdsKey = JSON.stringify(candidateIds);
+    const candidateIdsKey = candidateIds.length === 0 ? '[]' : JSON.stringify(candidateIds);
+    const candidateIdsRef = React.useRef<readonly string[]>(candidateIds);
+    candidateIdsRef.current = candidateIds;
     const hasRequest = Boolean(request);
     const subscribeOperations = React.useCallback((listener: () => void) => scope && hasRequest
-        ? actionOperationStore.subscribeWorkerStatus(scope, JSON.parse(candidateIdsKey) as string[], listener) : () => {},
+        ? actionOperationStore.subscribeWorkerStatus(scope, candidateIdsRef.current, listener) : () => {},
     [scope, hasRequest, candidateIdsKey]);
     const readOperationRevision = () => scope
         ? candidateIds.reduce((sum, id) => sum + actionOperationStore.readWorkerStatusRevision(scope, id), 0) : 0;
     React.useSyncExternalStore(subscribeOperations, readOperationRevision, readOperationRevision);
     const copyRevisions = useProjectWorkerCopyStatusRevisions(scope, request?.workspace.refId ?? null, candidateIdsKey);
-    const demandKeys = new Map(candidateIds.map(id => [id, JSON.stringify([purpose, request ?? null,
-        binding ? [binding.serverId, binding.accountId, binding.revision] : null,
-        candidateHints.get(id), scope ? actionOperationStore.readWorkerStatusRevision(scope, id) : 0, copyRevisions.get(id) ?? 0])]));
-    const demandKey = JSON.stringify([...demandKeys]);
+    const demandPrefix = JSON.stringify([purpose, request ?? null,
+        binding ? [binding.serverId, binding.accountId, binding.revision] : null]);
+    const demandKeys = new Map<string, string>();
+    const demandKeyParts: string[] = [];
+    for (const id of candidateIds) {
+        const machine = candidates.get(id)!;
+        // These are admitted producer revisions/access hints, not load or
+        // eligibility. Heartbeat activeAt never causes another status demand.
+        const key = `${demandPrefix}|${JSON.stringify([
+            machine.metadataVersion, machine.daemonStateVersion ?? null,
+            machine.operationProtocolCapabilitiesRevision ?? null, machine.isShared ?? false,
+            machine.access ?? null, machine.availability ?? null,
+            scope ? actionOperationStore.readWorkerStatusRevision(scope, id) : 0, copyRevisions.get(id) ?? 0,
+        ])}`;
+        demandKeys.set(id, key);
+        demandKeyParts.push(`${id}=${key}`);
+    }
+    const demandKey = demandKeyParts.join('\u0000');
     const [projection, setProjection] = React.useState<ReadonlyMap<string, WorkerStatusProjection>>(() => new Map());
     const requests = React.useRef(new Map<string, { demandKey: string; cancel: () => void }>());
 

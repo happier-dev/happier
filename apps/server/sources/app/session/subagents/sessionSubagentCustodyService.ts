@@ -23,18 +23,32 @@ export type MutateSessionSubagentCustodyResult =
     | { ok: true; replayed: boolean; record: SessionSubagentCustodyRecordV1 }
     | { ok: false; error: 'invalid-params' | 'session-not-found' | 'source-retired' | 'idempotency-conflict' | 'capacity-exceeded' | 'cas-conflict' | 'terminal-regression' | 'internal'; code?: EncryptionPolicyRejectionCode };
 
-type CustodyRow = Readonly<{
-    id: string;
+type CustodyPublicRow = Readonly<{
     subagentId: string;
-    custodyKey: string;
     groupId: string | null;
     status: string;
     revision: number;
-    content: unknown;
-    createdAt: Date;
     updatedAt: Date;
-    terminalAt: Date | null;
 }>;
+
+const CUSTODY_PUBLIC_SELECT = {
+    subagentId: true,
+    groupId: true,
+    status: true,
+    revision: true,
+    updatedAt: true,
+} as const;
+
+const RECEIPT_SELECT = {
+    id: true,
+    expiresAt: true,
+    requestDigest: true,
+    resultSubagentId: true,
+    resultGroupId: true,
+    resultStatus: true,
+    resultRevision: true,
+    resultUpdatedAt: true,
+} as const;
 
 export type ListSessionSubagentCustodyResult =
     | { ok: true; records: SessionSubagentCustodyRecordV1[] }
@@ -55,7 +69,7 @@ type ReceiptRow = Readonly<{
     resultUpdatedAt: Date;
 }>;
 
-function toPublicRecord(row: CustodyRow): SessionSubagentCustodyRecordV1 | null {
+function toPublicRecord(row: CustodyPublicRow): SessionSubagentCustodyRecordV1 | null {
     const parsed = SessionSubagentCustodyRecordV1Schema.safeParse({
         subagentId: row.subagentId,
         groupId: row.groupId,
@@ -68,16 +82,11 @@ function toPublicRecord(row: CustodyRow): SessionSubagentCustodyRecordV1 | null 
 
 function receiptRecord(row: ReceiptRow): SessionSubagentCustodyRecordV1 | null {
     return toPublicRecord({
-        id: '',
         subagentId: row.resultSubagentId,
-        custodyKey: '',
         groupId: row.resultGroupId,
         status: row.resultStatus,
         revision: row.resultRevision,
-        content: null,
-        createdAt: row.resultUpdatedAt,
         updatedAt: row.resultUpdatedAt,
-        terminalAt: null,
     });
 }
 
@@ -192,7 +201,6 @@ async function mutateInTx(params: Readonly<{
     const rejectionCode = storagePolicyRejection({ encryptionMode: session.encryptionMode, content: request.content });
     if (rejectionCode) return { ok: false, error: 'invalid-params', code: rejectionCode };
 
-    await pruneExpiredReceipts(tx, { accountId: actorUserId, sessionId, now });
     const receiptKey = {
         accountId: actorUserId,
         sessionId,
@@ -201,21 +209,20 @@ async function mutateInTx(params: Readonly<{
     };
     let existingReceipt = await tx.sessionSubagentCustodyReceipt.findUnique({
         where: { accountId_sessionId_custodyKey_operationId: receiptKey },
+        select: RECEIPT_SELECT,
     }) as ReceiptRow | null;
-    if (existingReceipt && existingReceipt.expiresAt <= now) {
-        await tx.sessionSubagentCustodyReceipt.deleteMany({ where: { id: existingReceipt.id, expiresAt: { lte: now } } });
-        existingReceipt = null;
-    }
-    if (existingReceipt) {
+    if (existingReceipt && existingReceipt.expiresAt > now) {
         if (existingReceipt.requestDigest !== digest) return { ok: false, error: 'idempotency-conflict' };
         const record = receiptRecord(existingReceipt);
         return record ? { ok: true, replayed: true, record } : { ok: false, error: 'internal' };
     }
+    if (existingReceipt) {
+        await tx.sessionSubagentCustodyReceipt.deleteMany({ where: { id: existingReceipt.id, expiresAt: { lte: now } } });
+        existingReceipt = null;
+    }
+    await pruneExpiredReceipts(tx, { accountId: actorUserId, sessionId, now });
 
-    const receiptCount = await tx.sessionSubagentCustodyReceipt.count({
-        where: { accountId: actorUserId, sessionId, custodyKey: request.custodyKey, expiresAt: { gt: now } },
-    });
-    if (receiptCount >= MAX_SESSION_SUBAGENT_CUSTODY_RECEIPTS) return { ok: false, error: 'capacity-exceeded' };
+    // The session-wide receipt count upper-bounds every per-custodyKey subset against the same limit.
     const aggregateReceiptCount = await tx.sessionSubagentCustodyReceipt.count({
         where: { accountId: actorUserId, sessionId, expiresAt: { gt: now } },
     });
@@ -229,15 +236,13 @@ async function mutateInTx(params: Readonly<{
     };
     const existing = await tx.sessionSubagentCustody.findUnique({
         where: { accountId_sessionId_custodyKey_subagentKey: recordKey },
-    }) as CustodyRow | null;
+        select: { status: true, revision: true, terminalAt: true },
+    });
 
-    let stored: CustodyRow;
+    let stored: CustodyPublicRow;
     if (!existing) {
         if (request.expectedRevision !== null) return { ok: false, error: 'cas-conflict' };
-        const recordCount = await tx.sessionSubagentCustody.count({
-            where: { accountId: actorUserId, sessionId, custodyKey: request.custodyKey },
-        });
-        if (recordCount >= MAX_SESSION_SUBAGENT_CUSTODY_RECORDS) return { ok: false, error: 'capacity-exceeded' };
+        // The session-wide record count upper-bounds every per-custodyKey subset against the same limit.
         const aggregateRecordCount = await tx.sessionSubagentCustody.count({
             where: { accountId: actorUserId, sessionId },
         });
@@ -256,7 +261,8 @@ async function mutateInTx(params: Readonly<{
                 content: request.content,
                 terminalAt: ['completed', 'failed', 'aborted'].includes(request.status) ? now : null,
             },
-        }) as CustodyRow;
+            select: CUSTODY_PUBLIC_SELECT,
+        });
     } else {
         if (request.expectedRevision !== existing.revision) return { ok: false, error: 'cas-conflict' };
         if (!isSessionSubagentStatusTransitionAllowed(existing.status, request.status)) {
@@ -268,14 +274,16 @@ async function mutateInTx(params: Readonly<{
             : null;
         const updated = await tx.sessionSubagentCustody.updateMany({
             where: { ...recordKey, revision: existing.revision },
-            data: { groupId: request.groupId, status: request.status, revision: nextRevision, content: request.content, terminalAt },
+            data: { groupId: request.groupId, status: request.status, revision: nextRevision, content: request.content, terminalAt, updatedAt: now },
         });
         if (updated.count !== 1) return { ok: false, error: 'cas-conflict' };
-        const reread = await tx.sessionSubagentCustody.findUnique({
-            where: { accountId_sessionId_custodyKey_subagentKey: recordKey },
-        }) as CustodyRow | null;
-        if (!reread || reread.revision !== nextRevision) return { ok: false, error: 'internal' };
-        stored = reread;
+        stored = {
+            subagentId: request.subagentId,
+            groupId: request.groupId,
+            status: request.status,
+            revision: nextRevision,
+            updatedAt: now,
+        };
     }
 
     const record = toPublicRecord(stored);
@@ -320,6 +328,7 @@ export async function mutateSessionSubagentCustody(params: MutateSessionSubagent
                                 operationId: request.operationId,
                             },
                         },
+                        select: RECEIPT_SELECT,
                     }) as Promise<ReceiptRow | null>;
                 });
                 if (receipt === undefined) return { ok: false, error: 'session-not-found' };
@@ -345,7 +354,7 @@ export async function listSessionSubagentCustody(params: Readonly<{
     if (!params.actorUserId || !params.sessionId || !parsed.success) return { ok: false, error: 'invalid-params' };
     if (!hasValidCustodyKey({ sessionId: params.sessionId, request: parsed.data })) return { ok: false, error: 'invalid-params' };
     try {
-        const rows = await captureReadSnapshot<CustodyRow[] | null | 'retired'>(async (tx) => {
+        const rows = await captureReadSnapshot<CustodyPublicRow[] | null | 'retired'>(async (tx) => {
             if (!(await assertSessionCapabilityInTx({ tx, accountId: params.actorUserId, sessionId: params.sessionId, capability: 'readTranscript', authentication: params.authentication })).ok) return null;
             const sourceIdentity = createSessionSubagentSourceCustodyStorageIdentityV1(parsed.data.sourceCustody);
             const retiredSource = await tx.sessionSubagentCustodyRetiredSource.findUnique({
@@ -370,9 +379,10 @@ export async function listSessionSubagentCustody(params: Readonly<{
                     sourceCustodyKind: sourceIdentity.kind,
                     sourceCustodyId: sourceIdentity.id,
                 },
+                select: CUSTODY_PUBLIC_SELECT,
                 orderBy: [{ subagentKey: 'asc' }],
                 take: MAX_SESSION_SUBAGENT_CUSTODY_RECORDS,
-            }) as Promise<CustodyRow[]>;
+            });
         });
         if (!rows) return { ok: false, error: 'session-not-found' };
         if (rows === 'retired') return { ok: false, error: 'source-retired' };

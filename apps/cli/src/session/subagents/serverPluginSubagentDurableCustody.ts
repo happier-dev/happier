@@ -7,6 +7,7 @@ import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 
 import type { StoredCredentials } from '@/persistence';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
+import { SessionDetailInvalidResponseError } from '@/session/transport/http/sessionDetailInvalidResponse';
 import {
   resolveSessionEncryptionContextFromCredentials,
   resolveSessionStoredContentEncryptionMode,
@@ -52,15 +53,12 @@ function boundedOperationId(value: string): string {
     : `${prefix}${digest(value)}`;
 }
 
+const GroupIdSchema = SessionSubagentCustodyMutationRequestV1Schema.shape.groupId;
+
 function boundedGroupId(value: string | undefined): string | null {
   if (value === undefined) return null;
   const prefix = 'plugin-group-v1:sha256:';
-  const probe = SessionSubagentCustodyMutationRequestV1Schema.safeParse({
-    operationId: 'probe', scope: { pluginId: 'acme.probe', contributionId: 'probe', sourceCustody: { kind: 'managed', immutableGenerationId: 'probe', installSource: 'npm' } },
-    custodyKey: `sha256:${'0'.repeat(64)}`, subagentId: 'probe', groupId: value,
-    expectedRevision: null, status: 'running', content: { t: 'plain', v: null },
-    contentFingerprint: createSessionSubagentCustodyPlainContentFingerprintV1(null),
-  });
+  const probe = GroupIdSchema.safeParse(value);
   return probe.success && !value.startsWith(prefix) ? value : `${prefix}${digest(value)}`;
 }
 
@@ -118,6 +116,7 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
   const key = createSessionSubagentCustodyKeyV1({ ...scope, sessionId: params.identity.parentSessionId });
   let capability: 'unknown' | 'available' = 'unknown';
   let capabilityPromise: Promise<void> | null = null;
+  const knownRevisions = new Map<string, number>();
 
   const readCurrentCredentials = async (signal?: AbortSignal): Promise<StoredCredentials> => {
     if (signal?.aborted) throw aborted();
@@ -166,11 +165,19 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
     contentFingerprint: SessionSubagentCustodyContentFingerprintV1;
   }>> => {
     const payload = detail ?? null;
-    const rawSession = await awaitWithAbort(fetchSessionById({
-      reason: 'session-control',
-      token: credentials.token,
-      sessionId: params.identity.parentSessionId,
-    }), signal);
+    let rawSession: Awaited<ReturnType<typeof fetchSessionById>>;
+    try {
+      rawSession = await awaitWithAbort(fetchSessionById({
+        reason: 'session-control',
+        token: credentials.token,
+        sessionId: params.identity.parentSessionId,
+      }), signal);
+    } catch (error) {
+      if (error instanceof SessionDetailInvalidResponseError) {
+        throw new SessionSubagentCustodyHttpError('plugin_subagent_server_response_invalid');
+      }
+      throw error;
+    }
     if (signal?.aborted) throw aborted();
     if (!rawSession) fail(new SessionSubagentCustodyHttpError('plugin_subagent_durable_custody_unavailable'));
     if (rawSession.id !== params.identity.parentSessionId) {
@@ -222,6 +229,10 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
           custodyKey: key,
           signal: options.signal,
         });
+        knownRevisions.clear();
+        for (const record of records) {
+          knownRevisions.set(record.subagentId, record.revision);
+        }
         return Object.freeze(records.map((record) => project(record, params.identity.parentSessionId)));
       } catch (error) {
         fail(error);
@@ -233,7 +244,8 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
       try {
         const { content, contentFingerprint } = await buildContent(credentials, input.detail, input.signal);
         if (input.signal?.aborted) throw aborted();
-        let expectedRevision: number | null = null;
+        const normalizedGroupId = boundedGroupId(input.groupId);
+        let expectedRevision: number | null = knownRevisions.get(input.subagentId) ?? null;
         for (let attempt = 0; attempt < 2; attempt += 1) {
           try {
             const result = await mutateSessionSubagentCustody({
@@ -244,7 +256,7 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
                 scope,
                 custodyKey: key,
                 subagentId: input.subagentId,
-                groupId: boundedGroupId(input.groupId),
+                groupId: normalizedGroupId,
                 expectedRevision,
                 status: input.status === 'starting' ? 'pending' : input.status,
                 contentFingerprint,
@@ -254,11 +266,15 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
             });
             if (
               result.record.subagentId !== input.subagentId
-              || result.record.groupId !== boundedGroupId(input.groupId)
+              || result.record.groupId !== normalizedGroupId
               || result.record.status !== (input.status === 'starting' ? 'pending' : input.status)
               || (!result.replayed && result.record.revision !== (expectedRevision === null ? 0 : expectedRevision + 1))
             ) {
               throw new SessionSubagentCustodyHttpError('plugin_subagent_server_response_invalid');
+            }
+            const previousRevision = knownRevisions.get(result.record.subagentId);
+            if (previousRevision === undefined || result.record.revision > previousRevision) {
+              knownRevisions.set(result.record.subagentId, result.record.revision);
             }
             return project(result.record, params.identity.parentSessionId);
           } catch (error) {
@@ -274,8 +290,11 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
               custodyKey: key,
               signal: input.signal,
             });
-            const current = records.find((record) => record.subagentId === input.subagentId);
-            expectedRevision = current?.revision ?? null;
+            knownRevisions.clear();
+            for (const record of records) {
+              knownRevisions.set(record.subagentId, record.revision);
+            }
+            expectedRevision = knownRevisions.get(input.subagentId) ?? null;
           }
         }
         throw new SessionSubagentCustodyHttpError('plugin_subagent_revision_conflict');
@@ -293,6 +312,7 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
           sourceCustody: scope.sourceCustody,
           signal: options.signal,
         });
+        knownRevisions.clear();
       } catch (error) {
         fail(error);
       }
