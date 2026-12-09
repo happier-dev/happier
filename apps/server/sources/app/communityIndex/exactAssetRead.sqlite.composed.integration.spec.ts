@@ -199,6 +199,114 @@ describe('exact pack assets through the server API', () => {
         }, { authentication: 'real' });
     });
 
+    it('R10: keeps retained erased asset bytes reportable, restrictable, and restorable without resurrecting Store discovery or publisher identity', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
+        const operator = await db.account.create({ data: { publicKey: 'asset-erased-mod-operator', homeRole: 'owner' } });
+        const reporter = await db.account.create({ data: { publicKey: 'asset-erased-mod-reporter' } });
+        const publisher = await db.account.create({ data: {
+            encryptionMode: 'plain', publicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('hex'),
+        } });
+        const operatorHeaders = bearer(await createToken(operator.id));
+        const reporterHeaders = bearer(await createToken(reporter.id));
+        const publisherHeaders = bearer(await createToken(publisher.id));
+        const erasedPack = { ...pack('erased-moderatable'), publisherByline: 'Departed Publisher' };
+        const preRestrictedPack = { ...pack('pre-restricted-erased'), publisherByline: 'Departed Publisher' };
+
+        await withAuthenticatedTestApp(registerRoutes, async app => {
+            for (const publication of [erasedPack, preRestrictedPack]) {
+                const published = await app.inject({ method: 'POST', url: listings, headers: publisherHeaders, payload: publication });
+                expect(published.statusCode, published.body).toBe(201);
+            }
+
+            // Restrict the second pack BEFORE publisher erasure
+            const preRestrict = await app.inject({
+                method: 'POST',
+                url: `${COMMUNITY_INDEX_HTTP_PATH_V1}/operator/listings/${preRestrictedPack.slug}/restrict`,
+                headers: operatorHeaders,
+                payload: { reason: 'pre-erasure review' },
+            });
+            expect(preRestrict.statusCode, preRestrict.body).toBe(200);
+
+            // Erase the publisher's account: erasedPack becomes status='erased', preRestrictedPack stays status='restricted' with publisherAccountId=null
+            await expect(deleteAccountForErasure({ accountId: publisher.id })).resolves.toEqual({ status: 'deleted' });
+
+            // Retained message bytes of erasedPack are still readable; Store read is 404
+            expectUnavailable(await app.inject(storeAsset(erasedPack.slug, erasedPack.version, 'wave')));
+            const beforeRestrict = await app.inject(messageAsset(erasedPack.slug, erasedPack.version, 'wave'));
+            expect(beforeRestrict.statusCode, beforeRestrict.body).toBe(200);
+            expect(beforeRestrict.rawPayload.equals(wave)).toBe(true);
+
+            // 1. Report on retained erased asset succeeds (non-appeal), while appeal_counter_notice is refused
+            const reportRes = await app.inject({
+                method: 'POST',
+                url: `${listings}/${erasedPack.slug}/reports`,
+                headers: reporterHeaders,
+                payload: { kind: 'abuse', details: 'Abusive retained asset' },
+            });
+            expect(reportRes.statusCode, reportRes.body).toBe(201);
+
+            const appealRes = await app.inject({
+                method: 'POST',
+                url: `${listings}/${erasedPack.slug}/appeal`,
+                headers: reporterHeaders,
+                payload: { details: 'Cannot appeal erased listing' },
+            });
+            expect(appealRes.statusCode, appealRes.body).toBe(404);
+
+            // 2. Operator restricts retained erased asset -> message-purpose read immediately becomes unavailable
+            const restrictErased = await app.inject({
+                method: 'POST',
+                url: `${COMMUNITY_INDEX_HTTP_PATH_V1}/operator/listings/${erasedPack.slug}/restrict`,
+                headers: operatorHeaders,
+                payload: { reason: 'legal takedown' },
+            });
+            expect(restrictErased.statusCode, restrictErased.body).toBe(200);
+            expectUnavailable(await app.inject(messageAsset(erasedPack.slug, erasedPack.version, 'wave')));
+            expectUnavailable(await app.inject(storeAsset(erasedPack.slug, erasedPack.version, 'wave')));
+
+            // 3. Operator restores retained erased asset -> message-purpose read works again, but Store & catalog remain excluded and publisher stays null
+            const restoreErased = await app.inject({
+                method: 'POST',
+                url: `${COMMUNITY_INDEX_HTTP_PATH_V1}/operator/listings/${erasedPack.slug}/restore`,
+                headers: operatorHeaders,
+                payload: { reason: 'takedown cleared' },
+            });
+            expect(restoreErased.statusCode, restoreErased.body).toBe(200);
+            const afterRestore = await app.inject(messageAsset(erasedPack.slug, erasedPack.version, 'wave'));
+            expect(afterRestore.statusCode, afterRestore.body).toBe(200);
+            expect(afterRestore.rawPayload.equals(wave)).toBe(true);
+            expectUnavailable(await app.inject(storeAsset(erasedPack.slug, erasedPack.version, 'wave')));
+
+            // 4. Operator restores preRestrictedPack (restricted before erasure) -> restores to 'erased', not 'live'
+            const restorePreRestricted = await app.inject({
+                method: 'POST',
+                url: `${COMMUNITY_INDEX_HTTP_PATH_V1}/operator/listings/${preRestrictedPack.slug}/restore`,
+                headers: operatorHeaders,
+                payload: { reason: 'cleared after erasure' },
+            });
+            expect(restorePreRestricted.statusCode, restorePreRestricted.body).toBe(200);
+            const preAfterRestore = await app.inject(messageAsset(preRestrictedPack.slug, preRestrictedPack.version, 'wave'));
+            expect(preAfterRestore.statusCode, preAfterRestore.body).toBe(200);
+            expectUnavailable(await app.inject(storeAsset(preRestrictedPack.slug, preRestrictedPack.version, 'wave')));
+
+            // Discovery catalog excludes both restored erased packs and any publisher byline
+            const discovery = await app.inject(`${COMMUNITY_INDEX_HTTP_PATH_V1}/catalog.json`);
+            expect(discovery.statusCode).toBe(200);
+            expect(discovery.body).not.toContain(erasedPack.slug);
+            expect(discovery.body).not.toContain(preRestrictedPack.slug);
+            expect(discovery.body).not.toContain('Departed Publisher');
+
+            const rows = await db.communityIndexListing.findMany({
+                where: { slug: { in: [erasedPack.slug, preRestrictedPack.slug] } },
+                select: { slug: true, status: true, publisherAccountId: true },
+            });
+            expect(rows).toEqual(expect.arrayContaining([
+                { slug: erasedPack.slug, status: 'erased', publisherAccountId: null },
+                { slug: preRestrictedPack.slug, status: 'erased', publisherAccountId: null },
+            ]));
+        }, { authentication: 'real' });
+    });
+
     it('answers warm 304 exact asset requests and missing-member checks without reading or decoding pack payloadBytes', async () => {
         harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
         const publisher = await db.account.create({ data: { publicKey: 'asset-warm-304', homeRole: 'owner' } });

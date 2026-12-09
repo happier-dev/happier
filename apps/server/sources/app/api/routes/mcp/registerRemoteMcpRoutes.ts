@@ -58,6 +58,8 @@ import { resolveHomeAccountRead } from "../actions/executeHomeAccountRead";
 import { readExternalActionRequestPrincipal } from "../actions/requestPrincipal";
 import {
     formatRemoteMcpWwwAuthenticateHeader,
+    isMcpOAuthResourceAllowedForHome,
+    MCP_OAUTH_DEFAULT_SCOPE,
     OAUTH_PROTECTED_RESOURCE_PATH,
     registerRemoteMcpOAuthRoutes,
     resolveRemoteMcpPublicBaseUrl,
@@ -869,6 +871,7 @@ export function registerRemoteMcpRoutes(
             config: {
                 allowApiToken: true,
                 allowScopedApiToken: true,
+                allowOAuthMcpToken: true,
                 connectionAuthFailureError: "invalid_token",
                 rateLimit: resolveApiHotEndpointRateLimit(process.env, "actions"),
             },
@@ -888,6 +891,21 @@ export function registerRemoteMcpRoutes(
             },
         },
         async (request, reply) => {
+            const oauthBinding = request.apiTokenPrincipal?.grant.oauth;
+            if (oauthBinding !== undefined) {
+                const publicBaseUrl = await resolveRemoteMcpPublicBaseUrl(
+                    request,
+                    dependencies.oauth?.resolvePublicBaseUrl,
+                );
+                const hasRequiredScope = oauthBinding.scope.split(/\s+/u).includes(MCP_OAUTH_DEFAULT_SCOPE);
+                if (!isMcpOAuthResourceAllowedForHome(oauthBinding.resource, publicBaseUrl) || !hasRequiredScope) {
+                    return reply
+                        .code(403)
+                        .header("cache-control", "no-store")
+                        .header("www-authenticate", formatRemoteMcpWwwAuthenticateHeader(publicBaseUrl))
+                        .send({ error: "credential_scope_denied" });
+                }
+            }
             const parsed = JsonRpcRequestSchema.safeParse(request.body);
             const fallbackVersion = readNegotiatedProtocolVersion(
                 request,

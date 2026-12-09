@@ -28,7 +28,7 @@ export const OAUTH_AUTHORIZATION_SERVER_PATH = "/.well-known/oauth-authorization
 export const MCP_OAUTH_AUTHORIZE_PATH = "/oauth/mcp/authorize" as const;
 export const MCP_OAUTH_TOKEN_PATH = "/oauth/mcp/token" as const;
 
-const MCP_OAUTH_DEFAULT_SCOPE = "mcp:tools" as const;
+export const MCP_OAUTH_DEFAULT_SCOPE = "mcp:tools" as const;
 const MCP_OAUTH_AUTH_CODE_TTL_MS = 5 * 60 * 1000;
 const MCP_OAUTH_MAX_PENDING_CODES = 1024;
 const MCP_OAUTH_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60;
@@ -50,7 +50,7 @@ interface PendingMcpOAuthAuthorizationCode {
     readonly redirectUri: string;
     readonly codeChallenge: string;
     readonly scope: string;
-    readonly resource: string | null;
+    readonly resource: string;
     readonly grant: ApiTokenGrantV1;
     readonly label: PrivateLabelStoredV1;
     readonly expiresAtMs: number;
@@ -145,7 +145,7 @@ function normalizeOptionalResource(raw: string | undefined): string | null {
     return normalizeHttpUrl(raw);
 }
 
-function isResourceAllowedForHome(resource: string | null, publicBaseUrl: string): boolean {
+export function isMcpOAuthResourceAllowedForHome(resource: string | null, publicBaseUrl: string): boolean {
     if (resource === null) {
         return true;
     }
@@ -277,7 +277,7 @@ export function registerRemoteMcpOAuthRoutes(
             if (!isRedirectUriRegistered(cimd.metadata, query.redirect_uri)) {
                 return sendOAuthError(reply, 400, "invalid_request", "redirect_uri is not registered in client metadata");
             }
-            if (query.resource !== undefined && !isResourceAllowedForHome(resource, publicBaseUrl)) {
+            if (query.resource !== undefined && !isMcpOAuthResourceAllowedForHome(resource, publicBaseUrl)) {
                 return sendOAuthError(reply, 400, "invalid_target", "Requested resource does not match this Home MCP endpoint");
             }
 
@@ -448,7 +448,7 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
                 if (!isRedirectUriRegistered(cimd.metadata, body.redirect_uri)) {
                     return sendOAuthError(reply, 400, "invalid_request", "redirect_uri is not registered in client metadata");
                 }
-                if (body.resource !== undefined && !isResourceAllowedForHome(resource, publicBaseUrl)) {
+                if (body.resource !== undefined && !isMcpOAuthResourceAllowedForHome(resource, publicBaseUrl)) {
                     return sendOAuthError(reply, 400, "invalid_target", "Requested resource does not match this Home MCP endpoint");
                 }
 
@@ -481,6 +481,8 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
                     content: { t: "plain", v: `MCP OAuth: ${cimd.clientName}`.slice(0, 120) },
                     recipients: [],
                 });
+                const effectiveResource = resource ?? `${publicBaseUrl}/mcp`;
+                const effectiveScope = body.scope?.trim() || MCP_OAUTH_DEFAULT_SCOPE;
                 pendingCodes.set(digestAuthCode(code), {
                     accountId: request.userId,
                     signedCredential: {
@@ -492,8 +494,8 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
                     clientName: cimd.clientName,
                     redirectUri: body.redirect_uri,
                     codeChallenge: body.code_challenge,
-                    scope: body.scope?.trim() || MCP_OAUTH_DEFAULT_SCOPE,
-                    resource,
+                    scope: effectiveScope,
+                    resource: effectiveResource,
                     grant: body.grant ?? API_TOKEN_FULL_GRANT_V1,
                     label,
                     expiresAtMs: nowMs + MCP_OAUTH_AUTH_CODE_TTL_MS,
@@ -580,9 +582,7 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
                 }
                 if (body.resource !== undefined) {
                     const normalizedRequested = normalizeOptionalResource(body.resource);
-                    const publicBaseUrl = await resolveRemoteMcpPublicBaseUrl(request, dependencies.resolvePublicBaseUrl);
-                    const expectedResource = pending.resource ?? `${publicBaseUrl}/mcp`;
-                    if (normalizedRequested === null || normalizedRequested !== expectedResource) {
+                    if (normalizedRequested === null || normalizedRequested !== pending.resource) {
                         return sendOAuthError(reply, 400, "invalid_target", "resource mismatch");
                     }
                 }
@@ -600,7 +600,13 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
                             signedCredential: pending.signedCredential,
                             label: pending.label,
                             expiresAt,
-                            grant: pending.grant,
+                            grant: {
+                                ...pending.grant,
+                                oauth: {
+                                    resource: pending.resource,
+                                    scope: pending.scope,
+                                },
+                            },
                         },
                         now,
                     );

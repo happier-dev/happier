@@ -25,7 +25,7 @@ export async function submitCommunityIndexReport(input: Readonly<{
         if (!listing) return notFound;
         const admissible = input.kind === 'appeal_counter_notice'
             ? listing.status === 'restricted' && !!input.reporterAccountId && listing.publisherAccountId === input.reporterAccountId
-            : listing.status === 'live' || listing.status === 'restricted';
+            : listing.status === 'live' || listing.status === 'restricted' || listing.status === 'erased';
         if (!admissible) return notFound;
         const report = await tx.communityIndexReport.create({
             data: {
@@ -107,11 +107,18 @@ export async function moderateCommunityIndex(actorAccountId: string, input: Read
             });
         } else {
             const restrict = input.operation === 'restrict';
+            const restoredStatus = listing.publisherAccountId === null ? 'erased' : 'live';
             const result = await tx.communityIndexListing.updateMany({
-                where: { id: listing.id, publisherAccountId: { not: null }, status: restrict ? 'live' : 'restricted' },
+                where: restrict
+                    ? { id: listing.id, status: { in: ['live', 'erased'] } }
+                    : {
+                        id: listing.id,
+                        status: 'restricted',
+                        publisherAccountId: listing.publisherAccountId === null ? null : { not: null },
+                    },
                 data: restrict
                     ? { status: 'restricted', restrictionReason: input.reason, restrictedBy: actorAccountId, restrictedAt: new Date() }
-                    : { status: 'live', restrictionReason: null, restrictedBy: null, restrictedAt: null },
+                    : { status: restoredStatus, restrictionReason: null, restrictedBy: null, restrictedAt: null },
             });
             if (!result.count) return notFound;
             await recordHomeAdministrationEventInTx(tx, {

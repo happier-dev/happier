@@ -241,6 +241,7 @@ type AuthenticatedRouteRequest = Readonly<{
             allowApiToken?: unknown;
             allowRestrictedMachineRegistration?: unknown;
             allowScopedApiToken?: unknown;
+            allowOAuthMcpToken?: unknown;
             apiTokenSessionAction?: unknown;
             apiTokenSessionActionWhen?: Readonly<{ field: 'withdraw'; equals: 'true'; actionId: ActionId }>;
             apiTokenSessionActionByBodyOp?: Readonly<Record<string, ActionId>>;
@@ -563,6 +564,9 @@ export function isRestrictedAuthTokenDeniedForRoute(
                 || isLegacyHomeCredentialDeniedForRoute(request);
         case "api_token":
             if (request.externalActionExecutionAuthorized === true) return false;
+            if (request.apiTokenPrincipal?.grant.oauth !== undefined) {
+                return request.routeOptions?.config?.allowOAuthMcpToken !== true;
+            }
             if (resolveApiTokenSessionActionForRoute(request) !== undefined
                 && request.routeOptions?.config?.restrictedCredentialBinding?.scope === "session") return false;
             if (request.routeOptions?.config?.allowApiToken !== true) return true;

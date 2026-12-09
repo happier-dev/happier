@@ -157,6 +157,64 @@ describe('git patch-id squash/rebase-merged detection', () => {
         });
     });
 
+    it('reports unmerged and protects archive cleanup when side commits are cherry-picked but a merge commit carries unlanded merge-resolution work', async () => {
+        const removeArchivedClean = (input: Parameters<NonNullable<ReturnType<typeof createGitBackend>['worktreeRemoveArchivedClean']>>[0]) =>
+            createGitBackend().worktreeRemoveArchivedClean?.(input) ?? Promise.resolve({ status: 'unavailable' as const });
+
+        const { repo, root } = await createRepoWithRemoteFixture();
+
+        // Create two independent side branches from main
+        git(repo, 'checkout', '-b', 'side-a', 'main');
+        await writeFile(join(repo, 'side-a.txt'), 'from side a\n');
+        git(repo, 'add', 'side-a.txt');
+        git(repo, 'commit', '-m', 'side a commit');
+        const shaA = git(repo, 'rev-parse', 'HEAD');
+
+        git(repo, 'checkout', '-b', 'side-b', 'main');
+        await writeFile(join(repo, 'side-b.txt'), 'from side b\n');
+        git(repo, 'add', 'side-b.txt');
+        git(repo, 'commit', '-m', 'side b commit');
+        const shaB = git(repo, 'rev-parse', 'HEAD');
+
+        // Cherry-pick both side commits onto main so `git cherry origin/main HEAD` marks both as `- `
+        git(repo, 'checkout', 'main');
+        git(repo, 'cherry-pick', shaA, shaB);
+        git(repo, 'push', 'origin', 'main');
+
+        // Create a feature worktree from side-a and merge side-b with an additional merge-only resolution file
+        const worktree = join(root, 'wt-merge-resolution');
+        git(repo, 'worktree', 'add', '-b', 'feat-merge-resolution', worktree, 'side-a');
+        git(worktree, 'merge', '--no-commit', '--no-ff', 'side-b');
+        await writeFile(join(worktree, 'merge-resolution.txt'), 'important unlanded merge resolution\n');
+        git(worktree, 'add', 'merge-resolution.txt');
+        git(worktree, 'commit', '-m', 'merge side-b with resolution');
+
+        const result = await runWithRealGitScmRuntime(() =>
+            detectPatchIdMergedInBase({ cwd: worktree, baseRef: 'origin/main' }),
+        );
+        expect(result).toEqual({
+            mergedByPatchId: false,
+            mergeStatus: 'unmerged',
+        });
+
+        git(repo, 'remote', 'set-url', 'origin', 'https://github.com/acme/repo.git');
+        const archiveResult = await runWithRealGitScmRuntime(() => removeArchivedClean({
+            context: {
+                cwd: repo,
+                projectKey: repo,
+                detection: { isRepo: true, rootPath: repo, mode: '.git' as const },
+                beforeFilesystemMutation: async () => {},
+            },
+            request: {
+                worktreePath: worktree,
+                expectedBranchName: 'feat-merge-resolution',
+                expectedRemoteUrl: 'https://github.com/acme/repo.git',
+            },
+        }));
+        expect(archiveResult).toEqual({ status: 'retained', reason: 'unpublished_commits' });
+        await expect(access(worktree)).resolves.toBeUndefined();
+    });
+
     it('runs zero patch-id or cherry commands when standard ancestry already proves merged', async () => {
         const { repo, root } = await createRepoWithRemoteFixture();
         const worktree = join(root, 'wt-normal');

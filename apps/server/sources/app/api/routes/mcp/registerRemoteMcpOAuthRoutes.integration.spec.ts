@@ -716,4 +716,169 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             await app.close();
         }
     });
+
+    it("R3: preserves consented OAuth resource/scope on the issued credential, refuses non-MCP routes and mismatched resource/scope, while keeping manual PATs working", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const userSessionToken = await auth.createToken(account.id, undefined, {
+            signIn: "new",
+            kind: "account",
+            authority: "present_user",
+        });
+        const manualPat = await auth.createApiToken({
+            accountId: account.id,
+            tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Manual PAT"),
+        });
+
+        const fetchClientMetadata = vi.fn(async () => VALID_CIMD_DOCUMENT);
+        const app = createTestApp({ oauth: { fetchClientMetadata } });
+        // Register a representative non-MCP PAT-enabled route (even one opting into scoped PATs)
+        app.get(
+            "/v1/test-non-mcp-pat-surface",
+            {
+                preHandler: app.authenticate,
+                config: { allowApiToken: true, allowScopedApiToken: true },
+            },
+            async (request) => ({ ok: true, userId: request.userId }),
+        );
+        await app.ready();
+        try {
+            const { codeVerifier, codeChallenge } = createPkcePair();
+
+            // 1. Mint OAuth token via consent flow (without explicit custom grant -> defaults to full grant + OAuth binding)
+            const approveRes = await app.inject({
+                method: "POST",
+                url: "/oauth/mcp/authorize",
+                headers: { authorization: `Bearer ${userSessionToken}` },
+                payload: {
+                    decision: "approve",
+                    response_type: "code",
+                    client_id: VALID_CLIENT_ID,
+                    redirect_uri: VALID_REDIRECT_URI,
+                    code_challenge: codeChallenge,
+                    code_challenge_method: "S256",
+                    scope: "mcp:tools",
+                    resource: "https://home.happier.example/mcp",
+                },
+            });
+            expect(approveRes.statusCode).toBe(200);
+            const code = approveRes.json().code as string;
+
+            const tokenRes = await app.inject({
+                method: "POST",
+                url: "/oauth/mcp/token",
+                headers: { "content-type": "application/x-www-form-urlencoded" },
+                payload: new URLSearchParams({
+                    grant_type: "authorization_code",
+                    code,
+                    redirect_uri: VALID_REDIRECT_URI,
+                    client_id: VALID_CLIENT_ID,
+                    code_verifier: codeVerifier,
+                    resource: "https://home.happier.example/mcp",
+                }).toString(),
+            });
+            expect(tokenRes.statusCode).toBe(200);
+            const oauthAccessToken = tokenRes.json().access_token as string;
+
+            // Verified credential principal must retain the consented OAuth resource and scope
+            const verifiedOAuth = await auth.verifyPat(oauthAccessToken);
+            expect(verifiedOAuth.ok).toBe(true);
+            if (verifiedOAuth.ok) {
+                expect(verifiedOAuth.grant.oauth).toEqual({
+                    resource: "https://home.happier.example/mcp",
+                    scope: "mcp:tools",
+                });
+            }
+
+            // 2. OAuth-bound token succeeds on POST /mcp for its consented resource & scope
+            const mcpDiscover = await app.inject({
+                method: "POST",
+                url: "/mcp",
+                headers: {
+                    authorization: `Bearer ${oauthAccessToken}`,
+                    "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
+                },
+                payload: { jsonrpc: "2.0", id: 1, method: "server/discover" },
+            });
+            expect(mcpDiscover.statusCode).toBe(200);
+
+            // 3. OAuth-bound token is REFUSED on non-MCP PAT routes
+            const oauthOnNonMcp = await app.inject({
+                method: "GET",
+                url: "/v1/test-non-mcp-pat-surface",
+                headers: { authorization: `Bearer ${oauthAccessToken}` },
+            });
+            expect(oauthOnNonMcp.statusCode).toBe(403);
+
+            // 4. Manually created PAT still works on BOTH non-MCP PAT routes and POST /mcp
+            const manualOnNonMcp = await app.inject({
+                method: "GET",
+                url: "/v1/test-non-mcp-pat-surface",
+                headers: { authorization: `Bearer ${manualPat.token}` },
+            });
+            expect(manualOnNonMcp.statusCode).toBe(200);
+
+            const manualOnMcp = await app.inject({
+                method: "POST",
+                url: "/mcp",
+                headers: {
+                    authorization: `Bearer ${manualPat.token}`,
+                    "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
+                },
+                payload: { jsonrpc: "2.0", id: 2, method: "server/discover" },
+            });
+            expect(manualOnMcp.statusCode).toBe(200);
+
+            // 5. OAuth token bound to a different resource or insufficient scope is refused on POST /mcp
+            const wrongResourceToken = await auth.createApiToken({
+                accountId: account.id,
+                tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(account.id, "Wrong resource OAuth"),
+                grant: ApiTokenGrantV1Schema.parse({
+                    ...API_TOKEN_FULL_GRANT_V1,
+                    oauth: {
+                        resource: "https://other-home.happier.example/mcp",
+                        scope: "mcp:tools",
+                    },
+                }),
+            });
+            const wrongResourceRes = await app.inject({
+                method: "POST",
+                url: "/mcp",
+                headers: {
+                    authorization: `Bearer ${wrongResourceToken.token}`,
+                    "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
+                },
+                payload: { jsonrpc: "2.0", id: 3, method: "server/discover" },
+            });
+            expect(wrongResourceRes.statusCode).toBe(403);
+            expect(wrongResourceRes.json()).toMatchObject({ error: "credential_scope_denied" });
+
+            const wrongScopeToken = await auth.createApiToken({
+                accountId: account.id,
+                tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(account.id, "Wrong scope OAuth"),
+                grant: ApiTokenGrantV1Schema.parse({
+                    ...API_TOKEN_FULL_GRANT_V1,
+                    oauth: {
+                        resource: "https://home.happier.example/mcp",
+                        scope: "mcp:other",
+                    },
+                }),
+            });
+            const wrongScopeRes = await app.inject({
+                method: "POST",
+                url: "/mcp",
+                headers: {
+                    authorization: `Bearer ${wrongScopeToken.token}`,
+                    "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
+                },
+                payload: { jsonrpc: "2.0", id: 4, method: "server/discover" },
+            });
+            expect(wrongScopeRes.statusCode).toBe(403);
+            expect(wrongScopeRes.json()).toMatchObject({ error: "credential_scope_denied" });
+        } finally {
+            await app.close();
+        }
+    });
 });

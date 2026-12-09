@@ -110,6 +110,11 @@ export const ApiTokenGrantV1Schema = lazyZodSchema(() => z.strictObject({
   })),
   /** Exact workflow.trigger.run_now operand restriction; absent/null is unrestricted. */
   automationIds: z.optional(z.nullable(z.array(GrantIdSchema).check(z.minLength(1)))),
+  /** OAuth 2.1 resource/scope binding when minted through an OAuth flow; absent on ordinary PATs. */
+  oauth: z.optional(z.strictObject({
+    resource: GrantIdSchema,
+    scope: GrantIdSchema,
+  })),
   approve: z.boolean(),
   /** Absent means Ask. Only an exact single-Environment deployment grant may save Automatic. */
   deployApproval: z.optional(z.literal('automatic')),
@@ -165,7 +170,7 @@ export const API_TOKEN_FULL_GRANT_V1: ApiTokenGrantV1 = Object.freeze({
 });
 
 export function isApiTokenGrantRestrictedV1(grant: ApiTokenGrantV1): boolean {
-  return grant.actions !== null || grant.targets !== null || grant.models !== null || grant.permissionModes !== null || grant.create !== null || grant.automationIds != null;
+  return grant.actions !== null || grant.targets !== null || grant.models !== null || grant.permissionModes !== null || grant.create !== null || grant.automationIds != null || grant.oauth !== undefined;
 }
 
 /** App accounting can spend the parent Account scope or its named Environment scope. */
@@ -357,6 +362,7 @@ export function isApiTokenGrantWithinV1(child: ApiTokenGrantV1, parent: ApiToken
   if (child.deployApproval === 'automatic' && parent.deployApproval !== 'automatic'
     || child.approve && !parent.approve || !subset(child.origins, parent.origins)
     || !subset(child.automationIds ?? null, parent.automationIds ?? null)
+    || (parent.oauth !== undefined && (child.oauth?.resource !== parent.oauth.resource || child.oauth?.scope !== parent.oauth.scope))
     || !subset(child.models?.map(modelKey) ?? null, parent.models?.map(modelKey) ?? null)
     || !subset(child.permissionModes?.map((mode) => parseAgentPermissionIntentV1Alias(mode)!) ?? null,
       parent.permissionModes?.map((mode) => parseAgentPermissionIntentV1Alias(mode)!) ?? null)) return false;

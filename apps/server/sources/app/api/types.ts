@@ -102,6 +102,8 @@ declare module 'fastify' {
         allowRestrictedMachineRegistration?: true;
         /** Explicit scope-aware surface; an ordinary PAT opt-in does not admit restricted grants. */
         allowScopedApiToken?: true;
+        /** OAuth-minted MCP tokens are admitted only on MCP resource routes that opt in. */
+        allowOAuthMcpToken?: true;
         /** Session operation checked through the shared grant and effective-access admission owner. */
         apiTokenSessionAction?: ActionId;
         /** Exact semantic mode on the existing pending-delete route; unknown/combined values fail closed. */

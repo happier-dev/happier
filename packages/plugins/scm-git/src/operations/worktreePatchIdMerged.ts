@@ -84,13 +84,23 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
 
     // 1. Rebase-merge / cherry-pick equivalence: every commit on headRef since
     // merge-base has an equivalent patch-id on baseRef when every line starts with `- `.
+    // `git cherry` omits merge commits, so only accept this shortcut when `baseRef..headRef`
+    // contains no merge commits (otherwise fall through to the full branch-diff check).
     if (cherryResult.success && !cherryResult.timedOut && !cherryResult.outputLimitExceeded) {
         const cherryLines = cherryResult.stdout
             .split(/\r?\n/u)
             .map((line) => line.trim())
             .filter(Boolean);
         if (cherryLines.length > 0 && cherryLines.every((line) => line.startsWith('- '))) {
-            return MERGED_BY_PATCH_ID;
+            const mergesResult = await command(['rev-list', '--merges', '--max-count=1', `${input.baseRef}..${headRef}`]);
+            if (
+                mergesResult.success
+                && !mergesResult.timedOut
+                && !mergesResult.outputLimitExceeded
+                && mergesResult.stdout.trim().length === 0
+            ) {
+                return MERGED_BY_PATCH_ID;
+            }
         }
     }
 
