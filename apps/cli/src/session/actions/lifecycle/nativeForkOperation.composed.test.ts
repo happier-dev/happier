@@ -1,5 +1,8 @@
 import axios from 'axios';
+import { AccountSelfProfileV1Schema } from '@happier-dev/protocol/account/profile';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
+import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildSessionWorkspaceLocationV1 } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 
@@ -57,6 +60,12 @@ describe('admitted native fork', () => {
     const machineId = 'machine-1';
     const fields = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: mode,
       metadata: { path: '/host/project', host: 'fixture-host', machineId, flavor: 'claude',
+        modelSelectionIntentV2: SessionModelSelectionV2Schema.parse({
+          v: 2, updatedAt: 1,
+          ref: { source: 'team_resource', agentTargetKey: 'agent:happier.agent.claude/claude',
+            teamId: 'fixture-team', resourceId: 'fixture-resource', expectedResourceRevision: 0,
+            deliveryMode: 'brokered', modelId: 'fixture-model' },
+        }),
         ...projectCurrentAgentSessionView({
           runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: { providerSessionId: 'provider-parent' } },
         }, { agentId: 'claude', runtimeDescriptor: { v: 1, agentId: 'claude', agent: { providerSessionId: 'provider-parent' } },
@@ -83,7 +92,9 @@ describe('admitted native fork', () => {
       if (url.endsWith('/v1/features')) return Response.json({ features: {}, capabilities: {
         encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: mode },
       } });
-      if (url.endsWith('/v1/account/profile')) return Response.json({ id: 'fixture-account' });
+      if (url.endsWith('/v1/account/profile?projection=self')) {
+        return Response.json(AccountSelfProfileV1Schema.parse({ id: 'fixture-account' }));
+      }
       unexpectedRequests.push(url);
       return Response.json({}, { status: 404 });
     }));
@@ -123,16 +134,18 @@ describe('admitted native fork', () => {
         deps: { currentMachineId: machineId },
       }), actionIds: ['session.fork'],
     });
-    const actionInput = { sessionId: parentSessionId, serverId: 'home', strategy: 'native', forkPoint: { type: 'latest' } };
+    const actionInput = { sessionId: parentSessionId, serverId: 'home', strategy: 'native',
+      forkPoint: { type: 'seq', upToSeqInclusive: 1 } };
     const target = { kind: 'session' as const, sessionId: parentSessionId };
     const admission = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted', binding: {
       accountId: 'fixture-account', custodianAccountId: 'fixture-account', authentication: { kind: 'account', tokenEpoch: 0 },
       accountEncryptionMode: 'plain', serverIdentityId: 'home', actionId: 'session.fork', requestId: 'native-fork-request',
       machineId, installationId: 'installation', target, requestEnvelopeDigest: 'a'.repeat(43),
     } });
+    const installationKey = deriveEd25519KeyPair(new Uint8Array(32).fill(17));
     const executor = createActionExecutor({ ...createCliActionDeps({ token: credentials.token, credentials,
       sessionId: parentSessionId, mode: 'plain', ctx: null, serverId: 'home', serverIdentityId: 'home',
-      externalActionMachineInstallationId: 'installation', externalActionMachineRequestPrivateKey: new Uint8Array(32),
+      externalActionMachineInstallationId: 'installation', externalActionMachineRequestPrivateKey: installationKey.secretKey,
       actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
       machineActionDirectTargetTransport: { machineId, invoke: (method, input, options) => manager.invokeLocal(method, input, options) },
     }), actionAutomations: createActionAutomationPortV1({ accountId: 'fixture-account',
@@ -149,9 +162,9 @@ describe('admitted native fork', () => {
           installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
         externalActionExecutionAuthorization: admission, externalActionTarget: target },
       execute: context => executor.execute('session.fork', actionInput, context) });
-    // Claude's current native-fork capability is unsupported. The native owner
-    // must decide that; a second observation must not replace it with a conflict.
-    expect(response).toEqual({ ok: false, errorCode: 'INVALID_REQUEST', error: 'Requested fork strategy is not supported',
+    // The parent requires Replay. The fork owner's refusal must reach the already admitted request.
+    expect(response).toEqual({ ok: false, errorCode: 'INVALID_REQUEST',
+      error: 'Provider-bound sessions require replay fork so authorization completes before any vendor fork side effect',
       requestId: 'native-fork-request' });
     expect(unexpectedRequests).toEqual([]);
   });
