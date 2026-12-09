@@ -1,0 +1,51 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { auth } from "@/app/auth/auth";
+import { db } from "@/storage/db";
+import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
+import { createAuthenticatedTestApp } from "../../testkit/sqliteFastify";
+import { machinesRoutes } from "./machinesRoutes";
+
+describe("Account default Access for eligible cloud Machines", () => {
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
+    let app: ReturnType<typeof createAuthenticatedTestApp>;
+
+    beforeAll(async () => {
+        harness = await createDatabaseIntegrationHarness({
+            tempDirPrefix: "happier-cloud-default-access-",
+            initAuth: true,
+            env: { HANDY_MASTER_SECRET: "cloud-default-access-test-auth", AUTH_REQUIRED_LOGIN_PROVIDERS: "" },
+        });
+        app = createAuthenticatedTestApp({ authentication: "real" });
+        machinesRoutes(app);
+        await app.ready();
+    }, 120_000);
+    afterAll(async () => {
+        await app?.close();
+        await harness?.close();
+    });
+
+    it("defaults to Restricted and lets only an unbound app sign-in change the Account preference", async () => {
+        const account = await db.account.create({ data: {} });
+        const other = await db.account.create({ data: {} });
+        const owner = await auth.createToken(account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const terminal = await auth.createToken(account.id, undefined, { signIn: "new", kind: "terminal", authority: "account_automation" });
+        const otherOwner = await auth.createToken(other.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const url = "/v1/account/cloud-machine-default-access";
+        const get = (token: string) => app.inject({ method: "GET", url, headers: { authorization: `Bearer ${token}` } });
+        const put = (token: string, cloudMachineDefaultAccess: string) => app.inject({
+            method: "PUT", url, headers: { authorization: `Bearer ${token}` }, payload: { cloudMachineDefaultAccess },
+        });
+
+        const initial = await get(owner);
+        expect(initial.statusCode, initial.body).toBe(200);
+        expect(initial.json()).toEqual({ cloudMachineDefaultAccess: "restricted" });
+        expect((await get(terminal)).statusCode).toBe(403);
+        expect((await put(terminal, "full")).statusCode).toBe(403);
+        expect((await put(owner, "unknown")).statusCode).toBe(400);
+        const changed = await put(owner, "full");
+        expect(changed.statusCode, changed.body).toBe(200);
+        expect(changed.json()).toEqual({ cloudMachineDefaultAccess: "full" });
+        expect((await get(owner)).json()).toEqual({ cloudMachineDefaultAccess: "full" });
+        expect((await get(otherOwner)).json()).toEqual({ cloudMachineDefaultAccess: "restricted" });
+    });
+});

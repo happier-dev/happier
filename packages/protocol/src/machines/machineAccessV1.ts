@@ -18,6 +18,12 @@ export const MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 = 'x-happier-machine-access-cla
 export const MachineAccessClassV1Schema = lazyZodSchema(() => z.enum(['full', 'restricted']));
 export type MachineAccessClassV1 = z.infer<typeof MachineAccessClassV1Schema>;
 
+export const ACCOUNT_CLOUD_MACHINE_DEFAULT_ACCESS_PATH_V1 = '/v1/account/cloud-machine-default-access';
+export const CloudMachineDefaultAccessV1Schema = lazyZodSchema(() => z.strictObject({
+  cloudMachineDefaultAccess: MachineAccessClassV1Schema,
+}));
+export type CloudMachineDefaultAccessV1 = z.infer<typeof CloudMachineDefaultAccessV1Schema>;
+
 export const MachineAccessRoleV1Schema = lazyZodSchema(() => z.enum(['use', 'manage']));
 export const MachineAccessLevelV1Schema = lazyZodSchema(() => z.enum(['view', 'admin']));
 export const MachineAccessReadinessV1Schema = lazyZodSchema(() => z.enum(['ready', 'key_pending', 'refused']));

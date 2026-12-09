@@ -87,6 +87,7 @@ import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machi
 import { transitionMachineContentKeyInTx, readMachineContentKeySnapshotInTx } from "@/app/machines/transitionMachineContentKeyInTx";
 import { readCurrentManagedGuestActivityInTx } from '@/app/auth/externalActionExecutionAuthorization';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1, MachineAccessClassV1Schema, type SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { registerCloudMachineDefaultAccessRoutes } from './registerCloudMachineDefaultAccessRoutes';
 import { registerMachineAccessRoutes } from './machineAccessRoutes';
 import { registerMachineDriveReachRoutes } from './registerMachineDriveReachRoutes';
 import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
@@ -307,6 +308,7 @@ export function machinesRoutes(app: Fastify) {
     registerMachineAccessRoutes(app);
     registerMachineDriveReachRoutes(app);
     registerMachineReplacementRoutes(app);
+    registerCloudMachineDefaultAccessRoutes(app);
     registerMachineContentRootUpgradeRoutes(app);
     registerMachinePoolRoutes(app, { io: app.machineDaemonPresence });
     registerMachinePresetRoutes(app);

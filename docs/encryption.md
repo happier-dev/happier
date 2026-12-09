@@ -5964,6 +5964,10 @@ without an installation key requires re-pairing.
 - In unreleased 0.3 source, the existing Machine census, exact GET and
   read-batch projection carry the persisted `accessClass` (`full` or
   `restricted`) when the reader sends `X-Happier-Machine-Access-Class: 1`.
+- An unbound Account app sign-in can read or save `cloudMachineDefaultAccess`
+  using `GET` or `PUT /v1/account/cloud-machine-default-access`. The stored
+  preference starts at Restricted and applies to eligible new placements.
+  Happier-operated infrastructure requires Restricted access.
   Unavailable or concealed Machines stay absent. The projection confers no
   installation or key-transfer authority.
 - In unreleased 0.3 source, the existing Machine census and exact-row projection
