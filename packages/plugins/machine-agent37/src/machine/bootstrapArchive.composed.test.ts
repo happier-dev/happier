@@ -126,7 +126,7 @@ describe.runIf(process.platform === 'linux')('managed CLI archive over Agent37',
         hostGets: Number(copied), putFiles: Number(copied), chunkPosts: copied ? 22 : 0, pulls: Number(scenario !== 'upload control'),
       });
       if (scenario === 'upload control' || scenario === 'direct pull') {
-        expect(execPosts).toBe(scenario === 'upload control' ? 51 : 15);
+        expect(execPosts).toBe(scenario === 'upload control' ? 45 : 12);
       }
       if (scenario === 'cancel' || scenario === 'mismatch') {
         await expect(access(join(guestHome, '.happier/cli/current'))).rejects.toMatchObject({ code: 'ENOENT' });
