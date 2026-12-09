@@ -210,7 +210,7 @@ describe('managedPnpm bootstrap race protection', () => {
   it('bootstraps the pinned pnpm artifact with zero release discovery requests', async () => {
     const discovery = vi.spyOn(releaseRuntime, 'fetchGitHubLatestRelease').mockRejectedValue(new Error('release discovery forbidden'));
     const download = vi.fn(async (params: Readonly<{ destinationPath: string; url: string; digest?: string | null }>) => {
-      expect(params.url).toContain('/pnpm/pnpm/releases/download/v12.14.0/');
+      expect(params.url).toContain('/pnpm/pnpm/releases/download/v12.28.0/');
       expect(params.url.endsWith(`/${currentPnpmReleaseAssetName()}`)).toBe(true);
       expect(params.digest).toMatch(/^sha256:[a-f0-9]{64}$/);
       await writeCurrentPnpmReleaseAsset(params.destinationPath);

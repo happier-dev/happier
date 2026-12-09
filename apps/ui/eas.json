@@ -6,7 +6,7 @@
   "build": {
     "base": {
       "node": "22.14.0",
-      "pnpm": "12.14.0",
+      "pnpm": "12.28.0",
       "env": {
       "HAPPIER_EAS_ENSURE_UI_WORKSPACES_BUILT": "1",
       "HAPPIER_INSTALL_SCOPE": "ui,protocol,session-core,agents,cli-common,peer-mediation,release-runtime,transfers,connection-supervisor,audio-stream-native,iroh-native,sherpa-native,terminal-native",
