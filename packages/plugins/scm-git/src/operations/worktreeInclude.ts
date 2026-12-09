@@ -181,7 +181,11 @@ export async function copyWorktreeIncludeFiles(input: Readonly<{
         includeStat = await files.lstat(includeFilePath);
     } catch (error) {
         if (isEnoent(error)) return undefined;
-        throw error;
+        return {
+            copiedPaths: [],
+            skippedPaths: [],
+            refusedPaths: [{ path: WORKTREE_INCLUDE_FILENAME, reason: 'copy_failed' }],
+        };
     }
 
     if (includeStat.isSymbolicLink()) {
@@ -199,7 +203,16 @@ export async function copyWorktreeIncludeFiles(input: Readonly<{
         };
     }
 
-    const rawContent = Buffer.from(await files.readFile(includeFilePath)).toString('utf8');
+    let rawContent: string;
+    try {
+        rawContent = Buffer.from(await files.readFile(includeFilePath)).toString('utf8');
+    } catch {
+        return {
+            copiedPaths: [],
+            skippedPaths: [],
+            refusedPaths: [{ path: WORKTREE_INCLUDE_FILENAME, reason: 'copy_failed' }],
+        };
+    }
     const rawEntries = rawContent
         .split(/\r?\n/u)
         .map((line) => line.trim())
@@ -393,11 +406,15 @@ export async function copyWorktreeIncludeFiles(input: Readonly<{
                 }
             }
 
-            await files.mkdir(dirname(destPath), { recursive: true });
-            const copyOutcome = await copyFileNoOverwrite(sourcePath, destPath);
-            return copyOutcome === 'copied'
-                ? { kind: 'copied', path: relativePath }
-                : { kind: 'skipped', path: relativePath };
+            try {
+                await files.mkdir(dirname(destPath), { recursive: true });
+                const copyOutcome = await copyFileNoOverwrite(sourcePath, destPath);
+                return copyOutcome === 'copied'
+                    ? { kind: 'copied', path: relativePath }
+                    : { kind: 'skipped', path: relativePath };
+            } catch {
+                return { kind: 'refused', path: relativePath, reason: 'copy_failed' };
+            }
         },
     );
     for (const outcome of copyOutcomes) {

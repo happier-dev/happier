@@ -83,6 +83,25 @@ describe('settled machine-local folder file-arrival observer', () => {
         expect(validateFolderWatchPathV1('/tmp/invoices').ok).toBe(true);
     });
 
+    it('accepts Windows drive and UNC paths while refusing Windows root, system, and drive-relative paths', () => {
+        expect(validateFolderWatchPathV1('C:\\Users\\alice\\inbox')).toEqual({
+            ok: true,
+            canonicalPath: 'C:\\Users\\alice\\inbox',
+        });
+        expect(validateFolderWatchPathV1('C:/Users/alice/inbox/')).toEqual({
+            ok: true,
+            canonicalPath: 'C:\\Users\\alice\\inbox',
+        });
+        expect(validateFolderWatchPathV1('\\\\server\\share\\inbox')).toEqual({
+            ok: true,
+            canonicalPath: '\\\\server\\share\\inbox',
+        });
+        expect(validateFolderWatchPathV1('C:\\')).toMatchObject({ ok: false, code: 'blocked_system_path' });
+        expect(validateFolderWatchPathV1('C:\\Windows\\System32')).toMatchObject({ ok: false, code: 'blocked_system_path' });
+        expect(validateFolderWatchPathV1('\\\\server\\share')).toMatchObject({ ok: false, code: 'blocked_system_path' });
+        expect(validateFolderWatchPathV1('C:relative\\path')).toMatchObject({ ok: false, code: 'invalid_folder_path' });
+    });
+
     it('captures explicit initial baseline with 0 events on pre-existing files and 0 idle polls', async () => {
         const dir = await makeTempWatchDir();
         await writeFile(join(dir, 'preexisting-1.pdf'), 'hello');
@@ -220,6 +239,55 @@ describe('settled machine-local folder file-arrival observer', () => {
         await writeFile(join(dir, 'arrived-while-offline.pdf'), 'offline-data');
 
         // Session 2: fresh adapter instance (daemon reconnect)
+        const reconnectedAdapter = createFolderArrivalEventSourceAdapter();
+        const sub2 = reconnectedAdapter.subscribeWake!(async () => {});
+        try {
+            const reconnectResult = await reconnectedAdapter.observe({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+            });
+            expect(reconnectResult.status).toEqual({ state: 'attention', code: 'observation_gap' });
+            expect(reconnectResult.observations).toHaveLength(0);
+            expect(reconnectResult.complete).toBe(true);
+            expect(reconnectResult.nextEligibleAt).toBeNull();
+        } finally {
+            sub2.dispose();
+        }
+    });
+
+    it('PINE-R6: surfaces observation_gap on reconnect even when the directory snapshot is identical to the retained checkpoint', async () => {
+        const dir = await makeTempWatchDir();
+        await writeFile(join(dir, 'existing.pdf'), 'original');
+        const { context } = createMemoryStorageContext();
+        const def = makeDefinition(dir, 50);
+
+        const firstAdapter = createFolderArrivalEventSourceAdapter();
+        const decoded = firstAdapter.decode(def)!;
+        const sub1 = firstAdapter.subscribeWake!(async () => {});
+        const initial = await firstAdapter.observe({
+            context,
+            definition: def,
+            definitions: [def],
+            source: decoded,
+            isCurrent: async () => true,
+        });
+        await firstAdapter.save({
+            context,
+            definition: def,
+            definitions: [def],
+            source: decoded,
+            isCurrent: async () => true,
+            checkpoint: initial.checkpoint!,
+        });
+        sub1.dispose();
+
+        // While offline, a file arrives and is moved away before reconnect so filenames match the baseline.
+        await writeFile(join(dir, 'ephemeral-offline.pdf'), 'gone-before-reconnect');
+        await unlink(join(dir, 'ephemeral-offline.pdf'));
+
         const reconnectedAdapter = createFolderArrivalEventSourceAdapter();
         const sub2 = reconnectedAdapter.subscribeWake!(async () => {});
         try {

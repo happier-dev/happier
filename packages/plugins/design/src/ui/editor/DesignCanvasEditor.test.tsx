@@ -58,6 +58,7 @@ async function mount(
     );
   return {
     container,
+    root,
     onEdit,
     onMix,
     commits,

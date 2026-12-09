@@ -36,7 +36,7 @@ import { t } from '@/text';
 
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { SideChatContext, type SideChatTarget } from './SideChatProvider';
-import { SideChatLauncherReserveContext } from './sideChatLauncherReserve';
+import { SideChatDockedContext, SideChatLauncherReserveContext } from './sideChatLauncherReserve';
 import { SideChatFloatingFrame } from './SideChatFloatingFrame';
 import { SideChatSheetGrabber, SideChatWindowSurface, SideChatWindowTitle } from './SideChatWindowChrome';
 import type { SideChatSheetDetentChange } from './sideChatSheetDetent';
@@ -355,6 +355,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     </React.Suspense> : null;
 
     const hasOverlayContent = (showWindows && layout.overlaySessionIds.length > 0) || Boolean(activeDraft && !desktop);
+    const sideChatDocked = Boolean((presentation && layout.expandedDockSessionId && showExpandedDock) || (activeDraft && desktop));
 
     return <SideChatContext.Provider value={value}>
         <SideChatDesktopBreakpointSync store={desktopStore} presentation={presentation} />
@@ -363,9 +364,11 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                 {/* The launcher belongs to the page column: a docked or draft column beside it, or a floating window over
                     it, keeps its own header controls on top (W5 Chromium hit-tested the docked Close to the launcher). */}
                 <View style={styles.page} testID="side-chat-page">
-                    <SideChatLauncherReserveContext.Provider value={presentation && lifetime && !desktop ? HAPPIER_ICON_BUTTON_SIZE + theme.space.s2 : 0}>
-                        {children}
-                    </SideChatLauncherReserveContext.Provider>
+                    <SideChatDockedContext.Provider value={sideChatDocked}>
+                        <SideChatLauncherReserveContext.Provider value={presentation && lifetime && !desktop ? HAPPIER_ICON_BUTTON_SIZE + theme.space.s2 : 0}>
+                            {children}
+                        </SideChatLauncherReserveContext.Provider>
+                    </SideChatDockedContext.Provider>
                     {presentation && lifetime ? <View ref={launcher}
                         style={[styles.launcher, { top: insets.top + theme.space.s8, right: insets.right + theme.space.s8 }]}>
                         <IconButton iconName="sparkle" accessibilityLabel={t('sideChat.openSwitcher')}
@@ -478,7 +481,7 @@ const SideChatWindowBody = React.memo(function SideChatWindowBody(props: Readonl
             presentationActive={!props.withdrawn} currentUiContextActive={false}>
             <React.Suspense fallback={null}>
                 <SessionInPane sessionId={props.sessionId} serverId={props.serverId} active composer placement="sideChat"
-                    focused={props.focused} keyboardLiftSuppressed={!props.desktop} />
+                    focused={props.focused && !props.withdrawn} visible={!props.withdrawn} keyboardLiftSuppressed={!props.desktop} />
             </React.Suspense>
         </PluginSurfaceFocusEligibilityProvider>
     </View>;

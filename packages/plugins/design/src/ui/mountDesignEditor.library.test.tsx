@@ -50,7 +50,8 @@ function placed(
 
 async function mount(
   work: DesignWorkV1,
-  executeAction: (id: string, input: unknown) => Promise<unknown>,
+  executeAction: (id: string, input: unknown, options?: { signal: AbortSignal; requestId?: string }) => Promise<unknown>,
+  extra?: Partial<Parameters<typeof mountDesignEditor>[0]>,
 ) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const host = document.createElement('div');
@@ -81,6 +82,7 @@ async function mount(
       onStatus: (status) => {
         statuses.push(status);
       },
+      ...extra,
     });
   });
   return { host, statuses };
@@ -268,5 +270,134 @@ describe('Studio component library', () => {
     expect(typeof (put as { blockId?: unknown }).blockId).toBe('string');
     expect(host.querySelector('[aria-label="Save to library"]')).toBeNull();
     expect(statuses.at(-1)).toBe('Saved Hero to Acme web.');
+  });
+
+  it('DESIGN-C6: Update all across two behind placements records one Undo gesture that replays both inverses', async () => {
+    const base = createPricingWork();
+    const firstNode = layerIdByName(base, frameId, 'Start a Team');
+    const secondNode = layerIdByName(base, frameId, 'Hero');
+    const behind = placed(placed(base, firstNode, 2), secondNode, 2);
+    const updated = placed(placed(base, firstNode, 3, 3), secondNode, 3, 3);
+    const inverse1 = [{ op: 'set_stylesheet', stylesheet: '/* inv1 */' }];
+    const inverse2 = [{ op: 'set_stylesheet', stylesheet: '/* inv2 */' }];
+    const calls: Array<readonly [string, unknown]> = [];
+    let bodyVersion = 1;
+    let head = { revision: { headerVersion: 1, bodyVersion: 1 }, work: behind };
+    let refreshCount = 0;
+    const { host } = await mount(behind, async (id, input) => {
+      calls.push([id, input]);
+      if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+      if (id === DESIGN_BLOCK_ACTION_IDS.list) {
+        return {
+          revision: { headerVersion: 1, bodyVersion: 4 },
+          blocks: [{ id: 'cta', title: 'Call to action', revision: 3, layerTree: { roots: [], nodes: {} } }],
+        };
+      }
+      if (id === DESIGN_BLOCK_ACTION_IDS.refresh) {
+        refreshCount += 1;
+        bodyVersion += 1;
+        head = { revision: { headerVersion: 1, bodyVersion }, work: updated };
+        return {
+          revision: head.revision,
+          frameRevision: refreshCount === 1 ? 2 : 3,
+          localChangesKept: 0,
+          inverse: refreshCount === 1 ? inverse1 : inverse2,
+        };
+      }
+      if (id === DESIGN_ACTION_IDS.read) {
+        return { artifactId: 'work', revision: head.revision, header: { title: 'Pricing' }, work: head.work };
+      }
+      if (id === DESIGN_ACTION_IDS.edit) {
+        bodyVersion += 1;
+        return {
+          revision: { headerVersion: 1, bodyVersion },
+          frameRevision: bodyVersion,
+          rebased: true,
+          result: { inverse: [{ op: 'set_stylesheet', stylesheet: '/* redo */' }] },
+        };
+      }
+      throw new Error(id);
+    });
+    const pill = host.querySelector<HTMLButtonElement>('button[aria-label="2 updates from your libraries"]');
+    expect(pill).not.toBeNull();
+    await act(async () => pill!.click());
+    const popover = host.querySelector('[role="dialog"][aria-label="Library updates"]')!;
+    await act(async () => button(popover, 'Update all')!.click());
+
+    // One single Undo click must replay BOTH inverses (in reverse order: inverse2 then inverse1).
+    const undo = host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
+    expect(undo.disabled).toBe(false);
+    await act(async () => undo.click());
+    const editCalls = calls.filter(([id]) => id === DESIGN_ACTION_IDS.edit).map(([, payload]) => payload);
+    expect(editCalls).toHaveLength(2);
+    expect(editCalls[0]).toMatchObject({ frameId, operations: inverse2 });
+    expect(editCalls[1]).toMatchObject({ frameId, operations: inverse1 });
+    expect(undo.disabled).toBe(true);
+  });
+
+  it('DESIGN-C5: updates inline background removal progress label from operation progress phases', async () => {
+    const base = createPricingWork();
+    const frame = base.frames[frameId]!;
+    const imgId = 'img-hero';
+    const rootId = frame.layerTree.roots[0]!;
+    const rootNode = frame.layerTree.nodes[rootId]!;
+    const workWithImg: DesignWorkV1 = {
+      ...base,
+      assets: ['asset-1'],
+      frames: {
+        ...base.frames,
+        [frameId]: {
+          ...frame,
+          layerTree: {
+            ...frame.layerTree,
+            nodes: {
+              ...frame.layerTree.nodes,
+              [rootId]: rootNode.kind === 'element' ? { ...rootNode, children: [imgId, ...rootNode.children] } : rootNode,
+              [imgId]: { kind: 'element', namespace: 'html', tag: 'img', children: [], attributes: { alt: 'Cutout photo' }, styles: {}, assetId: 'asset-1' },
+            },
+          },
+        },
+      },
+    };
+    let emitProgress: ((progress: { phase?: string; current?: number; total?: number }) => void) | undefined;
+    let resolveRemove!: (value: unknown) => void;
+    const { host } = await mount(
+      workWithImg,
+      async (id) => {
+        if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+        if (id === DESIGN_ACTION_IDS.assetsRemoveBackground) {
+          return await new Promise((resolve) => { resolveRemove = resolve; });
+        }
+        if (id === DESIGN_ACTION_IDS.read) {
+          return { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 2 }, header: { title: 'Pricing' }, work: workWithImg };
+        }
+        throw new Error(id);
+      },
+      {
+        editorOptions: { initialSelection: { frameId, layerId: imgId } },
+        watchOperation: vi.fn(async (_operationId, listener) => {
+          emitProgress = listener;
+          return { dispose: vi.fn() };
+        }) as never,
+      },
+    );
+
+    const removeBtn = button(host, 'Remove background');
+    expect(removeBtn).toBeDefined();
+    await act(async () => removeBtn!.click());
+    expect(host.textContent).toContain('Removing background');
+
+    // Emit runtime install phase then download progress phase
+    await act(async () => emitProgress?.({ phase: 'needs_runtime' }));
+    expect(host.textContent).toContain('Installing local ML runtime');
+    await act(async () => emitProgress?.({ phase: 'needs_download', current: 50, total: 100 }));
+    expect(host.textContent).toContain('Downloading model (50%)');
+
+    // Settle the action
+    await act(async () => resolveRemove({
+      revision: { headerVersion: 1, bodyVersion: 2 },
+      frameRevision: 2,
+      result: { inverse: [{ op: 'set_asset', nodeId: imgId, assetId: 'asset-1' }] },
+    }));
   });
 });

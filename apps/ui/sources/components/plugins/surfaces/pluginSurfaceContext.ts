@@ -27,6 +27,7 @@ import { useAcpCatalog } from '@/sync/store/useAcpCatalog';
 import { getAcpCatalogSnapshot } from '@/sync/store/settings/acpCatalogSnapshot';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
+import { useSideChatDocked } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 import type { PluginSurfaceTargetKind } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import type { PluginSurfaceTargetUndeclaredReason } from '@/sync/domains/plugins/ui/scope/resolveResourceScope';
 
@@ -77,6 +78,7 @@ export type PluginSurfaceEnvironment = Readonly<{
     safeAreaInsets: SurfaceContext['safeAreaInsets'];
     theme: SurfaceContext['theme'];
     columnVisible: boolean;
+    sideChatDocked?: boolean;
     pageNavigation?: NonNullable<SurfaceContext['page']>['navigation'];
     /** Present only for a companion opened from its page's own item (`AppScopeRightSidebar`). */
     openedFrom?: SurfaceContext['openedFrom'];
@@ -327,6 +329,7 @@ export function usePluginSurfaceEnvironment(
     const screenReaderEnabled = useScreenReaderEnabled();
     const highContrast = useHighContrastPreference();
     const columnVisible = useAppShellColumn().columnVisible;
+    const sideChatDocked = useSideChatDocked();
     const pageNavigation = React.useContext(PluginPageNavigationContext);
     const openedFrom = React.useContext(PluginCompanionOpenedFromContext);
     const locale = usePreferredLanguage();
@@ -357,10 +360,12 @@ export function usePluginSurfaceEnvironment(
         }),
         theme: pluginTheme,
         columnVisible,
+        ...(sideChatDocked ? { sideChatDocked: true } : {}),
         ...(pageNavigation ? { pageNavigation } : {}),
         ...(openedFrom ? { openedFrom } : {}),
     }), [
         columnVisible,
+        sideChatDocked,
         pageNavigation,
         openedFrom,
         highContrast,
@@ -449,8 +454,11 @@ export function createPluginSurfaceContext(input: Readonly<{
         target: input.target,
         ...(scope ? { accountScope: scope } : {}),
         ...(input.mount.kind === 'destination' && input.mount.container === 'appPage'
-            ? { page: Object.freeze({ columnVisible: input.environment.columnVisible,
-                ...(input.environment.pageNavigation ? { navigation: input.environment.pageNavigation } : {}) }) }
+            ? { page: Object.freeze({
+                columnVisible: input.environment.columnVisible,
+                ...(input.environment.pageNavigation ? { navigation: input.environment.pageNavigation } : {}),
+                ...(input.environment.sideChatDocked ? { sideChatDocked: true } : {}),
+            }) }
             : {}),
         ...(input.environment.openedFrom ? { openedFrom: input.environment.openedFrom } : {}),
         preferredAgent: !scope ? null : input.preferredAgent === undefined

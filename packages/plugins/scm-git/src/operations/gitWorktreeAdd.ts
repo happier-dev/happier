@@ -92,10 +92,19 @@ export async function runGitWorktreeAdd(input: Readonly<{
     const resolvedWorktreePath = isAbsolute(input.worktreePath)
         ? input.worktreePath
         : resolve(input.repoRoot, input.worktreePath);
-    const worktreeInclude = await copyWorktreeIncludeFiles({
-        repoRoot: input.repoRoot,
-        worktreePath: resolvedWorktreePath,
-    });
+    let worktreeInclude: WorktreeIncludeCopySummary | undefined;
+    try {
+        worktreeInclude = await copyWorktreeIncludeFiles({
+            repoRoot: input.repoRoot,
+            worktreePath: resolvedWorktreePath,
+        });
+    } catch {
+        worktreeInclude = {
+            copiedPaths: [],
+            skippedPaths: [],
+            refusedPaths: [{ path: '.worktreeinclude', reason: 'copy_failed' }],
+        };
+    }
     return worktreeInclude ? { ...result, worktreeInclude } : result;
 }
 

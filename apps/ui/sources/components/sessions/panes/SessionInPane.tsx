@@ -27,6 +27,8 @@ export type SessionInPaneProps = Readonly<{
     composer: boolean;
     /** Focus inside the pane. Defaults to active. */
     focused?: boolean;
+    /** Whether the mounted pane is currently visible/presented. Defaults to true. */
+    visible?: boolean;
     /** The phone sheet lifts its entire body when the keyboard opens. */
     keyboardLiftSuppressed?: boolean;
     /** One quiet line under the composer, saying where replies go. */
@@ -65,7 +67,8 @@ function ActiveSideChat(props: Extract<SessionInPaneProps, { placement: 'sideCha
 /** Only an opened pane demands exact detail/transcript hydration, through the route's existing owner. */
 function ActiveSessionInPane(props: SessionInPaneProps) {
     const placement = props.placement ?? 'peek';
-    const focused = props.focused ?? true;
+    const visible = props.visible ?? true;
+    const focused = visible && (props.focused ?? true);
     const hydrationOptions = React.useMemo(() => props.serverId ? { serverId: props.serverId } : undefined, [props.serverId]);
     const routeHydrationState = useHydrateSession(props.sessionId, 'SessionInPane.hydrate', hydrationOptions);
     // The one embedded arm (plan 05 §4.3.1). A reply typed here goes to this Session, so its model
@@ -90,7 +93,7 @@ function ActiveSessionInPane(props: SessionInPaneProps) {
                 {...(props.serverId ? { routeServerId: props.serverId } : {})}
                 routeHydrationState={routeHydrationState}
                 surfaceFocusedOverride={focused}
-                surfaceVisibleOverride
+                surfaceVisibleOverride={visible}
                 routeAnchorOverride={false}
                 chatBottomSpacing="none"
                 presentation={presentation}

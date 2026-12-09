@@ -84,24 +84,21 @@ describe('SessionExternalRestrictedBanner (U2)', () => {
         expect(screen.findByTestId('session-external-restricted-banner')).toBeNull();
     });
 
-    it('renders calmly for External / Restricted and switches to Account default via session.approval_profile.set with confirm and Undo', async () => {
+    it('renders calmly for External / Restricted and switches to Account default in one click via session.approval_profile.set with Undo', async () => {
         const restrictedSession = makeSession(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID);
 
         const screen = await renderScreen(
             <SessionExternalRestrictedBanner session={restrictedSession} serverId="server-1" />,
         );
 
-        // 1. Calm neutral banner with Trust thread button.
+        // 1. Calm neutral banner with direct Trust thread button.
         expect(screen.findByTestId('session-external-restricted-banner')).not.toBeNull();
         expect(screen.findByTestId('session-external-restricted-trust')).not.toBeNull();
 
-        // 2. Clicking Trust thread opens the small inline confirm without calling the Action yet.
+        // 2. Clicking Trust thread directly invokes the person-only session.approval_profile.set Action with approvalProfileId: null.
         await pressTestInstanceAsync(screen.findByTestId('session-external-restricted-trust'));
-        expect(screen.findByTestId('session-external-restricted-confirm')).not.toBeNull();
-        expect(executeActionMock).not.toHaveBeenCalled();
-
-        // 3. Confirming invokes the existing person-only session.approval_profile.set Action with approvalProfileId: null.
-        await pressTestInstanceAsync(screen.findByTestId('session-external-restricted-confirm-apply'));
+        expect(screen.findByTestId('session-external-restricted-confirm')).toBeNull();
+        expect(executeActionMock).toHaveBeenCalledTimes(1);
         expect(executeActionMock).toHaveBeenCalledWith('session.approval_profile.set', {
             sessionId: 'session-ext-1',
             serverId: 'server-1',
@@ -109,14 +106,14 @@ describe('SessionExternalRestrictedBanner (U2)', () => {
             approvalProfileId: null,
         });
 
-        // 4. Re-render with updated Session metadata (Account default) -> shows quiet one-line Undo state.
+        // 3. Re-render with updated Session metadata (Account default) -> shows quiet one-line Undo state.
         await screen.update(
             <SessionExternalRestrictedBanner session={makeSession(null)} serverId="server-1" />,
         );
         expect(screen.findByTestId('session-external-restricted-trusted')).not.toBeNull();
         expect(screen.findByTestId('session-external-restricted-undo')).not.toBeNull();
 
-        // 5. Clicking Undo re-applies External / Restricted via session.approval_profile.set.
+        // 4. Clicking Undo re-applies External / Restricted via session.approval_profile.set.
         executeActionMock.mockClear();
         await pressTestInstanceAsync(screen.findByTestId('session-external-restricted-undo'));
         expect(executeActionMock).toHaveBeenCalledWith('session.approval_profile.set', {
@@ -125,6 +122,20 @@ describe('SessionExternalRestrictedBanner (U2)', () => {
             expectedMetadataRevision: 7,
             approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
         });
+    });
+
+    it('surfaces failure feedback when direct Trust thread action fails', async () => {
+        executeActionMock.mockResolvedValueOnce({ ok: false });
+        const screen = await renderScreen(
+            <SessionExternalRestrictedBanner
+                session={makeSession(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID)}
+                serverId="server-1"
+            />,
+        );
+
+        await pressTestInstanceAsync(screen.findByTestId('session-external-restricted-trust'));
+        expect(screen.findByTestId('session-external-restricted-save-failed')).not.toBeNull();
+        expect(screen.findByTestId('session-external-restricted-banner')).not.toBeNull();
     });
 
     it('hides the Trust thread action for read-only viewers who cannot change the Session approval profile', async () => {

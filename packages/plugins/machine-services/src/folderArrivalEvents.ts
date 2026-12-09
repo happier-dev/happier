@@ -1,6 +1,6 @@
 import { watch, type FSWatcher } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
-import { join, normalize, resolve } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import {
     computeCanonicalDomainSeparatedDigest,
     createCanonicalJsonSigningInput,
@@ -43,24 +43,67 @@ const BLOCKED_SYSTEM_PREFIXES = [
     '/run',
 ] as const;
 
+const BLOCKED_WINDOWS_SYSTEM_DIRS = [
+    'windows',
+    'system volume information',
+] as const;
+
+const WINDOWS_DRIVE_ABS_RE = /^[A-Za-z]:[\\/]/u;
+const WINDOWS_UNC_RE = /^\\\\[^\\/]+[\\/][^\\/]+/u;
+const WINDOWS_DRIVE_ROOT_RE = /^[A-Za-z]:\\$/u;
+const WINDOWS_UNC_SHARE_ROOT_RE = /^\\\\[^\\]+\\[^\\]+\\?$/u;
+
 export type FolderWatchPathValidationV1 =
     | Readonly<{ ok: true; canonicalPath: string }>
     | Readonly<{ ok: false; code: 'invalid_folder_path' | 'blocked_system_path'; message: string }>;
 
 /**
  * Validates that a Machine-local watched directory is an absolute, normalized path
- * and refuses root `/` or unapproved system directories.
+ * (POSIX, Windows drive, or Windows UNC) and refuses roots or unapproved system directories.
  */
 export function validateFolderWatchPathV1(rawPath: string): FolderWatchPathValidationV1 {
     const trimmed = rawPath.trim();
-    if (trimmed.length === 0 || !trimmed.startsWith('/')) {
+    if (trimmed.length === 0 || trimmed.includes('\0')) {
         return {
             ok: false,
             code: 'invalid_folder_path',
             message: 'Folder watch path must be a non-empty absolute path.',
         };
     }
-    const normalized = normalize(resolve(trimmed));
+
+    if (WINDOWS_DRIVE_ABS_RE.test(trimmed) || WINDOWS_UNC_RE.test(trimmed)) {
+        const normalized = win32.normalize(trimmed);
+        if (WINDOWS_DRIVE_ROOT_RE.test(normalized) || WINDOWS_UNC_SHARE_ROOT_RE.test(normalized)) {
+            return {
+                ok: false,
+                code: 'blocked_system_path',
+                message: 'Watching the filesystem root is not allowed.',
+            };
+        }
+        const canonicalPath = normalized.replace(/\\+$/u, '');
+        if (WINDOWS_DRIVE_ABS_RE.test(canonicalPath)) {
+            const afterDrive = canonicalPath.slice(3).toLowerCase();
+            for (const dir of BLOCKED_WINDOWS_SYSTEM_DIRS) {
+                if (afterDrive === dir || afterDrive.startsWith(`${dir}\\`)) {
+                    return {
+                        ok: false,
+                        code: 'blocked_system_path',
+                        message: `Watching system directory ${canonicalPath.slice(0, 3)}${dir} is not allowed.`,
+                    };
+                }
+            }
+        }
+        return { ok: true, canonicalPath };
+    }
+
+    if (!trimmed.startsWith('/')) {
+        return {
+            ok: false,
+            code: 'invalid_folder_path',
+            message: 'Folder watch path must be a non-empty absolute path.',
+        };
+    }
+    const normalized = posix.normalize(posix.resolve(trimmed));
     if (normalized === '/' || normalized === '') {
         return {
             ok: false,
@@ -430,10 +473,10 @@ export function createFolderArrivalEventSourceAdapter(
                         status: { state: 'attention', code: 'watcher_error' },
                     };
                 }
-                const missedAny = Object.keys(currentFiles).some((name) => !(name in stored.files));
+                // After an offline/restart gap, snapshot equality cannot prove nothing arrived and moved away.
                 const status = watcherDegraded
                     ? { state: 'attention' as const, code: 'watcher_error' }
-                    : (missedAny ? { state: 'attention' as const, code: 'observation_gap' } : undefined);
+                    : { state: 'attention' as const, code: 'observation_gap' };
                 return {
                     observations: [],
                     checkpoint: {

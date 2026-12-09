@@ -9,7 +9,7 @@ import { designId, DesignLayerTreeV1Schema, type DesignLayerTreeV1 } from '../ar
 import { DESIGN_IMAGE_MIME_TYPES } from '../artifacts/designMediaImport.js';
 import { encodeDesignPackageV1, mergeDesignWorkMedia, type DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
 import { designBlockAssetIds, DesignBlockV1Schema, DesignSystemV1Schema, type DesignBlockV1 } from '../artifacts/designSystemV1.js';
-import { editDesignWorkLayers, type DesignLayerEditV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { collectDesignLayerSubtree, editDesignWorkLayers, type DesignLayerEditV1, type DesignParameterV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
 import {
     completed, conflict, defineDesignAccountAction, designArtifactRef, designArtifactRevision,
@@ -98,8 +98,61 @@ function workFrame(work: DesignWorkV1, frameId: string) {
     return frame;
 }
 
-function withParameters(work: DesignWorkV1, fields: NonNullable<DesignWorkV1['parameters']>) {
-    return fields.length === 0 ? work : { ...work, parameters: [...(work.parameters ?? []), ...fields] };
+function reconcilePlacementParameters(
+    work: DesignWorkV1,
+    frameId: string,
+    nodeId: string,
+    nextPlacementFields: readonly DesignParameterV1[],
+): DesignParameterV1[] | undefined {
+    const existing = work.parameters ?? [];
+    const frame = work.frames[frameId];
+    const oldSubtree = frame && Object.hasOwn(frame.layerTree.nodes, nodeId)
+        ? collectDesignLayerSubtree(frame.layerTree, nodeId)
+        : undefined;
+    const oldSubtreeKeys = new Set<string>();
+    if (oldSubtree) {
+        for (const layer of Object.values(oldSubtree.nodes)) {
+            if (layer.kind !== 'element') continue;
+            const key = layer.attributes['data-design-param']?.trim();
+            if (key) oldSubtreeKeys.add(key);
+        }
+    }
+    const suffix = `-${nodeId.replace(/[^a-zA-Z0-9_-]/gu, '_')}`;
+    for (const field of existing) {
+        if (field.key.endsWith(suffix)) oldSubtreeKeys.add(field.key);
+    }
+    // Never remove a parameter key that is still referenced outside this placement.
+    const referencedElsewhere = new Set<string>();
+    for (const [id, candidateFrame] of Object.entries(work.frames)) {
+        for (const [layerId, layer] of Object.entries(candidateFrame.layerTree.nodes)) {
+            if (id === frameId && oldSubtree && Object.hasOwn(oldSubtree.nodes, layerId)) continue;
+            if (layer.kind !== 'element') continue;
+            const key = layer.attributes['data-design-param']?.trim();
+            if (key) referencedElsewhere.add(key);
+        }
+    }
+    const nextByKey = new Map(nextPlacementFields.map(field => [field.key, field]));
+    const placed = new Set<string>();
+    const reconciled: DesignParameterV1[] = [];
+    for (const field of existing) {
+        const replacement = nextByKey.get(field.key);
+        if (replacement) {
+            reconciled.push(replacement);
+            placed.add(field.key);
+            continue;
+        }
+        if (oldSubtreeKeys.has(field.key) && !referencedElsewhere.has(field.key)) {
+            continue;
+        }
+        reconciled.push(field);
+    }
+    for (const field of nextPlacementFields) {
+        if (!placed.has(field.key)) reconciled.push(field);
+    }
+    if (pluginJsonValuesEqual(existing as unknown as JsonValue, reconciled as unknown as JsonValue)) {
+        return undefined;
+    }
+    return reconciled;
 }
 
 function saveEditedWork(context: PluginAccountActionContext, basis: OpenArtifactWork, system: SystemBasis, work: DesignWorkV1,
@@ -185,9 +238,10 @@ export const designBlockActions = {
         const { layerTree, parameters } = placeDesignBlock(block, input.systemRef.artifactId, () => globalThis.crypto.randomUUID());
         const operations: DesignLayerEditV1[] = [
             { op: 'insert_layers', parentId: input.parentId ?? null, index: input.index, layerTree },
+            ...(parameters.length > 0 ? [{ op: 'set_parameters' as const, parameters: [...(basis.work.parameters ?? []), ...parameters] }] : []),
         ];
         const edited = editDesignWorkLayers(basis.work, input.frameId, operations, basis.artifact.revision.bodyVersion + 1);
-        const saved = await saveEditedWork(context, basis, system, withParameters(edited.work, parameters), operations);
+        const saved = await saveEditedWork(context, basis, system, edited.work, operations);
         return { ...saved, insertedRootIds: layerTree.roots, inverse: edited.inverse, frameRevision: edited.work.frames[input.frameId]!.frameRevision };
     }),
     [ids.insertImage]: defineDesignAccountAction(ids.insertImage, 'Insert an image from a Design System', z.strictObject({
@@ -233,10 +287,12 @@ export const designBlockActions = {
         const { operations, parameters, ...result } = refreshDesignBlockInstance(frame.layerTree, input.nodeId, block, input.systemRef.artifactId, {
             preserveParameters: input.mode !== 'reset',
         });
-        const edited = editDesignWorkLayers(basis.work, input.frameId, operations, writeRevision);
-        const retained = new Set(edited.work.parameters?.map(field => field.key));
-        const work = withParameters(edited.work, parameters.filter(field => !retained.has(field.key)));
-        const saved = await saveEditedWork(context, basis, system, work, operations);
+        const reconciledParameters = reconcilePlacementParameters(basis.work, input.frameId, input.nodeId, parameters);
+        const allOperations: DesignLayerEditV1[] = reconciledParameters === undefined
+            ? operations
+            : [...operations, { op: 'set_parameters', parameters: reconciledParameters }];
+        const edited = editDesignWorkLayers(basis.work, input.frameId, allOperations, writeRevision);
+        const saved = await saveEditedWork(context, basis, system, edited.work, allOperations);
         return { ...saved, ...result, inverse: edited.inverse, frameRevision: edited.work.frames[input.frameId]!.frameRevision };
     }),
 } as const;

@@ -1,8 +1,16 @@
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { designLayerEditUsesMode, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 
-export type DesignLayerHistoryEntry = Readonly<{ frameId: string; inverse: DesignLayerEditV1[]; allowLocked?: boolean }>;
+export type DesignLayerHistoryStep = Readonly<{ frameId: string; inverse: DesignLayerEditV1[]; allowLocked?: boolean }>;
+export type DesignLayerHistoryEntry = DesignLayerHistoryStep & Readonly<{
+  /** Ordered frame steps belonging to one atomic user gesture (e.g., library Update all). */
+  group?: readonly DesignLayerHistoryStep[];
+}>;
 export type DesignHistoryDirection = 'undo' | 'redo';
+
+export function designHistorySteps(entry: DesignLayerHistoryEntry): readonly DesignLayerHistoryStep[] {
+  return entry.group && entry.group.length > 0 ? entry.group : [entry];
+}
 
 export function createDesignLayerHistory() {
   const stacks: Record<DesignHistoryDirection, DesignLayerHistoryEntry[]> = { undo: [], redo: [] };
@@ -26,7 +34,10 @@ export function createDesignLayerHistory() {
 
 export function designHistoryOverlaps(entry: DesignLayerHistoryEntry, previous: DesignWorkV1 | undefined,
   opened: DesignWorkV1, acceptedFrameId?: string): boolean {
-  if (entry.inverse.some(designLayerEditUsesMode) && !pluginJsonValuesEqual(previous?.themeModes, opened.themeModes)) return true;
-  return entry.frameId !== acceptedFrameId
-    && (!previous || previous.frames[entry.frameId]?.frameRevision !== opened.frames[entry.frameId]?.frameRevision);
+  for (const step of designHistorySteps(entry)) {
+    if (step.inverse.some(designLayerEditUsesMode) && !pluginJsonValuesEqual(previous?.themeModes, opened.themeModes)) return true;
+    if (step.frameId !== acceptedFrameId
+      && (!previous || previous.frames[step.frameId]?.frameRevision !== opened.frames[step.frameId]?.frameRevision)) return true;
+  }
+  return false;
 }

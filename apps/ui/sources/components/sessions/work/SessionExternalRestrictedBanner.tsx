@@ -49,9 +49,9 @@ function areSessionExternalRestrictedBannerPropsEqual(
 
 /**
  * Calm Session notice banner for Sessions bound to the built-in `"External / Restricted"`
- * Approval Profile (or another restricted external profile). Offers a person-only
- * `"Trust thread"` shortcut with a small inline confirmation and one-line `"Undo"`,
- * routing strictly through the existing `session.approval_profile.set` Action.
+ * Approval Profile (or another restricted external profile). Offers a direct one-click
+ * person-only `"Trust thread"` shortcut and one-line `"Undo"`, routing strictly through
+ * the existing `session.approval_profile.set` Action.
  *
  * Mounts zero approval-profile subscriptions or DOM when inactive.
  */
@@ -111,7 +111,6 @@ const SessionExternalRestrictedBannerContent = React.memo(function SessionExtern
     props: SessionExternalRestrictedBannerContentProps,
 ): React.ReactElement {
     const { sessionId, metadataVersion, serverId, approvalProfileId, canManage, isRestricted, trustedUndoProfileId } = props;
-    const [confirmingTrust, setConfirmingTrust] = React.useState(false);
     const [pending, setPending] = React.useState<ApprovalProfileActionRequest | null>(null);
     const [saveFailed, setSaveFailed] = React.useState(false);
 
@@ -119,7 +118,6 @@ const SessionExternalRestrictedBannerContent = React.memo(function SessionExtern
     const lastSessionKeyRef = React.useRef(sessionKey);
     if (lastSessionKeyRef.current !== sessionKey) {
         lastSessionKeyRef.current = sessionKey;
-        if (confirmingTrust) setConfirmingTrust(false);
         if (pending !== null) setPending(null);
         if (saveFailed) setSaveFailed(false);
     }
@@ -140,7 +138,6 @@ const SessionExternalRestrictedBannerContent = React.memo(function SessionExtern
                         approvalProfileId: nextProfileId,
                     });
                     if (result.ok) {
-                        setConfirmingTrust(false);
                         props.onTrustedUndoProfileIdChange(nextProfileId === null ? previousRestrictedId : null);
                     } else {
                         setSaveFailed(true);
@@ -160,32 +157,7 @@ const SessionExternalRestrictedBannerContent = React.memo(function SessionExtern
 
     return (
         <View>
-            {isRestricted && confirmingTrust ? (
-                <WarningActionBanner
-                    testID="session-external-restricted-confirm"
-                    tone="neutral"
-                    iconName="shield-check"
-                    title={t('session.externalRestricted.confirmTitle')}
-                    body={t('session.externalRestricted.confirmBody')}
-                    actionLabel={trustActionLabel}
-                    actionAccessibilityLabel={trustActionLabel}
-                    actionTestID="session-external-restricted-confirm-apply"
-                    actionBusy={pending !== null}
-                    disabled={pending !== null}
-                    onActionPress={() => submitProfileChange(null, approvalProfileId)}
-                    secondaryActions={[
-                        {
-                            key: 'cancel',
-                            label: t('common.cancel'),
-                            accessibilityLabel: t('common.cancel'),
-                            testID: 'session-external-restricted-confirm-cancel',
-                            disabled: pending !== null,
-                            variant: 'quiet',
-                            onPress: () => setConfirmingTrust(false),
-                        },
-                    ]}
-                />
-            ) : isRestricted ? (
+            {isRestricted ? (
                 <WarningActionBanner
                     testID="session-external-restricted-banner"
                     tone="neutral"
@@ -198,10 +170,7 @@ const SessionExternalRestrictedBannerContent = React.memo(function SessionExtern
                               actionTestID: 'session-external-restricted-trust',
                               actionBusy: pending !== null,
                               disabled: pending !== null,
-                              onActionPress: () => {
-                                  setSaveFailed(false);
-                                  setConfirmingTrust(true);
-                              },
+                              onActionPress: () => submitProfileChange(null, approvalProfileId),
                           }
                         : {})}
                 />

@@ -18,7 +18,8 @@ export function worktreeVerdict(facts: WorktreeVerdictFacts): StorageCategoryVer
     if (facts.isMain) return keep('main_checkout');
     if (facts.inUse === true) return keep('in_use');
     if ((facts.scm?.changeCount ?? 0) > 0) return keep('changed_files', facts.scm?.changeCount);
-    if ((facts.scm?.ahead ?? 0) > 0) return keep('unpushed_commits', facts.scm?.ahead);
+    const mergedByPatchId = facts.scm?.mergedIntoDefault === true && facts.scm?.mergedByPatchId === true;
+    if ((facts.scm?.ahead ?? 0) > 0 && !mergedByPatchId) return keep('unpushed_commits', facts.scm?.ahead);
     if (facts.draft === 'present') return keep('unsaved_edits');
     if (facts.pullRequest === 'open') return keep('open_pr');
     const scm = facts.scm;

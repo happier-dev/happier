@@ -108,6 +108,7 @@ export const DesignLayerEditV1Schema = z.discriminatedUnion('op', [
     z.strictObject({ op: z.literal('duplicate'), ...addressed, ...position }),
     z.strictObject({ op: z.literal('replace_html'), ...addressed, html: z.string() }),
     z.strictObject({ op: z.literal('set_stylesheet'), stylesheet: z.string() }),
+    z.strictObject({ op: z.literal('set_parameters'), parameters: DesignParametersV1Schema }),
     z.strictObject({ op: z.literal('make_token'), ...addressed, modeId: designId,
         token: DesignTokensV1Schema.keyType, value: DesignTokensV1Schema.valueType }),
     z.strictObject({ op: z.literal('restore_token_binding'), modeId: designId, token: DesignTokensV1Schema.keyType,
@@ -322,11 +323,14 @@ export function isDesignLayerEditLocked(lock: DesignLayerLock | undefined, chang
 }
 
 function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly DesignLayerEditV1[],
-    revision: number, options?: DesignLayerEditOptions, modes?: ReadonlyMap<string, DesignTokenModeV1>, assets?: readonly string[]) {
+    revision: number, options?: DesignLayerEditOptions, modes?: ReadonlyMap<string, DesignTokenModeV1>, assets?: readonly string[],
+    workParameters?: readonly DesignParameterV1[]) {
     const nodes: DesignLayerTreeV1['nodes'] = { ...frame.layerTree.nodes };
     const tree: DesignLayerTreeV1 = { roots: frame.layerTree.roots, nodes };
     let rootsCloned = false;
     let frameStyles = frame.styles;
+    let nextParameters = workParameters ? [...workParameters] : undefined;
+    let parametersChanged = false;
     let frameStylesDirty = false;
     let stylesheet = frame.stylesheet;
     let structuralChanged = false;
@@ -514,6 +518,13 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
             case 'restore_token_binding':
                 inverse.push([applyTokenBinding(edit)]);
                 break;
+            case 'set_parameters': {
+                const previous = nextParameters ? [...nextParameters] : [];
+                nextParameters = edit.parameters.length ? [...edit.parameters] : undefined;
+                parametersChanged = true;
+                inverse.push([{ op: 'set_parameters', parameters: previous }]);
+                break;
+            }
             case 'set_attributes':
                 inverse.push([{ ...edit, attributes: updateProperties(mutableElement(edit.nodeId).attributes, edit.attributes) }]);
                 break;
@@ -579,6 +590,8 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
         frame: { ...frame, frameRevision, styles: frameStyles, stylesheet, layerTree: { roots: tree.roots, nodes } },
         inverse: inverse.reverse().flat(),
         changedModes,
+        parametersChanged,
+        nextParameters,
     };
 }
 
@@ -590,14 +603,22 @@ export function editLayers(frame: DesignFrameV1, operations: readonly DesignLaye
 export function editDesignWorkLayers(work: DesignWorkV1, frameId: string, operations: readonly DesignLayerEditV1[], revision: number, options?: DesignLayerEditOptions) {
     const frame = work.frames[frameId];
     if (!frame) invalidEdit('The selected frame is missing.');
-    const { frame: replacement, inverse, changedModes } = applyDesignLayerEdits(frame, operations, revision, options,
-        operations.some(designLayerEditUsesMode) ? new Map(work.themeModes.map(mode => [mode.id, mode])) : undefined, work.assets);
+    const { frame: replacement, inverse, changedModes, parametersChanged, nextParameters } = applyDesignLayerEdits(frame, operations, revision, options,
+        operations.some(designLayerEditUsesMode) ? new Map(work.themeModes.map(mode => [mode.id, mode])) : undefined, work.assets, work.parameters);
     const affected = changedModes.size
         ? advanceDesignFrameRevisions(work, revision, frame => frame.modeId !== undefined && changedModes.has(frame.modeId))
         : work;
+    const nextWork: DesignWorkV1 = {
+        ...affected,
+        frames: { ...affected.frames, [frameId]: replacement },
+        themeModes: changedModes.size ? work.themeModes.map(mode => changedModes.get(mode.id) ?? mode) : work.themeModes,
+    };
+    if (parametersChanged) {
+        if (nextParameters && nextParameters.length > 0) nextWork.parameters = nextParameters;
+        else delete nextWork.parameters;
+    }
     return {
-        work: { ...affected, frames: { ...affected.frames, [frameId]: replacement },
-            themeModes: changedModes.size ? work.themeModes.map(mode => changedModes.get(mode.id) ?? mode) : work.themeModes },
+        work: nextWork,
         inverse,
     };
 }

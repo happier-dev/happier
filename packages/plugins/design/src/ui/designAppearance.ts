@@ -10,6 +10,7 @@ import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 export type DesignAppearance = Readonly<{
   phone: boolean;
   mode: 'light' | 'dark';
+  sideChatDocked: boolean;
 }>;
 
 export type DesignAppearanceSource = Readonly<{
@@ -32,13 +33,18 @@ export function watchDesignAppearance(
   let current: DesignAppearance = {
     phone: view.innerWidth < PHONE_WIDTH,
     mode: schemeOf(context.surface.colorScheme),
+    sideChatDocked: context.surface.page?.sideChatDocked === true,
   };
   function update(next: Partial<DesignAppearance>) {
     const phone = next.phone ?? current.phone;
     const mode = next.mode ?? current.mode;
-    if (signal.aborted || (phone === current.phone && mode === current.mode))
+    const sideChatDocked = next.sideChatDocked ?? current.sideChatDocked;
+    if (
+      signal.aborted
+      || (phone === current.phone && mode === current.mode && sideChatDocked === current.sideChatDocked)
+    )
       return;
-    current = { phone, mode };
+    current = { phone, mode, sideChatDocked };
     for (const listener of listeners) listener();
   }
   view.addEventListener(
@@ -49,7 +55,11 @@ export function watchDesignAppearance(
   void (async () => {
     try {
       const watch = await hostApi.watchContext(
-        (surface) => update({ mode: schemeOf(surface.colorScheme) }),
+        (surface) =>
+          update({
+            mode: schemeOf(surface.colorScheme),
+            sideChatDocked: surface.page?.sideChatDocked === true,
+          }),
         { signal },
       );
       if (signal.aborted) void watch.dispose();

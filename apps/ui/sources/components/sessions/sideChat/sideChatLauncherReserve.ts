@@ -11,3 +11,10 @@ export const SideChatLauncherReserveContext = React.createContext(0);
 export function useSideChatLauncherReservePx(): number {
     return React.useContext(SideChatLauncherReserveContext);
 }
+
+/** True while an expanded docked Side Chat column occupies the trailing side beside the page. */
+export const SideChatDockedContext = React.createContext(false);
+
+export function useSideChatDocked(): boolean {
+    return React.useContext(SideChatDockedContext);
+}

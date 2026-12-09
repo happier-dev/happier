@@ -265,3 +265,52 @@ it('omits block layerTree payloads when includeLayerTrees is false while preserv
     };
     expect(full.blocks[0]?.layerTree).toEqual(tree);
 });
+
+it('DESIGN-R3: reconciles placement parameter definitions on refresh and restores them atomically on Undo', async () => {
+    const { rows, seed, invoke, readWork } = setup();
+    const { applyDesignParameters } = await import('../artifacts/designParameters.js');
+    const { DesignLayerEditBatchV1Schema } = await import('../artifacts/designWorkV1.js');
+    seed('target', makeWork('<p>Before</p>'));
+    const v1Tree = importDesignHtml('<article><h2 data-design-param="headline">A</h2></article>');
+    await invoke(ids.put, {
+        ref: ref('system'), expectedRevision: revision, blockId: 'hero', title: 'Hero', layerTree: v1Tree,
+        parameters: [{ key: 'headline', kind: 'enum', label: 'Headline', options: ['A', 'B'], defaultValue: 'A' }],
+    });
+    await invoke(ids.insert, { ref: ref('target'), expectedRevision: revision, frameId: 'frame', systemRef: ref('system'), blockId: 'hero' });
+    const beforeRefresh = readWork('target');
+    const rootId = beforeRefresh.frames.frame!.layerTree.roots[1]!;
+    const headlineKey = beforeRefresh.parameters!.find(field => field.key.startsWith('headline-'))!.key;
+
+    // Update library block: change enum options to ['C'] and add a new required text parameter 'subtitle'
+    const v2Tree = importDesignHtml('<article><h2 data-design-param="headline">C</h2><p data-design-param="subtitle">Sub</p></article>');
+    await invoke(ids.put, {
+        ref: ref('system'), expectedRevision: rows.get('system')!.revision, blockId: 'hero', title: 'Hero', layerTree: v2Tree,
+        parameters: [
+            { key: 'headline', kind: 'enum', label: 'Headline', options: ['C'], defaultValue: 'C' },
+            { key: 'subtitle', kind: 'text', label: 'Subtitle', required: true },
+        ],
+    });
+    const refreshed = await invoke(ids.refresh, {
+        ref: ref('target'), expectedRevision: rows.get('target')!.revision, frameId: 'frame',
+        systemRef: ref('system'), nodeId: rootId,
+    }) as { inverse: unknown };
+    const afterRefresh = readWork('target');
+    const updatedHeadline = afterRefresh.parameters?.find(field => field.key === headlineKey);
+    expect(updatedHeadline).toMatchObject({ kind: 'enum', options: ['C'] });
+    const subtitleParam = afterRefresh.parameters?.find(field => field.key.startsWith('subtitle-'));
+    expect(subtitleParam).toMatchObject({ kind: 'text', required: true });
+
+    // Fill accepts the latest library enum option 'C'
+    expect(() => applyDesignParameters(afterRefresh, undefined, {
+        rows: [{ values: { [headlineKey]: 'C', [subtitleParam!.key]: 'Hello' } }],
+    })).not.toThrow();
+
+    // Replaying the returned inverse restores BOTH layers and parameters (no orphaned required subtitle!)
+    const inverse = DesignLayerEditBatchV1Schema.parse(refreshed.inverse);
+    const undone = editDesignWorkLayers(afterRefresh, 'frame', inverse, 4).work;
+    expect(undone.frames.frame!.layerTree).toEqual(beforeRefresh.frames.frame!.layerTree);
+    expect(undone.parameters).toEqual(beforeRefresh.parameters);
+    expect(() => applyDesignParameters(undone, undefined, {
+        rows: [{ values: { [headlineKey]: 'A' } }],
+    })).not.toThrow();
+});

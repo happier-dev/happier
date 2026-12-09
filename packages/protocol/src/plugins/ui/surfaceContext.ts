@@ -321,7 +321,11 @@ export const PluginUiHostApiSurfaceContextV1Schema = lazyZodSchema(() => z.stric
     accountId: WidgetSurfaceRefV1Schema.shape.accountId,
   }))),
   /** Host page chrome for app pages; absent on other surface placements. */
-  page: z.optional(z.strictObject({ columnVisible: z.boolean(), navigation: z.optional(PluginUiPageNavigationProjectionV1Schema) })),
+  page: z.optional(z.strictObject({
+    columnVisible: z.boolean(),
+    navigation: z.optional(PluginUiPageNavigationProjectionV1Schema),
+    sideChatDocked: z.optional(z.boolean()),
+  })),
   /**
    * A companion opened from a page's own navigation item: that page's launch input and current location, as the
    * page has them now, so the companion shows the page's entity. A read of the opener, never navigation or authority;

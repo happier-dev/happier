@@ -112,8 +112,26 @@ export async function mountDesignPage(context: RenderContext) {
         hostApi.watchResource({ hostRead: 'discussion.get', input: { discussionId } }, event => {
             if (event.kind === 'invalidated') onInvalidated();
         }, watchOptions);
+    const watchOperation: DesignEditorMountInput['watchOperation'] = async (operationId, onProgress, watchOptions) => {
+        const ref = { hostRead: 'action.operations.get' as const, input: { serverId, operationId } };
+        const readAndPublish = async () => {
+            try {
+                const res = await hostApi.readResource(ref, watchOptions);
+                const text = res && 'text' in res && typeof res.text === 'string' ? res.text : undefined;
+                if (!text) return;
+                const parsed = JSON.parse(text) as { operation?: { progress?: { phase?: string; current?: number; total?: number } } };
+                if (parsed.operation?.progress) onProgress(parsed.operation.progress);
+            } catch {
+                // Best-effort inline progress read; global activity surface still tracks the operation.
+            }
+        };
+        const sub = await hostApi.watchResource(ref, event => {
+            if (event.kind === 'invalidated') void readAndPublish();
+        }, watchOptions);
+        return sub;
+    };
     const baseEditor = {
-        executeAction, watchDiscussion, signal, serverId, chrome: editorChrome, sessionId, hostApi,
+        executeAction, watchDiscussion, watchOperation, appearanceSource: appearance, signal, serverId, chrome: editorChrome, sessionId, hostApi,
         socialDraftText: readDesignSocialDraft(launchInput)?.text,
         ...(binary ? { binary } : {}),
         selfAccountId: accountId, onStatus: (message: string) => {

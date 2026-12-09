@@ -2,6 +2,7 @@ import { z } from 'zod/v4';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { decodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_TARGET_ATTRIBUTE, designId, isDesignCssProperty, isDesignCssValue } from './designMarkup.js';
+import { isDesignColorValue } from './designParameterSchema.js';
 import { createDesignPackageAssetV1, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from './designPackageV1.js';
 import { DESIGN_RASTER_MIME_TYPES, isRasterImage } from './designMediaImport.js';
 import {
@@ -102,8 +103,8 @@ function resolveBinding(parameter: Exclude<DesignParameterV1, { kind: 'mode' }>,
             }
             break;
         case 'color':
-            if (typeof value !== 'string' || value.trim() === '' || !isDesignCssValue(value)) {
-                invalidValue(rowIndex, key, 'Expected a valid CSS value.');
+            if (typeof value !== 'string' || !isDesignColorValue(value)) {
+                invalidValue(rowIndex, key, 'Expected a valid CSS color or token.');
             }
             break;
         case 'enum':

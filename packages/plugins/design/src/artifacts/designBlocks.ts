@@ -258,8 +258,22 @@ export function refreshDesignBlockInstance(
         const localPaths = nodePaths(oldTree);
         const nextPaths = nodePaths(replacement);
         const nextBySource = new Map(Object.entries(sourceIds).map(([id, sourceId]) => [sourceId, id]));
+        const claimedNextIds = new Set(nextBySource.values());
         for (const [path, baseId] of nodePaths(base.tree)) {
-            const local = oldTree.nodes[baseId] ?? oldTree.nodes[localPaths.get(path) ?? ''];
+            const directLocal = oldTree.nodes[baseId];
+            let local = directLocal;
+            if (!local) {
+                const positionalLocalId = localPaths.get(path);
+                // Never attribute a surviving sibling from base.tree to a deleted base node.
+                if (positionalLocalId && !Object.hasOwn(base.tree.nodes, positionalLocalId)) {
+                    const candidate = oldTree.nodes[positionalLocalId];
+                    const parentPath = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : null;
+                    const baseParentId = parentPath ? nodePaths(base.tree).get(parentPath) : undefined;
+                    if (!baseParentId || Object.hasOwn(oldTree.nodes, baseParentId)) {
+                        local = candidate;
+                    }
+                }
+            }
             const own = base.tree.nodes[baseId]!;
             const nextId = nextBySource.get(base.sourceIds[baseId] ?? '') ?? nextPaths.get(path);
             const next = nextId === undefined ? undefined : replacement.nodes[nextId];

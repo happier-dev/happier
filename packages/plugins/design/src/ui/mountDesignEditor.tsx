@@ -40,7 +40,8 @@ import {
 import { importDesignSvg } from '../artifacts/designMarkup.js';
 import { DESIGN_IMAGE_MIME_TYPES } from '../artifacts/designMediaImport.js';
 import { designImageResolver } from './designPanelCard.js';
-import { createDesignLayerHistory, designHistoryOverlaps, type DesignHistoryDirection, type DesignLayerHistoryEntry } from './editor/designLayerHistory.js';
+import { createDesignLayerHistory, designHistoryOverlaps, designHistorySteps, type DesignHistoryDirection, type DesignLayerHistoryEntry, type DesignLayerHistoryStep } from './editor/designLayerHistory.js';
+import type { DesignAppearanceSource } from './designAppearance.js';
 import type { DesignLayerInsertTarget } from './editor/designLayerCommands.js';
 import {
   DesignLayerEditV1Schema,
@@ -80,8 +81,14 @@ import {
 type ExecuteAction = (
   actionId: string,
   input: JsonValue,
-  options: { signal: AbortSignal },
+  options: { signal: AbortSignal; requestId?: string },
 ) => Promise<unknown>;
+
+export type DesignOperationProgressV1 = Readonly<{
+  phase?: string;
+  current?: number;
+  total?: number;
+}>;
 
 type LayerWriteOptions = DesignEditOptions & Readonly<{
   optimistic?: DesignWorkV1;
@@ -136,6 +143,16 @@ export type DesignEditorMountInput = Readonly<{
     onInvalidated: () => void,
     options: { signal: AbortSignal },
   ): Promise<{ dispose(): void | Promise<void> }>;
+  /** Subscribe to live progress phases of an admitted Action operation (e.g. background removal). */
+  watchOperation?(
+    operationId: string,
+    onProgress: (progress: DesignOperationProgressV1) => void,
+    options: { signal: AbortSignal },
+  ): Promise<{ dispose(): void | Promise<void> }>;
+  /** Live host appearance source (color scheme + docked Side Chat state). */
+  appearanceSource?: DesignAppearanceSource;
+  /** Explicit docked Side Chat presentation flag when not using appearanceSource. */
+  sideChatDocked?: boolean;
   /** The viewer's own Account (left out of the room stack). */
   selfAccountId?: string | null;
   /** The Session a Details pane belongs to: where Ask agent sends a thread. */
@@ -864,7 +881,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (writes === 0) render();
   }
 
-  /** Each placement through `work/refresh-block` (matching values kept); every acknowledged inverse is one Undo step. */
+  /** Each placement through `work/refresh-block` (matching values kept); Update all records one Undo gesture. */
   function updateLibraryPlacements(placements: readonly DesignLibraryPlacement[]) {
     return enqueue(async () => {
       const acknowledged: Array<{ frameId: string; frameRevision: number; inverse: DesignLayerEditV1[] }> = [];
@@ -882,10 +899,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       await reopen();
       // An inverse replays only on the frame revision it was written at; a frame someone else moved on drops it.
       const last = new Map(acknowledged.map(entry => [entry.frameId, entry.frameRevision]));
-      for (const entry of acknowledged) {
-        if (committed?.frames[entry.frameId]?.frameRevision === last.get(entry.frameId)) {
-          layerHistory.record({ frameId: entry.frameId, inverse: entry.inverse });
-        }
+      const valid: DesignLayerHistoryStep[] = acknowledged
+        .filter(entry => committed?.frames[entry.frameId]?.frameRevision === last.get(entry.frameId))
+        .map(entry => ({ frameId: entry.frameId, inverse: entry.inverse }));
+      if (valid.length === 1) {
+        layerHistory.record(valid[0]!);
+      } else if (valid.length > 1) {
+        // Store in reverse execution order so one Undo replays the last-applied placement first.
+        const reversed = [...valid].reverse();
+        layerHistory.record({ ...reversed[0]!, group: reversed });
       }
     });
   }
@@ -1156,6 +1178,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               onCopy={target => reportOperation(() => copyArtifactToRepo(target))()}
             /> } : {})}
             canEdit={editable()}
+            sideChatDocked={input.appearanceSource ? input.appearanceSource.current().sideChatDocked : Boolean(input.sideChatDocked)}
             {...(artifact && !input.readOnly && !input.frozenPreview ? { fill: fillControls() } : {})}
             {...(artifact && editable() && canWrite() ? {
               library: { behind: behindLibraries(), onUpdate: updateLibraryPlacements, save: librarySave },
@@ -1592,14 +1615,51 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return enqueue(async snapshot => {
       const entry = layerHistory.peek(direction);
       if (!entry || !editable()) return;
-      const frame = snapshot.frames[entry.frameId];
-      if (!frame) {
-        if (repo) throw new Error('The selected frame is missing from the checkout.');
-        return reopen();
+      const steps = designHistorySteps(entry);
+      if (steps.length === 1) {
+        const step = steps[0]!;
+        const frame = snapshot.frames[step.frameId];
+        if (!frame) {
+          if (repo) throw new Error('The selected frame is missing from the checkout.');
+          return reopen();
+        }
+        await writeLayers(snapshot, step.frameId, frame.frameRevision, step.inverse, {
+          allowLocked: step.allowLocked, replaying: { direction, entry },
+        });
+        return;
       }
-      await writeLayers(snapshot, entry.frameId, frame.frameRevision, entry.inverse, {
-        allowLocked: entry.allowLocked, replaying: { direction, entry },
-      });
+      // Grouped multi-placement Undo/Redo (e.g., library Update all): replay every step and record one inverse group.
+      const replayInverses: DesignLayerHistoryStep[] = [];
+      let currentSnapshot = snapshot;
+      for (const step of steps) {
+        const frame = currentSnapshot.frames[step.frameId];
+        if (!frame) {
+          if (repo) throw new Error('The selected frame is missing from the checkout.');
+          return reopen();
+        }
+        const result = await input.executeAction(DESIGN_ACTION_IDS.edit, {
+          ...mutationBasis(), frameId: step.frameId, expectedFrameRevision: frame.frameRevision,
+          mutationId: globalThis.crypto.randomUUID(), operations: step.inverse as unknown as JsonValue,
+          ...(step.allowLocked ? { allowLocked: true } : {}),
+        }, options);
+        if (awaitingApproval(result, 'edit')) break;
+        if (!isRecord(result) || typeof result.frameRevision !== 'number') throw new Error('The edit could not be read.');
+        acceptMutation(result);
+        const rawInverse = isRecord(result.result) ? result.result.inverse : result.inverse;
+        const parsedInverse = DesignLayerEditV1Schema.array().safeParse(rawInverse);
+        if (parsedInverse.success && parsedInverse.data.length > 0) {
+          replayInverses.push({ frameId: step.frameId, inverse: parsedInverse.data, ...(step.allowLocked ? { allowLocked: true } : {}) });
+        }
+        const localApplied = editDesignWorkLayers(currentSnapshot, step.frameId, step.inverse, result.frameRevision, { allowLocked: step.allowLocked });
+        currentSnapshot = localApplied.work;
+        committed = currentSnapshot;
+      }
+      if (replayInverses.length > 0) {
+        const reversed = [...replayInverses].reverse();
+        layerHistory.record({ ...reversed[0]!, group: reversed }, { direction, entry });
+      } else {
+        layerHistory.invalidate(candidate => candidate === entry);
+      }
     });
   }
 
@@ -1617,23 +1677,56 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return errorMessage(error, 'Could not remove the image background.');
   }
 
+  function formatBackgroundRemovalProgress(progress: DesignOperationProgressV1): string {
+    switch (progress.phase) {
+      case 'needs_runtime':
+        return 'Installing local ML runtime…';
+      case 'needs_download': {
+        if (typeof progress.current === 'number' && typeof progress.total === 'number' && progress.total > 0) {
+          const pct = Math.min(100, Math.max(0, Math.round((progress.current / progress.total) * 100)));
+          return `Downloading model (${pct}%)…`;
+        }
+        return 'Downloading background removal model…';
+      }
+      default:
+        return 'Removing background…';
+    }
+  }
+
   async function removeBackground(frameId: string, nodeId: string) {
     if (!artifact || !editable() || !canWrite() || bgRemovalState?.busy) return;
     const controller = new AbortController();
     bgRemovalAbort = controller;
     bgRemovalState = { frameId, nodeId, busy: true, progressLabel: 'Removing background…', error: null };
     render();
+    let disposeOperationWatch: (() => void | Promise<void>) | undefined;
     try {
       // Flush any in-flight dirty layer edits through the existing save owner first.
       await pending;
       if (!root || input.signal.aborted || controller.signal.aborted) return;
       const runSignal = AbortSignal.any([input.signal, controller.signal]);
+      const requestId = globalThis.crypto.randomUUID();
+      if (input.watchOperation) {
+        try {
+          const sub = await input.watchOperation(requestId, progress => {
+            if (!root || input.signal.aborted || controller.signal.aborted || !bgRemovalState?.busy) return;
+            const nextLabel = formatBackgroundRemovalProgress(progress);
+            if (bgRemovalState.progressLabel !== nextLabel) {
+              bgRemovalState = { ...bgRemovalState, progressLabel: nextLabel };
+              render();
+            }
+          }, { signal: runSignal });
+          disposeOperationWatch = () => sub.dispose();
+        } catch {
+          // Best-effort inline progress subscription; action execution continues regardless.
+        }
+      }
       const result = await input.executeAction(DESIGN_ACTION_IDS.assetsRemoveBackground, {
         ref: { serverId: input.serverId, artifactId: artifact.ref.artifactId },
         expectedRevision: artifact.revision,
         frameId,
         nodeId,
-      }, { signal: runSignal });
+      }, { signal: runSignal, requestId });
       if (!root || input.signal.aborted || controller.signal.aborted) return;
       if (awaitingApproval(result, 'background removal')) {
         bgRemovalState = null;
@@ -1659,6 +1752,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       render();
     } finally {
+      void disposeOperationWatch?.();
       if (bgRemovalAbort === controller) bgRemovalAbort = null;
     }
   }
@@ -1738,6 +1832,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   render();
   observeLibraries();
+  const unsubscribeAppearance = input.appearanceSource?.subscribe(() => {
+    if (root && !input.signal.aborted) render();
+  });
   if (!input.frozenPreview && !input.readOnly && input.hostApi?.watchCurrentUiAction) {
     void input.hostApi.watchCurrentUiAction(receiveMountedAction, { signal: observationSignal }).then(subscription => {
       if (observationSignal.aborted) { subscription.dispose(); return; }
@@ -1747,6 +1844,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
   if (artifact && !input.frozenPreview) void loadDiscussions();
   return () => {
+    unsubscribeAppearance?.();
     observationLifetime.abort();
     actionResults?.dispose();
     disposePresence?.();

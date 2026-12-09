@@ -4,10 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { runWithBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
 import {
     runWithGitScmCommandRunner,
     runWithRealGitScmRuntime,
 } from '../testkit/scmRuntime.test-support.js';
+import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 import { runGitWorktreeAdd } from './gitWorktreeAdd.js';
 import { gitWorktreeCreate } from './worktreeOperations.js';
 
@@ -194,6 +196,60 @@ describe('.worktreeinclude safe copy on worktree creation', () => {
         expect(result.worktreeInclude?.copiedPaths).toEqual(['apps/web/.env.local']);
         expect(result.worktreeInclude?.refusedPaths).toEqual(expect.arrayContaining([
             { path: '.env.local', reason: 'not_ignored_in_destination' },
+        ]));
+    });
+
+    it('PINE-R8: preserves a successful git worktree add when .worktreeinclude copy hits an I/O error and reports it in refusedPaths', async () => {
+        const { root, repo } = await createRepoFixture();
+        await writeFile(join(repo, '.env.local'), 'SECRET=1\n');
+        await mkdir(join(repo, 'apps', 'web'), { recursive: true });
+        await writeFile(join(repo, 'apps', 'web', '.env.local'), 'WEB_KEY=123\n');
+        await writeFile(join(repo, '.worktreeinclude'), '.env.local\napps/web/.env.local\n');
+
+        const baseFs = readRepositoryFileSystem();
+        const failingFs = {
+            ...baseFs,
+            filePublication: baseFs.filePublication ? {
+                ...baseFs.filePublication,
+                async copyFileExclusive(sourcePath: string, destPath: string) {
+                    if (sourcePath.endsWith(`${join(repo, '.env.local')}`)) {
+                        throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+                    }
+                    return await baseFs.filePublication!.copyFileExclusive!(sourcePath, destPath);
+                },
+            } : undefined,
+            async readFile(path: string) {
+                if (path === join(repo, '.env.local')) {
+                    throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+                }
+                return await baseFs.readFile(path);
+            },
+        };
+
+        const created = await runWithRealGitScmRuntime(async () => {
+            const currentServices = (await import('@happier-dev/plugin-sdk/scm/backend')).readCurrentBackendRuntimeServices();
+            return await runWithBackendRuntimeServices(
+                { ...currentServices!, repositoryFileSystem: failingFs },
+                () => gitWorktreeCreate({
+                    context: {
+                        cwd: repo,
+                        projectKey: repo,
+                        detection: { isRepo: true, rootPath: repo, mode: '.git' },
+                    },
+                    request: {
+                        cwd: repo,
+                        displayName: 'feature-copy-io-error',
+                    },
+                }),
+            );
+        });
+
+        expect(created.success).toBe(true);
+        if (!created.success) return;
+        expect(await readFile(join(created.worktreePath, 'apps', 'web', '.env.local'), 'utf8')).toBe('WEB_KEY=123\n');
+        expect(created.worktreeInclude?.copiedPaths).toEqual(['apps/web/.env.local']);
+        expect(created.worktreeInclude?.refusedPaths).toEqual(expect.arrayContaining([
+            { path: '.env.local', reason: 'copy_failed' },
         ]));
     });
 });

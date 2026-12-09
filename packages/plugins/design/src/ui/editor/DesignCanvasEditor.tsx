@@ -286,6 +286,8 @@ export type DesignCanvasEditorProps = Readonly<{
   renderExports?: DesignRenderExports;
   /** Fill a parameterised Work (Fill | Design): its media and Create through `template/apply`; absent where it cannot create. */
   fill?: DesignFillControls;
+  /** True while the host shell has a docked Side Chat column beside the Design page (folds Inspector to icon strip). */
+  sideChatDocked?: boolean;
 }>;
 
 /** `allowLocked`: the person confirmed changing a Brand lock (the Action asks before it writes). */
@@ -1143,7 +1145,13 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const focus = studio && prefs.focus;
   // A proposal review takes the whole page (before, after and the change list), like a focused view.
   const showLeftRail = studio ? !focus && !reviewing && !playing && prefs.leftPinned : false;
-  const showRightRail = studio && !reviewing && !playing && (inspectorTab === 'export' || (!focus && prefs.rightPinned));
+  const wantsRightRail = studio && !reviewing && !playing && (inspectorTab === 'export' || (!focus && prefs.rightPinned));
+  const [inspectorExpandedOverDock, setInspectorExpandedOverDock] = useState(false);
+  useEffect(() => {
+    if (!props.sideChatDocked) setInspectorExpandedOverDock(false);
+  }, [props.sideChatDocked]);
+  const compactRightStrip = Boolean(props.sideChatDocked && wantsRightRail && inspectorTab !== 'export' && !inspectorExpandedOverDock);
+  const showRightRail = wantsRightRail && !compactRightStrip;
   // Export targets the viewport the canvas shows: on a phone that is the centered phone-width one.
   const activeFramePlacements = placements.filter(placement => placement.frameId === activeFrameId);
   const exportPlacement = preferDesignViewport(activeFramePlacements.length ? activeFramePlacements : placements,
@@ -1857,6 +1865,38 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         )}
         {chrome === 'details' && drawer.inspector && selectedId ? (
           <div className="dce-dcol">{inspectorBody}</div>
+        ) : null}
+        {compactRightStrip ? (
+          <aside
+            className="dce-rail r dce-rail-strip"
+            data-testid="design-inspector-strip"
+            aria-label="Inspector"
+          >
+            <button
+              type="button"
+              className={`dce-ib${inspectorTab === 'style' ? ' on' : ''}`}
+              aria-label="Expand Style inspector"
+              title="Style"
+              onClick={() => {
+                setInspectorTab('style');
+                setInspectorExpandedOverDock(true);
+              }}
+            >
+              <DesignIcon name="sidebar" />
+            </button>
+            <button
+              type="button"
+              className="dce-ib"
+              aria-label="Expand Code inspector"
+              title="Code"
+              onClick={() => {
+                setInspectorTab('export');
+                setInspectorExpandedOverDock(true);
+              }}
+            >
+              <DesignIcon name="pages" />
+            </button>
+          </aside>
         ) : null}
         {showRightRail ? (
           <Rail

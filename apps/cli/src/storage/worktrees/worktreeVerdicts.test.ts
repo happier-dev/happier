@@ -70,3 +70,53 @@ it('does not turn an unknown nested checkout into confirmed collectable Keep or 
     // unknown fact into two losses; review/apply consume one descendant model.
     expect(values.find(value => value.path === parent)?.loses?.filter(reason => reason.code === 'facts_unavailable')).toHaveLength(1);
 });
+
+it('treats clean patch-id-merged branches with ahead commits as merged_clean while preserving dirty, in-use, draft, PR, and unmatched-ahead guards', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-patch-id-verdicts-')); roots.push(root);
+    const cases = [
+        { name: 'patch-merged', ahead: 2, mergedIntoDefault: true, mergedByPatchId: true, changeCount: 0, inUse: false, draft: false, pr: false },
+        { name: 'patch-merged-dirty', ahead: 2, mergedIntoDefault: true, mergedByPatchId: true, changeCount: 1, inUse: false, draft: false, pr: false },
+        { name: 'patch-merged-in-use', ahead: 2, mergedIntoDefault: true, mergedByPatchId: true, changeCount: 0, inUse: true, draft: false, pr: false },
+        { name: 'patch-merged-draft', ahead: 2, mergedIntoDefault: true, mergedByPatchId: true, changeCount: 0, inUse: false, draft: true, pr: false },
+        { name: 'patch-merged-pr', ahead: 2, mergedIntoDefault: true, mergedByPatchId: true, changeCount: 0, inUse: false, draft: false, pr: true },
+        { name: 'unmatched-ahead', ahead: 2, mergedIntoDefault: false, mergedByPatchId: false, changeCount: 0, inUse: false, draft: false, pr: false },
+    ];
+    const worktrees: StorageWorktree[] = cases.map((entry) => ({
+        path: join(root, '.dev', 'worktree', entry.name),
+        repositoryRoot: root,
+        isMain: false,
+        facts: {
+            path: join(root, '.dev', 'worktree', entry.name),
+            changeCount: entry.changeCount,
+            ahead: entry.ahead,
+            upstream: 'origin/main',
+            upstreamGone: true,
+            mergedIntoDefault: entry.mergedIntoDefault,
+            mergedByPatchId: entry.mergedByPatchId,
+            headOid: '123456',
+            isLocked: false,
+        },
+        pullRequestState: entry.pr ? 'open' : null,
+    }));
+    for (const w of worktrees) await mkdir(w.path, { recursive: true });
+    const catalog = createStorageCategoryCatalog({
+        happyHomeDir: join(root, 'home'),
+        activeServerDir: join(root, 'home', 'server'),
+        tempRoot: join(root, 'tmp'),
+        readProjects: () => ({ status: 'ready', projects: [{ repositoryRoot: root }] }),
+        readWorktrees: () => worktrees,
+        readTrackedSessions: () => [{ sessionId: 'draft-session', cwd: worktrees[3]!.path, running: false }],
+        readInUsePaths: () => ({ reliable: true, paths: [worktrees[2]!.path] }),
+        readSessionDraftPresence: async (sessionId) => sessionId === 'draft-session' ? { status: 'present', updatedAt: 1 } : { status: 'absent' },
+    });
+    const items = (await catalog.discover()).filter((item) => item.categoryId === 'worktrees');
+    const reasons = Object.fromEntries(items.map((item) => [item.title, [item.verdict, item.reason.code]]));
+    expect(reasons).toMatchObject({
+        'patch-merged': ['safe', 'merged_clean'],
+        'patch-merged-dirty': ['keep', 'changed_files'],
+        'patch-merged-in-use': ['keep', 'in_use'],
+        'patch-merged-draft': ['keep', 'unsaved_edits'],
+        'patch-merged-pr': ['keep', 'open_pr'],
+        'unmatched-ahead': ['keep', 'unpushed_commits'],
+    });
+});

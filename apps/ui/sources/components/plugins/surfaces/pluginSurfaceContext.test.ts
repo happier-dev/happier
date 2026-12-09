@@ -313,6 +313,9 @@ describe('createPluginSurfaceContext', () => {
         };
         expect(createPluginSurfaceContext({ ...input, mount: appPageMount }).page).toEqual({ columnVisible: true });
         expect(createPluginSurfaceContext({ ...input, mount: appPageMount, environment: { ...environment, columnVisible: false } }).page).toEqual({ columnVisible: false });
+        const dockedContext = createPluginSurfaceContext({ ...input, mount: appPageMount, environment: { ...environment, sideChatDocked: true } });
+        expect(dockedContext.page).toEqual({ columnVisible: true, sideChatDocked: true });
+        expect(PluginUiHostApiSurfaceContextV1Schema.safeParse(dockedContext).success).toBe(true);
         expect(createPluginSurfaceContext({ ...input, mount: fixture.mount }).page).toBeUndefined();
     });
 

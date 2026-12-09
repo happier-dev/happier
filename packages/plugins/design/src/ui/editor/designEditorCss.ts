@@ -129,6 +129,7 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-rail{position:relative;flex:none;background:var(--dce-base);display:flex;flex-direction:column;min-height:0;overflow:hidden}
 .dce-rail.l{border-right:1px solid var(--dce-divider);padding:10px 8px 0}
 .dce-rail.r{border-left:1px solid var(--dce-divider)}
+.dce-rail.r.dce-rail-strip{width:40px;align-items:center;gap:6px;padding:10px 4px}
 .dce-railhead{display:flex;align-items:center;gap:4px;margin:0 2px 8px}
 .dce-railhead .dce-seg{flex:1}
 .dce-railtitle{flex:1;padding:0 6px;font-size:var(--dce-label-size);line-height:var(--dce-label-line);font-weight:var(--dce-semi)}
