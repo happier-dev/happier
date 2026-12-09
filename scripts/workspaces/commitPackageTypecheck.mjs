@@ -2011,10 +2011,16 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
     // EOF gives remote custody time to tear down the execution before the next dispatch.
     const release = () => child.stdin.end();
     signal?.addEventListener('abort', release, { once: true });
+    let diagnostic;
     const finishProgress = workerRows || workerPreparation
       ? watchGitWorkerTransport(child, { label: workerPreparation
         ? `worker ${worker} routed preparation${gateArrival ? ` at arrival ${gateArrival}` : ''}`
-        : `worker ${worker} ${scope}`, log, preparation: workerPreparation })
+        : `worker ${worker} ${scope}`, log, preparation: workerPreparation,
+        onDiagnostic: line => {
+          if (/^(?:\w*Error(?: \[[^\]]+\])?|fatal): /u.test(line)) {
+            diagnostic ??= redactFailureDiagnostic(line, env);
+          }
+        } })
       : undefined;
     let refusal;
     if (capturesRefusal) {
@@ -2038,7 +2044,7 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
     child.on('close', (status, exitSignal) => {
       signal?.removeEventListener('abort', release);
       const stalled = finishProgress?.();
-      resolveResult({ status, signal: exitSignal, stdout: output.join(''), failure: stalled ?? failure, ...(refusal ? { refusal } : {}) });
+      resolveResult({ status, signal: exitSignal, stdout: output.join(''), failure: stalled ?? failure, diagnostic, ...(refusal ? { refusal } : {}) });
     });
     if (signal?.aborted) release();
   });
@@ -2283,6 +2289,9 @@ export function workerTreeRows({ repo, state, env = process.env, log = message =
     const retry = run => {
       if (run.failure?.code === WORKER_ROUND_SUPERSEDED) return false;
       if (!run.failure && rowLine(run)) return false;
+      // SSH 255 is a transport failure. A worker that ran a base turn
+      // without producing rows leaves attribution incomplete for that turn.
+      if (sides.includes('base') && run.status !== 255) return false;
       log(`[rolling-head-typecheck] worker ${run.worker} returned no rows for ${label} (${run.failure?.code ?? run.status ?? run.signal}); trying another worker`);
       return true;
     };
@@ -2295,8 +2304,10 @@ export function workerTreeRows({ repo, state, env = process.env, log = message =
     if (run.failure?.code === WORKER_ROWS_STALLED) return unavailable(WORKER_ROWS_STALLED, run.failure.message);
     const line = rowLine(run);
     if (!line) {
-      log(`[rolling-head-typecheck] worker ${run.worker} returned no rows for ${label} (${run.failure?.code ?? run.status ?? run.signal})`);
-      return unavailable('worker-no-rows', `Worker ${run.worker} returned no row envelope (exit ${run.status ?? run.signal ?? run.failure?.code ?? 'unknown'}).`);
+      const reason = run.failure?.code ?? run.signal ?? run.status ?? 'unknown';
+      const cause = run.diagnostic ? `: ${run.diagnostic}` : '';
+      log(`[rolling-head-typecheck] worker ${run.worker} returned no rows for ${label} (${reason})${cause}`);
+      return unavailable('worker-no-rows', `Worker ${run.worker} returned no row envelope (${reason})${cause}`);
     }
     let fetched;
     try { fetched = JSON.parse(line.slice(WORKER_ROWS.length)); }

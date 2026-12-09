@@ -2839,6 +2839,43 @@ test('a pinned app round cancels the older ordinary turn on its worker', { timeo
   }
 });
 
+test('base attribution falls back on a disconnected transport and reports a worker exit once', async t => {
+  const { repo, commit } = await workspace(t);
+  const state = join(repo, '.git/typecheck-state');
+  await mkdir(state);
+  const sha = await commit('packages/leaf/src/index.ts', 'export const value = 42;');
+  const tree = execFileSync('git', ['rev-parse', `${sha}^{tree}`], { cwd: repo, encoding: 'utf8' }).trim();
+  const attempts = [];
+  const logs = [];
+  const cause = 'Error [ERR_MODULE_NOT_FOUND]: Cannot find module localeAssetPaths.cjs';
+  const transport = {
+    ssh: alias => ({ alias, config: '/dev/null', cliHomeDir: '/tmp/happier-test' }),
+    listRefs: () => '',
+    push: () => ({ status: 0 }),
+    dispatch(worker, args, ssh) {
+      attempts.push(worker);
+      return runGitTypecheckWorker({ ssh, args, worker, remoteRepo: 'repo.git', controllerTree: tree,
+        entry: 'scripts/workspaces/commitPackageTypecheck.mjs', cwd: repo, env: {}, log: line => logs.push(line),
+        spawnWorker: () => {
+          const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+          queueMicrotask(() => {
+            child.stderr.end(worker === 'nl1' ? 'ssh: Connection reset by peer\n' : `${cause}\n`);
+            child.stdout.end();
+            child.emit('close', worker === 'nl1' ? 255 : 1, null);
+          });
+          return child;
+        } });
+    },
+  };
+  const remote = workerTreeRows({ repo, state, env: {}, workers: ['nl1', 'nl3', 'mac-host'], lane: 'attribution',
+    transport, log: line => logs.push(line) });
+  const rows = await remote(tree, ['packages/leaf'], 'base');
+  assert.deepEqual(attempts, ['nl1', 'nl3']);
+  assert.equal(rows.failures.get('packages/leaf'), 'worker-no-rows');
+  assert.match(rows.failureDetails.get('packages/leaf'), /nl3.*ERR_MODULE_NOT_FOUND.*localeAssetPaths\.cjs/u);
+  assert.equal(logs.filter(line => line.includes('worker nl3 returned no rows')).length, 1);
+});
+
 test('an excluded fallback worker is never contacted for Git preparation', { skip: process.platform === 'win32' }, async t => {
   const { repo, commit } = await workspace(t);
   const state = join(repo, '.git/typecheck-state');

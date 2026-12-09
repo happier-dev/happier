@@ -60,7 +60,7 @@ export function startWorkerRowsCpuProgress() {
 }
 
 /** Observe only this SSH child and close its existing custody lifeline on idle. */
-export function watchGitWorkerTransport(child, { label, log }) {
+export function watchGitWorkerTransport(child, { label, log, onDiagnostic }) {
   const { intervalSeconds, countMax } = LONG_LIVED_SSH_SERVER_ALIVE;
   const idleMs = STALL_CPU_WINDOW_MS;
   const code = WORKER_ROWS_STALLED;
@@ -86,6 +86,7 @@ export function watchGitWorkerTransport(child, { label, log }) {
   lines.on('line', line => {
     if (!line.startsWith(PROGRESS)) {
       log(line);
+      onDiagnostic?.(line);
       return;
     }
     if (failure) return;
