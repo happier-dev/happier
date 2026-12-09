@@ -19,38 +19,55 @@ vi.mock('@/utils/web/reactDomCjs', async () => {
 
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { InboxSummaryProvider } from '@/hooks/inbox/useInboxSummary';
 import { AppShellPluginUiProjectionProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
-import { resolveCompactAppDestinations, useCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { resolveCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
 import { getStorage } from '@/sync/domains/state/storage';
 import { navigationPlacementPatch } from '@/sync/domains/settings/navigationPlacement';
-import { clearPluginAccountAvailabilityProjection, replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
+import { clearPluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
 import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1, PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import { projectBundledPluginUiDeclaration, projectBundledPluginUiFirstPaintDeclaration } from '../../../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
 import { AppRail, AppRailSurface } from './AppRail';
 import { buildAppRailEntries } from './appRailModel';
 
 describe('AppRail More activation through DropdownMenu', () => {
-    it('opens Design Home from More on a fresh Account without loading Design on Home', async () => {
-        const { manifest } = await import('@happier-dev/plugins-design/manifest');
-        const entry = 'hosted-web/design-page/index.html';
-        const bytes = new TextEncoder().encode('<script src="./app.js"></script>');
-        const artifactGraph = PluginUiArtifactsManifestEntryV2Schema.parse({
-            artifactId: 'design-page', tier: 'hostedWeb', entry,
-            digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: entry, bytes }]),
-            files: [{ relativePath: entry, byteSize: bytes.byteLength, digest: computePluginUiArtifactSha256DigestV1(bytes) }],
-            builtWith: { staging: 'staticDirectory' }, hostUiApiRange: '^1.0.0',
-        });
-        const declaration = await projectBundledPluginUiDeclaration({
-            manifest, packageName: '@happier-dev/plugins-design', packageVersion: manifest.version, artifactGraphs: [artifactGraph],
-        });
-        const loadDeclaration = vi.fn(async () => declaration);
-        const restoreDeclarations = installBundledPluginUiDeclarationsForTests([{
-            ...await projectBundledPluginUiFirstPaintDeclaration(declaration), loadDeclaration,
-        }]);
+    it('opens Database and Design from a cold More menu without loading their pages on Home', async () => {
+        const [databasePlugin, designPlugin] = await Promise.all([
+            import('@happier-dev/plugins-database-workbench/manifest'),
+            import('@happier-dev/plugins-design/manifest'),
+        ]);
+        const routes = [
+            { title: 'Database', manifest: databasePlugin.manifest, viewId: 'database-workbench',
+                packageName: '@happier-dev/plugins-database-workbench', artifactId: 'database-workbench-native' },
+            { title: 'Design', manifest: designPlugin.manifest, viewId: 'design-home',
+                packageName: '@happier-dev/plugins-design', artifactId: 'design-home-native' },
+        ];
+        const loadDeclaration = vi.fn(async () => { throw new Error('More needs only the declarations packaged for first paint'); });
+        const declarations = await Promise.all(routes.map(async ({ manifest, packageName, artifactId }) => {
+            const entry = `react-native/${artifactId}/entry.cjs.bundle`;
+            const bytes = new TextEncoder().encode('exports.activate = () => {};');
+            const artifactGraph = PluginUiArtifactsManifestEntryV2Schema.parse({
+                artifactId,
+                tier: 'reactNative',
+                entry,
+                digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: entry, bytes }]),
+                files: [{ relativePath: entry, byteSize: bytes.byteLength, digest: computePluginUiArtifactSha256DigestV1(bytes) }],
+                builtWith: { bundler: 'esbuild', version: '0.27.2' },
+                executable: { exports: ['activate', 'renderSurface'] },
+                hostUiApiRange: '^1.0.0',
+            });
+            const declaration = await projectBundledPluginUiDeclaration({
+                manifest, packageName, packageVersion: manifest.version, artifactGraphs: [artifactGraph],
+            });
+            return { ...await projectBundledPluginUiFirstPaintDeclaration(declaration), loadDeclaration };
+        }));
+        const restoreDeclarations = installBundledPluginUiDeclarationsForTests(declarations);
+        const locks = installWebLockManagerMock();
         const account = createProviderSettingsAccountHarness();
         const container = document.createElement('div');
         document.body.appendChild(container);
@@ -61,41 +78,58 @@ describe('AppRail More activation through DropdownMenu', () => {
         const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 100, 36, 36));
         const router = useRouter();
         vi.mocked(router.navigate).mockClear();
-        const designHref = '/plugins/happier.design/design-home';
-        function DesignRouteProbe() {
-            const destination = useCompactAppDestinations().find(row => row.routePath === designHref);
-            return <span data-testid="design-route" data-availability={destination?.availability} />;
-        }
+        const locate = ({ manifest, viewId }: typeof routes[number]) =>
+            document.querySelector<HTMLElement>(`[data-testid="app-rail-more:plugin:${manifest.id}:${viewId}"]`);
+        const href = ({ manifest, viewId }: typeof routes[number]) => `/plugins/${manifest.id}/${viewId}`;
         try {
-            await account.restore({ accountId: 'fresh-design-account', machines: [], features: createRootLayoutFeaturesResponse({
-                features: { plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } } },
-            }) });
+            const serverIdentityId = 'c4b807d5-11ce-4895-9520-b3fe349c2f80';
+            const paths = PluginAvailabilityActionHttpPathsV1;
+            const materializationsPath = paths['account.plugins.availability.materializations.read'];
+            const intentCensus = { availabilityCursor: 1, pluginIds: [], intentReads: [], failedPluginIds: [] };
+            await account.restore({
+                accountId: 'fresh-more-account',
+                currentAccount: true,
+                machines: [],
+                serverIdentityId,
+                features: createRootLayoutFeaturesResponse({
+                    features: { plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } } },
+                    capabilities: { serverIdentity: { serverIdentityId } },
+                }),
+                httpAnswers: {
+                    [`POST ${materializationsPath}`]: {
+                        body: { availabilityCursor: 1, snapshots: [], inventoryComplete: true, intentCensus },
+                    },
+                    [`POST ${paths['account.plugins.availability.intents.list']}`]: { body: intentCensus },
+                },
+            });
             const credentials = await TokenStorage.getCredentials();
             expect(credentials).not.toBeNull();
-            replacePluginAccountAvailabilityProjection({ scope: getStorage().getState().profileScope!, snapshot: {
-                availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [],
-            } });
             await act(async () => root.render(<InjectedAuthProvider credentials={credentials}><InboxSummaryProvider>
-                <AppShellPluginUiProjectionProvider><AppRail /><DesignRouteProbe /></AppShellPluginUiProjectionProvider>
+                <AppShellPluginUiProjectionProvider><AppRail /></AppShellPluginUiProjectionProvider>
             </InboxSummaryProvider></InjectedAuthProvider>));
-            await vi.waitFor(() => expect(container.querySelector('[data-testid="design-route"]')?.getAttribute('data-availability')).toBe('available'));
             const trigger = container.querySelector<HTMLElement>('[data-testid="app-rail-more.trigger"]')!;
-            await act(async () => { trigger.click(); });
-            await vi.waitFor(() => {
-                expect(trigger.getAttribute('aria-expanded')).toBe('true');
-                expect(document.querySelector('[data-testid="app-rail-more:plugins"]')).not.toBeNull();
-            });
+            const countCensusReads = () => account.home.requests.filter(request => request.path.split('?')[0] === materializationsPath).length;
+            expect(countCensusReads()).toBe(0);
+            for (const route of routes) {
+                await act(async () => { trigger.click(); });
+                const row = await vi.waitFor(() => {
+                    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+                    const found = locate(route);
+                    expect(found?.getAttribute('aria-label')).toBe(route.title);
+                    return found!;
+                });
+                await act(async () => { row.click(); });
+                await vi.waitFor(() => expect(router.navigate).toHaveBeenLastCalledWith(href(route)));
+            }
+            expect(countCensusReads()).toBe(1);
             expect(loadDeclaration).not.toHaveBeenCalled();
             expect(container.querySelector('iframe')).toBeNull();
-            const row = document.querySelector<HTMLElement>('[data-testid="app-rail-more:plugin:happier.design:design-home"]');
-            expect(row?.getAttribute('aria-label')).toBe('Design');
-            await act(async () => { row!.click(); });
-            await vi.waitFor(() => expect(router.navigate).toHaveBeenCalledExactlyOnceWith(designHref));
         } finally {
             await act(async () => root.unmount());
             container.remove();
             clearPluginAccountAvailabilityProjection();
             await account.reset();
+            locks.restore();
             restoreDeclarations();
             bounds.mockRestore();
             width.mockRestore();

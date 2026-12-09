@@ -64,6 +64,7 @@ import {
 import { useAppShellLocation } from './useAppShellLocation';
 import { AppRailArrivals, useAppRailArrivals } from './AppRailArrivals';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
+import { usePluginAccountAvailabilityDemand } from '@/sync/domains/plugins/availability/projection';
 import { useSessionListRailOrganizationAction } from '@/components/sessions/shell/useSessionListRailOrganizationAction';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { moveAppRailBot } from './useAppRailBotReorder';
@@ -431,6 +432,8 @@ const AppRailMore = React.memo(function AppRailMore(props: Readonly<{
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const [open, setOpen] = React.useState(false);
+    const accountScope = useActiveServerAccountScope(undefined, open);
+    usePluginAccountAvailabilityDemand(accountScope, open);
     const dismiss = React.useCallback(() => setOpen(false), []);
     // Keyboard selection and a row press invoke the same current mounted More presentation.
     // Footer triggers and Bot commands stay here only; this map never resolves an Action or an order.
