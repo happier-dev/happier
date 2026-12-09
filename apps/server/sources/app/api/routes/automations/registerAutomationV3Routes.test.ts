@@ -1075,6 +1075,7 @@ describe("registerAutomationV3Routes", () => {
             causeOriginRunId: null,
             causeSessionLifecycleRequestId: null,
             causeSessionLifecycleRequestKind: null,
+            causeSessionLifecycleAttentionKind: null,
             causeSessionLifecyclePolicyKind: null,
             causeSessionLifecycleConfiguredCount: null,
             occurrenceKey: null,

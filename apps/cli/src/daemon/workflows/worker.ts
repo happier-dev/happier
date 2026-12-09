@@ -36,6 +36,8 @@ export type WorkflowClaimForCoordination = Readonly<{
   workflowSnapshot?: AutomationV3WorkerWorkflowSnapshot;
   /** Automation origin only: separately frozen occurrence evidence. */
   automationEvidenceEnvelope?: string | null;
+  /** Automation origin only: trigger definition envelope carrying per-source defaults. */
+  triggerDefinitionEnvelope?: string | null;
   /** Automation origin only: immutable bounded cause captured at admission. */
   automationCause?: AutomationRunCause;
   /** Exact live coordinator callback; the incumbent worker remains its owner. */

@@ -4172,4 +4172,16 @@ describe('workflow Session step executor', () => {
       }),
     }));
   });
+
+  it('PINE-R3: projects decisionMode schema into renderWorkflowSessionStepInput when step.result is default text', () => {
+    const rendered = renderWorkflowSessionStepInput({
+      input: { text: 'Pick one category.' },
+      result: { kind: 'text' },
+      decisionMode: { kind: 'choice', choices: ['urgent', 'normal', 'ignore'] },
+    });
+    expect(rendered).toContain('Return only one strict JSON value');
+    expect(rendered).toContain('"urgent"');
+    expect(rendered).toContain('"normal"');
+    expect(rendered).toContain('"ignore"');
+  });
 });

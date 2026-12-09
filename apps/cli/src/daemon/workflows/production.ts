@@ -14,6 +14,11 @@ import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protoco
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { getWorkflowActionOutputKindV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import {
+  ApprovalProfileIdV1Schema,
+  resolveDefaultSessionApprovalProfileIdForSource,
+  type SessionOriginSourceKindV1,
+} from '@happier-dev/protocol/actions/approvalProfiles';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import { AutomationStoredContentEnvelopeV1ReadSchema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
@@ -2417,6 +2422,39 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const eventOccurrence = actionEvidence
         ? projectWorkflowActionTriggerEventOccurrenceV1(actionEvidence)
         : pluginEventOccurrence;
+      let triggerDefaultApprovalProfileId: string | null | undefined;
+      if (claim.triggerDefinitionEnvelope != null) {
+        const triggerDefContent = openAutomationStoredContent({
+          serialized: claim.triggerDefinitionEnvelope,
+          kind: 'automation_trigger_definition',
+          encryption: accountEncryption,
+        });
+        if (triggerDefContent && typeof triggerDefContent === 'object' && !Array.isArray(triggerDefContent)) {
+          const rawProfileId = (triggerDefContent as Record<string, unknown>).defaultApprovalProfileId;
+          if (rawProfileId === null) {
+            triggerDefaultApprovalProfileId = null;
+          } else {
+            const parsedProfileId = ApprovalProfileIdV1Schema.safeParse(rawProfileId);
+            if (parsedProfileId.success) triggerDefaultApprovalProfileId = parsedProfileId.data;
+          }
+        }
+      }
+      const admissionSourceKind: SessionOriginSourceKindV1 = claim.automationCause.kind === 'trigger'
+        ? claim.automationCause.triggerKind === 'pluginEvent'
+          ? 'plugin_event'
+          : claim.automationCause.triggerKind === 'schedule'
+            ? 'schedule'
+            : 'interactive'
+        : claim.automationCause.kind === 'conversation'
+          ? 'external_channel'
+          : 'interactive';
+      const explicitSourceApprovalProfileId = storedDefinition.data.approvalProfileId !== undefined
+        ? storedDefinition.data.approvalProfileId
+        : triggerDefaultApprovalProfileId;
+      const admittedApprovalProfileId = resolveDefaultSessionApprovalProfileIdForSource({
+        sourceKind: admissionSourceKind,
+        defaultApprovalProfileId: explicitSourceApprovalProfileId,
+      });
       try {
         created = await materializeWorkflowAcceptedSnapshotV1({
           definition: source.definition,
@@ -2444,8 +2482,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               requester: { serverId: params.execution.serverIdentityId ?? params.execution.serverId, accountId: params.accountId },
             },
               ...(originSessionId ? { originSessionId } : {}),
-              ...(storedDefinition.data.approvalProfileId === undefined ? {} : { actionPolicy: {
-                authority: 'account_automation', approvalProfileId: storedDefinition.data.approvalProfileId,
+              ...(admittedApprovalProfileId === undefined ? {} : { actionPolicy: {
+                authority: 'account_automation', approvalProfileId: admittedApprovalProfileId,
               } }),
             },
             ...(storedDefinition.data.onComplete?.kind === 'originating_session' && originSessionId ? {

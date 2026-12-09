@@ -99,7 +99,7 @@ type AutomationClaimResult = Readonly<{
 
 type AutomationClaimRun = Prisma.AutomationRunGetPayload<{
     select: typeof automationRunWithAutomationSelect;
-}> & Readonly<{ triggerRetired?: boolean; recipeKind?: "legacy" | "workflow-v2" | "action-v1"; causeWorkDepth?: number;
+}> & Readonly<{ triggerRetired?: boolean; triggerDefinitionEnvelope?: string | null; recipeKind?: "legacy" | "workflow-v2" | "action-v1"; causeWorkDepth?: number;
     lastSucceededRun?: Readonly<{ runId: string; checkpointEnvelope: string }>;
     machineAdmission?: AutomationV3WorkerClaimedRun['machineAdmission'] }>;
 
@@ -221,6 +221,9 @@ function projectAutomationV3ClaimReceiptResult(
         ...(result.run.workflowCustodyState !== null
             ? { automationEvidenceEnvelope: result.run.triggerEvidenceEnvelope }
             : {}),
+        ...(result.run.triggerDefinitionEnvelope !== undefined
+            ? { triggerDefinitionEnvelope: result.run.triggerDefinitionEnvelope }
+            : {}),
         cause,
         causeWorkDepth: result.run.causeWorkDepth,
         ...(result.run.lastSucceededRun ? { lastSucceededRun: result.run.lastSucceededRun } : {}),
@@ -272,7 +275,8 @@ function serializeProjectedAutomationClaimReceiptResultV2(
         });
     }
     const { automationEvidenceEnvelope: _automationEvidenceEnvelope,
-        workflowAcceptedSnapshotEnvelope: _workflowAcceptedSnapshotEnvelope, ...receiptRun } = projected.run;
+        workflowAcceptedSnapshotEnvelope: _workflowAcceptedSnapshotEnvelope,
+        triggerDefinitionEnvelope: _triggerDefinitionEnvelope, ...receiptRun } = projected.run;
     return JSON.stringify({
         ...projected,
         run: {
@@ -616,13 +620,14 @@ async function projectClaimedRunWithTriggerCurrentness(
                     automationId: run.automationId,
                     deletedAt: null,
                 },
-                select: { id: true },
+                select: { id: true, definitionEnvelope: true },
             }),
         readLastSucceededTriggerRunTx(tx, run, accountCurrentness),
     ]);
     return {
         ...run,
         triggerRetired: run.triggerId !== null && currentTrigger === null,
+        ...(currentTrigger ? { triggerDefinitionEnvelope: currentTrigger.definitionEnvelope } : {}),
         ...lastSucceeded,
     };
 }
@@ -835,6 +840,16 @@ async function resolveClaimReceiptTx(params: Readonly<{
             triggerId: run.triggerId,
             accountCurrentness: replayWitness,
         }) : undefined;
+    const replayTrigger = run.automationId !== null && run.triggerId !== null
+        ? await params.tx.automationTrigger.findFirst({
+            where: {
+                id: run.triggerId,
+                automationId: run.automationId,
+                deletedAt: null,
+            },
+            select: { definitionEnvelope: true },
+        })
+        : null;
     return {
         run: null,
         accountCurrentness: replayWitness,
@@ -854,6 +869,7 @@ async function resolveClaimReceiptTx(params: Readonly<{
                     ...(currentAttempt.workflowCustodyState !== null
                         ? { automationEvidenceEnvelope: currentAttempt.triggerEvidenceEnvelope }
                         : {}),
+                    ...(replayTrigger ? { triggerDefinitionEnvelope: replayTrigger.definitionEnvelope } : {}),
                 }),
             automation,
         },

@@ -107,4 +107,182 @@ describe('profile and admitted target inputs at the approval router', () => {
     expect(resolveActionApprovalRouting({ actionId, spec, settings: ownAsk, approvalScope,
       context: { surface: 'agent' }, targetApproval })).toMatchObject({ required: true });
   });
+
+  it('enforces ApprovalProfile sessionAttention bounds directly at resolveActionApprovalRouting', () => {
+    const answerActionId = 'session.user_action.answer' as const;
+    const answerSpec = getActionSpec(answerActionId);
+    const respondActionId = 'session.permission.respond' as const;
+    const respondSpec = getActionSpec(respondActionId);
+    const makeAttentionCause = (attentionKind: 'decision' | 'approval' | 'blocked') => ({
+      kind: 'trigger' as const,
+      triggerId: 'trig-1',
+      triggerRevision: 1,
+      triggerKind: 'sessionLifecycle' as const,
+      occurrenceKey: 'A'.repeat(43),
+      occurredAt: 1000,
+      evidence: {
+        event: 'userActionRequired' as const,
+        sourceSessionId: 'sess-1',
+        sourceTurnId: 'turn-1',
+        requestId: 'req-1',
+        requestKind: attentionKind === 'approval' ? 'permission' as const : 'user_action' as const,
+        attentionKind,
+        policy: { kind: 'everyMatch' as const },
+      },
+    });
+    const safeOnlyProfile: BoundApprovalProfileV1 = {
+      profile: {
+        id: 'safe-questions',
+        name: 'Safe questions',
+        actions: {
+          [answerActionId]: {
+            sessionAttention: { allowedAttentionKinds: ['decision'], allowDanger: false },
+          },
+          [respondActionId]: {
+            sessionAttention: { allowedAttentionKinds: ['approval'], allowDanger: false },
+          },
+        },
+        // Even if broad waivers exist on the profile, sessionAttention bounds must still constrain them.
+        approvalWaivedSurfaces: {
+          [answerActionId]: ['agent'],
+          [respondActionId]: ['agent'],
+        },
+      },
+      resolution: { status: 'available', requestedId: 'safe-questions' },
+    };
+    const strictAccountSettings = normalizeActionsSettingsV1({
+      v: 1,
+      actions: {
+        [answerActionId]: { approvalRequiredSurfaces: ['agent'] },
+        [respondActionId]: { approvalRequiredSurfaces: ['agent'] },
+      },
+    });
+    const waivedAccountSettings = normalizeActionsSettingsV1({
+      v: 1,
+      approvalWaivedSurfaces: {
+        [answerActionId]: ['agent'],
+        [respondActionId]: ['agent'],
+      },
+    });
+    const safeAnswerInput = { sessionId: 'sess-1', requestId: 'req-1', answers: [{ question: 'Pick', values: ['A'] }] };
+    const dangerAnswerInput = { sessionId: 'sess-1', requestId: 'req-1', decision: 'approve', answers: [{ question: 'Pick', values: ['A'] }] };
+    const safeDenyInput = { sessionId: 'sess-1', requestId: 'req-1', decision: 'deny' };
+    const dangerAllowInput = { sessionId: 'sess-1', requestId: 'req-1', decision: 'allow' };
+
+    // Allowed safe structured answer on decision attentionKind succeeds without approval even under strict Account Ask.
+    expect(resolveActionApprovalRouting({
+      actionId: answerActionId,
+      spec: answerSpec,
+      input: safeAnswerInput,
+      settings: strictAccountSettings,
+      context: {
+        surface: 'agent',
+        authority: 'account_automation',
+        approvalProfileId: 'safe-questions',
+        approvalProfile: safeOnlyProfile,
+        workflowAutomationCause: makeAttentionCause('decision'),
+      },
+    })).toMatchObject({ required: false });
+
+    // Disallowed attentionKind ('blocked') requires approval even when broad surface waivers exist.
+    expect(resolveActionApprovalRouting({
+      actionId: answerActionId,
+      spec: answerSpec,
+      input: safeAnswerInput,
+      settings: waivedAccountSettings,
+      context: {
+        surface: 'agent',
+        authority: 'account_automation',
+        approvalProfileId: 'safe-questions',
+        approvalProfile: safeOnlyProfile,
+        workflowAutomationCause: makeAttentionCause('blocked'),
+      },
+    })).toMatchObject({ required: true });
+
+    // Danger input ('decision: approve') requires approval when allowDanger is false, even with waivers.
+    expect(resolveActionApprovalRouting({
+      actionId: answerActionId,
+      spec: answerSpec,
+      input: dangerAnswerInput,
+      settings: waivedAccountSettings,
+      context: {
+        surface: 'agent',
+        authority: 'account_automation',
+        approvalProfileId: 'safe-questions',
+        approvalProfile: safeOnlyProfile,
+        workflowAutomationCause: makeAttentionCause('decision'),
+      },
+    })).toMatchObject({ required: true });
+
+    // Permission respond: deny (safe) allowed for approval kind; allow (danger) blocked when allowDanger: false.
+    expect(resolveActionApprovalRouting({
+      actionId: respondActionId,
+      spec: respondSpec,
+      input: safeDenyInput,
+      settings: strictAccountSettings,
+      context: {
+        surface: 'agent',
+        authority: 'account_automation',
+        approvalProfileId: 'safe-questions',
+        approvalProfile: safeOnlyProfile,
+        workflowAutomationCause: makeAttentionCause('approval'),
+      },
+    })).toMatchObject({ required: false });
+    expect(resolveActionApprovalRouting({
+      actionId: respondActionId,
+      spec: respondSpec,
+      input: dangerAllowInput,
+      settings: waivedAccountSettings,
+      context: {
+        surface: 'agent',
+        authority: 'account_automation',
+        approvalProfileId: 'safe-questions',
+        approvalProfile: safeOnlyProfile,
+        workflowAutomationCause: makeAttentionCause('approval'),
+      },
+    })).toMatchObject({ required: true });
+
+    // Explicit allowDanger: true permits danger allow for matching attentionKind.
+    const dangerAllowedProfile: BoundApprovalProfileV1 = {
+      profile: {
+        id: 'allow-danger',
+        name: 'Allow danger',
+        actions: {
+          [respondActionId]: {
+            sessionAttention: { allowedAttentionKinds: ['approval'], allowDanger: true },
+          },
+        },
+      },
+      resolution: { status: 'available', requestedId: 'allow-danger' },
+    };
+    expect(resolveActionApprovalRouting({
+      actionId: respondActionId,
+      spec: respondSpec,
+      input: dangerAllowInput,
+      settings: strictAccountSettings,
+      context: {
+        surface: 'agent',
+        authority: 'account_automation',
+        approvalProfileId: 'allow-danger',
+        approvalProfile: dangerAllowedProfile,
+        workflowAutomationCause: makeAttentionCause('approval'),
+      },
+    })).toMatchObject({ required: false });
+
+    // Team/group-derived profile stays tighten-only and cannot waive Account Ask.
+    expect(resolveActionApprovalRouting({
+      actionId: answerActionId,
+      spec: answerSpec,
+      input: safeAnswerInput,
+      settings: strictAccountSettings,
+      context: {
+        surface: 'agent',
+        authority: 'account_automation',
+        approvalProfileId: 'safe-questions',
+        approvalProfile: safeOnlyProfile,
+        approvalProfileTeamOrGroupDerived: true,
+        workflowAutomationCause: makeAttentionCause('decision'),
+      },
+    })).toMatchObject({ required: true });
+  });
 });

@@ -168,11 +168,12 @@ export type ExecuteClaimedRunResult = Readonly<{
   custodySettled: boolean;
 }>;
 
-function isCleanlySettledWorkflowCoordinationResult(result: WorkflowClaimCoordinationResult): boolean {
+export function isCleanlySettledWorkflowCoordinationResult(result: WorkflowClaimCoordinationResult): boolean {
   if (!result || typeof result !== 'object') return false;
   if ('admission' in result && result.admission === 'refused') return true;
   if ('preInitializationFailure' in result && result.preInitializationFailure) return true;
   return result.state === 'succeeded'
+    || result.state === 'skipped'
     || result.state === 'failed'
     || result.state === 'waiting_for_review'
     || result.state === 'paused';
@@ -365,6 +366,9 @@ export async function executeClaimedRun(params: {
           causeWorkDepth: claimed.run.causeWorkDepth,
           lastSucceededRun: claimed.run.lastSucceededRun,
           automationEvidenceEnvelope: claimed.run.automationEvidenceEnvelope,
+          ...(claimed.run.triggerDefinitionEnvelope !== undefined
+            ? { triggerDefinitionEnvelope: claimed.run.triggerDefinitionEnvelope }
+            : {}),
           automationCause: claimed.run.cause,
           registerReviewHoldRefresh: params.registerReviewHoldRefresh,
           acquireMachineStartCapacity: params.acquireMachineStartCapacity,

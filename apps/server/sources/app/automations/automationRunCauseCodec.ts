@@ -376,6 +376,9 @@ export function decodeAutomationRunCause(row: CauseRow): AutomationRunCause | nu
                             row.causeSessionLifecycleRequestKind,
                             "causeSessionLifecycleRequestKind",
                         ),
+                        ...(row.causeSessionLifecycleAttentionKind !== null
+                            ? { attentionKind: row.causeSessionLifecycleAttentionKind }
+                            : {}),
                     }
                     : {}),
                 policy,
@@ -427,6 +430,7 @@ export function encodeAutomationRunCause(causeInput: AutomationRunCause) {
             causeOriginRunId: null,
             causeSessionLifecycleRequestId: null,
             causeSessionLifecycleRequestKind: null,
+            causeSessionLifecycleAttentionKind: null,
             causeSessionLifecyclePolicyKind: null,
             causeSessionLifecycleConfiguredCount: null,
             occurrenceKey: null,
@@ -450,6 +454,7 @@ export function encodeAutomationRunCause(causeInput: AutomationRunCause) {
             causeOriginRunId: null,
             causeSessionLifecycleRequestId: null,
             causeSessionLifecycleRequestKind: null,
+            causeSessionLifecycleAttentionKind: null,
             causeSessionLifecyclePolicyKind: null,
             causeSessionLifecycleConfiguredCount: null,
             occurrenceKey: cause.occurrenceKey,
@@ -491,6 +496,10 @@ export function encodeAutomationRunCause(causeInput: AutomationRunCause) {
         causeSessionLifecycleRequestKind: cause.triggerKind === "sessionLifecycle"
             && cause.evidence.event === "userActionRequired"
             ? cause.evidence.requestKind
+            : null,
+        causeSessionLifecycleAttentionKind: cause.triggerKind === "sessionLifecycle"
+            && cause.evidence.event === "userActionRequired"
+            ? cause.evidence.attentionKind ?? null
             : null,
         causeSessionLifecyclePolicyKind: cause.triggerKind === "sessionLifecycle"
             ? cause.evidence.policy.kind

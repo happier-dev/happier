@@ -48,6 +48,7 @@ function createRun(state: AutomationRunItem["state"]): AutomationRunItem {
         causeOriginRunId: null,
         causeSessionLifecycleRequestId: null,
         causeSessionLifecycleRequestKind: null,
+        causeSessionLifecycleAttentionKind: null,
         causeSessionLifecyclePolicyKind: null,
         causeSessionLifecycleConfiguredCount: null,
         occurrenceKey: "A".repeat(43),

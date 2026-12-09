@@ -3790,6 +3790,7 @@ model AutomationRun {
     causeOriginRunId String?
     causeSessionLifecycleRequestId String?
     causeSessionLifecycleRequestKind AutomationSessionLifecycleRequestKind?
+    causeSessionLifecycleAttentionKind String?
     causeSessionLifecyclePolicyKind AutomationSessionLifecyclePolicyKind?
     causeSessionLifecycleConfiguredCount Int?
     occurrenceKey      String? @db.Char(43)

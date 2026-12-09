@@ -563,4 +563,63 @@ describe('scoped workflow claim admission', () => {
     await expect(admissionHarness().coordinate(claim(definition, previousCheckpoint('F-b')))).rejects.toBe(captured);
     expect(read).not.toHaveBeenCalled();
   });
+
+  it('PINE-C-03: resolves trigger defaultApprovalProfileId (custom, explicit null, and builtin:external_restricted fallback) once at admission', async () => {
+    const triggerId = AutomationTriggerIdSchema.parse('profile-source-trigger');
+    const base = { v: 1 as const, kind: 'pluginEvent' as const,
+      eventRef: { pluginId: 'happier.scm.github', localId: 'push' },
+      sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631'),
+      occurrenceId: 'profile-source-occ', occurredAt: 1, payload: { number: 42 } };
+    const evidence = AutomationRunPluginEventTriggerEvidenceV1Schema.parse({ ...base,
+      sourceInstanceId: 'github-hooks', sourceContractVersion: 1, observationReceivedAt: 1,
+      filter: { version: null, result: 'matched' } });
+    const pluginCause = {
+      kind: 'trigger' as const, triggerKind: 'pluginEvent' as const, triggerId, triggerRevision: 1,
+      occurredAt: 1, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: base }),
+      evidence: { eventRef: base.eventRef, sourceSelectorId: base.sourceSelectorId },
+    };
+
+    const runCase = async (triggerDefinitionEnvelope: string | null | undefined) => {
+      const harness = admissionHarness(input => prepareWorkflowAcceptedWorkspaceTarget({ ...input,
+        env: { NODE_ENV: 'test', HOME: '/home/reviewer' }, platform: 'linux', pathIsDirectory: async () => true,
+        inspectLocation: async () => ({ inspection: { rootPath: '/repo' } }),
+      }));
+      await expect(harness.coordinate({
+        ...claim(definition),
+        scopeSessionId: null,
+        automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
+        automationCause: pluginCause,
+        ...(triggerDefinitionEnvelope !== undefined ? { triggerDefinitionEnvelope } : {}),
+      })).rejects.toBe(captured);
+      return harness.snapshots[0] as { origin?: { actionPolicy?: { approvalProfileId?: string | null } } };
+    };
+
+    // Custom trigger defaultApprovalProfileId is selected at admission.
+    const customSnapshot = await runCase(JSON.stringify({
+      t: 'plain',
+      v: {
+        v: 1, kind: 'pluginEvent', eventRef: base.eventRef, sourceSelectorId: base.sourceSelectorId,
+        sourceInstanceId: 'github-hooks', sourceContractVersion: 1,
+        observationTransport: { kind: 'webhook' },
+        defaultApprovalProfileId: 'custom:github-triage',
+      },
+    }));
+    expect(customSnapshot.origin?.actionPolicy?.approvalProfileId).toBe('custom:github-triage');
+
+    // Explicit null opt-out selects Account default (null) instead of builtin:external_restricted.
+    const optOutSnapshot = await runCase(JSON.stringify({
+      t: 'plain',
+      v: {
+        v: 1, kind: 'pluginEvent', eventRef: base.eventRef, sourceSelectorId: base.sourceSelectorId,
+        sourceInstanceId: 'github-hooks', sourceContractVersion: 1,
+        observationTransport: { kind: 'webhook' },
+        defaultApprovalProfileId: null,
+      },
+    }));
+    expect(optOutSnapshot.origin?.actionPolicy?.approvalProfileId).toBeNull();
+
+    // Omitted defaultApprovalProfileId on an external pluginEvent source defaults to builtin:external_restricted.
+    const defaultExternalSnapshot = await runCase(null);
+    expect(defaultExternalSnapshot.origin?.actionPolicy?.approvalProfileId).toBe('builtin:external_restricted');
+  });
 });

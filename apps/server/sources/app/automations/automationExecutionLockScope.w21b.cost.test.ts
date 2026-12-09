@@ -99,6 +99,7 @@ function createPgMockTx(params: Readonly<{
         causeOriginRunId: null,
         causeSessionLifecycleRequestId: null,
         causeSessionLifecycleRequestKind: null,
+        causeSessionLifecycleAttentionKind: null,
         causeSessionLifecyclePolicyKind: null,
         causeSessionLifecycleConfiguredCount: null,
         occurrenceKey: params.causeTriggerKind === 'schedule' ? 'A'.repeat(43) : null,

@@ -152,6 +152,7 @@ const triageSessionQuestions: WorkflowDefinitionV1 = {
   inputs: [
     { name: 'sourceSessionId', valueType: 'string', required: true },
     { name: 'requestId', valueType: 'string', required: true },
+    { name: 'sourceTurnId', valueType: 'string', required: false },
   ],
   blocks: [
     {
@@ -251,6 +252,13 @@ const triageSessionQuestions: WorkflowDefinitionV1 = {
                 message: { ...result('triage', ['reason']), producer: { blockId: 'triage', scope: { kind: 'outer', levels: 1 } } },
               },
             },
+            {
+              kind: 'finish',
+              id: 'finish-abstain',
+              name: 'Abstained for human decision',
+              outcome: 'abstain',
+              summary: { ...result('triage', ['reason']), producer: { blockId: 'triage', scope: { kind: 'outer', levels: 1 } } },
+            },
           ],
           otherwise: [
             {
@@ -272,6 +280,7 @@ const triageSessionQuestions: WorkflowDefinitionV1 = {
                   input: {
                     sessionId: input('sourceSessionId'),
                     requestId: input('requestId'),
+                    turnId: input('sourceTurnId'),
                     decision: literal('request_changes'),
                     reason: { ...result('triage', ['reason']), producer: { blockId: 'triage', scope: { kind: 'outer', levels: 2 } } },
                   },
@@ -286,7 +295,7 @@ const triageSessionQuestions: WorkflowDefinitionV1 = {
                   input: {
                     sessionId: input('sourceSessionId'),
                     requestId: input('requestId'),
-                    decision: literal('approve'),
+                    turnId: input('sourceTurnId'),
                     answers: { ...result('triage', ['answers']), producer: { blockId: 'triage', scope: { kind: 'outer', levels: 2 } } },
                     reason: { ...result('triage', ['reason']), producer: { blockId: 'triage', scope: { kind: 'outer', levels: 2 } } },
                   },

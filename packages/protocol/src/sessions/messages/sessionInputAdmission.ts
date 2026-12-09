@@ -8,6 +8,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { CallerInputConstraintsV1Schema } from '../../auth/callerInputConstraintsV1.js';
 import { sha256 } from '@noble/hashes/sha2';
 import { ActionRequestAttributionV1Schema, type ActionRequestAttributionV1 } from '../../actions/actionRequestAttributionV1.js';
+import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfiles.js';
 import { isRunFollowOriginalV1, SessionFollowInputV1Schema, SessionFollowReceiptDeliveryV1Schema } from '../follow/sessionFollowInputV1.js';
 import { DiscussionAddressingV1Schema } from '../../discussions/references.js';
 import { SessionFollowSourceOccurrenceWitnessesV1Schema, SessionFollowRelationWitnessesV1Schema } from '../follow/sessionFollowSourceOccurrenceV1.js';
@@ -666,6 +667,8 @@ const SessionInputProtectedCommonV2Schema = lazyZodSchema(() => z.strictObject({
   discussionAddressing: z.optional(DiscussionAddressingV1Schema),
   workflow: SessionInputWorkflowV2Schema,
   actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
+  /** Admitted ApprovalProfileV1 choice from the Workflow/source admission boundary (including explicit null opt-out). */
+  approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
 }));
 
 function refineProtectedWorkflowInputCommon(

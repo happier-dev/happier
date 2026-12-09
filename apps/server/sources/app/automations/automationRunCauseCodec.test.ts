@@ -35,6 +35,7 @@ describe("automationRunCauseCodec", () => {
             causeOriginRunId: null,
             causeSessionLifecycleRequestId: null,
             causeSessionLifecycleRequestKind: null,
+            causeSessionLifecycleAttentionKind: null,
             causeSessionLifecyclePolicyKind: null,
             causeSessionLifecycleConfiguredCount: null,
             occurrenceKey: null,
@@ -56,5 +57,54 @@ describe("automationRunCauseCodec", () => {
         expect(decodeAutomationRunCause(persisted)).toEqual(cause);
         expect(retainedV2OriginKindForRun(persisted)).toBeUndefined();
         expect(() => decodeAutomationRunCause({ ...persisted, causeRunLifecycleEvidenceJson: null })).toThrow();
+    });
+
+    it("round-trips sessionLifecycle userActionRequired attentionKind while keeping legacy null rows valid", () => {
+        const causeWithAttentionKind = AutomationRunCauseSchema.parse({
+            kind: "trigger",
+            triggerKind: "sessionLifecycle",
+            triggerId: randomUUID(),
+            triggerRevision: 1,
+            occurredAt: 456,
+            occurrenceKey: createHash("sha256").update("attention-kind").digest("base64url"),
+            evidence: {
+                event: "userActionRequired",
+                sourceSessionId: "sess-1",
+                sourceTurnId: "turn-1",
+                requestId: "req-1",
+                requestKind: "user_action",
+                attentionKind: "blocked",
+                policy: { kind: "everyMatch" },
+            },
+        });
+        const persisted = {
+            ...encodeAutomationRunCause(causeWithAttentionKind),
+            originKind: "automation" as const,
+            createdAt: new Date(0),
+        };
+        expect(decodeAutomationRunCause(persisted)).toEqual(causeWithAttentionKind);
+
+        const legacyCause = AutomationRunCauseSchema.parse({
+            kind: "trigger",
+            triggerKind: "sessionLifecycle",
+            triggerId: randomUUID(),
+            triggerRevision: 1,
+            occurredAt: 457,
+            occurrenceKey: createHash("sha256").update("attention-legacy").digest("base64url"),
+            evidence: {
+                event: "userActionRequired",
+                sourceSessionId: "sess-1",
+                sourceTurnId: "turn-1",
+                requestId: "req-2",
+                requestKind: "permission",
+                policy: { kind: "everyMatch" },
+            },
+        });
+        const persistedLegacy = {
+            ...encodeAutomationRunCause(legacyCause),
+            originKind: "automation" as const,
+            createdAt: new Date(0),
+        };
+        expect(decodeAutomationRunCause(persistedLegacy)).toEqual(legacyCause);
     });
 });

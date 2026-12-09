@@ -41,6 +41,7 @@ import type { ScriptToolConnection } from '@/codeMode/runCodeModeBroker';
 import {
   checkSessionAttentionRequestCurrentnessV1,
   planSessionAttentionResolutionV1,
+  settleSessionAttentionResponseV1,
   type SessionAttentionPendingRequestRefV1,
   type SessionAttentionStepOutcomeV1,
 } from './sessionAttentionResolution';
@@ -2954,6 +2955,30 @@ async function executeActionBlock(
     throw new WorkflowLeafFailure('cancelled', completed.errorCode);
   }
   if (completed.kind !== 'completed') {
+    if (
+      (actionId === 'session.permission.respond' || actionId === 'session.user_action.answer')
+      && context.automationCause?.kind === 'trigger'
+      && context.automationCause.triggerKind === 'sessionLifecycle'
+      && context.automationCause.evidence.event === 'userActionRequired'
+    ) {
+      const attentionSettlement = settleSessionAttentionResponseV1({
+        ok: false,
+        errorCode: completed.errorCode,
+        ...(completed.kind === 'failed' && completed.error ? { error: completed.error } : {}),
+      });
+      if (attentionSettlement.state === 'skipped') {
+        await context.deps.store.commitFact({
+          key: row.key,
+          lifecycle: 'skipped',
+          reason: attentionSettlement.reason,
+          ...(completed.kind === 'failed' && completed.value !== undefined ? { result: completed.value } : {}),
+        });
+        throw new WorkflowFinishNoWorkTermination(
+          attentionSettlement.reason,
+          attentionSettlement.detail ?? 'Session attention request already resolved before automation ran',
+        );
+      }
+    }
     // Only the native start owner's explicit non-creation evidence proves failure. Otherwise
     // declaring Actions need persisted correspondence and terminal observation.
     const declaration = builtinActionId.success ? getActionSpec(builtinActionId.data).completion : undefined;

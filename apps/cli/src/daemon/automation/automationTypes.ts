@@ -21,6 +21,7 @@ export type AutomationV3ClaimedRun = Readonly<{
   /** Null is a retained pre-recipe Run and must fail closed in the worker. */
   executionInputEnvelope: string | null;
   automationEvidenceEnvelope?: string | null;
+  triggerDefinitionEnvelope?: string | null;
   /** Present only after the Run's one-time accepted-snapshot materialization. */
   workflowAcceptedSnapshotEnvelope?: string;
   machineAdmission?: SocketRpcMachineAdmissionContextV1;

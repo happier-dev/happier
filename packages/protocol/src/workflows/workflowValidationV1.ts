@@ -945,10 +945,12 @@ function validateLeafInputContract(
     }
     if (parsed.success) return;
     for (const error of parsed.error.issues) {
-      // A missing future-bound field is not a missing authored binding. Root
-      // refinements cannot decide a partially bound input either.
+      // A missing future-bound field is not a missing authored binding. Root and
+      // cross-field custom refinements targeting an absent field cannot decide
+      // a partially bound input either.
       if ((error.path.length === 0 && deferredFields.size > 0)
-        || deferredFields.has(String(error.path[0]))) continue;
+        || deferredFields.has(String(error.path[0]))
+        || (error.code === 'custom' && deferredFields.size > 0 && !Object.hasOwn(projected, String(error.path[0])))) continue;
       state.issues.push(issue('invalid_input', joinPath(path, 'input', ...error.path.map(String)), error.message, leaf.id));
     }
     return;

@@ -1,4 +1,6 @@
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
+import { decodeExecutionRunProfileResult, type ExecutionRunProfileResultContract } from '@happier-dev/protocol/execution/runs/resultContract';
+import { validateWorkflowDecisionModeResultV1 } from './decisionMode';
 import { describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema, buildBackendTargetKeyV2, createActionExecutor, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
@@ -1828,14 +1830,18 @@ describe('workflow detached Execution Run step executor', () => {
 
   it('enforces an empty tool inventory (allowedTools: [], unlistedTools: deny) when decisionMode/tools: [] is set', async () => {
     let localInputId = '';
+    let capturedContract: ExecutionRunProfileResultContract | undefined;
     const actionExecutor = {
       execute: vi.fn(async (actionId: string, input: unknown) => {
         if (actionId === 'execution.run.start') {
           localInputId = String((input as { localInputId?: unknown }).localInputId ?? '');
+          capturedContract = (input as { resultContract?: ExecutionRunProfileResultContract }).resultContract;
           return { ok: true as const, result: { runId: 'run-decision-1', callId: 'call-decision-1', sidechainId: 'sidechain-decision-1' } };
         }
         if (actionId === 'execution.run.get') {
-          return { ok: true as const, result: completedRun('run-decision-1', localInputId, '{"value":true}') };
+          const decoded = decodeExecutionRunProfileResult('{"value":true}', capturedContract);
+          if (!decoded.ok) throw new Error(`decode failed: ${decoded.reason}`);
+          return { ok: true as const, result: completedRun('run-decision-1', localInputId, decoded.value) };
         }
         throw new Error(`unexpected action ${actionId}`);
       }),
@@ -1863,12 +1869,74 @@ describe('workflow detached Execution Run step executor', () => {
 
     await expect(execute(params as never)).resolves.toMatchObject({
       kind: 'completed',
-      result: '{"value":true}',
+      result: { value: true },
+      resultEncoding: 'typed',
     });
     expect(actionExecutor.execute).toHaveBeenNthCalledWith(1, 'execution.run.start', expect.objectContaining({
       allowedTools: [],
       unlistedTools: 'deny',
+      resultContract: expect.objectContaining({ kind: 'json' }),
     }), expect.anything());
+  });
+
+  it('PINE-R3: advertises a structured decisionMode resultContract and decodes bare true, bare 9, and choice wrappers cleanly', async () => {
+    const cases = [
+      { mode: { kind: 'yesno' as const }, raw: 'true', expected: true },
+      { mode: { kind: 'score' as const, min: 1, max: 10 }, raw: '9', expected: 9 },
+      {
+        mode: { kind: 'choice' as const, choices: ['urgent', 'normal', 'ignore'] },
+        raw: '{"value":"urgent","reason":"due"}',
+        expected: { value: 'urgent', reason: 'due' },
+      },
+    ];
+    for (const testCase of cases) {
+      let localInputId = '';
+      let capturedContract: ExecutionRunProfileResultContract | undefined;
+      const actionExecutor = {
+        execute: vi.fn(async (actionId: string, input: unknown) => {
+          if (actionId === 'execution.run.start') {
+            localInputId = String((input as { localInputId?: unknown }).localInputId ?? '');
+            capturedContract = (input as { resultContract?: ExecutionRunProfileResultContract }).resultContract;
+            return { ok: true as const, result: { runId: 'run-dec', callId: 'call-dec', sidechainId: 'side-dec' } };
+          }
+          if (actionId === 'execution.run.get') {
+            const decoded = decodeExecutionRunProfileResult(testCase.raw, capturedContract);
+            if (!decoded.ok) throw new Error(`decode failed: ${decoded.reason}`);
+            return { ok: true as const, result: completedRun('run-dec', localInputId, decoded.value) };
+          }
+          throw new Error(`unexpected action ${actionId}`);
+        }),
+      };
+      const execute = createWorkflowDetachedExecutionRunStepExecutor({
+        actionExecutor,
+        workDepth: 0,
+        buildActionContext,
+        resolveSharedRunConversation: async () => null,
+        resolveProducerConversation: async () => null,
+      });
+      const params = baseParams({
+        step: {
+          ...baseParams().step,
+          result: { kind: 'text' as const },
+          decisionMode: testCase.mode,
+        },
+        tools: [] as const,
+      });
+      const stepResult = await execute(params as never);
+      expect(stepResult).toMatchObject({
+        kind: 'completed',
+        result: testCase.expected,
+        resultEncoding: 'typed',
+      });
+      if (stepResult.kind !== 'completed') throw new Error('expected completed');
+      expect(validateWorkflowDecisionModeResultV1(testCase.mode, stepResult.result, stepResult.resultEncoding ?? 'typed')).toEqual({
+        ok: true,
+        value: typeof testCase.expected === 'object' ? testCase.expected : { value: testCase.expected },
+      });
+      expect(actionExecutor.execute).toHaveBeenNthCalledWith(1, 'execution.run.start', expect.objectContaining({
+        resultContract: expect.objectContaining({ kind: 'json' }),
+      }), expect.anything());
+    }
   });
 });
 

@@ -125,6 +125,9 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
       ...(response.run.automationEvidenceEnvelope !== undefined
         ? { automationEvidenceEnvelope: response.run.automationEvidenceEnvelope }
         : {}),
+      ...(response.run.triggerDefinitionEnvelope !== undefined
+        ? { triggerDefinitionEnvelope: response.run.triggerDefinitionEnvelope }
+        : {}),
       triggerId: response.run.triggerId,
       cause: response.run.cause,
       ...(response.run.causeWorkDepth !== undefined ? { causeWorkDepth: response.run.causeWorkDepth } : {}),

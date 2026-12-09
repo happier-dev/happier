@@ -261,6 +261,7 @@ function eventRun() {
         causeOriginRunId: null,
         causeSessionLifecycleRequestId: null,
         causeSessionLifecycleRequestKind: null,
+        causeSessionLifecycleAttentionKind: null,
         causeSessionLifecyclePolicyKind: null,
         causeSessionLifecycleConfiguredCount: null,
         occurrenceKey: EVENT_OCCURRENCE_KEY,

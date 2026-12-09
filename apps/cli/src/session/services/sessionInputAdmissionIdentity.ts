@@ -228,6 +228,7 @@ export function buildWorkflowSessionInputAdmissionV2(
     discussionAddressing?: SessionInputRequestV2['discussionAddressing'];
     sourceAuthority?: SessionInputSourceAuthorityV1;
     actionRequestAttributionV1?: ActionRequestAttributionV1;
+    approvalProfileId?: string | null;
   }> = {},
 ): Readonly<{
   provenance: SessionMessageProvenanceV2;
@@ -251,6 +252,7 @@ export function buildWorkflowSessionInputAdmissionV2(
       ...(options.discussionAddressing ? { discussionAddressing: options.discussionAddressing } : {}),
       ...(options.sourceAuthority ? { sourceAuthority: options.sourceAuthority } : {}),
       ...(options.actionRequestAttributionV1 ? { actionRequestAttributionV1: options.actionRequestAttributionV1 } : {}),
+      ...(options.approvalProfileId !== undefined ? { approvalProfileId: options.approvalProfileId } : {}),
       workflow,
       permission: options.requestedPermissionCeiling
         ? { requestedPermissionCeiling: options.requestedPermissionCeiling }

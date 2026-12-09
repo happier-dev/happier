@@ -212,6 +212,7 @@ function validIngressDerivation(overrides?: Readonly<{
         causeOriginRunId: null,
         causeSessionLifecycleRequestId: null,
         causeSessionLifecycleRequestKind: null,
+        causeSessionLifecycleAttentionKind: null,
         causeSessionLifecyclePolicyKind: null,
         causeSessionLifecycleConfiguredCount: null,
         occurrenceKey: RUN_CAUSE.occurrenceKey,

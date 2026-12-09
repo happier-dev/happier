@@ -133,6 +133,7 @@ export const automationRunCauseSelect = {
     causeActionEvidenceJson: true,
     causeOriginRunId: true,
     causeSessionLifecycleRequestId: true, causeSessionLifecycleRequestKind: true,
+    causeSessionLifecycleAttentionKind: true,
     causeSessionLifecyclePolicyKind: true, causeSessionLifecycleConfiguredCount: true,
     occurrenceKey: true, causeSourceSelectorId: true, createdAt: true,
 } satisfies Prisma.AutomationRunSelect;

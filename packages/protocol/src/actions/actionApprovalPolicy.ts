@@ -1,7 +1,7 @@
 import { ACTION_IDS } from './actionIds.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { WORKFLOW_TRIGGER_REMOVE_ACTION_ID } from './workflowTriggerActionIds.js';
-import { isExternalRestrictedApprovalProfileIdV1, resolveProfiledActionsSettingsV1, type ApprovalProfileResolutionV1, type ActionTargetApprovalV1 } from './approvalProfiles.js';
+import { evaluateApprovalProfileSessionAttentionAutoDecisionV1, isExternalRestrictedApprovalProfileIdV1, resolveProfiledActionsSettingsV1, type ApprovalProfileResolutionV1, type ActionTargetApprovalV1 } from './approvalProfiles.js';
 import { isAutomationApprovalRequestSurface, canRequestPresentUserApprovalForActionInputV1 } from './decisionAuthority.js';
 import { ActionIdSchema, isCurrentUiContextActionId, type ActionId } from './actionIds.js';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '../machines/managed/machinePresetActionIdsV1.js';
@@ -112,7 +112,7 @@ export type ResolveActionApprovalRoutingArgs = Readonly<{
   approvalScope?: ActionApprovalPolicyScopeV1;
   /** Already admitted by the target owner; identity and scope come from this invocation. */
   targetApproval?: Pick<ActionTargetApprovalV1, 'databaseAgentLevel'>;
-  context?: ApprovalInvocationContext & Pick<ActionExecutorContext, 'bypassApprovals' | 'defaultSessionId' | 'isPluginSettingsIntentCurrent' | 'machineServiceLogsResource' | 'approvalProfileId' | 'approvalProfile' | 'approvalProfileTeamOrGroupDerived' | 'approvalProfileChange' | 'workflowTriggerMutationAdmission' | 'actionsSettings' | 'sessionApprovalConsents'> | null;
+  context?: ApprovalInvocationContext & Pick<ActionExecutorContext, 'bypassApprovals' | 'defaultSessionId' | 'isPluginSettingsIntentCurrent' | 'machineServiceLogsResource' | 'approvalProfileId' | 'approvalProfile' | 'approvalProfileTeamOrGroupDerived' | 'approvalProfileChange' | 'workflowTriggerMutationAdmission' | 'workflowAutomationCause' | 'actionsSettings' | 'sessionApprovalConsents'> | null;
   requiredByPolicy?: boolean;
   /** A replay consumes the recorded decision instead of resolving a fresh Ask. */
   approvalReplay?: boolean;
@@ -392,6 +392,30 @@ export function readActionApprovalDeciderRequirement(spec: ActionSpec, input: un
   return hostRequirement ?? spec.approvalPolicy?.deciderRequirementForInput?.(input);
 }
 
+type SessionAttentionResponseActionId = 'session.permission.respond' | 'session.user_action.answer';
+
+function isSessionAttentionResponseActionId(actionId: ActionId): actionId is SessionAttentionResponseActionId {
+  return actionId === 'session.permission.respond' || actionId === 'session.user_action.answer';
+}
+
+function readSessionAttentionKindFromContext(
+  ctx: ResolveActionApprovalRoutingArgs['context'],
+): 'decision' | 'approval' | 'blocked' | undefined {
+  const cause = ctx?.actionCaller?.kind === 'automationRun'
+    ? ctx.actionCaller.cause
+    : ctx?.actionCaller?.kind === 'workflowRun'
+      ? ctx.actionCaller.automation?.cause ?? ctx.workflowAutomationCause
+      : ctx?.workflowAutomationCause;
+  if (
+    cause?.kind === 'trigger'
+    && cause.triggerKind === 'sessionLifecycle'
+    && cause.evidence.event === 'userActionRequired'
+  ) {
+    return cause.evidence.attentionKind;
+  }
+  return undefined;
+}
+
 /**
  * A permission-changing request from an Agent or unresolved surface needs a person, and no
  * waiver answers it. External MCP shares that default, but the person's own Account waiver
@@ -519,11 +543,40 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
       : presentUserRequest || (args.defaultSafety !== undefined || args.defaultUiConfirmation !== undefined
         ? requiresDefaultApprovalFloor(args.actionId, args.context, args.defaultSafety, args.input)
         : resolveUnwiredApprovalDefault(args.actionId, args.context, args.input));
+  // Enforce ApprovalProfileV1 sessionAttention bounds once at the canonical approval router.
+  const boundProfile = args.context?.approvalProfile?.profile;
+  const sessionAttentionActionId = isSessionAttentionResponseActionId(args.actionId) ? args.actionId : undefined;
+  const sessionAttentionBounds = sessionAttentionActionId
+    ? boundProfile?.actions?.[sessionAttentionActionId]?.sessionAttention
+    : undefined;
+  let effectiveRequiredByPolicy = requiredByPolicy;
+  if (sessionAttentionActionId && sessionAttentionBounds && !args.approvalReplay && !directReviewInvocation && !args.reviewAdmitted) {
+    const effectiveSafety = args.spec.safetyForInput?.(args.input) ?? args.defaultSafety ?? args.spec.safety;
+    const attentionKind = readSessionAttentionKindFromContext(args.context);
+    if (attentionKind !== undefined) {
+      const decision = evaluateApprovalProfileSessionAttentionAutoDecisionV1({
+        profile: boundProfile,
+        actionId: sessionAttentionActionId,
+        attentionKind,
+        safety: effectiveSafety,
+      });
+      if (!decision.allowed) {
+        effectiveRequiredByPolicy = true;
+      } else if (!args.context?.approvalProfileTeamOrGroupDerived && !isExternalRestricted && args.requiredByPolicy !== true) {
+        effectiveRequiredByPolicy = false;
+      }
+    } else if (
+      (effectiveSafety === 'danger' && sessionAttentionBounds.allowDanger !== true)
+      || sessionAttentionBounds.allowedAttentionKinds !== undefined
+    ) {
+      effectiveRequiredByPolicy = true;
+    }
+  }
   // Approval replay answers the admitted operation once; a profile is never a new authority.
   const required = deciderRequirement !== undefined || !approvalControl
     && (args.inputRequired || !directReviewInvocation && preparedReviewRequired || (args.context?.bypassApprovals === true
       ? false
-      : requiredByPolicy || (!directReviewInvocation && profileControlRequired)));
+      : effectiveRequiredByPolicy || (!directReviewInvocation && profileControlRequired)));
 
   // The public Action API reports a created approval artifact to its caller;
   // it cannot retain an HTTP or server-relay request as the blocking waiter.

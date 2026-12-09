@@ -8,7 +8,7 @@ import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actio
 import { ReviewModelOutputV1Schema } from '@happier-dev/protocol/reviews/reviewModelOutputV1';
 import { ReviewSessionInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { REVIEW_CURRENT_FINDINGS_GUIDANCE } from '@/agent/reviews/prompt/buildStandardReviewPrompt';
-import { WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS } from '@happier-dev/protocol/workflows/workflowV1';
+import { resolveWorkflowStepResultContractV1, WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS } from '@happier-dev/protocol/workflows/workflowV1';
 import { EXISTING_SESSION_FIELD_APPLICATIONS } from '@happier-dev/protocol/sessions/authoring/existingSessionFieldApplication';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { areSessionCapabilitySelectionsEquivalentV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
@@ -646,13 +646,18 @@ export function renderWorkflowSessionStepInput(params: Readonly<{
   input: Pick<Parameters<WorkflowStepExecutor>[0]['input'], 'text' | 'renderedText'> &
     Partial<Pick<Parameters<WorkflowStepExecutor>[0]['input'], 'values'>>;
   result: Parameters<WorkflowStepExecutor>[0]['step']['result'];
+  decisionMode?: Parameters<WorkflowStepExecutor>[0]['step']['decisionMode'];
   roleInstructions?: string;
 }>): string {
   if (params.input.renderedText !== undefined) return params.input.renderedText;
   const isReview = params.input.values?.some(value => ReviewSessionInputV1Schema.safeParse(value).success);
+  const effectiveResult = resolveWorkflowStepResultContractV1({
+    result: params.result,
+    ...(params.decisionMode !== undefined ? { decisionMode: params.decisionMode } : {}),
+  });
   const instruction = buildExecutionRunResultContractPrompt(isReview
     ? { kind: 'json', schema: getReviewModelOutputJsonSchema() }
-    : params.result);
+    : effectiveResult);
   const text = withWorkflowRoleInstructions(params.input.text, params.roleInstructions);
   const reviewGuidance = isReview
     ? `\n\n${REVIEW_CURRENT_FINDINGS_GUIDANCE}\nRate the quality of the reviewed changes from 1 to 5 in quality.score, with a one-line rationale in quality.rationale.`
@@ -999,6 +1004,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       ...(trackedTeamModelSelection ? {} : { trackedModelSelection: runtime.modelSelection }),
     }).snapshot : null;
     const text = renderWorkflowSessionStepInput({ input: params.input, result: params.step.result,
+      ...(params.step.decisionMode !== undefined ? { decisionMode: params.step.decisionMode } : {}),
       roleInstructions: deps.resolveRoleInstructions?.(params) });
     if (params.observationOnly) {
       const localId = deriveWorkflowSessionInputLocalIdV2({
@@ -1039,6 +1045,9 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       ? materializeActionRequestAttributionV1({ ...starter,
         persona: { serverId: starter.requester.serverId, sessionId: conversation.sessionId }, origin: null })
       : undefined);
+    const admittedApprovalProfileId = params.execution.approvalProfileId !== undefined
+      ? params.execution.approvalProfileId
+      : params.origin?.actionPolicy?.approvalProfileId;
     const admission = await sessionInput.enqueue({
       credentials: deps.credentials,
       sessionId: conversation.sessionId,
@@ -1060,6 +1069,9 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         : {}),
       ...(attribution
         ? { actionRequestAttributionV1: attribution }
+        : {}),
+      ...(admittedApprovalProfileId !== undefined
+        ? { approvalProfileId: admittedApprovalProfileId }
         : {}),
       ...(discussionDestination ? { discussionAddressing: {
         discussionId: discussionDestination.discussion.discussionId,

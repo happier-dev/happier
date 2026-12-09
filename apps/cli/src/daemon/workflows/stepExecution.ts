@@ -256,6 +256,8 @@ export async function enqueueWorkflowSessionInput(params: Readonly<{
   sourceAuthority?: SessionInputSourceAuthorityV1;
   /** Original accepted request cause, independent of the executing Session's owner. */
   actionRequestAttributionV1?: ActionRequestAttributionV1;
+  /** Admitted ApprovalProfileV1 choice from the Workflow/source admission boundary. */
+  approvalProfileId?: string | null;
   discussionAddressing?: DiscussionAddressingV1;
   /** Coordinator-resolved authoring selection; Session owns model normalization. */
   modelSelectionInput?: SessionMessageModelSelectionInput;
@@ -290,6 +292,7 @@ export async function enqueueWorkflowSessionInput(params: Readonly<{
       ...(requestedPermissionCeiling ? { requestedPermissionCeiling } : {}),
       ...(params.sourceAuthority ? { sourceAuthority: params.sourceAuthority } : {}),
       ...(params.actionRequestAttributionV1 ? { actionRequestAttributionV1: params.actionRequestAttributionV1 } : {}),
+      ...(params.approvalProfileId !== undefined ? { approvalProfileId: params.approvalProfileId } : {}),
     },
   );
   const displayText = typeof params.displayText === 'string' && params.displayText.trim().length > 0

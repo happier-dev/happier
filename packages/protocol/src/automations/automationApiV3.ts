@@ -950,6 +950,8 @@ const AutomationV3WorkerClaimedAutomationRunBaseSchema = lazyZodSchema(() => z.s
   executionInputEnvelope: z.nullable(AutomationRunExecutionInputEnvelopeSchema),
   /** Automation-origin workflow input evidence, kept separate from the immutable accepted definition. */
   automationEvidenceEnvelope: z.optional(z.nullable(AutomationRunExecutionInputEnvelopeSchema)),
+  /** Automation-origin trigger definition envelope carrying per-source defaults (e.g. defaultApprovalProfileId). */
+  triggerDefinitionEnvelope: z.optional(z.nullable(AutomationRunExecutionInputEnvelopeSchema)),
   /** Absent before daemon materialization; subsequent claims reuse the admitted Run snapshot. */
   workflowAcceptedSnapshotEnvelope: z.optional(WorkflowRunStoredEnvelopeStringSchema),
   /** The claiming installation's frozen Workflow assignment. */
@@ -1028,7 +1030,10 @@ const AutomationV3WorkerClaimedDirectWorkflowRunSchema = lazyZodSchema(() => z.s
 export const AutomationV3WorkerClaimReceiptRunSchema = lazyZodSchema(() => z.union([
   // A receipt carries correspondence, not private workflow definition/evidence.
   // The claim owner reopens those bytes from the canonical Run on replay.
-  z.extend(z.omit(AutomationV3WorkerClaimedAutomationRunBaseSchema, { workflowAcceptedSnapshotEnvelope: true }), {
+  z.extend(z.omit(AutomationV3WorkerClaimedAutomationRunBaseSchema, {
+    workflowAcceptedSnapshotEnvelope: true,
+    triggerDefinitionEnvelope: true,
+  }), {
     lastSucceededRun: z.optional(z.strictObject({
       runId: IDENTIFIER_SCHEMA,
       checkpointEnvelope: z.null(),

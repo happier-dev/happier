@@ -340,6 +340,7 @@ export type AutomationRunItem = Readonly<{
     causeOriginRunId: string | null;
     causeSessionLifecycleRequestId: string | null;
     causeSessionLifecycleRequestKind: 'permission' | 'user_action' | null;
+    causeSessionLifecycleAttentionKind: 'decision' | 'approval' | 'blocked' | null;
     causeSessionLifecyclePolicyKind: 'currentTurn' | 'firstMatch' | 'nextMatches' | 'everyMatch' | null;
     causeSessionLifecycleConfiguredCount: number | null;
     occurrenceKey: string | null;

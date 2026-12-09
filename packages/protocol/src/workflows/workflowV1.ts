@@ -3,7 +3,7 @@ import { lazyZodSchema  } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { ConnectedServiceBindingsV2IngressSchema } from '../connect/connectedServiceBindings.js';
-import { ExecutionRunResultContractV1Schema } from '../execution/runs/resultContractV1.js';
+import { ExecutionRunResultContractV1Schema, type ExecutionRunResultContractV1 } from '../execution/runs/resultContractV1.js';
 import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginUiOpenResourceIntentV1Schema } from '../plugins/contributions/ui/resourceLinks.js';
@@ -47,6 +47,7 @@ import { readCapabilitySelectionCarrierV1 } from '../reach/sessionCapabilitySele
 import { findInvalidWorkflowResultFieldName } from './workflowResultFieldsV1.js';
 import { SessionSpawnEnvironmentVariablesV2Schema, SessionSpawnNewSelectionV2BaseSchema, type SessionSpawnNewSelectionV2 } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
 import { isWorkflowRunSummaryActionIdV1 } from '../actions/actionIds.js';
+import { WorkflowSkippedReasonV1Schema } from './workflowProgressV1.js';
 
 export {
   WorkflowStepComposerDocumentSchema,
@@ -399,6 +400,52 @@ export const WorkflowDecisionModeV1Schema = lazyZodSchema(() => z.discriminatedU
 ]));
 export type WorkflowDecisionModeV1 = z.infer<typeof WorkflowDecisionModeV1Schema>;
 
+/**
+ * Derives the canonical structured JSON `ExecutionRunResultContractV1` for a
+ * tool-free `decisionMode` step so both Session prompts and detached Execution
+ * Run decoders advertise and validate the exact same decision schema (`yesno`
+ * boolean, `choice` enum, or bounded `score`, either bare or `{ value, reason? }`).
+ */
+export function resolveWorkflowDecisionModeResultContractV1(
+  mode: WorkflowDecisionModeV1,
+): ExecutionRunResultContractV1 {
+  const valueSchema = mode.kind === 'yesno'
+    ? { type: 'boolean' as const }
+    : mode.kind === 'choice'
+      ? { type: 'string' as const, enum: [...mode.choices] }
+      : { type: 'number' as const, minimum: mode.min, maximum: mode.max };
+  return {
+    kind: 'json',
+    schema: {
+      anyOf: [
+        valueSchema,
+        {
+          type: 'object',
+          required: ['value'],
+          additionalProperties: false,
+          properties: {
+            value: valueSchema,
+            reason: { type: 'string' },
+          },
+        },
+      ],
+    },
+  };
+}
+
+/**
+ * Resolves the effective `ExecutionRunResultContractV1` for a Workflow step.
+ * When `decisionMode` is declared, its derived structured decision contract
+ * governs both model prompting and detached result decoding.
+ */
+export function resolveWorkflowStepResultContractV1(
+  step: Readonly<{ result: ExecutionRunResultContractV1; decisionMode?: WorkflowDecisionModeV1 }>,
+): ExecutionRunResultContractV1 {
+  return step.decisionMode !== undefined
+    ? resolveWorkflowDecisionModeResultContractV1(step.decisionMode)
+    : step.result;
+}
+
 export const WorkflowStepSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('step'),
   id: WorkflowBlockIdSchema,
@@ -503,7 +550,7 @@ export const WorkflowFinishLeafV1Schema = lazyZodSchema(() => z.strictObject({
   id: WorkflowBlockIdSchema,
   name: WorkflowBlockNameV1Schema,
   kind: z.literal('finish'),
-  outcome: z._default(z.literal('no_work'), 'no_work'),
+  outcome: z._default(WorkflowSkippedReasonV1Schema, 'no_work'),
   summary: zMini.optional(WorkflowValueReferenceSchema),
   onlyWhen: zMini.optional(WorkflowConditionSchema),
   runWhen: z.optional(WorkflowRunWhenV1Schema),
