@@ -878,7 +878,8 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
           discoverAll = false;
           changedConnections.clear();
           const current = { ...context, signal: controller.signal };
-          for (const connectionId of selected) await reconcile(current, connectionId);
+          if (selected.length === 1) await reconcile(current, selected[0]);
+          else await Promise.all(selected.map((connectionId) => reconcile(current, connectionId)));
           if (controller.signal.aborted) break;
           if (invalidated()) continue;
           const nowMs = clock.now();

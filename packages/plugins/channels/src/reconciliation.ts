@@ -544,24 +544,34 @@ export async function listConversationProviderConnectionsForInvocation(
     }
   } else if (remainingDemandIds.size > 1) {
     const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
-    let cursor: string | undefined;
-    for (;;) {
-      const page = await collection.query({
-        index: CHANNEL_STATE_INDEX_ID.byKind,
-        prefix: [CHANNEL_STATE_RECORD_KIND.binding],
-        order: 'asc',
-        limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
-        ...(cursor === undefined ? {} : { cursor }),
-      }, { signal: context.signal });
-      for (const row of page.rows) {
-        const demandingConnectionId = fullSharedContentBindingConnectionId(row.value);
-        if (demandingConnectionId !== undefined && remainingDemandIds.delete(demandingConnectionId)) {
-          fullSharedContentConnectionIds.add(demandingConnectionId);
-          if (remainingDemandIds.size === 0) break;
+    const candidateIds = [...remainingDemandIds];
+    for (let start = 0; start < candidateIds.length && remainingDemandIds.size > 0; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
+      const batchIds = candidateIds
+        .slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1)
+        .filter((id) => remainingDemandIds.has(id));
+      if (batchIds.length === 0) continue;
+      let batchRemaining = batchIds.length;
+      const prefixes = batchIds.map((id) => [id, CHANNEL_STATE_RECORD_KIND.binding] as const);
+      let cursor: string | undefined;
+      for (;;) {
+        const page = await collection.query({
+          index: CHANNEL_STATE_INDEX_ID.byConnectionKindV1,
+          prefixes,
+          order: 'asc',
+          limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+          ...(cursor === undefined ? {} : { cursor }),
+        }, { signal: context.signal });
+        for (const row of page.rows) {
+          const demandingConnectionId = fullSharedContentBindingConnectionId(row.value);
+          if (demandingConnectionId !== undefined && remainingDemandIds.delete(demandingConnectionId)) {
+            fullSharedContentConnectionIds.add(demandingConnectionId);
+            batchRemaining -= 1;
+            if (batchRemaining === 0) break;
+          }
         }
+        if (batchRemaining === 0 || page.nextCursor === undefined) break;
+        cursor = page.nextCursor;
       }
-      if (remainingDemandIds.size === 0 || page.nextCursor === undefined) break;
-      cursor = page.nextCursor;
     }
   }
 

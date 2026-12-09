@@ -94,6 +94,18 @@ export async function readGithubAttention(input: unknown, context: GithubTriageI
     if (token === null) return invalid;
     const items: Extract<TriageReadAttentionResultV1, { kind: 'page' }>['items'][number][] = [];
     if (body !== null) {
+      const matchedEntries: Array<{
+        key: string;
+        reason: unknown;
+        repositoryKey: string;
+        localRef: NonNullable<ReturnType<typeof buildGithubEntryLocalRef>>;
+      }> = [];
+      const uniqueTargets: Array<{
+        key: string;
+        repositoryKey: string;
+        localRef: NonNullable<ReturnType<typeof buildGithubEntryLocalRef>>;
+      }> = [];
+      const seenKeys = new Set<string>();
       for (const raw of body) {
         context.signal.throwIfAborted();
         const row = record(raw); const subject = record(row?.subject); const repository = record(row?.repository);
@@ -105,16 +117,68 @@ export async function readGithubAttention(input: unknown, context: GithubTriageI
         if (!githubSelectionIncludes(resolved.configuration, repositoryKey)) continue;
         const localRef = buildGithubEntryLocalRef({ kindId: 'pull-request', repositoryId: repository?.id, nativeItemId: path[3] });
         if (!localRef) continue;
-        // A reason can change to state_change; terminal facts still retire the original review item.
-        const current = toTriageGetResult((await runGithubTriageGet({ localRef, routingToken: repositoryKey }, {
-          client: opened.client, now: () => context.invokedAtMs, signal: context.signal,
-        })).observation, instance);
-        // Do not acknowledge a new feed watermark until its review facts were read.
-        if (current.kind === 'unresolved') return { kind: 'failed', failure: current.failure };
-        if (current.kind !== 'present') continue;
-        const terminal = current.snapshot.state.presentation === 'resolved' || current.snapshot.state.presentation === 'closed';
-        if (row?.reason !== 'review_requested' && !terminal) continue;
-        items.push({ localRef, reason: 'reviewRequested', type: 'decision', title: current.snapshot.title, resolved: terminal });
+        const key = `${repositoryKey}\u0000${localRef.collisionScope}\u0000${localRef.entryId}`;
+        matchedEntries.push({ key, reason: row?.reason, repositoryKey, localRef });
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          uniqueTargets.push({ key, repositoryKey, localRef });
+        }
+      }
+      if (uniqueTargets.length > 0) {
+        const controller = new AbortController();
+        const onParentAbort = () => controller.abort(context.signal.reason);
+        if (context.signal.aborted) controller.abort(context.signal.reason);
+        else context.signal.addEventListener('abort', onParentAbort, { once: true });
+        const resultsByKey = new Map<string, ReturnType<typeof toTriageGetResult>>();
+        let nextIndex = 0;
+        try {
+          const workerCount = Math.min(4, uniqueTargets.length);
+          await Promise.all(Array.from({ length: workerCount }, async () => {
+            while (!controller.signal.aborted) {
+              const index = nextIndex;
+              nextIndex += 1;
+              if (index >= uniqueTargets.length) return;
+              const target = uniqueTargets[index]!;
+              try {
+                // A reason can change to state_change; terminal facts still retire the original review item.
+                const current = toTriageGetResult((await runGithubTriageGet({
+                  localRef: target.localRef,
+                  routingToken: target.repositoryKey,
+                }, {
+                  client: opened.client,
+                  now: () => context.invokedAtMs,
+                  signal: controller.signal,
+                })).observation, instance);
+                resultsByKey.set(target.key, current);
+                if (current.kind === 'unresolved') {
+                  controller.abort();
+                  return;
+                }
+              } catch (error) {
+                if (controller.signal.aborted && !context.signal.aborted) return;
+                controller.abort();
+                throw error;
+              }
+            }
+          }));
+        } finally {
+          context.signal.removeEventListener('abort', onParentAbort);
+        }
+        context.signal.throwIfAborted();
+        for (const entry of matchedEntries) {
+          const current = resultsByKey.get(entry.key);
+          // Do not acknowledge a new feed watermark until its review facts were read.
+          if (current === undefined) {
+            const firstUnresolved = [...resultsByKey.values()].find((value) => value.kind === 'unresolved');
+            if (firstUnresolved?.kind === 'unresolved') return { kind: 'failed', failure: firstUnresolved.failure };
+            continue;
+          }
+          if (current.kind === 'unresolved') return { kind: 'failed', failure: current.failure };
+          if (current.kind !== 'present') continue;
+          const terminal = current.snapshot.state.presentation === 'resolved' || current.snapshot.state.presentation === 'closed';
+          if (entry.reason !== 'review_requested' && !terminal) continue;
+          items.push({ localRef: entry.localRef, reason: 'reviewRequested', type: 'decision', title: current.snapshot.title, resolved: terminal });
+        }
       }
     }
     return { kind: 'page', items, cursor: { v: 1, token }, nextPage: next.kind === 'next', ...(pollIntervalMs === undefined ? {} : { pollIntervalMs }) };

@@ -206,9 +206,17 @@ export async function linkGithubTriageSession(input: unknown, context: PluginInv
         sessionId: request.sessionId, pullRequest }, context, admitted.credentialRef);
       if (current.kind !== 'relations' || current.links.some(link => link.sessionId !== request.sessionId
         || link.repositoryId !== pullRequest.repositoryId || link.pullRequest.number !== pullRequest.number)) return refuse('github_session_relations_invalid', 'read_relations');
-      for (const link of current.links) {
+      if (current.links.length === 1) {
+        const link = current.links[0]!;
         const removed = await executeBinding({ kind: 'unlink', sessionId: request.sessionId,
           bindingId: link.bindingId, expectedRevision: link.revision }, context, admitted.credentialRef);
+        if (removed.kind !== 'removed') return refuse('github_session_relation_unlink_not_applied', 'unlink');
+      } else if (current.links.length > 1) {
+        const removed = await executeBinding({
+          kind: 'unlink',
+          sessionId: request.sessionId,
+          bindings: current.links.map((link) => ({ bindingId: link.bindingId, expectedRevision: link.revision })),
+        }, context, admitted.credentialRef);
         if (removed.kind !== 'removed') return refuse('github_session_relation_unlink_not_applied', 'unlink');
       }
       return { status: 'unlinked' };

@@ -296,6 +296,7 @@ export function createTriageSourceSessionRelations(
             const links: TriageSourceSessionLinkV1[] = [];
             const lanes: TriageSourceSessionLinksLaneV1[] = [];
             const corpusLanes: TriageSourceSessionLinksLaneV1[] = [];
+            const corpusLaneIndexes: number[] = [];
             const scopes = resolved?.scopes ?? resolveScopes(input, sources, configured);
             const corpusKindsBySource = corpusKindsFor(input, scopes, sources);
             const noSourceScopes = hasNoSessionSourceScopes(input, scopes, sources);
@@ -401,6 +402,7 @@ export function createTriageSourceSessionRelations(
                 const { lane, fallbackKinds } = entryResult;
                 if (fallbackKinds.length > 0) {
                     const corpusLane: TriageSourceSessionLinksLaneV1 = { ...lane, kindIds: fallbackKinds, health: { kind: 'complete' } };
+                    corpusLaneIndexes.push(lanes.length);
                     lanes.push(corpusLane); corpusLanes.push(corpusLane);
                 }
                 if (entryResult.kind === 'fallbackOnly') continue;
@@ -459,6 +461,33 @@ export function createTriageSourceSessionRelations(
                     let cursor = input.cursor;
                     let pendingFirstPage = corpusPrefetch.firstPage;
                     const seen = new Set<string>();
+                    const admittedKindIdsBySource = new Map<string, Set<string>>();
+                    for (const [sourceKey, sourceEntry] of sources) {
+                        admittedKindIdsBySource.set(sourceKey, new Set(sourceEntry.descriptor.kinds.map((kind) => kind.id)));
+                    }
+                    const corpusKindSetBySource = new Map<string, Set<string>>();
+                    for (const [sourceKey, kindIds] of corpusKindsBySource) {
+                        corpusKindSetBySource.set(sourceKey, new Set(kindIds));
+                    }
+                    const corpusCandidateRowsBySourceKind = new Map<string, Array<NonNullable<ReturnType<typeof instancesById.get>>>>();
+                    const corpusLaneCountBySourceKind = new Map<string, number>();
+                    const corpusSelectedBySourceKind = new Map<string, ReturnType<typeof selectConfiguredInstance>>();
+                    for (const lane of corpusLanes) {
+                        const laneSourceKey = renderSourceQualifiedId(lane.source);
+                        const row = instancesById.get(lane.sourceInstanceId);
+                        for (const kindId of lane.kindIds ?? []) {
+                            const bucketKey = `${laneSourceKey}\u0000${kindId}`;
+                            corpusLaneCountBySourceKind.set(bucketKey, (corpusLaneCountBySourceKind.get(bucketKey) ?? 0) + 1);
+                            if (row !== undefined) {
+                                let bucket = corpusCandidateRowsBySourceKind.get(bucketKey);
+                                if (bucket === undefined) {
+                                    bucket = [];
+                                    corpusCandidateRowsBySourceKind.set(bucketKey, bucket);
+                                }
+                                bucket.push(row);
+                            }
+                        }
+                    }
                     do {
                         const page = selectedLinks !== undefined
                             ? { links: selectedLinks.links, nextCursor: undefined }
@@ -472,20 +501,21 @@ export function createTriageSourceSessionRelations(
                             // even beside healthy configured sources. Keep them
                             // undisclosed without weakening a selected owner's scope.
                             if (noSourceScopes) { unknownCorpusCoverage = true; continue; }
-                            const admittedSource = sources.get(renderSourceQualifiedId(link.entryRef.source));
-                            if (input.sourceInstanceId === undefined && (admittedSource === undefined
-                                || !admittedSource.descriptor.kinds.some(kind => kind.id === link.entryRef.kindId))) {
+                            const sourceKey = renderSourceQualifiedId(link.entryRef.source);
+                            if (input.sourceInstanceId === undefined && !admittedKindIdsBySource.get(sourceKey)?.has(link.entryRef.kindId)) {
                                 unknownCorpusCoverage = true;
                                 continue;
                             }
-                            if (!corpusKindsBySource.get(renderSourceQualifiedId(link.entryRef.source))?.includes(link.entryRef.kindId)) continue;
-                            const matchingLanes = corpusLanes.filter((lane) => renderSourceQualifiedId(lane.source) === renderSourceQualifiedId(link.entryRef.source)
-                                && lane.kindIds?.includes(link.entryRef.kindId));
-                            if (matchingLanes.length === 0) unknownCorpusCoverage = true;
-                            const selected = await selectConfiguredInstance(matchingLanes.flatMap(lane => {
-                                const row = instancesById.get(lane.sourceInstanceId);
-                                return row === undefined ? [] : [row];
-                            }), link.entryRef);
+                            if (!corpusKindSetBySource.get(sourceKey)?.has(link.entryRef.kindId)) continue;
+                            const bucketKey = `${sourceKey}\u0000${link.entryRef.kindId}`;
+                            if ((corpusLaneCountBySourceKind.get(bucketKey) ?? 0) === 0) unknownCorpusCoverage = true;
+                            let selectedPromise = corpusSelectedBySourceKind.get(bucketKey);
+                            if (selectedPromise === undefined) {
+                                const candidateRows = corpusCandidateRowsBySourceKind.get(bucketKey) ?? [];
+                                selectedPromise = selectConfiguredInstance(candidateRows, link.entryRef);
+                                corpusSelectedBySourceKind.set(bucketKey, selectedPromise);
+                            }
+                            const selected = await selectedPromise;
                             addLink({ entryRef: link.entryRef, sessionId: link.sessionId,
                                 ...(selected === undefined ? {} : { sourceInstanceId: selected.configured.instance.sourceInstanceId,
                                     sourceInstanceRevision: instanceRevisions.get(selected.configured.instance.sourceInstanceId),
@@ -498,14 +528,20 @@ export function createTriageSourceSessionRelations(
                         if (input.paged) { nextCursor = cursor; break; }
                     } while (cursor !== undefined);
                     if (nextCursor !== undefined) {
-                        for (const lane of corpusLanes) lanes[lanes.indexOf(lane)] = { ...lane,
-                            health: { kind: 'failed', failure: { class: 'transient', code: 'sessionLinksIncomplete' } } };
+                        for (let i = 0; i < corpusLanes.length; i += 1) {
+                            const lane = corpusLanes[i]!;
+                            lanes[corpusLaneIndexes[i]!] = { ...lane,
+                                health: { kind: 'failed', failure: { class: 'transient', code: 'sessionLinksIncomplete' } } };
+                        }
                     }
                 } catch (error) {
                     context.signal.throwIfAborted();
                     unknownCorpusCoverage = true;
                     const health = failedRelationRead(error);
-                    for (const lane of corpusLanes) lanes[lanes.indexOf(lane)] = { ...lane, health };
+                    for (let i = 0; i < corpusLanes.length; i += 1) {
+                        const lane = corpusLanes[i]!;
+                        lanes[corpusLaneIndexes[i]!] = { ...lane, health };
+                    }
                 }
             }
             for (const [index, candidates] of duplicateInstances) {
