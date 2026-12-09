@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { isSameWidgetDefinitionV1, widgetCandidateDefinitionV1, readWidgetDefinitionArtifactSummaryV1, type WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
+import { isSameWidgetDefinitionV1, widgetCandidateDefinitionV1, readWidgetDefinitionArtifactSummaryV1, type WidgetDefinitionRefV1, type WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
 import { useShallow } from 'zustand/react/shallow';
 import { describeAuthoredWidgetDefinitionV1, describeBuiltinWidgetInstance, describeWidgetDefinitionSummaryV1, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { useStorage, useActiveServerAccountScope, useArtifact } from '@/sync/domains/state/storage';
@@ -17,6 +17,41 @@ function resolveWidgetInstanceDescriptor(scope: AccountScope, viewer: AccountSco
     if (!artifact?.isDecrypted || artifact.ownerAccountId !== scope.accountId || !artifact.rawHeader) return null;
     const summary = readWidgetDefinitionArtifactSummaryV1(instance.definition.artifactId, artifact.rawHeader);
     return summary ? describeWidgetDefinitionSummaryV1(summary, candidate) : null;
+}
+
+export type WidgetCandidateLookup = Readonly<{
+    byKey: ReadonlyMap<string, WidgetCandidate>;
+    inline: readonly WidgetCandidate[];
+}>;
+
+function widgetDefinitionLookupKey(definition: WidgetDefinitionRefV1): string | null {
+    if (definition.kind === 'builtin') return `b:${definition.id}`;
+    if (definition.kind === 'artifact') return `a:${definition.artifactId}`;
+    if (definition.kind === 'installed') return `i:${definition.surface.pluginId.length}:${definition.surface.pluginId}:${definition.surface.localId}`;
+    return null;
+}
+
+export function buildWidgetCandidateLookup(candidates: readonly WidgetCandidate[]): WidgetCandidateLookup {
+    const byKey = new Map<string, WidgetCandidate>();
+    const inline: WidgetCandidate[] = [];
+    for (const candidate of candidates) {
+        const key = widgetDefinitionLookupKey(widgetCandidateDefinitionV1(candidate));
+        if (key === null) {
+            inline.push(candidate);
+        } else if (!byKey.has(key)) {
+            byKey.set(key, candidate);
+        }
+    }
+    return { byKey, inline };
+}
+
+export function findWidgetCandidateForDefinition(
+    lookup: WidgetCandidateLookup,
+    definition: WidgetDefinitionRefV1,
+): WidgetCandidate | undefined {
+    const key = widgetDefinitionLookupKey(definition);
+    if (key !== null) return lookup.byKey.get(key);
+    return lookup.inline.find(candidate => isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(candidate), definition));
 }
 
 const EMPTY_WIDGET_ARTIFACTS: readonly (DecryptedArtifact | null)[] = Object.freeze([]);
@@ -42,9 +77,10 @@ export function useWidgetInstanceDescriptors(scope: AccountScope, instances: rea
         return instances.map(instance => instance.definition.kind === 'artifact'
             ? state.artifacts[instance.definition.artifactId] ?? null : null);
     }), artifactsScope);
+    const candidateLookup = React.useMemo(() => buildWidgetCandidateLookup(candidates), [candidates]);
     return React.useMemo(() => instances.map((instance, index) => resolveWidgetInstanceDescriptor(scope, viewer, instance,
-        candidates.find(candidate => isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(candidate), instance.definition)), artifacts[index])),
-        [scope?.serverId, scope?.accountId, viewer, instances, candidates, artifacts]);
+        findWidgetCandidateForDefinition(candidateLookup, instance.definition), artifacts[index])),
+        [scope?.serverId, scope?.accountId, viewer, instances, candidateLookup, artifacts]);
 }
 
 /** Shared frame/setup metadata; executable body reads stay with WidgetSurface. */

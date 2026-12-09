@@ -1,4 +1,4 @@
-import { deleteTeamCredentialUsageCountersInTx } from './teamCredentialUsageCounters';
+import { deleteTeamCredentialUsageCountersForLimitsInTx } from './teamCredentialUsageCounters';
 import { isDeepStrictEqual } from "node:util";
 import { z } from 'zod/mini';
 import { TeamCredentialSessionUsePolicyV1Schema, TeamCredentialRequestPolicyV1Schema, TeamCredentialResourceReplacementV1Schema, TeamCredentialResourceUpdateInputV1Schema, type TeamCredentialDeliveryPolicyV1, type TeamCredentialResourceUpdateInputV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -452,14 +452,16 @@ async function applyResourceReplacementInTx(
             tx.teamCredentialMemberGrant.deleteMany({ where: { resourceId: resource.id } }),
         ]);
         if (storedNextAudience.groupGrants.length > 0) {
-            await tx.teamCredentialGroupGrant.createMany({
-                data: storedNextAudience.groupGrants.map((grant) => ({ resourceId: resource.id, ...grant })),
-            });
+            const rows = storedNextAudience.groupGrants.map((grant) => ({ resourceId: resource.id, ...grant }));
+            for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: 4 })) {
+                await tx.teamCredentialGroupGrant.createMany({ data: [...chunk] });
+            }
         }
         if (storedNextAudience.memberGrants.length > 0) {
-            await tx.teamCredentialMemberGrant.createMany({
-                data: storedNextAudience.memberGrants.map((grant) => ({ resourceId: resource.id, ...grant })),
-            });
+            const rows = storedNextAudience.memberGrants.map((grant) => ({ resourceId: resource.id, ...grant }));
+            for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: 4 })) {
+                await tx.teamCredentialMemberGrant.createMany({ data: [...chunk] });
+            }
         }
     }
     if (deleteIds.size > 0) {
@@ -468,9 +470,7 @@ async function applyResourceReplacementInTx(
                 where: { resourceId: resource.id, id: { in: [...chunk] } },
             });
         }
-        for (const limitId of deleteIds) {
-            await deleteTeamCredentialUsageCountersInTx(tx, resource.custodianAccountId, limitId);
-        }
+        await deleteTeamCredentialUsageCountersForLimitsInTx(tx, resource.custodianAccountId, [...deleteIds]);
     }
     const limitsToCreate: Array<{
         resourceId: string;

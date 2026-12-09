@@ -523,15 +523,20 @@ export async function revokeAllTeamCredentialExternalApiKeysInTx(
     return { ok: true, resourceId: input.resourceId, revokedCount: deleted.count };
 }
 
-/** Revokes all keys for an ended membership lifetime before its FK row disappears. */
-export async function revokeTeamCredentialExternalApiKeysForMembershipInTx(
+/** Batched revocation of all external API keys across one or more ended membership lifetimes. */
+export async function revokeTeamCredentialExternalApiKeysForMembershipsInTx(
     tx: Tx,
-    input: Readonly<{ teamId: string; membershipId: string; actor: TeamCredentialActivityActor }>,
+    input: Readonly<{ teamId: string; membershipIds: readonly string[]; actor: TeamCredentialActivityActor }>,
 ): Promise<number> {
-    const keys = await tx.teamCredentialExternalApiKey.findMany({
-        where: { teamMembershipId: input.membershipId, resource: { teamId: input.teamId } },
-        select: { id: true, label: true, resourceId: true },
-    });
+    const uniqueMembershipIds = [...new Set(input.membershipIds)];
+    if (uniqueMembershipIds.length === 0) return 0;
+    const keys: Array<{ id: string; label: string; resourceId: string }> = [];
+    for (const ids of portableQueryChunks({ values: uniqueMembershipIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        keys.push(...await tx.teamCredentialExternalApiKey.findMany({
+            where: { teamMembershipId: { in: [...ids] }, resource: { teamId: input.teamId } },
+            select: { id: true, label: true, resourceId: true },
+        }));
+    }
     if (keys.length === 0) return 0;
     const activities = keys.flatMap((key) => {
         const label = readTeamCredentialExternalApiKeyLabelStored(key.label);
@@ -553,6 +558,18 @@ export async function revokeTeamCredentialExternalApiKeysForMembershipInTx(
         revokedCount += deleted.count;
     }
     return revokedCount;
+}
+
+/** Revokes all keys for an ended membership lifetime before its FK row disappears. */
+export async function revokeTeamCredentialExternalApiKeysForMembershipInTx(
+    tx: Tx,
+    input: Readonly<{ teamId: string; membershipId: string; actor: TeamCredentialActivityActor }>,
+): Promise<number> {
+    return await revokeTeamCredentialExternalApiKeysForMembershipsInTx(tx, {
+        teamId: input.teamId,
+        membershipIds: [input.membershipId],
+        actor: input.actor,
+    });
 }
 
 /**

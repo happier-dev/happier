@@ -1,6 +1,7 @@
 import type { Tx } from "@/storage/inTx";
 import { TeamMembershipStatus } from "@/storage/enums.generated";
 import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 
 import { activeTeamInvitationWhere } from "./invitations/invitationLifecycle";
@@ -91,25 +92,43 @@ export async function readTeamSummaryCountsInTx(
     const quote = provider === "mysql" ? "`" : '"';
     const id = (name: string) => prismaRuntime.raw(`${quote}${name}${quote}`);
     const [memberships, groups, invitations] = await Promise.all([
-        tx.teamMembership.groupBy({
-            by: ["teamId", "status"],
-            where: { teamId: { in: ids } },
-            _count: { _all: true },
-        }),
-        tx.$queryRaw<Array<{ teamId: string; activeGroups: number | bigint; archivedGroups: number | bigint }>>(prismaRuntime.sql`
-            SELECT
-                ${id("teamId")} AS ${id("teamId")},
-                SUM(CASE WHEN ${id("archivedAt")} IS NULL THEN 1 ELSE 0 END) AS ${id("activeGroups")},
-                SUM(CASE WHEN ${id("archivedAt")} IS NOT NULL THEN 1 ELSE 0 END) AS ${id("archivedGroups")}
-            FROM ${id("TeamGroup")}
-            WHERE ${id("teamId")} IN (${prismaRuntime.join(ids)})
-            GROUP BY ${id("teamId")}
-        `),
-        tx.teamInvitation.groupBy({
-            by: ["teamId"],
-            where: { teamId: { in: ids }, ...activeTeamInvitationWhere(now) },
-            _count: { _all: true },
-        }),
+        (async () => {
+            const rows: Array<{ teamId: string; status: string; _count: { _all: number } }> = [];
+            for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 2 })) {
+                rows.push(...await tx.teamMembership.groupBy({
+                    by: ["teamId", "status"],
+                    where: { teamId: { in: [...chunk] } },
+                    _count: { _all: true },
+                }));
+            }
+            return rows;
+        })(),
+        (async () => {
+            const rows: Array<{ teamId: string; activeGroups: number | bigint; archivedGroups: number | bigint }> = [];
+            for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 2 })) {
+                rows.push(...await tx.$queryRaw<Array<{ teamId: string; activeGroups: number | bigint; archivedGroups: number | bigint }>>(prismaRuntime.sql`
+                    SELECT
+                        ${id("teamId")} AS ${id("teamId")},
+                        SUM(CASE WHEN ${id("archivedAt")} IS NULL THEN 1 ELSE 0 END) AS ${id("activeGroups")},
+                        SUM(CASE WHEN ${id("archivedAt")} IS NOT NULL THEN 1 ELSE 0 END) AS ${id("archivedGroups")}
+                    FROM ${id("TeamGroup")}
+                    WHERE ${id("teamId")} IN (${prismaRuntime.join([...chunk])})
+                    GROUP BY ${id("teamId")}
+                `));
+            }
+            return rows;
+        })(),
+        (async () => {
+            const rows: Array<{ teamId: string; _count: { _all: number } }> = [];
+            for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 4 })) {
+                rows.push(...await tx.teamInvitation.groupBy({
+                    by: ["teamId"],
+                    where: { teamId: { in: [...chunk] }, ...activeTeamInvitationWhere(now) },
+                    _count: { _all: true },
+                }));
+            }
+            return rows;
+        })(),
     ]);
     const mutable = new Map(ids.map((teamId) => [teamId, { members: 0, suspendedMembers: 0, groups: 0, archivedGroups: 0, waitingInvitations: 0 }]));
     for (const row of memberships) {

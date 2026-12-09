@@ -540,15 +540,28 @@ export async function loadTeamCredentialUsageAdmissionRequestsInTx(
     const budgetGroupIdsByResourceId = new Map<string, readonly string[]>();
     if (resourceIds.length === 0) return { requests: [], budgetGroupIdsByResourceId };
     const [resources, limitRows] = await Promise.all([
-        tx.teamCredentialResource.findMany({
-            where: { id: { in: resourceIds } },
-            select: { id: true, teamId: true, custodianAccountId: true },
-        }),
-        tx.teamCredentialUsageLimit.findMany({
-            where: { resourceId: { in: resourceIds }, enabled: true },
-            select: TEAM_CREDENTIAL_USAGE_LIMIT_SELECT,
-            orderBy: { createdAt: 'asc' },
-        }),
+        (async () => {
+            const rows: Array<{ id: string; teamId: string; custodianAccountId: string }> = [];
+            for (const ids of portableQueryChunks({ values: resourceIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+                rows.push(...await tx.teamCredentialResource.findMany({
+                    where: { id: { in: [...ids] } },
+                    select: { id: true, teamId: true, custodianAccountId: true },
+                }));
+            }
+            return rows;
+        })(),
+        (async () => {
+            const rows: TeamCredentialUsageLimitInputRow[] = [];
+            for (const ids of portableQueryChunks({ values: resourceIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+                rows.push(...await tx.teamCredentialUsageLimit.findMany({
+                    where: { resourceId: { in: [...ids] }, enabled: true },
+                    select: TEAM_CREDENTIAL_USAGE_LIMIT_SELECT,
+                    orderBy: { createdAt: 'asc' },
+                }));
+            }
+            rows.sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime());
+            return rows;
+        })(),
     ]);
     const resourceById = new Map(resources.map((resource) => [resource.id, resource]));
     const limitsByResourceId = new Map<string, typeof limitRows>();
@@ -562,8 +575,8 @@ export async function loadTeamCredentialUsageAdmissionRequestsInTx(
         const resource = resourceById.get(limit.resourceId);
         return resource ? [resource.teamId] : [];
     }))];
-    const membershipRows = groupLimitedTeamIds.length === 0 ? [] : await tx.teamMembership.findMany({
-        where: { teamId: { in: groupLimitedTeamIds }, accountId: input.actorAccountId },
+    const readMembershipChunk = (ids: readonly string[]) => tx.teamMembership.findMany({
+        where: { teamId: { in: [...ids] }, accountId: input.actorAccountId },
         select: {
             teamId: true,
             status: true,
@@ -574,6 +587,10 @@ export async function loadTeamCredentialUsageAdmissionRequestsInTx(
             },
         },
     });
+    const membershipRows: Awaited<ReturnType<typeof readMembershipChunk>> = [];
+    for (const ids of portableQueryChunks({ values: groupLimitedTeamIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+        membershipRows.push(...await readMembershipChunk(ids));
+    }
     const currentGroupIdsByTeamId = new Map(membershipRows.map((membership) => [
         membership.teamId,
         membership.groupMemberships

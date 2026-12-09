@@ -2,7 +2,7 @@ import { validateTeamGroupNameV1 } from "@happier-dev/protocol/teams";
 
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
-import { endTeamPlanForMemberInTx } from "@/app/plans/accountPlanEntitlement";
+import { endTeamPlanForMemberInTx, endTeamPlanForMembersInTx } from "@/app/plans/accountPlanEntitlement";
 import { scheduleTeamSeatSyncInTx } from "@/app/billing/teamSeats";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { isSeatedTeamRole } from "./effectiveMembership";
@@ -22,9 +22,9 @@ import {
 } from "../groups/groupContributions";
 import { publishTeamChangedInTx } from "../teamChanges";
 import { admitTeamMemberInTx, queueTeamSeatRequestInTx, setTeamMembershipStatusInTx } from "./membershipService";
-import { revokeTeamCredentialExternalApiKeysForMembershipInTx } from "../credentials/externalApiKey";
-import { advanceBrokerJobRevisionsForGroupInTx } from "../credentials/brokerJobWithdrawal";
-import { revokeTeamCredentialAudienceForMembershipInTx } from "../credentials/resourceAudience";
+import { revokeTeamCredentialExternalApiKeysForMembershipInTx, revokeTeamCredentialExternalApiKeysForMembershipsInTx } from "../credentials/externalApiKey";
+import { advanceBrokerJobRevisionsForGroupsInTx } from "../credentials/brokerJobWithdrawal";
+import { revokeTeamCredentialAudienceForMembershipInTx, revokeTeamCredentialAudienceForMembershipsInTx } from "../credentials/resourceAudience";
 import { prepareTeamGroupNameForAutomatedWriteInTx } from "../groups/privateLabels";
 
 /**
@@ -726,12 +726,10 @@ export async function removeExternalGroupBindingInTx(
                         },
                     });
                 }
-                for (const teamGroupId of new Set(emptyMemberships.map((row) => row.teamGroupId))) {
-                    await advanceBrokerJobRevisionsForGroupInTx(tx, {
-                        teamId: input.teamId,
-                        teamGroupId,
-                    });
-                }
+                await advanceBrokerJobRevisionsForGroupsInTx(tx, {
+                    teamId: input.teamId,
+                    teamGroupIds: [...new Set(emptyMemberships.map((row) => row.teamGroupId))],
+                });
             }
         });
     }
@@ -837,7 +835,13 @@ export async function revokeExternalSourceFactsInTx(
         where: { teamId: input.teamId, ...ownerWhere },
         select: {
             id: true,
-            contributions: { select: { membership: { select: { teamMembership: { select: { accountId: true } } } } } },
+            contributions: {
+                select: {
+                    teamGroupId: true,
+                    teamMembershipId: true,
+                    membership: { select: { teamMembership: { select: { accountId: true } } } },
+                },
+            },
         },
     });
 
@@ -874,39 +878,88 @@ export async function revokeExternalSourceFactsInTx(
         ...memberships.map(member => member.accountId),
         ...bindings.flatMap(binding => binding.contributions.map(contribution => contribution.membership.teamMembership.accountId)),
     ];
-    return withTeamSessionAccessEffectsInTx(tx, { teamId: input.teamId, accountIds }, async (sessionAccessImpacts) => {
+    return withTeamSessionAccessEffectsInTx(tx, { teamId: input.teamId, accountIds }, async () => {
         const affected = new Set<string>();
         let contributionsRemoved = 0;
 
-        for (const binding of bindings) {
-            const removed = await removeExternalGroupBindingInTx(tx, {
-                teamId: input.teamId,
-                bindingId: binding.id,
-                publishChange: false,
-                sessionAccessImpacts,
-            });
-            if (removed.status === "already_absent") continue;
-            contributionsRemoved += removed.contributionsRemoved;
-            for (const accountId of removed.affectedAccountIds) affected.add(accountId);
+        if (bindings.length > 0) {
+            const bindingIds = bindings.map((binding) => binding.id);
+            const candidatePairMap = new Map<string, Readonly<{ teamGroupId: string; teamMembershipId: string }>>();
+            for (const binding of bindings) {
+                contributionsRemoved += binding.contributions.length;
+                for (const contribution of binding.contributions) {
+                    affected.add(contribution.membership.teamMembership.accountId);
+                    candidatePairMap.set(
+                        `${contribution.teamGroupId}\u0000${contribution.teamMembershipId}`,
+                        { teamGroupId: contribution.teamGroupId, teamMembershipId: contribution.teamMembershipId },
+                    );
+                }
+            }
+            if (contributionsRemoved > 0) {
+                for (const ids of portableQueryChunks({ values: bindingIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+                    await tx.teamGroupMembershipExternalContribution.deleteMany({
+                        where: { externalGroupBindingId: { in: [...ids] } },
+                    });
+                }
+                const candidatePairs = [...candidatePairMap.values()];
+                const emptyMemberships: { teamGroupId: string; teamMembershipId: string }[] = [];
+                for (const chunk of portableQueryChunks({ values: candidatePairs, bindingsPerValue: 2, fixedBindings: 2 })) {
+                    const rows = await tx.teamGroupMembership.findMany({
+                        where: {
+                            OR: chunk.map(({ teamGroupId, teamMembershipId }) => ({ teamGroupId, teamMembershipId })),
+                            nativeContribution: false,
+                            externalContributions: { none: {} },
+                        },
+                        select: { teamGroupId: true, teamMembershipId: true },
+                    });
+                    emptyMemberships.push(...rows);
+                }
+                if (emptyMemberships.length > 0) {
+                    for (const chunk of portableQueryChunks({ values: emptyMemberships, bindingsPerValue: 2, fixedBindings: 1 })) {
+                        await tx.teamGroupMembership.deleteMany({
+                            where: {
+                                OR: chunk.map(({ teamGroupId, teamMembershipId }) => ({ teamGroupId, teamMembershipId })),
+                            },
+                        });
+                    }
+                    await advanceBrokerJobRevisionsForGroupsInTx(tx, {
+                        teamId: input.teamId,
+                        teamGroupIds: [...new Set(emptyMemberships.map((row) => row.teamGroupId))],
+                    });
+                }
+            }
+            for (const ids of portableQueryChunks({ values: bindingIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+                await tx.teamExternalGroupBinding.deleteMany({
+                    where: { teamId: input.teamId, id: { in: [...ids] } },
+                });
+            }
         }
 
         let membershipsRemoved = 0;
-        for (const membership of memberships) {
-            await revokeTeamCredentialExternalApiKeysForMembershipInTx(tx, {
+        if (memberships.length > 0) {
+            const membershipIds = memberships.map((membership) => membership.id);
+            const membershipAccountIds = memberships.map((membership) => membership.accountId);
+            await revokeTeamCredentialExternalApiKeysForMembershipsInTx(tx, {
                 teamId: input.teamId,
-                membershipId: membership.id,
+                membershipIds,
                 actor: { kind: "system" },
             });
-            await revokeTeamCredentialAudienceForMembershipInTx(tx, {
+            await revokeTeamCredentialAudienceForMembershipsInTx(tx, {
                 teamId: input.teamId,
-                teamMembershipId: membership.id,
-                accountId: membership.accountId,
+                memberships: memberships.map((membership) => ({
+                    teamMembershipId: membership.id,
+                    accountId: membership.accountId,
+                })),
                 actor: { kind: "system" },
             });
-            await endTeamPlanForMemberInTx(tx, membership.accountId, input.teamId);
-            await tx.teamMembership.delete({ where: { id: membership.id } });
-            membershipsRemoved += 1;
-            affected.add(membership.accountId);
+            await endTeamPlanForMembersInTx(tx, membershipAccountIds, input.teamId);
+            for (const ids of portableQueryChunks({ values: membershipIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+                await tx.teamMembership.deleteMany({
+                    where: { teamId: input.teamId, id: { in: [...ids] } },
+                });
+            }
+            membershipsRemoved = memberships.length;
+            for (const accountId of membershipAccountIds) affected.add(accountId);
         }
         if (memberships.some(member => member.status === "active" && isSeatedTeamRole(member.role))) {
             scheduleTeamSeatSyncInTx(tx, input.teamId);

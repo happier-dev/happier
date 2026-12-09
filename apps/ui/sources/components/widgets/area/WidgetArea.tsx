@@ -487,6 +487,62 @@ type PlacementsProps = WidgetAreaProps & Readonly<{
 /** A widget as the area draws it: a top-level placement or a group's child (always plain inside). */
 type AreaWidget = Readonly<{ placement: WidgetPlacementV1; size: WidgetSizeV1 | undefined; descriptor: WidgetCandidate | null }>;
 
+export type WidgetAreaColumnEntry = Readonly<{
+    area: WidgetLayoutItemV1['area'];
+    index: number;
+    siblings: readonly WidgetLayoutItemV1[];
+    placements: readonly WidgetPlacementV1[];
+}>;
+
+/**
+ * Single-pass O(N) column grouping for WidgetAreaPlacements: computes each
+ * column's `siblings` and `placements` once and shares those stable references
+ * across every item in the same column instead of re-filtering O(N^2) per item.
+ */
+export function resolveWidgetAreaColumns(
+    items: readonly WidgetLayoutItemV1[],
+    byId: ReadonlyMap<string, Readonly<{ placement: WidgetPlacementV1 }>>,
+    columnOf: (item: WidgetLayoutItemV1) => WidgetLayoutItemV1['area'],
+): readonly WidgetAreaColumnEntry[] {
+    if (items.length === 0) return [];
+    const UNSCOPED = '\u0000unscoped';
+    const grouped = new Map<string, { area: WidgetLayoutItemV1['area']; siblings: WidgetLayoutItemV1[]; placements: WidgetPlacementV1[] }>();
+    const itemKeys: string[] = new Array(items.length);
+    const itemIndices: number[] = new Array(items.length);
+    for (let i = 0; i < items.length; i += 1) {
+        const item = items[i]!;
+        const area = columnOf(item);
+        const key = area ?? UNSCOPED;
+        let bucket = grouped.get(key);
+        if (!bucket) {
+            bucket = { area, siblings: area ? [] : (items as WidgetLayoutItemV1[]), placements: [] };
+            grouped.set(key, bucket);
+        }
+        if (area) {
+            itemIndices[i] = bucket.siblings.length;
+            bucket.siblings.push(item);
+        } else {
+            itemIndices[i] = i;
+        }
+        if (item.kind === 'widget') {
+            const entry = byId.get(item.instance.id);
+            if (entry) bucket.placements.push(entry.placement);
+        }
+        itemKeys[i] = key;
+    }
+    const result: WidgetAreaColumnEntry[] = new Array(items.length);
+    for (let i = 0; i < items.length; i += 1) {
+        const bucket = grouped.get(itemKeys[i]!)!;
+        result[i] = {
+            area: bucket.area,
+            index: itemIndices[i]!,
+            siblings: bucket.siblings,
+            placements: bucket.placements,
+        };
+    }
+    return result;
+}
+
 function WidgetAreaPlacements(props: PlacementsProps): React.ReactElement {
     const runtime = useAppShellPluginUiProjectionCurrentness();
     const phone = useDeviceType() === 'phone';
@@ -511,12 +567,7 @@ function WidgetAreaPlacements(props: PlacementsProps): React.ReactElement {
     // and siblings are that column's.
     const columnOf = React.useCallback((item: WidgetLayoutItemV1) => props.surface.owner.kind === 'project' ? item.area ?? 'main' : undefined,
         [props.surface.owner.kind]);
-    const columns = React.useMemo(() => items.map(item => {
-        const area = columnOf(item);
-        const siblings = area ? items.filter(entry => columnOf(entry) === area) : items;
-        return { area, index: siblings.indexOf(item), siblings,
-            placements: siblings.flatMap(entry => entry.kind === 'widget' ? [byId.get(entry.instance.id)!.placement] : []) };
-    }), [items, byId, columnOf]);
+    const columns = React.useMemo(() => resolveWidgetAreaColumns(items, byId, columnOf), [items, byId, columnOf]);
     const childTitle = React.useCallback((instanceId: string) => {
         const entry = byId.get(instanceId);
         return resolveWidgetInstanceTitle(entry?.placement.instance, entry?.descriptor);

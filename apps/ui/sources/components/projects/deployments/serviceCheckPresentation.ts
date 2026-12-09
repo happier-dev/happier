@@ -556,9 +556,47 @@ export function formatServiceCheckKeyFlowValue(config: TelemetryKeyFlowConfigV1,
   return measure.kind === 'route' ? formatServiceCheckLatency(value) : String(value);
 }
 
+type ServiceCheckUnitName = 'millisecond' | 'second' | 'minute' | 'hour';
+const SERVICE_CHECK_UNIT_FALLBACK: Readonly<Record<ServiceCheckUnitName, string>> = Object.freeze({
+  millisecond: 'ms',
+  second: 'sec',
+  minute: 'min',
+  hour: 'hr',
+});
+
+let cachedServiceCheckNumberFormatCtor: typeof Intl.NumberFormat | undefined;
+const serviceCheckNumberFormatters = new Map<string, Intl.NumberFormat>();
+
+function getServiceCheckNumberFormatter(
+  locale: string,
+  kind: 'percent' | ServiceCheckUnitName,
+): Intl.NumberFormat | null {
+  const Ctor = typeof Intl !== 'undefined' ? Intl.NumberFormat : undefined;
+  if (typeof Ctor !== 'function') {
+    cachedServiceCheckNumberFormatCtor = undefined;
+    serviceCheckNumberFormatters.clear();
+    return null;
+  }
+  if (cachedServiceCheckNumberFormatCtor !== Ctor) {
+    cachedServiceCheckNumberFormatCtor = Ctor;
+    serviceCheckNumberFormatters.clear();
+  }
+  const key = `${locale}\u0000${kind}`;
+  let formatter = serviceCheckNumberFormatters.get(key);
+  if (!formatter) {
+    if (serviceCheckNumberFormatters.size >= 32) serviceCheckNumberFormatters.clear();
+    formatter = kind === 'percent'
+      ? new Ctor(locale, { style: 'percent', maximumFractionDigits: 1 })
+      : new Ctor(locale, { style: 'unit', unit: kind, unitDisplay: 'short', maximumFractionDigits: 1 });
+    serviceCheckNumberFormatters.set(key, formatter);
+  }
+  return formatter;
+}
+
 /** An error share ("2.4%"), one decimal, as every Check surface states it: facts, trend heads, routes and results. */
 export function formatServiceCheckShare(fraction: number): string {
-  return new Intl.NumberFormat(getPreferredLanguage(), { style: 'percent', maximumFractionDigits: 1 }).format(fraction);
+  const formatter = getServiceCheckNumberFormatter(getPreferredLanguage(), 'percent');
+  return formatter ? formatter.format(fraction) : `${Math.round(fraction * 1000) / 10}%`;
 }
 
 /**
@@ -623,9 +661,9 @@ export function serviceCheckUptimeText(percent: number | null): string | null {
 }
 
 /** A Check figure in the reader's units ("5 min", "1.2 s"), shared by the Check detail and the Checks list. */
-export function formatServiceCheckUnit(value: number, name: 'millisecond' | 'second' | 'minute' | 'hour'): string {
-  return new Intl.NumberFormat(getPreferredLanguage(), { style: 'unit', unit: name, unitDisplay: 'short', maximumFractionDigits: 1 })
-    .format(value);
+export function formatServiceCheckUnit(value: number, name: ServiceCheckUnitName): string {
+  const formatter = getServiceCheckNumberFormatter(getPreferredLanguage(), name);
+  return formatter ? formatter.format(value) : `${Math.round(value * 10) / 10} ${SERVICE_CHECK_UNIT_FALLBACK[name]}`;
 }
 /** A response or request time: whole milliseconds under a second, else seconds to three figures ("1.42 sec", the p95 precision). */
 export function formatServiceCheckLatency(ms: number): string {

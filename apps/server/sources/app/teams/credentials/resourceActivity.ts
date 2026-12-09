@@ -231,6 +231,31 @@ export async function recordTeamCredentialResourceActivityInTx(
     });
 }
 
+/** Batch variant for multi-resource/multi-membership revocations using chunked createMany. */
+export async function recordTeamCredentialResourceActivitiesInTx(
+    tx: Tx,
+    items: readonly Readonly<{
+        teamId: string;
+        resourceId: string;
+        kind: Exclude<TeamCredentialActivityKindV1, 'external_key_created' | 'external_key_revoked'>;
+        actor: TeamCredentialActivityActor;
+        subjectDisplayName: PrivateLabelStoredV1;
+    }>[],
+): Promise<void> {
+    if (items.length === 0) return;
+    const rows = items.map((input) => ({
+        subjectKind: 'team_credential' as const,
+        teamId: input.teamId,
+        resourceId: input.resourceId,
+        kind: TeamCredentialActivityKindSchema.parse(input.kind),
+        actorAccountId: input.actor.kind === "account" ? input.actor.accountId : null,
+        subjectDisplayName: serializePrivateLabelStoredV1(input.subjectDisplayName),
+    }));
+    for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: 6 })) {
+        await tx.teamCredentialActivityEvent.createMany({ data: [...chunk] });
+    }
+}
+
 /** External-key history stores a sealed snapshot bound to its immutable key id. */
 export async function recordTeamCredentialExternalApiKeyActivityInTx(
     tx: Tx,

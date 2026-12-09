@@ -1055,20 +1055,29 @@ export async function admitHostedAnalyticsEventsInTx(
     return admission.ok ? { ok: true as const, allowance: base } : admission;
 }
 
-/** Starts ordinary plan grace before a withdrawal removes the Account's paid Team entitlement. */
-export async function endTeamPlanForMemberInTx(tx: Tx, accountId: string, teamId?: string): Promise<void> {
+/** Batched grace-start across one or more Accounts leaving a Team, resolving env & DB clock once. */
+export async function endTeamPlanForMembersInTx(tx: Tx, accountIds: readonly string[], teamId?: string): Promise<void> {
+    const uniqueAccountIds = [...new Set(accountIds)];
+    if (uniqueAccountIds.length === 0) return;
     const table = resolveLimitTable(await readHomeEffectiveEnv({ tx }));
     if (!table.ok || !table.config?.teams) return;
     const now = await readTransactionDatabaseTime(tx);
-    const entitlement = await readAccountPlanEntitlementInTx(tx, accountId, table, now);
-    if (!entitlement?.team || (teamId !== undefined && entitlement.team.id !== teamId) || !entitlement.resolved.plan) return;
-    const previousEnd = entitlement.team.planEndsAt;
-    await writeAccountPlanStateInTx(tx, accountId, {
-        plan: entitlement.resolved.plan.id,
-        planSource: 'team',
-        planEndsAt: previousEnd && previousEnd < now ? previousEnd : now,
-        planRenews: false,
-    });
+    for (const accountId of uniqueAccountIds) {
+        const entitlement = await readAccountPlanEntitlementInTx(tx, accountId, table, now);
+        if (!entitlement?.team || (teamId !== undefined && entitlement.team.id !== teamId) || !entitlement.resolved.plan) continue;
+        const previousEnd = entitlement.team.planEndsAt;
+        await writeAccountPlanStateInTx(tx, accountId, {
+            plan: entitlement.resolved.plan.id,
+            planSource: 'team',
+            planEndsAt: previousEnd && previousEnd < now ? previousEnd : now,
+            planRenews: false,
+        });
+    }
+}
+
+/** Starts ordinary plan grace before a withdrawal removes the Account's paid Team entitlement. */
+export async function endTeamPlanForMemberInTx(tx: Tx, accountId: string, teamId?: string): Promise<void> {
+    await endTeamPlanForMembersInTx(tx, [accountId], teamId);
 }
 
 /** SQL projection of the plan precedence, used to select eligible sweep rows in bounded batches. */

@@ -10,12 +10,12 @@ import { resolveTeamCredentialCapabilities } from "../capabilities";
 import { resolveTeamMembershipContextsInTx } from "../memberships/effectiveMembership";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { publishTeamChangedInTx } from "../teamChanges";
-import { recordTeamCredentialResourceActivityInTx, type TeamCredentialActivityActor } from "./resourceActivity";
+import { recordTeamCredentialResourceActivitiesInTx, recordTeamCredentialResourceActivityInTx, type TeamCredentialActivityActor } from "./resourceActivity";
 import { readTeamCredentialBrokerPlacement, validateTeamCredentialBrokerPlacementForSaveInTx } from "./brokerPlacementResolver";
 import { qualifyTeamCredentialOperationInTx } from "./resourceRead";
 import { retainEntitledTeamCredentialRecipientMaterialInTx } from "./recipientMaterial";
 import { resolveTeamCredentialResourceSourceInTx } from "./resourceSourceResolver";
-import { advanceBrokerJobRevisionsForMembershipInTx } from './brokerJobWithdrawal';
+import { advanceBrokerJobRevisionsForMembershipsInTx } from './brokerJobWithdrawal';
 import { publishNativeCredentialPolicyChangesInTx, readNativeCredentialPolicyPublicationAccountIdsInTx } from './nativePolicyChanges';
 import { readTeamCredentialResourceDisplayNameStored } from './privateLabels';
 
@@ -89,6 +89,126 @@ export async function validateTeamCredentialAudienceDraftInTx(
 }
 
 /**
+ * Batched canonical audience withdrawal across one or more ended membership
+ * lifetimes: deletes grants and recipient material in chunked queries, advances
+ * broker revisions once per affected resource, and records activity via chunked createMany.
+ */
+export async function revokeTeamCredentialAudienceForMembershipsInTx(
+    tx: Tx,
+    input: Readonly<{
+        teamId: string;
+        memberships: readonly Readonly<{ teamMembershipId: string; accountId: string }>[];
+        actor: TeamCredentialActivityActor;
+    }>,
+): Promise<void> {
+    if (input.memberships.length === 0) return;
+    const membershipIds = [...new Set(input.memberships.map(member => member.teamMembershipId))];
+    const accountIds = [...new Set(input.memberships.map(member => member.accountId))];
+    const [memberGrants, recipientMaterials] = await Promise.all([
+        (async () => {
+            const rows: Array<{ teamMembershipId: string; resource: { id: string; displayName: string } }> = [];
+            for (const ids of portableQueryChunks({ values: membershipIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+                rows.push(...await tx.teamCredentialMemberGrant.findMany({
+                    where: { teamMembershipId: { in: [...ids] }, resource: { teamId: input.teamId } },
+                    select: { teamMembershipId: true, resource: { select: { id: true, displayName: true } } },
+                }));
+            }
+            return rows;
+        })(),
+        (async () => {
+            const rows: Array<{ recipientAccountId: string; resource: { id: string; displayName: string } }> = [];
+            for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+                rows.push(...await tx.teamCredentialRecipientMaterial.findMany({
+                    where: { recipientAccountId: { in: [...ids] }, resource: { teamId: input.teamId } },
+                    select: { recipientAccountId: true, resource: { select: { id: true, displayName: true } } },
+                }));
+            }
+            return rows;
+        })(),
+    ]);
+
+    await advanceBrokerJobRevisionsForMembershipsInTx(tx, {
+        teamId: input.teamId,
+        memberships: input.memberships,
+    });
+    if (memberGrants.length === 0 && recipientMaterials.length === 0) return;
+
+    await Promise.all([
+        (async () => {
+            if (memberGrants.length === 0) return;
+            const grantedMembershipIds = [...new Set(memberGrants.map(row => row.teamMembershipId))];
+            for (const ids of portableQueryChunks({ values: grantedMembershipIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+                await tx.teamCredentialMemberGrant.deleteMany({
+                    where: { teamMembershipId: { in: [...ids] }, resource: { teamId: input.teamId } },
+                });
+            }
+        })(),
+        (async () => {
+            if (recipientMaterials.length === 0) return;
+            const materialAccountIds = [...new Set(recipientMaterials.map(row => row.recipientAccountId))];
+            for (const ids of portableQueryChunks({ values: materialAccountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+                await tx.teamCredentialRecipientMaterial.deleteMany({
+                    where: { recipientAccountId: { in: [...ids] }, resource: { teamId: input.teamId } },
+                });
+            }
+        })(),
+    ]);
+
+    const grantsByMembershipId = new Map<string, Array<{ id: string; displayName: string }>>();
+    for (const row of memberGrants) {
+        let list = grantsByMembershipId.get(row.teamMembershipId);
+        if (!list) {
+            list = [];
+            grantsByMembershipId.set(row.teamMembershipId, list);
+        }
+        list.push(row.resource);
+    }
+    const materialsByAccountId = new Map<string, Array<{ id: string; displayName: string }>>();
+    for (const row of recipientMaterials) {
+        let list = materialsByAccountId.get(row.recipientAccountId);
+        if (!list) {
+            list = [];
+            materialsByAccountId.set(row.recipientAccountId, list);
+        }
+        list.push(row.resource);
+    }
+
+    const parsedDisplayNameCache = new Map<string, ReturnType<typeof readTeamCredentialResourceDisplayNameStored>>();
+    const activities: Array<{
+        teamId: string;
+        resourceId: string;
+        kind: "audience_changed";
+        actor: TeamCredentialActivityActor;
+        subjectDisplayName: NonNullable<ReturnType<typeof readTeamCredentialResourceDisplayNameStored>>;
+    }> = [];
+    for (const member of input.memberships) {
+        const affectedForMember = new Map<string, { id: string; displayName: string }>();
+        for (const resource of grantsByMembershipId.get(member.teamMembershipId) ?? []) {
+            affectedForMember.set(resource.id, resource);
+        }
+        for (const resource of materialsByAccountId.get(member.accountId) ?? []) {
+            affectedForMember.set(resource.id, resource);
+        }
+        for (const resource of affectedForMember.values()) {
+            let displayName = parsedDisplayNameCache.get(resource.id);
+            if (displayName === undefined) {
+                displayName = readTeamCredentialResourceDisplayNameStored(resource.displayName);
+                parsedDisplayNameCache.set(resource.id, displayName);
+            }
+            if (displayName === null) continue;
+            activities.push({
+                teamId: input.teamId,
+                resourceId: resource.id,
+                kind: "audience_changed",
+                actor: input.actor,
+                subjectDisplayName: displayName,
+            });
+        }
+    }
+    await recordTeamCredentialResourceActivitiesInTx(tx, activities);
+}
+
+/**
  * Ends membership-lifetime credential authority before the membership row is
  * removed. This is deliberately owned beside the ordinary audience writer:
  * membership deletion must not rely on foreign-key cascade as its only
@@ -104,53 +224,11 @@ export async function revokeTeamCredentialAudienceForMembershipInTx(
         actor: TeamCredentialActivityActor;
     }>,
 ): Promise<void> {
-    const [grantedResources, materializedResources] = await Promise.all([
-        tx.teamCredentialResource.findMany({
-            where: {
-                teamId: input.teamId,
-                memberGrants: { some: { teamMembershipId: input.teamMembershipId } },
-            },
-            select: { id: true, displayName: true },
-        }),
-        tx.teamCredentialResource.findMany({
-            where: {
-                teamId: input.teamId,
-                directRecipientMaterials: { some: { recipientAccountId: input.accountId } },
-            },
-            select: { id: true, displayName: true },
-        }),
-    ]);
-    const affectedResources = new Map(
-        [...grantedResources, ...materializedResources].map(resource => [resource.id, resource]),
-    );
-    await advanceBrokerJobRevisionsForMembershipInTx(tx, {
-        teamId: input.teamId, teamMembershipId: input.teamMembershipId, accountId: input.accountId,
+    await revokeTeamCredentialAudienceForMembershipsInTx(tx, {
+        teamId: input.teamId,
+        memberships: [{ teamMembershipId: input.teamMembershipId, accountId: input.accountId }],
+        actor: input.actor,
     });
-    if (affectedResources.size === 0) return;
-
-    await tx.teamCredentialMemberGrant.deleteMany({
-        where: {
-            teamMembershipId: input.teamMembershipId,
-            resource: { teamId: input.teamId },
-        },
-    });
-    await tx.teamCredentialRecipientMaterial.deleteMany({
-        where: {
-            recipientAccountId: input.accountId,
-            resource: { teamId: input.teamId },
-        },
-    });
-    for (const resource of affectedResources.values()) {
-        const displayName = readTeamCredentialResourceDisplayNameStored(resource.displayName);
-        if (displayName === null) continue;
-        await recordTeamCredentialResourceActivityInTx(tx, {
-            teamId: input.teamId,
-            resourceId: resource.id,
-            kind: "audience_changed",
-            actor: input.actor,
-            subjectDisplayName: displayName,
-        });
-    }
 }
 
 function isDeliveryNarrowing(

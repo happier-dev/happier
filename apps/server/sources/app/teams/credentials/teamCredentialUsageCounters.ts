@@ -38,13 +38,29 @@ function teamCredentialUsageCounterKey(identity: TeamCredentialUsageCounterIdent
 async function readTeamCredentialUsageCountersInTx(tx: Tx,
     identities: readonly TeamCredentialUsageCounterIdentity[]): Promise<Map<string, TeamCredentialUsageCounterValue>> {
     if (identities.length === 0) return new Map();
-    const rows = await tx.usageAccountingProjection.findMany({
-        where: { accountId: { in: [...new Set(identities.map(identity => identity.custodianAccountId))] },
-            recordKey: { in: identities.map(teamCredentialUsageCounterKey) }, kind },
-        select: { recordKey: true, payload: true },
-    });
-    return new Map(rows.flatMap(row => row.payload === 'null' ? []
-        : [[row.recordKey, payloadSchema.parse(JSON.parse(row.payload))] as const]));
+    const keysByAccountId = new Map<string, string[]>();
+    for (const identity of identities) {
+        const list = keysByAccountId.get(identity.custodianAccountId);
+        const key = teamCredentialUsageCounterKey(identity);
+        if (list) list.push(key);
+        else keysByAccountId.set(identity.custodianAccountId, [key]);
+    }
+    const result = new Map<string, TeamCredentialUsageCounterValue>();
+    for (const [accountId, keys] of keysByAccountId) {
+        const uniqueKeys = [...new Set(keys)];
+        for (const chunk of portableQueryChunks({ values: uniqueKeys, bindingsPerValue: 1, fixedBindings: 4 })) {
+            const rows = await tx.usageAccountingProjection.findMany({
+                where: { accountId, recordKey: { in: [...chunk] }, kind },
+                select: { recordKey: true, payload: true },
+            });
+            for (const row of rows) {
+                if (row.payload !== 'null') {
+                    result.set(row.recordKey, payloadSchema.parse(JSON.parse(row.payload)));
+                }
+            }
+        }
+    }
+    return result;
 }
 
 /** Serialize reconstruction with source corrections on the existing resource row. */
@@ -85,12 +101,27 @@ async function writeTeamCredentialUsageCounterInTx(tx: Tx,
 
 /** Only already-consumed counters need producer refresh; a first read reconstructs its own period. */
 async function listTeamCredentialUsageCountersInTx(tx: Tx, input: Readonly<{ resourceIds: readonly string[]; accountIds: readonly string[]; observedRange: { startMs: number; endMs: number } }>) {
-    if (input.resourceIds.length === 0) return [];
-    const rows = await tx.usageAccountingProjection.findMany({
-        where: { validUntilMs: { gt: BigInt(input.observedRange.startMs) }, validFromMs: { lte: BigInt(input.observedRange.endMs) },
-            accountId: { in: [...new Set(input.accountIds)] }, kind, itemKey: { in: [...new Set(input.resourceIds)].map(resourceId => usageAccountingProjectionKey([resourceId])) } },
-        select: { recordKey: true, observedAtMs: true, validUntilMs: true, payload: true },
-    });
+    const uniqueResourceIds = [...new Set(input.resourceIds)];
+    const uniqueAccountIds = [...new Set(input.accountIds)];
+    if (uniqueResourceIds.length === 0 || uniqueAccountIds.length === 0) return [];
+    const itemKeys = uniqueResourceIds.map(resourceId => usageAccountingProjectionKey([resourceId]));
+    const startMs = BigInt(input.observedRange.startMs);
+    const endMs = BigInt(input.observedRange.endMs);
+    const rows: Array<{ recordKey: string; observedAtMs: bigint; validUntilMs: bigint | null; payload: string }> = [];
+    for (const accountChunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1, fixedBindings: 6 })) {
+        for (const itemChunk of portableQueryChunks({ values: itemKeys, bindingsPerValue: 1, fixedBindings: 5 + accountChunk.length })) {
+            rows.push(...await tx.usageAccountingProjection.findMany({
+                where: {
+                    validUntilMs: { gt: startMs },
+                    validFromMs: { lte: endMs },
+                    accountId: { in: [...accountChunk] },
+                    kind,
+                    itemKey: { in: [...itemChunk] },
+                },
+                select: { recordKey: true, observedAtMs: true, validUntilMs: true, payload: true },
+            }));
+        }
+    }
     return rows.flatMap(row => row.payload === 'null' ? [] : [{
         ...payloadSchema.parse(JSON.parse(row.payload)),
         recordKey: row.recordKey,
@@ -99,8 +130,22 @@ async function listTeamCredentialUsageCountersInTx(tx: Tx, input: Readonly<{ res
     }]);
 }
 
+/** Batched deletion of usage-counter projections across one or more deleted limit ids. */
+export async function deleteTeamCredentialUsageCountersForLimitsInTx(
+    tx: Tx,
+    accountId: string,
+    limitIds: readonly string[],
+): Promise<void> {
+    const uniqueHashes = [...new Set(limitIds)].map(limitId => usageAccountingProjectionKey([limitId]));
+    for (const hashes of portableQueryChunks({ values: uniqueHashes, bindingsPerValue: 1, fixedBindings: 4 })) {
+        await tx.usageAccountingProjection.deleteMany({
+            where: { accountId, kind, subjectHash: { in: [...hashes] } },
+        });
+    }
+}
+
 export async function deleteTeamCredentialUsageCountersInTx(tx: Tx, accountId: string, limitId: string): Promise<void> {
-    await tx.usageAccountingProjection.deleteMany({ where: { accountId, kind, subjectHash: usageAccountingProjectionKey([limitId]) } });
+    await deleteTeamCredentialUsageCountersForLimitsInTx(tx, accountId, [limitId]);
 }
 
 export async function deleteTeamCredentialResourceUsageCountersInTx(tx: Tx, accountId: string, resourceId: string): Promise<void> {
@@ -218,10 +263,17 @@ export async function refreshTeamCredentialUsageCountersInTx(tx: Tx, input: Read
     }
     const resourceIds = [...affectedResourceIds];
     await lockResourcesInTx(tx, resourceIds);
-    const resources = await tx.teamCredentialResource.findMany({
-        where: { id: { in: resourceIds } },
-        select: { id: true, custodianAccountId: true, usageLimits: true },
-    });
+    const resources: Array<{
+        id: string;
+        custodianAccountId: string;
+        usageLimits: TeamCredentialUsageLimitInputRow[];
+    }> = [];
+    for (const ids of portableQueryChunks({ values: resourceIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        resources.push(...await tx.teamCredentialResource.findMany({
+            where: { id: { in: [...ids] } },
+            select: { id: true, custodianAccountId: true, usageLimits: true },
+        }));
+    }
     const rows = await listTeamCredentialUsageCountersInTx(tx, {
         resourceIds, accountIds: resources.map(resource => resource.custodianAccountId), observedRange,
     });
@@ -299,18 +351,21 @@ export async function recordTeamCredentialAdmissionCountersInTx(tx: Tx, input: R
     const observedAtByGroupId = new Map<string, number[]>();
     if (minStartMs < maxEndMs) {
         const groupIds = [...new Set(windows.map(window => window.teamGroupId))];
-        const existingAttributions = await tx.usageEventTeamCredentialGroupAttribution.findMany({
-            where: {
-                teamGroupId: { in: groupIds },
-                usageEvent: {
-                    id: { not: input.usageEventId }, sessionId: input.sessionId, turnId: input.turnId,
-                    teamCredentialResourceId: input.resourceId, source: TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE,
-                    credentialDeliveryMode: { in: ['brokered', 'external_api'] },
-                    observedAt: { gte: new Date(minStartMs), lt: new Date(maxEndMs) },
+        const existingAttributions: Array<{ teamGroupId: string; usageEvent: { observedAt: Date } }> = [];
+        for (const chunk of portableQueryChunks({ values: groupIds, bindingsPerValue: 1, fixedBindings: 11 })) {
+            existingAttributions.push(...await tx.usageEventTeamCredentialGroupAttribution.findMany({
+                where: {
+                    teamGroupId: { in: [...chunk] },
+                    usageEvent: {
+                        id: { not: input.usageEventId }, sessionId: input.sessionId, turnId: input.turnId,
+                        teamCredentialResourceId: input.resourceId, source: TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE,
+                        credentialDeliveryMode: { in: ['brokered', 'external_api'] },
+                        observedAt: { gte: new Date(minStartMs), lt: new Date(maxEndMs) },
+                    },
                 },
-            },
-            select: { teamGroupId: true, usageEvent: { select: { observedAt: true } } },
-        });
+                select: { teamGroupId: true, usageEvent: { select: { observedAt: true } } },
+            }));
+        }
         for (const row of existingAttributions) {
             const timestamps = observedAtByGroupId.get(row.teamGroupId);
             const observedAtMs = row.usageEvent.observedAt.getTime();
