@@ -1967,6 +1967,12 @@ describe('Database Insights surfaces', () => {
         evidence: [{ kind: 'databaseFinding', source: { target: descriptor.target, recordKey: 'q-slow' } }],
       });
       expect(await details.queryByText('This finding has expired. Select a current finding in Insights.')).toBeTruthy();
+      handoff.mockResolvedValueOnce({ ok: true, result: { v: 1,
+        handoff: { kind: 'unavailable', reason: 'configuredActionUnavailable' },
+      } });
+      await act(async () => { await actionControl.press('Ask for investigation'); });
+      await details.press(await details.getByRole('button', { name: 'Details' }));
+      expect(await details.queryByText('configuredActionUnavailable')).toBeTruthy();
       await act(async () => { await details.press(await details.getByRole('button', { name: 'Open in Console' })); });
       expect(openSurface).toHaveBeenCalledWith(expect.objectContaining({
         view: expect.objectContaining({ localId: WORKBENCH_PAGE_VIEW_ID }), subPath: expect.stringContaining('console'),

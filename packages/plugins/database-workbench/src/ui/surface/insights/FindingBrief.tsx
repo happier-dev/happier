@@ -126,7 +126,11 @@ export function FindingBrief({ target, recordKey, sourceSelection, sourceBaselin
         return;
       }
       const failure = 'failure' in configured ? configured.failure : undefined;
-      const code = failure && typeof failure === 'object' && 'codes' in failure && Array.isArray(failure.codes) ? failure.codes[0] : undefined;
+      const failureCode = failure && typeof failure === 'object' && 'codes' in failure && Array.isArray(failure.codes)
+        ? failure.codes[0] : undefined;
+      const unavailable = handoff.success && handoff.data.kind === 'unavailable' ? handoff.data : undefined;
+      const code = typeof failureCode === 'string' ? failureCode : unavailable?.detail?.cause
+        ?? unavailable?.detail?.reason ?? unavailable?.reason;
       setError(code === 'database_finding_expired'
         ? { title: t('plugins.database.insights.findingExpired', 'This finding has expired. Select a current finding in Insights.') }
         : { title: missing, ...(typeof code === 'string' ? { details: code } : {}) });
