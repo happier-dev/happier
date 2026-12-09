@@ -21,10 +21,8 @@ installPopoverCommonModuleMocks({
   },
 });
 // Device SDK and Machine RPC are the boundaries; the region, its card and the shared sheet stay real.
-vi.mock('react-native-safe-area-context', () => ({
-  useSafeAreaInsets: () => ({ top: 24, right: 0, bottom: 34, left: 0 }),
-  initialWindowMetrics: null,
-}));
+vi.mock('react-native-safe-area-context', async () =>
+  (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock({ top: 24, right: 0, bottom: 34, left: 0 }));
 vi.mock('@/sync/ops/machineScmBlame', () => ({ machineScmBlameFile: blame }));
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
