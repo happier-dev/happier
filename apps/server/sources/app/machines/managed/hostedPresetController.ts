@@ -15,7 +15,6 @@ import { deriveAccountEncryptionCurrentnessFromRow, readCurrentAccountPqBindingI
 import { canWriteClassicalRecipientEnvelopeSetInTx, readAccountSealRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { accountSealRecipientFingerprint, sealDataKeyForAccountRecipient } from '@/app/encryption/sealToAccountRecipient';
 import { isLegacyEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { readArmedWorkflowStartForRunInTx } from '@/app/automations/automationArmingGrant';
 import { readAutomationRunPresetPlacement } from '@/app/automations/automationRunPresetPlacement';
 import { isTerminalAutomationRunState } from '@/app/automations/automationTypes';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
@@ -102,7 +101,6 @@ export type HostedPresetControllerJobCapability = Readonly<{
     requesterAccountId: string;
     requestId: string;
     presetId: string;
-    hostedEscrowArmingGrantId?: string;
 }>;
 
 export async function issueHostedPresetControllerJobCapabilityInTx(tx: Tx, input: Readonly<{
@@ -110,36 +108,24 @@ export async function issueHostedPresetControllerJobCapabilityInTx(tx: Tx, input
     requesterAccountId: string;
     requestId: string;
     presetId: string;
-    startQueuedWorkflow?: true;
 }>): Promise<HostedPresetControllerJobCapability> {
     if (await readCurrentServerIdentityId(process.env, tx) !== input.homeId) {
         throw new ManagedMachineError('admission_unavailable');
     }
     const account = await tx.account.findUnique({
         where: { id: input.requesterAccountId },
-        select: { id: true, status: true, encryptionMode: true, cloudMachineDefaultAccess: true },
+        select: { id: true, status: true },
     });
     if (!account || account.status !== 'active') {
         throw new ManagedMachineError('permission_denied');
     }
-    const { startQueuedWorkflow, ...scope } = input;
-    const job = { kind: 'hosted_runtime_controller_job' as const, ...scope };
-    if (!startQueuedWorkflow) return Object.freeze(job);
-
-    const start = await readArmedWorkflowStartForRunInTx(tx, {
-        accountId: input.requesterAccountId, runId: input.requestId,
-        placedTarget: { homeId: input.homeId, presetId: input.presetId,
-            controllerMachineId: null, controllerInstallationId: null },
+    return Object.freeze({
+        kind: 'hosted_runtime_controller_job',
+        homeId: input.homeId,
+        requesterAccountId: input.requesterAccountId,
+        requestId: input.requestId,
+        presetId: input.presetId,
     });
-    if (start.status === 'automation_rearm_required') throw new ManagedMachineError('automation_rearm_required');
-
-    const restricted = pqcWriterActivationEnabled && account.encryptionMode === 'e2ee'
-        && account.cloudMachineDefaultAccess === 'restricted';
-    const hostedEscrowArmingGrantId = restricted && start.status === 'available' && start.grant.issuerMode === 'hosted_escrow'
-        ? start.grant.armingGrantId : undefined;
-    if (restricted && start.status === 'unarmed') throw new ManagedMachineError('no_trusted_machine_online');
-
-    return Object.freeze({ ...job, ...(hostedEscrowArmingGrantId ? { hostedEscrowArmingGrantId } : {}) });
 }
 
 const hostedPresetPageSize = 32;

@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import tweetnacl from 'tweetnacl';
 import { openHostedProvider, openManagedMachineProviderEffectHost, runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
@@ -173,49 +174,16 @@ function readHostedLifecyclePage(homeId: string, after?: string, machineIds?: re
 }
 type HostedLifecycleRow = Awaited<ReturnType<typeof readHostedLifecyclePage>>[number];
 
-async function runHostedLifecycleNativeArchive(input: Readonly<{
+async function runHostedLifecycleNativeArchive(_input: Readonly<{
     row: HostedLifecycleRow;
     signal: AbortSignal;
     fetch: typeof fetch;
 }>): Promise<Readonly<{ recoveryRef: string; releaseVm?: () => Promise<void> }>> {
-    const stored = ManagedMachinePresetStoredContentV1Schema.safeParse(readStoredOpaquePresetLaunch(input.row.launch).content);
-    const content = stored.success && stored.data.t === 'plain' ? stored.data.v : undefined;
-    const nativeResult = content?.nativeResult;
-    const ref = input.row.bootstrapCredentialRef as { resourceId?: unknown; resourceRevision?: unknown } | null;
-    if (!content || nativeResult?.kind !== 'bound' || typeof ref?.resourceId !== 'string'
-        || typeof ref.resourceRevision !== 'number') {
-        throw new ManagedMachineError('provider_unavailable');
-    }
-    const { target, provider, policy, credential, savedSecret } = await openHostedProvider({
-        managedId: input.row.id, requesterAccountId: input.row.custodianAccountId,
-        requestId: input.row.admittedActionRequestId,
-        pluginId: content.launch.provider.pluginId, localId: content.launch.provider.localId,
-        resourceId: ref.resourceId, resourceRevision: ref.resourceRevision,
-    });
-    const { provisioner, invoke } = openManagedMachineProviderEffectHost({
-        plugin: provider.PLUGIN, pluginId: provider.PLUGIN.manifest.id, localId: target.localId,
-        signal: input.signal, fetch: input.fetch, ...policy,
-        bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, savedSecret),
-    });
-    const snapshotAction = provisioner.actions?.snapshot;
-    if (!snapshotAction) throw new ManagedMachineError('provider_unavailable');
-    const resource = nativeResult.resource.value;
-    const snapshotResult = MachineProvisionerSnapshotResultV1Schema.parse(await invoke(snapshotAction, {
-        resource,
-        expectedMachineRevision: input.row.intentRevision,
-        label: `archive-${input.row.id}`,
-        reason: 'hosted_lifecycle_archive',
-    }));
-    if (snapshotResult.kind !== 'confirmed') throw new ManagedMachineError('provider_unavailable');
-    const destroyAction = provisioner.actions?.destroy;
-    return {
-        recoveryRef: snapshotResult.snapshotId,
-        ...(destroyAction ? {
-            releaseVm: async () => {
-                await invoke(destroyAction, { resource });
-            },
-        } : {}),
-    };
+    // Only archive + release the provider VM when a complete archive+restore+delete contract
+    // is wired (injected archiveHostedMachine/restoreHostedMachine/deleteHostedArchive hooks).
+    // Native providers do not yet declare a restore-from-snapshot action, so fail closed
+    // before releasing the VM rather than archiving into an un-restorable state.
+    throw new ManagedMachineError('provider_unavailable');
 }
 
 async function runHostedLifecycleNativeReleaseArchivedVm(input: Readonly<{
@@ -410,6 +378,7 @@ async function reapHostedPresetOrphans(input: Readonly<{
 async function runHostedLifecycleSweep(input: Readonly<{
     homeId: string; signal: AbortSignal; fetch: typeof fetch;
     machineIds?: readonly string[];
+    activeRunIds?: ReadonlySet<string>;
     nextRenewAt: Map<string, number>; retryDelayMs: number;
     now?: () => Date;
     stopHostedMachine?: (input: Readonly<{
@@ -486,10 +455,14 @@ async function runHostedLifecycleSweep(input: Readonly<{
             recoveryRef?: string;
             deleteAt: number;
         }>;
+        type RevertInterruptedRestoreDecision = Readonly<{
+            kind: 'revert-interrupted-restore';
+            deleteAt: number | null;
+        }>;
         type RowPlan = {
             row: HostedLifecycleRow;
             isFunded: boolean;
-            decision: { kind: 'delete' } | { kind: 'stop' } | ArchiveDecision | ReleaseArchivedVmDecision
+            decision: { kind: 'delete' } | { kind: 'stop' } | ArchiveDecision | ReleaseArchivedVmDecision | RevertInterruptedRestoreDecision
                 | (ReturnType<typeof decideHostedMachineLifecycle> & { initStoppedLifecycle?: ManagedHostedLifecycleV1 });
             leaseWakeAt?: number;
         };
@@ -568,13 +541,17 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         };
                     }
                 } else if (isFunded && hostedLifecycle?.state === 'archived') {
-                    // An archived Machine with desired='start' is mid-restore (owned by processJob);
-                    // never re-archive or overwrite its persisted stoppedAt/deleteAt/recoveryRef.
+                    // An archived Machine with desired='start' is mid-restore if an active job owns it;
+                    // otherwise (e.g. after worker restart) revert desired back to 'stop' preserving recoveryRef/deleteAt.
                     const deleteAt = hostedLifecycle.deleteAt;
-                    decision = {
-                        kind: 'retain' as const,
-                        ...(deleteAt !== null ? { nextAt: now + Math.max(0, deleteAt - leaseNow) } : {}),
-                    };
+                    if (input.activeRunIds?.has(row.admittedActionRequestId)) {
+                        decision = {
+                            kind: 'retain' as const,
+                            ...(deleteAt !== null ? { nextAt: now + Math.max(0, deleteAt - leaseNow) } : {}),
+                        };
+                    } else {
+                        decision = { kind: 'revert-interrupted-restore' as const, deleteAt };
+                    }
                 } else {
                     decision = decideHostedMachineLifecycle({ now, createdAt: row.createdAt.getTime(),
                         active: machine.active, lastActiveAt: machine.lastActiveAt?.getTime() ?? null,
@@ -600,7 +577,9 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 }
                 plans.push({ row, isFunded, decision, leaseWakeAt });
                 if (decision.kind === 'delete') deleteIds.push(row.id);
-                else if (row.desired === 'start' && row.presetId && decision.kind !== 'stop' && decision.kind !== 'archive' && decision.kind !== 'release-archived-vm'
+                else if (row.desired === 'start' && row.presetId && decision.kind !== 'stop'
+                    && decision.kind !== 'archive' && decision.kind !== 'release-archived-vm'
+                    && decision.kind !== 'revert-interrupted-restore'
                     && isMachineReachableV1({ machine: serializeMachinePresence(machine) })) {
                     readyCandidateRunIds.push(row.admittedActionRequestId);
                 }
@@ -674,6 +653,29 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         }
                     }
                     input.nextRenewAt.delete(row.id);
+                    return;
+                }
+                if (decision.kind === 'revert-interrupted-restore') {
+                    await inTx(async tx => {
+                        const current = await tx.managedMachine.findUnique({ where: { id: row.id } });
+                        if (!current || current.archivedAt !== null || current.desired !== 'start') return;
+                        const currentLifecycle = readManagedAdmissionState(current.admittedInput).hostedLifecycle;
+                        if (currentLifecycle?.state !== 'archived') return;
+                        const activeLease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: current.id } });
+                        if (activeLease && activeLease.status === 'reserved') {
+                            await settleHostedSandboxLeaseInTx(tx, {
+                                leaseId: activeLease.id,
+                                fenceToken: activeLease.fenceToken,
+                                endedAt: (input.now ?? (() => new Date()))(),
+                                status: 'failed',
+                            });
+                        }
+                        await tx.managedMachine.updateMany({
+                            where: { id: current.id, desired: 'start', archivedAt: null, intentRevision: current.intentRevision },
+                            data: { desired: 'stop', desiredWhen: 'now', intentRevision: { increment: 1 } },
+                        });
+                    });
+                    if (decision.deleteAt !== null) consider(now + Math.max(0, decision.deleteAt - leaseNow));
                     return;
                 }
                 if (decision.kind === 'release-archived-vm') {
@@ -1194,7 +1196,7 @@ export function startHostedPresetWorker(options: Readonly<{
         try {
             const job = await inReadSnapshot(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
                 homeId, requesterAccountId: candidate.requesterAccountId,
-                requestId: candidate.runId, presetId: candidate.presetId, startQueuedWorkflow: true,
+                requestId: candidate.runId, presetId: candidate.presetId,
             }));
             if (signal.aborted) return;
             const reusableCandidate = await inReadSnapshot(tx => findReusableHostedPresetMachineCandidateInTx(tx, {
@@ -1207,6 +1209,11 @@ export function startHostedPresetWorker(options: Readonly<{
             if (signal.aborted) return;
             if (reusableCandidate) {
                 if (reusableCandidate.fundingSource === 'happier_compute_pool') {
+                    // Never claim an archived Machine when no restore path exists; settle the Run cleanly without infinite retries.
+                    if (reusableCandidate.lifecycleState === 'archived' && (!reusableCandidate.recoveryRef || !options.restoreHostedMachine)) {
+                        await settleUnassignedRunRefusal(candidate, 'provider_unavailable');
+                        return;
+                    }
                     const launch = reusableCandidate.launch;
                     if (reusableCandidate.funding?.kind !== 'happierCredits' || !launch || !isJsonObject(launch.choices)) {
                         throw new SandboxCreditError('lease_unavailable');
@@ -1245,15 +1252,12 @@ export function startHostedPresetWorker(options: Readonly<{
                         }));
                     } else {
                         managedId = reused.managedId;
+                        let vmWoken = false;
                         let leaseBegun = false;
                         try {
                             let restoredResource: unknown;
                             if (reusableCandidate.lifecycleState === 'archived') {
-                                // Never fall back to power-starting an archived/released VM; fail closed if no restore path exists.
-                                if (!reusableCandidate.recoveryRef || !options.restoreHostedMachine) {
-                                    throw new ManagedMachineError('provider_unavailable');
-                                }
-                                const restored = await options.restoreHostedMachine({
+                                const restored = await options.restoreHostedMachine!({
                                     homeId,
                                     managedId: reused.managedId,
                                     enrolledMachineId: reused.enrolledMachineId,
@@ -1271,6 +1275,7 @@ export function startHostedPresetWorker(options: Readonly<{
                                     signal,
                                 });
                             }
+                            vmWoken = true;
                             // Unconditionally begin billing after wake/restore succeeds (even if signal aborted mid-wake)
                             // so running compute is never left unbilled, and reset archiveAt/deleteAt only on success.
                             const startedAt = clockNow();
@@ -1295,9 +1300,36 @@ export function startHostedPresetWorker(options: Readonly<{
                                 const currentManaged = await tx.managedMachine.findUnique({ where: { id: reused.managedId } });
                                 if (currentManaged && currentManaged.archivedAt === null) {
                                     if (restoredResource !== undefined) {
+                                        let nextLaunch: Prisma.InputJsonValue | undefined;
+                                        try {
+                                            const storedLaunch = readStoredOpaquePresetLaunch(currentManaged.launch);
+                                            const parsedContent = ManagedMachinePresetStoredContentV1Schema.safeParse(storedLaunch.content);
+                                            if (parsedContent.success && parsedContent.data.t === 'plain'
+                                                && parsedContent.data.v.nativeResult?.kind === 'bound') {
+                                                nextLaunch = {
+                                                    ...storedLaunch,
+                                                    content: {
+                                                        t: 'plain',
+                                                        v: {
+                                                            ...parsedContent.data.v,
+                                                            nativeResult: {
+                                                                ...parsedContent.data.v.nativeResult,
+                                                                resource: {
+                                                                    ...parsedContent.data.v.nativeResult.resource,
+                                                                    value: nextResource,
+                                                                },
+                                                            },
+                                                        },
+                                                    },
+                                                } as unknown as Prisma.InputJsonValue;
+                                            }
+                                        } catch { /* Non-opaque or unparseable launch retains ManagedMachine.resource update only. */ }
                                         await tx.managedMachine.update({
                                             where: { id: reused.managedId },
-                                            data: { resource: nextResource },
+                                            data: {
+                                                resource: nextResource,
+                                                ...(nextLaunch !== undefined ? { launch: nextLaunch } : {}),
+                                            },
                                         });
                                     }
                                     await updateManagedHostedLifecycleInTx(tx, currentManaged, {
@@ -1310,12 +1342,34 @@ export function startHostedPresetWorker(options: Readonly<{
                                 }
                             });
                             leaseBegun = true;
+                            // Best-effort cleanup of the consumed archive snapshot after restore succeeds;
+                            // cleanup failure never overwrites the successful restore result.
+                            if (reusableCandidate.lifecycleState === 'archived' && reusableCandidate.recoveryRef && options.deleteHostedArchive) {
+                                await options.deleteHostedArchive({
+                                    homeId,
+                                    managedId: reused.managedId,
+                                    recoveryRef: reusableCandidate.recoveryRef,
+                                    signal,
+                                }).catch(onError);
+                            }
                         } catch (wakeError) {
                             if (!leaseBegun) {
+                                if (vmWoken && options.stopHostedMachine) {
+                                    // Best-effort stop if provider wake succeeded but beginHostedSandboxLeaseInTx failed.
+                                    await options.stopHostedMachine({
+                                        homeId,
+                                        managedId: reused.managedId,
+                                        enrolledMachineId: reused.enrolledMachineId,
+                                        signal: controller.signal,
+                                    }).catch(onError);
+                                }
                                 await inTx(async tx => {
-                                    await settleHostedSandboxLeaseInTx(tx, {
-                                        leaseId: lease.id, fenceToken: lease.fenceToken, endedAt: clockNow(), status: 'failed',
-                                    });
+                                    const currentLease = await tx.hostedSandboxLease.findUnique({ where: { id: lease.id } });
+                                    if (currentLease && currentLease.status === 'reserved' && currentLease.fenceToken === lease.fenceToken) {
+                                        await settleHostedSandboxLeaseInTx(tx, {
+                                            leaseId: lease.id, fenceToken: lease.fenceToken, endedAt: clockNow(), status: 'failed',
+                                        });
+                                    }
                                     // Revert desired back to 'stop' while preserving intact hostedLifecycle (including recoveryRef).
                                     await tx.managedMachine.updateMany({
                                         where: { id: reused.managedId, admittedActionRequestId: candidate.runId, archivedAt: null },
@@ -1501,8 +1555,7 @@ export function startHostedPresetWorker(options: Readonly<{
                 : error instanceof SandboxCreditError ? error.code
                 : error instanceof ManagedMachineNativeRefusal
                     || (error instanceof ManagedMachineError
-                        && (error.code === 'preset_not_found' || error.code === HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET
-                            || error.code === 'no_trusted_machine_online' || error.code === 'automation_rearm_required')) ? error.code : undefined;
+                        && (error.code === 'preset_not_found' || error.code === HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET)) ? error.code : undefined;
             if (errorCode) {
                 try {
                     const failed = await inTx(tx => failAutomationRunWithoutContentInTx({
@@ -1564,6 +1617,7 @@ export function startHostedPresetWorker(options: Readonly<{
             retryPending = await reapHostedPresetOrphans({ homeId, signal: controller.signal,
                 fetch: options.fetch ?? fetch, destroyHostedMachine: options.destroyHostedMachine, now: clockNow }, onError) || retryPending;
             lifecycleNextAt = await runHostedLifecycleSweep({ homeId, signal: controller.signal,
+                activeRunIds: new Set(jobs.keys()),
                 fetch: options.fetch ?? fetch, nextRenewAt, retryDelayMs: recoveryDelayMs,
                 now: clockNow, stopHostedMachine: options.stopHostedMachine,
                 archiveHostedMachine: options.archiveHostedMachine,
@@ -1572,6 +1626,7 @@ export function startHostedPresetWorker(options: Readonly<{
                 destroyHostedMachine: options.destroyHostedMachine, onMachineReady, onError });
         } else if (machineIds.length > 0) {
             const nextAt = await runHostedLifecycleSweep({ homeId, machineIds, signal: controller.signal,
+                activeRunIds: new Set(jobs.keys()),
                 fetch: options.fetch ?? fetch, nextRenewAt, retryDelayMs: recoveryDelayMs,
                 now: clockNow, stopHostedMachine: options.stopHostedMachine,
                 archiveHostedMachine: options.archiveHostedMachine,

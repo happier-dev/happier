@@ -1254,6 +1254,7 @@ export async function readAccountsPlanLapseStateInTx(
     const uniqueIds = [...new Set(accountIds)];
     if (uniqueIds.length === 0) return result;
     const table = resolveLimitTable(env, now);
+    const freeFallbackIds: string[] = [];
     for (const chunk of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 8 })) {
         const rows = await readAccountEntitlementSqlRowsInTx(tx, {
             table,
@@ -1262,7 +1263,47 @@ export async function readAccountsPlanLapseStateInTx(
             take: chunk.length,
         });
         for (const row of rows) {
-            result.set(row.accountId, deriveAccountPlanLapseStateFromEntitlement(row, table, now));
+            const state = deriveAccountPlanLapseStateFromEntitlement(row, table, now);
+            result.set(row.accountId, state);
+            if (!state.lapsed && state.planEndsAt === null && row.teamId === null && row.plan === null) {
+                freeFallbackIds.push(row.accountId);
+            }
+        }
+    }
+    // Preserve Team-past-grace / billing-blocked lapse detection when winningTeamJoinSql excluded
+    // a Team whose planEndsAt passed graceCutoff and the Account has no other active paid plan.
+    if (freeFallbackIds.length > 0) {
+        for (const chunk of portableQueryChunks({ values: freeFallbackIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+            const lapsedMemberships = await tx.teamMembership.findMany({
+                where: {
+                    accountId: { in: [...chunk] },
+                    status: 'active',
+                    ...SEATED_TEAM_ROLE_WHERE,
+                    team: {
+                        is: {
+                            archivedAt: null,
+                            paidSeats: { gt: 0 },
+                            OR: [
+                                { planVoiceBillingBlocked: true },
+                                { planEndsAt: { lte: now } },
+                            ],
+                        },
+                    },
+                },
+                select: {
+                    accountId: true,
+                    team: { select: { planEndsAt: true, planVoiceBillingBlocked: true } },
+                },
+            });
+            for (const membership of lapsedMemberships) {
+                const { team } = membership;
+                const reason = team.planVoiceBillingBlocked ? 'billing_blocked' as const : 'plan_expired' as const;
+                const lapsedAt = team.planEndsAt && team.planEndsAt.getTime() <= now.getTime() ? team.planEndsAt : now;
+                const existing = result.get(membership.accountId);
+                if (!existing?.lapsed || (existing.reason !== 'billing_blocked' && reason === 'billing_blocked')) {
+                    result.set(membership.accountId, { lapsed: true, lapsedAt, reason });
+                }
+            }
         }
     }
     return result;

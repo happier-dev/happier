@@ -1178,4 +1178,193 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             await worker.stop();
         }
     });
+
+    it('W21B-1 + W21B-2 + W21B-3: delete does not wedge without deleteHostedArchive; unrestorable archive fails Run cleanly; interrupted mid-restore recovers', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant-w21b:${account.id}`,
+            accountId: account.id,
+            kind: 'included',
+            credits: 5_000,
+        }));
+
+        const presetId = randomUUID();
+        await createCreditsHostedPreset({ accountId: account.id, presetId, effect: 'stop' });
+        const { run: run1 } = await admitRunForPreset(account.id, presetId);
+
+        let clockMs = Date.parse('2026-12-09T10:00:00Z');
+        const destroySpy = vi.fn(async (row: { id: string }) => {
+            await db.managedMachine.update({
+                where: { id: row.id },
+                data: { archivedAt: new Date(clockMs), allocation: 'confirmed-absent' },
+            });
+            return true;
+        });
+
+        // Provision & archive Machine.
+        const setupWorker = startHostedPresetWorker({
+            redisEnabled: false,
+            sandboxPool: { globalDailyLimitUsd: 10, providerRates: { e2b: 0.4 }, now: () => new Date(clockMs) },
+            provisionSandbox: async ({ managed }) => ({
+                nativeResource: { sandboxId: `sbx-${managed.id}` },
+                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            }),
+            stopHostedMachine: async () => undefined,
+            archiveHostedMachine: async ({ managedId }) => ({
+                recoveryRef: `snap-w21b-${managedId}`,
+                releaseVm: async () => undefined,
+            }),
+        });
+        let managedId = '';
+        try {
+            await setupWorker.settled();
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            managedId = managed.id;
+            clockMs += 5 * 60_000;
+            const idleSince = new Date(Date.now() - 120_000);
+            await db.managedMachine.update({ where: { id: managed.id }, data: { createdAt: idleSince } });
+            await db.machine.update({
+                where: { id: managed.enrolledMachineId! },
+                data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'idle', managedActivityIdleSince: idleSince },
+            });
+            await db.automationRun.update({ where: { id: run1.id }, data: { state: 'succeeded', finishedAt: new Date() } });
+            setupWorker.wake();
+            await setupWorker.settled();
+            clockMs += HOSTED_SANDBOX_ARCHIVE_AFTER_MS;
+            setupWorker.wake();
+            await setupWorker.settled();
+        } finally {
+            await setupWorker.stop();
+        }
+
+        // W21B-2: Worker WITHOUT restoreHostedMachine does NOT claim archived Machine and settles Run as provider_unavailable (no infinite retries).
+        const noRestoreWorker = startHostedPresetWorker({
+            redisEnabled: false,
+            sandboxPool: { globalDailyLimitUsd: 10, providerRates: { e2b: 0.4 }, now: () => new Date(clockMs) },
+            wakeStoppedMachine: vi.fn(async () => undefined),
+            destroyHostedMachine: destroySpy,
+        });
+        try {
+            const { run: unrestorableRun } = await admitRunForPreset(account.id, presetId);
+            noRestoreWorker.wake();
+            await noRestoreWorker.settled();
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: unrestorableRun.id } }))
+                .toMatchObject({ state: 'failed', errorCode: 'provider_unavailable' });
+            expect((await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } })).desired).toBe('stop');
+
+            // W21B-3: Simulate an interrupted mid-restore (desired='start', state='archived', reserved lease, no active job).
+            await db.managedMachine.update({
+                where: { id: managedId },
+                data: { desired: 'start', desiredWhen: 'now' },
+            });
+            await db.hostedSandboxLease.update({
+                where: { managedMachineId: managedId },
+                data: { status: 'reserved', startedAt: null, endedAt: null },
+            });
+            noRestoreWorker.wake();
+            await noRestoreWorker.settled();
+            const recovered = await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
+            expect(recovered.desired).toBe('stop');
+            expect(projectManagedMachine(recovered).hostedLifecycle).toMatchObject({
+                state: 'archived',
+                recoveryRef: `snap-w21b-${managedId}`,
+            });
+            expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } }))
+                .toMatchObject({ status: 'hibernated' });
+
+            // W21B-1: At +30d WITHOUT deleteHostedArchive injected, delete proceeds cleanly and does NOT wedge!
+            clockMs += HOSTED_SANDBOX_DELETE_AFTER_MS;
+            noRestoreWorker.wake();
+            await noRestoreWorker.settled();
+            expect(destroySpy).toHaveBeenCalledTimes(1);
+            expect((await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } })).archivedAt).not.toBeNull();
+        } finally {
+            await noRestoreWorker.stop();
+        }
+    });
+
+    it('W21B-5: Team expired past grace still reports lapsed: true when Account has no active personal plan', async () => {
+        const now = new Date('2026-12-09T12:00:00Z');
+        const cloudEnv: NodeJS.ProcessEnv = { ...process.env, HAPPIER_PLANS__CONFIG: 'cloud' };
+        const account = await db.account.create({
+            data: { encryptionMode: 'plain', plan: null, planEndsAt: null, planRenews: false },
+        });
+        // Team expired 120 days ago (past 90-day grace window!).
+        const pastGraceEndedAt = new Date(now.getTime() - 120 * 24 * 60 * 60 * 1000);
+        const team = await db.team.create({
+            data: {
+                name: 'Past-Grace Team',
+                paidSeats: 3,
+                planEndsAt: pastGraceEndedAt,
+                planVoiceBillingBlocked: false,
+            },
+        });
+        await db.teamMembership.create({
+            data: { teamId: team.id, accountId: account.id, role: 'member', status: 'active' },
+        });
+        const lapse = await inTx(tx => readAccountPlanLapseStateInTx(tx, account.id, cloudEnv, now));
+        expect(lapse).toMatchObject({ lapsed: true, reason: 'plan_expired', lapsedAt: pastGraceEndedAt });
+    });
+
+    it('W21B-8: best-effort stops woken VM if beginHostedSandboxLeaseInTx fails after wake succeeds', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant-w21b8:${account.id}`,
+            accountId: account.id,
+            kind: 'included',
+            credits: 5_000,
+        }));
+
+        const presetId = randomUUID();
+        await createCreditsHostedPreset({ accountId: account.id, presetId, effect: 'stop' });
+        const { run: run1 } = await admitRunForPreset(account.id, presetId);
+
+        let clockMs = Date.parse('2026-12-09T10:00:00Z');
+        const stopSpy = vi.fn(async () => undefined);
+        const worker = startHostedPresetWorker({
+            redisEnabled: false,
+            sandboxPool: { globalDailyLimitUsd: 10, providerRates: { e2b: 0.4 }, now: () => new Date(clockMs) },
+            provisionSandbox: async ({ managed }) => ({
+                nativeResource: { sandboxId: `sbx-${managed.id}` },
+                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            }),
+            stopHostedMachine: stopSpy,
+            wakeStoppedMachine: async ({ managedId }) => {
+                // Corrupt lease fenceToken mid-wake so beginHostedSandboxLeaseInTx throws lease_unavailable.
+                await db.hostedSandboxLease.update({
+                    where: { managedMachineId: managedId },
+                    data: { fenceToken: 'rotated-concurrently' },
+                });
+            },
+            onError: vi.fn(),
+        });
+
+        try {
+            await worker.settled();
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            clockMs += 5 * 60_000;
+            const idleSince = new Date(Date.now() - 120_000);
+            await db.managedMachine.update({ where: { id: managed.id }, data: { createdAt: idleSince } });
+            await db.machine.update({
+                where: { id: managed.enrolledMachineId! },
+                data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'idle', managedActivityIdleSince: idleSince },
+            });
+            await db.automationRun.update({ where: { id: run1.id }, data: { state: 'succeeded', finishedAt: new Date() } });
+            worker.wake();
+            await worker.settled();
+            expect(stopSpy).toHaveBeenCalledTimes(1);
+
+            const { run: run2 } = await admitRunForPreset(account.id, presetId);
+            worker.wake();
+            await worker.settled();
+
+            // W21B-8: best-effort stop MUST have been called after beginHostedSandboxLeaseInTx failed!
+            expect(stopSpy).toHaveBeenCalledTimes(2);
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: run2.id } }))
+                .toMatchObject({ state: 'failed', errorCode: 'lease_unavailable' });
+            expect((await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).desired).toBe('stop');
+        } finally {
+            await worker.stop();
+        }
+    });
 });

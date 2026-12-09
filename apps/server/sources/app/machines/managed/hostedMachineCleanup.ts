@@ -77,14 +77,21 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
 
     const hostedLifecycle = readManagedAdmissionState(row.admittedInput).hostedLifecycle;
     if (hostedLifecycle?.recoveryRef) {
-        if (!io.deleteHostedArchive) return false;
-        const snapshotDeleted = await io.deleteHostedArchive({
-            homeId: row.homeId,
-            managedId: row.id,
-            recoveryRef: hostedLifecycle.recoveryRef,
-            signal: io.signal,
-        });
-        if (!snapshotDeleted) return false;
+        if (io.deleteHostedArchive) {
+            const snapshotDeleted = await io.deleteHostedArchive({
+                homeId: row.homeId,
+                managedId: row.id,
+                recoveryRef: hostedLifecycle.recoveryRef,
+                signal: io.signal,
+            });
+            if (!snapshotDeleted) return false;
+        } else {
+            // Never wedge +30d delete, explicit Delete, or Account erasure when no external snapshot deleter is wired.
+            warn(
+                { module: 'hosted-machine-cleanup', managedId: row.id, recoveryRef: hostedLifecycle.recoveryRef },
+                'No archive snapshot deleter configured; proceeding to terminal hosted Machine deletion',
+            );
+        }
     }
 
     const alreadyDeleting = row.desired === 'delete' && row.desiredWhen === 'now';

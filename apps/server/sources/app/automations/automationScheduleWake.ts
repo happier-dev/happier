@@ -109,6 +109,12 @@ export function subscribeHostedPresetWake(listener: HostedPresetWakeListener, op
                         wakeHostedPresetRedisListeners({ kind: 'run-stopped', runId: parsed.hint.runId });
                         return;
                     }
+                    if (parsed && typeof parsed === 'object' && 'hint' in parsed
+                        && parsed.hint && typeof parsed.hint === 'object' && 'kind' in parsed.hint
+                        && parsed.hint.kind === 'lifecycle') {
+                        wakeHostedPresetRedisListeners({ kind: 'lifecycle' });
+                        return;
+                    }
                 } catch { /* Older publishers send only their UUID. */ }
                 wakeHostedPresetRedisListeners();
             });

@@ -186,14 +186,14 @@ async function assertGlobalDailySandboxSpendInTx(tx: Tx, input: Readonly<{
     dayStart.setUTCHours(0, 0, 0, 0);
     const dayEnd = new Date(dayStart);
     dayEnd.setUTCDate(dayEnd.getUTCDate() + 1);
-    const [activeLeases, midnightCrossLeases, todayDebits] = await Promise.all([
+    const [activeLeases, settledTodayLeases, todayDebits] = await Promise.all([
         tx.hostedSandboxLease.findMany({
             where: { status: { in: [...activeStatuses] } },
             select: { provider: true, resourceTier: true, reservedCredits: true, startedAt: true },
         }),
         tx.hostedSandboxLease.findMany({
-            where: { status: { in: ['settled', 'hibernated'] }, startedAt: { lt: dayStart }, endedAt: { gt: dayStart } },
-            select: { provider: true, resourceTier: true, startedAt: true, endedAt: true },
+            where: { status: { in: ['settled', 'hibernated'] }, endedAt: { gt: dayStart }, startedAt: { lt: dayEnd } },
+            select: { id: true, provider: true, resourceTier: true, startedAt: true, endedAt: true },
         }),
         tx.sandboxCreditEntry.findMany({
             where: {
@@ -213,28 +213,39 @@ async function assertGlobalDailySandboxSpendInTx(tx: Tx, input: Readonly<{
         const credits = Math.max(lease.reservedCredits, measuredCredits);
         if (credits > 0) projected += cost(lease.provider, credits);
     }
-    for (const lease of midnightCrossLeases) {
+    const debitsByLeaseId = new Map<string, number>();
+    for (const entry of todayDebits) {
+        const leaseId = entry.key.split(':')[2];
+        if (!leaseId) continue;
+        debitsByLeaseId.set(leaseId, (debitsByLeaseId.get(leaseId) ?? 0) + (-entry.credits));
+    }
+    const settledLeaseById = new Map(settledTodayLeases.map(lease => [lease.id, lease] as const));
+    const missingProviderLeaseIds = [...debitsByLeaseId.keys()].filter(id => !settledLeaseById.has(id));
+    const providerByLeaseId = new Map<string, string>(settledTodayLeases.map(lease => [lease.id, lease.provider] as const));
+    for (const chunk of portableQueryChunks({ values: missingProviderLeaseIds, bindingsPerValue: 1 })) {
+        const rows = await tx.hostedSandboxLease.findMany({
+            where: { id: { in: [...chunk] } },
+            select: { id: true, provider: true },
+        });
+        for (const row of rows) providerByLeaseId.set(row.id, row.provider);
+    }
+    const countedLeaseIds = new Set<string>();
+    for (const lease of settledTodayLeases) {
+        countedLeaseIds.add(lease.id);
         const endAt = Math.min((lease.endedAt ?? input.now).getTime(), dayEnd.getTime());
-        const seconds = lease.startedAt ? Math.ceil(Math.max(0, endAt - dayStart.getTime()) / 1000) : 0;
-        const credits = sandboxCreditsForAwakeSeconds(seconds, lease.resourceTier);
+        const seconds = lease.startedAt ? Math.ceil(Math.max(0, endAt
+            - Math.max(dayStart.getTime(), lease.startedAt.getTime())) / 1000) : 0;
+        const measuredCredits = sandboxCreditsForAwakeSeconds(seconds, lease.resourceTier);
+        const debitedCredits = debitsByLeaseId.get(lease.id) ?? 0;
+        // Take max of measured today overlap and today's cumulative debit entries (never under-count
+        // same-day re-wakes or leases whose debit entries are absent/capped).
+        const credits = Math.max(measuredCredits, debitedCredits);
         if (credits > 0) projected += cost(lease.provider, credits);
     }
-    if (todayDebits.length > 0) {
-        const debitLeaseIds = [...new Set(todayDebits.map(entry => entry.key.split(':')[2]).filter((id): id is string => Boolean(id)))];
-        const providerByLeaseId = new Map<string, string>();
-        for (const chunk of portableQueryChunks({ values: debitLeaseIds, bindingsPerValue: 1 })) {
-            const rows = await tx.hostedSandboxLease.findMany({
-                where: { id: { in: [...chunk] } },
-                select: { id: true, provider: true },
-            });
-            for (const row of rows) providerByLeaseId.set(row.id, row.provider);
-        }
-        for (const entry of todayDebits) {
-            const leaseId = entry.key.split(':')[2];
-            const provider = (leaseId ? providerByLeaseId.get(leaseId) : undefined) ?? input.provider;
-            const credits = -entry.credits;
-            if (credits > 0) projected += cost(provider, credits);
-        }
+    for (const [leaseId, debitedCredits] of debitsByLeaseId) {
+        if (countedLeaseIds.has(leaseId) || debitedCredits <= 0) continue;
+        const provider = providerByLeaseId.get(leaseId) ?? input.provider;
+        projected += cost(provider, debitedCredits);
     }
     if (projected > limit) throw new SandboxCreditError('spend_limit_reached');
 }
