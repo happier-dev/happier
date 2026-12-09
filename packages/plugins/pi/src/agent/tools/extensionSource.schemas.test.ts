@@ -20,7 +20,23 @@ const anthropicModel = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 200000, maxTokens: 1024,
 } satisfies Model<'anthropic-messages'>;
 const messages = [{ role: 'user' as const, content: 'Schema contract', timestamp: 0 }];
-const aliases = ['pi-ai-0810', 'pi-ai-0811', 'pi-ai-0820', 'pi-ai-0821'] as const;
+const aliases = ['pi-ai-0810', 'pi-ai-0811', 'pi-ai-0820', 'pi-ai-0821', 'pi-ai-180'] as const;
+
+async function serializerContext(alias: typeof aliases[number], tools: Tool[]) {
+  const context = { messages, tools };
+  if (alias !== 'pi-ai-180') return context;
+  // Pi 1 serializers receive tool definitions as normalized transcript messages.
+  const { normalizeContext } = await import('pi-ai-180');
+  return normalizeContext(context);
+}
+
+function expectedGooglePi1Schema(schema: object): unknown {
+  return JSON.parse(JSON.stringify(schema, (_key, value: unknown) => {
+    if (typeof value !== 'object' || value === null || !('const' in value) || typeof value.const !== 'string') return value;
+    const { const: literal, ...rest } = value;
+    return { ...rest, enum: [literal] };
+  }));
+}
 
 // Exact installed serializers, with only the network boundary guarded. onPayload
 // runs after tool conversion and throws before any vendor transport is invoked.
@@ -28,7 +44,7 @@ async function anthropicParameters(alias: typeof aliases[number], tools: Tool[],
   options: { bound?: boolean; oauth?: boolean; strict?: boolean } = {}) {
   const { stream } = await import(`${alias}/api/anthropic-messages`);
   let captured: unknown;
-  await stream({ ...anthropicModel, compat: { supportsStrictTools: options.strict === true } }, { messages, tools }, {
+  await stream({ ...anthropicModel, compat: { supportsStrictTools: options.strict === true } }, await serializerContext(alias, tools), {
     apiKey: options.oauth ? 'sk-ant-oat-synthetic-schema-contract' : 'schema-contract-placeholder', cacheRetention: 'none',
     async onPayload(payload: unknown) {
       captured = extension ? await extension.payload(alias, payload, options.bound) : payload;
@@ -91,8 +107,20 @@ describe('Pi parameter documents through installed provider serializers', () => 
   beforeAll(async () => {
     vi.stubGlobal('fetch', network);
     root = mkdtempSync(join(tmpdir(), 'happier-pi-schema-contract-'));
-    native = resolveSessionNativeToolDescriptors({ accountSettings: {}, sessionId: 'schema-session',
-      memoryRecallGuidanceEnabled: false, isServerFeatureEnabled: () => true });
+    native = resolveSessionNativeToolDescriptors({
+      accountSettings: {
+        actionsSettingsV1: {
+          v: 1,
+          actions: {
+            'settings.get': { toolExposureModes: { agent: 'direct' } },
+            'session.board.item.upsert': { toolExposureModes: { agent: 'direct' } },
+          },
+        },
+      },
+      sessionId: 'schema-session',
+      memoryRecallGuidanceEnabled: false,
+      isServerFeatureEnabled: () => true,
+    });
     const pluginId = 'acme.pi-schema-contract';
     const schemas = ['$defs', 'definitions'].map(keyword => ({
       type: 'object' as const,
@@ -214,7 +242,7 @@ describe('Pi parameter documents through installed provider serializers', () => 
     for (const api of ['openai-responses', 'openai-completions'] as const) {
       const { stream } = await import(`${alias}/api/${api}`);
       let captured: unknown;
-      await stream({ ...anthropicModel, api, provider: 'openai', id: 'gpt-4.1' }, { messages, tools: loaded.tools }, {
+      await stream({ ...anthropicModel, api, provider: 'openai', id: 'gpt-4.1' }, await serializerContext(alias, loaded.tools), {
         apiKey: 'schema-contract-placeholder',
         async onPayload(payload: unknown) {
           captured = await loaded.payload(alias, payload);
@@ -230,7 +258,10 @@ describe('Pi parameter documents through installed provider serializers', () => 
     const googlePayload = { tools: convertTools(loaded.tools) };
     expect(await loaded.payload(alias, googlePayload)).toBe(googlePayload);
     const google = googlePayload.tools![0]!.functionDeclarations;
-    expect(google.map(tool => tool.parametersJsonSchema)).toEqual(loaded.tools.map(tool => tool.parameters));
+    const expectedGoogleParameters = loaded.tools.map(tool => alias === 'pi-ai-180'
+      ? expectedGooglePi1Schema(tool.parameters)
+      : tool.parameters);
+    expect(google.map(tool => tool.parametersJsonSchema)).toEqual(expectedGoogleParameters);
     expect(network).not.toHaveBeenCalled();
   });
 

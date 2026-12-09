@@ -88,10 +88,12 @@
     "pi-ai-0811": "npm:@earendil-works/pi-ai@0.81.1",
     "pi-ai-0820": "npm:@earendil-works/pi-ai@0.82.0",
     "pi-ai-0821": "npm:@earendil-works/pi-ai@0.82.1",
+    "pi-ai-180": "npm:@earendil-works/pi-ai@1.8.0",
     "pi-coding-agent-0810": "npm:@earendil-works/pi-coding-agent@0.81.0",
     "pi-coding-agent-0811": "npm:@earendil-works/pi-coding-agent@0.81.1",
     "pi-coding-agent-0820": "npm:@earendil-works/pi-coding-agent@0.82.0",
     "pi-coding-agent-0821": "npm:@earendil-works/pi-coding-agent@0.82.1",
+    "pi-coding-agent-180": "npm:@earendil-works/pi-coding-agent@1.8.0",
     "typescript": "^5.9.2",
     "vitest": "^3.2.4"
   }

@@ -46,7 +46,7 @@ type ParsedVersion = Readonly<{
 const SEMANTIC_VERSION_PATTERN =
   /(?:^|[\s/])v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?=$|\s)/g;
 
-function parseVersionOutput(output: string): ParsedVersion | null {
+export function parsePiVersionOutput(output: string): ParsedVersion | null {
   const matches = [...output.trim().matchAll(SEMANTIC_VERSION_PATTERN)];
   if (matches.length !== 1) return null;
   const match = matches[0];
@@ -78,7 +78,7 @@ function isAtLeastMinimum(version: ParsedVersion): boolean {
 }
 
 export function resolvePiRequestAuthCompatibility(output: string): PiRequestAuthCompatibility {
-  const parsed = parseVersionOutput(output);
+  const parsed = parsePiVersionOutput(output);
   if (!parsed) {
     return {
       supported: false,

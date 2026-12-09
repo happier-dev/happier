@@ -2,12 +2,13 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import { expect, it } from 'vitest';
 
 import { preparePiHappierToolsExtension } from '../../tools/assets.js';
-import { buildPiRpcLaunch } from './args.js';
+import { buildPiRpcLaunch, resolvePiRpcSessionDirectory } from './args.js';
 import {
   forkPiNativeTurn,
   PI_TURN_FORK_RESULT_TYPE,
@@ -15,7 +16,10 @@ import {
 } from './turnFork.js';
 import type { PiRpcCommandWithoutId, PiRpcResponse } from './types.js';
 
-it('retains the selected completed turn in a durable native child and excludes the later turns', async () => {
+it.each([
+  { version: '0.82.1', packageName: 'pi-coding-agent-0821', entrypoint: 'dist/cli.js' },
+  { version: '1.8.0', packageName: 'pi-coding-agent-180', entrypoint: 'dist/bundle/cli.js' },
+])('retains the selected completed turn in a native Pi $version child beside the parent', async ({ version, packageName, entrypoint }) => {
   const { SessionManager } = await import('pi-coding-agent-0821');
   const root = mkdtempSync(join(tmpdir(), 'happier-pi-historical-fork-'));
   const parent = SessionManager.create(root, join(root, 'sessions'));
@@ -44,13 +48,32 @@ it('retains the selected completed turn in a durable native child and excludes t
       directory: root,
       nativeTurnFork: { providerSessionId: parent.getSessionId(), entryId: firstAnswer },
     });
-    const launch = buildPiRpcLaunch({ resumeSessionId: parentFile, happierToolsExtension: prepared });
+    const env = {
+      HOME: root, USERPROFILE: root, PATH: process.env.PATH, PI_CODING_AGENT_DIR: root, PI_OFFLINE: '1',
+    };
+    const sessionDirectory = await resolvePiRpcSessionDirectory({
+      cwd: root, env, resumeSessionId: parentFile,
+    });
+    const launch = buildPiRpcLaunch({
+      nativeVersion: version,
+      resumeSessionId: parentFile,
+      sessionDirectory,
+      happierToolsExtension: prepared,
+    });
+    if (version === '1.8.0') {
+      expect(launch.args.slice(launch.args.indexOf('--tui-mode'), launch.args.indexOf('--tui-mode') + 2))
+        .toEqual(['--tui-mode', 'regular']);
+      expect(launch.args.slice(launch.args.indexOf('--session-dir'), launch.args.indexOf('--session-dir') + 2))
+        .toEqual(['--session-dir', dirname(parentFile)]);
+    } else {
+      expect(launch.args).not.toContain('--tui-mode');
+    }
     child = spawn(process.execPath, [
-      resolve('../../../node_modules/pi-coding-agent-0821/dist/cli.js'),
+      fileURLToPath(new URL(`../../../../../../../node_modules/${packageName}/${entrypoint}`, import.meta.url)),
       ...launch.args, '--no-skills', '--no-extensions',
     ], {
       cwd: root,
-      env: { HOME: root, USERPROFILE: root, PATH: process.env.PATH, PI_CODING_AGENT_DIR: root },
+      env,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     const lines = createInterface({ input: child.stdout! });
@@ -80,6 +103,7 @@ it('retains the selected completed turn in a durable native child and excludes t
     });
     const state = (await send({ type: 'get_state' })).data as Readonly<{ sessionId: string; sessionFile: string }>;
     expect(state.sessionId).toBe(childId);
+    expect(dirname(state.sessionFile)).toBe(dirname(parentFile));
     expect(childId).not.toBe(parent.getSessionId());
     const reopenedChild = SessionManager.open(state.sessionFile);
     expect(reopenedChild.getSessionId()).toBe(childId);

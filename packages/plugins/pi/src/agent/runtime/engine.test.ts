@@ -523,15 +523,30 @@ Fatal startup marker: ${launchKey}
     expect(runtime.sessions.usageLimitRecovery).toBeUndefined();
   });
 
-  it('interprets its bounded descriptor session file for an external resume', async () => {
+  it.each([
+    { source: 'system', version: '0.82.1', hasManagedDefaults: false },
+    { source: 'managed', version: '0.82.1', hasManagedDefaults: false },
+    { source: 'managed', version: '1.8.0', hasManagedDefaults: true },
+  ])('opens the descriptor session path with $source Pi $version', async ({ source, version, hasManagedDefaults }) => {
     const sessionFile = '/home/lee/.pi/agent/sessions/workspace-a/pi-shared.jsonl';
     const boundary = hostBoundaries(undefined, {});
+    const resolveTool = vi.mocked(boundary.context.services.exec.systemTools.resolve).getMockImplementation()!;
+    vi.mocked(boundary.context.services.exec.systemTools.resolve).mockImplementation(async (request) => ({
+      ...await resolveTool(request),
+      diagnostics: [{ code: 'agent_cli_resolved', detail: { source } }],
+    }));
+    const runTool = boundary.context.services.exec.run;
+    vi.spyOn(boundary.context.services.exec, 'run').mockImplementation(async (request, options) => ({
+      ...await runTool(request, options),
+      stdout: new TextEncoder().encode(version),
+    }));
 
     const session = await createPiAgentRuntime().sessions.open({
       kind: 'resume',
       sessionId: 'happier-session-1',
       cwd: '/workspace',
       providerSessionId: 'pi-shared',
+      launchEnvironment: { values: { PI_CODING_AGENT_DIR: '/home/lee/.pi/agent' }, unset: [] },
       runtimeDescriptorV1: buildPiAgentRuntimeDescriptorV1({
         resumeStrategy: 'sessionFileAbsolutePreferred',
         providerSessionId: 'pi-shared',
@@ -543,6 +558,15 @@ Fatal startup marker: ${launchKey}
     const args = boundary.spawn.mock.calls[0]?.[0].launch.args;
     expect(args).toContain('--session');
     expect(args?.[args.indexOf('--session') + 1]).toBe(sessionFile);
+    if (hasManagedDefaults) {
+      expect(args?.slice(args.indexOf('--tui-mode'), args.indexOf('--tui-mode') + 2))
+        .toEqual(['--tui-mode', 'regular']);
+      expect(args?.slice(args.indexOf('--session-dir'), args.indexOf('--session-dir') + 2))
+        .toEqual(['--session-dir', '/home/lee/.pi/agent/sessions/workspace-a']);
+    } else {
+      expect(args).not.toContain('--tui-mode');
+      expect(args).not.toContain('--session-dir');
+    }
     expect(boundary.write).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'new_session' }));
     const events: unknown[] = [];
     session.watch((event) => events.push(event));

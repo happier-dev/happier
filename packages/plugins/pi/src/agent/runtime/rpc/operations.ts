@@ -49,7 +49,7 @@ import {
   PI_REQUEST_AUTH_PRODUCER_VERSION_ENV,
 } from '../../auth/services/requestAuth/index.js';
 import { PI_THINKING_LEVEL_ENV, resolvePiThinkingLevelFromEnv } from '../../../protocol/thinking.js';
-import { buildPiRpcLaunch, readPiConnectedServiceIdFromEnv, resolvePiRpcSessionDirectory } from './args.js';
+import { buildPiRpcLaunch, readPiConnectedServiceIdFromEnv, resolvePiRpcSessionDirectory, supportsPiRegularTuiMode } from './args.js';
 import {
   createPiJsonStreamRpcClient,
   PiRpcNegativeAcknowledgementError,
@@ -503,8 +503,12 @@ async function withTimeout(promise: Promise<void>, opts: Readonly<Record<string,
 function createPiExecSpec(
   params: PiExecutionRunConversationParams,
   executable: ManagedExecutableRef,
-  modelDiscoveryExtensionPath?: string,
-  sessionDirectory?: string,
+  launchOptions: Readonly<{
+    modelDiscoveryExtensionPath?: string;
+    nativeVersion?: string;
+    sessionDirectory?: string;
+    resumeSessionId?: string | null;
+  }>,
 ) {
   const thinkingLevel = resolvePiThinkingLevelFromEnv(params.env);
   return {
@@ -512,12 +516,10 @@ function createPiExecSpec(
     launch: {
       executable,
       ...buildPiRpcLaunch({
+        ...launchOptions,
         skillsRoot: params.skills?.skillsRoot,
-        modelDiscoveryExtensionPath,
         permissionMode: params.permissionMode,
         thinkingLevel,
-        sessionDirectory,
-        resumeSessionId: params.forkSourceProviderSessionId ?? params.resumeSessionSelector,
         connectedServiceId: readPiConnectedServiceIdFromEnv(params.env),
         providerModelId: params.providerModelId,
         env: params.env,
@@ -1605,6 +1607,8 @@ async function createPiConversationRuntimeOperations(
     ? await sessionOpenLifecycle.waitFor(systemToolResolution, 'system-tool resolution')
     : await systemToolResolution;
   const executable = resolved.executable;
+  const resolutionClass = resolved.diagnostics
+    ?.find(diagnostic => diagnostic.code === 'agent_cli_resolved')?.detail?.source;
   if (requestAuthEnabled) {
     requestAuthProducerVersion = await requireSupportedPiRequestAuthVersion(
       params,
@@ -1612,6 +1616,16 @@ async function createPiConversationRuntimeOperations(
       sessionOpenLifecycle ?? undefined,
     );
   }
+  const launchVersionPhase = 'managed Pi launch version probe';
+  const nativeVersion = resolutionClass === 'managed'
+    ? requestAuthProducerVersion ?? await readPiVersionOutput(
+      params.services.exec, executable, launchVersionPhase, sessionOpenLifecycle ?? undefined,
+    ).catch(() => {
+      sessionOpenLifecycle?.remainingMs(launchVersionPhase);
+      params.logger.warn('[PiRuntime] Could not read the managed Pi launch version');
+      return undefined;
+    })
+    : undefined;
   let happierToolsExtension = params.happierToolsExtension;
   if (!happierToolsExtension) {
     // The bridge observes extension input even when no host tools or MCP servers are configured.
@@ -1635,9 +1649,14 @@ async function createPiConversationRuntimeOperations(
       mode: 0o600,
     });
   }
+  const preserveManagedDefaults = supportsPiRegularTuiMode(nativeVersion);
+  const resumeSessionId = preserveManagedDefaults
+    ? params.resumeSessionSelector ?? params.forkSourceProviderSessionId
+    : params.forkSourceProviderSessionId ?? params.resumeSessionSelector;
   const sessionDirectory = await resolvePiRpcSessionDirectory({
     cwd: params.cwd,
     env: normalizedEnv,
+    resumeSessionId: preserveManagedDefaults ? resumeSessionId : undefined,
     unsetEnvKeys: params.unsetEnvKeys,
     readEnvironment: params.services.exec.readEnvironment,
   });
@@ -1650,7 +1669,7 @@ async function createPiConversationRuntimeOperations(
         ? { [PI_REQUEST_AUTH_PRODUCER_VERSION_ENV]: requestAuthProducerVersion }
         : {}),
     },
-  }, executable, modelDiscoveryExtensionPath, sessionDirectory);
+  }, executable, { modelDiscoveryExtensionPath, nativeVersion, sessionDirectory, resumeSessionId });
   // The Session opener supplies Pi's admitted launch overlay. The broker
   // substitutes the credential in that same environment slot.
   const environmentVariablePresent = Object.hasOwn(spec.launch.env, PI_PROVIDER_SECRET_ENV_KEY);
@@ -1664,8 +1683,6 @@ async function createPiConversationRuntimeOperations(
       const compatibility = resolvePiRequestAuthCompatibility(output);
       return 'version' in compatibility ? compatibility.version : null;
     }, () => null);
-    const resolutionClass = resolved.diagnostics
-      ?.find(diagnostic => diagnostic.code === 'agent_cli_resolved')?.detail?.source;
     try {
       params.logger.diagnostic({
         code: error.code,

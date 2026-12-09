@@ -59,7 +59,7 @@ describe('Pi selected Provider binding', () => {
     const nativeConfig = JSON.parse(modelsJson) as { providers: Record<string, { apiKey: string; headers: Record<string, string> }> };
     const provider = nativeConfig.providers['happier-provider']!;
     // The retained native parser is an external boundary. Loading it executes no CLI.
-    for (const artifact of ['pi-coding-agent-0810', 'pi-coding-agent-0811', 'pi-coding-agent-0820', 'pi-coding-agent-0821']) {
+    for (const artifact of ['pi-coding-agent-0810', 'pi-coding-agent-0811', 'pi-coding-agent-0820', 'pi-coding-agent-0821', 'pi-coding-agent-180']) {
       const native: { resolveConfigValue(value: string, env?: Record<string, string>): string | undefined } =
         await import(/* @vite-ignore */ new URL(`../../../../../node_modules/${artifact}/dist/core/resolve-config-value.js`, import.meta.url).href);
       expect(native.resolveConfigValue(provider.apiKey, { HAPPIER_PI_PROVIDER_API_KEY: 'fake-downstream-only' })).toBe('fake-downstream-only');

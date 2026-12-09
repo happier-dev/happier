@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 import { expandHomePath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 
@@ -14,6 +14,7 @@ import {
   resolvePiRequestAuthExtensionPath,
 } from '../../auth/services/requestAuth/index.js';
 import { buildPiToolsForPermissionMode } from './permissions.js';
+import { parsePiVersionOutput } from './requestAuthCompatibility.js';
 import type { PiPermissionMode } from './types.js';
 
 const HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY = 'HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON';
@@ -21,12 +22,16 @@ const HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY = 'HAPPIER_CONNECTED_SERVICE_
 export async function resolvePiRpcSessionDirectory(params: Readonly<{
   cwd: string;
   env: Readonly<Record<string, string | undefined>>;
+  resumeSessionId?: string | null;
   unsetEnvKeys?: readonly string[];
   readEnvironment?: (keys: readonly string[]) => Readonly<Record<string, string>>;
 }>): Promise<string | undefined> {
   const product = PI_SESSION_FILE_STORE_DESCRIPTOR_V1;
   const directory = resolvePiSessionDirectoryName(params.cwd);
-  if (!directory.requiresOverride) return undefined;
+  const resumeParent = params.resumeSessionId && isAbsolute(params.resumeSessionId)
+    ? dirname(params.resumeSessionId)
+    : undefined;
+  if (!resumeParent && !directory.requiresOverride) return undefined;
 
   const keys = [product.agentDirEnvVar, ...product.legacySessionDirEnvVars, 'HOME'];
   const env = { ...params.readEnvironment?.(keys), ...params.env };
@@ -41,8 +46,7 @@ export async function resolvePiRpcSessionDirectory(params: Readonly<{
   const agentDir = configuredAgentDir
     ? resolve(params.cwd, expandHomePath(configuredAgentDir, homeDir))
     : join(homeDir, ...product.defaultAgentDirSegments);
-  // Leave explicit storage settings with Pi. We only replace its impossible
-  // default and leave resolution of the configured path to the native CLI.
+  // Explicit storage settings take priority over the default session folder.
   for (const dir of [agentDir, join(params.cwd, product.configDirName)]) {
     try {
       const settings = readRecord(JSON.parse((await readFile(join(dir, 'settings.json'), 'utf8')).replace(/^\uFEFF/, '')));
@@ -51,7 +55,7 @@ export async function resolvePiRpcSessionDirectory(params: Readonly<{
       // A missing or invalid settings file supplies no storage override.
     }
   }
-  return join(agentDir, 'sessions', directory.name);
+  return resumeParent ?? join(agentDir, 'sessions', directory.name);
 }
 
 type PiConnectedServiceLaunchSelection = Readonly<{
@@ -109,6 +113,7 @@ function resolvePiRequestAuthExtensionArgs(env: Readonly<Record<string, string |
 }
 
 type PiRpcArgsOptions = Readonly<{
+  nativeVersion?: string;
   skillsRoot?: string;
   modelDiscoveryExtensionPath?: string;
   permissionMode?: PiPermissionMode;
@@ -167,6 +172,7 @@ export function buildPiRpcLaunch(opts?: PiRpcArgsOptions): Readonly<{ args: read
   if (tools) args.push('--tools', tools.join(','));
   const thinking = normalizePiThinkingLevel(opts?.thinkingLevel);
   if (thinking) args.push('--thinking', thinking);
+  if (supportsPiRegularTuiMode(opts?.nativeVersion)) args.push('--tui-mode', 'regular');
   if (opts?.sessionDirectory) args.push('--session-dir', opts.sessionDirectory);
   // Pi minted this id; the operand carries its exact bytes.
   const resumeSessionId = typeof opts?.resumeSessionId === 'string' && opts.resumeSessionId.trim().length > 0
@@ -186,4 +192,9 @@ export function buildPiRpcLaunch(opts?: PiRpcArgsOptions): Readonly<{ args: read
 
 export function buildPiRpcArgs(opts?: PiRpcArgsOptions): readonly string[] {
   return buildPiRpcLaunch(opts).args;
+}
+
+export function supportsPiRegularTuiMode(version: string | undefined): boolean {
+  const parsed = version ? parsePiVersionOutput(version) : null;
+  return parsed !== null && parsed.major >= 1 && parsed.prerelease === null;
 }

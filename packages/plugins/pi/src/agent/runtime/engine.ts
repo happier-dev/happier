@@ -42,18 +42,21 @@ function readEnvironment(request: AgentSessionOpenRequest): Readonly<{
 }
 
 function resolvePiResumeSessionSelector(request: AgentSessionOpenRequest): string | null {
-  if (request.kind !== 'resume') return null;
+  if (request.kind === 'create') return null;
+  const providerSessionId = request.kind === 'resume'
+    ? request.providerSessionId
+    : request.source.providerSessionId;
   const descriptor = readStrictCanonicalPiAgentRuntimeDescriptorV1(
     request.runtimeDescriptorV1,
   );
   if (
     descriptor?.resumeStrategy === 'sessionFileAbsolutePreferred'
-    && descriptor.providerSessionId === request.providerSessionId
+    && descriptor.providerSessionId === providerSessionId
     && descriptor.sessionFile
   ) {
     return descriptor.sessionFile;
   }
-  return request.providerSessionId;
+  return providerSessionId;
 }
 
 function initialConfigurationFailure(result: Readonly<{
