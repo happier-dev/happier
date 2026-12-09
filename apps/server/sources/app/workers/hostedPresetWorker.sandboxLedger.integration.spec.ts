@@ -368,7 +368,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
         }
     });
 
-    it('H1: does not reuse a hibernated happierCredits Machine unbilled; next Run reserves a fresh lease or refuses', async () => {
+    it('H1: reuses a hibernated happierCredits Machine ONLY via billed lease re-wake; refuses cleanly when credits are insufficient', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         // Enough for two small 1h holds (500 each = 1000), not three
         await inTx(tx => recordSandboxCreditEntryInTx(tx, {
@@ -433,27 +433,27 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             expect(destroySpy).not.toHaveBeenCalled();
             expect((await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: firstManaged.id } })).status).toBe('hibernated');
 
-            // Second Run must NOT wake/reuse the hibernated Machine unbilled; it must reserve a fresh lease & provision
+            // Second Run reuses the hibernated Machine ONLY via a billed lease re-wake (never unbilled)
             const { run: secondRun } = await admitRunForPreset(account.id, presetId);
             worker.wake();
             await worker.settled();
 
-            expect(wakeStoppedSpy).not.toHaveBeenCalled();
-            expect(provisionSpy).toHaveBeenCalledTimes(2);
+            expect(wakeStoppedSpy).toHaveBeenCalledTimes(1);
+            expect(provisionSpy).toHaveBeenCalledTimes(1);
             const allLeases = await db.hostedSandboxLease.findMany({ where: { accountId: account.id }, orderBy: { createdAt: 'asc' } });
-            expect(allLeases).toHaveLength(2);
-            expect(allLeases[1]!.status).toBe('running');
-            expect(allLeases[1]!.managedMachineId).not.toBe(firstManaged.id);
+            expect(allLeases).toHaveLength(1);
+            expect(allLeases[0]!.status).toBe('running');
+            expect(allLeases[0]!.managedMachineId).toBe(firstManaged.id);
             expect(onError).not.toHaveBeenCalled();
 
-            // Third Run with insufficient remaining credits must refuse cleanly (never wake hibernated Machine)
+            // Third Run with insufficient remaining credits must refuse cleanly (never wake unbilled)
             await db.automationRun.update({ where: { id: secondRun.id }, data: { state: 'succeeded', finishedAt: new Date() } });
             const { run: thirdRun } = await admitRunForPreset(account.id, presetId);
             worker.wake();
             await worker.settled();
 
-            expect(wakeStoppedSpy).not.toHaveBeenCalled();
-            expect(provisionSpy).toHaveBeenCalledTimes(2);
+            expect(wakeStoppedSpy).toHaveBeenCalledTimes(1);
+            expect(provisionSpy).toHaveBeenCalledTimes(1);
             expect(await db.automationRun.findUniqueOrThrow({ where: { id: thirdRun.id } }))
                 .toMatchObject({ state: 'failed', errorCode: 'insufficient_credits' });
         } finally {
@@ -477,6 +477,10 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
 
         let clockMs = Date.parse('2026-12-09T10:00:00Z');
         const stopSpy = vi.fn(async () => undefined);
+        const archiveSpy = vi.fn(async ({ managedId }: { managedId: string }) => ({
+            recoveryRef: `snap-${managedId}`,
+            releaseVm: async () => undefined,
+        }));
         const destroySpy = vi.fn(async (row: { id: string }) => {
             await db.managedMachine.update({
                 where: { id: row.id },
@@ -498,6 +502,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
                 installationPublicKey: tweetnacl.sign.keyPair().publicKey,
             }),
             stopHostedMachine: stopSpy,
+            archiveHostedMachine: archiveSpy,
             destroyHostedMachine: destroySpy,
             onError: error => { throw error; },
         });
@@ -522,12 +527,13 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             worker.wake();
             await worker.settled();
 
-            // W19B-H-01: pool-funded sandbox is reclaimed (destroyed + settled), not stranded stopped
-            expect(stopSpy).not.toHaveBeenCalled();
-            expect(destroySpy).toHaveBeenCalledTimes(1);
+            // Decision 1D: expired running lease triggers stop + archive (never delete), settles compute immediately
+            expect(stopSpy).toHaveBeenCalledTimes(1);
+            expect(archiveSpy).toHaveBeenCalledTimes(1);
+            expect(destroySpy).not.toHaveBeenCalled();
             const settled = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } });
             expect(settled).toMatchObject({
-                status: 'settled',
+                status: 'hibernated',
                 endedAt: new Date('2026-12-09T11:00:01Z'),
             });
             expect(settled.settledCredits).toBeGreaterThanOrEqual(500);

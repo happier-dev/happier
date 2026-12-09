@@ -5,7 +5,7 @@ import { projectManagedMachineReadForActorInTx, requireManagedCreationAccessInTx
 import { isManagedMetadataControlActionIdV1, isManagedResizeActionIdV1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { type ManagedControllerResizeReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { digestManagedControllerPresetContentV1, type ManagedControllerSubmitInputV1, type ManagedControllerCurrentnessV1, type ManagedControllerReportV1, type ManagedEnrollmentCorrelationV1, type ManagedBootstrapCredentialCreateV1, type ManagedControlAdmissionInputV1, type ManagedControllerIntentReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { ManagedMachineV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachineV1Schema, type ManagedHostedLifecycleV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { buildManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { ManagedOpaquePresetObservationV1Schema, ProviderObservationV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
@@ -474,7 +474,7 @@ export async function admitManagedControl(params: Readonly<{
 /** Publish the provider's stopped fact from an installed controller's Project read. */
 export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredManagedMachine,
     report: Pick<ManagedControllerStoppedObservationV1, 'observedAt'>,
-    options: Readonly<{ hostedRetentionStop?: true }> = {}) {
+    options: Readonly<{ hostedRetentionStop?: true; hostedLifecycle?: ManagedHostedLifecycleV1 }> = {}) {
     if (!hasBoundManagedLifecycle(row) || row.creationState !== 'active' || row.archivedAt !== null || row.desired === 'delete') {
         throw new ManagedMachineError('resource_mismatch');
     }
@@ -482,14 +482,19 @@ export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredMan
     const previous = row.observation as ManagedMachineV1['observation'] | null;
     if ((previous?.power === 'stopped' && !options.hostedRetentionStop)
         || (previous && previous.observedAt >= report.observedAt && !options.hostedRetentionStop)) return;
-    const admitted = previous?.power === 'running' ? readManagedAdmissionState(row.admittedInput) : null;
+    const admitted = previous?.power === 'running' || options.hostedLifecycle !== undefined
+        ? readManagedAdmissionState(row.admittedInput) : null;
     const { submittedEffect, ...retained } = admitted ?? {};
+    const clearWakeSubmission = submittedEffect?.intent === 'start' || submittedEffect?.intent === 'resume';
+    const nextAdmittedInput = options.hostedLifecycle !== undefined
+        ? { ...(clearWakeSubmission ? retained : admitted), hostedLifecycle: options.hostedLifecycle }
+        : clearWakeSubmission ? retained : undefined;
     // A wake that already reached running cannot become pending again when a Project sees a later vendor Stop.
     // A read of an already stopped workspace above leaves a newly submitted wake to its own operation.
     const current = await tx.managedMachine.update({ where: { id: row.id }, data: {
         observation: { ...previous, observedAt: report.observedAt, availability: 'present', power: 'stopped' },
         ...(options.hostedRetentionStop ? { desired: 'stop', desiredWhen: 'now', desiredAfterMs: null } : {}),
-        ...(submittedEffect?.intent === 'start' || submittedEffect?.intent === 'resume' ? { admittedInput: retained } : {}),
+        ...(nextAdmittedInput !== undefined ? { admittedInput: nextAdmittedInput } : {}),
     } });
     await invalidateManagedMachineInTx(tx, current);
     if (options.hostedRetentionStop) await recordManagedInfrastructureActionInTx(tx, row.id, 'stop');
@@ -497,6 +502,29 @@ export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredMan
         const offline = await markManagedMachineOfflineInTx(tx, row.enrolledMachineId);
         if (offline) afterTx(tx, () => { void publishInactiveMachines([offline]); });
     }
+}
+
+/** Persists a hosted Cloud sandbox lifecycle transition (stopped/archived/running) and notifies subscribers. */
+export async function updateManagedHostedLifecycleInTx(
+    tx: Tx,
+    row: StoredManagedMachine,
+    hostedLifecycle: ManagedHostedLifecycleV1,
+    options: Readonly<{
+        desired?: 'start' | 'stop';
+        observation?: ManagedMachineV1['observation'];
+    }> = {},
+): Promise<StoredManagedMachine> {
+    const admitted = readManagedAdmissionState(row.admittedInput);
+    const current = await tx.managedMachine.update({
+        where: { id: row.id },
+        data: {
+            admittedInput: { ...admitted, hostedLifecycle },
+            ...(options.desired ? { desired: options.desired, desiredWhen: 'now', desiredAfterMs: null } : {}),
+            ...(options.observation ? { observation: options.observation } : {}),
+        },
+    });
+    await invalidateManagedMachineInTx(tx, current);
+    return current;
 }
 
 /** Store native resize observation under the active admitted job, without re-admitting approved work. */

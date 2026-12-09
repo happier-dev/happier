@@ -141,6 +141,21 @@ export const RetainedManagedLaunchSnapshotV1Schema = lazyDefinition(() => create
  * Consumers may omit private leaves from this shape; cross-field invariants
  * remain owned exclusively by `createManagedMachineV1Schema` below.
  */
+export const HOSTED_SANDBOX_ARCHIVE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
+export const HOSTED_SANDBOX_DELETE_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** Persisted hosted Cloud sandbox lifecycle dates and durable recovery pointer (distinct from terminal ManagedMachine.archivedAt). */
+export const ManagedHostedLifecycleV1Schema = lazyDefinition(() => z.strictObject({
+  state: z.enum(['running', 'stopped', 'archived']),
+  stoppedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
+  archivedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
+  archiveAt: z.nullable(z.number().check(z.int(), z.nonnegative())),
+  deleteAt: z.nullable(z.number().check(z.int(), z.nonnegative())),
+  recoveryRef: z.optional(id()),
+  lapsedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
+}));
+export type ManagedHostedLifecycleV1 = z.infer<typeof ManagedHostedLifecycleV1Schema>;
+
 export function createManagedMachineV1BaseShape<Launch extends z.core.$ZodType, Native extends z.core.$ZodType, Operation extends z.core.$ZodType = typeof PluginJsonValueV2Schema>(launch: Launch, native: Native, nativeOperation?: Operation) {
   return {
     ...managedResourceLifecycleFieldsV1(),
@@ -172,6 +187,7 @@ export function createManagedMachineV1BaseShape<Launch extends z.core.$ZodType, 
     enrolledMachineId: z.optional(id()), desired: SupportedNativeIntentSchema,
     desiredWhen: z.enum(['now', 'after-idle']), desiredAfterMs: z.optional(z.number().check(z.gt(0))),
     archivedAt: z.optional(z.number().check(z.gte(0))),
+    hostedLifecycle: z.optional(ManagedHostedLifecycleV1Schema),
     submittedNativeEffect: z.optional(SubmittedNativeEffectV1Schema),
     retention: RetentionV1Schema, wakeOnAcceptedMessage: z.boolean(),
     creationScopeRetention: z.optional(ManagedCreationScopeRetentionV1Schema), observation: z.optional(ProviderObservationV1Schema),

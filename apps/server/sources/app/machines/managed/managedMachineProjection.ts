@@ -136,6 +136,7 @@ function projectManagedMachineStructural(row: ManagedMachineProjectionRow) {
             intent: submitted.intent, controller: submitted.controller,
             ...(submitted.reviewedEffectDigest ? { reviewedEffectDigest: submitted.reviewedEffectDigest } : {}) } } : {}),
         ...(row.archivedAt !== null ? { archivedAt: row.archivedAt.getTime() } : {}),
+        ...(admission.hostedLifecycle ? { hostedLifecycle: admission.hostedLifecycle } : {}),
         // The source lifecycle selects the existing unused/drain effect. The
         // person's ordinary retention selection remains intact when they choose Keep.
         retention: admission.creationScopeRetention?.endedAt !== undefined

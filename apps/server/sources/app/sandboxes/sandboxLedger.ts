@@ -6,6 +6,7 @@ import { HOSTED_COMPUTE_SIZES } from '@happier-dev/protocol/plans/hostedComputeS
 import { inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { prepaidLotBalance } from '@/app/plans/prepaidLotBalance';
+import { readAccountPlanLapseStateInTx } from '@/app/plans/accountPlanEntitlement';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { isHostedMachineProvider } from '@/app/workers/hostedMachineProvisionerTargets';
 
@@ -57,7 +58,7 @@ export function assertHostedPoolFundingAdmitted(
 }
 
 export class SandboxCreditError extends Error {
-    constructor(readonly code: 'insufficient_credits' | 'spend_limit_reached' | 'lease_unavailable') {
+    constructor(readonly code: 'insufficient_credits' | 'spend_limit_reached' | 'lease_unavailable' | 'plan_lapsed') {
         super(code);
         this.name = 'SandboxCreditError';
     }
@@ -120,16 +121,39 @@ export async function reserveHostedSandboxLease(input: Readonly<{
     maxLeaseSeconds: number;
     globalDailyLimitUsd: number;
     providerRates: Readonly<Record<string, number>>;
+    allowReopenHibernated?: boolean;
+    env?: NodeJS.ProcessEnv;
 }>) {
     if (!isHostedMachineProvider(input.provider)) throw new SandboxCreditError('lease_unavailable');
     const reservedCredits = sandboxCreditsForAwakeSeconds(input.maxLeaseSeconds, input.resourceTier);
     return await inTx(async tx => {
+        const lapse = await readAccountPlanLapseStateInTx(tx, input.accountId, input.env ?? process.env, input.now);
+        if (lapse.lapsed) throw new SandboxCreditError('plan_lapsed');
         const existing = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedMachineId } });
-        if (existing) throw new SandboxCreditError('lease_unavailable');
+        if (existing && (!input.allowReopenHibernated || existing.status !== 'hibernated' || existing.accountId !== input.accountId)) {
+            throw new SandboxCreditError('lease_unavailable');
+        }
         const { availableIncluded, availablePurchased } = await readSandboxWalletInTx(tx, input.accountId, input.now);
         if (availableIncluded + availablePurchased < reservedCredits) throw new SandboxCreditError('insufficient_credits');
         await assertGlobalDailySandboxSpendInTx(tx, { ...input, reservedCredits });
         const includedReservedCredits = Math.min(Math.max(availableIncluded, 0), reservedCredits);
+        if (existing) {
+            return await tx.hostedSandboxLease.update({
+                where: { id: existing.id },
+                data: {
+                    provider: input.provider,
+                    resourceTier: input.resourceTier,
+                    reservedCredits,
+                    includedReservedCredits,
+                    fenceToken: randomUUID(),
+                    status: 'reserved',
+                    startedAt: null,
+                    endedAt: null,
+                    createdAt: input.now,
+                    expiresAt: new Date(input.now.getTime() + input.maxLeaseSeconds * 1000),
+                },
+            });
+        }
         return await tx.hostedSandboxLease.create({ data: {
             accountId: input.accountId, managedMachineId: input.managedMachineId,
             provider: input.provider, resourceTier: input.resourceTier,
@@ -165,13 +189,15 @@ async function assertGlobalDailySandboxSpendInTx(tx: Tx, input: Readonly<{
     const leases = await tx.hostedSandboxLease.findMany({ where: { OR: [
         { status: { in: [...activeStatuses] } },
         { status: { in: ['settled', 'hibernated'] }, endedAt: { gt: dayStart }, startedAt: { lt: dayEnd } },
-    ] }, select: { provider: true, resourceTier: true, reservedCredits: true, startedAt: true, endedAt: true } });
+    ] }, select: { provider: true, resourceTier: true, reservedCredits: true, settledCredits: true, startedAt: true, hibernatedAt: true, endedAt: true } });
     for (const lease of leases) {
         const endAt = Math.min((lease.endedAt ?? input.now).getTime(), dayEnd.getTime());
         const seconds = lease.startedAt ? Math.ceil(Math.max(0, endAt
             - Math.max(dayStart.getTime(), lease.startedAt.getTime())) / 1000) : 0;
         const measuredCredits = sandboxCreditsForAwakeSeconds(seconds, lease.resourceTier);
-        const credits = lease.endedAt ? measuredCredits : Math.max(lease.reservedCredits, measuredCredits);
+        const priorTodayCredits = !lease.endedAt && lease.hibernatedAt && lease.hibernatedAt > dayStart
+            ? lease.settledCredits : 0;
+        const credits = (lease.endedAt ? measuredCredits : Math.max(lease.reservedCredits, measuredCredits)) + priorTodayCredits;
         if (credits > 0) projected += cost(lease.provider, credits);
     }
     if (projected > limit) throw new SandboxCreditError('spend_limit_reached');
@@ -215,24 +241,35 @@ export async function settleHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
     if (!lease || lease.fenceToken !== input.fenceToken || !activeStatuses.includes(lease.status as typeof activeStatuses[number]))
         throw new SandboxCreditError('lease_unavailable');
     if (input.status === 'failed' && lease.status !== 'reserved') throw new SandboxCreditError('lease_unavailable');
+    // A failed wake of an already hibernated Machine releases the hold and preserves hibernation.
+    if (input.status === 'failed' && lease.hibernatedAt !== null) {
+        const reverted = await tx.hostedSandboxLease.updateMany({
+            where: { id: lease.id, fenceToken: input.fenceToken, status: 'reserved' },
+            data: { status: 'hibernated', endedAt: lease.hibernatedAt },
+        });
+        if (reverted.count !== 1) throw new SandboxCreditError('lease_unavailable');
+        return await tx.hostedSandboxLease.findUniqueOrThrow({ where: { id: lease.id } });
+    }
     const seconds = lease.startedAt ? Math.ceil(Math.max(0, input.endedAt.getTime() - lease.startedAt.getTime()) / 1000) : 0;
     // A provider resource that never reached a usable sandbox is an operator loss.
-    const settledCredits = input.status === 'failed' ? 0
+    const sessionCredits = input.status === 'failed' ? 0
         : sandboxCreditsForAwakeSeconds(seconds, lease.resourceTier);
     // The operator owns time beyond the authorized hold. Keep it in measured usage
     // without borrowing credits reserved for another lease or purchased later.
-    const debit = Math.min(settledCredits, lease.reservedCredits);
+    const debit = Math.min(sessionCredits, lease.reservedCredits);
     const includedDebit = Math.min(debit, lease.includedReservedCredits);
     const purchasedDebit = debit - includedDebit;
+    const isReopened = lease.settledCredits > 0 || lease.hibernatedAt !== null;
     const changed = await tx.hostedSandboxLease.updateMany({ where: {
         id: lease.id, fenceToken: input.fenceToken, status: lease.status,
-    }, data: { status: input.status, endedAt: input.endedAt, settledCredits,
+    }, data: { status: input.status, endedAt: input.endedAt, settledCredits: lease.settledCredits + sessionCredits,
         ...(input.status === 'hibernated' ? { hibernatedAt: input.endedAt } : {}) } });
     if (changed.count !== 1) throw new SandboxCreditError('lease_unavailable');
-    if (includedDebit > 0) await recordSandboxCreditEntryInTx(tx, { key: `sandbox:lease:${lease.id}:included`,
+    const keyBase = isReopened ? `sandbox:lease:${lease.id}:${lease.fenceToken}` : `sandbox:lease:${lease.id}`;
+    if (includedDebit > 0) await recordSandboxCreditEntryInTx(tx, { key: `${keyBase}:included`,
         accountId: lease.accountId, kind: 'adjustment', bucket: 'included', credits: -includedDebit,
         createdAt: lease.createdAt });
-    if (purchasedDebit > 0) await recordSandboxCreditEntryInTx(tx, { key: `sandbox:lease:${lease.id}:purchased`,
+    if (purchasedDebit > 0) await recordSandboxCreditEntryInTx(tx, { key: `${keyBase}:purchased`,
         accountId: lease.accountId, kind: 'adjustment', bucket: 'purchased', credits: -purchasedDebit,
         createdAt: lease.createdAt });
     return await tx.hostedSandboxLease.findUniqueOrThrow({ where: { id: lease.id } });

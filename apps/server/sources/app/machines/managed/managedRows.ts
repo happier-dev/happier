@@ -11,7 +11,7 @@ import type { ExternalActionAuthorizationRefusalPhase } from '@happier-dev/proto
 import * as z from "zod/mini";
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { ManagedCreationScopeRetentionV1Schema, createManagedMachineV1Schema, RetainedManagedLaunchSnapshotV1Schema, type ManagedMachineV1, type ValidatedLaunchSnapshotV1, type RetainedManagedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedCreationScopeRetentionV1Schema, ManagedHostedLifecycleV1Schema, createManagedMachineV1Schema, RetainedManagedLaunchSnapshotV1Schema, type ManagedMachineV1, type ValidatedLaunchSnapshotV1, type RetainedManagedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedAdmissionComputeInputV1Schema, ManagedAdmissionPresetContentV1Schema, ManagedControllerCurrentnessV1Schema, ManagedControlAdmissionInputV1Schema, isManagedPresetAcquireInputV1, type ManagedControllerCurrentnessV1, type ManagedAdmissionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetLaunchNameOverrideV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { ManagedNativeResourceIdentityCommitmentV1Schema } from '@happier-dev/protocol/machines/managed/nativeResourceIdentityCommitmentV1';
@@ -151,6 +151,7 @@ const StoredManagedAdmissionSchema = z.strictObject({
     resourceBoundSessionEnded: z.optional(z.literal(true)),
     bootstrapInstalled: z.optional(z.literal(true)),
     creationScopeRetention: z.optional(ManagedCreationScopeRetentionV1Schema),
+    hostedLifecycle: z.optional(ManagedHostedLifecycleV1Schema),
     enrollmentAccountId: z.optional(z.string().check(z.minLength(1))),
     /** Signed same-controller equality proof for a sealed preset resource; absent old rows cannot reuse clones. */
     resourceIdentityCommitment: z.optional(ManagedNativeResourceIdentityCommitmentV1Schema),

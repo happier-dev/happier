@@ -1193,3 +1193,130 @@ export function accountTierWhere(tier: string | null, table: ResolvedLimitTable,
     }
     return personal;
 }
+
+export type AccountPlanLapseState =
+    | Readonly<{ lapsed: false; planEndsAt: Date | null }>
+    | Readonly<{ lapsed: true; lapsedAt: Date; reason: 'billing_blocked' | 'plan_expired' }>;
+
+function deriveAccountPlanLapseState(
+    account: Readonly<{
+        plan: string | null;
+        planSource: string | null;
+        planEndsAt: Date | null;
+        planVoiceBillingBlocked: boolean;
+    }>,
+    teams: readonly Readonly<{
+        paidSeats: number;
+        planEndsAt: Date | null;
+        planVoiceBillingBlocked: boolean;
+    }>[],
+    table: LimitTable,
+    now: Date,
+): AccountPlanLapseState {
+    let activeTeamEndsAt: Date | null | undefined;
+    let latestExpiredTeamEndsAt: Date | null = null;
+    for (const team of teams) {
+        if (team.paidSeats <= 0) continue;
+        if (team.planVoiceBillingBlocked) {
+            const lapsedAt = team.planEndsAt && team.planEndsAt.getTime() <= now.getTime() ? team.planEndsAt : now;
+            return { lapsed: true, lapsedAt, reason: 'billing_blocked' };
+        }
+        if (team.planEndsAt === null || team.planEndsAt.getTime() > now.getTime()) {
+            if (activeTeamEndsAt === undefined || team.planEndsAt === null
+                || (activeTeamEndsAt !== null && team.planEndsAt.getTime() > activeTeamEndsAt.getTime())) {
+                activeTeamEndsAt = team.planEndsAt;
+            }
+        } else if (!latestExpiredTeamEndsAt || team.planEndsAt.getTime() > latestExpiredTeamEndsAt.getTime()) {
+            latestExpiredTeamEndsAt = team.planEndsAt;
+        }
+    }
+    if (activeTeamEndsAt !== undefined) {
+        return { lapsed: false, planEndsAt: activeTeamEndsAt };
+    }
+    if (account.planVoiceBillingBlocked) {
+        const lapsedAt = account.planEndsAt && account.planEndsAt.getTime() <= now.getTime() ? account.planEndsAt : now;
+        return { lapsed: true, lapsedAt, reason: 'billing_blocked' };
+    }
+    if (account.plan !== null) {
+        const resolved = resolveAccountPlan({ account, table, now });
+        const expired = resolved.graceEndsAt !== null
+            || resolved.previousGraceEndsAt !== undefined
+            || (account.planEndsAt !== null && account.planEndsAt.getTime() <= now.getTime());
+        if (expired) {
+            return { lapsed: true, lapsedAt: account.planEndsAt ?? now, reason: 'plan_expired' };
+        }
+        return { lapsed: false, planEndsAt: account.planEndsAt };
+    }
+    if (latestExpiredTeamEndsAt !== null) {
+        return { lapsed: true, lapsedAt: latestExpiredTeamEndsAt, reason: 'plan_expired' };
+    }
+    return { lapsed: false, planEndsAt: null };
+}
+
+/** Batch-resolves plan lapse state for a set of Accounts using the canonical plan entitlement rules. */
+export async function readAccountsPlanLapseStateInTx(
+    tx: Pick<Tx, 'account' | 'teamMembership'>,
+    accountIds: readonly string[],
+    env: NodeJS.ProcessEnv,
+    now: Date = new Date(),
+): Promise<ReadonlyMap<string, AccountPlanLapseState>> {
+    const result = new Map<string, AccountPlanLapseState>();
+    const uniqueIds = [...new Set(accountIds)];
+    if (uniqueIds.length === 0) return result;
+    const table = resolveLimitTable(env, now);
+    const accountsById = new Map<string, Readonly<{
+        id: string;
+        plan: string | null;
+        planSource: string | null;
+        planEndsAt: Date | null;
+        planVoiceBillingBlocked: boolean;
+    }>>();
+    const teamsByAccountId = new Map<string, Array<Readonly<{
+        paidSeats: number;
+        planEndsAt: Date | null;
+        planVoiceBillingBlocked: boolean;
+    }>>>();
+    for (const chunk of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+        const [accounts, memberships] = await Promise.all([
+            tx.account.findMany({
+                where: { id: { in: [...chunk] } },
+                select: { id: true, plan: true, planSource: true, planEndsAt: true, planVoiceBillingBlocked: true },
+            }),
+            tx.teamMembership.findMany({
+                where: {
+                    accountId: { in: [...chunk] },
+                    status: 'active',
+                    ...SEATED_TEAM_ROLE_WHERE,
+                    team: { is: { archivedAt: null, paidSeats: { gt: 0 } } },
+                },
+                select: {
+                    accountId: true,
+                    team: { select: { paidSeats: true, planEndsAt: true, planVoiceBillingBlocked: true } },
+                },
+            }),
+        ]);
+        for (const account of accounts) accountsById.set(account.id, account);
+        for (const membership of memberships) {
+            const list = teamsByAccountId.get(membership.accountId) ?? [];
+            list.push(membership.team);
+            teamsByAccountId.set(membership.accountId, list);
+        }
+    }
+    for (const accountId of uniqueIds) {
+        const account = accountsById.get(accountId);
+        if (!account) continue;
+        result.set(accountId, deriveAccountPlanLapseState(account, teamsByAccountId.get(accountId) ?? [], table, now));
+    }
+    return result;
+}
+
+/** Resolves whether one Account's paid plan has lapsed (expired or billing-blocked). */
+export async function readAccountPlanLapseStateInTx(
+    tx: Pick<Tx, 'account' | 'teamMembership'>,
+    accountId: string,
+    env: NodeJS.ProcessEnv,
+    now: Date = new Date(),
+): Promise<AccountPlanLapseState> {
+    const map = await readAccountsPlanLapseStateInTx(tx, [accountId], env, now);
+    return map.get(accountId) ?? { lapsed: false, planEndsAt: null };
+}
