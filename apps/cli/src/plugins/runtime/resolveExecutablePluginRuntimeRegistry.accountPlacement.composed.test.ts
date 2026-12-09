@@ -4,6 +4,7 @@ import { expect, it, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineProtocolArray, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { ChangesResponseSchema } from '@happier-dev/protocol/changes';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliActionPolicySettings';
@@ -40,6 +41,7 @@ it.each([false, true])('retains local Account custody through Machine Actions an
     const requests: string[] = [];
     app.addHook('onRequest', async request => { requests.push(`${request.method} ${request.url}`); });
     const features = registerAccountHomeHttp(app, { accountId, serverId: 'placement-home' });
+    app.get('/v2/changes', async () => ChangesResponseSchema.parse({ changes: [], nextCursor: 0 }));
     const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
         const path = new URL(String(url)).pathname;
         if (path === '/v1/account/encryption/currentness') return Response.json(createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
@@ -95,7 +97,11 @@ it.each([false, true])('retains local Account custody through Machine Actions an
                     },
                     observe() { return { dispose() {} }; },
                 });
-            }` } }, { manifest, files: { 'daemon.mjs': 'export function activate() {}' } }],
+            }` } }, { manifest, files: { 'daemon.mjs': `export function activate(api) {
+                const unexpectedMachineRead = () => { throw new Error('The local fixture does not own the attached Session Machine'); };
+                api.actions.register('read', unexpectedMachineRead);
+                api.actions.register('read-entry', unexpectedMachineRead);
+            }` } }],
         }));
         await runWithServerHttpBaseUrl(origin, () => ensureCliActionPolicySettings(credentials, origin));
         const { controller, registry } = runtime;
