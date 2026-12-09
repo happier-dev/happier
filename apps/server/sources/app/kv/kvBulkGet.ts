@@ -1,4 +1,5 @@
 import { inReadSnapshot } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import * as privacyKit from "privacy-kit";
 
 import { assertPublicGenericKvKey } from "./accountScopedKv";
@@ -26,24 +27,39 @@ export async function kvBulkGet(
         assertPublicGenericKvKey(key);
     }
 
+    if (uniqueKeys.length === 0) {
+        return { values: [] };
+    }
+
+    const keyChunks = portableQueryChunks({
+        values: uniqueKeys,
+        bindingsPerValue: 1,
+        fixedBindings: 3, // Account id and Prisma's LIMIT/OFFSET binds.
+    });
     const results = await inReadSnapshot(
-        tx => tx.userKVStore.findMany({
-            where: {
-                accountId: ctx.uid,
-                key: {
-                    in: uniqueKeys,
-                },
-                value: {
-                    not: null, // Exclude deleted entries
-                },
-            },
-            select: {
-                key: true,
-                value: true,
-                version: true,
-            },
-        }),
-        { singleStatementRead: true },
+        async (tx) => {
+            const rows: Array<{ key: string; value: Uint8Array | null; version: number }> = [];
+            for (const keyChunk of keyChunks) {
+                rows.push(...await tx.userKVStore.findMany({
+                    where: {
+                        accountId: ctx.uid,
+                        key: {
+                            in: [...keyChunk],
+                        },
+                        value: {
+                            not: null, // Exclude deleted entries
+                        },
+                    },
+                    select: {
+                        key: true,
+                        value: true,
+                        version: true,
+                    },
+                }));
+            }
+            return rows;
+        },
+        keyChunks.length <= 1 ? { singleStatementRead: true } : undefined,
     );
 
     return {

@@ -426,14 +426,49 @@ export async function resolveCurrentPluginDeclarationsTx(params: Readonly<{
         normalizedManifest?: unknown }>> = [];
     for (const reuseAdmitted of [false, true]) {
         const requested = [...releaseRefs.values()].filter(ref => Boolean(ref.admittedDeclaration) === reuseAdmitted);
-        for (const refs of portableQueryChunks({ values: requested, bindingsPerValue: 2, fixedBindings: 2 })) {
-            releases.push(...await params.tx.accountPluginRelease.findMany({
-                where: {
-                    accountId: params.accountId,
-                    OR: refs.map((ref) => ({ pluginId: ref.pluginId, version: ref.version })),
-                },
-                select: { pluginId: true, version: true, archiveDigestSha256: true, normalizedManifest: !reuseAdmitted },
-            }));
+        if (requested.length === 0) continue;
+        const requestedKeys = new Set(requested.map(ref => declarationRefKey(ref.pluginId, ref.version)));
+        const uniqueVersions = [...new Set(requested.map(ref => ref.version))];
+        const select = { pluginId: true, version: true, archiveDigestSha256: true, normalizedManifest: !reuseAdmitted } as const;
+        if (uniqueVersions.length <= 100) {
+            const uniquePluginIds = [...new Set(requested.map(ref => ref.pluginId))];
+            for (const pluginIdChunk of portableQueryChunks({
+                values: uniquePluginIds,
+                bindingsPerValue: 1,
+                fixedBindings: 3 + uniqueVersions.length,
+            })) {
+                const found = await params.tx.accountPluginRelease.findMany({
+                    where: {
+                        accountId: params.accountId,
+                        pluginId: pluginIdChunk.length === 1 ? pluginIdChunk[0]! : { in: [...pluginIdChunk] },
+                        version: uniqueVersions.length === 1 ? uniqueVersions[0]! : { in: uniqueVersions },
+                    },
+                    select,
+                });
+                for (const release of found) {
+                    if (requestedKeys.has(declarationRefKey(release.pluginId, release.version))) {
+                        releases.push(release);
+                    }
+                }
+            }
+        } else {
+            for (const refs of portableQueryChunks({ values: requested, bindingsPerValue: 2, fixedBindings: 3 })) {
+                const chunkPluginIds = [...new Set(refs.map(ref => ref.pluginId))];
+                const chunkVersions = [...new Set(refs.map(ref => ref.version))];
+                const found = await params.tx.accountPluginRelease.findMany({
+                    where: {
+                        accountId: params.accountId,
+                        pluginId: chunkPluginIds.length === 1 ? chunkPluginIds[0]! : { in: chunkPluginIds },
+                        version: chunkVersions.length === 1 ? chunkVersions[0]! : { in: chunkVersions },
+                    },
+                    select,
+                });
+                for (const release of found) {
+                    if (requestedKeys.has(declarationRefKey(release.pluginId, release.version))) {
+                        releases.push(release);
+                    }
+                }
+            }
         }
     }
     const releasesByRef = new Map(releases.map((release) => [

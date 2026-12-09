@@ -5,6 +5,7 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 import { matchSessionAccountEncryptionMigrationPostStateInTx, migrateSessionAccountEncryptionInTx } from '@/app/session/sessionWriteService';
 import { projectSessionDisplayV1, sealSessionOwnerDisplayEnvelopeV1, sealSessionSharedDisplayEnvelopeV1,
     sealSessionDataKeyBundleV0 as sealDisplaySessionPayloadV0 } from '@happier-dev/protocol';
@@ -1192,7 +1193,8 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             expect(inventory.presets.at(-1)).toMatchObject({ presetId: rows.at(-1)!.presetId });
             expect(inventory.snapshots[0]).toMatchObject({ managedId: rows[0]!.managedId });
             expect(inventory.snapshots.at(-1)).toMatchObject({ managedId: rows.at(-1)!.managedId });
-            expect(snapshotBatchSizes).toEqual([999, 1]);
+            const maxBatchSize = portableQueryMaxChunkSize({ bindingsPerValue: 1 });
+            expect(snapshotBatchSizes).toEqual([maxBatchSize, rows.length - maxBatchSize]);
         } finally {
             stopObserving();
             await app.close();

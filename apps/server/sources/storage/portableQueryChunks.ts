@@ -1,5 +1,9 @@
-/** SQLite's portable legacy ceiling is the narrowest supported provider boundary. */
-const PORTABLE_SQL_MAX_BOUND_PARAMETERS = 999;
+/**
+ * SQLite's portable legacy ceiling (999) is the narrowest supported provider boundary.
+ * Reserve headroom for Prisma's implicit SQLite LIMIT/OFFSET and fixed filter binds
+ * so chunked queries stay strictly below 999 parameters across all callers.
+ */
+const PORTABLE_SQL_MAX_BOUND_PARAMETERS = 950;
 const PORTABLE_SQL_MAX_COMPOUND_SELECTS = 500;
 
 export function portableQueryMaxChunkSize(params: Readonly<{

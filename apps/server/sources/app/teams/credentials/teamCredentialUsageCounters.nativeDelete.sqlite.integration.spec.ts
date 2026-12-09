@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
+import { portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { deleteNativeUsageHistory } from '@/app/usage/usageWriteService';
 import { refreshTeamCredentialUsageCountersInTx } from './teamCredentialUsageCounters';
@@ -55,7 +56,11 @@ it('deletes a native history larger than a SQLite statement and refreshes its li
         } finally {
             db.$transaction = transaction;
         }
-        expect({ transferredCandidates, deleteWidths }).toEqual({ transferredCandidates: eventCount, deleteWidths: [998, 202] });
+        const maxDeleteWidth = portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 1 });
+        expect({ transferredCandidates, deleteWidths }).toEqual({
+            transferredCandidates: eventCount,
+            deleteWidths: [maxDeleteWidth, eventCount - maxDeleteWidth],
+        });
         const remaining = await db.usageEvent.findMany({ where: { accountId: account.id }, select: { id: true } });
         expect(remaining).toEqual([{ id: runtime.id }]);
     } finally {

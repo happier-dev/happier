@@ -1,4 +1,5 @@
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { QUIET_SESSION_PERSONAL_ATTENTION_V1, resolveSessionPersonalAttentionV1, type SessionPersonalAttentionProjectionV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { projectViewerReadStateV1, type ViewerReadStateV1 } from '@happier-dev/protocol/sessions';
 
@@ -226,19 +227,31 @@ export async function computeAccountActivityBadgeCountsInTx(
     const counts = new Map(ids.map((accountId) => [accountId, 0]));
     if (ids.length === 0) return counts;
 
-    const activeAccounts = await tx.account.findMany({
-        where: { id: { in: ids }, status: "active" },
-        select: { id: true },
-    });
-    const activeAccountIds = activeAccounts.map((account) => account.id);
+    const activeAccountIds: string[] = [];
+    for (const idChunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 3 })) {
+        const activeAccounts = await tx.account.findMany({
+            where: { id: { in: [...idChunk] }, status: "active" },
+            select: { id: true },
+        });
+        for (const account of activeAccounts) activeAccountIds.push(account.id);
+    }
     if (activeAccountIds.length === 0) return counts;
 
     // One batch is one credential context, so its memberships and Team
-    // qualification are read once here instead of once per Account below.
-    const collectiveAccessSnapshots = await resolveSessionCollectiveAccessSnapshotsInTx(tx, {
-        accountIds: activeAccountIds,
-        authentication,
-    });
+    // qualification are read once per portable chunk instead of once per Account below.
+    const collectiveAccessSnapshots = new Map<
+        string,
+        Awaited<ReturnType<typeof resolveSessionCollectiveAccessSnapshotsInTx>> extends ReadonlyMap<string, infer T> ? T : never
+    >();
+    for (const activeIdChunk of portableQueryChunks({ values: activeAccountIds, bindingsPerValue: 1, fixedBindings: 5 })) {
+        const chunkSnapshots = await resolveSessionCollectiveAccessSnapshotsInTx(tx, {
+            accountIds: activeIdChunk,
+            authentication,
+        });
+        for (const [accountId, snapshot] of chunkSnapshots) {
+            collectiveAccessSnapshots.set(accountId, snapshot);
+        }
+    }
     const admissions: SessionPersonalAttentionAccountAdmission[] = [];
     for (const accountId of activeAccountIds) {
         const collectiveAccessSnapshot = collectiveAccessSnapshots.get(accountId);

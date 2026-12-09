@@ -223,9 +223,12 @@ export async function resolveCurrentClaimablePluginMachineMaterializationsTx(par
     let currentTargets: readonly ClaimableMaterializationTarget[];
     if ('targets' in params) {
         const machines = [];
-        for (const chunk of portableQueryChunks({ values: targets, bindingsPerValue: 2, fixedBindings: 2 })) {
-            machines.push(...await params.tx.machine.findMany({ where: { accountId: params.accountId,
-                OR: chunk.map(target => ({ id: target.machineId, installationId: target.machineInstallationId })) }, select: machineSelect }));
+        const uniqueMachineIds = [...new Set(targets.map(target => target.machineId))];
+        for (const chunk of portableQueryChunks({ values: uniqueMachineIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+            machines.push(...await params.tx.machine.findMany({
+                where: { accountId: params.accountId, id: { in: [...chunk] } },
+                select: machineSelect,
+            }));
         }
         const currentInstallations = new Set(machines.filter(machine => isClaimableMachineRowV1(machine,
             params.requiredMachineOperationCapability, params.retainedInstallation)).map(machine => JSON.stringify([machine.id, machine.installationId])));
@@ -238,24 +241,59 @@ export async function resolveCurrentClaimablePluginMachineMaterializationsTx(par
     if (currentTargets.length === 0) return [];
 
     const installationsByMachineId = new Map(currentTargets.map(target => [target.machineId, target.machineInstallationId]));
-    const rows = [];
-    // Account, Home, enabled, trust and Prisma pagination accompany each
-    // exact Machine/plugin pair; transport chunks never limit domain results.
-    for (const chunk of portableQueryChunks({ values: currentTargets, bindingsPerValue: 2,
-        fixedBindings: 6 + (params.version === undefined ? 0 : 1) })) {
+    const rows: StoredMaterializationRow[] = [];
+    if ('targets' in params) {
+        const wildcardMachineIds = new Set<string>();
+        const exactMachinePluginPairs = new Set<string>();
+        for (const target of currentTargets) {
+            if (target.pluginId === undefined) {
+                wildcardMachineIds.add(target.machineId);
+            } else {
+                exactMachinePluginPairs.add(`${target.machineId}\0${target.pluginId}`);
+            }
+        }
+        const uniqueMachineIds = [...new Set(currentTargets.map(target => target.machineId))];
+        const scopedPluginIds = wildcardMachineIds.size === 0
+            ? [...new Set(currentTargets.map(target => target.pluginId!))]
+            : null;
+        const pushedPluginIds = scopedPluginIds !== null && scopedPluginIds.length > 0 && scopedPluginIds.length <= 200
+            ? scopedPluginIds
+            : null;
+        const fixedBindings = 6 + (params.version === undefined ? 0 : 1) + (pushedPluginIds ? pushedPluginIds.length : 0);
+        for (const machineIdChunk of portableQueryChunks({ values: uniqueMachineIds, bindingsPerValue: 1, fixedBindings })) {
+            const fetched = await params.tx.pluginMachineMaterialization.findMany({
+                where: {
+                    accountId: params.accountId,
+                    serverIdentityId: params.serverIdentityId,
+                    machineId: machineIdChunk.length === 1 ? machineIdChunk[0]! : { in: [...machineIdChunk] },
+                    ...(pushedPluginIds === null ? {} : {
+                        pluginId: pushedPluginIds.length === 1 ? pushedPluginIds[0]! : { in: pushedPluginIds },
+                    }),
+                    ...(params.version === undefined ? {} : { version: params.version }),
+                    enabled: true,
+                    trustState: "trusted",
+                },
+                select: storedMaterializationRowSelect,
+            });
+            for (const row of fetched) {
+                if (wildcardMachineIds.has(row.machineId) || exactMachinePluginPairs.has(`${row.machineId}\0${row.pluginId}`)) {
+                    rows.push(row);
+                }
+            }
+        }
+    } else {
         rows.push(...await params.tx.pluginMachineMaterialization.findMany({
-        where: {
-            accountId: params.accountId,
-            serverIdentityId: params.serverIdentityId,
-            ...('targets' in params ? { OR: chunk.map(target => ({ machineId: target.machineId,
-                ...(target.pluginId === undefined ? {} : { pluginId: target.pluginId }) })) }
-                : { machineId: params.machineId, ...(params.pluginId === undefined ? {} : { pluginId: params.pluginId }) }),
-            ...(params.version === undefined ? {} : { version: params.version }),
-            enabled: true,
-            trustState: "trusted",
-        },
-        ...('targets' in params || !params.orderByMaterializationId ? {} : { orderBy: { materializationId: 'asc' } }),
-        select: storedMaterializationRowSelect,
+            where: {
+                accountId: params.accountId,
+                serverIdentityId: params.serverIdentityId,
+                machineId: params.machineId,
+                ...(params.pluginId === undefined ? {} : { pluginId: params.pluginId }),
+                ...(params.version === undefined ? {} : { version: params.version }),
+                enabled: true,
+                trustState: "trusted",
+            },
+            ...(params.orderByMaterializationId ? { orderBy: { materializationId: 'asc' } } : {}),
+            select: storedMaterializationRowSelect,
         }));
     }
     if (rows.length === 0) return [];
@@ -266,16 +304,51 @@ export async function resolveCurrentClaimablePluginMachineMaterializationsTx(par
     )))];
     const intents = await readDeclarationIntentIdentitiesTx(params.tx, params.accountId, nonPortablePluginIds);
     const intentsByPluginId = new Map(intents.map((intent) => [intent.pluginId, intent] as const));
-    const releases = [];
+    const releases: Array<Readonly<{ pluginId: string; version: string; archiveDigestSha256: string; uiSlots: unknown }>> = [];
     const releaseRefs = [...new Map(portableRows.map(row => [`${row.pluginId}\0${row.version}`, row])).values()];
-    for (const refs of portableQueryChunks({ values: releaseRefs, bindingsPerValue: 2, fixedBindings: 2 })) {
-        releases.push(...await params.tx.accountPluginRelease.findMany({
-        where: {
-            accountId: params.accountId,
-            OR: refs.map((row) => ({ pluginId: row.pluginId, version: row.version })),
-        },
-        select: releaseCorrespondenceSelect,
-        }));
+    if (releaseRefs.length > 0) {
+        const requestedReleaseKeys = new Set(releaseRefs.map(row => `${row.pluginId}\0${row.version}`));
+        const uniqueVersions = [...new Set(releaseRefs.map(row => row.version))];
+        if (uniqueVersions.length <= 100) {
+            const uniquePluginIds = [...new Set(releaseRefs.map(row => row.pluginId))];
+            for (const pluginIdChunk of portableQueryChunks({
+                values: uniquePluginIds,
+                bindingsPerValue: 1,
+                fixedBindings: 3 + uniqueVersions.length,
+            })) {
+                const found = await params.tx.accountPluginRelease.findMany({
+                    where: {
+                        accountId: params.accountId,
+                        pluginId: pluginIdChunk.length === 1 ? pluginIdChunk[0]! : { in: [...pluginIdChunk] },
+                        version: uniqueVersions.length === 1 ? uniqueVersions[0]! : { in: uniqueVersions },
+                    },
+                    select: releaseCorrespondenceSelect,
+                });
+                for (const release of found) {
+                    if (requestedReleaseKeys.has(`${release.pluginId}\0${release.version}`)) {
+                        releases.push(release);
+                    }
+                }
+            }
+        } else {
+            for (const refs of portableQueryChunks({ values: releaseRefs, bindingsPerValue: 2, fixedBindings: 3 })) {
+                const chunkPluginIds = [...new Set(refs.map(row => row.pluginId))];
+                const chunkVersions = [...new Set(refs.map(row => row.version))];
+                const found = await params.tx.accountPluginRelease.findMany({
+                    where: {
+                        accountId: params.accountId,
+                        pluginId: chunkPluginIds.length === 1 ? chunkPluginIds[0]! : { in: chunkPluginIds },
+                        version: chunkVersions.length === 1 ? chunkVersions[0]! : { in: chunkVersions },
+                    },
+                    select: releaseCorrespondenceSelect,
+                });
+                for (const release of found) {
+                    if (requestedReleaseKeys.has(`${release.pluginId}\0${release.version}`)) {
+                        releases.push(release);
+                    }
+                }
+            }
+        }
     }
     const releasesByRef = new Map(
         releases.map((release) => [`${release.pluginId}\0${release.version}`, release] as const),

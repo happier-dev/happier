@@ -4,6 +4,7 @@ import { db } from '@/storage/db';
 import { inReadSnapshot } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prismaClientConstruction';
 import { loadUsageEventsForQuery } from './loadUsageEventsForQuery';
 
@@ -64,16 +65,17 @@ describe('loadUsageEventsForQuery SQLite transport', () => {
         const binds: number[] = [];
         onDbClientQuery(client, event => { if (event.query.startsWith('SELECT') && event.query.includes('UsageEvent')) binds.push(JSON.parse(event.params).length); });
         try {
+            const fixedBindings = 6;
+            const idChunkSize = portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings });
             const ids = data.slice(0, 994).map(row => row.id);
             const rows = await loadUsageEventsForQuery(client, account.id, request, ids);
             expect(rows.map(row => row.id)).toEqual(ids);
-            // The first 993 IDs plus four predicates and two pagination operands
-            // fill the measured 999-variable SQLite boundary exactly.
-            expect(binds).toEqual([999, 7]);
+            expect(binds).toEqual([idChunkSize + fixedBindings, (ids.length - idChunkSize) + fixedBindings]);
             binds.length = 0;
-            const selected = await loadUsageEventsForQuery(client, account.id, request, [ids[0]!], days.slice(0, 488));
+            const dayChunkSize = portableQueryMaxChunkSize({ bindingsPerValue: 2, fixedBindings: fixedBindings + 1 });
+            const selected = await loadUsageEventsForQuery(client, account.id, request, [ids[0]!], days.slice(0, dayChunkSize));
             expect(selected.map(row => row.id)).toEqual([ids[0]]);
-            expect(binds).toEqual([983]);
+            expect(binds).toEqual([dayChunkSize * 2 + fixedBindings + 1]);
             binds.length = 0;
             const both = await loadUsageEventsForQuery(client, account.id, request, ids, days);
             expect(both.map(row => row.id)).toEqual(ids);
