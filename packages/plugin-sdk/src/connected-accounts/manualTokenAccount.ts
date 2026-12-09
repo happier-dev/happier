@@ -1,11 +1,15 @@
 /** @moduleRealm any */
 import { isPluginError, PluginError, projectActionFailureCauseV1 } from '../errors.js';
 import type {
-  ConnectedAccountAuthenticationContext, ConnectedAccountAuthCompletionResult,
+  ConnectedAccountAuthenticationContext,
   ConnectedAccountHealthResult, ConnectedAccountPortableReadContext, ConnectedAccountPortableRuntime,
-  ConnectedAccountReadContext, ConnectedAccountRuntime,
-} from './index.js';
+  ConnectedAccountRuntime,
+} from '../connectedAccounts.js';
 import type { HttpRequest } from '../http.js';
+import type {
+  PluginConnectedAccountAuthCompletionResult as ConnectedAccountAuthCompletionResult,
+  PluginConnectedAccountReadContext as ConnectedAccountReadContext,
+} from '../services/connectedAccounts.js';
 
 type ProbeResult = Extract<ConnectedAccountAuthCompletionResult, { status: 'connected' | 'rejected' | 'unavailable' }>;
 type ProbeContext = Pick<ConnectedAccountAuthenticationContext, 'configuration'>;
