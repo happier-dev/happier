@@ -11,6 +11,7 @@ import { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1, CONNECTED_SER
 import type { ActionId } from '@happier-dev/protocol';
 import { createPortableConnectedAccountAuthenticationHttpFixture } from '@/testkit/connectedAccountAuthentication';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveConnectNativeImportIntent } from '@/cli/commands/connect/resolveConnectNativeImportIntent';
 import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliActionPolicySettings';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -517,7 +518,7 @@ it.each(['read', 'submitManual', 'cancel'] as const)('routes native %s by the ad
 
 
 it('routes real bundled native-import declarations before acquiring Account artifacts', async () => {
-    for (const pluginId of ['happier.agent.muse', 'happier.agent.kimi', 'happier.agent.grok', 'happier.agent.cursor', 'happier.agent.codex', 'happier.agent.kiro']) {
+    for (const pluginId of ['happier.agent.muse', 'happier.agent.kimi', 'happier.agent.grok', 'happier.agent.cursor', 'happier.agent.codex', 'happier.agent.kiro', 'happier.review.coderabbit']) {
         const origin = 'http://native-import-placement.test';
         const fixture = await createPortableConnectedAccountAuthenticationHttpFixture(origin, { includeBundledPluginIds: [pluginId] });
         const native = vi.spyOn(machineRpc, 'callExactMachineRpc').mockResolvedValue({ status: 'awaitingManual', attemptId: 'native-import-attempt' });
@@ -531,6 +532,12 @@ it('routes real bundled native-import declarations before acquiring Account arti
                 const service = { pluginId, localId: descriptor.id };
                 const modeId = descriptor.authentication.modes.find(mode => mode.kind === 'manual' && mode.credentialOrigin === 'native_import')!.id;
                 const executor = createCliActionExecutorFromCredentials({ credentials: fixture.credentials, pluginActionExecutionOwner: 'current_process' });
+                if (pluginId === 'happier.review.coderabbit') {
+                    expect(resolveConnectNativeImportIntent(descriptor.authentication.modes, null)).toEqual({ modeId, fields: { source: 'native' } });
+                    expect(await executor.execute('connectedServices.authentication.beginConnect', { service, modeId }, { surface: 'cli', actionRequestId: randomUUID() }))
+                        .toMatchObject({ ok: true, result: { status: 'unavailable', code: 'connected_account_authentication_mode_unavailable' } });
+                    expect(native).not.toHaveBeenCalled();
+                }
                 expect(await executor.execute('connectedServices.authentication.beginConnect', { service, modeId, machineId: 'import-machine' }, { surface: 'cli', actionRequestId: randomUUID() }))
                     .toMatchObject({ ok: true, result: { status: 'awaitingManual', attemptId: 'native-import-attempt' } });
             });

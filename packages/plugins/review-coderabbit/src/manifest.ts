@@ -56,6 +56,11 @@ export const CODERABBIT_PLUGIN = definePlugin({
             checklist: ['CodeRabbit opens a browser on the selected Machine. Complete sign-in there; Happier keeps the login in a private managed home.'] },
           fields: [codeRabbitRegionField],
         }, {
+          id: 'native-import', kind: 'manual', title: 'Import CodeRabbit login',
+          credentialOrigin: 'native_import', browserReachability: 'unreachable', outcomeReconciliation: 'none',
+          secretCredentialKeys: [CODERABBIT_NATIVE_AUTH_CONTENT_KEY],
+          fields: [{ id: 'source', title: 'Source', secret: false, default: 'native', schema: { type: 'string', enum: ['native'] } }],
+        }, {
           id: 'api-key', kind: 'manual', title: 'Agentic API key', apiKey: true,
           outcomeReconciliation: 'none', secretCredentialKeys: [CODERABBIT_NATIVE_AUTH_CONTENT_KEY, 'apiKey'],
           credentialFieldKeys: { apiKey: 'apiKey' },

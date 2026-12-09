@@ -156,6 +156,8 @@ async function storedShapes(): Promise<
     'happier.voice.openai/openai': { 'api-key': { token: fake('openai') } },
     'happier.review.coderabbit/coderabbit-account': {
       'native-login': await codeRabbitLogin(),
+      'native-import': await codeRabbitLogin(),
+      'api-key': { ...await codeRabbitLogin(), apiKey: fake('coderabbit-api'), credentialKind: 'token' },
     },
     'happier.agent.grok/xai': {
       device: await xai({
@@ -221,6 +223,7 @@ async function storedShapes(): Promise<
 const INNER_SECRETS: Readonly<Record<string, string>> = {
   'happier.agent.gemini/gemini-account/service-account': `-----BEGIN PRIVATE KEY-----\n${fake('gemini-private-key')}\n-----END PRIVATE KEY-----\n`,
   'happier.review.coderabbit/coderabbit-account/native-login': fake('coderabbit'),
+  'happier.review.coderabbit/coderabbit-account/native-import': fake('coderabbit'),
 };
 
 /** Every destination a bundled Agent requests from these services; one key or file per request. */

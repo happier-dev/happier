@@ -1,4 +1,5 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { listConnectedAccountSecretCredentialKeysV1 } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
@@ -8,6 +9,78 @@ import { PLUGIN_MANIFEST } from './manifest.js';
 import { activate } from './activate.js';
 
 describe('CodeRabbit vendor-owned manual login and selected native home', () => {
+  it.each(['connected', 'missing', 'vendor-refused', 'tool-unavailable'] as const)(
+    'imports only a usable saved login without writing to the original home (%s)',
+    async scenario => {
+      const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+      const nativeHome = await mkdtemp(join(tmpdir(), 'coderabbit-native-fixture-'));
+      vi.stubEnv('HOME', nativeHome);
+      vi.stubEnv('USERPROFILE', nativeHome);
+      try {
+        const runtime = kit.registration('connectedAccountDescriptors', 'coderabbit-account');
+        const mode = runtime?.authentication.modes['native-import'];
+        expect(mode?.kind).toBe('manual');
+        if (!runtime || mode?.kind !== 'manual') throw new Error('Expected the CodeRabbit native import mode');
+
+        const path = join(nativeHome, '.coderabbit', 'auth.json');
+        const token = 'synthetic-imported-access-token';
+        const auth = JSON.stringify({ accessToken: token, region: 'eu' }) + '\n';
+        if (scenario !== 'missing') {
+          await mkdir(join(nativeHome, '.coderabbit'));
+          await writeFile(path, auth, { mode: 0o600 });
+        }
+        const values = new Map<string, string>();
+        const credentials: ConnectedAccountCredentialStore = {
+          async get(name) { return values.get(name) ?? null; },
+          async set(name, value) { values.set(name, value); },
+          async delete(name) { values.delete(name); },
+        };
+        let probeHome: string | undefined;
+        const context = {
+          signal: new AbortController().signal, attemptCredentials: credentials, credentials,
+          services: { exec: { async run(request: { args?: readonly string[]; env?: Readonly<Record<string, string>> }) {
+            expect(request.args).toEqual(['auth', 'status', '--agent']);
+            expect(request.env?.CODERABBIT_API_KEY).toBe('');
+            probeHome = request.env?.HOME;
+            expect(probeHome).toBeTruthy();
+            expect(probeHome).not.toBe(nativeHome);
+            expect(await readFile(join(probeHome!, '.coderabbit', 'auth.json'), 'utf8')).toBe(auth);
+            if (scenario === 'tool-unavailable') return {
+              termination: { observed: { kind: 'failed', diagnostic: { code: 'system_tool_unavailable', severity: 'error', message: 'Fixture tool is unavailable.' } } },
+            };
+            return { termination: { observed: { kind: 'exit', exitCode: 0 } },
+              stdout: new TextEncoder().encode(JSON.stringify({
+                type: 'status', phase: 'auth', authenticated: scenario === 'connected',
+              })) };
+          } } },
+        } as unknown as ConnectedAccountAuthenticationContext & ConnectedAccountReadContext;
+        const result = await mode.complete({ fields: { source: 'native' } }, context);
+        if (scenario === 'missing') {
+          expect(probeHome).toBeUndefined();
+        } else {
+          expect(await readFile(path, 'utf8')).toBe(auth);
+          await expect(readFile(join(probeHome!, '.coderabbit', 'auth.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+        }
+        if (scenario !== 'connected') {
+          expect(result).toMatchObject({ status: 'unavailable', diagnostic: {
+            code: scenario === 'tool-unavailable' ? 'system_tool_unavailable' : 'coderabbit_native_credentials_unavailable',
+          } });
+          expect(values.size).toBe(0);
+          return;
+        }
+        expect(result).toMatchObject({ status: 'connected', credentialKind: 'oauth' });
+        const materialized = await runtime.materialize({ kind: 'files', fileIds: ['.coderabbit/auth.json'] }, context);
+        expect(materialized).toEqual({ kind: 'files',
+          files: { '.coderabbit/auth.json': Buffer.from(auth) }, secretValues: [auth, token] });
+        expect(JSON.stringify(result)).not.toContain(token);
+      } finally {
+        vi.unstubAllEnvs();
+        await rm(nativeHome, { recursive: true, force: true });
+        await kit.dispose();
+      }
+    },
+  );
+
   it('admits a Saved Secret for the Agentic API key mode', () => {
     const service = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.find(candidate => candidate.id === 'coderabbit-account');
     const mode = service?.authentication?.modes.find(candidate => candidate.id === 'api-key');
