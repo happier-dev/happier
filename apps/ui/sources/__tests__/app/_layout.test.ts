@@ -779,6 +779,9 @@ describe('RootLayout activity surfaces', () => {
         platformState.os = 'ios';
 
         const screen = await renderScreen(React.createElement(RootLayout));
+        await act(async () => {
+            await vi.dynamicImportSettled();
+        });
         await flushHookEffects();
 
         expect(screen.findAllByType('ActivitySurfacesRuntime')).toHaveLength(1);
