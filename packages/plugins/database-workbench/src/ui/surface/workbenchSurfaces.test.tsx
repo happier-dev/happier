@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
     DATABASE_ACCESS_READ_ACTION_ID_V1,
     DATABASE_ACCESS_SET_ACTION_ID_V1,
+    DATABASE_CELL_READ_ACTION_ID_V1,
     DATABASE_DESCRIBE_ACTION_ID_V1,
     DATABASE_RELATIONS_LIST_ACTION_ID_V1,
     DATABASE_ROWS_READ_ACTION_ID_V1,
@@ -3354,7 +3355,7 @@ describe('Database workbench surfaces', () => {
       expect(replacePageLocation).toHaveBeenCalledWith(expect.objectContaining({ subPath: 'data/public/customers' }));
     } finally { await fixture.dispose(); }
   });
-  it('edits a long text value whole in a growing field and stages it on leaving (lab dbBrowse/longValue)', async () => {
+  it.each(['text', 'null'] as const)('edits long text and leaves unchanged NULL unstaged (original: %s)', async (original) => {
     const writable = { ...descriptor, access: { canRead: true, canWrite: true } };
     const note = 'Includes 3 add-on seats for the design team (Mara, Jon, Ana) as discussed';
     const daemon = daemonAnswers([writable], true);
@@ -3373,7 +3374,8 @@ describe('Database workbench surfaces', () => {
             { name: 'status', nativeType: 'invoice_status', semanticType: 'text', nullable: false },
           ],
           rows: [{ identity: { key: [{ column: 'id', value: { type: 'integer', value: '48212' } }] }, cells: [
-            { type: 'integer', value: '48212' }, { type: 'text', value: 'INV-2026-04812' }, { type: 'text', value: note },
+            { type: 'integer', value: '48212' }, { type: 'text', value: 'INV-2026-04812' },
+            original === 'null' ? { type: 'null' } : { type: 'text', value: note },
           ] }],
           estimate: '48210', completeness: { complete: true },
         } });
@@ -3383,6 +3385,24 @@ describe('Database workbench surfaces', () => {
       await settle(20);
       await act(async () => { await fixture.press(await fixture.getByRole('button', { name: '48212' })); });
       await settle(20);
+      if (original === 'null') {
+        const field = document.querySelector<HTMLInputElement>('input[aria-label="status"]');
+        expect(field?.value).toBe('');
+        await act(async () => {
+          field!.focus();
+          field!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter', code: 'Enter' }));
+        });
+        expect(await fixture.queryByRole('button', { name: 'Review' })).toBeUndefined();
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Paid');
+          field!.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await act(async () => {
+          field!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter', code: 'Enter' }));
+        });
+        expect(await fixture.findByRole('button', { name: 'Review' })).toBeTruthy();
+        return;
+      }
       const field = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="status"]');
       expect(field?.value).toBe(note);
       expect(await fixture.queryByRole('button', { name: 'Review' })).toBeUndefined();
@@ -4501,8 +4521,12 @@ describe('Database workbench surfaces', () => {
       await fixture.dispose();
     }
   });
-  it('opens a compact row without rendering its partial payload in the row summary', async () => {
+  it.each([false, true])('opens a compact partial row and reads its full value only with an identity (%s)', async identified => {
     const payload = 'x'.repeat(1_000);
+    const key = [{ column: 'id', value: { type: 'integer', value: '48212' } }];
+    const readCell = vi.fn(async () => projectNativeJsonValueForTransport({
+      ok: true, operation: 'cell.read', value: { type: 'text', value: `${payload}!` }, completeness: { complete: true },
+    }));
     const execute = daemonAnswers([descriptor]);
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'partial-row', mountNonce: 'partial-row' },
@@ -4517,6 +4541,10 @@ describe('Database workbench surfaces', () => {
       handlers: {
         ...connectionResourceHandlers(),
         async executeAction(request) {
+          if (request.action === databaseActionLocalIdV1(DATABASE_CELL_READ_ACTION_ID_V1)) {
+            expect(request.input).toMatchObject({ key, column: 'status' });
+            return readCell();
+          }
           if (request.action !== databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) return execute(request);
           return projectNativeJsonValueForTransport({
             ok: true,
@@ -4527,7 +4555,7 @@ describe('Database workbench surfaces', () => {
                 { name: 'number', nativeType: 'text', semanticType: 'text', nullable: false },
                 { name: 'status', nativeType: 'text', semanticType: 'text', nullable: false },
               ],
-              rows: [{ cells: [
+              rows: [{ ...(identified ? { identity: { key } } : {}), cells: [
                 { type: 'integer', value: '48212' },
                 { type: 'text', value: 'INV-2026-04812' },
                 { type: 'partial', valueType: 'text', value: payload, encoding: 'utf8',
@@ -4542,9 +4570,11 @@ describe('Database workbench surfaces', () => {
     try {
       const row = await fixture.findByRole('button', { name: '48212' });
       expect(document.body.textContent).not.toContain(payload);
+      expect(readCell).not.toHaveBeenCalled();
       expect(await fixture.getByText('INV-2026-04812')).toBeTruthy();
       await fixture.press(row);
-      await vi.waitFor(async () => expect(await fixture.getByText(`${payload}…`)).toBeTruthy());
+      await vi.waitFor(async () => expect(await fixture.getByText(identified ? `${payload}!` : `${payload}…`)).toBeTruthy());
+      expect(readCell).toHaveBeenCalledTimes(identified ? 1 : 0);
     } finally { await fixture.dispose(); }
   });
   it('says above an unkeyed table\u2019s rows that they cannot be changed and names an open row by its first value (lab dbBrowse/noPk)', async () => {

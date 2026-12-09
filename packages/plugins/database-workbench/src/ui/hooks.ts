@@ -203,7 +203,7 @@ export function useRelationPage(location: WorkbenchLocation) {
         accessReason,
         environmentAccess: access.environmentTarget !== null,
         status: projectWorkbenchStatus(snapshot, snapshot.data?.rows.length === 0), error: snapshot.error,
-        cellValue: snapshot.data?.cellValue, inspectJson: snapshot.data?.inspectJson, foreignKey: snapshot.data?.foreignKey,
+        cellValue: snapshot.data?.cellValue, inspectCell: snapshot.data?.inspectCell, foreignKey: snapshot.data?.foreignKey,
         exportInput: snapshot.data?.exportInput, refresh: () => resource.invalidate() }), [snapshot, resource, location, denied, accessReason, access.environmentTarget]);
 }
 export function useStructure(relation: DatabaseRelationV1) {

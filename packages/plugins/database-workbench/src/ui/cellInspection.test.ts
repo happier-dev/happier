@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { inspectJsonCell } from './cellInspection.js';
+import { inspectCell, inspectJsonCell } from './cellInspection.js';
 it('loads a JSON value through existing cell continuation ranges and formats without rounding numeric tokens', async () => {
     const calls: unknown[] = [];
     const result = await inspectJsonCell({ type: 'partial', valueType: 'json', value: '{', encoding: 'utf8', range: { offset: 0, length: 1, unit: 'utf8_bytes', total: 25 } }, async range => {
@@ -42,4 +42,20 @@ it('assembles contiguous cell continuation slices and does not read an already c
     expect(result).toMatchObject({ status: 'complete', value: '[1,2]' });
     expect(reads).toEqual([0, 1]);
     expect(await inspectJsonCell({ type: 'json', value: '[]' }, async () => { throw new Error('Complete cells need zero reads'); })).toEqual({ status: 'complete', value: '[]', formatted: '[]' });
+});
+
+it('assembles padded binary slices into one full base64 value', async () => {
+    const first = { type: 'partial', valueType: 'binary', encoding: 'base64', value: 'YQ==',
+        range: { offset: 0, length: 1, total: 2, unit: 'bytes' } } as const;
+    const second = { ...first, value: 'Yg==', range: { ...first.range, offset: 1 } };
+    const result = await inspectCell(first, async range => range.offset === 0
+        ? { value: first, completeness: { complete: false, reason: 'response_envelope', continuation: {
+            kind: 'cell', range: second.range, input: {
+                target: { kind: 'connection', ownerAccountId: 'a', connectionId: 'connection' },
+                relation: { schema: 'public', name: 'items' }, column: 'bytes',
+                key: [{ column: 'id', value: { type: 'integer', value: '1' } }],
+            },
+        } } }
+        : { value: second, completeness: { complete: false, reason: 'page' } });
+    expect(result).toEqual({ status: 'complete', value: 'YWI=', formatted: 'YWI=' });
 });

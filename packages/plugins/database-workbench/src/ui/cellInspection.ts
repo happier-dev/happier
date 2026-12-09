@@ -1,4 +1,5 @@
 import type { DatabaseCellResultV1, DatabaseCellV1, DatabaseValueRangeV1 } from '@happier-dev/plugin-sdk/database';
+import { decodeBase64, encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 
 export type JsonCellInspection =
     | Readonly<{ status: 'complete'; value: string; formatted: string }>
@@ -46,27 +47,47 @@ function formatJson(value: string): string | undefined {
 
 /** Detail-only demand follows the existing cell range/continuation owner; no independent cap. */
 export async function inspectJsonCell(cell: DatabaseCellV1, read: (range: DatabaseValueRangeV1) => Promise<DatabaseCellResultV1>): Promise<JsonCellInspection> {
+    if (cell.type !== 'json' && (cell.type !== 'partial' || cell.valueType !== 'json')) return { status: 'unavailable', reason: 'not_json' };
+    return inspectCell(cell, read);
+}
+
+export async function inspectCell(cell: DatabaseCellV1, read: (range: DatabaseValueRangeV1) => Promise<DatabaseCellResultV1>): Promise<JsonCellInspection> {
+    const type = cell.type === 'partial' ? cell.valueType : cell.type;
     let value: string | undefined;
-    if (cell.type === 'json') value = cell.value;
-    else if (cell.type !== 'partial' || cell.valueType !== 'json') return { status: 'unavailable', reason: 'not_json' };
-    else {
-        let result = await read({ offset: 0, length: cell.range.total ?? cell.range.length, unit: 'utf8_bytes', ...(cell.range.total === undefined ? {} : { total: cell.range.total }) });
-        let text = '';
+    if (cell.type === 'json' || cell.type === 'text' || cell.type === 'binary') value = cell.value;
+    else if (cell.type === 'partial') {
+        let result = await read({ ...cell.range, offset: 0, length: cell.range.total ?? cell.range.length });
+        const parts: string[] = [];
         let offset = 0;
-        while (result.value.type === 'partial' && result.value.valueType === 'json') {
+        while (result.value.type === 'partial' && result.value.valueType === type) {
             const part = result.value;
             if (part.range.offset !== offset || part.range.length === 0) return { status: 'incomplete', result };
-            text += part.value;
+            parts.push(part.value);
             offset += part.range.length;
-            if (part.range.total !== undefined && offset === part.range.total) { value = text; break; }
+            if (part.range.total !== undefined && offset === part.range.total) {
+                if (type !== 'binary') value = parts.join('');
+                else {
+                    // Base64 chunks can end in padding. Join the decoded bytes before encoding for display.
+                    const bytes = new Uint8Array(offset);
+                    let start = 0;
+                    for (const encoded of parts) {
+                        const chunk = decodeBase64(encoded);
+                        bytes.set(chunk, start);
+                        start += chunk.length;
+                    }
+                    value = encodeBase64(bytes);
+                }
+                break;
+            }
             const continuation = !result.completeness.complete ? result.completeness.continuation : undefined;
             if (continuation?.kind !== 'cell') return { status: 'incomplete', result };
             result = await read(continuation.range);
         }
-        if (result.value.type === 'json' && result.completeness.complete) value = result.value.value;
+        if ((result.value.type === 'json' || result.value.type === 'text' || result.value.type === 'binary')
+            && result.value.type === type && result.completeness.complete) value = result.value.value;
         else if (value === undefined) return { status: 'incomplete', result };
     }
     if (value === undefined) return { status: 'unavailable', reason: 'not_json' };
-    const formatted = formatJson(value);
+    const formatted = type === 'json' ? formatJson(value) : value;
     return formatted === undefined ? { status: 'unavailable', reason: 'invalid_json' } : { status: 'complete', value, formatted };
 }

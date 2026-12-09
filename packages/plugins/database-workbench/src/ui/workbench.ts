@@ -16,7 +16,7 @@ import type {
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
 import { workbenchTargetKey } from '../targetIdentity.js';
-import { inspectJsonCell } from './cellInspection.js';
+import { inspectCell } from './cellInspection.js';
 import { createConsoleState } from './consoleState.js';
 import { createConsole, type WorkbenchConsole } from './console.js';
 import type { DatabaseCompletionMetadata } from './completions.js';
@@ -377,12 +377,12 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
                     capabilities: { edit: available, insert: available, delete: available,
                         ...(capability?.available === false ? { reason: capability.reason } : {}) },
                     cellValue: readCell,
-                    inspectJson(rowKey: string, column: string) {
+                    inspectCell(rowKey: string, column: string) {
                         const row = rowsByKey.get(rowKey);
                         const columnIndex = columnIndexByName.get(column);
                         const cell = row && columnIndex !== undefined ? row.cells[columnIndex] : undefined;
                         if (!cell) throw new Error('Select a loaded cell first');
-                        return inspectJsonCell(cell, range => readCell(rowKey, column, range));
+                        return inspectCell(cell, range => readCell(rowKey, column, range));
                     } };
                 async function readCell(rowKey: string, column: string, range: Parameters<import('./models.js').WorkbenchCellRead>[2]): Promise<DatabaseCellResultV1> {
                     const row = rowsByKey.get(rowKey);

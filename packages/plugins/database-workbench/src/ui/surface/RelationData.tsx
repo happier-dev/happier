@@ -232,6 +232,7 @@ function RowDetail(
             column={column}
             cell={props.row.cells[index]}
             editable={props.editable && identity !== undefined}
+            hasIdentity={identity !== undefined}
             editRequest={props.editCell?.rowKey === props.row.rowKey &&
               (props.editCell.columnKey ?? props.columns[0]?.name) === column.name ? props.editCell : null}
             rowKey={props.row.rowKey}
@@ -279,39 +280,40 @@ function RowDetail(
 type ForeignKey = NonNullable<PageColumn['foreignKey']>;
 /** What the row pane can do with a loaded value: the page's own producers (D27 #3, #7). */
 type ValueTools = Readonly<{
-  inspectJson: (rowKey: string, column: string) => Promise<JsonCellInspection>;
+  inspectCell: (rowKey: string, column: string) => Promise<CellInspection>;
   openReference: (rowKey: string, constraintName: string) => void;
   /** The rows of another table that point at this row (D41): opened through the same location and Back. */
   openIncoming: (rowKey: string, reference: DatabaseIncomingForeignKeyV1) => void;
 }>;
-type JsonCellInspection = Awaited<ReturnType<NonNullable<ReturnType<typeof useRelationPage>['inspectJson']>>>;
+type CellInspection = Awaited<ReturnType<NonNullable<ReturnType<typeof useRelationPage>['inspectCell']>>>;
 
 /**
- * A JSON value, shown once and formatted: the pane reads the whole value as it opens (a value the database cut is read
- * to its end first) and shows the loaded text in the same block until then (D27 #7).
+ * The selected row reads a truncated value to its end and shows the loaded preview until then.
  */
-function JsonValue(
-  props: Readonly<{ rowKey: string; column: string; loaded: string; tools: ValueTools; translate: PluginTranslate }>,
+function InspectedValue(
+  props: Readonly<{ rowKey: string; column: string; loaded: string; tools: ValueTools; translate: PluginTranslate; json: boolean }>,
 ) {
-  const { inspectJson } = props.tools;
-  const [shown, setShown] = React.useState<JsonCellInspection | null>(null);
+  const { inspectCell } = props.tools;
+  const [shown, setShown] = React.useState<CellInspection | null>(null);
   React.useEffect(() => {
     let live = true;
-    inspectJson(props.rowKey, props.column).then(
+    inspectCell(props.rowKey, props.column).then(
       (result) => { if (live) setShown(result); },
       () => { if (live) setShown({ status: 'unavailable', reason: 'not_json' }); },
     );
     return () => { live = false; };
-  }, [inspectJson, props.rowKey, props.column]);
+  }, [inspectCell, props.rowKey, props.column]);
   const note = shown === null || shown.status === 'complete' ? null
-    : shown.status === 'incomplete'
-      ? props.translate('plugins.database.row.jsonIncomplete', 'The whole value couldn’t be read, so it isn’t formatted.')
-      : props.translate('plugins.database.row.jsonInvalid', 'This value isn’t valid JSON.');
+    : shown.status === 'unavailable' && shown.reason === 'invalid_json'
+      ? props.translate('plugins.database.row.jsonInvalid', 'This value isn’t valid JSON.')
+      : props.json
+        ? props.translate('plugins.database.row.jsonIncomplete', 'The whole value couldn’t be read, so it isn’t formatted.')
+        : props.translate('plugins.database.row.valueIncomplete', 'The whole value couldn’t be read.');
   return (
     <Stack gap="xsmall">
       <CodeBlock
         code={shown?.status === 'complete' ? shown.formatted : props.loaded}
-        language="json"
+        {...(props.json ? { language: 'json' } : {})}
         copyLabel={props.translate('plugins.database.row.copyValue', 'Copy value')}
       />
       {note ? <Text tone="secondary" variant="meta" value={note} /> : null}
@@ -403,6 +405,7 @@ function RowField(
     column: PageColumn;
     cell: DatabaseCellV1 | undefined;
     editable: boolean;
+    hasIdentity: boolean;
     editRequest: CollectionTableCell | null;
     rowKey: string;
     onStage: (column: string, value: DatabaseValueV1 | null) => void;
@@ -425,7 +428,7 @@ function RowField(
   const original = props.cell?.type === 'text' ? props.cell.value : '';
   const [value, setValue] = React.useState(original);
   const stage = (next: string) =>
-    props.onStage(props.column.name, next === original && props.cell?.type !== 'null' ? null : { type: 'text', value: next });
+    props.onStage(props.column.name, next === original ? null : { type: 'text', value: next });
   // The name leads; its type (and whether it is the key, or where it points) is the quiet line under it, the value
   // stands beside it or, when long, beneath (lab dbBrowse/longValue).
   const reference = props.foreignKey && props.cell?.type !== 'null' ? props.foreignKey : undefined;
@@ -438,6 +441,10 @@ function RowField(
   const long = text.length > INLINE_VALUE_MAX_CHARACTERS || text.includes('\n');
   if (!textual || props.column.primaryKey) {
     const json = props.column.kind === 'json' && props.cell?.type !== 'null';
+    const partial = props.cell?.type === 'partial';
+    const inspect = partial ? props.hasIdentity : json;
+    const inspectedValue = inspect ? <InspectedValue rowKey={props.rowKey} column={props.column.name}
+      loaded={text} tools={props.tools} translate={props.translate} json={json} /> : null;
     if (reference) {
       return (
         <Item
@@ -460,12 +467,12 @@ function RowField(
               </Row>
             </Button>
           }
-        />
+        >{partial ? inspectedValue : null}</Item>
       );
     }
     // One rule places a value: beside its name while it is short, otherwise beneath, with the type kept under the
     // name. The row never measures its way into a third order (name, value, type).
-    const beneath = json || long;
+    const beneath = json || long || inspect;
     if (beneath) {
       return (
         <Item
@@ -477,9 +484,7 @@ function RowField(
             detail: props.translate('plugins.database.row.characters', '{count} characters', { count: String(text.length) }),
           } : {})}
           accessoryBelow
-          accessory={json ? (
-            <JsonValue rowKey={props.rowKey} column={props.column.name} loaded={text} tools={props.tools} translate={props.translate} />
-          ) : <Text value={text} />}
+          accessory={inspectedValue ?? <Text value={text} />}
         />
       );
     }
@@ -606,9 +611,9 @@ export function RelationData(
   const anatomy = useGridAnatomy<PageRow, PageColumn>(page.columns, translate, renderCell, true,
     { rows: page.rows, uniqueColumns: page.uniqueColumns ?? NO_UNIQUE }, 'database-data-row');
   const tools = React.useMemo<ValueTools>(() => ({
-    inspectJson: async (rowKey, column) => {
-      if (!page.inspectJson) throw new Error('Rows are not loaded');
-      return page.inspectJson(rowKey, column);
+    inspectCell: async (rowKey, column) => {
+      if (!page.inspectCell) throw new Error('Rows are not loaded');
+      return page.inspectCell(rowKey, column);
     },
     openReference: (rowKey, constraintName) => {
       const target = page.foreignKey?.(rowKey, constraintName);
