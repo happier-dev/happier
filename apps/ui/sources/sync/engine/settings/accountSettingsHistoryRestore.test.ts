@@ -9,6 +9,7 @@ import { Encryption } from '@/sync/encryption/encryption';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { createDefaultCollectionSpaceV1, reduceCollectionSpacesV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
 import { settingsParse } from '@/sync/domains/settings/settings';
+import { HAPPIER_REPLAY_MIN_SEED_CHARS } from '@happier-dev/protocol/sessions/replaySeedBudget';
 import {
     ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION} from '@happier-dev/protocol/account/settings/accountSettings';
 import {
@@ -735,7 +736,7 @@ describe('classification-aware account settings history restore', () => {
         const origins = { 'acme.plugin': { serverIdentityId: 'srv_home', materializationRef: {
             machineId: 'machine-one', materializationId: 'materialization-one', pluginId: 'acme.plugin',
         } } };
-        const history = { sessionReplayMaxSeedChars: 1024, machineAdministrationSelectionsV1: {
+        const history = { sessionReplayMaxSeedChars: HAPPIER_REPLAY_MIN_SEED_CHARS - 1, machineAdministrationSelectionsV1: {
             v: 1, targetsByKey: { agents: { serverIdentityId: 'srv_home', machineId: 'machine-one' } },
             pluginExecutionOriginsByPluginId: origins,
         } };

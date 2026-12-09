@@ -662,7 +662,8 @@ describe('settings', () => {
         it.each([
             [{}, 'default'],
             [{ voiceSettingsV1: { providers: { local_conversation: { schemaVersion: 1, config: { agent: {} } } } } }, 'default'],
-            [{ voice: { adapters: { local_conversation: { agent: {} } } } }, 'default'],
+            // Released 0.2 Voice Agents defaulted to read-only (f5d18447478).
+            [{ voice: { adapters: { local_conversation: { agent: {} } } } }, 'read-only'],
             [{ voiceSettingsV1: { providers: { local_conversation: { schemaVersion: 1, config: { agent: { permissionIntent: 'read-only' } } } } } }, 'read-only'],
             [{ voice: { adapters: { local_conversation: { agent: { permissionPolicy: 'read_only' } } } } }, 'read-only'],
         ] as const)('projects implicit Voice permissions and preserves saved choices through reload (%j)', (input, permissionIntent) => {
@@ -1281,8 +1282,8 @@ describe('settings', () => {
                 v: 1,
                 pushEnabled: true,
                 ready: true,
-                readyIncludeMessageText: true,
-                requestIncludeMessageText: true,
+                readyIncludeMessageText: false,
+                requestIncludeMessageText: false,
                 foregroundBehavior: 'full',
                 permissionRequest: true,
                 userActionRequest: true,

@@ -27,7 +27,8 @@ import { openAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catal
 import { openRemoteHostCatalogContentV1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
 import { openNotificationChannelCatalogContentV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { DEFAULT_NOTIFICATION_CHANNEL_TOPICS_V1 } from '@happier-dev/protocol/account/settings/notificationChannels';
-import { openConnectedPresentationContentV1, openConnectedAcknowledgementsContentV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
+import { CONNECTED_PRESENTATION_SOURCE_ROOTS_V1, CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1,
+  openConnectedPresentationContentV1, openConnectedAcknowledgementsContentV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { connectedAccountCatalogCipherKindV1, openConnectedAccountCatalogContentV1,
   type ConnectedAccountCatalogRecordV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 
@@ -213,12 +214,13 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
     assertObject(opened.value, 'opened settings');
     const sourceRoots = ['promptStacksV1', 'promptFoldersV1', 'promptInvocationsV1', 'promptExternalLinksV1',
       'promptRegistrySourcesV1', 'contextSelectionsV1', 'rolesV1', 'executionRunsGuidanceEntries', 'executionRunsGuidanceEnabled', 'providerSettingsV1',
-      'remoteHostsV1', 'notificationChannelsV1', 'connectedServicesProfileLabelByKey', 'connectedServicesCollapsedItemKeysV1',
-      'connectedServicesDefaultAuthPoolAdoptionDismissedByKey', 'dismissedCLIWarnings'];
+      'remoteHostsV1', 'notificationChannelsV1', ...CONNECTED_PRESENTATION_SOURCE_ROOTS_V1,
+      ...CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1];
     for (const root of sourceRoots) {
       expect(Object.hasOwn(opened.value, root), root).toBe(Object.hasOwn(rawSettings, root));
       if (Object.hasOwn(source, root)) expect(opened.value[root]).toEqual(source[root]);
     }
+    expect(opened.value).not.toHaveProperty('connectedServicesCollapsedItemKeysV1');
     expect(opened.value.preferredLanguage).toEqual(parsedSettings.preferredLanguage);
     expect(request.expectedSettingsVersion).toBe(11);
   });

@@ -5,7 +5,8 @@ import { buildConnectedServiceCredentialRecord } from '@happier-dev/protocol/con
 import { deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { openRemoteHostCatalogContentV1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
 import { openNotificationChannelCatalogContentV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
-import { openConnectedPresentationContentV1, openConnectedAcknowledgementsContentV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
+import { CONNECTED_PRESENTATION_SOURCE_ROOTS_V1, CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1,
+  openConnectedPresentationContentV1, openConnectedAcknowledgementsContentV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { deriveSettingsSecretsKeyV1, encryptSecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { openConnectedServiceCredentialCiphertext, sealConnectedServiceCredentialCiphertext } from '@happier-dev/protocol/connect/connectedServiceCipher';
 import { SessionDraftDocumentV2Schema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
@@ -179,12 +180,13 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
     assertObject(request.settingsContent.v, 'plain settings');
     const sourceRoots = ['promptStacksV1', 'promptFoldersV1', 'promptInvocationsV1', 'promptExternalLinksV1',
       'promptRegistrySourcesV1', 'contextSelectionsV1', 'rolesV1', 'executionRunsGuidanceEntries', 'executionRunsGuidanceEnabled', 'providerSettingsV1',
-      'remoteHostsV1', 'notificationChannelsV1', 'connectedServicesProfileLabelByKey', 'connectedServicesCollapsedItemKeysV1',
-      'connectedServicesDefaultAuthPoolAdoptionDismissedByKey', 'dismissedCLIWarnings'];
+      'remoteHostsV1', 'notificationChannelsV1', ...CONNECTED_PRESENTATION_SOURCE_ROOTS_V1,
+      ...CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1];
     for (const root of sourceRoots) {
       expect(Object.hasOwn(request.settingsContent.v, root), root).toBe(Object.hasOwn(rawSettings, root));
       if (Object.hasOwn(source, root)) expect(request.settingsContent.v[root]).toEqual(source[root]);
     }
+    expect(request.settingsContent.v).not.toHaveProperty('connectedServicesCollapsedItemKeysV1');
     expect(request.settingsContent.v.preferredLanguage).toEqual(parsedSettings.preferredLanguage);
     expect(request.expectedSettingsVersion).toBe(11);
   });
