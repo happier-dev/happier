@@ -10,9 +10,10 @@ import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/m
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
+import { auth } from '@/app/auth/auth';
 import { resolveServerFeaturesForGating } from '@/app/features/catalog/serverFeatureGate';
 import { mintWorkspaceSyncSeedCarrier } from '@/app/machines/peer/mediation/mintWorkspaceSyncSeedCarrier';
-import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { db } from '@/storage/db';
 import { registerPeerMediationGrantRoutes } from './registerPeerMediationGrantRoutes';
 import { ApiClient } from '../../../../../../../../cli/src/api/api';
@@ -127,7 +128,10 @@ describe('Home route issuance consumed by the production workspace carrier', () 
         try {
             if (!runtime.available) throw runtime.reason === 'startup_failed' ? runtime.error : new Error(runtime.message);
             const origin = await home.listen({ host: '127.0.0.1', port: 0 });
-            const token = await createAccountTokenForTests(account.id, { kind: 'terminal', authority: 'account_automation' });
+            const token = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
+            const signInId = (await auth.verifyToken(token))?.signIn?.id;
+            if (!signInId) throw new Error('Missing test Machine sign-in');
+            await db.machine.update({ where: { id: source.id }, data: { signInId } });
             const api = await ApiClient.create({ token, encryption: null });
             const roots = resolveServerFeaturesForGating(harness.envBase).capabilities.machines.peerMediation.grantSigningKeys;
             expect(roots).toHaveLength(1);
@@ -182,9 +186,9 @@ describe('Home route issuance consumed by the production workspace carrier', () 
                 } } });
                 await expect(openRequestedTunnel()).rejects.toMatchObject({ code: 'peer_unavailable',
                     reasonCode: 'machine_iroh_endpoint_mismatch' });
-                await db.machine.update({ where: { id: source.id }, data: { revokedAt: new Date() } });
-                await expect(openRequestedTunnel()).rejects.toMatchObject({ code: 'peer_unavailable',
-                    reasonCode: 'machine_unavailable' });
+                await db.machine.update({ where: { id: target.id }, data: { revokedAt: new Date() } });
+                await expect(api.mintPeerMediationRouteGrant(mintedRequests.at(-1))).rejects.toMatchObject({ code: 'peer_unavailable',
+                    reasonCode: sharedTarget ? 'access_denied' : 'machine_unavailable' });
                 expect(nativeDials).toBe(1);
             });
         } finally {

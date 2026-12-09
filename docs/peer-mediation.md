@@ -617,6 +617,12 @@ clock, using Protocol's signed Account Directory assertion skew budget.
 Grant expiry and signing-root expiry are still enforced at their existing
 boundaries.
 
+In 0.3 development, Home checks its current Machine drive reach before issuing
+peer grants to Machine callers. Direct grants and TCP, voice, and Live Stream
+relays must stay within the caller's reach for every Machine in the grant. A
+reach refusal returns `machine_reach_denied` before signing. Existing grant
+checks still apply, including current resource access and endpoint proofs.
+
 ### 1.1 Machine-RPC route policy, and the restricted Runner's authority
 
 The `machine_rpc` flow has one extra classifier, because "may this method leave the server

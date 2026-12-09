@@ -30,6 +30,7 @@ import {
     resolveMachineAdmissionsInTx,
     resolveMachineAdmissionsWithIrohEndpointsInTx,
 } from '@/app/machines/machineAccess';
+import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, readRequestMachineDriveCaller } from '@/app/machines/machineDriveReach';
 import { inReadSnapshot } from '@/storage/inTx';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import {
@@ -54,7 +55,7 @@ type PeerMediationGrantRouteRequest = Readonly<{
     body?: unknown;
     userId?: unknown;
     authAuthority?: "present_user" | "account_automation";
-}> & Partial<Pick<FastifyRequest, 'externalActionExecutionAuthorized' | 'externalActionExecutionAuthorizationBinding'
+}> & Partial<Pick<FastifyRequest, 'authMachineId' | 'authTokenKind' | 'externalActionExecutionAuthorized' | 'externalActionExecutionAuthorizationBinding'
     | 'externalActionDeploymentChildMachineRead' | 'externalActionDeploymentChildSigner' | 'authTokenAuthenticationEvidence'>>;
 
 type RoutePreHandlerArray = Extract<NonNullable<RouteShorthandOptions["preHandler"]>, readonly unknown[]>;
@@ -499,6 +500,25 @@ export function registerPeerMediationGrantRoutes(
                 reasonCode: "grant_signing_unavailable",
                 receipt: PEER_MEDIATION_RECEIPTS.routeGrantRejected,
             };
+        }
+
+        // Every minted carrier must stay within the authenticated caller's Home drive reach.
+        const driveCaller = readRequestMachineDriveCaller(request);
+        if (driveCaller) {
+            const { callerMachineId, verifiedDriveReach } = driveCaller;
+            const rule = await inReadSnapshot(tx => readEffectiveMachineDriveReachInTx(tx, callerMachineId, verifiedDriveReach),
+                { singleStatementRead: true });
+            const grant = parsed.data;
+            const targets = new Set([grant.machineId]);
+            if ('targetMachineId' in grant) targets.add(grant.targetMachineId);
+            if ('iroh' in grant && grant.iroh) {
+                targets.add(grant.iroh.target.machineId);
+                if (grant.iroh.initiator.kind === 'machine') targets.add(grant.iroh.initiator.machineId);
+            }
+            for (const target of targets) {
+                const refusal = projectMachineDriveReachDenial(rule, callerMachineId, target);
+                if (refusal) return { ok: false, reasonCode: refusal.code, receipt: PEER_MEDIATION_RECEIPTS.routeGrantRejected };
+            }
         }
 
         if (parsed.data.routeKind === "server_relay") {

@@ -2,6 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import { auth } from '@/app/auth/auth';
+import { FEATURE_ENV_KEYS } from '@/app/features/catalog/featureEnvSchema';
+import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createRouteTestBuilder } from '../../../../testkit/routeTestBuilder';
@@ -10,9 +13,86 @@ import { registerPeerMediationGrantRoutes } from './registerPeerMediationGrantRo
 describe('Peer grant current Machine admission (real SQLite)', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-peer-machine-admission-' });
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-peer-machine-admission-', initAuth: true });
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
+
+    it.each(['direct-v1', 'iroh-v2', 'tcp-relay', 'voice-relay', 'live-stream'] as const)(
+        'requires current Machine reach before issuing a %s grant', async flow => {
+            const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const machineToken = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
+            const signInId = (await auth.verifyToken(machineToken))?.signIn?.id;
+            if (!signInId) throw new Error('Missing test Machine sign-in');
+            const [caller, peer] = await Promise.all(['a', 'b'].map(endpoint => db.machine.create({ data: {
+                id: randomUUID(), accountId: account.id, active: true, installationId: randomUUID(),
+                ...(endpoint === 'a' ? { signInId, driveReach: { kind: 'own_machine' } } : {}),
+                metadata: encodePlainMachineStoredContent({ host: `peer-${endpoint}` }),
+                dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
+                operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: { irohMachineEndpoint: { protocolVersions: [1], endpointId: endpoint.repeat(64) } },
+            } })));
+            if (!caller || !peer) throw new Error('Missing peer Machines');
+            const app = createAuthenticatedTestApp({ authentication: 'real' });
+            const signing = tweetnacl.sign.keyPair();
+            registerPeerMediationGrantRoutes(app, {
+                env: {
+                    [FEATURE_ENV_KEYS.machinesTransferDirectPeerEnabled]: 'true',
+                    [FEATURE_ENV_KEYS.machinesTunnelDirectPeerEnabled]: 'true',
+                    [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: 'true',
+                    [FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]: '3000',
+                    [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedEnabled]: 'true',
+                    [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxBitrateBps]: '64000',
+                    [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxFramesPerSecond]: '12',
+                    [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxFrameBytes]: '32000',
+                    [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxDurationMs]: '60000',
+                    [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxTotalBytes]: '128000',
+                    [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxConcurrentStreamsPerAccount]: '2',
+                    [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxConcurrentStreamsPerSocket]: '1',
+                    [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxConcurrentStreamsPerMachine]: '1',
+                    [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]: 'machine-reach',
+                    [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]: Buffer.from(signing.secretKey).toString('base64url'),
+                },
+                // The socket adapter is external to this HTTP admission test.
+                verifyViewerSocketOwnership: async ({ accountId, socketId }) => accountId === account.id && socketId === 'peer-relay',
+            });
+            const relay = { v: 2, machineId: peer.id, routeKind: 'server_relay', relaySocketId: 'peer-relay',
+                destination: { host: '127.0.0.1', port: 3000 }, ttlMs: 60_000 };
+            const tunnel = { kind: 'tcp_tunnel', tunnelId: randomUUID(), allowedPorts: [3000] };
+            const requests = {
+                'direct-v1': { machineId: peer.id, flowKind: 'bounded_transfer', routeKind: 'loopback_direct',
+                    endpointFingerprint: 'loopback', ttlMs: 60_000,
+                    scope: { kind: 'bounded_transfer', mode: 'single', transferId: randomUUID(), maxBytes: 1024 } },
+                'iroh-v2': { v: 2, kind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: Buffer.alloc(32, 3).toString('base64url'),
+                    machineId: caller.id, flowKind: 'tcp_tunnel', routeKind: 'iroh_peer', endpointFingerprint: 'a'.repeat(64),
+                    ttlMs: 60_000, scope: tunnel, iroh: { operationKind: 'tcp_tunnel',
+                        initiator: { kind: 'machine', machineId: peer.id, endpointId: 'b'.repeat(64) },
+                        target: { machineId: caller.id, endpointId: 'a'.repeat(64) } } },
+                'tcp-relay': { ...relay, flowKind: 'tcp_tunnel', scope: tunnel },
+                'voice-relay': { ...relay, flowKind: 'voice_media', scope: { kind: 'voice_media',
+                    tunnelId: `voice-media:${peer.id}:request`, applicationKind: 'speech_transcription',
+                    applicationAttemptId: 'request', applicationAuthorityDigest: `sha256:${'ab'.repeat(32)}`,
+                    maxIdleMs: 30_000, maxDurationMs: 60_000, maxTotalBytes: 64_000 } },
+                'live-stream': { machineId: caller.id, targetMachineId: peer.id, flowKind: 'live_stream',
+                    routeKind: 'server_relay', ttlMs: 60_000,
+                    scope: { kind: 'live_stream', streamId: 'peer-stream', streamFamily: 'screen' } },
+            };
+            const mint = async (token: string) => {
+                const response = await app.inject({ method: 'POST', url: '/v1/machines/peer/mediation/route-grants',
+                    headers: { authorization: `Bearer ${token}` }, payload: requests[flow] });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json();
+            };
+            try {
+                expect(await mint(machineToken)).toEqual({ ok: false, reasonCode: 'machine_reach_denied', receipt: 'peer.route_grant.rejected' });
+                const person = await auth.createToken(account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+                expect(await mint(person)).toMatchObject({ ok: true });
+                await db.machine.update({ where: { id: caller.id }, data: { driveReach: { kind: 'any' } } });
+                expect(await mint(machineToken)).toMatchObject({ ok: true });
+            } finally {
+                await app.close();
+            }
+        },
+    );
 
     it.each(['account', 'team'] as const)('issues export TCP grants as the real %s requester and refuses access loss on either Machine', async (sharing) => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });

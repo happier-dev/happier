@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
+import { recordRequestMachineDriveReach } from '@/app/machines/machineDriveReach';
 import { createRouteTestBuilder } from "../../../../testkit/routeTestBuilder";
 import { getRouteEntry } from "../../../../testkit/routeHarness";
 import {
@@ -48,6 +49,16 @@ const currentIrohEndpointByMachineId = new Map([
     ["machine_1", "b".repeat(64)],
     ["machine_source", "a".repeat(64)],
 ]);
+
+function verifiedDirectRpcCaller(route: ReturnType<typeof createRoute>, authority: 'present_user' | 'account_automation') {
+    const request = route.createAuthenticatedRequest({ userId: 'account_1' });
+    request.authAuthority = authority;
+    if (authority === 'account_automation') {
+        request.authMachineId = 'machine_1';
+        recordRequestMachineDriveReach(request, { machineId: 'machine_1', rule: { kind: 'own_machine' } });
+    }
+    return request;
+}
 
 async function readCurrentMachineIrohEndpointAuthority({ machineId }: Readonly<{ machineId: string }>) {
     const endpointId = currentIrohEndpointByMachineId.get(machineId);
@@ -137,8 +148,7 @@ describe("registerPeerMediationGrantRoutes", () => {
     });
     it.each(["present_user", "account_automation"] as const)("signs verified %s authority for ordinary direct RPC", async (authority) => {
         const route = createRoute();
-        const request = route.createAuthenticatedRequest({ userId: "account_1" });
-        request.authAuthority = authority;
+        const request = verifiedDirectRpcCaller(route, authority);
         request.body = { v: 2, kind: "ephemeral_ed25519", ephemeralPublicKeyBase64Url: toBase64Url(new Uint8Array(32).fill(11)),
             machineId: "machine_1", flowKind: "machine_rpc", routeKind: "loopback_direct", endpointFingerprint: "loopback_endpoint_1",
             ttlMs: 60_000, scope: { kind: "machine_rpc", rpcScopeId: "rpc_scope_1",
@@ -163,8 +173,7 @@ describe("registerPeerMediationGrantRoutes", () => {
         { method: RPC_METHODS.DAEMON_BROWSER_CONTROL_DISPATCH, authority: 'account_automation' },
     ] as const)("signs verified $authority authority for direct $method without elevating automation", async ({ authority, method }) => {
         const route = createRoute();
-        const request = route.createAuthenticatedRequest({ userId: "account_1" });
-        request.authAuthority = authority;
+        const request = verifiedDirectRpcCaller(route, authority);
         request.body = { v: 2, kind: "ephemeral_ed25519", ephemeralPublicKeyBase64Url: toBase64Url(new Uint8Array(32).fill(11)),
             machineId: "machine_1", flowKind: "machine_rpc", routeKind: "loopback_direct", endpointFingerprint: "loopback_endpoint_1",
             ttlMs: 60_000, scope: { kind: "machine_rpc", rpcScopeId: "rpc_scope_1",
