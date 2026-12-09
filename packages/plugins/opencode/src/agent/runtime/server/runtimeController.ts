@@ -1,7 +1,7 @@
 import { createMcpCatalogPermissionChoiceV1 } from '@happier-dev/plugin-sdk/interactions';
 import { createOpenCodeChildTranscriptText } from './childTranscriptText.js';
 import { readOpenCodeNativeChildOutcome, type OpenCodeNativeChildStatus } from './nativeChildOutcome.js';
-import { isSessionModeSelectionUnavailable, resolvePromptCacheLastUseAtMs, resolveUsageTokenCategories } from '@happier-dev/plugin-sdk/agents/runtime';
+import { isSessionModeSelectionUnavailable, readDistinctNativeForkChildSessionId, resolvePromptCacheLastUseAtMs, resolveUsageTokenCategories } from '@happier-dev/plugin-sdk/agents/runtime';
 import { parseTimestampMs, PluginError } from '@happier-dev/plugin-sdk';
 import { randomUUID } from 'node:crypto';
 import { normalizeOpenCodePaidUsage } from '../../usage/paidUsage.js';
@@ -2415,7 +2415,14 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           }
           throw error;
         });
-        state.providerSessionId = forked.id;
+        const childProviderSessionId = readDistinctNativeForkChildSessionId(forked.id, parentProviderSessionId);
+        if (!childProviderSessionId) {
+          throw new PluginError({
+            code: 'agent_startup_failed',
+            message: 'OpenCode did not return a distinct native fork identity.',
+          });
+        }
+        state.providerSessionId = childProviderSessionId;
         await client.sessionUpdatePermissions({
           sessionId: state.providerSessionId,
           permissions: sessionPermissions,

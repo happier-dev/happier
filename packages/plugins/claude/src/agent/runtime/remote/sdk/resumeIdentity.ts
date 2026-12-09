@@ -1,3 +1,4 @@
+import { readDistinctNativeForkChildSessionId } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
     AgentTranscriptFileFollowHandle,
     AgentTranscriptFileFollowService,
@@ -501,10 +502,10 @@ export function createClaudeAgentSdkResumeIdentityOwner(params: Readonly<{
             return { resume: forkSource, forkSession: true };
         },
         observeSdkForkInit(value) {
-            if (!forkStarted || !isForkPending() || explicitResumeFailure) return;
-            const providerSessionId = readClaudeProviderIdentityValue(value);
-            if (!providerSessionId || providerSessionId === forkSource) {
-                failExplicitResume(providerSessionId, 'init');
+            if (!forkStarted || !forkSource || forkChild || explicitResumeFailure) return;
+            const providerSessionId = readDistinctNativeForkChildSessionId(value, forkSource);
+            if (!providerSessionId) {
+                failExplicitResume(readClaudeProviderIdentityValue(value), 'init');
                 return;
             }
             forkChild = providerSessionId;

@@ -43,6 +43,21 @@ describe('forkCodexNativeAppServerConversation', () => {
     expect(request).toHaveBeenCalledOnce();
   });
 
+  it('refuses to publish the source thread as the historical child', async () => {
+    const request = vi.fn(async () => ({ thread: { id: EXACT_PARENT_SESSION_ID } }));
+    const onEvent = vi.fn();
+
+    await expect(forkCodexNativeAppServerConversation({
+      client: { request },
+      parentCodexSessionId: EXACT_PARENT_SESSION_ID,
+      lastTurnId: 'native-turn-2',
+      onEvent,
+    })).rejects.toMatchObject({ outcome: 'indeterminate_after_dispatch' });
+
+    expect(onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'methodSucceeded' }));
+    expect(request).toHaveBeenCalledOnce();
+  });
+
   it('forks using the parent thread id exactly as Codex minted it', async () => {
     const request = vi.fn(async () => ({ thread: { id: EXACT_CHILD_SESSION_ID } }));
 

@@ -7320,6 +7320,30 @@ describe('OpenCode provider-minted session identity', () => {
     expect(runtime.readSessionIdentity()).toEqual({ sessionId: PROVIDER_MINTED_SESSION_ID });
   });
 
+  it('refuses to change permissions when the historical fork returns its source identity', async () => {
+    const client = createClientFixture();
+    (client.sessionFork as Mock<OpenCodeServerClient['sessionFork']>)
+      .mockResolvedValue({ id: PROVIDER_MINTED_PARENT_SESSION_ID });
+    const runtime = createOpenCodeServerRuntime({
+      ctx: createContextFixture().ctx,
+      directory: '/repo', happierSessionId: 'happy-fork-same-id',
+      baseUrl: 'http://127.0.0.1:49196', client,
+      mcpRegistration: readyMcpRegistration, mcpProjection: emptyMcpProjection,
+    });
+
+    await expect(runtime.openSession({
+      kind: 'fork',
+      source: {
+        providerSessionId: PROVIDER_MINTED_PARENT_SESSION_ID,
+        providerCheckpoint: {
+          kind: 'opencode_exclusive_message_id', messageId: PROVIDER_MINTED_CHECKPOINT_MESSAGE_ID,
+        },
+      },
+    })).rejects.toMatchObject({ code: 'agent_startup_failed' });
+
+    expect(client.sessionUpdatePermissions).not.toHaveBeenCalled();
+  });
+
   it('refuses a whitespace-only fork parent rather than forking a blank identity', async () => {
     const { ctx } = createContextFixture();
     const client = createClientFixture();

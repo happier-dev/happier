@@ -1,4 +1,5 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { readDistinctNativeForkChildSessionId } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { readThreadId } from '../../../runtime/appServer/wire/fields.js';
 import { isCodexAppServerApplicationRejectionForMethod } from '../../../runtime/appServer/compatibility.js';
@@ -119,7 +120,7 @@ async function attemptCodexNativeAppServerConversationFork(params: Readonly<{
       return { kind: 'indeterminate_after_dispatch', cause: error };
     }
 
-    const providerSessionId = readThreadId(response);
+    const providerSessionId = readDistinctNativeForkChildSessionId(readThreadId(response), parentCodexSessionId);
     if (providerSessionId) {
       const result = { providerSessionId };
       params.onEvent?.({ type: 'methodSucceeded', method, providerSessionId });
@@ -128,7 +129,7 @@ async function attemptCodexNativeAppServerConversationFork(params: Readonly<{
     params.onEvent?.({ type: 'methodReturnedNoThreadId', method, response });
     return {
       kind: 'indeterminate_after_dispatch',
-      cause: new Error(`Codex native fork '${method}' returned no child thread id.`),
+      cause: new Error(`Codex native fork '${method}' returned no distinct child thread id.`),
     };
   }
 
