@@ -15,10 +15,14 @@ function toFloat32ArrayRow(value: unknown): Float32Array | null {
 }
 
 function splitBatchFromFlat(data: Float32Array, batch: number, dims: number): Float32Array[] {
-  const out: Float32Array[] = [];
+  const out: Float32Array[] = new Array(batch);
   for (let index = 0; index < batch; index += 1) {
     const start = index * dims;
-    out.push(new Float32Array(data.slice(start, start + dims)));
+    const row = data.slice(start, start + dims);
+    for (let col = 0; col < dims; col += 1) {
+      if (!Number.isFinite(row[col]!)) row[col] = 0;
+    }
+    out[index] = row;
   }
   return out;
 }
@@ -27,6 +31,16 @@ export async function tensorToVectors(
   tensor: FeatureExtractionTensorLike,
   expectedBatch: number,
 ): Promise<Float32Array[]> {
+  const dimsRaw = tensor?.dims;
+  const data = tensor?.data instanceof Float32Array ? tensor.data : null;
+  if (data && Array.isArray(dimsRaw) && dimsRaw.length >= 2) {
+    const batch = Number.isFinite(Number(dimsRaw[0])) ? Math.trunc(Number(dimsRaw[0])) : 0;
+    const width = Number.isFinite(Number(dimsRaw[1])) ? Math.trunc(Number(dimsRaw[1])) : 0;
+    if (batch > 0 && width > 0 && batch === expectedBatch && data.length === batch * width) {
+      return splitBatchFromFlat(data, batch, width);
+    }
+  }
+
   const tolist = typeof tensor?.tolist === 'function' ? () => tensor.tolist?.() : null;
   if (tolist) {
     const list = await tolist();
@@ -40,15 +54,5 @@ export async function tensorToVectors(
     }
   }
 
-  const dimsRaw = tensor?.dims;
-  const dims = Array.isArray(dimsRaw) ? dimsRaw.map((value) => Number(value)) : null;
-  const data = tensor?.data instanceof Float32Array ? tensor.data : null;
-  if (!dims || dims.length < 2 || !data) return [];
-
-  const batch = Number.isFinite(dims[0] as number) ? Math.trunc(dims[0] as number) : 0;
-  const width = Number.isFinite(dims[1] as number) ? Math.trunc(dims[1] as number) : 0;
-  if (batch <= 0 || width <= 0) return [];
-  if (batch !== expectedBatch) return [];
-  if (data.length !== batch * width) return [];
-  return splitBatchFromFlat(data, batch, width);
+  return [];
 }

@@ -81,6 +81,29 @@ export type DesignCanvasStore = Readonly<{
   subscribeHover: (layerId: string, listener: () => void) => () => void;
 }>;
 
+function sameGeometry(a: DesignLiveGeometry | null, b: DesignLiveGeometry | null): boolean {
+  return a === b || (a !== null && b !== null
+    && a.layerId === b.layerId && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height);
+}
+
+function sameViewportRect(a: DesignViewportRect | null, b: DesignViewportRect | null): boolean {
+  return a === b || (a !== null && b !== null
+    && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height);
+}
+
+function sameGuides(a: readonly DesignSnapGuide[], b: readonly DesignSnapGuide[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i]!;
+    const right = b[i]!;
+    if (left.axis !== right.axis || left.at !== right.at || left.from !== right.from || left.to !== right.to) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function createDesignCanvasStore(
   initial: Readonly<{ camera?: DesignCamera; tool?: DesignCanvasTool }> = {},
 ): DesignCanvasStore {
@@ -140,19 +163,19 @@ export function createDesignCanvasStore(
     },
     geometry: () => geometry,
     setGeometry(next) {
-      if (next === geometry) return;
+      if (sameGeometry(next, geometry)) return;
       geometry = next;
       emit('geometry');
     },
     marquee: () => marquee,
     setMarquee(next) {
-      if (next === marquee) return;
+      if (sameViewportRect(next, marquee)) return;
       marquee = next;
       emit('marquee');
     },
     guides: () => guides,
     setGuides(next) {
-      if (!guides.length && !next.length) return;
+      if (sameGuides(guides, next)) return;
       guides = next;
       emit('guides');
     },
@@ -193,10 +216,14 @@ export function bindWorldTransform(
   world: HTMLElement,
   store: DesignCanvasStore,
 ): () => void {
+  let lastZoom: number | undefined;
   const paint = () => {
     const { x, y, zoom } = store.camera();
     world.style.transform = `translate3d(${x}px, ${y}px, 0px) scale(${zoom})`;
-    world.style.setProperty('--z', String(zoom));
+    if (zoom !== lastZoom) {
+      lastZoom = zoom;
+      world.style.setProperty('--z', String(zoom));
+    }
   };
   paint();
   return store.subscribe('camera', paint);
@@ -207,11 +234,15 @@ export function bindLiveGeometryText(
   element: HTMLElement,
   store: DesignCanvasStore,
 ): () => void {
+  let lastText: string | undefined;
   const paint = () => {
     const geometry = store.geometry();
-    element.textContent = geometry
+    const text = geometry
       ? `X ${Math.round(geometry.x)}  Y ${Math.round(geometry.y)}  W ${Math.round(geometry.width)}  H ${Math.round(geometry.height)}`
       : '';
+    if (text === lastText) return;
+    lastText = text;
+    element.textContent = text;
   };
   paint();
   return store.subscribe('geometry', paint);

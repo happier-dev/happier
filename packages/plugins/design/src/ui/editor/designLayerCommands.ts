@@ -97,7 +97,14 @@ function maskableSibling(tree: DesignLayerTreeV1, layerId: string) {
   const parent = at.parentId ? tree.nodes[at.parentId] : undefined;
   const insideSvg = parent?.kind === 'element' && parent.namespace === 'svg';
   const siblings = parent?.kind === 'element' ? parent.children : tree.roots;
-  const targetId = siblings.slice(at.index + 1).find(id => isMaskPaintLayer(tree.nodes[id]));
+  let targetId: string | undefined;
+  for (let i = at.index + 1; i < siblings.length; i++) {
+    const candidate = siblings[i]!;
+    if (isMaskPaintLayer(tree.nodes[candidate])) {
+      targetId = candidate;
+      break;
+    }
+  }
   const target = targetId ? tree.nodes[targetId] : undefined;
   if (!targetId || target?.kind !== 'element' || (insideSvg && (layer.namespace !== 'svg' || target.namespace !== 'svg'))) return;
   if (target.attributes.mask || target.styles.mask || target.styles['mask-image'] || target.styles['-webkit-mask-image']) return;
@@ -383,6 +390,7 @@ export function designLayerOrderEdits(tree: DesignLayerTreeV1, selected: readonl
     return list;
   };
   const roots = selectedDesignSubtrees(tree, selected).roots;
+  const rootSet = new Set(roots);
   const operations: DesignLayerEditV1[] = [];
   // The leading layer moves first, so a run of selected siblings moves together.
   for (const nodeId of direction === 1 ? [...roots].reverse() : roots) {
@@ -392,7 +400,7 @@ export function designLayerOrderEdits(tree: DesignLayerTreeV1, selected: readonl
     let next = index + direction;
     // Whitespace between layers is not a step: move past it to the next drawn sibling.
     while (next >= 0 && next < list.length && isBlankText(tree, list[next]!)) next += direction;
-    if (next < 0 || next >= list.length || roots.includes(list[next]!)) continue;
+    if (next < 0 || next >= list.length || rootSet.has(list[next]!)) continue;
     list.splice(index, 1);
     list.splice(next, 0, nodeId);
     operations.push({ op: 'move', nodeId, parentId, index: next });
@@ -417,10 +425,14 @@ export function designHiddenEdits(tree: DesignLayerTreeV1, selected: readonly st
   return elements.map(nodeId => ({ op: 'set_styles', nodeId, styles: { visibility: show ? null : 'hidden' } }));
 }
 
+const NON_CONTAINER_HTML_TAGS = new Set([
+  'br', 'hr', 'img', 'button', 'label', 'p', 'span', 'pre', 'code', 'b', 'i', 'em', 'strong', 'small', 'sub', 'sup', 'u',
+]);
+
 export function designInsertionParent(tree: DesignLayerTreeV1, id?: string): string | null {
   const layer = id ? tree.nodes[id] : undefined;
   return id && layer?.kind === 'element' && layer.namespace === 'html'
-    && !['br', 'hr', 'img', 'button', 'label', 'p', 'span', 'pre', 'code', 'b', 'i', 'em', 'strong', 'small', 'sub', 'sup', 'u'].includes(layer.tag)
+    && !NON_CONTAINER_HTML_TAGS.has(layer.tag)
     && !/^h[1-6]$/u.test(layer.tag) ? id : null;
 }
 
@@ -428,7 +440,8 @@ export function readDesignLayerClipboard(data: DataTransfer, assets: readonly st
   const copied = data.getData(DESIGN_LAYER_CLIPBOARD_TYPE);
   if (copied) {
     const tree = DesignLayerTreeV1Schema.parse(JSON.parse(copied));
-    if (Object.values(tree.nodes).some(layer => layer.kind === 'element' && layer.assetId && !assets.includes(layer.assetId))) {
+    const assetSet = new Set(assets);
+    if (Object.values(tree.nodes).some(layer => layer.kind === 'element' && layer.assetId && !assetSet.has(layer.assetId))) {
       throw new Error('The copied layers use images that are outside this Design Work.');
     }
     return remapDesignLayerIds(tree, () => crypto.randomUUID());

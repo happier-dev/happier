@@ -55,13 +55,19 @@ const GOOGLE_FONTS: readonly (readonly [string, Generic, string])[] = [
   ['Dancing Script', 'cursive', 'Handwriting'],
 ];
 
+const GOOGLE_FONT_FAMILIES: ReadonlySet<string> = new Set(
+  GOOGLE_FONTS.map(([family]) => family),
+);
+
 /** What the Typography font field can offer: the families already in this Work, and `fonts/add` when the viewer can write. */
 type DesignFontControlsValue = Readonly<{
   families: readonly string[];
+  familySet: ReadonlySet<string>;
   add?: (family: string) => void;
 }>;
 const DesignFontControls = createContext<DesignFontControlsValue>({
   families: [],
+  familySet: new Set(),
 });
 
 export function DesignFontControlsProvider({
@@ -73,15 +79,14 @@ export function DesignFontControlsProvider({
   add?: (family: string) => void;
   children: ReactNode;
 }) {
-  const value = useMemo(
-    () => ({
-      families: [...new Set((fonts ?? []).map((face) => face.family))].sort(
-        (a, b) => a.localeCompare(b),
-      ),
+  const value = useMemo(() => {
+    const familySet = new Set((fonts ?? []).map((face) => face.family));
+    return {
+      families: [...familySet].sort((a, b) => a.localeCompare(b)),
+      familySet,
       ...(add ? { add } : {}),
-    }),
-    [fonts, add],
-  );
+    };
+  }, [fonts, add]);
   return (
     <DesignFontControls.Provider value={value}>
       {children}
@@ -126,11 +131,10 @@ export function DesignFontFamilyField({
   const controls = useContext(DesignFontControls);
   const [query, setQuery] = useState('');
   const current = designFirstFontFamily(value);
-  const inWork = controls.families.includes(current);
-  const google = GOOGLE_FONTS.find(([family]) => family === current);
+  const inWork = controls.familySet.has(current);
   const source = inWork
     ? 'In this Work'
-    : google
+    : GOOGLE_FONT_FAMILIES.has(current)
       ? 'Google Fonts'
       : current
         ? 'Not in this Work'
@@ -144,26 +148,7 @@ export function DesignFontFamilyField({
       </span>
     );
   }
-  const q = query.trim().toLowerCase();
-  const matches = (row: Row) =>
-    !q || `${row.family} ${row.caption}`.toLowerCase().includes(q);
-  const work: readonly Row[] = controls.families
-    .map((family) => ({ family, caption: 'In this Work', google: false }))
-    .filter(matches);
   const add = controls.add;
-  const googleRows: readonly Row[] = add
-    ? GOOGLE_FONTS.filter(([family]) => !controls.families.includes(family))
-        .map(([family, generic, caption]) => ({
-          family,
-          generic,
-          caption,
-          google: true,
-        }))
-        .filter(matches)
-    : [];
-  const exact = query.trim();
-  const tryExact = Boolean(add && exact) && !work.length && !googleRows.length
-    && !controls.families.some((family) => family.toLowerCase() === exact.toLowerCase());
   const row = (option: Row, close: () => void) => (
     <button
       key={`${option.google ? 'g' : 'w'}:${option.family}`}
@@ -210,61 +195,82 @@ export function DesignFontFamilyField({
           </>
         }
       >
-        {(close) => (
-          <>
-            <span className="dce-fbox dce-fontq">
-              <DesignIcon name="search" size={14} />
-              <input
-                aria-label="Search fonts"
-                placeholder={
-                  add
-                    ? 'Search fonts or type a Google Fonts name'
-                    : 'Search fonts'
-                }
-                value={query}
-                autoFocus
-                autoComplete="off"
-                spellCheck={false}
-                onChange={(event) => setQuery(event.currentTarget.value)}
-              />
-            </span>
-            <div role="listbox" aria-label="Fonts" className="dce-fontlist">
-              {work.length ? <div className="h">In this Work</div> : null}
-              {work.map((option) => row(option, close))}
-              {googleRows.length ? <div className="h">Google Fonts</div> : null}
-              {googleRows.map((option) => row(option, close))}
-              {tryExact ? (
-                <>
-                  {!work.length && !googleRows.length ? (
-                    <p className="dce-hint dce-fontnone">
-                      No font in the list matches “{exact}”.
-                    </p>
-                  ) : null}
-                  {row(
-                    {
-                      family: exact,
-                      caption: 'Google Fonts by name',
-                      google: true,
-                    },
-                    close,
-                  )}
-                </>
-              ) : null}
-              {!work.length && !googleRows.length && !tryExact ? (
-                <p className="dce-hint dce-fontnone">
-                  {q
-                    ? `No font in this Work matches “${query.trim()}”.`
-                    : 'This Work has no fonts of its own yet.'}
+        {(close) => {
+          const q = query.trim().toLowerCase();
+          const matches = (candidate: Row) =>
+            !q || `${candidate.family} ${candidate.caption}`.toLowerCase().includes(q);
+          const work: readonly Row[] = controls.families
+            .map((family) => ({ family, caption: 'In this Work', google: false }))
+            .filter(matches);
+          const googleRows: readonly Row[] = add
+            ? GOOGLE_FONTS.filter(([family]) => !controls.familySet.has(family))
+                .map(([family, generic, caption]) => ({
+                  family,
+                  generic,
+                  caption,
+                  google: true,
+                }))
+                .filter(matches)
+            : [];
+          const exact = query.trim();
+          const tryExact = Boolean(add && exact) && !work.length && !googleRows.length
+            && !controls.families.some((family) => family.toLowerCase() === exact.toLowerCase());
+          return (
+            <>
+              <span className="dce-fbox dce-fontq">
+                <DesignIcon name="search" size={14} />
+                <input
+                  aria-label="Search fonts"
+                  placeholder={
+                    add
+                      ? 'Search fonts or type a Google Fonts name'
+                      : 'Search fonts'
+                  }
+                  value={query}
+                  autoFocus
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(event) => setQuery(event.currentTarget.value)}
+                />
+              </span>
+              <div role="listbox" aria-label="Fonts" className="dce-fontlist">
+                {work.length ? <div className="h">In this Work</div> : null}
+                {work.map((option) => row(option, close))}
+                {googleRows.length ? <div className="h">Google Fonts</div> : null}
+                {googleRows.map((option) => row(option, close))}
+                {tryExact ? (
+                  <>
+                    {!work.length && !googleRows.length ? (
+                      <p className="dce-hint dce-fontnone">
+                        No font in the list matches “{exact}”.
+                      </p>
+                    ) : null}
+                    {row(
+                      {
+                        family: exact,
+                        caption: 'Google Fonts by name',
+                        google: true,
+                      },
+                      close,
+                    )}
+                  </>
+                ) : null}
+                {!work.length && !googleRows.length && !tryExact ? (
+                  <p className="dce-hint dce-fontnone">
+                    {q
+                      ? `No font in this Work matches “${query.trim()}”.`
+                      : 'This Work has no fonts of its own yet.'}
+                  </p>
+                ) : null}
+              </div>
+              {add ? (
+                <p className="dce-hint dce-fontfoot">
+                  Picking a Google family adds it to this Work.
                 </p>
               ) : null}
-            </div>
-            {add ? (
-              <p className="dce-hint dce-fontfoot">
-                Picking a Google family adds it to this Work.
-              </p>
-            ) : null}
-          </>
-        )}
+            </>
+          );
+        }}
       </DesignMenu>
     </>
   );

@@ -29,7 +29,14 @@ function parseCsv(text: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = '';
+  let fieldStart = 0;
   let quoted = false;
+  let usedQuotes = false;
+  const finishField = (end: number) => {
+    row.push(usedQuotes ? field : text.slice(fieldStart, end));
+    field = '';
+    usedQuotes = false;
+  };
   for (let index = 0; index < text.length; index++) {
     const char = text[index]!;
     if (quoted) {
@@ -38,21 +45,25 @@ function parseCsv(text: string): string[][] {
         field += '"';
         index++;
       } else quoted = false;
-    } else if (char === '"' && field === '') quoted = true;
-    else if (char === ',') {
-      row.push(field);
-      field = '';
+    } else if (char === '"' && !usedQuotes && index === fieldStart) {
+      quoted = true;
+      usedQuotes = true;
+    } else if (char === ',') {
+      finishField(index);
+      fieldStart = index + 1;
     } else if (char === '\n' || char === '\r') {
+      finishField(index);
       if (char === '\r' && text[index + 1] === '\n') index++;
-      row.push(field);
       rows.push(row);
       row = [];
-      field = '';
-    } else field += char;
+      fieldStart = index + 1;
+    } else if (usedQuotes) {
+      field += char;
+    }
   }
   if (quoted) throw new Error('A quoted value is never closed.');
-  if (field !== '' || row.length) {
-    row.push(field);
+  if (usedQuotes || fieldStart < text.length || row.length) {
+    finishField(text.length);
     rows.push(row);
   }
   // A blank line is no record.
@@ -111,22 +122,105 @@ const fold = (value: string) =>
     .toLowerCase()
     .replace(/[\s_-]+/gu, '');
 
+type EnumLookup = Readonly<{
+  exact: ReadonlySet<string>;
+  folded: ReadonlyMap<string, string>;
+}>;
+type ParameterLookup = Readonly<{
+  byKey: ReadonlyMap<string, DesignParameterV1>;
+  enums: ReadonlyMap<string, EnumLookup>;
+}>;
+type ModeLookup = Readonly<{
+  exact: ReadonlySet<string>;
+  folded: ReadonlyMap<string, string>;
+}>;
+
+const EMPTY_PARAMETER_LOOKUP: ParameterLookup = {
+  byKey: new Map(),
+  enums: new Map(),
+};
+const parameterLookupCache = new WeakMap<
+  readonly DesignParameterV1[],
+  ParameterLookup
+>();
+const modeLookupCache = new WeakMap<
+  DesignWorkV1['themeModes'],
+  ModeLookup
+>();
+
+function parameterLookupOf(
+  parameters: readonly DesignParameterV1[] | undefined,
+): ParameterLookup {
+  if (!parameters || parameters.length === 0) return EMPTY_PARAMETER_LOOKUP;
+  const cached = parameterLookupCache.get(parameters);
+  if (cached) return cached;
+  const byKey = new Map<string, DesignParameterV1>();
+  const enums = new Map<string, EnumLookup>();
+  for (const parameter of parameters) {
+    byKey.set(parameter.key, parameter);
+    if (parameter.kind === 'enum') {
+      const exact = new Set<string>();
+      const folded = new Map<string, string>();
+      for (const option of parameter.options) {
+        exact.add(option);
+        const key = fold(option);
+        if (!folded.has(key)) folded.set(key, option);
+      }
+      enums.set(parameter.key, { exact, folded });
+    }
+  }
+  const built: ParameterLookup = { byKey, enums };
+  parameterLookupCache.set(parameters, built);
+  return built;
+}
+
+function modeLookupOf(modes: DesignWorkV1['themeModes']): ModeLookup {
+  const cached = modeLookupCache.get(modes);
+  if (cached) return cached;
+  const exact = new Set<string>();
+  const folded = new Map<string, string>();
+  for (const mode of modes) {
+    exact.add(mode.id);
+    const nameKey = fold(mode.name);
+    if (!folded.has(nameKey)) folded.set(nameKey, mode.id);
+    if (!folded.has(mode.kind)) folded.set(mode.kind, mode.id);
+  }
+  const built: ModeLookup = { exact, folded };
+  modeLookupCache.set(modes, built);
+  return built;
+}
+
 /** Each column to the parameter with its key (or, failing that, its label); the rest are not used. */
 export function designBulkMapping(
   columns: readonly string[],
   parameters: readonly DesignParameterV1[],
 ): DesignBulkMapping {
+  const byExactKey = new Map<string, string>();
+  const byFoldedKey = new Map<string, string>();
+  const byFoldedLabel = new Map<string, string>();
+  for (const parameter of parameters) {
+    if (!byExactKey.has(parameter.key)) byExactKey.set(parameter.key, parameter.key);
+    const foldedKey = fold(parameter.key);
+    if (!byFoldedKey.has(foldedKey)) byFoldedKey.set(foldedKey, parameter.key);
+    const foldedLabel = fold(parameter.label);
+    if (!byFoldedLabel.has(foldedLabel)) byFoldedLabel.set(foldedLabel, parameter.key);
+  }
   const taken = new Set<string>();
-  const pick = (column: string) => {
-    const match =
-      parameters.find((parameter) => parameter.key === column) ??
-      parameters.find((parameter) => fold(parameter.key) === fold(column)) ??
-      parameters.find((parameter) => fold(parameter.label) === fold(column));
-    if (!match || taken.has(match.key)) return null;
-    taken.add(match.key);
-    return match.key;
-  };
-  return Object.fromEntries(columns.map((column) => [column, pick(column)]));
+  const mapping: Record<string, string | null> = {};
+  for (const column of columns) {
+    let match = byExactKey.get(column);
+    if (!match) {
+      const foldedColumn = fold(column);
+      match = byFoldedKey.get(foldedColumn) ?? byFoldedLabel.get(foldedColumn);
+    }
+    if (!match || taken.has(match)) {
+      mapping[column] = null;
+    } else {
+      taken.add(match);
+      mapping[column] = match;
+    }
+  }
+  return mapping;
 }
 
 /** A cell's text as its parameter's value where the text says it plainly; anything else goes to the owner as written. */
@@ -134,6 +228,7 @@ function cellValue(
   parameter: DesignParameterV1,
   cell: DesignParameterValue,
   work: DesignWorkV1,
+  parameterLookup: ParameterLookup,
 ): DesignParameterValue | undefined {
   if (typeof cell !== 'string') return cell;
   const text = cell.trim();
@@ -152,22 +247,16 @@ function cellValue(
       );
       return Number.isFinite(number) ? number : text;
     }
-    case 'enum':
-      return (
-        parameter.options.find((option) => option === text) ??
-        parameter.options.find((option) => fold(option) === fold(text)) ??
-        text
-      );
-    case 'mode':
-      return (
-        work.themeModes.find((mode) => mode.id === text)?.id ??
-        work.themeModes.find(
-          (mode) =>
-            fold(mode.name) === fold(text) ||
-            mode.kind === fold(text),
-        )?.id ??
-        text
-      );
+    case 'enum': {
+      const enumLookup = parameterLookup.enums.get(parameter.key);
+      if (enumLookup?.exact.has(text)) return text;
+      return enumLookup?.folded.get(fold(text)) ?? text;
+    }
+    case 'mode': {
+      const modes = modeLookupOf(work.themeModes);
+      if (modes.exact.has(text)) return text;
+      return modes.folded.get(fold(text)) ?? text;
+    }
     case 'image':
       return { kind: 'asset', assetId: text };
     case 'color':
@@ -181,15 +270,15 @@ export function designBulkRow(
   mapping: DesignBulkMapping,
   work: DesignWorkV1,
 ): DesignBulkRow {
-  const parameters = new Map(
-    work.parameters?.map((parameter) => [parameter.key, parameter]),
-  );
+  const parameterLookup = parameterLookupOf(work.parameters);
   const values: Record<string, DesignParameterValue> = {};
   let title: string | undefined;
-  for (const [column, key] of Object.entries(mapping)) {
-    const parameter = key === null ? undefined : parameters.get(key);
+  for (const column in mapping) {
+    if (!Object.hasOwn(mapping, column)) continue;
+    const key = mapping[column];
+    const parameter = key === null || key === undefined ? undefined : parameterLookup.byKey.get(key);
     if (!parameter || !Object.hasOwn(record, column)) continue;
-    const value = cellValue(parameter, record[column]!, work);
+    const value = cellValue(parameter, record[column]!, work, parameterLookup);
     if (value === undefined) continue;
     values[parameter.key] = value;
     if (

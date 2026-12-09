@@ -1034,6 +1034,7 @@ export function DesignMarkupLayer(props: {
   const groupRef = useRef<SVGGElement>(null);
   const pinsRef = useRef<SVGGElement>(null);
   useLayoutEffect(() => {
+    const pinStarts = props.strokes.map((stroke) => stroke.points[0]!);
     const paint = () => {
       const { x, y, zoom } = props.store.camera();
       groupRef.current?.setAttribute(
@@ -1041,8 +1042,15 @@ export function DesignMarkupLayer(props: {
         `translate(${x} ${y}) scale(${zoom})`,
       );
       // Only the stroke geometry zooms; each pin moves with its stroke's start and keeps its screen size.
-      for (const pin of pinsRef.current?.children ?? []) {
-        pin.setAttribute('transform', `translate(${x + Number(pin.getAttribute('data-x')) * zoom} ${y + Number(pin.getAttribute('data-y')) * zoom})`);
+      const pins = pinsRef.current?.children;
+      if (pins) {
+        for (let i = 0; i < pins.length; i++) {
+          const pin = pins[i]!;
+          const start = pinStarts[i];
+          const sx = start ? start[0] : Number(pin.getAttribute('data-x'));
+          const sy = start ? start[1] : Number(pin.getAttribute('data-y'));
+          pin.setAttribute('transform', `translate(${x + sx * zoom} ${y + sy * zoom})`);
+        }
       }
     };
     paint();
@@ -1053,31 +1061,27 @@ export function DesignMarkupLayer(props: {
     if (!svg || !props.active) return;
     let live: {
       points: [number, number][];
+      path: string;
+      rect: DOMRect;
       halo: SVGPathElement;
       line: SVGPathElement;
       width: number;
       color: string;
     } | null = null;
-    const toWorld = (event: PointerEvent): [number, number] => {
-      const rect = svg.getBoundingClientRect();
+    const toWorld = (event: PointerEvent, rect: DOMRect): [number, number] => {
       const { x, y, zoom } = props.store.camera();
       return [
         (event.clientX - rect.left - x) / zoom,
         (event.clientY - rect.top - y) / zoom,
       ];
     };
-    const d = (points: readonly (readonly [number, number])[]) =>
-      points
-        .map(
-          ([px, py], index) =>
-            `${index ? 'L' : 'M'}${px.toFixed(1)} ${py.toFixed(1)}`,
-        )
-        .join('');
     const down = (event: PointerEvent) => {
       if (event.button !== 0) return;
       event.preventDefault();
       // The markup owns this press: the canvas gestures under it would capture the pointer and starve the stroke.
       event.stopPropagation();
+      const rect = svg.getBoundingClientRect();
+      const first = toWorld(event, rect);
       const { color, width: screenWidth } = strokeStyle.current;
       const width = screenWidth / props.store.camera().zoom;
       const halo = document.createElementNS(
@@ -1094,7 +1098,15 @@ export function DesignMarkupLayer(props: {
       line.setAttribute('stroke-width', String(width));
       line.setAttribute('stroke', color);
       groupRef.current?.append(halo, line);
-      live = { points: [toWorld(event)], halo, line, width, color };
+      live = {
+        points: [first],
+        path: `M${first[0].toFixed(1)} ${first[1].toFixed(1)}`,
+        rect,
+        halo,
+        line,
+        width,
+        color,
+      };
       try {
         svg.setPointerCapture(event.pointerId);
       } catch {
@@ -1103,10 +1115,11 @@ export function DesignMarkupLayer(props: {
     };
     const move = (event: PointerEvent) => {
       if (!live) return;
-      live.points.push(toWorld(event));
-      const path = d(live.points);
-      live.halo.setAttribute('d', path);
-      live.line.setAttribute('d', path);
+      const point = toWorld(event, live.rect);
+      live.points.push(point);
+      live.path += `L${point[0].toFixed(1)} ${point[1].toFixed(1)}`;
+      live.halo.setAttribute('d', live.path);
+      live.line.setAttribute('d', live.path);
     };
     const up = () => {
       if (!live) return;

@@ -5,21 +5,49 @@
  */
 export type DesignLayerPreviewOriginals = Map<string, { value: string; priority: string }>;
 
+function hasSamePreviewKeys(
+    original: DesignLayerPreviewOriginals,
+    styles: Readonly<Record<string, string>>,
+): boolean {
+    let count = 0;
+    for (const property in styles) {
+        if (!Object.hasOwn(styles, property)) continue;
+        if (!original.has(property)) return false;
+        count++;
+    }
+    return count === original.size;
+}
+
 export function paintDesignLayerPreview(
     node: Pick<HTMLElement, 'style'>, styles: Readonly<Record<string, string>>, original: DesignLayerPreviewOriginals,
 ) {
-    restoreDesignLayerPreview(node, original);
+    const style = node.style;
+    if (original.size > 0 && hasSamePreviewKeys(original, styles)) {
+        for (const property in styles) {
+            if (Object.hasOwn(styles, property)) {
+                style.setProperty(property, styles[property]!, 'important');
+            }
+        }
+        return;
+    }
+    if (original.size > 0) restoreDesignLayerPreview(node, original);
     // A browser can share storage between aliases such as mask-image and -webkit-mask-image.
     // Read every original before applying any preview declaration.
-    for (const property of Object.keys(styles)) {
-        original.set(property, { value: node.style.getPropertyValue(property), priority: node.style.getPropertyPriority(property) });
+    for (const property in styles) {
+        if (Object.hasOwn(styles, property)) {
+            original.set(property, { value: style.getPropertyValue(property), priority: style.getPropertyPriority(property) });
+        }
     }
-    for (const [property, value] of Object.entries(styles)) {
-        node.style.setProperty(property, value, 'important');
+    for (const property in styles) {
+        if (Object.hasOwn(styles, property)) {
+            style.setProperty(property, styles[property]!, 'important');
+        }
     }
 }
 
 export function restoreDesignLayerPreview(node: Pick<HTMLElement, 'style'>, original: DesignLayerPreviewOriginals) {
-    for (const [property, { value, priority }] of original) node.style.setProperty(property, value, priority);
+    if (original.size === 0) return;
+    const style = node.style;
+    for (const [property, { value, priority }] of original) style.setProperty(property, value, priority);
     original.clear();
 }

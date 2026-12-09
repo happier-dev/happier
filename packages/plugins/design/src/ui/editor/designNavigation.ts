@@ -39,20 +39,31 @@ export type DesignLevelNav = Readonly<{
 
 const LEVEL_LABEL = ['Flow', 'Step', 'State', 'Case'];
 
+const parentIndexCache = new WeakMap<DesignWorkV1['nodes'], Map<string, string>>();
+
 function parents(work: DesignWorkV1): Map<string, string> {
+  const cached = parentIndexCache.get(work.nodes);
+  if (cached) return cached;
   const map = new Map<string, string>();
   for (const [id, node] of Object.entries(work.nodes))
     for (const child of node.children) map.set(child, id);
+  parentIndexCache.set(work.nodes, map);
   return map;
 }
 
+const isStructuralNode = (node: DesignWorkV1['nodes'][string] | undefined) =>
+  node !== undefined && node.kind !== 'variant' && node.kind !== 'frame';
+
 const structural = (work: DesignWorkV1, ids: readonly string[]) =>
-  ids.filter(
-    (id) =>
-      work.nodes[id] &&
-      work.nodes[id]!.kind !== 'variant' &&
-      work.nodes[id]!.kind !== 'frame',
-  );
+  ids.filter((id) => isStructuralNode(work.nodes[id]));
+
+function countStructural(work: DesignWorkV1, ids: readonly string[]): number {
+  let count = 0;
+  for (let i = 0; i < ids.length; i++) {
+    if (isStructuralNode(work.nodes[ids[i]!])) count++;
+  }
+  return count;
+}
 
 /** The screens of a result: structural nodes with no structural children (each holds variants or frames). */
 function screensUnder(work: DesignWorkV1, id: string): string[] {
@@ -110,7 +121,7 @@ export function designLevelNav(
       options: siblings.map((sibling) => ({
         id: sibling,
         title: work.nodes[sibling]!.title,
-        cases: structural(work, work.nodes[sibling]!.children).length,
+        cases: countStructural(work, work.nodes[sibling]!.children),
       })),
     };
   });

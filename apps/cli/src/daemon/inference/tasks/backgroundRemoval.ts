@@ -27,6 +27,13 @@ export type BackgroundRemovalRuntime = Readonly<{
     }): Promise<Segmenter>;
 }>;
 
+function toBlobBytes(buffer: Buffer): Uint8Array<ArrayBuffer> {
+    if (buffer.buffer instanceof ArrayBuffer) {
+        return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+    }
+    return Uint8Array.from(buffer);
+}
+
 export async function createBackgroundRemovalModel(runtime: BackgroundRemovalRuntime, packDir: string) {
     // This runtime module lives in the dedicated vision worker.
     runtime.env.allowRemoteModels = false;
@@ -44,7 +51,8 @@ export async function createBackgroundRemovalModel(runtime: BackgroundRemovalRun
     return {
         async run(inputPath: string, outputPath: string, signal: AbortSignal): Promise<void> {
             signal.throwIfAborted();
-            const source = await runtime.RawImage.fromBlob(new Blob([Uint8Array.from(await readFile(inputPath))]));
+            const inputBytes = await readFile(inputPath);
+            const source = await runtime.RawImage.fromBlob(new Blob([toBlobBytes(inputBytes)]));
             // RGB preprocessing replaces the RawImage pixel buffer. Keep the decoded RGBA buffer.
             const sourceRgba = source.channels === 4 ? source.data : undefined;
             const [cutout] = await segment(source);
@@ -52,12 +60,29 @@ export async function createBackgroundRemovalModel(runtime: BackgroundRemovalRun
             if (!cutout || cutout.width !== source.width || cutout.height !== source.height || cutout.channels !== 4) {
                 throw Object.assign(new Error('The model returned an invalid cutout.'), { code: 'local_inference_failed' });
             }
+            const cutoutData = cutout.data;
+            const len = cutoutData.length;
             let hasForeground = false;
-            for (let offset = 3; offset < cutout.data.length; offset += 4) {
-                if (sourceRgba) {
-                    cutout.data[offset] = Math.round(cutout.data[offset] * sourceRgba[offset] / 255);
+            if (sourceRgba) {
+                for (let offset = 3; offset < len; offset += 4) {
+                    const cutAlpha = cutoutData[offset]!;
+                    if (cutAlpha === 0) continue;
+                    const srcAlpha = sourceRgba[offset]!;
+                    if (srcAlpha === 255) {
+                        hasForeground = true;
+                        continue;
+                    }
+                    const blended = srcAlpha === 0 ? 0 : Math.round((cutAlpha * srcAlpha) / 255);
+                    cutoutData[offset] = blended;
+                    if (blended > 0) hasForeground = true;
                 }
-                hasForeground ||= cutout.data[offset] > 0;
+            } else {
+                for (let offset = 3; offset < len; offset += 4) {
+                    if (cutoutData[offset]! > 0) {
+                        hasForeground = true;
+                        break;
+                    }
+                }
             }
             if (!hasForeground) {
                 throw Object.assign(new Error('The model found no visible foreground.'), { code: 'local_inference_failed' });

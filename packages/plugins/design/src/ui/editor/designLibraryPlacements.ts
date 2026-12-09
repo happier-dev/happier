@@ -54,23 +54,34 @@ export function projectDesignLibraryPlacements(
   placements: readonly DesignLibraryPlacement[];
   behind: readonly DesignLibraryPlacement[];
 }> {
-  const placements = Array.from(
-    placedRoots(work),
-    (placed): DesignLibraryPlacement => {
-      const library = libraries.get(placed.systemId);
-      const block = library?.blocks.find(
-        (entry) => entry.id === placed.blockId,
-      );
-      return {
-        ...placed,
-        latest: block?.revision,
-        behind: block !== undefined && block.revision > placed.revision,
-        title: block?.title,
-      };
-    },
-  );
-  return {
-    placements,
-    behind: placements.filter((placement) => placement.behind),
+  type LibraryBlock = DesignLibrarySnapshot['blocks'][number];
+  const blocksBySystem = new Map<string, ReadonlyMap<string, LibraryBlock>>();
+  const blockMapFor = (systemId: string): ReadonlyMap<string, LibraryBlock> | undefined => {
+    let byId = blocksBySystem.get(systemId);
+    if (byId) return byId;
+    const library = libraries.get(systemId);
+    if (!library) return undefined;
+    const map = new Map<string, LibraryBlock>();
+    for (let i = 0; i < library.blocks.length; i++) {
+      const entry = library.blocks[i]!;
+      if (!map.has(entry.id)) map.set(entry.id, entry);
+    }
+    blocksBySystem.set(systemId, map);
+    return map;
   };
+  const placements: DesignLibraryPlacement[] = [];
+  const behind: DesignLibraryPlacement[] = [];
+  for (const placed of placedRoots(work)) {
+    const block = blockMapFor(placed.systemId)?.get(placed.blockId);
+    const isBehind = block !== undefined && block.revision > placed.revision;
+    const placement: DesignLibraryPlacement = {
+      ...placed,
+      latest: block?.revision,
+      behind: isBehind,
+      title: block?.title,
+    };
+    placements.push(placement);
+    if (isBehind) behind.push(placement);
+  }
+  return { placements, behind };
 }
