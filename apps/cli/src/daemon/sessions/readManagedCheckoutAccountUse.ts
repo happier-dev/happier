@@ -1,3 +1,13 @@
+import type { SessionListQueryV1 } from '@happier-dev/protocol';
+
+export function createManagedCheckoutOccupancyQuery(cursor?: string, workspaceId?: string): SessionListQueryV1 {
+  return {
+    v: 1, storage: 'active', includeInactive: true, scope: 'all_accessible', attention: 'any',
+    audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
+    includeAttention: false, ...(cursor ? { cursor } : {}), ...(workspaceId ? { workspaceId } : {}),
+  };
+}
+
 type ActiveSession = Readonly<{ id: string; workspaceId?: string | null; computerMachineBinding?: Readonly<{ machineId: string }> | null }>;
 type ActiveSessionPage = Readonly<{
   sessions: readonly ActiveSession[];

@@ -5,11 +5,45 @@ import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerSessionFilteredListingRoute } from '@/app/api/routes/session/registerSessionFilteredListingRoute';
+import { SessionListQueryResponseV1Schema } from '@happier-dev/protocol';
+import { createManagedCheckoutOccupancyQuery, readManagedCheckoutAccountUse } from '../../../../../cli/src/daemon/sessions/readManagedCheckoutAccountUse';
 
 describe('exact managed checkout occupancy selection', () => {
   let harness: LightSqliteHarness;
   beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-checkout-selection-', initAuth: false }); }, 180_000);
   afterAll(async () => { await harness?.close(); });
+
+  it('retains a quiet shared checkout until its last nonarchived Session is archived', async () => {
+    const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const workspaceId = 'quiet-checkout';
+    const quiet = await db.session.create({ data: {
+      accountId: account.id, tag: randomUUID(), workspaceId, active: false, seq: 5,
+      encryptionMode: 'plain', metadataLayoutVersion: 1, metadata: '{}',
+      ownerMetadata: '{"t":"plain","v":{}}',
+    } });
+    await db.accountSessionReadState.create({ data: {
+      accountId: account.id, sessionId: quiet.id, lastViewedSessionSeq: 5,
+    } });
+
+    await withAuthenticatedTestApp(registerSessionFilteredListingRoute, async app => {
+      const headers = { 'x-test-user-id': account.id,
+        ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) };
+      const page = async (cursor?: string, exactWorkspaceId?: string) => {
+        const response = await app.inject({ method: 'POST', url: '/v2/sessions/query', headers,
+          payload: createManagedCheckoutOccupancyQuery(cursor, exactWorkspaceId) });
+        expect(response.statusCode, response.body).toBe(200);
+        return SessionListQueryResponseV1Schema.parse(response.json());
+      };
+      const check = (exact: boolean) => readManagedCheckoutAccountUse({
+        sessionId: 'original-archived-session', machineId: 'controller', fetchPage: page,
+        ...(exact ? { workspaceId, fetchExactPage: (cursor?: string) => page(cursor, workspaceId) } : {}),
+      });
+
+      expect(await Promise.all([check(true), check(false)])).toEqual([true, true]);
+      await db.session.update({ where: { id: quiet.id }, data: { archivedAt: new Date() } });
+      expect(await Promise.all([check(true), check(false)])).toEqual([false, false]);
+    });
+  });
 
   it('returns only accessible exact and legacy null rows before pagination', async () => {
     const [requester, other] = await Promise.all([0, 1].map(() => db.account.create({ data: {

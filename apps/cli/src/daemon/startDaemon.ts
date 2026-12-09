@@ -7,7 +7,7 @@ import { readSessionTargetHolderArtifacts } from '@/subprocess/supervision/sessi
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { resolveExistingSessionAttachContext } from './sessionEncryption/resolveExistingSessionAttachContext';
 import { fetchSessionByIdCompat, fetchSessionListQueryPage } from '@/session/transport/http/sessionsHttp';
-import { readManagedCheckoutAccountUse, type ManagedCheckoutAccountUsePass } from './sessions/readManagedCheckoutAccountUse';
+import { createManagedCheckoutOccupancyQuery, readManagedCheckoutAccountUse, type ManagedCheckoutAccountUsePass } from './sessions/readManagedCheckoutAccountUse';
 import { readManagedTargetWorkspaceUse } from './sessions/sessionTargetWorkspaces';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { createArchivedManagedCheckoutExitRetry } from './sessions/subscribeArchivedManagedCheckoutCleanup';
@@ -3931,17 +3931,10 @@ export async function startDaemon(
             return identities.length && identities.every(id => id === identities[0]) ? identities[0]! : null;
           },
           fetchPage: async cursor => await runWithServerHttpBaseUrl(requester.bootstrap.serverHttpBaseUrl,
-            () => fetchSessionListQueryPage({ token, signal: lifetime.signal, query: {
-              v: 1, storage: 'active', includeInactive: false, scope: 'all_accessible', attention: 'any',
-              audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
-              includeAttention: false, ...(cursor ? { cursor } : {}),
-            } })),
+            () => fetchSessionListQueryPage({ token, signal: lifetime.signal, query: createManagedCheckoutOccupancyQuery(cursor) })),
           ...(exactWorkspaceId ? { fetchExactPage: async (cursor?: string) => await runWithServerHttpBaseUrl(requester.bootstrap.serverHttpBaseUrl,
-            () => fetchSessionListQueryPage({ token, signal: lifetime.signal, query: {
-              v: 1, storage: 'active', includeInactive: false, scope: 'all_accessible', attention: 'any',
-              audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
-              workspaceId: exactWorkspaceId, includeAttention: false, ...(cursor ? { cursor } : {}),
-            } })) } : {}),
+            () => fetchSessionListQueryPage({ token, signal: lifetime.signal,
+              query: createManagedCheckoutOccupancyQuery(cursor, exactWorkspaceId) })) } : {}),
         });
         if (accountHasOtherControllerSession || isSessionRespawnPending(sessionId)
           || sessionLaunchActivity.hasInFlightRequests()
