@@ -58,12 +58,46 @@ function bodyOf(body: Uint8Array): Record<string, unknown> | null {
 }
 
 async function identify(context: Context, token: string, signal: AbortSignal): Promise<Identity> {
-  const response = await requestOAuthEndpoint(context.services.http, RAILWAY_ORIGIN + '/oauth/me', signal, { token });
-  if (response.status === 401 || response.status === 403) throw new GrantFailure(reconnect);
-  const body = response.status === 200 ? bodyOf(response.body) : null;
-  if (!body || !text(body.sub)) throw new GrantFailure(unavailable);
+  let response;
+  try {
+    response = await requestOAuthEndpoint(context.services.http, RAILWAY_ORIGIN + '/oauth/me', signal, { token });
+  } catch {
+    signal.throwIfAborted();
+    throw new GrantFailure({ status: 'unavailable', diagnostic: diagnostic('identity_unavailable',
+      'Railway did not return an identity response. Try signing in again.') });
+  }
+  if (response.status === 401 || response.status === 403) {
+    throw new GrantFailure({ status: 'rejected', diagnostic: diagnostic(
+      response.status === 401 ? 'identity_unauthorized' : 'identity_forbidden',
+      `Railway issued a token but refused the identity lookup (HTTP ${response.status}). Reconnect the account.`) });
+  }
+  if (response.status !== 200) throw new GrantFailure({ status: 'unavailable', diagnostic: diagnostic('identity_unavailable',
+    `Railway identity lookup returned HTTP ${response.status}. Try signing in again.`) });
+  const body = bodyOf(response.body);
+  if (!body || !text(body.sub)) throw new GrantFailure({ status: 'unavailable', diagnostic: diagnostic('identity_invalid_response',
+    'Railway did not return a valid account identity. Try signing in again.') });
   const email = text(body.email) ? body.email : null;
   return { subject: body.sub, displayName: (text(body.name) && body.name) || email || body.sub, email };
+}
+
+function refusedExchange(status: number, error: unknown): Failure {
+  // OAuth error descriptions and unknown codes can contain credential material.
+  switch (error) {
+    case 'invalid_grant':
+      return { status: 'rejected', diagnostic: diagnostic('exchange_invalid_grant',
+        'Railway rejected the OAuth grant. Start sign-in again and complete it promptly.') };
+    case 'invalid_client':
+    case 'unauthorized_client':
+      return { status: 'rejected', diagnostic: diagnostic(`exchange_${error}`,
+        'Railway refused the OAuth client for the token exchange. Check the Home’s Railway OAuth client configuration.') };
+    case 'invalid_request':
+    case 'unsupported_grant_type':
+      return { status: 'rejected', diagnostic: diagnostic(`exchange_${error}`,
+        'Railway refused the OAuth token request. Check the Home’s Railway OAuth client configuration.') };
+    default:
+      return { status: 'rejected', diagnostic: diagnostic('exchange_rejected',
+        `Railway refused the OAuth token exchange (HTTP ${status}). Reconnect the account.`) };
+  }
 }
 
 async function exchange(context: Context, form: URLSearchParams, signal: AbortSignal, previousRefresh?: string) {
@@ -76,12 +110,16 @@ async function exchange(context: Context, form: URLSearchParams, signal: AbortSi
     throw new GrantFailure({ status: 'outcomeUnknown', diagnostic: diagnostic('exchange_unknown',
       'Railway did not confirm the sign-in. Reconnect before trying again.') });
   }
-  if ([400, 401, 403].includes(response.status)) throw new GrantFailure(reconnect);
-  if (response.status !== 200) throw new GrantFailure(unavailable);
+  if ([400, 401, 403].includes(response.status)) {
+    throw new GrantFailure(refusedExchange(response.status, bodyOf(response.body)?.error));
+  }
+  if (response.status !== 200) throw new GrantFailure({ status: 'unavailable', diagnostic: diagnostic('exchange_unavailable',
+    `Railway token exchange returned HTTP ${response.status}. Try signing in again.`) });
   const body = bodyOf(response.body);
   if (!body || !text(body.access_token) || typeof body.token_type !== 'string' || body.token_type.toLowerCase() !== 'bearer'
     || typeof body.expires_in !== 'number' || !Number.isSafeInteger(body.expires_in) || body.expires_in <= 0) {
-    throw new GrantFailure(reconnect);
+    throw new GrantFailure({ status: 'rejected', diagnostic: diagnostic('exchange_invalid_response',
+      'Railway returned an invalid token response. Reconnect the account.') });
   }
   // Railway may keep the previous refresh token valid when it issues no replacement.
   const refreshToken = body.refresh_token === undefined ? previousRefresh : body.refresh_token;
