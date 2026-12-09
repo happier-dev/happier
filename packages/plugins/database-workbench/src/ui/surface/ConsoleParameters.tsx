@@ -32,6 +32,7 @@ export function ConsoleParameters(
     slots: readonly ConsoleParameterSlot[];
     inputs: readonly ConsoleParameterInput[];
     onChange: (inputs: readonly ConsoleParameterInput[]) => void;
+    lead?: string;
   }>,
 ) {
   const translate = usePluginTranslation();
@@ -60,7 +61,7 @@ export function ConsoleParameters(
       <Text
         variant="meta"
         tone="secondary"
-        value={translate(
+        value={props.lead ?? translate(
           'plugins.database.console.parametersLead',
           'Parameters · sent separately from the statement, never pasted into it',
         )}

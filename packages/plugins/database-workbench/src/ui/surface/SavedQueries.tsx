@@ -37,8 +37,8 @@ import {
   useDatabaseSavedQueryRecord,
   useWorkbenchInstance,
 } from '../hooks.js';
-import { readConsoleParameter } from '../consoleParameters.js';
-import { readConsoleStatementLayout } from '../consoleSelection.js';
+import { parameterInput, readConsoleParameter, type ConsoleParameterInput } from '../consoleParameters.js';
+import { projectConsoleParameterSlots, readConsoleStatementLayout } from '../consoleSelection.js';
 import {
   canAttestSavedQuery,
   isOwnSavedQuery,
@@ -53,6 +53,7 @@ import {
   type SavedQueryTeam,
 } from '../savedQueries.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
+import { ConsoleParameters } from './ConsoleParameters.js';
 
 /** Save and Share are flow sheets over the Console pane: one centred column at the shared dialog width. */
 const FLOW_STYLE = { width: '100%', maxWidth: HAPPIER_PAGE_METRICS.dialogWidthPx.wide, alignSelf: 'center' } as const;
@@ -138,6 +139,7 @@ export function SaveQueryFlow(
   const sql = console.text.get().sql;
   const own = saved ? isOwnSavedQuery(saved) : false;
   const [label, setLabel] = React.useState(saved?.label ?? '');
+  const [editedDefaults, setEditedDefaults] = React.useState<readonly ConsoleParameterInput[]>();
   const [audience, setAudience] = React.useState(ONLY_YOU);
   const [execution, setExecution] = React.useState<PluginActionExecution>({
     status: 'idle',
@@ -157,12 +159,24 @@ export function SaveQueryFlow(
   const selectsStatement = selection.start === selection.end
     || normalizeSavedQuerySql(sql.slice(selection.start, selection.end)) === statement;
   const defaults = selectsStatement ? console.parameterInputs.get('parameters')[0] : undefined;
-  const parameters = (single ? layout[0]!.parameterSlots : []).map((slot, position) => {
-    const input = defaults?.[slot.index - 1];
+  const slots = single
+    ? projectConsoleParameterSlots(sql, { start: 0, end: 0 }, 'read', descriptor.engine, layout)[0] ?? []
+    : [];
+  const shownDefaults: ConsoleParameterInput[] = [];
+  let invalidDefault = false;
+  const parameters = slots.map((slot, position) => {
+    const index = slot.index - 1;
+    const override = defaults?.[index];
     const previous = own ? saved?.parameters[position] : undefined;
-    const value = input && (input.type === 'null' || input.text !== '')
-      ? readConsoleParameter(input)
-      : previous?.name === slot.placeholder ? previous.defaultValue : undefined;
+    const retained = previous?.name === slot.placeholder ? previous.defaultValue : undefined;
+    const retainedInput = retained && parameterInput(retained);
+    const input = editedDefaults?.[index]
+      ?? (override && (override.type === 'null' || override.text !== '') ? override : retainedInput ?? slot.defaultInput);
+    shownDefaults[index] = input;
+    const hasValue = input.type === 'null' || input.text !== '';
+    const value = hasValue ? readConsoleParameter(input)
+      : retainedInput?.type === input.type && retainedInput.text === '' ? retained : undefined;
+    invalidDefault ||= hasValue && value === undefined;
     return {
       name: slot.placeholder,
       ...(value ? { defaultValue: value } : {}),
@@ -199,7 +213,9 @@ export function SaveQueryFlow(
       )
     : label.trim() === ''
       ? undefined
-      : null;
+      : invalidDefault
+        ? t('plugins.database.savedQuery.invalidDefault', 'Correct the highlighted parameter values to save this query.')
+        : null;
   return (
     <Stack gap="medium" style={FLOW_STYLE}>
       <ModalHeader
@@ -222,14 +238,12 @@ export function SaveQueryFlow(
       {parameters.length > 0 ? (
         <Field
           label={t('plugins.database.savedQuery.parameters', 'Parameters')}
-          description={t(
-            'plugins.database.savedQuery.parametersLead',
-            'Values set in the Console become each one’s default.',
-          )}
         >
-          <Text
-            variant="body"
-            value={parameters.map((parameter) => parameter.name).join(', ')}
+          <ConsoleParameters
+            slots={slots}
+            inputs={shownDefaults}
+            onChange={setEditedDefaults}
+            lead={t('plugins.database.savedQuery.defaultsLead', 'These defaults apply whenever a run leaves the parameter unset.')}
           />
         </Field>
       ) : null}
@@ -455,7 +469,7 @@ export function ShareSavedQuery(
  * The menu hides these actions for viewers and while the SQL has unsaved edits.
  */
 export function SavedQueryMenu(
-  props: Readonly<{ targetKey: string; onShare(): void; onNew(): void }>,
+  props: Readonly<{ targetKey: string; onShare(): void; onEditDefaults(): void; onNew(): void }>,
 ) {
   const t = usePluginTranslation();
   const instance = useWorkbenchInstance();
@@ -518,6 +532,13 @@ export function SavedQueryMenu(
             reviewedInput={input}
             controller={{ prepare: () => ({ input }), onSettled: settle }}
           />
+        ) : null}
+        {own && exact && saved.parameters.length > 0 ? (
+          <Button variant="plain" title={t('plugins.database.savedQuery.editDefaults', 'Edit parameter defaults')}
+            onPress={() => {
+              setOpen(false);
+              props.onEditDefaults();
+            }} />
         ) : null}
         {own ? (
           <Button

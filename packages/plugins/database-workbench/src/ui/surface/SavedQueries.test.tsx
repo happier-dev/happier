@@ -345,6 +345,33 @@ function typeInto(label: string, value: string) {
 }
 
 describe('saved queries in the Console', () => {
+  it('saves a default-only edit as a draft without changing the prior verified revision', async () => {
+    const sql = 'SELECT ?1 AS answer';
+    const { page, control, remote, instance, targetKey } = await mountConsole({ sql });
+    const original = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
+      label: 'Parameterized answer', connectionRef, sql, parameters: [{ name: '?1', defaultValue: { type: 'text', value: 'monthly' } }],
+    }));
+    const verified = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/verify', {
+      ownerAccountId: original.ownerAccountId, rowId: original.rowId, revision: original.revision,
+    }));
+    await act(async () => { await instance.console(targetKey).openSaved({ ...verified, sql }); });
+    await settle();
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await page.press(await page.getByRole('button', { name: 'Edit parameter defaults' }));
+    await settle();
+    await act(async () => typeInto('Value of ?1', 'weekly'));
+    await act(async () => control.press('Save query'));
+    await settle();
+
+    expect(await page.getByText('Draft · revision 2')).toBeTruthy();
+    expect(instance.console(targetKey).saved.get('saved')).toMatchObject({
+      sql, parameters: [{ name: '?1', defaultValue: { type: 'text', value: 'weekly' } }],
+    });
+    expect(await remote.invoke('queries/read', { ownerAccountId: original.ownerAccountId, rowId: original.rowId, revision: original.revision })).toMatchObject({
+      status: 'verified', parameters: original.parameters,
+    });
+  });
+
   it('keeps the saved default when editing the statement around an unchanged parameter', async () => {
     const sql = 'SELECT ?1 AS original';
     const { page, control, remote, instance, targetKey } = await mountConsole({ sql });

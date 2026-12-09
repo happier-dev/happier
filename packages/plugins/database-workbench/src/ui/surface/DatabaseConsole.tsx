@@ -418,7 +418,8 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; onFlow(flow: '
               <Button variant="secondary" title={translate('plugins.database.savedQuery.save', 'Save query')}
                 onPress={() => props.onFlow('save')} />
             ) : null}
-            <SavedQueryMenu targetKey={props.targetKey} onShare={() => props.onFlow('share')} onNew={() => sql.setText('')} />
+            <SavedQueryMenu targetKey={props.targetKey} onShare={() => props.onFlow('share')}
+              onEditDefaults={() => props.onFlow('save')} onNew={() => sql.setText('')} />
           </Row>
         }
       />
