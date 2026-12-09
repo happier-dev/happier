@@ -1,0 +1,4 @@
+{
+  "machineSsh.remoteHost.title": "远程主机",
+  "machineSsh.remoteHost.description": "“设置 → 远程主机”中已保存的 SSH 连接的 ID。"
+}

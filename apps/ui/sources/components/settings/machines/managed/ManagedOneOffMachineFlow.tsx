@@ -165,11 +165,10 @@ export function ManagedOneOffMachineFlow(
   }, [setChrome, step, stepCount, leadingSteps, forSession, heading, props.startsSession, footer, back]);
   const gutter = useFlowSheetGutterPx();
   // A kind only one of your machines can run, with none connected: the step offers Connect a machine. Inside Connect a
-  // machine that is its first step; elsewhere this sheet gives way to that one.
+  // machine that is its first step; elsewhere the modal stack keeps this step for Back.
   const { onBack, serverId } = props;
   const connectMachine = React.useCallback(() => {
     if (onBack) { onBack(); return; }
-    closeRef.current();
     presentMachineAddSheet({ serverId, purpose: 'machine', onUseMachine: () => {} });
   }, [onBack, serverId]);
   const flow = React.useMemo(

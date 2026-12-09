@@ -14,6 +14,7 @@ export const ROLE_SCHEMAS = defineMachineProvisionerSchemas({ launch: identity, 
 const reference = { contributionRef: REMOTE_HOST_SSH_PROVISIONER, schemaVersion: 1 } as const;
 export const SSH_CLIENT_TOOL_ID = 'ssh-client';
 const processAccess = 'ssh-process';
+const locales = ['en', 'de', 'ru', 'pl', 'es', 'fr', 'it', 'pt', 'ca', 'zh-Hans', 'zh-Hant', 'ja'] as const;
 const defaults = { scopes: ['machine'], surfaces: ['plugin'], execution: { target: 'daemon' } } as const;
 const transport = { ...defaults, hostAccess: [processAccess], dangerLevel: 'writesRemote',
     confirmation: { title: 'Use this SSH host?', body: 'Happier uses the selected Remote Host to access this workspace.' } } as const;
@@ -48,6 +49,9 @@ export const PLUGIN: DefinedPlugin<
 > = definePlugin({
     id: REMOTE_HOST_SSH_PROVISIONER.pluginId, version: '0.0.0', displayName: 'SSH workspaces', description: binding.description,
     entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
+    resources: Object.fromEntries(locales.map(locale => [`i18n-${locale.toLowerCase()}`,
+        { kind: 'asset' as const, path: `src/i18n/${locale}.json`, contentType: 'application/json' }])),
+    ui: { translations: locales.map(locale => ({ locale, resourceId: `i18n-${locale.toLowerCase()}` })) },
     systemTools: {
         [SSH_CLIENT_TOOL_ID]: { title: 'OpenSSH client', executableNames: ['ssh'] },
         scp: { title: 'OpenSSH file transfer', executableNames: ['scp'] },
@@ -69,6 +73,10 @@ export const PLUGIN: DefinedPlugin<
                 } catch { return { available: false, code: 'provider_unavailable' }; }
             } },
         options: { ...defaults, title: 'Select SSH Remote Host', dangerLevel: 'safe', inputSchema: identity,
+            inputHints: { fields: [{ path: 'remoteHostId', widget: 'text', required: true,
+                title: { key: 'machineSsh.remoteHost.title', fallback: 'Remote host' },
+                description: { key: 'machineSsh.remoteHost.description',
+                    fallback: 'The ID of a saved SSH connection in Settings → Remote hosts.' } }] },
             resultSchema: MachineProvisionerOptionsResultV1Schema, run: options },
         acquire: { ...defaults, title: 'Attach SSH Remote Host', dangerLevel: 'safe',
             inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: ROLE_SCHEMAS.acquireResult, run: acquire },

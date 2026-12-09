@@ -1,0 +1,4 @@
+{
+  "machineSsh.remoteHost.title": "遠端主機",
+  "machineSsh.remoteHost.description": "「設定 → 遠端主機」中已儲存的 SSH 連線的 ID。"
+}

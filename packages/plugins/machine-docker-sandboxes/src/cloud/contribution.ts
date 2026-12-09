@@ -1,10 +1,11 @@
 import type { MachineProvisionerAuthorDefinitionV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { machinePresentationLabel } from '../ui/translations.js';
 import { BILLING, RETENTION, LaunchSchema, ResourceSchema, OperationSchema, PreparationInputSchema,
   PreparedArtifactSchema, PreparationOperationSchema } from './schemas.js';
 
 export const DOCKER_CLOUD_PROVISIONER = {
   title: 'Docker cloud', icon: 'cloud', resourceKind: 'docker-cloud-sandbox', schemaVersion: 1, enrollmentRole: 'sandbox',
-  kindTitle: 'Cloud sandbox', description: 'A remote Docker sandbox. Running compute, snapshots and retained storage may be billed.',
+  kindTitle: machinePresentationLabel('kind'), description: 'A remote Docker sandbox. Running compute, snapshots and retained storage may be billed.',
   launchSchema: LaunchSchema.jsonSchema, resourceSchema: ResourceSchema.jsonSchema, resourceIdPath: 'sandboxName', resourceIdentityPath: 'sandboxName',
   sessionPlacement: { kind: 'remote', supportsAgentNativeSandbox: false },
   platforms: ['darwin', 'linux', 'win32'], prerequisites: [], billing: BILLING, retention: RETENTION,

@@ -1,0 +1,4 @@
+{
+  "machineSsh.remoteHost.title": "Hôte distant",
+  "machineSsh.remoteHost.description": "L’identifiant d’une connexion SSH enregistrée dans Réglages → Hôtes distants."
+}

@@ -1966,7 +1966,7 @@ describe('mounted managed configurator', () => {
       }
     } finally { await screen.unmount(); }
   });
-  it('as a flow step that needs one of your machines, with none connected, asks the provider nothing and offers Connect a machine instead of a form (SSH, owner 2026-12-07, REREVIEW-E-1208 #3)', async () => {
+  it('as a flow step that needs one of your machines, offers Connect and returns to the preserved SSH step (REREVIEW-F-1209 N3)', async () => {
     runtimeHost.current = 'browser';
     const plugin = 'ssh';
     const { PLUGIN } = await import('../../../../../../../packages/plugins/machine-ssh/src/manifest');
@@ -1992,8 +1992,9 @@ describe('mounted managed configurator', () => {
     // A daemon-target provider always needs a machine to ask through; an Account one a browser can't reach takes the same gate.
     const blocked = { ...selected, credentialPurposes: [] };
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, []);
+    await answerExternalActionAccountForHome(harness, serverId, { ...defaultController,
+      actionId: 'machines.provisioners.list', tokenEpoch: 0, execute: () => ({ provisioners: [blocked] }) });
     for (const [actionId, result] of [
-      ['machines.provisioners.list', { provisioners: [blocked] }],
       ['machines.provisioners.check', { available: true }],
       ['machines.provisioners.options', createManagedCpuOptionsFixture([{ id: 'small', title: 'Small', cpu: 2 }])],
     ] as const) await answerProvisionerAction(serverId, `/v1/actions/${actionId}`, { select: value => {
@@ -2002,20 +2003,41 @@ describe('mounted managed configurator', () => {
     } });
     const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
     const { t } = await import('@/text');
-    const sheetFooter = vi.fn<(footer: React.ReactNode | null) => void>();
-    const onConnectMachine = vi.fn();
-    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
-      provisioner={buildQualifiedPluginContributionKey(selected.contribution)}
-      onUse={vi.fn()} startsSession sheetFooter={sheetFooter} flowHeading={() => undefined} onCancel={vi.fn()}
-      onConnectMachine={onConnectMachine} />);
+    const { ManagedOneOffMachineFlow } = await import('./ManagedOneOffMachineFlow');
+    const { ModalChromeHost } = await import('@/dev/testkit/harness/modalChromeHost');
+    const { Modal } = await import('@/modal');
+    const onClose = vi.fn();
+    const screen = await renderScreen(<ModalChromeHost>
+      {setChrome => <ManagedOneOffMachineFlow serverId={serverId} preset={null} accountId="owner"
+        onUse={vi.fn()} startsSession setChrome={setChrome} onClose={onClose}
+        initialConfiguration={{ serverId, provisioner: buildQualifiedPluginContributionKey(selected.contribution) }} />}
+    </ModalChromeHost>);
     try {
       await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.flow.needs-machine'), screen.getTextContent()).not.toBeNull());
       await flushHookEffects();
       // No machine can run it and no Home can start it: no "Managed from" choice that can't succeed, and no form.
       expect(screen.findByTestId('managed-config.flow.managed-from')).toBeNull();
       expect(screen.findByTestId('managed-config.flow.more')).toBeNull();
+      const configuration = screen.tree.findByType(ManagedMachineConfigurationView);
       await screen.pressByTestIdAsync('managed-config.flow.needs-machine:action');
-      expect(onConnectMachine).toHaveBeenCalledOnce();
+      expect(onClose).not.toHaveBeenCalled();
+      const opened = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
+      if (!opened) throw new Error('Expected the Connect sheet');
+      const childClose = vi.fn();
+      let childBack: (() => void) | undefined;
+      const child = await renderScreen(<ModalChromeHost onChrome={chrome => {
+        if (chrome?.kind === 'card') childBack = chrome.back?.onPress;
+      }}>
+        {setChrome => React.createElement(opened.component, { ...opened.props, setChrome, onClose: childClose })}
+      </ModalChromeHost>);
+      try {
+        await waitForHomeGovernance(() => expect(childBack).toBeDefined());
+        await act(async () => childBack?.());
+        expect(childClose).toHaveBeenCalledOnce();
+        expect(onClose).not.toHaveBeenCalled();
+        expect(screen.tree.findByType(ManagedMachineConfigurationView)).toBe(configuration);
+        expect(screen.findByTestId('managed-config.flow.needs-machine')).not.toBeNull();
+      } finally { await child.unmount(); }
       // No machine is chosen to ask through: no read is sent, so no read can fail with a code.
       expect(harness.requestsFor('/v1/actions/machines.provisioners.check')).toHaveLength(0);
       expect(harness.requestsFor('/v1/actions/machines.provisioners.options')).toHaveLength(0);
@@ -2023,13 +2045,9 @@ describe('mounted managed configurator', () => {
       // Nothing is being checked either: no "Checking choices" line waits for a read that is not sent.
       const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
       expect(screen.tree.findAllByType(SurfaceStateCard).filter(node => node.props.kind === 'loading')).toHaveLength(0);
-      const footerScreen = await renderScreen(<>{sheetFooter.mock.calls.at(-1)?.[0]}</>);
-      try {
-        expect(footerScreen.findByTestId('managed-config.use')?.props.disabled).toBe(true);
-        // The step says it once: the footer doesn't repeat it or ask to choose a machine there are none of.
-        expect(footerScreen.getTextContent()).not.toContain(t('managedMachines.add.chooseController'));
-        expect(footerScreen.getTextContent()).not.toContain(t('managedOneOff.needsMachineReason'));
-      } finally { await footerScreen.unmount(); }
+      expect(screen.findByTestId('managed-config.use')?.props.disabled).toBe(true);
+      // The footer doesn't ask to choose a machine there are none of.
+      expect(screen.getTextContent()).not.toContain(t('managedMachines.add.chooseController'));
     } finally { await screen.unmount(); }
   });
   it.each([false, true])('reads Account options metadata and presentation without a controller or Machine RPC (preset: %s)', async presetOnly => {

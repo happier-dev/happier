@@ -1,0 +1,4 @@
+{
+  "machineSsh.remoteHost.title": "リモートホスト",
+  "machineSsh.remoteHost.description": "設定 → リモートホストに保存した SSH 接続の ID。"
+}

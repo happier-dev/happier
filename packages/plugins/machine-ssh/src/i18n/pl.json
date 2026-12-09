@@ -1,0 +1,4 @@
+{
+  "machineSsh.remoteHost.title": "Zdalny host",
+  "machineSsh.remoteHost.description": "Identyfikator zapisanego połączenia SSH w Ustawienia → Hosty zdalne."
+}

@@ -1,0 +1,4 @@
+{
+  "machineSsh.remoteHost.title": "Удалённый хост",
+  "machineSsh.remoteHost.description": "ID сохранённого SSH-подключения в разделе Настройки → Удалённые хосты."
+}

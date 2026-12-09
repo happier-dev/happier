@@ -1,0 +1,4 @@
+{
+  "machineSsh.remoteHost.title": "Host remoto",
+  "machineSsh.remoteHost.description": "L’ID di una connessione SSH salvata in Impostazioni → Host remoti."
+}

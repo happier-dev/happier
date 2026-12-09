@@ -209,7 +209,7 @@ export function MachineAddFormWithFlow(props: MachineAddFormProps & Readonly<{ f
 
     // The bar names ways in only (lab af-add): which computer runs a computer-created VM is the picker's
     // to say, on that section, and Account-created machines name none.
-    const createPane = <ItemGroup surface="none"><RoundButton title={t('managedMachines.add.createPath')} onPress={openCreate} /></ItemGroup>;
+    const createPane = <ItemGroup surface="none"><RoundButton title={t('common.continue')} onPress={openCreate} /></ItemGroup>;
     const pane = showCreate || active === null
         ? createPane
         : <MachineAddPane flow={flow} pathId={active} onPage={props.layout === 'page'} testID={`${props.testID}.pane`} onStartSession={props.onStartSession} />;

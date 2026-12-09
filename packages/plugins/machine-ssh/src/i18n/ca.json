@@ -1,0 +1,4 @@
+{
+  "machineSsh.remoteHost.title": "Amfitrió remot",
+  "machineSsh.remoteHost.description": "L’ID d’una connexió SSH desada a Configuració → Amfitrions remots."
+}
