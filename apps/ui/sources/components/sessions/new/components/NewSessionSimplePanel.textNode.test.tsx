@@ -1,9 +1,8 @@
 import React from 'react';
 import { createNewSessionPromptStore } from '@/components/sessions/new/hooks/screenModel/newSessionPromptStore';
-import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import { collectUnexpectedRawTextNodes, invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
+import { collectRenderedTestIds, collectUnexpectedRawTextNodes, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { NewSessionLaunchAttempt } from '@/components/sessions/new/modules/newSessionLaunchAttempt';
 import { installNewSessionComponentsCommonModuleMocks } from './newSessionComponentsTestHelpers';
 
@@ -233,6 +232,9 @@ vi.mock('@/utils/platform/deferOnWeb', async () => {
     };
 });
 
+// Install boundary overrides before loading the cold component graph, outside test deadlines.
+const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
+
 describe('NewSessionSimplePanel', () => {
     function flattenStyle(style: any): Record<string, any> {
         if (!style) return {};
@@ -245,7 +247,6 @@ describe('NewSessionSimplePanel', () => {
     }
 
     it('passes launch status badges through to the composer input', async () => {
-        const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
         const statusBadges = [{
             key: 'new-session-launch-starting',
             label: 'newSession.startingSession',
@@ -296,7 +297,6 @@ describe('NewSessionSimplePanel', () => {
     });
 
     it('places host notice content immediately before the composer and passes trailing status actions through', async () => {
-        const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
         const composerTopContent = React.createElement('ComposerNotice', { testID: 'composer-notice' });
         const statusTrailingActions = React.createElement('StatusActions', { testID: 'status-actions' });
         const screen = await renderScreen(
@@ -336,23 +336,21 @@ describe('NewSessionSimplePanel', () => {
             />,
         );
 
-        const notice = screen.findByTestId('composer-notice');
-        // The composer sits inside its own band (the atmosphere boundary), so host content stacks
-        // directly above the band while staying on the page ground.
+        // The embedded host wraps its notice for measurement; verify rendered order
+        // and band containment without depending on that wrapper's topology.
+        const relevantRenderedOrder = collectRenderedTestIds(screen.tree.toJSON()).filter(
+            (testID) => testID === 'composer-notice' || testID === 'new-session-composer-band',
+        );
+        expect(relevantRenderedOrder).toEqual(['composer-notice', 'new-session-composer-band']);
         const composer = screen.findByType('AgentInput' as React.ElementType);
-        if (!notice) throw new Error('Expected composer notice');
-        const siblings = notice.parent?.children.filter((child) => typeof child === 'object') ?? [];
-        const band = siblings[siblings.indexOf(notice) + 1];
-        // Compare identity without asking Vitest to diff the complete React fiber graphs on failure.
-        expect(typeof band === 'object' && band.props.testID === 'new-session-composer-band').toBe(true);
-        expect(typeof band === 'object' && band.findAll((node) => node === composer).length > 0).toBe(true);
+        const band = screen.findByTestId('new-session-composer-band');
+        expect(band?.findAll((node) => node === composer)).toHaveLength(1);
         // The host's actions reach the composer's status row (beside the floating composer's own capsules).
         expect(screen.findByTestId('status-actions')).toBeTruthy();
         await screen.unmount();
     });
 
     it('renders the submitted prompt as pending launch content while creation is unresolved', async () => {
-        const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
         const pendingLaunchAttempt: NewSessionLaunchAttempt = {
             attemptId: 'attempt-1',
             spawnNonce: 'spawn-1',
@@ -415,7 +413,6 @@ describe('NewSessionSimplePanel', () => {
     });
 
     it('renders the canonical typed Provider launch recovery above the simple composer', async () => {
-        const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
         const providerLaunchError = createProviderErrorV1('provider_not_enabled_on_machine', {
             connectionId: 'pc_provider',
             machineId: 'machine-1',
@@ -464,7 +461,6 @@ describe('NewSessionSimplePanel', () => {
     });
 
     it('shows the selected Team credential source in the Send review above the composer, with no extra step', async () => {
-        const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
         const handleCreateSession = vi.fn();
         const panel = (summary: string | null, onReviewCredentialVisibility?: () => void) => <NewSessionSimplePanel
             popoverBoundaryRef={{ current: null } as unknown as React.RefObject<any>}
@@ -520,7 +516,6 @@ describe('NewSessionSimplePanel', () => {
     });
 
     it('does not force the composer shell to full-height on wide web layouts', async () => {
-        const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
 
         const screen = await renderScreen(
             <NewSessionSimplePanel
@@ -564,7 +559,6 @@ describe('NewSessionSimplePanel', () => {
     });
 
     it('stretches the side-padding wrapper to full width on web (avoids shrink-to-fit collapse)', async () => {
-        const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
         mockEnv.windowWidth = 1200;
 
         const screen = await renderScreen(
@@ -613,7 +607,6 @@ describe('NewSessionSimplePanel', () => {
     });
 
     it('lets AgentInput apply the shared composer max-width cap in simple screen mode', async () => {
-        const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
         mockEnv.windowWidth = 1200;
 
         await renderScreen(
@@ -658,7 +651,6 @@ describe('NewSessionSimplePanel', () => {
     });
 
     it('anchors the composer to the bottom on narrow mobile web layouts', async () => {
-        const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
         mockEnv.windowWidth = 390;
         mockEnv.keyboardHeight = 48;
 
@@ -711,7 +703,6 @@ describe('NewSessionSimplePanel', () => {
     });
 
     it('does not render the legacy visible session type selector even when the feature flag is enabled', async () => {
-        const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
 
         const screen = await renderScreen(
             <NewSessionSimplePanel
@@ -756,7 +747,6 @@ describe('NewSessionSimplePanel', () => {
     });
 
     it('does not emit raw text nodes under non-Text parents when icons render as text on web', async () => {
-        const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
 
         const screen = await renderScreen(
             <NewSessionSimplePanel
@@ -799,7 +789,6 @@ describe('NewSessionSimplePanel', () => {
     });
 
     it('does not render an inline automation section (automation is controlled via the action chip popover)', async () => {
-        const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
 
         const screen = await renderScreen(
             <NewSessionSimplePanel
@@ -842,7 +831,6 @@ describe('NewSessionSimplePanel', () => {
     });
 
     it('does not render the automation section after the agent input', async () => {
-        const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
 
         const screen = await renderScreen(
             <NewSessionSimplePanel
@@ -889,7 +877,6 @@ describe('NewSessionSimplePanel', () => {
     });
 
     it('uses the latest handleCreateSession callback after rerendering', async () => {
-        const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
         const firstHandleCreateSession = vi.fn();
         const secondHandleCreateSession = vi.fn();
         agentInputPropsRef.current = null;
@@ -933,23 +920,18 @@ describe('NewSessionSimplePanel', () => {
 
         const screen = await renderScreen(renderPanel(firstHandleCreateSession));
 
-        act(() => {
-            screen.tree.update(renderPanel(secondHandleCreateSession));
-        });
+        await screen.update(renderPanel(secondHandleCreateSession));
 
         const sendButton = screen.findByTestId('new-session-composer-send');
         expect(sendButton).toBeTruthy();
 
-        act(() => {
-            invokeTestInstanceHandler(sendButton, 'onPress', undefined, 'new-session-composer-send');
-        });
+        await screen.pressByTestIdAsync('new-session-composer-send');
 
         expect(firstHandleCreateSession).not.toHaveBeenCalled();
         expect(secondHandleCreateSession).toHaveBeenCalledTimes(1);
     });
 
     it('submits through the shared composer controller when send is pressed', async () => {
-        const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
         const handleCreateSession = vi.fn();
         agentInputPropsRef.current = null;
 
@@ -991,9 +973,7 @@ describe('NewSessionSimplePanel', () => {
         const sendButton = screen.findByTestId('new-session-composer-send');
         expect(sendButton).toBeTruthy();
 
-        act(() => {
-            invokeTestInstanceHandler(sendButton, 'onPress', undefined, 'new-session-composer-send');
-        });
+        await screen.pressByTestIdAsync('new-session-composer-send');
 
         expect(handleCreateSession).toHaveBeenCalledTimes(1);
     });

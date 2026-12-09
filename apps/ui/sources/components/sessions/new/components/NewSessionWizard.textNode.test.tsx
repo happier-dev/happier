@@ -123,6 +123,9 @@ vi.mock('@/hooks/ui/useKeyboardHeight', () => ({
     useKeyboardHeight: () => mockEnv.keyboardHeight,
 }));
 
+// Install boundary overrides before loading the cold component graph, outside test deadlines.
+const { NewSessionWizard } = await import('./NewSessionWizard');
+
 describe('NewSessionWizard', () => {
     beforeEach(() => {
         vi.useRealTimers();
@@ -166,7 +169,6 @@ describe('NewSessionWizard', () => {
         footerOverrides: Record<string, unknown> = {},
         machineOverrides: Record<string, unknown> = {},
     ) {
-        const { NewSessionWizard } = await import('./NewSessionWizard');
         return renderScreen(<NewSessionWizard
             popoverBoundaryRef={{ current: null } as any}
             layout={{
@@ -474,7 +476,6 @@ describe('NewSessionWizard', () => {
     it('does not force the wizard shell to full-height on wide web layouts', async () => {
         mockEnv.windowWidth = 900;
         try {
-            const { NewSessionWizard } = await import('./NewSessionWizard');
 
             const screen = await renderScreen(<NewSessionWizard
                 popoverBoundaryRef={{ current: null } as any}
@@ -582,7 +583,6 @@ describe('NewSessionWizard', () => {
     });
 
     it('applies the top safe-area inset to the wizard content on iOS', async () => {
-        const { NewSessionWizard } = await import('./NewSessionWizard');
 
         const screen = await renderScreen(<NewSessionWizard
             popoverBoundaryRef={{ current: null } as any}
@@ -690,7 +690,6 @@ describe('NewSessionWizard', () => {
     it('stretches the footer padding wrapper to full width on web (avoids shrink-to-fit collapse)', async () => {
         mockEnv.windowWidth = 1200;
         try {
-            const { NewSessionWizard } = await import('./NewSessionWizard');
 
             const screen = await renderScreen(<NewSessionWizard
                 popoverBoundaryRef={{ current: null } as any}
@@ -803,7 +802,6 @@ describe('NewSessionWizard', () => {
         mockEnv.windowWidth = 390;
         mockEnv.keyboardHeight = 48;
         try {
-            const { NewSessionWizard } = await import('./NewSessionWizard');
 
             const screen = await renderScreen(<NewSessionWizard
                             popoverBoundaryRef={{ current: null } as any}
@@ -919,7 +917,6 @@ describe('NewSessionWizard', () => {
     });
 
     it('does not render the legacy visible session type section even when the feature flag is enabled', async () => {
-        const { NewSessionWizard } = await import('./NewSessionWizard');
 
         const screen = await renderScreen(<NewSessionWizard
                         popoverBoundaryRef={{ current: null } as any}
@@ -1050,7 +1047,6 @@ describe('NewSessionWizard', () => {
 
     it('passes machine browsing config through to the shared path selector', async () => {
         pathSelectorPropsRef.current = null;
-        const { NewSessionWizard } = await import('./NewSessionWizard');
 
         await renderScreen(<NewSessionWizard
                         popoverBoundaryRef={{ current: null } as any}
@@ -1178,7 +1174,6 @@ describe('NewSessionWizard', () => {
     });
 
     it('renders stable wizard model testIDs for inline model options', async () => {
-        const { NewSessionWizard } = await import('./NewSessionWizard');
 
         const screen = await renderScreen(<NewSessionWizard
                         popoverBoundaryRef={{ current: null } as any}
@@ -1338,7 +1333,6 @@ describe('NewSessionWizard', () => {
 
     it('applies forced dropdown presentation to wizard machine, path, model, and permission sections', async () => {
         mockEnv.windowWidth = 1200;
-        const { NewSessionWizard } = await import('./NewSessionWizard');
 
         const screen = await renderScreen(<NewSessionWizard
             popoverBoundaryRef={{ current: null } as any}
@@ -1482,7 +1476,6 @@ describe('NewSessionWizard', () => {
 
     it('only uses wizard selector columns on wide web when the column layout preference is enabled', async () => {
         mockEnv.windowWidth = 1200;
-        const { NewSessionWizard } = await import('./NewSessionWizard');
         const machine = {
             id: 'machine-1',
             seq: 1,
@@ -1598,7 +1591,6 @@ describe('NewSessionWizard', () => {
     });
 
     it('does not emit raw text nodes under non-Text parents when icons render as text on web', async () => {
-        const { NewSessionWizard } = await import('./NewSessionWizard');
 
         let tree!: renderer.ReactTestRenderer;
         tree = (await renderScreen(<NewSessionWizard
@@ -1732,7 +1724,6 @@ describe('NewSessionWizard', () => {
     });
 
     it('does not emit raw text nodes from the profile header when icons render as text on web', async () => {
-        const { NewSessionWizard } = await import('./NewSessionWizard');
 
         let tree!: renderer.ReactTestRenderer;
         tree = (await renderScreen(<NewSessionWizard
