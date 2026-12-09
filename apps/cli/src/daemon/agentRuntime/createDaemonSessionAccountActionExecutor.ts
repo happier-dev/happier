@@ -4,7 +4,7 @@ import { getActionSpec, requiresRequesterAppReview, resolveActionExecutionPlacem
 import { SessionSpawnNewAgentAuthoringInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { AgentStartSessionCallerV1Schema, readAgentStartCallerWorkDepthV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ExternalActionExecutionAuthorizationV1, ExternalActionTargetV1 } from '@happier-dev/protocol';
+import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ActionId, ExternalActionExecutionAuthorizationV1, ExternalActionTargetV1 } from '@happier-dev/protocol';
 import type { ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isSessionActionRpcMethodV1, type SessionActionRpcOriginV1 } from '@happier-dev/protocol/socketRpc';
@@ -34,6 +34,7 @@ import { resolveSessionRoleRpcOrigin } from '@/session/actions/sessionRoleRpcOri
 import { resolveActionOriginationPreferenceFailureV1 } from '@happier-dev/protocol/actions/executor/actionOriginationPreferences';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { bindCallerInput } from '@happier-dev/protocol/actions/executor/callerInput';
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -78,6 +79,11 @@ import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAda
 type SessionActionOperation = Extract<AgentRuntimeDaemonServiceRequestV1['operation'], { kind: 'action.execute' }>;
 type SessionActionAuthority = Readonly<{ sessionId: string; isCurrent(): Promise<boolean>; signal?: AbortSignal;
   actionInvocation?: import('@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1').ExternalActionRequesterInvocationBaseV1 }>;
+
+const SESSION_WORKSPACE_FILE_ACTIONS = new Set<ActionId>([
+  'daemon.filesystem.readFile', 'daemon.filesystem.writeFile', 'daemon.filesystem.listFiles',
+  'workspace.files.search', 'workspace.files.replace.preview', 'workspace.files.replace',
+]);
 type DiscussionAgentPublisher = NonNullable<Parameters<typeof createDiscussionActionDeps>[0]['postAgentMessage']>;
 type SessionAccountActionRefusalReason =
   | 'runtime_authority_unavailable'
@@ -273,6 +279,30 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       || reviewCommentPrincipal.actor.sessionId !== authority.sessionId
       || reviewCommentPrincipal.currentIntent !== undefined || reviewCommentPrincipal.proof !== undefined)) {
       return { ok: false, errorCode: 'review_comment_permission_denied', error: 'review_comment_permission_denied' };
+    }
+    if (operationSurface === 'agent' && SESSION_WORKSPACE_FILE_ACTIONS.has(operation.actionId)) {
+      const placement = readSessionCreationCorrespondence(admitted.sessionOwnerMetadata)?.recipe.inPlaceWorkspace;
+      if (placement?.agent === 'controller' && operation.input && typeof operation.input === 'object'
+        && !Array.isArray(operation.input)) {
+        const { agent: _agent, ...workspace } = placement;
+        const input = readRecord(operation.input);
+        const machineId = workspace.controller.machineId;
+        if (machineId !== params.machineId
+          || (input.machineId !== undefined && input.machineId !== machineId)
+          || (input.rootPath !== undefined && input.rootPath !== workspace.rootPath)
+          || (input.workspace !== undefined && !sameStrictJsonValue(input.workspace, workspace))) {
+          return { ok: false, errorCode: 'workspace_target_unavailable', error: 'workspace_target_unavailable' };
+        }
+        if (operation.actionId === 'daemon.filesystem.writeFile' && input.expectedHash === undefined) {
+          return { ok: false, errorCode: 'invalid_parameters', error: 'Provide expectedHash, or null to create an absent file.' };
+        }
+        // The signed input and the effect both address the admitted guest checkout.
+        // A controller Agent's process cwd is its runtime directory.
+        operation = { ...operation, input: StrictJsonValueSchema.parse({
+          ...input, rootPath: workspace.rootPath, workspace,
+          ...(operation.actionId.startsWith('workspace.files.') ? { machineId } : {}),
+        }) };
+      }
     }
     // Agent authoring retains inherited choices until the canonical
     // start owner resolves them. Malformed known fields still fail before Home proof.

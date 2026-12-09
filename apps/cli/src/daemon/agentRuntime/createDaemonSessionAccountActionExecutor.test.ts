@@ -94,6 +94,8 @@ import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { sealSessionStoredContent, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { VoiceRunActionDispatchRequestV1Schema, voiceRunActionClientRpcMethod } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import type { SessionCreationCorrespondenceV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 const processIdentityBoundary = vi.hoisted(() => vi.fn());
 // Process inspection is the OS boundary. Tests that do not configure the
@@ -188,6 +190,54 @@ function createHarness(prepareExternalActionAuthorization?: Parameters<typeof cr
 }
 
 describe('daemon Session Account authority', () => {
+  it('binds controller Agent file Actions to the admitted guest checkout before signing', async () => {
+    const token = 'controller-agent-token';
+    const machineId = 'controller-machine';
+    const workspace = { v: 2, kind: 'managed', serverId: 'home', workspaceId: 'guest-checkout',
+      managedId: 'guest', controller: { machineId, installationId: 'installation' }, rootPath: '/workspace/checkout' } as const;
+    const ownerMetadata = {
+      sessionCreationCorrespondenceV1: {
+        v: 1,
+        sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'controller-agent' }),
+        recipe: {
+          execution: { machineId, directory: { kind: 'path', path: workspace.rootPath } },
+          organization: { folderId: null, tagIds: [] },
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+          modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null,
+          configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
+          terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null,
+          inPlaceWorkspace: { ...workspace, agent: 'controller' },
+        },
+      } satisfies SessionCreationCorrespondenceV1,
+    };
+    const record = ownedSessionRecord({ workspaceId: workspace.workspaceId, ...ownerMetadata }, token, machineId);
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { session: record } });
+    const prepared: unknown[] = [];
+    const execute = createDaemonSessionAccountActionExecutor({
+      ...plainSessionAdmission(token), token, machineId, serverId: 'home', serverHttpBaseUrl: 'https://controller-agent.test',
+      // Home signing is the transport boundary. No effect is admitted here.
+      prepareExternalActionAuthorization: async ({ operation }) => {
+        prepared.push(operation.input);
+        return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      },
+      createExecutor: () => { throw new Error('Unadmitted filesystem effect'); },
+    });
+    const authority = { sessionId: 'bob-session', isCurrent: async () => true };
+    const read = { ...operation, surface: 'agent' as const, actionId: 'daemon.filesystem.readFile' as const };
+    expect(await execute({ ...read, input: { path: 'example.txt' } }, authority)).toMatchObject({ errorCode: 'not_authenticated' });
+    expect(prepared).toEqual([{ path: 'example.txt', rootPath: workspace.rootPath, workspace }]);
+    expect(await execute({ ...read, input: { path: 'example.txt', rootPath: '/tmp/project' } }, authority))
+      .toMatchObject({ ok: false, errorCode: 'workspace_target_unavailable' });
+    expect(await execute({ ...read, actionId: 'daemon.filesystem.writeFile',
+      input: { path: 'example.txt', content: 'aGk=' } }, authority))
+      .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    expect(prepared).toHaveLength(1);
+    expect(await execute({ ...read, actionId: 'daemon.filesystem.writeFile',
+      input: { path: 'example.txt', content: 'aGk=', expectedHash: null } }, authority))
+      .toMatchObject({ errorCode: 'not_authenticated' });
+    expect(prepared[1]).toEqual({ path: 'example.txt', content: 'aGk=', expectedHash: null,
+      rootPath: workspace.rootPath, workspace });
+  });
 
   it('carries the Agent Session’s admitted checkout into repository Workflow authoring', async () => {
     const token = 'repo-agent-token';
