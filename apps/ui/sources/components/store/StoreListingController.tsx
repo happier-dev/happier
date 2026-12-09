@@ -23,7 +23,7 @@ import { StoreAgentListing, type StoreAgentListingState } from './StoreAgentList
 import { StorePluginListing, type StorePluginListingState } from './StorePluginListing';
 import { resolveStoreContributionRoute } from './catalog/useStoreOpenReference';
 import { StoreStarterListing, type StoreStarterListingState } from './StoreStarterListing';
-import { StorePayloadPreview } from './catalog/StorePayloadPreview';
+import { StorePayloadPreview } from './catalog/StorePayloadPreviewView';
 import { isStoreArtifactPayload } from './catalog/storePayloadPreview';
 import { showStoreReportSheet } from './community/showStoreReportSheet';
 import { useCommunityReportScope } from './community/useCommunityReportScope';

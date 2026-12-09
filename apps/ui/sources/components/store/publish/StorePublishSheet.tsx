@@ -30,7 +30,7 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { StoreItemMark } from '../catalog/StoreItemMark';
-import { StorePayloadPreview } from '../catalog/StorePayloadPreview';
+import { StorePayloadPreview } from '../catalog/StorePayloadPreviewView';
 import { isStoreArtifactPayload } from '../catalog/storePayloadPreview';
 import { storeKindWord } from '../catalog/storeKindCopy';
 import {

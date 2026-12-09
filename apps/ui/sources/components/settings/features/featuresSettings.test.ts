@@ -2,11 +2,24 @@ import { describe, expect, it } from 'vitest';
 import { readBuiltInSettingDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 
 import { getFeatureBuildPolicyDecision } from '@/sync/domains/features/featureBuildPolicy';
-import { listUiFeatureToggleDefinitions } from '@/sync/domains/features/featureRegistry';
+import { listUiFeatureToggleDefinitions, UI_FEATURE_REGISTRY } from '@/sync/domains/features/featureRegistry';
+import { getAllTranslationKeys, tLoose } from '@/text';
 
 import { FEATURES_SETTINGS, resolveFeatureToggleHref } from './featuresSettings';
 
 describe('Features page search declarations', () => {
+    it('resolves every canonical feature label to a static translated string', () => {
+        const translatedKeys = new Set<string>(getAllTranslationKeys());
+        for (const definition of Object.values(UI_FEATURE_REGISTRY)) {
+            const toggle = definition.settingsToggle;
+            if (!toggle) continue;
+            for (const key of [toggle.titleKey, toggle.subtitleKey]) {
+                expect(translatedKeys.has(key), key).toBe(true);
+                expect(tLoose(key), key).not.toBe(key);
+            }
+        }
+    });
+
     it('has one Workflows setting and sends the released alias to that control', () => {
         expect(FEATURES_SETTINGS.settings.workflows.anchor).toBe('features.workflows');
         expect(FEATURES_SETTINGS.settings).not.toHaveProperty('automations');

@@ -5,6 +5,7 @@ import {
 import { DISCUSSION_HTTP_PATHS_V1, DiscussionExactMessagesRequestV1Schema, DiscussionReadBatchRequestV1Schema } from '@happier-dev/protocol/discussions/api';
 import { matchesDiscussionListAnchorKindV1 } from '@happier-dev/protocol/discussions/listing/discussionListFilterV1';
 import type { DiscussionMessageV1, DiscussionSummaryV1 } from '@happier-dev/protocol/discussions/models';
+import type { ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { DISCUSSION_DEFAULT_PAGE_SIZE_V1 } from '@happier-dev/protocol/discussions/query';
 import type { DemoStory } from '@happier-dev/protocol/demo/story';
 import { publishMountedDiscussionChanges } from '@/sync/domains/discussions/discussionChangeWatch';
@@ -16,8 +17,11 @@ import type { createTurnPlayer, DemoClock } from './turnPlayer';
 const ok = <T>(result: T) => ({ ok: true as const, result });
 const missing = { ok: false, error: 'discussion_not_found', errorCode: 'discussion_not_found' } as const;
 
-function storeMessage({ messageRef: _ref, content, ...message }: DiscussionOpenedMessageV1): DiscussionMessageV1 {
-    return { ...message, content: { t: 'plain', v: content } };
+function storeMessage({ messageRef: _ref, content, reactions, ...message }: DiscussionOpenedMessageV1): DiscussionMessageV1 {
+    return { ...message, content: { t: 'plain', v: content },
+        ...(reactions === undefined ? {} : { reactions: reactions.map(({ reaction, ...fact }): ReactionFactV1 => ({
+            ...fact, targetKind: 'discussion_message', targetId: message.id, encryptedPayload: { t: 'plain', v: reaction },
+        })) }) };
 }
 
 async function readDemoDiscussionBody(input: RequestInfo | URL | undefined, init?: RequestInit): Promise<unknown> {

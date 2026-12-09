@@ -343,7 +343,7 @@ export function MachineFleetActivityView() {
           <SectionActionButton
             testID={state.nextCursor ? 'machines.activity.older' : 'machines.activity.retry'}
             title={readFailure ? t('common.retry') : t('projects.deployments.pageOlder')}
-            destination={readFailure ? undefined : true}
+            {...(readFailure ? {} : { destination: true })}
             loading={state.pagePending}
             onPress={readFailure ? retryFailed : loadMore}
           />

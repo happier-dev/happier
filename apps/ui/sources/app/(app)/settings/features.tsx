@@ -7,7 +7,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { useSetting, useSettingMutable, useLocalSettingMutable } from '@/sync/domains/state/storage';
 import { Switch } from '@/components/ui/forms/Switch';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
-import { t } from '@/text';
+import { t, tLoose } from '@/text';
 import { FeatureDiagnosticsPanel } from '@/components/settings/features/FeatureDiagnosticsPanel';
 import {
     listUiFeatureToggleDefinitions,
@@ -206,7 +206,7 @@ export const WorkspaceRouteBody = React.memo(function FeaturesSettingsScreen() {
             const row = (
                 <Item
                     testID={`settings-feature-managed-${d.featureId}`}
-                    title={t(d.titleKey)}
+                    title={tLoose(d.titleKey)}
                     subtitle={<OrganizationPolicyManagedLine lock={denial} />}
                     detail={t('common.off')}
                     showChevron={false}
@@ -219,8 +219,8 @@ export const WorkspaceRouteBody = React.memo(function FeaturesSettingsScreen() {
         const setting = resolveFeatureToggleSetting(d.featureId);
         const row = (
             <Item
-                title={t(d.titleKey)}
-                subtitle={t(d.subtitleKey)}
+                title={tLoose(d.titleKey)}
+                subtitle={tLoose(d.subtitleKey)}
                 rightElement={
                     <Switch
                         testID={`settings-feature-toggle-${d.featureId}`}
