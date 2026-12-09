@@ -11,7 +11,7 @@ import { DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_CAPTURE_TRACES_LIST_ACTI
     DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1,
     DATABASE_STATS_READ_ACTION_ID_V1, type DatabaseCaptureTraceGetResultV1 } from '@happier-dev/database-protocol';
 import type { SessionInputDeliveryPlanV1, SessionInputForgeEvidenceV1 } from '@happier-dev/plugin-sdk/sessions';
-import type { DeploymentEnvironmentTelemetrySetSuccessV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 
 type SourceFinding = Extract<ReturnType<typeof DatabaseInsightSourceOperationSchemasV1.detailResult.parse>, { ok: true }>['finding'];
 type CaptureFinding = NonNullable<Extract<DatabaseCaptureTraceGetResultV1, { ok: true }>['findings']>[number];
@@ -23,7 +23,7 @@ type SelectedFinding = Readonly<{
 }>;
 type Brief = Readonly<{ text: string; evidence: SessionInputForgeEvidenceV1 }>;
 type TelemetryDestination = Pick<Extract<
-    DeploymentEnvironmentTelemetrySetSuccessV1,
+    PluginActionResultById['deployments.environments.telemetry.set'],
     { state: 'wrangler_required' }
 >['destinations'][number], 'type' | 'name'>;
 
