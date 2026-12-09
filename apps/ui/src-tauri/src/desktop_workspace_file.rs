@@ -42,13 +42,17 @@ pub async fn desktop_handoff_workspace_file(
     file_path: PathBuf,
     action: WorkspaceFileHandoff,
 ) -> Result<(), String> {
-    let file =
-        resolve_workspace_file(&workspace_root, &file_path).map_err(|error| error.to_string())?;
-    match action {
-        WorkspaceFileHandoff::Open => tauri_plugin_opener::open_path(&file, None::<&str>),
-        WorkspaceFileHandoff::Reveal => tauri_plugin_opener::reveal_item_in_dir(&file),
-    }
-    .map_err(|error| error.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = resolve_workspace_file(&workspace_root, &file_path)
+            .map_err(|error| error.to_string())?;
+        match action {
+            WorkspaceFileHandoff::Open => tauri_plugin_opener::open_path(&file, None::<&str>),
+            WorkspaceFileHandoff::Reveal => tauri_plugin_opener::reveal_item_in_dir(&file),
+        }
+        .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| format!("desktop_handoff_workspace_file failed: {error}"))?
 }
 
 #[cfg(test)]

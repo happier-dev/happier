@@ -182,9 +182,10 @@ struct DesktopBrowserStateInner {
     published_page_info: HashMap<DesktopBrowserViewKey, (DesktopBrowserPageInfo, u64)>,
 }
 
+#[derive(Clone)]
 pub struct DesktopBrowserState {
     availability: DesktopBrowserAvailability,
-    profile_root: Mutex<PathBuf>,
+    profile_root: StdArc<Mutex<PathBuf>>,
     inner: StdArc<Mutex<DesktopBrowserStateInner>>,
     #[cfg(test)]
     test_host: Option<Arc<dyn DesktopBrowserWebViewHost>>,
@@ -194,7 +195,7 @@ impl Default for DesktopBrowserState {
     fn default() -> Self {
         Self {
             availability: desktop_browser_get_availability(),
-            profile_root: Mutex::new(default_profile_root()),
+            profile_root: StdArc::new(Mutex::new(default_profile_root())),
             inner: StdArc::new(Mutex::new(DesktopBrowserStateInner::default())),
             #[cfg(test)]
             test_host: None,
@@ -211,7 +212,7 @@ impl DesktopBrowserState {
     ) -> Self {
         Self {
             availability: availability_with_host_devtools(availability, host.supports_devtools()),
-            profile_root: Mutex::new(profile_root),
+            profile_root: StdArc::new(Mutex::new(profile_root)),
             inner: StdArc::new(Mutex::new(DesktopBrowserStateInner::default())),
             test_host: Some(Arc::from(host)),
         }
@@ -1081,7 +1082,12 @@ pub async fn desktop_browser_capture_recording_frame<R: Runtime>(
         request.navigation_generation,
     )
     .await;
-    Ok(state.finish_view_recording_frame(request, capture))
+    let state = state.inner().clone();
+    // `finish_view_recording_frame` canonicalizes paths, writes the PNG, fsyncs (`sync_all`),
+    // and renames atomically — offload off the Tokio async worker pool.
+    tauri::async_runtime::spawn_blocking(move || state.finish_view_recording_frame(request, capture))
+        .await
+        .map_err(|error| format!("desktop_browser_capture_recording_frame failed: {error}"))
 }
 
 async fn await_native_capture(

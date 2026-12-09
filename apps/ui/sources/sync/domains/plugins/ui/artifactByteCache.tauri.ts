@@ -6,6 +6,7 @@ import {
     type PluginUiArtifactDigestV1,
 } from '@happier-dev/protocol/plugins/ui';
 
+import { desktopHostKind } from '@/utils/platform/desktopHost';
 import {
     derivePluginUiPersistentArtifactAccountKey,
     derivePluginUiPersistentArtifactKey,
@@ -15,13 +16,16 @@ import {
     type PluginUiPersistentArtifactRecord,
 } from './artifactByteCache';
 
-export type TauriArtifactCacheInvoke = <T>(
-    command: string,
-    args?: Record<string, unknown>,
-) => Promise<T>;
+export type TauriArtifactCacheInvokeArgs = Record<string, unknown> | Uint8Array;
+
+export type TauriArtifactCacheInvoke =
+    | (<T>(command: string, args?: Record<string, unknown>) => Promise<T>)
+    | (<T>(command: string, args?: TauriArtifactCacheInvokeArgs) => Promise<T>);
 
 const CACHE_NAMESPACE = 'happier-plugin-ui-artifacts-v1' as const;
 const STORED_FILE_NAME_PATTERN = /^[a-f0-9]{64}\.bin$/u;
+const sharedTextEncoder = new TextEncoder();
+const sharedTextDecoder = new TextDecoder();
 
 type TauriCacheLocator = Readonly<{
     namespace: typeof CACHE_NAMESPACE;
@@ -29,15 +33,15 @@ type TauriCacheLocator = Readonly<{
     artifactKeyHash: string;
 }>;
 
-type TauriCacheFile = Readonly<{
+type DecodedCacheFile = Readonly<{
     relativePath: string;
     digest: PluginUiArtifactDigestV1;
     byteSize: number;
-    bytesBase64: string;
+    bytes: Uint8Array;
 }>;
 
 function sha256Hex(value: string): string {
-    return bytesToHex(sha256(new TextEncoder().encode(value)));
+    return bytesToHex(sha256(sharedTextEncoder.encode(value)));
 }
 
 function locatorFor(identity: PluginUiPersistentArtifactIdentity): TauriCacheLocator {
@@ -46,10 +50,6 @@ function locatorFor(identity: PluginUiPersistentArtifactIdentity): TauriCacheLoc
         accountKeyHash: sha256Hex(derivePluginUiPersistentArtifactAccountKey(identity.accountScope)),
         artifactKeyHash: sha256Hex(derivePluginUiPersistentArtifactKey(identity)),
     });
-}
-
-function recordKeyHashFor(identity: PluginUiPersistentArtifactIdentity): string {
-    return locatorFor(identity).artifactKeyHash;
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -61,7 +61,21 @@ function hasExactKeys(value: Readonly<Record<string, unknown>>, expected: readon
     return actual.length === expected.length && expected.every((key) => Object.hasOwn(value, key));
 }
 
-function readFile(value: unknown): TauriCacheFile | null {
+function readBinaryFrameBytes(value: unknown): Uint8Array | null {
+    if (value instanceof ArrayBuffer || Object.prototype.toString.call(value) === '[object ArrayBuffer]') {
+        return new Uint8Array(value as ArrayBuffer);
+    }
+    if (ArrayBuffer.isView(value)) {
+        return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    }
+    // macOS postMessage fallback serializes raw tauri::ipc::Response bytes as a JSON number array.
+    if (Array.isArray(value)) {
+        return Uint8Array.from(value);
+    }
+    return null;
+}
+
+function readFile(value: unknown): DecodedCacheFile | null {
     if (!isRecord(value) || !hasExactKeys(value, [
         'relativePath',
         'digest',
@@ -89,19 +103,92 @@ function readFile(value: unknown): TauriCacheFile | null {
         relativePath: value.relativePath,
         digest: digest.data,
         byteSize: value.byteSize,
-        bytesBase64: value.bytesBase64,
+        bytes,
+    });
+}
+
+function readBinaryNativeRecord(
+    frame: Uint8Array,
+    identity: PluginUiPersistentArtifactIdentity,
+    expectedKeyHash: string,
+): PluginUiPersistentArtifactRecord | null {
+    // Empty binary response represents a cache miss (`None`).
+    if (frame.byteLength === 0) return null;
+    if (frame.byteLength < 4) return null;
+    const headLen = new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getUint32(0, true);
+    const bodyStart = 4 + headLen;
+    if (bodyStart > frame.byteLength) return null;
+
+    let head: unknown;
+    try {
+        head = JSON.parse(sharedTextDecoder.decode(frame.subarray(4, bodyStart)));
+    } catch {
+        return null;
+    }
+    if (!isRecord(head) || !hasExactKeys(head, ['identityKeyHash', 'entryRelativePath', 'files'])) return null;
+    if (
+        typeof head.identityKeyHash !== 'string'
+        || head.identityKeyHash !== expectedKeyHash
+        || typeof head.entryRelativePath !== 'string'
+        || head.entryRelativePath.length === 0
+        || !Array.isArray(head.files)
+        || head.files.length === 0
+    ) return null;
+
+    let offset = bodyStart;
+    const seenPaths = new Set<string>();
+    const decodedFiles: DecodedCacheFile[] = [];
+    let entryBytes: Uint8Array | null = null;
+    for (const item of head.files) {
+        if (!isRecord(item) || !hasExactKeys(item, ['relativePath', 'digest', 'byteSize'])) return null;
+        const digest = PluginUiArtifactDigestV1Schema.safeParse(item.digest);
+        if (
+            !digest.success
+            || typeof item.relativePath !== 'string'
+            || item.relativePath.length === 0
+            || typeof item.byteSize !== 'number'
+            || !Number.isSafeInteger(item.byteSize)
+            || item.byteSize < 0
+            || seenPaths.has(item.relativePath)
+        ) return null;
+        const end = offset + item.byteSize;
+        if (end > frame.byteLength) return null;
+        seenPaths.add(item.relativePath);
+        const bytes = frame.subarray(offset, end);
+        offset = end;
+        if (item.relativePath === head.entryRelativePath) {
+            entryBytes = bytes;
+        }
+        decodedFiles.push(Object.freeze({
+            relativePath: item.relativePath,
+            digest: digest.data,
+            byteSize: item.byteSize,
+            bytes,
+        }));
+    }
+    if (offset !== frame.byteLength || entryBytes === null) return null;
+    return Object.freeze({
+        persistentIdentity: identity,
+        bytes: entryBytes,
+        entryRelativePath: head.entryRelativePath,
+        files: Object.freeze(decodedFiles),
     });
 }
 
 function readNativeRecord(
     value: unknown,
     identity: PluginUiPersistentArtifactIdentity,
+    expectedKeyHash: string,
 ): PluginUiPersistentArtifactRecord | null {
+    const binaryFrame = readBinaryFrameBytes(value);
+    if (binaryFrame !== null) {
+        return readBinaryNativeRecord(binaryFrame, identity, expectedKeyHash);
+    }
     if (!isRecord(value)) return null;
     if (!hasExactKeys(value, ['identityKeyHash', 'entryRelativePath', 'files'])) return null;
     if (
         typeof value.identityKeyHash !== 'string'
-        || value.identityKeyHash !== recordKeyHashFor(identity)
+        || value.identityKeyHash !== expectedKeyHash
         || typeof value.entryRelativePath !== 'string'
         || value.entryRelativePath.length === 0
         || !Array.isArray(value.files)
@@ -109,28 +196,46 @@ function readNativeRecord(
     ) return null;
     const files = value.files.map(readFile);
     if (files.some((file): file is null => file === null)) return null;
-    const decodedFiles = files as TauriCacheFile[];
+    const decodedFiles = files as DecodedCacheFile[];
     if (new Set(decodedFiles.map((file) => file.relativePath)).size !== decodedFiles.length) return null;
     const entryRelativePath = value.entryRelativePath;
     const entry = decodedFiles.find((file) => file.relativePath === entryRelativePath);
     if (!entry) return null;
-    let entryBytes: Uint8Array;
-    try {
-        entryBytes = decodeBase64(entry.bytesBase64, 'base64');
-    } catch {
-        return null;
-    }
     return Object.freeze({
         persistentIdentity: identity,
-        bytes: new Uint8Array(entryBytes),
+        bytes: entry.bytes,
         entryRelativePath,
-        files: Object.freeze(decodedFiles.map((file) => Object.freeze({
+        files: Object.freeze(decodedFiles),
+    });
+}
+
+function encodeBinaryWriteFrame(
+    locator: TauriCacheLocator,
+    record: PluginUiPersistentArtifactRecord,
+): Uint8Array {
+    const headBytes = sharedTextEncoder.encode(JSON.stringify({
+        locator,
+        identityKeyHash: locator.artifactKeyHash,
+        entryRelativePath: record.entryRelativePath,
+        files: record.files.map((file) => ({
             relativePath: file.relativePath,
             digest: file.digest,
             byteSize: file.byteSize,
-            bytes: decodeBase64(file.bytesBase64, 'base64'),
-        }))),
-    });
+        })),
+    }));
+    let totalBodyBytes = 0;
+    for (const file of record.files) {
+        totalBodyBytes += file.bytes.byteLength;
+    }
+    const frame = new Uint8Array(4 + headBytes.byteLength + totalBodyBytes);
+    new DataView(frame.buffer).setUint32(0, headBytes.byteLength, true);
+    frame.set(headBytes, 4);
+    let offset = 4 + headBytes.byteLength;
+    for (const file of record.files) {
+        frame.set(file.bytes, offset);
+        offset += file.bytes.byteLength;
+    }
+    return frame;
 }
 
 function readNativeDescriptor(input: Readonly<{
@@ -211,29 +316,35 @@ export function createTauriPluginUiPersistentArtifactStore(input: Readonly<{
                 const value = await dispatch<unknown>('desktop_hosted_artifact_cache_read', {
                     input: {
                         locator,
-                        identityKeyHash: recordKeyHashFor(identity),
+                        identityKeyHash: locator.artifactKeyHash,
                     },
                 });
-                return value === null ? null : readNativeRecord(value, identity);
+                return value === null ? null : readNativeRecord(value, identity, locator.artifactKeyHash);
             } catch {
                 return null;
             }
         },
         write: async (record) => {
             const dispatch = await resolveInvoke();
-            const disposition = await dispatch<unknown>('desktop_hosted_artifact_cache_write', {
-                input: {
-                    locator: locatorFor(record.persistentIdentity),
-                    identityKeyHash: recordKeyHashFor(record.persistentIdentity),
-                    entryRelativePath: record.entryRelativePath,
-                    files: record.files.map((file) => Object.freeze({
-                        relativePath: file.relativePath,
-                        digest: file.digest,
-                        byteSize: file.byteSize,
-                        bytesBase64: encodeBase64(file.bytes, 'base64'),
-                    })),
-                },
-            });
+            const locator = locatorFor(record.persistentIdentity);
+            const disposition = desktopHostKind() === 'tauri'
+                ? await (dispatch as <T>(command: string, args?: TauriArtifactCacheInvokeArgs) => Promise<T>)(
+                    'desktop_hosted_artifact_cache_write',
+                    encodeBinaryWriteFrame(locator, record),
+                )
+                : await dispatch<unknown>('desktop_hosted_artifact_cache_write', {
+                    input: {
+                        locator,
+                        identityKeyHash: locator.artifactKeyHash,
+                        entryRelativePath: record.entryRelativePath,
+                        files: record.files.map((file) => Object.freeze({
+                            relativePath: file.relativePath,
+                            digest: file.digest,
+                            byteSize: file.byteSize,
+                            bytesBase64: encodeBase64(file.bytes, 'base64'),
+                        })),
+                    },
+                });
             if (
                 disposition !== 'persisted'
                 && disposition !== 'notPersistedOversize'
@@ -250,7 +361,7 @@ export function createTauriPluginUiPersistentArtifactStore(input: Readonly<{
                 const value = await dispatch<unknown>('desktop_hosted_artifact_cache_describe', {
                     input: {
                         locator,
-                        identityKeyHash: recordKeyHashFor(identity),
+                        identityKeyHash: locator.artifactKeyHash,
                         files,
                     },
                 });

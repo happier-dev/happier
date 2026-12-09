@@ -17,7 +17,10 @@ pub(crate) use recording::{recording_changed, recording_control};
 #[cfg(desktop)]
 use std::path::PathBuf;
 #[cfg(desktop)]
-use std::sync::Mutex;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex, OnceLock,
+};
 
 #[cfg(desktop)]
 use serde::Deserialize;
@@ -64,9 +67,11 @@ const PERSISTED_TRAY_STATE_FILE: &str = "tray-state.json";
 
 /// The one tray model and what the web UI persisted for native use.
 /// Field `.0` guards in-memory state only (never held across disk I/O);
-/// field `.1` serializes disk persistence of `tray-state.json` (lock order: `.1` -> `.0`).
+/// field `.1` serializes disk persistence of `tray-state.json` (lock order: `.1` -> `.0`);
+/// field `.2` coalesces background persistence flushes onto one `spawn_blocking` drain;
+/// field `.3` coalesces native menu rebuild requests so bursts rebuild the OS menu once.
 #[cfg(desktop)]
-pub struct TrayState(Mutex<TrayStateInner>, Mutex<()>);
+pub struct TrayState(Mutex<TrayStateInner>, Mutex<()>, AtomicBool, AtomicBool);
 
 #[cfg(desktop)]
 struct TrayStateInner {
@@ -108,7 +113,34 @@ impl TrayState {
                 recording_elapsed: None,
             }),
             Mutex::new(()),
+            AtomicBool::new(false),
+            AtomicBool::new(false),
         )
+    }
+
+    fn has_pending_persisted_write(&self) -> bool {
+        self.0
+            .lock()
+            .map(|inner| inner.written_revision != inner.persisted_revision)
+            .unwrap_or(false)
+    }
+
+    fn claim_persisted_flush(&self) -> bool {
+        self.2
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    fn release_persisted_flush(&self) {
+        self.2.store(false, Ordering::Release);
+    }
+
+    fn claim_menu_rebuild(&self) -> bool {
+        !self.3.swap(true, Ordering::AcqRel)
+    }
+
+    fn clear_menu_rebuild_pending(&self) {
+        self.3.store(false, Ordering::Release);
     }
 
     fn flush_persisted_with(
@@ -163,26 +195,72 @@ pub(crate) fn persisted_service_autostart(app: &AppHandle) -> Option<AutostartMo
 }
 
 #[cfg(desktop)]
+fn schedule_persisted_flush_with(
+    state: &TrayState,
+    spawn: impl FnOnce(),
+) -> bool {
+    if !state.has_pending_persisted_write() || !state.claim_persisted_flush() {
+        return false;
+    }
+    spawn();
+    true
+}
+
+#[cfg(desktop)]
+fn drain_persisted_flush_with(
+    state: &TrayState,
+    mut write: impl FnMut(&std::path::Path, &PersistedTrayState) -> bool,
+) {
+    loop {
+        state.flush_persisted_with(&mut write);
+        state.release_persisted_flush();
+        // Close the check-then-clear race: if a new revision landed after flush exited
+        // and before release, reclaim and drain it rather than leaving it unwritten.
+        if !state.has_pending_persisted_write() || !state.claim_persisted_flush() {
+            return;
+        }
+    }
+}
+
+#[cfg(desktop)]
+fn schedule_persisted_flush(app: &AppHandle) {
+    let Some(state) = app.try_state::<TrayState>() else {
+        return;
+    };
+    let handle = app.clone();
+    schedule_persisted_flush_with(&state, move || {
+        tauri::async_runtime::spawn_blocking(move || {
+            let Some(state) = handle.try_state::<TrayState>() else {
+                return;
+            };
+            drain_persisted_flush_with(&state, write_persisted_state);
+        });
+    });
+}
+
+#[cfg(desktop)]
+fn mark_service_autostart_dirty(state: &TrayState, mode: Option<AutostartMode>) -> bool {
+    let Ok(mut inner) = state.0.lock() else {
+        return false;
+    };
+    let mut persisted = inner.persisted.clone();
+    persisted.observe_service_autostart(mode);
+    if persisted != inner.persisted {
+        inner.persisted = persisted;
+        inner.persisted_revision = inner.persisted_revision.wrapping_add(1);
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(desktop)]
 fn persist_service_autostart_with(
     state: &TrayState,
     mode: Option<AutostartMode>,
     write: impl FnMut(&std::path::Path, &PersistedTrayState) -> bool,
 ) {
-    let changed = {
-        let Ok(mut inner) = state.0.lock() else {
-            return;
-        };
-        let mut persisted = inner.persisted.clone();
-        persisted.observe_service_autostart(mode);
-        if persisted != inner.persisted {
-            inner.persisted = persisted;
-            inner.persisted_revision = inner.persisted_revision.wrapping_add(1);
-            true
-        } else {
-            false
-        }
-    };
-    if changed {
+    if mark_service_autostart_dirty(state, mode) {
         state.flush_persisted_with(write);
     }
 }
@@ -192,7 +270,9 @@ pub(crate) fn persist_service_autostart(app: &AppHandle, mode: Option<AutostartM
     let Some(state) = app.try_state::<TrayState>() else {
         return;
     };
-    persist_service_autostart_with(&state, mode, write_persisted_state);
+    if mark_service_autostart_dirty(&state, mode) {
+        schedule_persisted_flush(app);
+    }
 }
 
 #[cfg(desktop)]
@@ -606,7 +686,7 @@ fn apply_web_state(app: &AppHandle, payload: DesktopTrayStatePayload) {
     };
 
     if persisted_changed {
-        tray_state.flush_persisted_with(write_persisted_state);
+        schedule_persisted_flush(app);
     }
     if model_changed {
         request_menu_rebuild(app);
@@ -638,19 +718,42 @@ fn write_persisted_state(path: &std::path::Path, state: &PersistedTrayState) -> 
 }
 
 #[cfg(desktop)]
+fn coalesce_menu_rebuild_with(state: &TrayState, schedule: impl FnOnce() -> bool) -> bool {
+    if !state.claim_menu_rebuild() {
+        return false;
+    }
+    if !schedule() {
+        state.clear_menu_rebuild_pending();
+        return false;
+    }
+    true
+}
+
+#[cfg(desktop)]
 fn request_menu_rebuild(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     {
-        let handle = app.clone();
-        if let Err(error) = app.run_on_main_thread(move || {
-            macos::schedule_menu_rebuild(&objc2_foundation::NSRunLoop::currentRunLoop(), move || {
-                if let Err(error) = rebuild_menu(&handle) {
-                    log::warn!("failed to rebuild the tray menu: {error}");
-                }
-            });
-        }) {
-            log::warn!("failed to schedule the tray menu rebuild: {error}");
-        }
+        let Some(state) = app.try_state::<TrayState>() else {
+            return;
+        };
+        coalesce_menu_rebuild_with(&state, || {
+            let handle = app.clone();
+            if let Err(error) = app.run_on_main_thread(move || {
+                let rebuild_handle = handle.clone();
+                macos::schedule_menu_rebuild(
+                    &objc2_foundation::NSRunLoop::currentRunLoop(),
+                    move || {
+                        if let Err(error) = rebuild_menu(&rebuild_handle) {
+                            log::warn!("failed to rebuild the tray menu: {error}");
+                        }
+                    },
+                );
+            }) {
+                log::warn!("failed to schedule the tray menu rebuild: {error}");
+                return false;
+            }
+            true
+        });
     }
     #[cfg(not(target_os = "macos"))]
     if let Err(error) = rebuild_menu(app) {
@@ -660,9 +763,11 @@ fn request_menu_rebuild(app: &AppHandle) {
 
 #[cfg(desktop)]
 fn rebuild_menu(app: &AppHandle) -> tauri::Result<()> {
-    // Read after any platform deferral so a queued refresh never reinstalls an old menu.
+    // Clear the coalescing flag BEFORE reading the latest model so any concurrent update
+    // arriving after this snapshot schedules one follow-up rebuild instead of being dropped.
     let model = {
         let state = app.state::<TrayState>();
+        state.clear_menu_rebuild_pending();
         let Ok(inner) = state.0.lock() else { return Ok(()); };
         inner.model.clone()
     };
@@ -686,11 +791,20 @@ fn update_recording_title(app: &AppHandle, recording: Option<model::RecordingMen
 
 #[cfg(desktop)]
 fn status_dot(state: ServiceState) -> Image<'static> {
-    Image::new_owned(
-        status_dot_rgba(state, STATUS_DOT_IMAGE_PX),
-        STATUS_DOT_IMAGE_PX,
-        STATUS_DOT_IMAGE_PX,
-    )
+    static CONNECTED_RGBA: OnceLock<Vec<u8>> = OnceLock::new();
+    static OFFLINE_RGBA: OnceLock<Vec<u8>> = OnceLock::new();
+    static NEEDS_ATTENTION_RGBA: OnceLock<Vec<u8>> = OnceLock::new();
+    let rgba = match state {
+        ServiceState::Connected => {
+            CONNECTED_RGBA.get_or_init(|| status_dot_rgba(ServiceState::Connected, STATUS_DOT_IMAGE_PX))
+        }
+        ServiceState::Offline => {
+            OFFLINE_RGBA.get_or_init(|| status_dot_rgba(ServiceState::Offline, STATUS_DOT_IMAGE_PX))
+        }
+        ServiceState::NeedsAttention => NEEDS_ATTENTION_RGBA
+            .get_or_init(|| status_dot_rgba(ServiceState::NeedsAttention, STATUS_DOT_IMAGE_PX)),
+    };
+    Image::new(rgba.as_slice(), STATUS_DOT_IMAGE_PX, STATUS_DOT_IMAGE_PX)
 }
 
 /// The one native builder: [`build_menu_entries`] rendered item by item.
@@ -834,7 +948,74 @@ mod tests {
                 recording_elapsed: None,
             }),
             Mutex::new(()),
+            AtomicBool::new(false),
+            AtomicBool::new(false),
         )
+    }
+
+    #[test]
+    fn coalesces_burst_menu_rebuild_requests_into_one_pending_schedule() {
+        let state = test_tray_state(None);
+        let mut scheduled = 0usize;
+
+        for _ in 0..50 {
+            coalesce_menu_rebuild_with(&state, || {
+                scheduled += 1;
+                true
+            });
+        }
+        assert_eq!(scheduled, 1, "burst updates while a rebuild is queued must schedule once");
+
+        // Clearing before snapshot lets a subsequent update schedule one follow-up rebuild.
+        state.clear_menu_rebuild_pending();
+        coalesce_menu_rebuild_with(&state, || {
+            scheduled += 1;
+            true
+        });
+        assert_eq!(scheduled, 2);
+
+        // Failed scheduling releases the pending bit so retries are not stuck.
+        state.clear_menu_rebuild_pending();
+        assert!(!coalesce_menu_rebuild_with(&state, || false));
+        assert!(coalesce_menu_rebuild_with(&state, || {
+            scheduled += 1;
+            true
+        }));
+        assert_eq!(scheduled, 3);
+    }
+
+    #[test]
+    fn coalesces_background_persisted_state_flushes_and_drains_late_revisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(PERSISTED_TRAY_STATE_FILE);
+        let state = test_tray_state(Some(path));
+
+        assert!(mark_service_autostart_dirty(&state, Some(AutostartMode::AtLogin)));
+        let mut spawns = 0usize;
+        for _ in 0..20 {
+            schedule_persisted_flush_with(&state, || spawns += 1);
+        }
+        assert_eq!(spawns, 1, "concurrent dirty revisions coalesce onto one background flush");
+
+        let mut writes = Vec::new();
+        drain_persisted_flush_with(&state, |_, persisted| {
+            writes.push(persisted.service_autostart);
+            if writes.len() == 1 {
+                mark_service_autostart_dirty(&state, Some(AutostartMode::OnDemand));
+            }
+            true
+        });
+        assert_eq!(writes, vec![Some(AutostartMode::AtLogin), Some(AutostartMode::OnDemand)]);
+        assert!(!state.has_pending_persisted_write());
+    }
+
+    #[test]
+    fn status_dot_reuses_static_cached_rgba_without_re_rasterizing() {
+        let a = status_dot(ServiceState::Connected);
+        let b = status_dot(ServiceState::Connected);
+        assert_eq!(a.rgba().as_ptr(), b.rgba().as_ptr());
+        assert_eq!(a.width(), STATUS_DOT_IMAGE_PX);
+        assert_eq!(a.height(), STATUS_DOT_IMAGE_PX);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use super::process::TaskProcess;
 use super::protocol::{SystemTaskEvent, SystemTaskResult, SystemTaskSpec};
 use serde::Serialize;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::process::ChildStdout;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -106,6 +106,7 @@ struct TaskRecord {
     cancel_requested: bool,
     snapshot: SystemTaskSnapshot,
     stderr_preview: Vec<u8>,
+    subscribers: HashSet<String>,
 }
 
 impl SystemTasksState {
@@ -182,13 +183,25 @@ impl SystemTasksState {
         shared_spec: Option<SystemTaskSpec>,
         spawn: impl FnOnce() -> Result<TaskProcess, String>,
     ) -> Result<TaskStart, TaskStartError> {
+        self.start_for_window(shared_spec, None, spawn)
+    }
+
+    pub(super) fn start_for_window(
+        &self,
+        shared_spec: Option<SystemTaskSpec>,
+        subscriber_window: Option<String>,
+        spawn: impl FnOnce() -> Result<TaskProcess, String>,
+    ) -> Result<TaskStart, TaskStartError> {
         let mut store = self.lock_tasks().map_err(TaskStartError::executor)?;
         store.admit_start()?;
         if let Some(spec) = &shared_spec {
-            if let Some((task_id, _)) = store.tasks.iter().find(|(_, task)| {
+            if let Some((task_id, task)) = store.tasks.iter_mut().find(|(_, task)| {
                 task.child.is_some() && task.snapshot.result.is_none()
                     && task.shared_spec.as_ref() == Some(spec)
             }) {
+                if let Some(label) = subscriber_window {
+                    task.subscribers.insert(label);
+                }
                 return Ok(TaskStart { task_id: task_id.clone(), spawned: None });
             }
         }
@@ -201,12 +214,29 @@ impl SystemTasksState {
                 TaskStartError::executor("Failed to capture system task stdout.".to_string())
             })?;
         let task_id = self.allocate_task_id();
+        let mut subscribers = HashSet::new();
+        if let Some(label) = subscriber_window {
+            subscribers.insert(label);
+        }
         store.tasks.insert(task_id.clone(), TaskRecord {
             shared_spec,
             child: Some(child.clone()),
+            subscribers,
             ..TaskRecord::default()
         });
         Ok(TaskStart { task_id, spawned: Some((child, stdout)) })
+    }
+
+    pub(super) fn subscriber_windows(&self, task_id: &str) -> Vec<String> {
+        self.lock_tasks()
+            .ok()
+            .and_then(|store| {
+                store
+                    .tasks
+                    .get(task_id)
+                    .map(|record| record.subscribers.iter().cloned().collect())
+            })
+            .unwrap_or_default()
     }
 
     pub(super) fn retire_native_task(&self, task_id: &str) -> Result<(), String> {
@@ -420,6 +450,7 @@ impl Default for TaskRecord {
             cancel_requested: false,
             snapshot: SystemTaskSnapshot::default(),
             stderr_preview: Vec::new(),
+            subscribers: HashSet::new(),
         }
     }
 }
@@ -771,5 +802,50 @@ mod tests {
         assert!(evicted_snapshot.events.is_empty());
         assert!(evicted_snapshot.result.is_none());
         assert!(retained_snapshot.result.is_some());
+    }
+
+    #[test]
+    fn shared_tasks_track_all_subscribed_windows_and_exclude_unrelated_windows() {
+        let state = SystemTasksState::new(8);
+        let spec = super::SystemTaskSpec {
+            protocol_version: SYSTEM_TASK_PROTOCOL_VERSION,
+            kind: "daemon.service.status.v1".to_string(),
+            params: serde_json::json!({}),
+        };
+        let start_a = state
+            .start_for_window(Some(spec.clone()), Some("main".to_string()), || {
+                let mut cmd = if cfg!(windows) {
+                    let mut c = std::process::Command::new("cmd");
+                    c.args(["/C", "echo ok"]);
+                    c
+                } else {
+                    let mut c = std::process::Command::new("sh");
+                    c.args(["-c", "sleep 0.2"]);
+                    c
+                };
+                cmd.stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .stdin(std::process::Stdio::piped());
+                TaskProcess::spawn(&mut cmd).map_err(|e| e.to_string())
+            })
+            .expect("first window starts shared task");
+        let start_b = state
+            .start_for_window(
+                Some(spec),
+                Some("destination_abc".to_string()),
+                || unreachable!("shared task should reuse running process"),
+            )
+            .expect("second window joins shared task");
+        assert_eq!(start_a.task_id, start_b.task_id);
+        let mut subscribers = state.subscriber_windows(&start_a.task_id);
+        subscribers.sort();
+        assert_eq!(
+            subscribers,
+            vec!["destination_abc".to_string(), "main".to_string()]
+        );
+        if let Some((child, _)) = start_a.spawned {
+            kill_test_child(child);
+        }
+        let _ = state.mark_finished(&start_a.task_id);
     }
 }

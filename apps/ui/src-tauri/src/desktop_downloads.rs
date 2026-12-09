@@ -1,4 +1,10 @@
-use std::{collections::HashMap, fs::File, io::Write, path::Path, sync::Mutex};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::Write,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 struct DownloadFile {
     file: Option<File>,
@@ -7,8 +13,10 @@ struct DownloadFile {
     _directory: tempfile::TempDir,
 }
 
-#[derive(Default)]
-pub struct DesktopDownloadsState(Mutex<HashMap<String, DownloadFile>>);
+/// Map lock guards handle lookup/insert/remove only (nanoseconds); every download
+/// owns its own per-file mutex so concurrent downloads never serialize on disk I/O.
+#[derive(Clone, Default)]
+pub struct DesktopDownloadsState(Arc<Mutex<HashMap<String, Arc<Mutex<DownloadFile>>>>>);
 
 impl DesktopDownloadsState {
     fn create(&self, root: &Path, name: &str) -> Result<String, String> {
@@ -28,20 +36,27 @@ impl DesktopDownloadsState {
             .to_owned();
         self.0.lock().map_err(|error| error.to_string())?.insert(
             path.clone(),
-            DownloadFile {
+            Arc::new(Mutex::new(DownloadFile {
                 file: Some(file),
                 _directory: directory,
-            },
+            })),
         );
         Ok(path)
     }
 
-    fn write(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
+    fn lookup(&self, path: &str) -> Result<Arc<Mutex<DownloadFile>>, String> {
         self.0
             .lock()
             .map_err(|error| error.to_string())?
-            .get_mut(path)
-            .ok_or("Download file is not owned by this app")?
+            .get(path)
+            .cloned()
+            .ok_or_else(|| "Download file is not owned by this app".to_owned())
+    }
+
+    fn write(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        let entry = self.lookup(path)?;
+        let mut download = entry.lock().map_err(|error| error.to_string())?;
+        download
             .file
             .as_mut()
             .ok_or("Download file is closed")?
@@ -50,10 +65,8 @@ impl DesktopDownloadsState {
     }
 
     fn close(&self, path: &str) -> Result<(), String> {
-        let mut files = self.0.lock().map_err(|error| error.to_string())?;
-        let download = files
-            .get_mut(path)
-            .ok_or("Download file is not owned by this app")?;
+        let entry = self.lookup(path)?;
+        let mut download = entry.lock().map_err(|error| error.to_string())?;
         if let Some(file) = download.file.as_mut() {
             file.flush().map_err(|error| error.to_string())?;
         }
@@ -62,15 +75,24 @@ impl DesktopDownloadsState {
     }
 
     fn remove(&self, path: &str) -> Result<(), String> {
-        let mut files = self.0.lock().map_err(|error| error.to_string())?;
-        if let Some(download) = files.get_mut(path) {
+        let entry = self
+            .0
+            .lock()
+            .map_err(|error| error.to_string())?
+            .get(path)
+            .cloned();
+        if let Some(entry) = entry {
+            let mut download = entry.lock().map_err(|error| error.to_string())?;
             drop(download.file.take());
             // TempDir::close consumes custody even on failure. Keep the guard
             // until removal succeeds so a reported failure remains retryable.
             std::fs::remove_dir_all(download._directory.path())
                 .map_err(|error| error.to_string())?;
+            self.0
+                .lock()
+                .map_err(|error| error.to_string())?
+                .remove(path);
         }
-        files.remove(path);
         Ok(())
     }
 }
@@ -81,7 +103,12 @@ pub async fn desktop_download_cache_create(
     state: tauri::State<'_, DesktopDownloadsState>,
     name: String,
 ) -> Result<String, String> {
-    state.create(&std::env::temp_dir().join("happier-downloads"), &name)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        state.create(&std::env::temp_dir().join("happier-downloads"), &name)
+    })
+    .await
+    .map_err(|error| format!("desktop_download_cache_create failed: {error}"))?
 }
 
 /// Decodes `[u32 LE path_utf8_len][path UTF-8 bytes][raw payload bytes]` without copying payload bytes.
@@ -99,23 +126,19 @@ fn decode_write_frame(frame: &[u8]) -> Result<(&str, &[u8]), String> {
     Ok((path, &frame[body_start..]))
 }
 
-/// Dispatches raw binary IPC frames directly, while keeping postMessage JSON-array and legacy object fallbacks.
 #[cfg(desktop)]
-fn dispatch_write_body(
-    state: &DesktopDownloadsState,
-    body: &tauri::ipc::InvokeBody,
-) -> Result<(), String> {
+fn extract_owned_write_parts(body: &tauri::ipc::InvokeBody) -> Result<(String, Vec<u8>), String> {
     match body {
         tauri::ipc::InvokeBody::Raw(frame) => {
             let (path, payload) = decode_write_frame(frame)?;
-            state.write(path, payload)
+            Ok((path.to_owned(), payload.to_vec()))
         }
         tauri::ipc::InvokeBody::Json(value) => {
             if value.is_array() {
                 let frame: Vec<u8> = serde_json::from_value(value.clone())
                     .map_err(|error| format!("desktop_download_cache_write expects a write frame: {error}"))?;
                 let (path, payload) = decode_write_frame(&frame)?;
-                state.write(path, payload)
+                Ok((path.to_owned(), payload.to_vec()))
             } else {
                 #[derive(serde::Deserialize)]
                 struct LegacyWritePayload {
@@ -124,10 +147,20 @@ fn dispatch_write_body(
                 }
                 let legacy: LegacyWritePayload = serde_json::from_value(value.clone())
                     .map_err(|error| format!("desktop_download_cache_write expects a write frame: {error}"))?;
-                state.write(&legacy.path, &legacy.bytes)
+                Ok((legacy.path, legacy.bytes))
             }
         }
     }
+}
+
+/// Dispatches raw binary IPC frames directly, while keeping postMessage JSON-array and legacy object fallbacks.
+#[cfg(all(desktop, test))]
+fn dispatch_write_body(
+    state: &DesktopDownloadsState,
+    body: &tauri::ipc::InvokeBody,
+) -> Result<(), String> {
+    let (path, payload) = extract_owned_write_parts(body)?;
+    state.write(&path, &payload)
 }
 
 #[cfg(desktop)]
@@ -136,7 +169,11 @@ pub async fn desktop_download_cache_write(
     state: tauri::State<'_, DesktopDownloadsState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<(), String> {
-    dispatch_write_body(&state, request.body())
+    let (path, payload) = extract_owned_write_parts(request.body())?;
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.write(&path, &payload))
+        .await
+        .map_err(|error| format!("desktop_download_cache_write failed: {error}"))?
 }
 
 #[cfg(desktop)]
@@ -145,7 +182,10 @@ pub async fn desktop_download_cache_close(
     state: tauri::State<'_, DesktopDownloadsState>,
     path: String,
 ) -> Result<(), String> {
-    state.close(&path)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.close(&path))
+        .await
+        .map_err(|error| format!("desktop_download_cache_close failed: {error}"))?
 }
 
 #[cfg(desktop)]
@@ -154,7 +194,10 @@ pub async fn desktop_download_cache_remove(
     state: tauri::State<'_, DesktopDownloadsState>,
     path: String,
 ) -> Result<(), String> {
-    state.remove(&path)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.remove(&path))
+        .await
+        .map_err(|error| format!("desktop_download_cache_remove failed: {error}"))?
 }
 
 #[cfg(test)]
@@ -233,5 +276,27 @@ mod tests {
         assert!(dispatch_write_body(&state, &tauri::ipc::InvokeBody::Raw(vec![99, 0, 0, 0, b'a'])).is_err());
         assert!(dispatch_write_body(&state, &tauri::ipc::InvokeBody::Raw(vec![2, 0, 0, 0, 0xff, 0xfe])).is_err());
         state.remove(&path).unwrap();
+    }
+
+    #[test]
+    fn per_file_locks_allow_concurrent_downloads_without_holding_map_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let state = DesktopDownloadsState::default();
+        let first = state.create(root.path(), "first.bin").unwrap();
+        let second = state.create(root.path(), "second.bin").unwrap();
+
+        let first_entry = state.lookup(&first).unwrap();
+        let _first_guard = first_entry.lock().unwrap();
+        // While download 1 holds its own file lock during disk I/O, download 2 writes freely.
+        state.write(&second, b"parallel-chunk").unwrap();
+        state.close(&second).unwrap();
+        assert_eq!(std::fs::read(&second).unwrap(), b"parallel-chunk");
+
+        drop(_first_guard);
+        state.write(&first, b"first-chunk").unwrap();
+        state.close(&first).unwrap();
+        assert_eq!(std::fs::read(&first).unwrap(), b"first-chunk");
+        state.remove(&first).unwrap();
+        state.remove(&second).unwrap();
     }
 }

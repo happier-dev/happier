@@ -76,6 +76,7 @@ pub struct StartSystemTaskResponse {
 #[tauri::command]
 pub async fn start_system_task(
     app: AppHandle,
+    caller_window: tauri::WebviewWindow,
     state: State<'_, SystemTasksState>,
     spec_json: String,
 ) -> Result<StartSystemTaskResponse, String> {
@@ -84,12 +85,21 @@ pub async fn start_system_task(
         || (spec.kind == "relay.runtime.installOrUpdate.v1"
             && spec.params.pointer("/purpose/kind").and_then(serde_json::Value::as_str) == Some("personal-home"));
 
-    let start = state.start(share.then_some(spec), || {
-        let hsetup_path = hsetup_path::resolve_hsetup_path(&app)?;
-        spawn_hsetup_child(&hsetup_path, &spec_json)
-    }).map_err(|error| error.message)?;
+    let state = state.inner().clone();
+    let spawn_app = app.clone();
+    let spawn_state = state.clone();
+    let subscriber_label = caller_window.label().to_owned();
+    let start = tauri::async_runtime::spawn_blocking(move || {
+        spawn_state.start_for_window(share.then_some(spec), Some(subscriber_label), || {
+            let hsetup_path = hsetup_path::resolve_hsetup_path(&spawn_app)?;
+            spawn_hsetup_child(&hsetup_path, &spec_json)
+        })
+    })
+    .await
+    .map_err(|error| format!("Failed to start system task: {error}"))?
+    .map_err(|error| error.message)?;
     if let Some((child, stdout)) = start.spawned {
-        monitor_child_output(app, state.inner().clone(), start.task_id.clone(), child, stdout);
+        monitor_child_output(app, state, start.task_id.clone(), child, stdout);
     }
     Ok(StartSystemTaskResponse { task_id: start.task_id })
 }
@@ -181,7 +191,13 @@ pub async fn cancel_system_task(
         return Ok(());
     };
 
-    child.terminate(false).map_err(|error| format!("Failed to cancel system task: {error}"))
+    tauri::async_runtime::spawn_blocking(move || {
+        child
+            .terminate(false)
+            .map_err(|error| format!("Failed to cancel system task: {error}"))
+    })
+    .await
+    .map_err(|error| format!("Failed to cancel system task: {error}"))?
 }
 
 #[tauri::command]
@@ -194,14 +210,22 @@ pub async fn get_system_task_snapshot(
 
 #[tauri::command]
 pub async fn system_tasks_open_log_path(path: String) -> Result<(), String> {
-    let path = normalize_system_task_log_path(&path)?;
-    open_system_task_log_path(&path)
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = normalize_system_task_log_path(&path)?;
+        open_system_task_log_path(&path)
+    })
+    .await
+    .map_err(|error| format!("Failed to open log path: {error}"))?
 }
 
 #[tauri::command]
 pub async fn system_tasks_reveal_output_path(path: String) -> Result<(), String> {
-    let path = normalize_system_task_output_path(&path)?;
-    reveal_system_task_output_path(&path)
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = normalize_system_task_output_path(&path)?;
+        reveal_system_task_output_path(&path)
+    })
+    .await
+    .map_err(|error| format!("Failed to reveal system task output: {error}"))?
 }
 
 #[tauri::command]
@@ -210,7 +234,12 @@ pub async fn respond_system_task_prompt(
     answer_json: String,
     state: State<'_, SystemTasksState>,
 ) -> Result<(), String> {
-    send_prompt_answer_to_task(&state, &task_id, &answer_json)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        send_prompt_answer_to_task(&state, &task_id, &answer_json)
+    })
+    .await
+    .map_err(|error| format!("Failed to send system task prompt response: {error}"))?
 }
 
 fn send_prompt_answer_to_task(
@@ -252,13 +281,15 @@ fn monitor_child_output(
     stdout: std::process::ChildStdout,
 ) {
     let app_for_events = app.clone();
+    let state_for_events = state.clone();
     let app_for_results = app;
+    let state_for_results = state.clone();
 
     let emit_event_fn = Arc::new(move |task_id: &str, event: &protocol::SystemTaskEvent| {
-        emit_event(&app_for_events, task_id, event);
+        emit_event(&app_for_events, &state_for_events, task_id, event);
     });
     let emit_result_fn = Arc::new(move |task_id: &str, result: &SystemTaskResult| {
-        emit_result(&app_for_results, task_id, result);
+        emit_result(&app_for_results, &state_for_results, task_id, result);
     });
 
     monitor_child_output_with_emitters(
@@ -436,14 +467,38 @@ fn complete_task_and_emit_result(
     }
 }
 
-fn emit_event(app: &AppHandle, task_id: &str, event: &protocol::SystemTaskEvent) {
+fn emit_event(
+    app: &AppHandle,
+    state: &SystemTasksState,
+    task_id: &str,
+    event: &protocol::SystemTaskEvent,
+) {
     let channel = format!("systemTasks://task/{task_id}/event");
-    let _ = app.emit(&channel, event.clone());
+    let targets = state.subscriber_windows(task_id);
+    if targets.is_empty() {
+        let _ = app.emit(&channel, event.clone());
+        return;
+    }
+    for label in targets {
+        let _ = app.emit_to(&label, &channel, event);
+    }
 }
 
-fn emit_result(app: &AppHandle, task_id: &str, result: &SystemTaskResult) {
+fn emit_result(
+    app: &AppHandle,
+    state: &SystemTasksState,
+    task_id: &str,
+    result: &SystemTaskResult,
+) {
     let channel = format!("systemTasks://task/{task_id}/result");
-    let _ = app.emit(&channel, result.clone());
+    let targets = state.subscriber_windows(task_id);
+    if targets.is_empty() {
+        let _ = app.emit(&channel, result.clone());
+        return;
+    }
+    for label in targets {
+        let _ = app.emit_to(&label, &channel, result);
+    }
 }
 
 fn normalize_system_task_log_path(path: &str) -> Result<PathBuf, String> {

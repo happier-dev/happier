@@ -1,4 +1,4 @@
-import { isDesktopPetOverlayWindowContext } from '@/components/pets/desktop/runtime/isDesktopPetOverlayWindowContext';
+import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
 import { desktopHostKind, invokeDesktopHost, listenDesktopHostEvent } from '@/utils/platform/desktopHost';
 import { isLatestVersionCheckDue } from '@/updates/latestVersionCheckFreshness';
 
@@ -94,9 +94,9 @@ function parseOptionalBoolean(raw: string | undefined): boolean | null {
 function resolveUpdateChecksEnabled(): boolean {
     // Only the Tauri shell has an updater; the Electron target implements no update commands.
     if (desktopHostKind() !== 'tauri') return false;
-    // The pet overlay is a second webview of the same app; a check from it would replace the one
-    // pending update the Rust adapter holds for the main window.
-    if (isDesktopPetOverlayWindowContext()) return false;
+    // Auxiliary presenters (overlays, capture, opening) and secondary destination windows share
+    // the same Rust pending-update slot; only the primary window owns update checks & focus hooks.
+    if (resolveDesktopWindowContext().role !== 'primary') return false;
     const override = parseOptionalBoolean(process.env[UPDATE_CHECKS_ENABLED_ENV]);
     if (override !== null) return override;
     return (globalThis as { __DEV__?: unknown }).__DEV__ !== true;

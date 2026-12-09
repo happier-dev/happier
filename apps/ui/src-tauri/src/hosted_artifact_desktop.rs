@@ -1493,12 +1493,174 @@ where
     physical_delete(root, account_directory)
 }
 
-fn read_cache_record_with_access(
+struct RawCacheFile {
+    relative_path: String,
+    digest: String,
+    byte_size: usize,
+    bytes: Vec<u8>,
+}
+
+struct RawCacheReadResult {
+    identity_key_hash: String,
+    entry_relative_path: String,
+    files: Vec<RawCacheFile>,
+}
+
+struct RawCacheWriteRequest {
+    locator: StorageLocator,
+    identity_key_hash: String,
+    entry_relative_path: String,
+    files: Vec<RawCacheFile>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CacheReadBinaryHeadFile<'a> {
+    relative_path: &'a str,
+    digest: &'a str,
+    byte_size: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CacheReadBinaryHead<'a> {
+    identity_key_hash: &'a str,
+    entry_relative_path: &'a str,
+    files: Vec<CacheReadBinaryHeadFile<'a>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CacheWriteBinaryHead {
+    locator: StorageLocator,
+    identity_key_hash: String,
+    entry_relative_path: String,
+    files: Vec<CacheFileExpectation>,
+}
+
+/// Encodes a cache read response as `[u32 LE head_len][UTF-8 JSON head][raw concatenated file bytes]`
+/// (empty 0-byte frame on miss), eliminating Base64 inflation and multi-MiB JSON serialization.
+fn encode_cache_read_ipc_frame(record: Option<&RawCacheReadResult>) -> Result<Vec<u8>, String> {
+    let Some(record) = record else {
+        return Ok(Vec::new());
+    };
+    let head = CacheReadBinaryHead {
+        identity_key_hash: &record.identity_key_hash,
+        entry_relative_path: &record.entry_relative_path,
+        files: record
+            .files
+            .iter()
+            .map(|file| CacheReadBinaryHeadFile {
+                relative_path: &file.relative_path,
+                digest: &file.digest,
+                byte_size: file.byte_size,
+            })
+            .collect(),
+    };
+    let head_bytes = serde_json::to_vec(&head).map_err(|error| error.to_string())?;
+    let head_len = u32::try_from(head_bytes.len()).map_err(|error| error.to_string())?;
+    let total_body: usize = record.files.iter().map(|file| file.bytes.len()).sum();
+    let mut frame = Vec::with_capacity(4 + head_bytes.len() + total_body);
+    frame.extend_from_slice(&head_len.to_le_bytes());
+    frame.extend_from_slice(&head_bytes);
+    for file in &record.files {
+        frame.extend_from_slice(&file.bytes);
+    }
+    Ok(frame)
+}
+
+/// Decodes `[u32 LE head_len][UTF-8 JSON head][raw concatenated file bytes]` directly without Base64.
+fn decode_cache_write_ipc_frame(frame: &[u8]) -> Result<RawCacheWriteRequest, String> {
+    let malformed = || "desktop_hosted_artifact_cache_write received a malformed write frame".to_owned();
+    let head_len = frame
+        .get(..4)
+        .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+        .map(|bytes| u32::from_le_bytes(bytes) as usize)
+        .ok_or_else(malformed)?;
+    let body_start = 4_usize.checked_add(head_len).ok_or_else(malformed)?;
+    let head_slice = frame.get(4..body_start).ok_or_else(malformed)?;
+    let head: CacheWriteBinaryHead =
+        serde_json::from_slice(head_slice).map_err(|_| malformed())?;
+    let mut offset = body_start;
+    let mut files = Vec::with_capacity(head.files.len());
+    for file in head.files {
+        let end = offset.checked_add(file.byte_size).ok_or_else(malformed)?;
+        let slice = frame.get(offset..end).ok_or_else(malformed)?;
+        offset = end;
+        files.push(RawCacheFile {
+            relative_path: file.relative_path,
+            digest: file.digest,
+            byte_size: file.byte_size,
+            bytes: slice.to_vec(),
+        });
+    }
+    if offset != frame.len() {
+        return Err(malformed());
+    }
+    Ok(RawCacheWriteRequest {
+        locator: head.locator,
+        identity_key_hash: head.identity_key_hash,
+        entry_relative_path: head.entry_relative_path,
+        files,
+    })
+}
+
+fn raw_write_request_from_legacy(input: &CacheWriteRequest) -> Result<RawCacheWriteRequest, String> {
+    let mut files = Vec::with_capacity(input.files.len());
+    for file in &input.files {
+        let bytes = BASE64_STANDARD
+            .decode(file.bytes_base64.as_bytes())
+            .map_err(|_| "invalid hosted Artifact cache file encoding".to_string())?;
+        files.push(RawCacheFile {
+            relative_path: file.relative_path.clone(),
+            digest: file.digest.clone(),
+            byte_size: file.byte_size,
+            bytes,
+        });
+    }
+    Ok(RawCacheWriteRequest {
+        locator: input.locator.clone(),
+        identity_key_hash: input.identity_key_hash.clone(),
+        entry_relative_path: input.entry_relative_path.clone(),
+        files,
+    })
+}
+
+fn decode_cache_write_invoke_body(
+    body: &tauri::ipc::InvokeBody,
+) -> Result<RawCacheWriteRequest, String> {
+    match body {
+        tauri::ipc::InvokeBody::Raw(frame) => decode_cache_write_ipc_frame(frame),
+        tauri::ipc::InvokeBody::Json(value) => {
+            if value.is_array() {
+                let frame: Vec<u8> = serde_json::from_value(value.clone()).map_err(|error| {
+                    format!("desktop_hosted_artifact_cache_write expects a write frame: {error}")
+                })?;
+                decode_cache_write_ipc_frame(&frame)
+            } else {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct LegacyWriteEnvelope {
+                    input: CacheWriteRequest,
+                }
+                let legacy: LegacyWriteEnvelope =
+                    serde_json::from_value(value.clone()).map_err(|error| {
+                        format!(
+                            "desktop_hosted_artifact_cache_write expects a write frame: {error}"
+                        )
+                    })?;
+                raw_write_request_from_legacy(&legacy.input)
+            }
+        }
+    }
+}
+
+fn read_cache_record_raw_with_access(
     root: &Path,
     locator: &StorageLocator,
     identity_key_hash: &str,
     last_accessed_order: u64,
-) -> Result<Option<CacheReadResult>, String> {
+) -> Result<Option<RawCacheReadResult>, String> {
     validate_locator(locator)?;
     if identity_key_hash != locator.artifact_key_hash {
         return Ok(None);
@@ -1523,11 +1685,11 @@ fn read_cache_record_with_access(
                 return Ok(None);
             }
         };
-        files.push(CacheReadFile {
+        files.push(RawCacheFile {
             relative_path: file.relative_path.clone(),
             digest: file.digest.clone(),
             byte_size: file.byte_size,
-            bytes_base64: BASE64_STANDARD.encode(bytes),
+            bytes,
         });
     }
     let manifest = refresh_cache_entry_access_preserving_committed_record(
@@ -1536,13 +1698,40 @@ fn read_cache_record_with_access(
         manifest,
         last_accessed_order,
     )?;
-    Ok(Some(CacheReadResult {
+    Ok(Some(RawCacheReadResult {
         identity_key_hash: manifest.identity_key_hash,
         entry_relative_path: manifest.entry_relative_path,
         files,
     }))
 }
 
+#[cfg(test)]
+fn read_cache_record_with_access(
+    root: &Path,
+    locator: &StorageLocator,
+    identity_key_hash: &str,
+    last_accessed_order: u64,
+) -> Result<Option<CacheReadResult>, String> {
+    Ok(
+        read_cache_record_raw_with_access(root, locator, identity_key_hash, last_accessed_order)?
+            .map(|record| CacheReadResult {
+                identity_key_hash: record.identity_key_hash,
+                entry_relative_path: record.entry_relative_path,
+                files: record
+                    .files
+                    .into_iter()
+                    .map(|file| CacheReadFile {
+                        relative_path: file.relative_path,
+                        digest: file.digest,
+                        byte_size: file.byte_size,
+                        bytes_base64: BASE64_STANDARD.encode(file.bytes),
+                    })
+                    .collect(),
+            }),
+    )
+}
+
+#[cfg(test)]
 fn write_cache_record_with_budget(
     root: &Path,
     input: &CacheWriteRequest,
@@ -1558,9 +1747,27 @@ fn write_cache_record_with_budget(
     )
 }
 
+#[cfg(test)]
 fn write_cache_record_with_budget_protecting(
     root: &Path,
     input: &CacheWriteRequest,
+    budget: usize,
+    last_accessed_order: u64,
+    protected_locators: &HashSet<StorageLocator>,
+) -> Result<CacheWriteDisposition, String> {
+    let raw = raw_write_request_from_legacy(input)?;
+    write_cache_record_raw_with_budget_protecting(
+        root,
+        raw,
+        budget,
+        last_accessed_order,
+        protected_locators,
+    )
+}
+
+fn write_cache_record_raw_with_budget_protecting(
+    root: &Path,
+    input: RawCacheWriteRequest,
     budget: usize,
     last_accessed_order: u64,
     protected_locators: &HashSet<StorageLocator>,
@@ -1576,18 +1783,16 @@ fn write_cache_record_with_budget_protecting(
     let mut paths = HashSet::new();
     let mut names = HashSet::new();
     let mut verified_files = Vec::with_capacity(input.files.len());
-    for file in &input.files {
+    for file in input.files {
         if normalize_artifact_path(&file.relative_path).as_deref()
             != Some(file.relative_path.as_str())
             || !is_digest(&file.digest)
-            || !paths.insert(file.relative_path.as_str())
+            || !paths.insert(file.relative_path.clone())
         {
             return Err("invalid hosted Artifact cache file".to_string());
         }
-        let bytes = BASE64_STANDARD
-            .decode(file.bytes_base64.as_bytes())
-            .map_err(|_| "invalid hosted Artifact cache file encoding".to_string())?;
-        if bytes.len() != file.byte_size || format!("sha256:{}", sha256_hex(&bytes)) != file.digest
+        if file.bytes.len() != file.byte_size
+            || format!("sha256:{}", sha256_hex(&file.bytes)) != file.digest
         {
             return Err("invalid hosted Artifact cache file integrity".to_string());
         }
@@ -1597,12 +1802,12 @@ fn write_cache_record_with_budget_protecting(
         }
         verified_files.push((
             CachedFileMetadata {
-                relative_path: file.relative_path.clone(),
-                digest: file.digest.clone(),
+                relative_path: file.relative_path,
+                digest: file.digest,
                 byte_size: file.byte_size,
                 stored_file_name,
             },
-            bytes,
+            file.bytes,
         ));
     }
     if !paths.contains(input.entry_relative_path.as_str()) {
@@ -1610,9 +1815,9 @@ fn write_cache_record_with_budget_protecting(
     }
     let manifest = CacheManifest {
         version: 1,
-        identity_key_hash: input.identity_key_hash.clone(),
+        identity_key_hash: input.identity_key_hash,
         last_accessed_order,
-        entry_relative_path: input.entry_relative_path.clone(),
+        entry_relative_path: input.entry_relative_path,
         files: verified_files
             .iter()
             .map(|(metadata, _)| metadata.clone())
@@ -1766,31 +1971,34 @@ pub async fn desktop_hosted_artifact_cache_read(
     app: AppHandle,
     state: State<'_, DesktopHostedArtifactState>,
     input: CacheReadRequest,
-) -> Result<Option<CacheReadResult>, String> {
+) -> Result<tauri::ipc::Response, String> {
     let cache_write_lock = Arc::clone(&state.cache_write_lock);
     let root = cache_root(&app)?;
-    tauri::async_runtime::spawn_blocking(move || {
+    let frame = tauri::async_runtime::spawn_blocking(move || {
         let mut order_state = cache_write_lock
             .lock()
             .map_err(|_| "hosted Artifact cache write lock poisoned".to_string())?;
         let access_order = next_cache_access_order_in_state(&mut order_state, &root)?;
-        read_cache_record_with_access(
+        let record = read_cache_record_raw_with_access(
             &root,
             &input.locator,
             &input.identity_key_hash,
             access_order,
-        )
+        )?;
+        encode_cache_read_ipc_frame(record.as_ref())
     })
     .await
-    .map_err(|error| format!("hosted Artifact cache read task failed: {error}"))?
+    .map_err(|error| format!("hosted Artifact cache read task failed: {error}"))??;
+    Ok(tauri::ipc::Response::new(frame))
 }
 
 #[tauri::command]
 pub async fn desktop_hosted_artifact_cache_write(
     app: AppHandle,
     state: State<'_, DesktopHostedArtifactState>,
-    input: CacheWriteRequest,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<CacheWriteDisposition, String> {
+    let raw_request = decode_cache_write_invoke_body(request.body())?;
     let cache_write_lock = Arc::clone(&state.cache_write_lock);
     let inner = Arc::clone(&state.inner);
     let root = cache_root(&app)?;
@@ -1809,9 +2017,9 @@ pub async fn desktop_hosted_artifact_cache_write(
                 RegisteredArtifactStorage::CurrentLoad { .. } => None,
             })
             .collect::<HashSet<_>>();
-        write_cache_record_with_budget_protecting(
+        write_cache_record_raw_with_budget_protecting(
             &root,
-            &input,
+            raw_request,
             DESKTOP_CACHE_BUDGET_BYTES,
             access_order,
             &protected_locators,
@@ -3552,6 +3760,84 @@ mod tests {
                 }),
             );
         }
+    }
+
+    #[test]
+    fn binary_ipc_cache_write_and_read_roundtrip_without_base64_and_fail_closed() {
+        let root = tempfile::tempdir().unwrap();
+        let entry_bytes = b"<!doctype html><html><body>binary-hosted</body></html>".to_vec();
+        let script_bytes = b"export const binary = true;".to_vec();
+        let entry_digest = format!("sha256:{}", sha256_hex(&entry_bytes));
+        let script_digest = format!("sha256:{}", sha256_hex(&script_bytes));
+        let locator = StorageLocator {
+            namespace: CACHE_NAMESPACE.to_string(),
+            account_key_hash: "a".repeat(64),
+            artifact_key_hash: "b".repeat(64),
+        };
+        let head = serde_json::json!({
+            "locator": locator,
+            "identityKeyHash": locator.artifact_key_hash,
+            "entryRelativePath": "hosted/index.html",
+            "files": [
+                { "relativePath": "hosted/index.html", "digest": entry_digest, "byteSize": entry_bytes.len() },
+                { "relativePath": "hosted/app.js", "digest": script_digest, "byteSize": script_bytes.len() },
+            ]
+        });
+        let head_bytes = serde_json::to_vec(&head).unwrap();
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&(head_bytes.len() as u32).to_le_bytes());
+        frame.extend_from_slice(&head_bytes);
+        frame.extend_from_slice(&entry_bytes);
+        frame.extend_from_slice(&script_bytes);
+
+        let decoded = decode_cache_write_invoke_body(&tauri::ipc::InvokeBody::Raw(frame.clone())).unwrap();
+        assert_eq!(
+            write_cache_record_raw_with_budget_protecting(
+                root.path(),
+                decoded,
+                DESKTOP_CACHE_BUDGET_BYTES,
+                1,
+                &HashSet::new(),
+            )
+            .unwrap(),
+            CacheWriteDisposition::Persisted
+        );
+
+        let raw_read = read_cache_record_raw_with_access(
+            root.path(),
+            &locator,
+            &locator.artifact_key_hash,
+            2,
+        )
+        .unwrap()
+        .expect("cached record should be readable");
+        let response_frame = encode_cache_read_ipc_frame(Some(&raw_read)).unwrap();
+        let resp_head_len = u32::from_le_bytes(response_frame[..4].try_into().unwrap()) as usize;
+        let resp_head: serde_json::Value =
+            serde_json::from_slice(&response_frame[4..4 + resp_head_len]).unwrap();
+        assert_eq!(resp_head["entryRelativePath"], "hosted/index.html");
+        assert!(resp_head["files"][0].get("bytesBase64").is_none());
+        let body = &response_frame[4 + resp_head_len..];
+        assert_eq!(&body[..entry_bytes.len()], entry_bytes.as_slice());
+        assert_eq!(&body[entry_bytes.len()..], script_bytes.as_slice());
+
+        // Cache miss encodes as an empty 0-byte frame.
+        assert!(encode_cache_read_ipc_frame(None).unwrap().is_empty());
+
+        // Truncated or trailing binary write frames fail closed.
+        assert!(decode_cache_write_ipc_frame(&frame[..frame.len() - 1]).is_err());
+        let mut extra = frame.clone();
+        extra.push(0);
+        assert!(decode_cache_write_ipc_frame(&extra).is_err());
+
+        // PostMessage JSON byte-array fallback works identically.
+        let array_body = serde_json::Value::Array(
+            frame.iter().map(|&byte| serde_json::Value::from(byte)).collect(),
+        );
+        let decoded_array =
+            decode_cache_write_invoke_body(&tauri::ipc::InvokeBody::Json(array_body)).unwrap();
+        assert_eq!(decoded_array.files.len(), 2);
+        assert_eq!(decoded_array.files[0].bytes, entry_bytes);
     }
 
     #[test]

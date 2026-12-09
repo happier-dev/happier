@@ -6,7 +6,10 @@ pub(crate) mod window_lifecycle;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 use tauri::{App, AppHandle, Emitter, Manager, Runtime, State, WebviewWindow};
 
 use self::diagnostics::DesktopPetOverlayPlacementDiagnosticsPayload;
@@ -55,7 +58,14 @@ const PET_OVERLAY_MAX_WINDOW_SIZE_PX: f64 = 2_048.0;
 const MAIN_WINDOW_LABEL: &str = "main";
 
 #[derive(Clone, Default)]
-pub struct DesktopPetOverlayState(Arc<Mutex<DesktopPetOverlayRuntimeState>>);
+pub struct DesktopPetOverlayState(Arc<DesktopPetOverlayStateInner>);
+
+#[derive(Default)]
+struct DesktopPetOverlayStateInner {
+    runtime: Mutex<DesktopPetOverlayRuntimeState>,
+    persist_io: Mutex<()>,
+    persist_flush_running: AtomicBool,
+}
 
 #[derive(Clone, Debug, Default)]
 struct DesktopPetOverlayRuntimeState {
@@ -65,6 +75,9 @@ struct DesktopPetOverlayRuntimeState {
     element_metrics: Option<DesktopPetOverlayMeasuredContentMetricsPayload>,
     drag_offset: PersistedPetOverlayDragOffset,
     drag_offset_loaded: bool,
+    persisted_drag_offset: Option<PersistedPetOverlayDragOffset>,
+    persisted_revision: u64,
+    written_revision: u64,
     active_pointer_id: Option<String>,
     momentum_generation: u64,
 }
@@ -95,7 +108,7 @@ fn settle_native_pointer_result(
 
 pub(crate) fn host_availability<R: Runtime>(app: &AppHandle<R>) -> Value {
     let failure = app.try_state::<DesktopPetOverlayState>()
-        .and_then(|state| state.0.lock().ok().and_then(|state| state.host_failure.clone()));
+        .and_then(|state| state.0.runtime.lock().ok().and_then(|state| state.host_failure.clone()));
     match failure {
         Some(reason) => serde_json::json!({ "kind": "unavailable", "reason": reason }),
         None => serde_json::json!({ "kind": "available" }),
@@ -109,7 +122,32 @@ struct PetWindowStateEvent<'a> {
     availability: Value,
 }
 
+/// Routine pet state syncs & momentum ticks target only the two windows that consume pet state
+/// (`main` and `pet_overlay`), avoiding redundant broadcasts to every secondary/capture/overlay webview.
 fn emit_pet_window_state<R: Runtime>(app: &AppHandle<R>, window: &DesktopPetOverlayWindowStatePayload) -> Result<(), String> {
+    let payload = PetWindowStateEvent {
+        window,
+        availability: serde_json::json!({ "pet": host_availability(app) }),
+    };
+    let mut first_error = None;
+    for target in [MAIN_WINDOW_LABEL, PET_OVERLAY_WINDOW_LABEL] {
+        if app.get_webview_window(target).is_some() {
+            if let Err(error) = app.emit_to(target, PET_OVERLAY_STATE_EVENT, &payload) {
+                if first_error.is_none() {
+                    first_error = Some(error.to_string());
+                }
+            }
+        }
+    }
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// Availability transitions (native pointer failure/recovery) broadcast to all windows so any
+/// window observing `desktopHostAvailability` stays truthful.
+fn emit_pet_window_state_broadcast<R: Runtime>(app: &AppHandle<R>, window: &DesktopPetOverlayWindowStatePayload) -> Result<(), String> {
     app.emit(PET_OVERLAY_STATE_EVENT, PetWindowStateEvent {
         window,
         availability: serde_json::json!({ "pet": host_availability(app) }),
@@ -128,7 +166,7 @@ pub(crate) fn release_for_menu_bar(app: &AppHandle) {
     if let Err(error) = crate::activity_overlay::pointer::set_visible(app, PET_OVERLAY_WINDOW_LABEL, false) {
         log::warn!("Pet pointer release failed: {error}");
     }
-    if let Ok(mut guard) = state.0.lock() {
+    if let Ok(mut guard) = state.0.runtime.lock() {
         guard.last_sync_payload = None;
         guard.window_state = None;
         guard.element_metrics = None;
@@ -161,11 +199,11 @@ fn configure_pet_overlay_native_pointer<R: Runtime>(
         }
     }
     let changed_window = app.try_state::<DesktopPetOverlayState>().and_then(|state| {
-        let mut state = state.0.lock().ok()?;
+        let mut state = state.0.runtime.lock().ok()?;
         settle_native_pointer_result(&mut state, enabled, &result).then(|| state.window_state.clone()).flatten()
     });
     if let Some(window) = changed_window {
-        if let Err(error) = emit_pet_window_state(app, &window) {
+        if let Err(error) = emit_pet_window_state_broadcast(app, &window) {
             log::warn!("Pet availability publication failed: {error}");
         }
     }
@@ -361,6 +399,7 @@ pub fn sync_desktop_pet_overlay_state<R: Runtime>(
     let (drag_offset, element_metrics) = {
         let mut guard = state
             .0
+            .runtime
             .lock()
             .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
         ensure_drag_offset_loaded(&app, &mut guard);
@@ -368,16 +407,25 @@ pub fn sync_desktop_pet_overlay_state<R: Runtime>(
         (guard.drag_offset.clone(), guard.element_metrics.clone())
     };
 
-    let applied =
-        apply_desktop_pet_overlay_payload(&app, &payload, drag_offset, element_metrics.as_ref())?;
+    let applied = apply_desktop_pet_overlay_payload_with_monitor(
+        &app,
+        &payload,
+        drag_offset,
+        element_metrics.as_ref(),
+        None,
+    )?;
 
-    let window_state = {
+    let (window_state, should_persist) = {
         let mut guard = state
             .0
+            .runtime
             .lock()
             .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
-        apply_runtime_overlay_payload_result(&app, &mut guard, applied)
+        apply_runtime_overlay_payload_result(&mut guard, applied)
     };
+    if should_persist {
+        schedule_drag_offset_persist(&app, state.inner());
+    }
     configure_pet_overlay_native_pointer(
         &app,
         should_enable_pet_overlay_native_pointer(Some(&payload)),
@@ -398,6 +446,7 @@ pub fn desktop_pet_overlay_read_window_state<R: Runtime>(
 
     state
         .0
+        .runtime
         .lock()
         .map(|guard| guard.window_state.clone())
         .map_err(|_| "DesktopPetOverlayState poisoned".to_string())
@@ -418,6 +467,7 @@ pub fn desktop_pet_overlay_sync_element_metrics<R: Runtime>(
     let (sync_payload, drag_offset, element_metrics) = {
         let mut guard = state
             .0
+            .runtime
             .lock()
             .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
         ensure_drag_offset_loaded(&app, &mut guard);
@@ -433,19 +483,24 @@ pub fn desktop_pet_overlay_sync_element_metrics<R: Runtime>(
         return Ok(());
     };
 
-    let applied = apply_desktop_pet_overlay_payload(
+    let applied = apply_desktop_pet_overlay_payload_with_monitor(
         &app,
         &sync_payload,
         drag_offset,
         element_metrics.as_ref(),
+        None,
     )?;
-    let window_state = {
+    let (window_state, should_persist) = {
         let mut guard = state
             .0
+            .runtime
             .lock()
             .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
-        apply_runtime_overlay_payload_result(&app, &mut guard, applied)
+        apply_runtime_overlay_payload_result(&mut guard, applied)
     };
+    if should_persist {
+        schedule_drag_offset_persist(&app, state.inner());
+    }
     configure_pet_overlay_native_pointer(
         &app,
         should_enable_pet_overlay_native_pointer(Some(&sync_payload)),
@@ -465,9 +520,10 @@ pub fn desktop_pet_overlay_set_input_locked<R: Runtime>(
         caller_window.label(),
     )?;
 
-    let native_pointer_enabled = {
+    let (native_pointer_enabled, should_persist) = {
         let mut guard = state
             .0
+            .runtime
             .lock()
             .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
         require_visible_enabled_overlay_state(&guard)?;
@@ -477,12 +533,20 @@ pub fn desktop_pet_overlay_set_input_locked<R: Runtime>(
         if let Some(payload) = guard.last_sync_payload.as_mut() {
             payload.policy.input_locked = input.locked;
         }
+        let mut should_persist = false;
         if input.locked {
             guard.active_pointer_id = None;
             guard.momentum_generation = guard.momentum_generation.wrapping_add(1);
+            should_persist = mark_drag_offset_dirty_if_needed(&mut guard);
         }
-        should_enable_pet_overlay_native_pointer(guard.last_sync_payload.as_ref())
+        (
+            should_enable_pet_overlay_native_pointer(guard.last_sync_payload.as_ref()),
+            should_persist,
+        )
     };
+    if should_persist {
+        schedule_drag_offset_persist(&app, state.inner());
+    }
     if let Some(window) = app.get_webview_window(PET_OVERLAY_WINDOW_LABEL) {
         let _ =
             window.set_ignore_cursor_events(resolve_pet_overlay_ignore_cursor_events(input.locked));
@@ -508,6 +572,7 @@ pub fn desktop_pet_overlay_start_drag_session<R: Runtime>(
 
     let mut guard = state
         .0
+        .runtime
         .lock()
         .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
     require_enabled_overlay_interaction(&guard)?;
@@ -532,9 +597,10 @@ pub fn desktop_pet_overlay_apply_drag_delta<R: Runtime>(
     validate_finite("dx", payload.dx)?;
     validate_finite("dy", payload.dy)?;
 
-    let (payload, drag_offset, element_metrics) = {
+    let (sync_payload, drag_offset, resolved_monitor, element_metrics) = {
         let mut guard = state
             .0
+            .runtime
             .lock()
             .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
         ensure_drag_offset_loaded(&app, &mut guard);
@@ -551,7 +617,7 @@ pub fn desktop_pet_overlay_apply_drag_delta<R: Runtime>(
                 )
             })
             .unwrap_or_else(|| guard.drag_offset.clone());
-        guard.drag_offset = guard
+        let (next_offset, resolved_monitor) = guard
             .last_sync_payload
             .as_ref()
             .map(|sync_payload| {
@@ -565,32 +631,43 @@ pub fn desktop_pet_overlay_apply_drag_delta<R: Runtime>(
                 )
             })
             .unwrap_or_else(|| {
-                sanitize_drag_offset(PersistedPetOverlayDragOffset {
-                    x: current_drag_offset.x + payload.dx,
-                    y: current_drag_offset.y + payload.dy,
-                    monitor_id: current_drag_offset.monitor_id,
-                })
+                (
+                    sanitize_drag_offset(PersistedPetOverlayDragOffset {
+                        x: current_drag_offset.x + payload.dx,
+                        y: current_drag_offset.y + payload.dy,
+                        monitor_id: current_drag_offset.monitor_id,
+                    }),
+                    None,
+                )
             });
-        persist_drag_offset_if_possible(&app, guard.drag_offset.clone());
+        guard.drag_offset = next_offset;
         (
             guard.last_sync_payload.clone(),
             guard.drag_offset.clone(),
+            resolved_monitor,
             guard.element_metrics.clone(),
         )
     };
 
-    if let Some(payload) = payload {
-        let applied = apply_desktop_pet_overlay_payload(
+    if let Some(payload) = sync_payload {
+        let applied = apply_desktop_pet_overlay_payload_with_monitor(
             &app,
             &payload,
             drag_offset,
             element_metrics.as_ref(),
+            resolved_monitor,
         )?;
-        let mut guard = state
-            .0
-            .lock()
-            .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
-        let _ = apply_runtime_overlay_payload_result(&app, &mut guard, applied);
+        let should_persist = {
+            let mut guard = state
+                .0
+                .runtime
+                .lock()
+                .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
+            apply_runtime_overlay_payload_result(&mut guard, applied).1
+        };
+        if should_persist {
+            schedule_drag_offset_persist(&app, state.inner());
+        }
     }
     Ok(())
 }
@@ -617,6 +694,7 @@ pub fn desktop_pet_overlay_release_drag_velocity<R: Runtime>(
     let (generation, velocity) = {
         let mut guard = state
             .0
+            .runtime
             .lock()
             .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
         ensure_drag_offset_loaded(&app, &mut guard);
@@ -650,6 +728,7 @@ pub fn desktop_pet_overlay_apply_momentum_delta<R: Runtime>(
 
 #[tauri::command]
 pub fn desktop_pet_overlay_end_drag_session<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, DesktopPetOverlayState>,
     payload: DesktopPetOverlayDragEndPayload,
     caller_window: WebviewWindow<R>,
@@ -662,13 +741,20 @@ pub fn desktop_pet_overlay_end_drag_session<R: Runtime>(
     validate_finite("screenX", payload.screen_x)?;
     validate_finite("screenY", payload.screen_y)?;
 
-    let mut guard = state
-        .0
-        .lock()
-        .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
-    require_enabled_overlay_interaction(&guard)?;
-    require_active_pointer(&guard, &payload.pointer_id)?;
-    guard.active_pointer_id = None;
+    let should_persist = {
+        let mut guard = state
+            .0
+            .runtime
+            .lock()
+            .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
+        require_enabled_overlay_interaction(&guard)?;
+        require_active_pointer(&guard, &payload.pointer_id)?;
+        guard.active_pointer_id = None;
+        mark_drag_offset_dirty_if_needed(&mut guard)
+    };
+    if should_persist {
+        schedule_drag_offset_persist(&app, state.inner());
+    }
     Ok(())
 }
 
@@ -686,31 +772,46 @@ pub fn desktop_pet_overlay_reset_position<R: Runtime>(
     let (payload, element_metrics) = {
         let mut guard = state
             .0
+            .runtime
             .lock()
             .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
         guard.drag_offset = PersistedPetOverlayDragOffset::default();
         guard.drag_offset_loaded = true;
-        if let Ok(path) = resolve_pet_overlay_drag_offset_path(&app) {
-            clear_persisted_drag_offset_path(&path).map_err(|error| error.to_string())?;
-        }
+        guard.persisted_drag_offset = Some(PersistedPetOverlayDragOffset::default());
+        guard.written_revision = guard.persisted_revision;
         (
             guard.last_sync_payload.clone(),
             guard.element_metrics.clone(),
         )
     };
+    if let Ok(path) = resolve_pet_overlay_drag_offset_path(&app) {
+        let _io_guard = state
+            .0
+            .persist_io
+            .lock()
+            .map_err(|_| "DesktopPetOverlayState persist lock poisoned".to_string())?;
+        clear_persisted_drag_offset_path(&path).map_err(|error| error.to_string())?;
+    }
 
     if let Some(payload) = payload {
-        let applied = apply_desktop_pet_overlay_payload(
+        let applied = apply_desktop_pet_overlay_payload_with_monitor(
             &app,
             &payload,
             PersistedPetOverlayDragOffset::default(),
             element_metrics.as_ref(),
+            None,
         )?;
-        let mut guard = state
-            .0
-            .lock()
-            .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
-        let _ = apply_runtime_overlay_payload_result(&app, &mut guard, applied);
+        let should_persist = {
+            let mut guard = state
+                .0
+                .runtime
+                .lock()
+                .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
+            apply_runtime_overlay_payload_result(&mut guard, applied).1
+        };
+        if should_persist {
+            schedule_drag_offset_persist(&app, state.inner());
+        }
     }
     Ok(())
 }
@@ -729,11 +830,17 @@ pub fn emit_desktop_pet_overlay_interaction_result<R: Runtime>(
 
     let guard = state
         .0
+        .runtime
         .lock()
         .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
     require_visible_enabled_overlay_state(&guard)?;
-    app.emit(PET_OVERLAY_INTERACTION_RESULT_EVENT, payload)
-        .map_err(|error| error.to_string())
+    drop(guard);
+    app.emit_to(
+        PET_OVERLAY_WINDOW_LABEL,
+        PET_OVERLAY_INTERACTION_RESULT_EVENT,
+        payload,
+    )
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -768,30 +875,110 @@ fn ensure_drag_offset_loaded<R: Runtime>(
         return;
     }
 
-    state.drag_offset = sanitize_drag_offset(read_persisted_drag_offset(
+    let loaded = sanitize_drag_offset(read_persisted_drag_offset(
         resolve_pet_overlay_drag_offset_path(app).ok().as_deref(),
     ));
+    state.drag_offset = loaded.clone();
+    state.persisted_drag_offset = Some(loaded);
     state.drag_offset_loaded = true;
 }
 
-fn persist_drag_offset_if_possible<R: Runtime>(
-    app: &AppHandle<R>,
-    offset: PersistedPetOverlayDragOffset,
+/// Marks the drag offset for background persistence only when it actually changed and no
+/// interactive pointer drag is currently in flight (moves live, writes once on commit).
+fn mark_drag_offset_dirty_if_needed(state: &mut DesktopPetOverlayRuntimeState) -> bool {
+    if state.active_pointer_id.is_some() {
+        return false;
+    }
+    if state.persisted_drag_offset.as_ref() == Some(&state.drag_offset) {
+        return false;
+    }
+    state.persisted_drag_offset = Some(state.drag_offset.clone());
+    state.persisted_revision = state.persisted_revision.wrapping_add(1);
+    true
+}
+
+fn flush_drag_offset_with(
+    state: &DesktopPetOverlayState,
+    mut write: impl FnMut(PersistedPetOverlayDragOffset),
 ) {
-    if let Ok(path) = resolve_pet_overlay_drag_offset_path(app) {
-        persist_drag_offset_to_path(&path, offset);
+    let Ok(_io_guard) = state.0.persist_io.lock() else {
+        return;
+    };
+    loop {
+        let pending = {
+            let Ok(runtime) = state.0.runtime.lock() else {
+                return;
+            };
+            if runtime.written_revision == runtime.persisted_revision {
+                return;
+            }
+            (runtime.drag_offset.clone(), runtime.persisted_revision)
+        };
+        let (snapshot, revision) = pending;
+        write(snapshot);
+        let Ok(mut runtime) = state.0.runtime.lock() else {
+            return;
+        };
+        runtime.written_revision = runtime.written_revision.max(revision);
+        if runtime.written_revision == runtime.persisted_revision {
+            return;
+        }
     }
 }
 
-fn apply_runtime_overlay_payload_result<R: Runtime>(
-    app: &AppHandle<R>,
+fn drain_drag_offset_persist_with(
+    state: &DesktopPetOverlayState,
+    mut write: impl FnMut(PersistedPetOverlayDragOffset),
+) {
+    loop {
+        flush_drag_offset_with(state, &mut write);
+        state.0.persist_flush_running.store(false, Ordering::Release);
+        let still_dirty = state
+            .0
+            .runtime
+            .lock()
+            .map(|runtime| runtime.written_revision != runtime.persisted_revision)
+            .unwrap_or(false);
+        if !still_dirty
+            || state
+                .0
+                .persist_flush_running
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
+            return;
+        }
+    }
+}
+
+fn schedule_drag_offset_persist<R: Runtime>(app: &AppHandle<R>, state: &DesktopPetOverlayState) {
+    let Ok(path) = resolve_pet_overlay_drag_offset_path(app) else {
+        return;
+    };
+    if state
+        .0
+        .persist_flush_running
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let state = state.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        drain_drag_offset_persist_with(&state, |offset| {
+            persist_drag_offset_to_path(&path, offset);
+        });
+    });
+}
+
+fn apply_runtime_overlay_payload_result(
     state: &mut DesktopPetOverlayRuntimeState,
     applied: AppliedDesktopPetOverlayPayload,
-) -> DesktopPetOverlayWindowStatePayload {
-    state.drag_offset = applied.drag_offset.clone();
-    persist_drag_offset_if_possible(app, applied.drag_offset.clone());
+) -> (DesktopPetOverlayWindowStatePayload, bool) {
+    state.drag_offset = applied.drag_offset;
+    let should_persist = mark_drag_offset_dirty_if_needed(state);
     state.window_state = Some(applied.window_state.clone());
-    applied.window_state
+    (applied.window_state, should_persist)
 }
 
 fn normalize_drag_offset_from_window_state(
@@ -828,13 +1015,13 @@ fn normalize_drag_offset_from_window_state(
     }
 }
 
-fn resolve_drag_offset_after_window_delta_for_monitors(
+fn resolve_drag_offset_and_monitor_for_monitors(
     monitors: &[DesktopPetOverlayMonitorRect],
     payload: &DesktopPetOverlaySyncPayload,
     window_state: Option<&DesktopPetOverlayWindowStatePayload>,
     dx: f64,
     dy: f64,
-) -> Option<PersistedPetOverlayDragOffset> {
+) -> Option<(PersistedPetOverlayDragOffset, DesktopPetOverlayMonitorRect)> {
     let window_state = window_state?;
     let window = Size {
         width: window_state.logical_size.width,
@@ -854,11 +1041,26 @@ fn resolve_drag_offset_after_window_delta_for_monitors(
         PET_OVERLAY_PLACEMENT_PADDING_PX,
     );
 
-    Some(sanitize_drag_offset(PersistedPetOverlayDragOffset {
-        x: offset.x,
-        y: offset.y,
-        monitor_id: Some(target_monitor.id.clone()),
-    }))
+    Some((
+        sanitize_drag_offset(PersistedPetOverlayDragOffset {
+            x: offset.x,
+            y: offset.y,
+            monitor_id: Some(target_monitor.id.clone()),
+        }),
+        target_monitor.clone(),
+    ))
+}
+
+#[cfg(test)]
+fn resolve_drag_offset_after_window_delta_for_monitors(
+    monitors: &[DesktopPetOverlayMonitorRect],
+    payload: &DesktopPetOverlaySyncPayload,
+    window_state: Option<&DesktopPetOverlayWindowStatePayload>,
+    dx: f64,
+    dy: f64,
+) -> Option<PersistedPetOverlayDragOffset> {
+    resolve_drag_offset_and_monitor_for_monitors(monitors, payload, window_state, dx, dy)
+        .map(|(offset, _)| offset)
 }
 
 fn resolve_drag_offset_after_window_delta<R: Runtime>(
@@ -868,27 +1070,37 @@ fn resolve_drag_offset_after_window_delta<R: Runtime>(
     current_drag_offset: PersistedPetOverlayDragOffset,
     dx: f64,
     dy: f64,
-) -> PersistedPetOverlayDragOffset {
+) -> (
+    PersistedPetOverlayDragOffset,
+    Option<DesktopPetOverlayMonitorRect>,
+) {
     let Some(window) = app.get_webview_window(PET_OVERLAY_WINDOW_LABEL) else {
-        return sanitize_drag_offset(PersistedPetOverlayDragOffset {
-            x: current_drag_offset.x + dx,
-            y: current_drag_offset.y + dy,
-            monitor_id: current_drag_offset.monitor_id,
-        });
+        return (
+            sanitize_drag_offset(PersistedPetOverlayDragOffset {
+                x: current_drag_offset.x + dx,
+                y: current_drag_offset.y + dy,
+                monitor_id: current_drag_offset.monitor_id,
+            }),
+            None,
+        );
     };
-    resolve_drag_offset_after_window_delta_for_monitors(
+    resolve_drag_offset_and_monitor_for_monitors(
         &resolve_pet_overlay_available_monitor_rects(app, &window),
         payload,
         window_state,
         dx,
         dy,
     )
+    .map(|(offset, monitor)| (offset, Some(monitor)))
     .unwrap_or_else(|| {
-        sanitize_drag_offset(PersistedPetOverlayDragOffset {
-            x: current_drag_offset.x + dx,
-            y: current_drag_offset.y + dy,
-            monitor_id: current_drag_offset.monitor_id,
-        })
+        (
+            sanitize_drag_offset(PersistedPetOverlayDragOffset {
+                x: current_drag_offset.x + dx,
+                y: current_drag_offset.y + dy,
+                monitor_id: current_drag_offset.monitor_id,
+            }),
+            None,
+        )
     })
 }
 
@@ -976,11 +1188,22 @@ fn require_visible_enabled_overlay_state(
     }
 }
 
+#[cfg(test)]
 fn apply_desktop_pet_overlay_payload<R: Runtime>(
     app: &AppHandle<R>,
     payload: &DesktopPetOverlaySyncPayload,
     drag_offset: PersistedPetOverlayDragOffset,
     element_metrics: Option<&DesktopPetOverlayMeasuredContentMetricsPayload>,
+) -> Result<AppliedDesktopPetOverlayPayload, String> {
+    apply_desktop_pet_overlay_payload_with_monitor(app, payload, drag_offset, element_metrics, None)
+}
+
+fn apply_desktop_pet_overlay_payload_with_monitor<R: Runtime>(
+    app: &AppHandle<R>,
+    payload: &DesktopPetOverlaySyncPayload,
+    drag_offset: PersistedPetOverlayDragOffset,
+    element_metrics: Option<&DesktopPetOverlayMeasuredContentMetricsPayload>,
+    resolved_monitor: Option<DesktopPetOverlayMonitorRect>,
 ) -> Result<AppliedDesktopPetOverlayPayload, String> {
     let window_size = sanitize_pet_overlay_window_size(payload.window.clone());
     if !payload.visible || !payload.policy.enabled {
@@ -1017,8 +1240,9 @@ fn apply_desktop_pet_overlay_payload<R: Runtime>(
     }
 
     let window = ensure_pet_overlay_window(app, payload.policy.always_on_top)?;
-    let target_monitor =
-        resolve_pet_overlay_monitor_rect_with_id(app, &window, drag_offset.monitor_id.as_deref());
+    let target_monitor = resolved_monitor.unwrap_or_else(|| {
+        resolve_pet_overlay_monitor_rect_with_id(app, &window, drag_offset.monitor_id.as_deref())
+    });
     let monitor = target_monitor.rect;
     let normalized_drag_offset = if let Some(metrics) = element_metrics {
         let layout =
@@ -1208,9 +1432,10 @@ fn apply_pet_overlay_momentum_delta<R: Runtime>(
     dy: f64,
 ) -> Result<bool, String> {
     let state = app.state::<DesktopPetOverlayState>();
-    let (payload, drag_offset, element_metrics) = {
+    let (payload, drag_offset, resolved_monitor, element_metrics) = {
         let mut guard = state
             .0
+            .runtime
             .lock()
             .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
         if guard.momentum_generation != generation {
@@ -1231,7 +1456,7 @@ fn apply_pet_overlay_momentum_delta<R: Runtime>(
                 )
             })
             .unwrap_or_else(|| guard.drag_offset.clone());
-        guard.drag_offset = guard
+        let (next_offset, resolved_monitor) = guard
             .last_sync_payload
             .as_ref()
             .map(|sync_payload| {
@@ -1245,30 +1470,44 @@ fn apply_pet_overlay_momentum_delta<R: Runtime>(
                 )
             })
             .unwrap_or_else(|| {
-                sanitize_drag_offset(PersistedPetOverlayDragOffset {
-                    x: current_drag_offset.x + dx,
-                    y: current_drag_offset.y + dy,
-                    monitor_id: current_drag_offset.monitor_id,
-                })
+                (
+                    sanitize_drag_offset(PersistedPetOverlayDragOffset {
+                        x: current_drag_offset.x + dx,
+                        y: current_drag_offset.y + dy,
+                        monitor_id: current_drag_offset.monitor_id,
+                    }),
+                    None,
+                )
             });
-        persist_drag_offset_if_possible(app, guard.drag_offset.clone());
+        guard.drag_offset = next_offset;
         (
             guard.last_sync_payload.clone(),
             guard.drag_offset.clone(),
+            resolved_monitor,
             guard.element_metrics.clone(),
         )
     };
     let Some(payload) = payload else {
         return Ok(false);
     };
-    let applied =
-        apply_desktop_pet_overlay_payload(app, &payload, drag_offset, element_metrics.as_ref())?;
-    let mut guard = state
-        .0
-        .lock()
-        .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
-    let window_state = apply_runtime_overlay_payload_result(app, &mut guard, applied);
-    drop(guard);
+    let applied = apply_desktop_pet_overlay_payload_with_monitor(
+        app,
+        &payload,
+        drag_offset,
+        element_metrics.as_ref(),
+        resolved_monitor,
+    )?;
+    let (window_state, should_persist) = {
+        let mut guard = state
+            .0
+            .runtime
+            .lock()
+            .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
+        apply_runtime_overlay_payload_result(&mut guard, applied)
+    };
+    if should_persist {
+        schedule_drag_offset_persist(app, state.inner());
+    }
     let _ = emit_pet_window_state(app, &window_state);
     Ok(true)
 }
@@ -1968,5 +2207,53 @@ mod tests {
                 || source.contains(".emit_to(MAIN_WINDOW_LABEL, \"desktop_pet_overlay_show_main_window_requested\", payload.clone())"),
             "native show-main-window handler should forward the original payload instead of discarding it",
         );
+    }
+
+    #[test]
+    fn unchanged_syncs_and_active_drag_frames_skip_disk_writes_and_flush_once_without_holding_runtime_lock() {
+        let state = DesktopPetOverlayState::default();
+        {
+            let mut runtime = state.0.runtime.lock().unwrap();
+            runtime.drag_offset = PersistedPetOverlayDragOffset {
+                x: 10.0,
+                y: 20.0,
+                monitor_id: Some("display-1".to_string()),
+            };
+            runtime.persisted_drag_offset = Some(runtime.drag_offset.clone());
+            runtime.drag_offset_loaded = true;
+        }
+
+        // 50 unchanged activity syncs must never schedule a disk write.
+        for _ in 0..50 {
+            let mut runtime = state.0.runtime.lock().unwrap();
+            assert!(!mark_drag_offset_dirty_if_needed(&mut runtime));
+        }
+
+        // 120 active drag frames keep offsets in memory without writing mid-drag.
+        {
+            let mut runtime = state.0.runtime.lock().unwrap();
+            runtime.active_pointer_id = Some("ptr-1".to_string());
+            for step in 1..=120 {
+                runtime.drag_offset.x = 10.0 + step as f64;
+                assert!(!mark_drag_offset_dirty_if_needed(&mut runtime));
+            }
+            // Releasing the drag commits one dirty revision.
+            runtime.active_pointer_id = None;
+            assert!(mark_drag_offset_dirty_if_needed(&mut runtime));
+        }
+
+        // Flushing must NOT hold `runtime` mutex during disk write.
+        let mut writes = Vec::new();
+        drain_drag_offset_persist_with(&state, |offset| {
+            let lock_attempt = state.0.runtime.try_lock();
+            assert!(
+                lock_attempt.is_ok(),
+                "pet overlay runtime mutex must not be held during drag-offset disk write",
+            );
+            drop(lock_attempt);
+            writes.push(offset);
+        });
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].x, 130.0);
     }
 }
