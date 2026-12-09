@@ -45,6 +45,7 @@ import { projectPluginSubjectKindDeclarationV1 } from '@happier-dev/protocol/plu
 import { projectPluginStoreKindDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/storeKinds';
 import { readAutomationEligibleEventContributionV1, type AutomationEligibleEventContributionV1 } from '@happier-dev/protocol/plugins/contributions/events';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { derivePluginReactNativeBundleCacheKey } from '@/components/plugins/reactNative/bundleCache';
 import { readActionOutputDiagnostic, withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { logPluginSurfaceDiagnostic } from '@/components/plugins/shared/pluginSurfaceDiagnosticLog';
@@ -2171,8 +2172,47 @@ function deriveAvailabilityObservations(state: AvailabilityProjectionState,
     }
     const releases = state.releasesByPluginId;
     const retired = new Set(state.retiredPluginIds);
+    const sameAccountDeclarationRows = (
+        left: readonly AvailabilityObservation['value']['accountDeclarations'][number][],
+        right: readonly AvailabilityObservation['value']['accountDeclarations'][number][],
+    ): boolean => {
+        if (left === right) return true;
+        if (left.length !== right.length) return false;
+        for (let i = 0; i < left.length; i += 1) {
+            const a = left[i]!;
+            const b = right[i]!;
+            if (a === b) continue;
+            if (a.manifest !== b.manifest || a.custodyId !== b.custodyId || a.bundledExecutionReady !== b.bundledExecutionReady) return false;
+            if (a.sourceCustody !== b.sourceCustody && !pluginSourceCustodyV1Equal(a.sourceCustody, b.sourceCustody)) return false;
+        }
+        return true;
+    };
+    const sameObservationValue = (left: AvailabilityObservation['value'], right: AvailabilityObservation['value']): boolean => {
+        if (left === right) return true;
+        if (left.retired !== right.retired
+            || left.inventoryComplete !== right.inventoryComplete
+            || left.namedInventoryOnly !== right.namedInventoryOnly
+            || left.intentCensusIncomplete !== right.intentCensusIncomplete
+            || left.scope.serverId !== right.scope.serverId
+            || left.scope.accountId !== right.scope.accountId
+            || left.accountDeclarations.length !== right.accountDeclarations.length
+            || left.intentReads.length !== right.intentReads.length
+            || left.materializations.length !== right.materializations.length
+            || left.releases.length !== right.releases.length
+            || left.machines.length !== right.machines.length
+            || left.machineMaterializations.length !== right.machineMaterializations.length) return false;
+        if (!sameAccountDeclarationRows(left.accountDeclarations, right.accountDeclarations)) {
+            if (!sameStrictJsonValue(left.accountDeclarations, right.accountDeclarations)) return false;
+        }
+        if (left.machines !== right.machines && !sameStrictJsonValue(left.machines, right.machines)) return false;
+        if (left.releases !== right.releases && !sameStrictJsonValue(left.releases, right.releases)) return false;
+        if (left.intentReads !== right.intentReads && !sameStrictJsonValue(left.intentReads, right.intentReads)) return false;
+        if (left.materializations !== right.materializations && !sameStrictJsonValue(left.materializations, right.materializations)) return false;
+        if (left.machineMaterializations !== right.machineMaterializations && !sameStrictJsonValue(left.machineMaterializations, right.machineMaterializations)) return false;
+        return true;
+    };
     const observe = (value: AvailabilityObservation['value'], prior?: AvailabilityObservation): AvailabilityObservation =>
-        prior && sameStrictJsonValue(prior.value, value) ? prior : Object.freeze({ value, token: Object.freeze({}) });
+        prior && sameObservationValue(prior.value, value) ? prior : Object.freeze({ value, token: Object.freeze({}) });
     // A plugin's observation names only the facts that plugin's consumers present:
     // its own rows and contributors targeting it (observation time is a clock,
     // not a fact). Unrelated peer plugins' rows and clocks never wake it.
@@ -2240,10 +2280,27 @@ function deriveAccountUiProjection(input: Readonly<{
             const selected = readAccountExecutionSelection(state, input.scope, id, true);
             return selected.kind === 'available' ? [selected] : [];
         });
+    const sameSelectionsFast = (left: AvailabilityAccountUiProjection['selections'] | undefined,
+        right: AvailabilityAccountUiProjection['selections']): boolean => {
+        if (left === right) return true;
+        if (!left || left.length !== right.length) return false;
+        for (let i = 0; i < right.length; i += 1) {
+            const a = left[i]!;
+            const b = right[i]!;
+            if (a === b) continue;
+            if (a.manifest !== b.manifest || a.custodyId !== b.custodyId || a.release !== b.release) {
+                return sameStrictJsonValue(left, right);
+            }
+            if (a.sourceCustody !== b.sourceCustody && !pluginSourceCustodyV1Equal(a.sourceCustody, b.sourceCustody)) {
+                return sameStrictJsonValue(left, right);
+            }
+        }
+        return true;
+    };
     if (scopedPluginIds === undefined
         && previous?.bundles?.length === bundles.length
         && bundles.every((bundle, index) => bundle === previous?.bundles![index])
-        && sameStrictJsonValue(previous?.selections, selections)) {
+        && sameSelectionsFast(previous?.selections, selections)) {
         return { bundles, selections, model: previous?.model ?? null };
     }
     const bundlesByPluginId = new Map<string, PreparedBundledUiDeclaration>();
@@ -2684,10 +2741,19 @@ function createBoundReader(input: Readonly<{
             const state = input.readState();
             const bundles = input.hostBundledUi ?? [];
             const full = readAccountExecutionSelections(state, input.scope, bundles);
-            const available = new Set(full.map(selection => selection.manifest.id));
-            const declarations: TargetedContributionManifestDeclaration[] = full.map(selection => ({
-                manifest: selection.manifest, occurrenceId: selection.custodyId, sourceCustody: selection.sourceCustody,
-            }));
+            const available = new Set<string>();
+            const declarations: TargetedContributionManifestDeclaration[] = [];
+            for (const selection of full) {
+                available.add(selection.manifest.id);
+                if (selection.manifest.id === targetPluginId
+                    || selection.manifest.contributes.targetedPluginContributions.some(
+                        contribution => contribution.target.pluginId === targetPluginId,
+                    )) {
+                    declarations.push({
+                        manifest: selection.manifest, occurrenceId: selection.custodyId, sourceCustody: selection.sourceCustody,
+                    });
+                }
+            }
             for (const bundle of bundles) {
                 if (available.has(bundle.pluginId)) continue;
                 const selected = readBundledTargetedDeclaration(state, targetPluginId, bundle.pluginId);

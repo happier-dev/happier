@@ -7,7 +7,7 @@ import { createPluginUiAccountStorageScope } from '@/sync/api/plugins/data/plugi
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { createUiAccountActionSettingsService } from '@/sync/domains/plugins/settings/accountActionSettings';
-import { resolveCachedManifestTargetedContributions } from './accountTargetedContributionSnapshot';
+import { resolveCachedPointTargetedContribution } from './accountTargetedContributionSnapshot';
 import { createPluginSurfaceTargetedDeclarationSource } from './pluginSurfaceTargetedDeclarations';
 import { observePluginSurfaceActionRead } from './pluginSurfaceActionReadObservation';
 import type { DispatchPluginSurfaceActionInput } from './pluginSurfaceActionDispatch';
@@ -72,11 +72,11 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
         subscribeToCatalogChanges: declarationSource.subscribe,
         async readAdmittedSnapshot({ pluginId, point, signal }) {
             const { declarations, unavailablePlugins } = await readCurrentDeclarations(signal);
-            const admitted = resolveCachedManifestTargetedContributions(declarations, unavailablePlugins).read({
+            const admitted = resolveCachedPointTargetedContribution(declarations, {
                 targetPluginId: pluginId,
                 pointId: point.id,
                 protocol: point.protocol,
-            });
+            }, unavailablePlugins);
             if (!admitted) {
                 throw new PluginError({
                     code: 'plugin_targeted_contributions_unavailable',

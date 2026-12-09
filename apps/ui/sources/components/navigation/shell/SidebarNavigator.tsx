@@ -43,7 +43,11 @@ import { t } from '@/text';
 import { useWindowFoldMetrics } from '@/utils/platform/useWindowFoldMetrics';
 import { NavigatorSafeAreaBleed, useHorizontalSafeArea } from '@/components/navigation/safeArea/HorizontalSafeArea';
 import { renderAppStackScreen } from '@/components/navigation/appStackScreenLayout';
-import { MobileBottomChromePortal } from '@/components/navigation/mobile/chrome/MobileBottomChromePortal';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+
+const LazyMobileBottomChromePortal = retryableLazy(async () => ({
+    default: (await import('@/components/navigation/mobile/chrome/MobileBottomChromePortal')).MobileBottomChromePortal,
+}));
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { RetainedActivity } from '@/components/ui/presentation/RetainedActivity';
 
@@ -277,7 +281,7 @@ const FullSidebarNavigator = React.memo(() => {
         </View>
         {routeStackPresented ? null : <WorkspaceShell catalog={catalog} />}
         {/* The phone bar's one host mounts with whatever paints the page (the site rule is the portal's own). */}
-        <MobileBottomChromePortal site="shell" />
+        <React.Suspense fallback={null}><LazyMobileBottomChromePortal site="shell" /></React.Suspense>
     </>, [catalog, routeStackPresented]);
     const columnToggleAvailable = column.kind !== 'none';
     const titleStrip = React.useMemo(() => (showSidebar || workspaceActive ? (

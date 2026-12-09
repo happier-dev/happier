@@ -1,5 +1,5 @@
 import { projectAdmittedSessionOwnerCompatibilityViewV1, type SessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { projectComposerOptionsInputV1, type ComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
+import { projectComposerOptionsInputV1, type ComposerOptionsInputV1 } from '@happier-dev/protocol/embed/embedSessionOptionsV1';
 import { MetadataSchema, type Metadata } from '@happier-dev/session-core/state';
 
 import type { SessionContentAvailability } from './encryptedContentAvailability';

@@ -24,7 +24,7 @@ import {
   resolveRailPinFlightStart,
   type WindowRect,
 } from '@/components/sessions/bots/railPinFlight';
-import { BOTS_ROSTER_WIDTH_PX, BotsPopoverContent } from '@/components/sessions/bots/BotsPopoverContent';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { useOptionalBotsRosterRuntime } from '@/components/sessions/bots/BotsRosterRuntime';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -137,8 +137,14 @@ export function useAppRailBotHomes(): readonly AppRailBotHome[] {
   );
 }
 
+const BOTS_ROSTER_WIDTH_PX = 376;
+const LazyBotsPopoverContent = retryableLazy(async () => ({
+  default: (await import('@/components/sessions/bots/BotsPopoverContent')).BotsPopoverContent,
+}));
 const renderRoster = (content: SidebarFooterPopoverContentProps) => (
-  <BotsPopoverContent {...content} />
+  <React.Suspense fallback={null}>
+    <LazyBotsPopoverContent {...content} />
+  </React.Suspense>
 );
 
 /**

@@ -2,7 +2,7 @@ import { buildHydratedSessionFromRowState, normalizeAccessLevel, normalizePlainS
 import { normalizeSessionAccessProjection, readSessionAccessRole } from './normalizeSessionAccessProjection';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { SessionSnapshotObservation } from './snapshotMembership';
-import { projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
+import { projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed/embedSessionOptionsV1';
 import {
     captureSessionListRetirementFence,
     wasSessionRetiredSinceFence,
@@ -1596,7 +1596,10 @@ export async function fetchAndApplySessions(params: {
     // socket identity; independent/unsubscribed reads retain the HTTP fallback.
     let currentnessRead: Promise<AccountEncryptionIdentity> | undefined;
     const readAccountCurrentness = () => currentnessRead ??= fetchAccountEncryptionIdentity(credentials, {
-        request, usage: 'identity', signal: params.signal,
+        request,
+        ...(params.readTransport ? { readTransport: params.readTransport } : {}),
+        usage: 'identity',
+        signal: params.signal,
     });
     let metadataUpgradeRequiredCount = 0;
     let membershipUnavailableReason: SessionListFetchResult['membershipUnavailableReason'];

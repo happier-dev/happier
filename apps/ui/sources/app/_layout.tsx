@@ -17,7 +17,6 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { isWelcomeRoute } from '@/auth/routing/authRouting';
 import { AuthProvider, InjectedAuthProvider, ConcurrentSessionCacheRuntime, useAuth } from '@/auth/context/AuthContext';
 import { WebServerOverrideGate } from '@/components/navigation/root/RootLayoutRedirectGate';
-import { OrganizationPolicyDiagnostic } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { initialWindowMetrics, SafeAreaProvider } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -32,7 +31,6 @@ import { CurrentUiContextProvider } from '@/components/appShell/currentUiContext
 import { CurrentUiContextActionHost } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
 import { PostHogProvider } from 'posthog-react-native';
 import { tracking } from '@/track/tracking';
-import { SettingsAnalyticsRuntime } from '@/track/settingsAnalytics/SettingsAnalyticsRuntime';
 import { restoreConnectionToActiveServer } from '@/sync/runtime/orchestration/connectionManager';
 import { storage } from '@/sync/domains/state/storage';
 import {
@@ -45,11 +43,9 @@ import { useTrackScreens } from '@/track/useTrackScreens';
 import { RealtimeProvider } from '@/realtime/RealtimeProvider';
 import { ActivityPersonalSessionMembershipProvider } from '@/activity/source/activityPersonalSessionMembership';
 import { VoiceEnergyAppProvider } from '@/components/voice/light/VoiceEnergyAppProvider';
-import { FaviconPermissionIndicator } from '@/components/web/FaviconPermissionIndicator';
 import { BotsRosterRuntimeProvider } from '@/components/sessions/bots/BotsRosterRuntime';
 import { CommandPaletteProvider } from '@/components/appShell/commandPalette/CommandPaletteProvider';
 import { NewSessionShellHostProvider } from '@/components/sessions/new/navigation/newSessionEntry';
-import { NewSessionDockedHost } from '@/components/sessions/new/components/NewSessionDockedHost';
 import { SideChatHost } from '@/components/sessions/sideChat/SideChatHost';
 import { WorkspaceAppShellProvider } from '@/components/appShell/workspace/WorkspaceAppShellProvider';
 import { AuthenticatedTeamSetupPlanProvider } from '@/components/teams/setup/TeamSetupPlanProvider';
@@ -58,7 +54,6 @@ import { useWorkspaceNavigationActive } from '@/components/appShell/workspace/Wo
 import { BrowserPresentationRetentionProvider } from '@/components/browser/surfaces/browserPresentationRetention';
 import { SessionCockpitChromeRegistryProvider } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { StatusBarProvider } from '@/components/ui/layout/StatusBarProvider';
-import { UpdatesEntry } from '@/components/updates/UpdatesPopoverButton';
 import { UpdatesSummaryProvider } from '@/updates/useUpdatesSummary';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 // import * as SystemUI from 'expo-system-ui';
@@ -70,7 +65,6 @@ import { AsyncLock } from '@/utils/system/lock';
 import { useWebUiFontScale } from '@/components/ui/text/useWebUiFontScale';
 import { GlassMaterialRuntime } from '@/components/ui/glass/GlassMaterialRuntime';
 import { ThemeProfileRuntimeSync } from '@/theme/ThemeProfileRuntimeSync';
-import { ThemeTryBarHost } from '@/theme/ThemeTryBarHost';
 import { useWebRootCanvasPresentation } from '@/theme/useWebRootCanvasPresentation';
 import { GlassNavigationThemeProvider } from '@/components/ui/glass/GlassNavigationThemeProvider';
 import { captureExceptionIfEnabled, initializeSentryOnce, wrapWithSentryIfEnabled } from '@/utils/system/sentry';
@@ -81,8 +75,6 @@ import { BrowserRecordDatabaseOpenError } from '@/sync/domains/state/browserReco
 import { WebCryptoStartupGate } from '@/components/web/WebCryptoStartupGate';
 import { consumeRestartBugReportIntent } from '@/utils/system/restartBugReportIntent';
 import { getCurrentReactOwnerHint, getUnexpectedPrimitiveViewChildInfo } from '@/utils/system/debugUnexpectedTextNodeCapture';
-import { resolveForegroundNotificationBehavior } from '@/activity/notifications/resolveForegroundNotificationBehavior';
-import { configureNotificationCategories } from '@/activity/notifications/configureNotificationCategories';
 import { resolveBootCredentials } from '@/boot/resolveBootCredentials';
 import { runAppBootSequence, reportDesktopAppBootPhase, type AppBootPhase, type AppBootReadyState } from '@/boot/runAppBootSequence';
 import { AppBootPendingSurface } from '@/boot/AppBootPendingSurface';
@@ -92,9 +84,6 @@ import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/
 import { prepareWarmCacheStorage } from '@/sync/domains/state/warmCachePersistence';
 import { installTauriMcpBridgeOnce } from '@/desktop/mcp/maybeInstallTauriMcpBridge';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
-import { DesktopShellUpdateIndicatorHost } from '@/components/navigation/shell/desktopChrome/DesktopShellUpdateIndicatorHost';
-import { DesktopShellWindowControlsHost } from '@/components/navigation/shell/desktopChrome/DesktopShellWindowControlsHost';
-import { useResolvedDesktopWindowControls } from '@/components/navigation/shell/desktopChrome/useResolvedDesktopWindowControls';
 import { isTerminalConnectWebPathname } from '@/utils/path/terminalConnectUrl';
 import { HOME_RECOVERY_ROUTE } from '@/components/settings/server/navigation/serverSettingsRouteParams';
 import { desktopHostKind, getDesktopHostWindowLabel, isDesktopHost } from '@/utils/platform/desktopHost';
@@ -114,10 +103,125 @@ import { resolveHappierNotificationSoundId } from '@happier-dev/protocol/account
 import { installWebFontFaces } from '@/platform/installWebFontFaces';
 import { AppPresentationPlatformProvider } from '@/components/ui/presentation/AppPresentationPlatformProvider';
 import { CompanionNoDragRegionProvider } from '@/components/companion/interaction/CompanionNoDragRegion';
-import { PersonalHomeBootstrapRuntimeMount } from '@/components/personalHome/bootstrap';
+import { isPersonalHomeBootstrapRuntimeHost } from '@/utils/platform/personalHomeBootstrapHost';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
-import { EmbedSessionRuntimeProvider } from '@/embed/runtime/EmbedSessionRuntimeProvider';
-import { EmbedBridgeRuntime } from '@/embed/bridge/EmbedBridgeRuntime';
+
+/**
+ * Loads non-first-paint root layout subtrees asynchronously on demand so Metro does not emit
+ * their transitive chunks as eager `<link rel="preload">` scripts on cold boot (`J1`).
+ */
+function createDeferredLayoutMount<TProps extends Record<string, unknown> = Record<string, never>>(
+    load: () => Promise<React.ComponentType<TProps>>,
+) {
+    let cached: React.ComponentType<TProps> | null = null;
+    let pending: Promise<React.ComponentType<TProps>> | null = null;
+    const ensureLoaded = (): Promise<React.ComponentType<TProps>> => {
+        if (cached) return Promise.resolve(cached);
+        if (!pending) {
+            pending = load()
+                .then((Component) => {
+                    cached = Component;
+                    return Component;
+                })
+                .catch((error) => {
+                    pending = null;
+                    throw error;
+                });
+        }
+        return pending;
+    };
+    return React.memo(function DeferredLayoutMount(props: TProps) {
+        const [Loaded, setLoaded] = React.useState<React.ComponentType<TProps> | null>(() => cached);
+        React.useEffect(() => {
+            if (Loaded !== null) return;
+            let mounted = true;
+            void ensureLoaded().then((Component) => {
+                if (mounted) setLoaded(() => Component);
+            });
+            return () => {
+                mounted = false;
+            };
+        }, [Loaded]);
+        return Loaded ? <Loaded {...props} /> : null;
+    });
+}
+
+const DeferredPersonalHomeBootstrapRuntimeMount = createDeferredLayoutMount<Readonly<{ children: React.ReactNode }>>(
+    () => import('@/components/personalHome/bootstrap/usePersonalHomeBootstrapRuntime').then((module) => module.PersonalHomeBootstrapRuntimeMount),
+);
+const DeferredNewSessionDockedRuntime = createDeferredLayoutMount(
+    () => import('@/components/sessions/new/components/NewSessionDockedHost').then((module) => module.NewSessionDockedRuntime),
+);
+const DeferredThemeTryBarHost = createDeferredLayoutMount(
+    () => import('@/theme/ThemeTryBarHost').then((module) => module.ThemeTryBarHost),
+);
+const DeferredFaviconPermissionIndicator = createDeferredLayoutMount(
+    () => import('@/components/web/FaviconPermissionIndicator').then((module) => module.FaviconPermissionIndicator),
+);
+const DeferredSettingsAnalyticsRuntime = createDeferredLayoutMount(
+    () => import('@/track/settingsAnalytics/SettingsAnalyticsRuntime').then((module) => module.SettingsAnalyticsRuntime),
+);
+const DeferredOrganizationPolicyDiagnostic = createDeferredLayoutMount(
+    () => import('@/components/organizationPolicy/OrganizationPolicyFieldNotice').then((module) => module.OrganizationPolicyDiagnostic),
+);
+const DeferredEmbedAppShell = createDeferredLayoutMount(async () => {
+    const [{ EmbedSessionRuntimeProvider }, { EmbedBridgeRuntime }] = await Promise.all([
+        import('@/embed/runtime/EmbedSessionRuntimeProvider'),
+        import('@/embed/bridge/EmbedBridgeRuntime'),
+    ]);
+    return function EmbedAppShell(): React.ReactElement {
+        return (
+            <EmbedSessionRuntimeProvider>
+                <EmbedBridgeRuntime />
+                <Slot />
+            </EmbedSessionRuntimeProvider>
+        );
+    };
+});
+const DeferredDesktopFallbackShellChrome = createDeferredLayoutMount<Readonly<{
+    chromeSafeArea: Readonly<{ top: number; left: number }>;
+}>>(async () => {
+    const [
+        { DesktopShellUpdateIndicatorHost },
+        { DesktopShellWindowControlsHost },
+        { useResolvedDesktopWindowControls },
+        { UpdatesEntry },
+    ] = await Promise.all([
+        import('@/components/navigation/shell/desktopChrome/DesktopShellUpdateIndicatorHost'),
+        import('@/components/navigation/shell/desktopChrome/DesktopShellWindowControlsHost'),
+        import('@/components/navigation/shell/desktopChrome/useResolvedDesktopWindowControls'),
+        import('@/components/updates/UpdatesPopoverButton'),
+    ]);
+    return function DesktopFallbackShellChromeLoaded(props: Readonly<{
+        chromeSafeArea: Readonly<{ top: number; left: number }>;
+    }>): React.ReactElement {
+        const resolvedDesktopWindowControls = useResolvedDesktopWindowControls({
+            variant: 'expanded',
+        });
+        return (
+            <View
+                pointerEvents="box-none"
+                style={{
+                    position: 'absolute',
+                    top: props.chromeSafeArea.top + 12,
+                    left: props.chromeSafeArea.left + 16,
+                    zIndex: 10,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 10,
+                }}
+                testID="desktop-narrow-shell-chrome"
+            >
+                <DesktopShellWindowControlsHost>
+                    {resolvedDesktopWindowControls}
+                </DesktopShellWindowControlsHost>
+                <DesktopShellUpdateIndicatorHost>
+                    <UpdatesEntry variant="pill" testID="root-shell-updates-pill" />
+                </DesktopShellUpdateIndicatorHost>
+            </View>
+        );
+    };
+});
 
 const embedWindowContext = isEmbedWindowContext();
 const desktopWindowContext = resolveDesktopWindowContext();
@@ -363,6 +467,7 @@ function configureForegroundNotificationHandler(Notifications: ExpoNotifications
         handleNotification: async (notification) => {
         // One owner names the arrival's exact Home, event and channel, applies
         // exact-Home same-Session suppression and asks the delivery-plan owner.
+        const { resolveForegroundNotificationBehavior } = await import('@/activity/notifications/resolveForegroundNotificationBehavior');
         const foregroundBehavior = await resolveForegroundNotificationBehavior({
             content: notification.request.content,
             localSettings: storage.getState().localSettings,
@@ -478,7 +583,10 @@ void (async () => {
         const Notifications = await loadExpoNotifications();
         configureForegroundNotificationHandler(Notifications);
         configureAndroidNotificationChannels(Notifications);
-        if (Platform.OS !== 'web') await configureNotificationCategories(Notifications);
+        if (Platform.OS !== 'web') {
+            const { configureNotificationCategories } = await import('@/activity/notifications/configureNotificationCategories');
+            await configureNotificationCategories(Notifications);
+        }
     } catch {
         // Native notification modules are optional in local dev clients; startup must still render.
     }
@@ -675,12 +783,7 @@ function EmbedAppBoot() {
     }, []);
     if (error) throw error;
     if (!ready) return null;
-    return (
-        <EmbedSessionRuntimeProvider>
-            <EmbedBridgeRuntime />
-            <Slot />
-        </EmbedSessionRuntimeProvider>
-    );
+    return <DeferredEmbedAppShell />;
 }
 
 function FullAppRootLayout() {
@@ -785,7 +888,7 @@ const AppBootFirstOpenSegmentsSync = React.memo(function AppBootFirstOpenSegment
 /** Narrow boolean leaf so session/route switches do not re-render AppBoot for favicon gating. */
 const AppBootFaviconPermissionIndicator = React.memo(function AppBootFaviconPermissionIndicator(): React.ReactElement | null {
     const isTerminalConnectRoute = useCurrentRoutePathnameSelector(isTerminalConnectWebPathname);
-    return isTerminalConnectRoute ? null : <FaviconPermissionIndicator />;
+    return isTerminalConnectRoute ? null : <DeferredFaviconPermissionIndicator />;
 });
 
 /** Narrow boolean leaf so session/route switches do not re-render AppBoot for docked composer gating. */
@@ -971,7 +1074,9 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
         : <AppActivityOwner>{realtimeRouteContent}</AppActivityOwner>;
 
     const rootAuthenticated = initState?.authenticatedDisplay ?? (initState?.credentials != null);
-    const rootShellBody = primaryRealm ? <PersonalHomeBootstrapRuntimeMount>{routeContent}</PersonalHomeBootstrapRuntimeMount> : routeContent;
+    const rootShellBody = primaryRealm && isPersonalHomeBootstrapRuntimeHost()
+        ? <DeferredPersonalHomeBootstrapRuntimeMount>{routeContent}</DeferredPersonalHomeBootstrapRuntimeMount>
+        : routeContent;
     const appShellWithRootDesktopDragSurface = opening?.decision === 'overlay-eligible' ? (
         <AppBootWelcomeShellLayoutBridge onAcknowledgeLayout={onShellLayout}>
             {(effectiveOnLayout) => (
@@ -998,7 +1103,7 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
         <ThemePreferenceTransitionHost>
             <HorizontalSafeAreaRoot>
                 <CurrentUiContextActionHost />
-                <OrganizationPolicyDiagnostic />
+                <DeferredOrganizationPolicyDiagnostic />
                 {/* Routes and hosted workspace destinations share the retained source owner.
                     Keep its portal beneath the same keyboard and current-UI contexts. */}
                 <BrowserPresentationRetentionProvider>
@@ -1054,7 +1159,7 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
                                 </CurrentUiContextProvider>
                                 </MainAppTabStateProvider>
                                 </NewSessionShellHostProvider>
-                                {!embedWindowContext ? <ThemeTryBarHost /> : null}
+                                {!embedWindowContext ? <DeferredThemeTryBarHost /> : null}
                                 </WorkspaceAppShellProvider>
                                 </AuthenticatedTeamSetupPlanProvider>
                                 </SessionCockpitChromeRegistryProvider>
@@ -1071,7 +1176,7 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
     if (tracking) {
         providers = (
             <>
-                <SettingsAnalyticsRuntime />
+                <DeferredSettingsAnalyticsRuntime />
                 {providers}
             </>
         );
@@ -1118,7 +1223,10 @@ function AppActivityOwner(props: React.PropsWithChildren): React.ReactElement {
 function SignedInNewSessionDockedHost(props: React.PropsWithChildren) {
     const { isAuthenticated } = useAuth();
     return <SideChatHost enabled={isAuthenticated}>
-        <NewSessionDockedHost enabled={isAuthenticated}>{props.children}</NewSessionDockedHost>
+        <View style={GESTURE_HANDLER_ROOT_STYLE}>
+            {props.children}
+            {isAuthenticated ? <DeferredNewSessionDockedRuntime /> : null}
+        </View>
     </SideChatHost>;
 }
 
@@ -1140,7 +1248,7 @@ function RootShellChromeFrame(props: React.PropsWithChildren<Readonly<{
         isTerminalConnectRoute,
     });
     const shell = <View onLayout={props.onLayout} style={{ flex: 1, position: 'relative' }}>
-        {chromeHost === 'narrow-desktop-fallback' ? <DesktopFallbackShellChrome chromeSafeArea={chromeSafeArea} /> : null}
+        {chromeHost === 'narrow-desktop-fallback' ? <DeferredDesktopFallbackShellChrome chromeSafeArea={chromeSafeArea} /> : null}
         <View style={{ flex: 1 }}>{props.children}</View>
     </View>;
     return <DesktopMainContentDragSurface
@@ -1148,37 +1256,6 @@ function RootShellChromeFrame(props: React.PropsWithChildren<Readonly<{
         leftOffsetPx={0} style={{ flex: 1 }}>
         {props.fullChrome ? <UpdatesSummaryProvider enabled={isAuthenticated}>{shell}</UpdatesSummaryProvider> : shell}
     </DesktopMainContentDragSurface>;
-}
-
-function DesktopFallbackShellChrome(props: Readonly<{
-    chromeSafeArea: Readonly<{ top: number; left: number }>;
-}>) {
-    const resolvedDesktopWindowControls = useResolvedDesktopWindowControls({
-        variant: 'expanded',
-    });
-
-    return (
-        <View
-            pointerEvents="box-none"
-            style={{
-                position: 'absolute',
-                top: props.chromeSafeArea.top + 12,
-                left: props.chromeSafeArea.left + 16,
-                zIndex: 10,
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 10,
-            }}
-            testID="desktop-narrow-shell-chrome"
-        >
-            <DesktopShellWindowControlsHost>
-                {resolvedDesktopWindowControls}
-            </DesktopShellWindowControlsHost>
-            <DesktopShellUpdateIndicatorHost>
-                <UpdatesEntry variant="pill" testID="root-shell-updates-pill" />
-            </DesktopShellUpdateIndicatorHost>
-        </View>
-    );
 }
 
 // This realm chooses its boot owner once. Route navigation cannot start another runtime.

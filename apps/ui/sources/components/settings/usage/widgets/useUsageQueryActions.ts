@@ -14,6 +14,17 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { t } from '@/text';
 import { usagePeriodPhrase } from './usageBodyKit';
 
+const usageQueryActionKeyCache = new WeakMap<UsageQuery, string>();
+
+/** Canonical normalized key cached per query object identity to avoid per-render Zod re-parses. */
+export function readUsageQueryActionKey(query: UsageQuery): string {
+  const cached = usageQueryActionKeyCache.get(query);
+  if (cached !== undefined) return cached;
+  const key = JSON.stringify(normalizeUsageQuery(query));
+  usageQueryActionKeyCache.set(query, key);
+  return key;
+}
+
 /** The query as an agent or a person reads it: the canonical input, nothing rendered. */
 export function formatUsageQueryForHandoff(query: UsageQuery): string {
   return JSON.stringify(normalizeUsageQuery(query), null, 2);
@@ -45,7 +56,7 @@ export function useUsageQueryActions(
   /** One more entry a body owns for what it shows (Cost facts: its model prices). Identity-stable. */
   bodyAction: ItemAction | null = null,
 ): void {
-  const key = query ? JSON.stringify(normalizeUsageQuery(query)) : null;
+  const key = query ? readUsageQueryActionKey(query) : null;
   const lifetime = query ? captureActiveServerAccountScopeLifetime() : null;
   const execution = useMountedActionExecution(lifetime?.scope);
   const actions = React.useMemo((): readonly ItemAction[] | null => {

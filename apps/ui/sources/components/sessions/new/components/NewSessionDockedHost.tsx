@@ -183,7 +183,7 @@ export function NewSessionDockedHost(props: React.PropsWithChildren<{ enabled?: 
     </View>;
 }
 
-const NewSessionDockedRuntime = React.memo(function NewSessionDockedRuntime() {
+export const NewSessionDockedRuntime = React.memo(function NewSessionDockedRuntime() {
     const curtain = useLaunchCurtainState();
     React.useEffect(() => {
         if (curtain !== 'gone') return;

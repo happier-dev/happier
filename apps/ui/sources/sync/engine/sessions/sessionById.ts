@@ -1,6 +1,6 @@
 import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { isSessionAccessOwner, normalizeSessionAccessProjection } from './normalizeSessionAccessProjection';
-import { projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
+import { projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed/embedSessionOptionsV1';
 import { StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { SessionTurnsProjectionV1Schema, type SessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
@@ -665,7 +665,12 @@ export async function fetchAndApplySessionById(params: Readonly<{
       try {
         accountCurrentness = params.fetchAccountCurrentness
           ? await params.fetchAccountCurrentness()
-          : await fetchAccountEncryptionIdentity(params.credentials, { request: params.request, usage: 'identity', signal: params.signal });
+          : await fetchAccountEncryptionIdentity(params.credentials, {
+              request: params.request,
+              ...(params.readTransport ? { readTransport: params.readTransport } : {}),
+              usage: 'identity',
+              signal: params.signal,
+          });
       } catch (error) {
         if (isTerminalAuthError(error)) throw error;
         return { ok: false, session: null, errorCode: 'account_currentness_unavailable' };
@@ -812,7 +817,10 @@ export async function fetchAndApplySessionById(params: Readonly<{
     try {
       accountCurrentness = params.fetchAccountCurrentness
         ? await params.fetchAccountCurrentness()
-        : await fetchOperationAccountEncryptionIdentity(params.credentials, { request: params.request });
+        : await fetchOperationAccountEncryptionIdentity(params.credentials, {
+            request: params.request,
+            ...(params.readTransport ? { readTransport: params.readTransport } : {}),
+        });
       recipientReadiness = accountCurrentness.recipientEnvelopeReadiness;
     } catch (error) {
       if (error instanceof AccountEncryptionCurrentnessReadinessError) {

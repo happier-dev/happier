@@ -67,6 +67,7 @@ export type SessionMetadataTupleWriterContext = Readonly<{
 export function createOperationAccountCurrentnessSource(params: Readonly<{
     credentials: AuthCredentials;
     request: (path: string, init: RequestInit) => Promise<Response>;
+    readTransport?: CapturedServerReadTransport;
     initial?: AccountEncryptionIdentity;
     serverId?: string | null;
 }>) {
@@ -100,7 +101,10 @@ export function createOperationAccountCurrentnessSource(params: Readonly<{
         if (currentness) return currentness;
         if (!inFlight) {
             readWithdrawn = false;
-            inFlight = fetchOperationAccountEncryptionIdentity(params.credentials, { request: params.request });
+            inFlight = fetchOperationAccountEncryptionIdentity(params.credentials, {
+                request: params.request,
+                ...(params.readTransport ? { readTransport: params.readTransport } : {}),
+            });
         }
         const pending = inFlight;
         const observed = await pending;
@@ -653,10 +657,12 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
 
     if (context.scope === 'active') {
         const request = params.activeRequest;
+        const activeReadTransport = params.authority?.readTransport ?? params.activeReadTransport;
         const accountCurrentnessSource =
             params.accountCurrentnessSource ?? (ownedAccountCurrentnessSource = createOperationAccountCurrentnessSource({
                 credentials: params.activeCredentials,
                 request,
+                readTransport: activeReadTransport,
                 initial: params.accountCurrentness,
                 serverId: activeCurrentnessServerId,
             }));
@@ -665,7 +671,12 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
         // projection needs identity, never Account/Settings cursor authority.
         const fetchAccountCurrentness = params.contentDemand === 'list-projection' && params.includeMetadataTupleMutationSnapshot !== true
             && readAccountEncryptionObservationBinding(request, params.activeCredentials)
-            ? () => fetchAccountEncryptionIdentity(params.activeCredentials, { request, usage: 'identity', signal: params.signal })
+            ? () => fetchAccountEncryptionIdentity(params.activeCredentials, {
+                request,
+                ...(activeReadTransport ? { readTransport: activeReadTransport } : {}),
+                usage: 'identity',
+                signal: params.signal,
+            })
             : accountCurrentnessSource.read;
         const readParams = {
             sessionId: params.sessionId,
@@ -737,16 +748,23 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
             context,
             activeRequest: params.activeRequest,
         });
+    const scopedReadTransport = params.authority?.readTransport;
     const accountCurrentnessSource =
         params.accountCurrentnessSource ?? (ownedAccountCurrentnessSource = createOperationAccountCurrentnessSource({
             credentials: context.credentials,
             request,
+            readTransport: scopedReadTransport,
             initial: params.accountCurrentness,
             serverId: context.targetServerId,
         }));
     const fetchAccountCurrentness = params.contentDemand === 'list-projection' && params.includeMetadataTupleMutationSnapshot !== true
         && readAccountEncryptionObservationBinding(request, context.credentials)
-        ? () => fetchAccountEncryptionIdentity(context.credentials!, { request, usage: 'identity', signal: params.signal })
+        ? () => fetchAccountEncryptionIdentity(context.credentials!, {
+            request,
+            ...(scopedReadTransport ? { readTransport: scopedReadTransport } : {}),
+            usage: 'identity',
+            signal: params.signal,
+        })
         : accountCurrentnessSource.read;
     const readParams = {
         sessionId: params.sessionId,

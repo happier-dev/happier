@@ -31,7 +31,82 @@ type CachedTargetedAdmissionEntry = Readonly<{
     result: ReturnType<typeof resolveManifestTargetedContributions>;
 }>;
 
-const MAX_CACHED_TARGETED_ADMISSION_ENTRIES = 16;
+export type TargetedContributionAdmissionScope = Readonly<{
+    targetPluginId: string;
+    pointId?: string;
+}>;
+
+type TargetedManifest = TargetedContributionManifestDeclaration['manifest'];
+const EMPTY_CONTRIBUTION_POINTS = Object.freeze([]) as unknown as TargetedManifest['contributes']['pluginContributionPoints'];
+const EMPTY_TARGETED_CONTRIBUTIONS = Object.freeze([]) as unknown as TargetedManifest['contributes']['targetedPluginContributions'];
+const scopedManifestProjectionCache = new WeakMap<
+    TargetedContributionManifestDeclaration['manifest'],
+    Map<string, TargetedContributionManifestDeclaration['manifest']>
+>();
+
+function projectManifestForTargetedScope(
+    manifest: TargetedContributionManifestDeclaration['manifest'],
+    scope: TargetedContributionAdmissionScope,
+): TargetedContributionManifestDeclaration['manifest'] {
+    const isTarget = manifest.id === scope.targetPluginId;
+    const originalPoints = manifest.contributes.pluginContributionPoints;
+    const originalTargeted = manifest.contributes.targetedPluginContributions;
+    const scopeKey = `${scope.targetPluginId}\u0000${scope.pointId ?? '*'}`;
+    let byScope = scopedManifestProjectionCache.get(manifest);
+    const cached = byScope?.get(scopeKey);
+    if (cached) return cached;
+    const points = !isTarget
+        ? EMPTY_CONTRIBUTION_POINTS
+        : scope.pointId === undefined
+            ? originalPoints
+            : originalPoints.filter((point) => point.id === scope.pointId);
+    const targeted = originalTargeted.length === 0
+        ? EMPTY_TARGETED_CONTRIBUTIONS
+        : originalTargeted.filter((entry) => (
+            entry.target.pluginId === scope.targetPluginId
+            && (scope.pointId === undefined || entry.target.pointId === scope.pointId)
+        ));
+    const projected: TargetedManifest = points.length === originalPoints.length && targeted.length === originalTargeted.length
+        ? manifest
+        : Object.freeze({
+            ...manifest,
+            contributes: Object.freeze({
+                ...manifest.contributes,
+                pluginContributionPoints: (points === originalPoints || points === EMPTY_CONTRIBUTION_POINTS
+                    ? points : Object.freeze(points)) as unknown as TargetedManifest['contributes']['pluginContributionPoints'],
+                targetedPluginContributions: (targeted === originalTargeted || targeted === EMPTY_TARGETED_CONTRIBUTIONS
+                    ? targeted : Object.freeze(targeted)) as unknown as TargetedManifest['contributes']['targetedPluginContributions'],
+            }),
+        }) as TargetedManifest;
+    if (!byScope) {
+        byScope = new Map();
+        scopedManifestProjectionCache.set(manifest, byScope);
+    }
+    byScope.set(scopeKey, projected);
+    return projected;
+}
+
+/** Narrow a declaration census to one target (and optional point) before canonical admission. */
+function scopeTargetedDeclarations(
+    declarations: readonly TargetedContributionManifestDeclaration[],
+    scope: TargetedContributionAdmissionScope,
+): readonly TargetedContributionManifestDeclaration[] {
+    const scoped: TargetedContributionManifestDeclaration[] = [];
+    for (let i = 0; i < declarations.length; i += 1) {
+        const row = declarations[i]!;
+        const isTarget = row.manifest.id === scope.targetPluginId;
+        const hasMatchingContribution = row.manifest.contributes.targetedPluginContributions.some((entry) => (
+            entry.target.pluginId === scope.targetPluginId
+            && (scope.pointId === undefined || entry.target.pointId === scope.pointId)
+        ));
+        if (!isTarget && !hasMatchingContribution) continue;
+        const manifest = projectManifestForTargetedScope(row.manifest, scope);
+        scoped.push(manifest === row.manifest ? row : { ...row, manifest });
+    }
+    return scoped;
+}
+
+const MAX_CACHED_TARGETED_ADMISSION_ENTRIES = 32;
 const cachedTargetedAdmissions: CachedTargetedAdmissionEntry[] = [];
 
 function serializeOperationSources(
@@ -95,19 +170,21 @@ function matchesCachedTargetedAdmission(
 export function resolveCachedManifestTargetedContributions(
     declarations: readonly TargetedContributionManifestDeclaration[],
     unavailablePlugins?: TargetedContributionManifestSnapshot['unavailablePlugins'],
+    scope?: TargetedContributionAdmissionScope,
 ): ReturnType<typeof resolveManifestTargetedContributions> {
+    const effectiveDeclarations = scope ? scopeTargetedDeclarations(declarations, scope) : declarations;
     for (let i = cachedTargetedAdmissions.length - 1; i >= 0; i -= 1) {
         const entry = cachedTargetedAdmissions[i]!;
-        if (!matchesCachedTargetedAdmission(entry, declarations, unavailablePlugins)) continue;
+        if (!matchesCachedTargetedAdmission(entry, effectiveDeclarations, unavailablePlugins)) continue;
         if (i !== cachedTargetedAdmissions.length - 1) {
             cachedTargetedAdmissions.splice(i, 1);
             cachedTargetedAdmissions.push(entry);
         }
         return entry.result;
     }
-    const result = resolveManifestTargetedContributions(declarations, unavailablePlugins);
+    const result = resolveManifestTargetedContributions(effectiveDeclarations, unavailablePlugins);
     cachedTargetedAdmissions.push({
-        declarations: declarations.map((row) => ({
+        declarations: effectiveDeclarations.map((row) => ({
             manifest: row.manifest,
             occurrenceId: row.occurrenceId,
             sourceCustody: row.sourceCustody,
@@ -121,6 +198,18 @@ export function resolveCachedManifestTargetedContributions(
         cachedTargetedAdmissions.shift();
     }
     return result;
+}
+
+/** Admits only the requested target point & its contributors through the canonical owner. */
+export function resolveCachedPointTargetedContribution(
+    declarations: readonly TargetedContributionManifestDeclaration[],
+    query: Readonly<{ targetPluginId: string; pointId: string; protocol: Readonly<{ id: string; version: number }> }>,
+    unavailablePlugins?: TargetedContributionManifestSnapshot['unavailablePlugins'],
+): ReturnType<ReturnType<typeof resolveManifestTargetedContributions>['read']> {
+    return resolveCachedManifestTargetedContributions(declarations, unavailablePlugins, {
+        targetPluginId: query.targetPluginId,
+        pointId: query.pointId,
+    }).read(query);
 }
 
 /** The finite Account semantic projection shared by Actions and mounted UI.
@@ -154,7 +243,7 @@ function projectAccountTargetedContributionSnapshot(input: AccountTargetedContri
     availability: ReturnType<typeof readPluginAccountAvailability>,
     { declarations, unavailablePlugins }: TargetedContributionManifestSnapshot, assertCurrent: () => void,
 ) {
-    const admitted = resolveCachedManifestTargetedContributions(declarations, unavailablePlugins);
+    const admitted = resolveCachedManifestTargetedContributions(declarations, unavailablePlugins, { targetPluginId: input.pluginId });
     const readSourceCustody = (pluginId: string, occurrenceId: string) => declarations.find(row => (
         row.manifest.id === pluginId && row.occurrenceId === occurrenceId
     ))?.sourceCustody;
