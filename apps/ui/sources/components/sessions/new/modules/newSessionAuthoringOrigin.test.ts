@@ -148,9 +148,8 @@ describe('created Session authoring origin', () => {
             serverId: homes.homes.origin!.id, workspaceId: 'checkout-a', machineId: 'worker', rootPath: '/checkout',
         } } as const;
         const publishBirthMetadata = async () => {
-            // Construct twelve daemon-like tuple advances at the HTTP read boundary,
-            // exceeding the existing eight-attempt browser CAS budget. These use the
-            // real projection and encryption owners, not actual daemon publishers.
+            // Construct twelve daemon-like tuple advances at the HTTP read boundary
+            // through the real projection and encryption owners, not actual daemon publishers.
             for (let index = 0; index < 12; index += 1) {
                 const advanced = { ...metadata, summary: { text: `Birth title ${index}`, updatedAt: index },
                     work: { ...metadata.work, authoringOriginV1: contention === 'birth-mismatch'
@@ -182,16 +181,15 @@ describe('created Session authoring origin', () => {
                 expect(tupleWrites).toBe(0);
                 expect(relationshipWrites).toBe(0);
                 expect(sessionReads).toBe(1);
-            } else if (conflicts === 8 || contention === 'forbidden' || contention === 'unavailable') {
-                const code = contention === 'unavailable' ? 'service_temporarily_unavailable'
-                    : contention === 'forbidden' ? 'forbidden' : 'conflict';
+            } else if (contention === 'forbidden' || contention === 'unavailable') {
+                const code = contention === 'unavailable' ? 'service_temporarily_unavailable' : 'forbidden';
                 await expect(checkpoint).rejects.toMatchObject({ code, phase: 'authoring_origin',
                     ...(contention === 'unavailable' ? { name: 'HappyError', canTryAgain: true, status: 503 } : {}) });
                 const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee',
                     envelope: record.ownerMetadata, material: { type: 'legacy', secret } });
                 expect(opened.ok && opened.ownerMetadata.work?.authoringOriginV1).toBeUndefined();
                 expect(relationshipWrites).toBe(0);
-                expect(tupleWrites).toBe(typeof contention === 'string' ? 1 : 8);
+                expect(tupleWrites).toBe(1);
                 expect(log.getLogs().slice(logStart).filter(line => line.startsWith('[SessionAuthoringOrigin]'))).toEqual([expect.stringContaining(
                     `"phase":"authoring_origin","code":"${contention === 'unavailable' ? 'session_metadata_update_failed' : code}"`,
                 )]);
@@ -201,6 +199,9 @@ describe('created Session authoring origin', () => {
                 await checkpoint;
                 expect(relationshipWrites).toBe(1);
                 expect(tupleWrites).toBe(contention === 'birth' || contention === 'unknown' ? 0 : conflicts + 1);
+                if (conflicts > 0) {
+                    expect(await sessionEncryption.decryptRaw(record.metadata)).toMatchObject({ summary: { text: `Concurrent title ${conflicts}` } });
+                }
                 if (contention === 'birth' || contention === 'unknown') {
                     expect(sessionReads).toBe(1);
                     expect(await sessionEncryption.decryptRaw(record.metadata)).toMatchObject({ summary: { text: 'Birth title 11' } });

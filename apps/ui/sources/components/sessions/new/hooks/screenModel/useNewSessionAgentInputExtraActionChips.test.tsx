@@ -5,7 +5,6 @@ import { array } from 'zod/mini';
 
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
 import { renderScreen } from '@/dev/testkit';
-import { createStorageModuleStub } from '@/dev/testkit/mocks/storage';
 import { SessionInitialTriggerV1Schema, type SessionInitialTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { act } from 'react-test-renderer';
 
@@ -14,13 +13,7 @@ import { installNewSessionScreenModelCommonModuleMocks } from '../newSessionScre
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
-installNewSessionScreenModelCommonModuleMocks({
-    storage: async () => createStorageModuleStub({
-        storage: {
-            getState: () => ({}),
-        },
-    }),
-});
+installNewSessionScreenModelCommonModuleMocks();
 
 // Overlay portals are a platform boundary; the shared editor and draft state remain real.
 vi.mock('@/components/ui/popover', async (importOriginal) => {
