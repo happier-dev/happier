@@ -99,6 +99,27 @@ it('preserves demand admission refusal without reconnecting through an ordinary 
   }
 });
 
+it('preserves the typed failure of the initial watched connection snapshot', async () => {
+  const failureCause = { phase: 'database.connection.open', errorClass: 'Error', errorCode: 'database_engine_error',
+    httpStatus: null, nativeErrorCode: '28000' } as const;
+  const executeAction = vi.fn(() => { throw new Error('A refused snapshot cannot reconnect through an Action'); });
+  const fixture = await createHostFixture('refused-snapshot', { executeAction });
+  const client = createHostWorkbenchClient({
+    ...fixture.context.hostApi,
+    async watchResource() { return { subscriptionId: 'watched', dispose() {} }; },
+    async readResource() {
+      throw new PluginError({ code: 'database_engine_error', failureCause, effectAttempted: false,
+        details: { requestId: 'connection-request' } });
+    },
+  }, { pageLocation: false });
+  try {
+    await expect(client.describe(createDatabaseDescriptorV1Fixture().target, new AbortController().signal))
+      .rejects.toMatchObject({ code: 'database_engine_error', details: { requestId: 'connection-request' },
+        data: { failureCause, effectAttempted: false } });
+    expect(executeAction).not.toHaveBeenCalled();
+  } finally { client.dispose(); await fixture.dispose(); }
+});
+
 it('releases a pending connection demand on runtimes without DOMException', async () => {
   const fixture = await createHostFixture('released-demand');
   const disposeWatch = vi.fn(async () => {});

@@ -1,5 +1,5 @@
 import { pathToFileURL } from 'node:url';
-import { createCanonicalJsonSigningInput, PluginError, type DatabaseEnginesServiceV1, type PluginServices,
+import { createCanonicalJsonSigningInput, isPluginError, PluginError, type DatabaseEnginesServiceV1, type PluginServices,
     type PluginServiceLaunchEnvironmentInputV1, type PluginServiceLaunchEnvironmentRuntimeV1 } from '@happier-dev/plugin-sdk';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 import { DatabaseAgentAccessV1Schema, type DatabaseAgentAccessV1 } from '@happier-dev/plugin-sdk/database';
@@ -288,7 +288,8 @@ export function createWorktreeDatabaseTargets(): Readonly<{
             } catch (error) {
                 if (target.source.kind === 'service') throw error;
                 request.signal?.throwIfAborted();
-                // Driver and parser errors may contain the private file value.
+                if (isPluginError(error)) throw error;
+                // Unclassified driver and parser errors may contain the private file value.
                 throw new PluginError({ code: 'database_target_unavailable' });
             }
         },

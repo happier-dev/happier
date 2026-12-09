@@ -452,6 +452,29 @@ describe('semantic database Action runtime', () => {
         } finally { await producer?.dispose(); await kit.dispose(); kv.close(); }
     });
 
+    it('returns the typed connection failure for a selected worktree dotenv database', async () => {
+        const refusedPort = await reserveEphemeralPort();
+        const kit = await createPluginTestkit({ manifest: databasePlugin.manifest, module: databasePlugin, services: {
+            storage: createMemoryDaemonStorageFixture().storage,
+            worktreeEnvironment: {
+                async readDotenv() { return `postgresql://fixture@127.0.0.1:${refusedPort}/billing`; },
+                async listDotenv() { return undefined; },
+            },
+        } });
+        const target = { kind: 'worktree', accountId: 'alice', installationId: 'installation',
+            projectKey: 'project', workspace, source: { kind: 'env_file', path: '.env', variable: 'DATABASE_URL' } } as const;
+        const invocation = { requesterAccount: { accountId: 'alice' }, chosenMachine: { machineId: 'machine', installationId: 'installation' },
+            agentCaller: false, authority: 'present_user' as const };
+        try {
+            await expect(kit.invokeAction(databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1),
+                { operation: 'describe', target }, invocation)).rejects.toMatchObject({
+                code: 'database_target_unavailable',
+                message: expect.stringContaining('running and reachable'),
+                data: { failureCause: { phase: 'database.connection.open', nativeErrorCode: 'ECONNREFUSED' } },
+            });
+        } finally { await kit.dispose(); }
+    });
+
     const postgresBinaries = process.env.HAPPIER_TEST_POSTGRES_BIN ?? '/usr/lib/postgresql/16/bin';
     describe.skipIf(!existsSync(join(postgresBinaries, 'initdb')))('native PostgreSQL cleanup', () => {
         let directory: string;

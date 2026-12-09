@@ -134,7 +134,8 @@ export function createHostWorkbenchClient(
     function changed() {
       const snapshot = selected.getSnapshot();
       if (snapshot.error) rejectReady(new PluginError({ code: snapshot.error.code ?? 'action_failed',
-        message: snapshot.error.message, retryable: snapshot.error.retryable, details: snapshot.error.details }));
+        message: snapshot.error.message, retryable: snapshot.error.retryable, details: snapshot.error.details,
+        failureCause: snapshot.error.failureCause, effectAttempted: snapshot.error.effectAttempted }));
       const next = snapshot.value;
       if (!next || next === previous) return;
       const before = previous;
