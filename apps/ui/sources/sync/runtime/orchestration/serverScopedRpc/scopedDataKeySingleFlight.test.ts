@@ -16,6 +16,7 @@ import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/
 import { MachineReadBatchRequestV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { createFakeCryptoWorker } from '@/sync/encryption/nativeCryptoWorker/fakeCryptoWorker';
 import { readMachineEncryptionContextInput } from '@/sync/encryption/machineEncryption';
+import { createMachineReadBatchResponseFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 
 async function createMachineKeyOpeningFixture() {
@@ -108,9 +109,11 @@ describe('scoped data-key resolution coalesces concurrent callers', () => {
         runtimeFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
             if (isReachabilityProbe(input)) return reachabilityOk();
             const demand = MachineReadBatchRequestV1Schema.parse(JSON.parse(String(init?.body)));
-            return Response.json({ results: demand.machineIds.map(machineId => ({ machineId, status: 'found',
-                machine: { id: machineId, metadata: null, metadataVersion: 0, daemonState: null,
-                    daemonStateVersion: 0, dataEncryptionKey: envelope } })) });
+            return createMachineReadBatchResponseFixture(demand, machineId => ({
+                id: machineId, managedMachineRef: createMachineFixture({ id: machineId }).managedMachineRef,
+                metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+                dataEncryptionKey: envelope,
+            }));
         });
 
         // The new-session screen fires ~8-10 capability preflight probes against one
@@ -143,9 +146,11 @@ describe('scoped data-key resolution coalesces concurrent callers', () => {
             if (isReachabilityProbe(input)) return reachabilityOk();
             const demand = MachineReadBatchRequestV1Schema.parse(JSON.parse(String(init?.body)));
             if (held) { requested.resolve(); await reply.promise; }
-            return Response.json({ results: demand.machineIds.map(machineId => ({ machineId, status: 'found',
-                machine: { id: machineId, metadata: null, metadataVersion: 0, daemonState: null,
-                    daemonStateVersion: 0, dataEncryptionKey: envelope } })) });
+            return createMachineReadBatchResponseFixture(demand, machineId => ({
+                id: machineId, managedMachineRef: createMachineFixture({ id: machineId }).managedMachineRef,
+                metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+                dataEncryptionKey: envelope,
+            }));
         });
         const original = readMachineEncryptionContextInput({ dataEncryptionKey: envelope }, null);
         encryption.captureMachineEncryptionContext('machine-1', original);
@@ -173,9 +178,11 @@ describe('scoped data-key resolution coalesces concurrent callers', () => {
         runtimeFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
             if (isReachabilityProbe(input)) return reachabilityOk();
             const demand = MachineReadBatchRequestV1Schema.parse(JSON.parse(String(init?.body)));
-            return Response.json({ results: demand.machineIds.map(machineId => ({ machineId, status: 'found',
-                machine: { id: machineId, metadata: null, metadataVersion: 0, daemonState: null,
-                    daemonStateVersion: 0, dataEncryptionKey: machineId === 'machine-2' ? envelopes.second : envelopes.first } })) });
+            return createMachineReadBatchResponseFixture(demand, machineId => ({
+                id: machineId, managedMachineRef: createMachineFixture({ id: machineId }).managedMachineRef,
+                metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+                dataEncryptionKey: machineId === 'machine-2' ? envelopes.second : envelopes.first,
+            }));
         });
 
         const request = (machineId: string) => resolveScopedMachineTransport({
@@ -207,9 +214,11 @@ describe('scoped data-key resolution coalesces concurrent callers', () => {
         runtimeFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
             if (isReachabilityProbe(input)) return reachabilityOk();
             const demand = MachineReadBatchRequestV1Schema.parse(JSON.parse(String(init?.body)));
-            return Response.json({ results: demand.machineIds.map(machineId => ({ machineId, status: 'found',
-                machine: { id: machineId, metadata: null, metadataVersion: 0, daemonState: null,
-                    daemonStateVersion: 0, dataEncryptionKey: envelope } })) });
+            return createMachineReadBatchResponseFixture(demand, machineId => ({
+                id: machineId, managedMachineRef: createMachineFixture({ id: machineId }).managedMachineRef,
+                metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+                dataEncryptionKey: envelope,
+            }));
         });
         const scope = { serverId: 'server-b', serverUrl: 'https://server-b.example.test', token: credentials.token,
             machineId: 'machine-1' };

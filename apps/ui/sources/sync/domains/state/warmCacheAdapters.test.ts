@@ -136,7 +136,7 @@ describe('warmCacheAdapters', () => {
         expect(JSON.stringify(entry)).not.toContain('private-native-session');
         expect(restored.workDisplay).toEqual({ v: 1,
             primaryItem: { id: 'task', kind: 'task', status: 'blocked', title: 'Current task', statusReason: 'blocked' },
-            hasActiveGoal: true });
+            hasActiveGoal: true, currentGoalTitle: 'Active goal', taskProgress: { done: 1, total: 2 } });
         expect(JSON.stringify(entry)).not.toContain('Private completed history');
         expect(entry).not.toHaveProperty('workState');
         expect(restored.metadata?.lifecycleState).toBe(row.metadata?.lifecycleState);

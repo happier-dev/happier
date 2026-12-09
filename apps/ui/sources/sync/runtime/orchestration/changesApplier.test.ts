@@ -144,7 +144,7 @@ describe('changesApplier', () => {
         expect(reads).toEqual({ settings: 0, profile: 1, savedSecretResources: 0 });
         expect(await apply([buildChange({ cursor: 29, kind: 'account', hint: { settingsVersion: 9 } })]))
             .toMatchObject({ status: 'complete', safeAdvanceCursor: '29' });
-        expect(reads).toEqual({ settings: 1, profile: 2, savedSecretResources: 0 });
+        expect(reads).toEqual({ settings: 1, profile: 1, savedSecretResources: 0 });
     });
 
     it('re-reads only the named Sessions for pin and standing hints and keeps pin order with the organization snapshot', async () => {

@@ -29,6 +29,7 @@ const mocks = vi.hoisted(() => ({
     applyTodos: vi.fn(),
     currentnessHttp: vi.fn<() => Promise<unknown>>(),
     kvGet: vi.fn(),
+    kvBulkGet: vi.fn(),
     kvList: vi.fn(),
     kvMutate: vi.fn(),
     getServerFeaturesSnapshot: vi.fn(),
@@ -55,7 +56,7 @@ vi.mock('@/sync/api/capabilities/serverFeaturesClient', () => ({
 
 vi.mock('@/sync/api/account/apiKv', () => ({
     kvGet: mocks.kvGet,
-    kvBulkGet: vi.fn(),
+    kvBulkGet: mocks.kvBulkGet,
     kvList: mocks.kvList,
     kvMutate: mocks.kvMutate,
     kvDelete: vi.fn(),
@@ -109,6 +110,10 @@ describe('todoOps plaintext account storage', () => {
             return new Response(null, { status: 404 });
         });
         mocks.kvGet.mockReset();
+        mocks.kvBulkGet.mockReset();
+        mocks.kvBulkGet.mockImplementation(async (_credentials, keys: string[]) => ({
+            values: (await Promise.all(keys.map(key => mocks.kvGet(_credentials, key)))).filter(Boolean),
+        }));
         mocks.kvList.mockReset();
         mocks.kvMutate.mockReset();
         mocks.getServerFeaturesSnapshot.mockReset();
@@ -215,7 +220,7 @@ describe('todoOps plaintext account storage', () => {
         expect(mocks.applyTodos).not.toHaveBeenCalled();
     });
 
-    it('opens and lazily re-seals real predecessor item/index shapes before Todo projection', async () => {
+    it('opens real predecessor item/index shapes read-only before Todo projection', async () => {
         mocks.currentnessHttp.mockResolvedValue({
             mode: 'e2ee',
             version: 1,
@@ -228,13 +233,6 @@ describe('todoOps plaintext account storage', () => {
         mocks.kvList.mockResolvedValue({
             items: legacyAccountKvVectors.map(row => ({ key: row.key, value: row.encoded, version: 6 })),
         });
-        const paired = await Encryption.createFromContentKeyPair({ publicKey: encryption.contentDataKey, machineKey: encryption.getContentPrivateKey() });
-        mocks.kvMutate.mockImplementation(async (_credentials, rows: { key: string; value: string; version: number }[]) => {
-            const row = rows[0]!;
-            expect(row.version).toBe(6);
-            await expect(paired.decryptRaw(row.value)).resolves.toEqual(legacyAccountKvVectors.find(fixture => fixture.key === row.key)!.value);
-            return { success: true, results: [{ key: row.key, version: 7 }] };
-        });
 
         await expect(fetchTodos({
             token: TOKEN,
@@ -244,8 +242,9 @@ describe('todoOps plaintext account storage', () => {
                 'fx51-legacy': { title: 'QA FX51 synthetic legacy task' },
             },
             undoneOrder: ['fx51-legacy'],
-            versions: { 'todo.fx51-legacy': 7, 'todo.index': 7 },
+            versions: { 'todo.fx51-legacy': 6, 'todo.index': 6 },
         });
+        expect(mocks.kvMutate).not.toHaveBeenCalled();
     });
 
     it('refuses E2EE Todo access when local credentials do not match Account key currentness', async () => {

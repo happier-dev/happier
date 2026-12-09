@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createScopedSnapshotLoader } from './scopedSnapshotLoader';
 import { getHomeAccountChangeDemandedServerIds, publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
+import { McpServersSettingsV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { loadMcpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import { normalizeAccountSettingsHistoryClientV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryClientV1';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -609,9 +610,9 @@ describe('createScopedSnapshotLoader', () => {
                             onReady(snapshot, () => accountCurrent);
                         },
                         transfer: {
-                            readSourceSnapshot: async () => ({ raw: {}, version: 503 }),
+                            readSourceSnapshot: async () => ({ raw: { mcpServersSettingsV1: McpServersSettingsV1Schema.parse({ v: 1, servers: [], bindings: [] }), mcpServersStrictMode: true }, version: 503 }),
                             initializeCatalog: async () => { throw new Error('Active MCP authority must not initialize'); },
-                            replaceSource: async () => { throw new Error('No retained source needs rewriting'); },
+                            replaceSource: async () => ({ status: 'applied', settingsVersion: 504 }),
                             normalizeHistory: async destinationAuthority => {
                                 // The catalog and history owners stay real; only the captured
                                 // Home HTTP transport holds/fails this retained detail response.
@@ -788,7 +789,7 @@ describe('createScopedSnapshotLoader', () => {
                         await cleanupAdmission;
                     },
                     transfer: {
-                        readSourceSnapshot: async () => ({ raw: {}, version: 3 }),
+                        readSourceSnapshot: async () => ({ raw: { mcpServersSettingsV1: McpServersSettingsV1Schema.parse({ v: 1, servers: [], bindings: [] }), mcpServersStrictMode: true }, version: 3 }),
                         initializeCatalog: async () => { throw new Error('Active row must not initialize'); },
                         replaceSource: async () => ({ status: 'applied', settingsVersion: 4 }),
                         normalizeHistory: async () => { historyCompleted = true; return { status: 'complete' }; },

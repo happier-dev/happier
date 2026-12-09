@@ -84,13 +84,13 @@ describe('sessionContextPresentation', () => {
     });
 
     it('schedules stale Home age changes without adding a freshness expiry to a reachable Home', () => {
-        expect(readSessionHomeLastUpdatedRefreshAtMs({ phase: 'offline', lastSuccessAt: 1_000 }, 91_000)).toBe(121_000);
-        expect(readSessionHomeLastUpdatedRefreshAtMs({ phase: 'error', lastSuccessAt: 1_000 }, 91_000)).toBe(121_000);
+        expect(readSessionHomeLastUpdatedRefreshAtMs({ phase: 'offline', lastSuccessAt: 1_000 }, 91_000)).toBe(180_000);
+        expect(readSessionHomeLastUpdatedRefreshAtMs({ phase: 'error', lastSuccessAt: 1_000 }, 91_000)).toBe(180_000);
         expect(readSessionHomeLastUpdatedRefreshAtMs({ phase: 'ready', lastSuccessAt: 1_000 }, 91_000)).toBeNull();
         expect(readSessionHomeLastUpdatedRefreshAtMs({ phase: 'offline', lastSuccessAt: null }, 91_000)).toBeNull();
         for (const [homeObservation, boundary] of [
-            [{ phase: 'offline', lastSuccessAt: 1_000 }, 121_000],
-            [{ phase: 'error', lastSuccessAt: 1_000 }, 121_000],
+            [{ phase: 'offline', lastSuccessAt: 1_000 }, 180_000],
+            [{ phase: 'error', lastSuccessAt: 1_000 }, 180_000],
             [{ phase: 'ready', lastSuccessAt: 1_000 }, null],
             [{ phase: 'offline', lastSuccessAt: null }, null],
             [{ phase: 'offline', lastSuccessAt: 92_000 }, 92_000],

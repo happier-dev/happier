@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import * as httpClient from '@/sync/http/client';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
@@ -107,6 +108,10 @@ function mockSearchResponse(response: Response): void {
     runtimeFetchMock.mockImplementation(async ({ url }) => {
         const path = new URL(url).pathname;
         if (path === '/v1/home/search') return response.clone();
+        if (path === '/v1/account/encryption/currentness') {
+            const credentials = await getCredentialsForServerUrlMock(new URL(url).origin);
+            return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
+        }
         // An unavailable search endpoint is not an unreachable Home. Preserve
         // real reachability admission instead of returning search404 to health.
         if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
@@ -248,6 +253,7 @@ describe('searchHomeMemory', () => {
             secret: SECRET_B,
         });
 
+        mockSearchResponse(Response.json({ v: 1, ok: true, hits: [] }));
         const result = await searchHomeMemory({
             serverId: homeB,
             accountId: 'expected-account',
@@ -257,7 +263,7 @@ describe('searchHomeMemory', () => {
         });
 
         expect(result).toMatchObject({ ok: false, errorCode: 'memory_failed' });
-        expect(runtimeFetchMock).not.toHaveBeenCalled();
+        expect(runtimeFetchMock.mock.calls.filter(([input]) => new URL(input.url).pathname === '/v1/home/search')).toEqual([]);
     });
 
     it('uses explicitly scoped Home authority even when the target is the focused Home', async () => {
