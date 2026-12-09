@@ -1950,6 +1950,13 @@ owner reads that declaration and retains the root credential ceiling; the child
 route still decides access to the concrete resource. `review.start` declares
 `review.reviewers.set` for its admitted round's requested people. This does not
 grant Review Edit access or admit verdict submission.
+A token `action.invoke` root reaches its invoked plugin's own Account Data
+(Collection get/query/mutate/forget and its Account KV row) through the same
+signed-child purpose owner. Plugin Account Data, like Project rows, is
+Account-wide and outside any named Machine or Session, so a restricted token
+grant receives `credential_scope_denied` with `target_not_granted` there, even
+on its granted Machine. The encryption currentness read stays admitted. The CLI
+storage host passes that typed refusal to the plugin as its own code.
 A plugin-composed Review's in-process Machine transport retains its requester's
 private ingress proof through the reviewed-child issuer, including comparison
 capture. It does not classify capture as a local repository read to obtain that

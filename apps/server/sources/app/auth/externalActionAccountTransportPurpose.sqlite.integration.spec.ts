@@ -835,19 +835,28 @@ describe('signed Account Action transport purpose', () => {
     const kvPath = (kvPluginId: string) => PLUGIN_ACCOUNT_STORAGE_HTTP_PATH.replace(':pluginId', encodeURIComponent(kvPluginId));
     const kvWrite = { expectedRevision: 'absent', content: { t: 'plain', v: { v: 1, values: { mode: { version: 1, value: 'on' } } } } };
 
-    it('admits only the invoked plugin’s own Collection Data phases under a token action.invoke root', async () => {
+    it('admits the invoked plugin’s own Data phases to a full token action.invoke root and refuses a target-restricted one', async () => {
+      const full = await createRequesterMachine({ fullGrant: true });
       const { mint, verifier, homeId, machine } = await createRequesterMachine();
       const invoke = await mint(ACTION_INVOKE_ACTION_ID_V1, invokeInput(pluginId));
       expect(invoke.binding.contributedActionId).toBe(formatQualifiedPluginActionId({ pluginId, localId: 'run' }));
+      const verifyFull = full.verifier(await full.mint(ACTION_INVOKE_ACTION_ID_V1, invokeInput(pluginId)));
       const verify = verifier(invoke);
-      expect(await verify('GET', '/v1/account/encryption/currentness')).toBe(true);
-      for (const request of dataRequests(pluginId)) expect(await verify('POST', request.path, request.body), request.path).toBe(true);
       // The KV route input merges its path parameter with the body, as enableAuthentication projects it.
       const kvRead = (kvPluginId: string) => [kvPath(kvPluginId), undefined, ACTION_INVOKE_ACTION_ID_V1, { pluginId: kvPluginId }] as const;
       const kvWriteRequest = (kvPluginId: string) =>
         [kvPath(kvPluginId), kvWrite, ACTION_INVOKE_ACTION_ID_V1, { pluginId: kvPluginId, ...kvWrite }] as const;
-      expect(await verify('GET', ...kvRead(pluginId))).toBe(true);
-      expect(await verify('POST', ...kvWriteRequest(pluginId))).toBe(true);
+      for (const request of dataRequests(pluginId)) expect(await verifyFull('POST', request.path, request.body), request.path).toBe(true);
+      expect(await verifyFull('GET', ...kvRead(pluginId))).toBe(true);
+      expect(await verifyFull('POST', ...kvWriteRequest(pluginId))).toBe(true);
+      // Plugin Account Data is Account-wide, like Project rows: a target-restricted grant gets the typed
+      // scope refusal even through an Action admitted on its granted Machine. Currentness is not Account Data.
+      expect(await verify('GET', '/v1/account/encryption/currentness')).toBe(true);
+      for (const request of dataRequests(pluginId)) {
+        expect(await verify('POST', request.path, request.body), request.path).toBe('credential_action_admission');
+      }
+      expect(await verify('GET', ...kvRead(pluginId))).toBe('credential_action_admission');
+      expect(await verify('POST', ...kvWriteRequest(pluginId))).toBe('credential_action_admission');
       // Another plugin's Collection or Account KV, or a mismatched signed route input, stays closed.
       for (const request of dataRequests('example.other-plugin')) expect(await verify('POST', request.path, request.body), request.path).not.toBe(true);
       expect(await verify('GET', ...kvRead('example.other-plugin'))).not.toBe(true);
@@ -884,7 +893,8 @@ describe('signed Account Action transport purpose', () => {
     });
 
     it('serves a token action.invoke root only its requester’s own Collection rows over the real Data routes', async () => {
-      const requester = await createRequesterMachine();
+      const requester = await createRequesterMachine({ fullGrant: true });
+      const scoped = await createRequesterMachine();
       const other = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
       const [materialized] = await inTx(tx => materializePluginCollectionContractsFromManifestTx({ tx, manifest }));
       if (!materialized) throw new Error('Expected a materialized Collection contract');
@@ -917,9 +927,15 @@ describe('signed Account Action transport purpose', () => {
         const kvRead = await get(kvPath(pluginId));
         expect(kvRead.statusCode, kvRead.body).toBe(200);
         expect(kvRead.json()).toMatchObject({ status: 'present', content: kvWrite.content });
-        // A refused token carrier answers the typed refusal; no Account bearer was presented.
+        // A refused token carrier answers the typed refusal; no Account bearer was presented. Only a
+        // target-restricted root is confined by this purpose; a full token keeps its Account's route rights.
         const refused = { error: 'invalid_token', authorizationRefusal: 'verification_purpose' };
-        const otherKv = await get(kvPath('example.other-plugin'));
+        const scopedInvoke = await scoped.mint(ACTION_INVOKE_ACTION_ID_V1, invokeInput(pluginId));
+        const scopedPost = async (path: string, body: unknown) => await app.inject({ method: 'POST', url: path,
+          payload: body as Record<string, unknown>,
+          headers: { ...currentAccountStoredContentCompatibilityHeaders, ...scoped.signedHeaders(scopedInvoke, 'POST', path, body) } });
+        const otherKv = await app.inject({ method: 'GET', url: kvPath('example.other-plugin'), headers: {
+          ...currentAccountStoredContentCompatibilityHeaders, ...scoped.signedHeaders(scopedInvoke, 'GET', kvPath('example.other-plugin'), undefined) } });
         expect(otherKv.statusCode, otherKv.body).toBe(401);
         expect(otherKv.json()).toMatchObject(refused);
         const written = await post(PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, put('own', 'Own'));
@@ -933,20 +949,20 @@ describe('signed Account Action transport purpose', () => {
         expect(foreign.statusCode, foreign.body).toBe(200);
         expect(PluginCollectionGetResultV1Schema.parse(foreign.json()).row).toBeNull();
         expect(await db.pluginCollectionRow.count({ where: { accountId: other.id, pluginId } })).toBe(1);
-        const otherPlugin = await post(PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1, { ...query, pluginId: 'example.other-plugin',
+        const otherPlugin = await scopedPost(PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1, { ...query, pluginId: 'example.other-plugin',
           readerContext: { ...materialized, pluginId: 'example.other-plugin' } });
         expect(otherPlugin.statusCode, otherPlugin.body).toBe(401);
         expect(otherPlugin.json()).toMatchObject(refused);
-        const erase = await post(PLUGIN_ACCOUNT_DATA_ERASE_HTTP_PATH_V1, { pluginId });
+        const erase = await scopedPost(PLUGIN_ACCOUNT_DATA_ERASE_HTTP_PATH_V1, { pluginId });
         expect(erase.statusCode, erase.body).toBe(401);
         expect(erase.json()).toMatchObject(refused);
         expect(await db.pluginCollectionRow.count({ where: { accountId: requester.account.id, pluginId } })).toBe(1);
       } finally { await app.close(); }
     });
 
-    it.each([['full', { fullGrant: true }], ['exact-Machine scoped', {}]] as const)(
-      'serves an E2EE requester’s currentness, KV and Collection reads to a %s token action.invoke root over the real routes',
-      async (_grant, grantOptions) => {
+    it.each([['full', { fullGrant: true }, 200], ['exact-Machine scoped', {}, 403]] as const)(
+      'serves an E2EE requester’s currentness to a %s token action.invoke root and its KV and Collection reads only when unrestricted',
+      async (_grant, grantOptions, dataStatus) => {
         const requester = await createRequesterMachine({ e2ee: true, ...grantOptions });
         const [materialized] = await inTx(tx => materializePluginCollectionContractsFromManifestTx({ tx, manifest }));
         if (!materialized) throw new Error('Expected a materialized Collection contract');
@@ -967,11 +983,18 @@ describe('signed Account Action transport purpose', () => {
             headers: { ...currentAccountStoredContentCompatibilityHeaders, ...requester.signedHeaders(invoke, method, path, body) } });
           const currentness = await send('GET', '/v1/account/encryption/currentness');
           expect(currentness.statusCode, currentness.body).toBe(200);
+          // Plugin Account Data is Account-wide, like Project rows: a target-restricted grant gets the
+          // typed scope refusal even through an Action admitted on its granted Machine.
           const kv = await send('GET', kvPath(pluginId));
-          expect(kv.statusCode, kv.body).toBe(200);
+          expect(kv.statusCode, kv.body).toBe(dataStatus);
           const queried = await send('POST', PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1, { pluginId, collectionId,
             readerContext: materialized, indexId: 'by-title', prefix: [], order: 'asc', limit: 10 });
-          expect(queried.statusCode, queried.body).toBe(200);
+          expect(queried.statusCode, queried.body).toBe(dataStatus);
+          if (dataStatus === 403) {
+            for (const refused of [kv, queried]) {
+              expect(refused.json()).toMatchObject({ error: 'credential_scope_denied', details: { reason: 'target_not_granted' } });
+            }
+          }
         } finally { await app.close(); }
       });
 

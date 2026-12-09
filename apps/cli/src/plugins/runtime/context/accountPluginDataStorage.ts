@@ -63,6 +63,7 @@ import type {
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readSignedHomeAuthorizationHttpError, SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { readAccountEncryptionCurrentnessForRead, waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
@@ -322,6 +323,39 @@ function dataError(
         ...(retryable ? { retryable: true } : {}),
         ...(details === undefined ? {} : { details }),
     });
+}
+
+/**
+ * Home's typed signed-request refusal (`credential_scope_denied`, or a revoked
+ * token's `invalid_token`) reaches the plugin as its own code; every Data path
+ * already rethrows a PluginError, so storage never recasts it as unavailable.
+ * The credential transport throws the refusal; an injected client returns it.
+ */
+function readHomeScopeRefusal(error: unknown): PluginError | null {
+    if (!(error instanceof SignedHomeAuthorizationHttpError) || error.code === 'action_forbidden') return null;
+    const { failure } = error;
+    return new PluginError({ code: failure.errorCode, message: failure.error, effectAttempted: false,
+        ...(failure.details === undefined ? {} : { details: normalizeStrictJsonValue(failure.details) }),
+        ...(failure.failureCause === undefined ? {} : { failureCause: failure.failureCause }) });
+}
+
+function passHomeScopeRefusals(http: AccountPluginDataHttpClient): AccountPluginDataHttpClient {
+    const settle = async (url: string, send: () => ReturnType<AccountPluginDataHttpClient['get']>) => {
+        let response: Awaited<ReturnType<AccountPluginDataHttpClient['get']>>;
+        try {
+            response = await send();
+        } catch (error) {
+            throw readHomeScopeRefusal(error) ?? error;
+        }
+        const refusal = response.status === 401 || response.status === 403
+            ? readHomeScopeRefusal(readSignedHomeAuthorizationHttpError(response.status, response.data, url)) : null;
+        if (refusal) throw refusal;
+        return response;
+    };
+    return {
+        get: (url, config) => settle(url, () => http.get(url, config)),
+        post: (url, body, config) => settle(url, () => http.post(url, body, config)),
+    };
 }
 
 function writerClaimRefusal(code: string, collectionId?: string, retryable = false): PluginError {
@@ -735,7 +769,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
         });
     }
     const readCredentials = params.readCredentials ?? readStoredCredentials;
-    const http: AccountPluginDataHttpClient = params.http ?? axios;
+    const http = passHomeScopeRefusals(params.http ?? axios);
     const resolveBaseUrl = params.resolveBaseUrl ?? resolveAccountSettingsHttpBaseUrl;
     const resolveAccountEncryptionCurrentness = params.resolveAccountEncryptionCurrentness
         ?? (async (credentials: StoredCredentials, signal?: AbortSignal) => (
@@ -2199,7 +2233,9 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         await accountRequestConfig(input.snapshot.credentials, signal,
                             { method: 'POST', path: accountKvPath, body }),
                     );
-                } catch {
+                } catch (error) {
+                    // A typed Home refusal settled before any effect; only transport loss is unknown.
+                    if (isPluginError(error)) throw error;
                     throw accountKvOutcomeUnknown('Account KV write outcome is unknown');
                 } finally {
                     if (transport) kvReadStatesByTransport.get(transport)?.delete(lifecycle.pluginId);

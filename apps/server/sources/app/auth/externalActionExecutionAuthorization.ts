@@ -1695,6 +1695,14 @@ function readUsageAppCallsTokenGrant(binding: ExternalActionExecutionAuthorizati
         && isUsageAppCallsReadParentActionIdV1(binding.actionId) ? binding.grant : undefined;
 }
 
+/**
+ * Account-wide facts outside any named Machine or Session (Project rows, a
+ * plugin's Account Data) stay with an unrestricted token grant.
+ */
+function isTargetRestrictedTokenBinding(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+    return !('authentication' in binding) && isApiTokenGrantRestrictedV1(binding.grant);
+}
+
 function refuseScopedTokenGrant(proof: ExternalActionExecutionRequestProof, reason: ApiTokenGrantDenialReasonV1): false {
     proof.onRefusal?.('credential_action_admission', {
         ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', details: { reason },
@@ -4493,24 +4501,37 @@ function isCollectionSharingHttpPurpose(actionId: string, proof: ExternalActionE
  * installed Account's declaration owner, which a token root never drives.
  * Mint derived contributedActionId; the Data routes keep Account scope,
  * contract access and CAS. Account-authenticated roots use their bearer.
+ * Plugin Account Data is Account-wide, like Project rows, so a
+ * target-restricted grant is refused with the typed scope cause; the
+ * currentness read is not Account Data and stays admitted. Null when the
+ * request is not this purpose.
  */
-function isInvokedPluginDataHttpPurpose(verified: VerifiedSignedChildRequest, proof: ExternalActionExecutionRequestProof): boolean {
+function isInvokedPluginDataHttpPurpose(verified: VerifiedSignedChildRequest, proof: ExternalActionExecutionRequestProof): boolean | null {
     const { binding } = verified;
     const invoked = binding.actionId === ACTION_INVOKE_ACTION_ID_V1 && verified.effectActionId === binding.actionId
         && !('authentication' in binding) && binding.contributedActionId !== undefined
         ? parseQualifiedPluginActionId(binding.contributedActionId) : null;
-    if (!invoked) return false;
+    if (!invoked) return null;
     const method = proof.method.toUpperCase();
+    if (method === 'GET' && isAccountEncryptionCurrentnessHttpRead(proof)) {
+        return proof.routeInput === undefined || sameManagedInput(proof.routeInput, {}) ? true : null;
+    }
+    const admitted = isInvokedPluginAccountDataRequest(invoked.pluginId, method, proof);
+    if (!admitted) return null;
+    return isTargetRestrictedTokenBinding(binding) ? refuseScopedTokenGrant(proof, 'target_not_granted') : true;
+}
+
+/** The invoked plugin's own Account KV row or Collection get/query/mutate/forget request. */
+function isInvokedPluginAccountDataRequest(pluginId: string, method: string, proof: ExternalActionExecutionRequestProof): boolean {
     const kvPluginId = readPluginAccountStorageHttpPathPluginId(proof.path);
     if (method === 'GET') {
-        if (isAccountEncryptionCurrentnessHttpRead(proof)) return proof.routeInput === undefined || sameManagedInput(proof.routeInput, {});
-        return proof.body === undefined && kvPluginId === invoked.pluginId
+        return proof.body === undefined && kvPluginId === pluginId
             && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, { pluginId: kvPluginId }));
     }
     if (method !== 'POST') return false;
     if (kvPluginId !== null) {
         const write = PluginAccountStorageMutationRequestV1Schema.safeParse(proof.body);
-        return kvPluginId === invoked.pluginId && write.success
+        return kvPluginId === pluginId && write.success
             && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, { ...write.data, pluginId: kvPluginId }));
     }
     if (proof.routeInput !== undefined && !sameManagedInput(proof.routeInput, proof.body)) return false;
@@ -4519,7 +4540,7 @@ function isInvokedPluginDataHttpPurpose(verified: VerifiedSignedChildRequest, pr
         : proof.path === PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1 ? PluginCollectionMutationRequestV1Schema.safeParse(proof.body)
         : proof.path === PLUGIN_COLLECTION_FORGET_HTTP_PATH_V1 ? PluginCollectionForgetRequestV1Schema.safeParse(proof.body)
         : null;
-    return collection?.success === true && collection.data.pluginId === invoked.pluginId;
+    return collection?.success === true && collection.data.pluginId === pluginId;
 }
 
 /** The signed History root opens only its evidence and its actor-scoped derived records. */
@@ -4563,7 +4584,8 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     if (verified.signedChildPurpose.sibling.spawnTeamCredentialCatalog) return true;
     if (isPluginCollectionSharingActionIdV1(root))
         return verified.effectActionId === root && isCollectionSharingHttpPurpose(root, proof);
-    if (isInvokedPluginDataHttpPurpose(verified, proof)) return true;
+    const invokedPluginData = isInvokedPluginDataHttpPurpose(verified, proof);
+    if (invokedPluginData !== null) return invokedPluginData;
     if (verified.signedChildPurpose.sibling.projectSetupSet) {
         // The keyholding host checked decoded root operands once before issuing
         // this signed child. Home keeps each Source/Artifact access decision.
@@ -5011,10 +5033,7 @@ function readAcceptedWorkspaceStatusRowsHttpPurpose(verified: VerifiedExternalAc
         : proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`
             ? ProjectAccountRowListRequestV1Schema.safeParse(proof.body) : null;
     if (!rows?.success) return null;
-    if (!('authentication' in verified.binding)
-        && (verified.binding.grant.targets !== null || isApiTokenGrantRestrictedV1(verified.binding.grant))) {
-        return refuseScopedTokenGrant(proof, 'target_not_granted');
-    }
+    if (isTargetRestrictedTokenBinding(verified.binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
     return proof.routeInput === undefined || sameManagedInput(proof.routeInput, rows.data);
 }
 

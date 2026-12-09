@@ -27,6 +27,7 @@ import {
   createAccountScopedCryptoMaterialSnapshotV1,
   convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
 } from '@happier-dev/protocol';
+import { readSignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { createAccountPluginDataStorageHost } from './accountPluginDataStorage';
 
 const PLUGIN_ID = 'happier.database';
@@ -98,10 +99,16 @@ function tokenRoot(
 }
 
 /** Home HTTP is the boundary; requester selection, signing choice, codec and storage stay real. */
+type HomeDataRefusal = (
+  method: 'GET' | 'POST',
+  url: string,
+) => Readonly<{ status: number; data: unknown }> | null;
+
 function bindStorage(
   authorization: ExternalActionExecutionAuthorizationV1,
   mode: 'plain' | 'e2ee',
   machineKey?: Uint8Array,
+  refuse: HomeDataRefusal = () => null,
 ) {
   const seen: Array<
     Readonly<{ method: string; path: string; headers: Record<string, string> }>
@@ -164,7 +171,7 @@ function bindStorage(
           path,
           headers: (config as { headers: Record<string, string> }).headers,
         });
-        return { status: 200, data: { status: 'absent' } };
+        return refuse('GET', url) ?? { status: 200, data: { status: 'absent' } };
       },
       post: async (url, _body, config) => {
         const path = new URL(url).pathname;
@@ -173,6 +180,8 @@ function bindStorage(
           path,
           headers: (config as { headers: Record<string, string> }).headers,
         });
+        const refused = refuse('POST', url);
+        if (refused) return refused;
         return {
           status: 200,
           data: path.endsWith('/query')
@@ -244,6 +253,53 @@ describe('Account Data for an API-token root', () => {
         `GET /v1/account/plugin-storage/${PLUGIN_ID}`,
       ]),
     );
+  });
+
+  it("passes Home's typed scope refusal of a target-restricted token's Account Data through as credential_scope_denied", async () => {
+    // Home's signed-child purpose answers a target-restricted grant's plugin Account Data request
+    // with this payload (externalActionAccountTransportPurpose.sqlite.integration.spec.ts).
+    const scopeDenied = {
+      status: 403,
+      data: {
+        error: 'credential_scope_denied',
+        authorizationRefusal: 'credential_action_admission',
+        details: { reason: 'target_not_granted' },
+      },
+    };
+    const withPlainProjection = () => {
+      const authorization = tokenRoot('plain');
+      Object.defineProperty(authorization, 'requesterAccountProjection', {
+        enumerable: false,
+        value: Object.freeze({
+          accountId: requester,
+          serverId: 'home',
+          accountEncryptionMode: 'plain',
+          isCurrent: async () => true,
+          projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain' }),
+          readArtifact: async () => null,
+        }),
+      });
+      return authorization;
+    };
+    const denied = { code: 'credential_scope_denied', details: { reason: 'target_not_granted' } };
+
+    // Every read is refused: the Collection query and the KV read carry the typed cause.
+    const reads = bindStorage(withPlainProjection(), 'plain', undefined, () => scopeDenied);
+    await expect(
+      reads.account.collection(definition).query({ index: 'by-status', prefix: ['open'], order: 'asc' }),
+    ).rejects.toMatchObject(denied);
+    await expect(reads.account.kv.get('capture')).rejects.toMatchObject(denied);
+
+    // The credential transport throws Home's typed refusal instead of returning the response.
+    const thrown = bindStorage(withPlainProjection(), 'plain', undefined, (_method, url) => {
+      throw readSignedHomeAuthorizationHttpError(403, scopeDenied.data, url);
+    });
+    await expect(thrown.account.kv.get('capture')).rejects.toMatchObject(denied);
+
+    // A refused KV write is a known refusal, not an unknown outcome.
+    const writes = bindStorage(withPlainProjection(), 'plain', undefined, (method) =>
+      method === 'POST' ? scopeDenied : null);
+    await expect(writes.account.kv.set('capture', { on: true }, { expectedVersion: 'absent' })).rejects.toMatchObject(denied);
   });
 
   it("opens the requester's encrypted Collection with the token's projected content key", async () => {
