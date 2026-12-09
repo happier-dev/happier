@@ -170,7 +170,7 @@ export function createCliSessionLifecycleActionDeps(
       signal,
     }, context) => {
       if (!params.credentials) return notSupported();
-      const transport = await resolveTransportForSession(sessionId, signal);
+      const transport = await resolveTransportForSession(sessionId, signal, context ? { context, actionId: 'session.fork' } : undefined);
       if (!transport.ok) {
         return { ok: false, errorCode: transport.code, error: transport.code };
       }

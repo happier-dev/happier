@@ -377,16 +377,18 @@ describe('daemon Account Action Session caller context', () => {
         .toMatchObject({ ok: false, errorCode: 'session_control_unavailable' });
     } finally { subscription.unsubscribe(); resumeNetwork.io.mockReset(); fixture.cleanup(); }
   });
-  it.each(['current', 'replaced', 'signed-read'] as const)('retains the admitted Action root and exact target on a remote inactive Resume (%s)', async outcome => {
+  it.each(['current', 'replaced', 'signed-read', 'signed-fork'] as const)('retains the admitted Action root and exact target on a remote Session lifecycle request (%s)', async outcome => {
     const fixture = callerSessionFixture('/repo', 0, false, { machineId: 'caller-machine', seq: 17,
       metadata: JSON.stringify({ path: '/repo', machineId: 'caller-machine', flavor: 'claude',
         runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} }, claudeSessionId: 'provider-session-one' }),
     });
+    const fork = outcome === 'signed-fork';
+    const actionId = fork ? 'session.fork' : 'session.open';
     const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'resume-root', binding: {
       accountId: 'requester', custodianAccountId: 'requester', authentication: { kind: 'account', tokenEpoch: 1 },
       accountEncryptionMode: 'plain', serverIdentityId: 'resume-home', machineId: 'caller-machine',
-      installationId: 'resume-installed', actionId: 'session.open', requestId: 'remote-resume',
+      installationId: 'resume-installed', actionId, requestId: 'remote-resume',
       target: { kind: 'machine', machineId: 'caller-machine' }, requestEnvelopeDigest: 'a'.repeat(43),
     } });
     const readSession = fixture.get.getMockImplementation()!;
@@ -394,10 +396,10 @@ describe('daemon Account Action Session caller context', () => {
         const headers = AxiosHeaders.from(Object.fromEntries(Object.entries(options?.headers ?? {}).filter(([, value]) => value !== undefined)));
         const target = decodeExternalActionResolvedTargetV1(String(headers.get(EXTERNAL_ACTION_RESOLVED_TARGET_HEADER) ?? ''));
         expect(headers.get(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER)).toBe(authorization.token);
-        expect(headers.get(EXTERNAL_ACTION_EFFECT_ACTION_HEADER)).toBe('session.open');
+        expect(headers.get(EXTERNAL_ACTION_EFFECT_ACTION_HEADER)).toBe(actionId);
         expect(target).toEqual(authorization.binding.target);
         if (!target || !verifyExternalActionMachineRequestV1({ authorizationToken: authorization.token,
-          effectActionId: 'session.open', target, installationId: 'resume-installed', requestId: 'remote-resume',
+          effectActionId: actionId, target, installationId: 'resume-installed', requestId: 'remote-resume',
           method: 'GET', path, publicKey: keys.publicKey,
           signature: String(headers.get(EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER) ?? '') })) {
           throw new Error('Invalid original Resume authorization');
@@ -410,7 +412,10 @@ describe('daemon Account Action Session caller context', () => {
           replacedByMachineId: outcome === 'replaced' ? 'successor-machine' : null,
           dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } } };
       }
-      if (outcome === 'signed-read' && String(url).includes(`/v2/sessions/${fixture.sessionId}`)) {
+      if ((outcome === 'signed-read' || fork) && String(url).endsWith(`/v2/sessions/${fixture.sessionId}`)) {
+        if (fork && !AxiosHeaders.from(options?.headers as Parameters<typeof AxiosHeaders.from>[0]).has(EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER)) {
+          return { status: 404, data: { error: 'Session not found' } };
+        }
         verifyRead(`/v2/sessions/${fixture.sessionId}`, options);
       }
       return await readSession(url, options);
@@ -423,11 +428,11 @@ describe('daemon Account Action Session caller context', () => {
       const method = Reflect.get(payload, 'method');
       const requestId = Reflect.get(payload, 'requestId');
       const params = Reflect.get(payload, 'params');
-      expect(method).toBe(`caller-machine:${RPC_METHODS.SPAWN_HAPPY_SESSION}`);
+      expect(method).toBe(`caller-machine:${fork ? RPC_METHODS.SESSION_FORK : RPC_METHODS.SPAWN_HAPPY_SESSION}`);
       const signed = ExternalActionMachineRpcExecutionV1Schema.parse(Reflect.get(payload, 'externalActionExecution'));
       expect(signed.authorization.binding).toEqual(authorization.binding);
       expect(signed.target).toEqual(authorization.binding.target);
-      expect(signed.effectActionId).toBe('session.open');
+      expect(signed.effectActionId).toBe(actionId);
       if (typeof method !== 'string' || typeof requestId !== 'string'
         || !verifyExternalActionMachineRpcRequestV1({ authorizationToken: signed.authorization.token,
           effectActionId: signed.effectActionId, target: signed.target, installationId: signed.installationId,
@@ -435,10 +440,12 @@ describe('daemon Account Action Session caller context', () => {
         throw new Error('Invalid signed Resume request');
       }
       const decoded = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, params, method);
-      expect(decoded.params).toMatchObject({ sessionId: fixture.sessionId, directory: '/repo' });
+      expect(decoded.params).toMatchObject(fork
+        ? { parentSessionId: fixture.sessionId, forkPoint: { type: 'latest' }, strategy: 'native' }
+        : { sessionId: fixture.sessionId, directory: '/repo' });
       acceptedSessionId = fixture.sessionId;
       return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' },
-        { type: 'success', sessionId: fixture.sessionId }, decoded.callId) };
+        fork ? { ok: true, childSessionId: 'native-fork-child' } : { type: 'success', sessionId: fixture.sessionId }, decoded.callId) };
     };
     resumeNetwork.io.mockImplementation(() => createApiSessionSocketStub({
       emitWithAck: answer,
@@ -451,13 +458,21 @@ describe('daemon Account Action Session caller context', () => {
       const deps = createCliActionDeps({ ...fixture.params, serverId: configuration.activeServerId, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
         serverIdentityId: 'resume-home', externalActionMachineRequestPrivateKey: keys.secretKey,
         externalActionMachineInstallationId: 'resume-installed' });
-      const result = await deps.sessionOpen?.({ sessionId: fixture.sessionId, serverId: configuration.activeServerId,
-        actionRequestId: 'remote-resume' }, { surface: 'ui', authority: 'present_user',
+      const admittedContext = { surface: 'ui' as const, authority: 'present_user' as const,
         serverId: configuration.activeServerId, actionRequestId: 'remote-resume',
         externalActionExecutionAuthorization: authorization, externalActionTarget: authorization.binding.target,
-      });
-      expect(result).toMatchObject(outcome !== 'replaced' ? { ok: true }
-        : { ok: false, errorCode: 'machine_target_not_current' });
+      };
+      if (fork) {
+        const result = await deps.sessionFork({
+          sessionId: fixture.sessionId, forkPoint: { type: 'latest' }, strategy: 'native',
+        }, admittedContext);
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, childSessionId: 'native-fork-child' });
+      } else {
+        const result = await deps.sessionOpen?.({ sessionId: fixture.sessionId, serverId: configuration.activeServerId,
+          actionRequestId: 'remote-resume' }, admittedContext);
+        expect(result).toMatchObject(outcome !== 'replaced' ? { ok: true }
+          : { ok: false, errorCode: 'machine_target_not_current' });
+      }
       expect(acceptedSessionId).toBe(outcome !== 'replaced' ? fixture.sessionId : undefined);
     } finally { resumeNetwork.io.mockReset(); fixture.cleanup(); }
   });
