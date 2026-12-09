@@ -10,6 +10,7 @@ import {
     type AutomationAccountEncryptionTransitionStageItem,
 } from "@/app/automations/automationCrudService";
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
 
 export type AccountEncryptionTransitionAutomationStageState = Readonly<{
@@ -382,36 +383,39 @@ export async function stageAccountEncryptionTransitionAutomationSourceCensusInTx
             return { status: "invalid_content" };
         }
         if (items.length > 0) {
-            const values = items.map((item) => {
-                const identity = sourceItemIdentity(item);
-                const sourceContent = sourceItemContent(item);
-                return sql.prisma.sql`(
-                    ${randomUUID()},
-                    ${params.transitionId},
-                    ${identity.participantKind},
-                    ${identity.participantId},
-                    ${identity.automationId},
-                    ${identity.sourceRevision},
-                    ${sourceContent},
-                    ${measureAccountEncryptionTransitionAutomationSourceItemBytes(item)},
-                    ${new Date()},
-                    ${new Date()}
-                )`;
-            });
-            await params.tx.$executeRaw(sql.prisma.sql`
-                INSERT INTO ${sql.stageTable} (
-                    ${sql.id},
-                    ${sql.transitionId},
-                    ${sql.participantKind},
-                    ${sql.participantId},
-                    ${sql.automationId},
-                    ${sql.sourceRevision},
-                    ${sql.sourceContent},
-                    ${sql.sourceEncodedBytes},
-                    ${sql.createdAt},
-                    ${sql.updatedAt}
-                ) VALUES ${sql.prisma.join(values)}
-            `);
+            const now = new Date();
+            for (const chunk of portableQueryChunks({ values: items, bindingsPerValue: 10, fixedBindings: 1 })) {
+                const values = chunk.map((item) => {
+                    const identity = sourceItemIdentity(item);
+                    const sourceContent = sourceItemContent(item);
+                    return sql.prisma.sql`(
+                        ${randomUUID()},
+                        ${params.transitionId},
+                        ${identity.participantKind},
+                        ${identity.participantId},
+                        ${identity.automationId},
+                        ${identity.sourceRevision},
+                        ${sourceContent},
+                        ${measureAccountEncryptionTransitionAutomationSourceItemBytes(item)},
+                        ${now},
+                        ${now}
+                    )`;
+                });
+                await params.tx.$executeRaw(sql.prisma.sql`
+                    INSERT INTO ${sql.stageTable} (
+                        ${sql.id},
+                        ${sql.transitionId},
+                        ${sql.participantKind},
+                        ${sql.participantId},
+                        ${sql.automationId},
+                        ${sql.sourceRevision},
+                        ${sql.sourceContent},
+                        ${sql.sourceEncodedBytes},
+                        ${sql.createdAt},
+                        ${sql.updatedAt}
+                    ) VALUES ${sql.prisma.join(values)}
+                `);
+            }
         }
         sourceParticipantCount += items.length;
         sourceRunCount += inspected.page.runCount;
@@ -546,33 +550,38 @@ export async function readAccountEncryptionTransitionAutomationStagesByIdentityI
     );
     if (unique.size !== params.identities.length) return null;
     const sql = transitionAutomationStageSql();
-    const predicates = params.identities.map((identity) => sql.prisma.sql`
-        (
-            ${sql.participantKind} = ${identity.participantKind}
-            AND ${sql.participantId} = ${identity.participantId}
-        )
-    `);
-    const rows = await params.tx.$queryRaw<unknown[]>(sql.prisma.sql`
-        SELECT
-            ${sql.id} AS ${sql.id},
-            ${sql.transitionId} AS ${sql.transitionId},
-            ${sql.participantKind} AS ${sql.participantKind},
-            ${sql.participantId} AS ${sql.participantId},
-            ${sql.automationId} AS ${sql.automationId},
-            ${sql.sourceRevision} AS ${sql.sourceRevision},
-            ${sql.sourceContent} AS ${sql.sourceContent},
-            ${sql.targetContent} AS ${sql.targetContent},
-            ${sql.sourceEncodedBytes} AS ${sql.sourceEncodedBytes},
-            ${sql.targetEncodedBytes} AS ${sql.targetEncodedBytes}
-        FROM ${sql.stageTable}
-        WHERE ${sql.transitionId} = ${params.transitionId}
-            AND (${sql.prisma.join(predicates, " OR ")})
-    `);
+    const idsByKind = new Map<AccountEncryptionTransitionAutomationStageCursor["participantKind"], string[]>();
+    for (const identity of params.identities) {
+        const list = idsByKind.get(identity.participantKind);
+        if (list) list.push(identity.participantId);
+        else idsByKind.set(identity.participantKind, [identity.participantId]);
+    }
     const stages: AccountEncryptionTransitionAutomationStoredStage[] = [];
-    for (const row of rows) {
-        const stage = parseStoredStage(row);
-        if (!stage || stage.transitionId !== params.transitionId) return null;
-        stages.push(stage);
+    for (const [participantKind, participantIds] of idsByKind) {
+        for (const chunk of portableQueryChunks({ values: participantIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+            const rows = await params.tx.$queryRaw<unknown[]>(sql.prisma.sql`
+                SELECT
+                    ${sql.id} AS ${sql.id},
+                    ${sql.transitionId} AS ${sql.transitionId},
+                    ${sql.participantKind} AS ${sql.participantKind},
+                    ${sql.participantId} AS ${sql.participantId},
+                    ${sql.automationId} AS ${sql.automationId},
+                    ${sql.sourceRevision} AS ${sql.sourceRevision},
+                    ${sql.sourceContent} AS ${sql.sourceContent},
+                    ${sql.targetContent} AS ${sql.targetContent},
+                    ${sql.sourceEncodedBytes} AS ${sql.sourceEncodedBytes},
+                    ${sql.targetEncodedBytes} AS ${sql.targetEncodedBytes}
+                FROM ${sql.stageTable}
+                WHERE ${sql.transitionId} = ${params.transitionId}
+                    AND ${sql.participantKind} = ${participantKind}
+                    AND ${sql.participantId} IN (${sql.prisma.join([...chunk])})
+            `);
+            for (const row of rows) {
+                const stage = parseStoredStage(row);
+                if (!stage || stage.transitionId !== params.transitionId) return null;
+                stages.push(stage);
+            }
+        }
     }
     return stages;
 }
@@ -661,19 +670,36 @@ export async function writeAccountEncryptionTransitionAutomationStageTargetsInTx
     // miss after this point means the Account-owned transaction fence was
     // bypassed, so throw and let the enclosing transaction roll all earlier
     // target writes back rather than retaining a partial batch.
-    for (const pendingTarget of pending) {
-        const updated = await params.tx.$executeRaw(sql.prisma.sql`
-            UPDATE ${sql.stageTable}
-            SET
-                ${sql.targetContent} = ${pendingTarget.targetContent},
-                ${sql.targetEncodedBytes} = ${pendingTarget.targetEncodedBytes},
-                ${sql.updatedAt} = ${new Date()}
-            WHERE ${sql.id} = ${pendingTarget.candidate.stage.id}
-                AND ${sql.transitionId} = ${params.transitionId}
-                AND ${sql.targetContent} IS NULL
-        `);
-        if (updated !== 1) {
-            throw new Error("Automation transition stage changed after target validation");
+    if (pending.length > 0) {
+        const seenPendingIds = new Set<string>();
+        for (const pendingTarget of pending) {
+            if (seenPendingIds.has(pendingTarget.candidate.stage.id)) {
+                return { status: "migration_incomplete" };
+            }
+            seenPendingIds.add(pendingTarget.candidate.stage.id);
+        }
+        const now = new Date();
+        for (const chunk of portableQueryChunks({ values: pending, bindingsPerValue: 5, fixedBindings: 3 })) {
+            const contentCases = chunk.map((pendingTarget) =>
+                sql.prisma.sql`WHEN ${pendingTarget.candidate.stage.id} THEN ${pendingTarget.targetContent}`,
+            );
+            const bytesCases = chunk.map((pendingTarget) =>
+                sql.prisma.sql`WHEN ${pendingTarget.candidate.stage.id} THEN ${pendingTarget.targetEncodedBytes}`,
+            );
+            const ids = chunk.map((pendingTarget) => pendingTarget.candidate.stage.id);
+            const updated = await params.tx.$executeRaw(sql.prisma.sql`
+                UPDATE ${sql.stageTable}
+                SET
+                    ${sql.targetContent} = CASE ${sql.id} ${sql.prisma.join(contentCases, " ")} END,
+                    ${sql.targetEncodedBytes} = CASE ${sql.id} ${sql.prisma.join(bytesCases, " ")} END,
+                    ${sql.updatedAt} = ${now}
+                WHERE ${sql.id} IN (${sql.prisma.join(ids)})
+                    AND ${sql.transitionId} = ${params.transitionId}
+                    AND ${sql.targetContent} IS NULL
+            `);
+            if (updated !== chunk.length) {
+                throw new Error("Automation transition stage changed after target validation");
+            }
         }
     }
     if (addedParticipantCount > 0) {
@@ -726,10 +752,14 @@ export async function deleteAccountEncryptionTransitionAutomationStagesByIdsInTx
 ): Promise<number> {
     if (ids.length === 0) return 0;
     const sql = transitionAutomationStageSql();
-    return await tx.$executeRaw(sql.prisma.sql`
-        DELETE FROM ${sql.stageTable}
-        WHERE ${sql.id} IN (${sql.prisma.join(ids)})
-    `);
+    let deleted = 0;
+    for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 1 })) {
+        deleted += await tx.$executeRaw(sql.prisma.sql`
+            DELETE FROM ${sql.stageTable}
+            WHERE ${sql.id} IN (${sql.prisma.join([...chunk])})
+        `);
+    }
+    return deleted;
 }
 
 export async function deleteAccountEncryptionTransitionAutomationStagesInTx(

@@ -23,6 +23,41 @@ type ConsumerLifecycle = Readonly<{
     retirementSignal: AbortSignal;
 }>;
 
+const NATIVE_PRESENCE_FANOUT_CONCURRENCY = 8;
+
+async function runBoundedConcurrent<T>(
+    items: readonly T[],
+    concurrency: number,
+    signal: AbortSignal | undefined,
+    work: (item: T) => Promise<void>,
+): Promise<void> {
+    if (items.length === 0) return;
+    const workerCount = Math.min(Math.max(1, concurrency), items.length);
+    let nextIndex = 0;
+    let firstError: unknown;
+    let failed = false;
+    const worker = async () => {
+        for (;;) {
+            if (failed) return;
+            signal?.throwIfAborted();
+            const index = nextIndex;
+            nextIndex += 1;
+            if (index >= items.length) return;
+            try {
+                await work(items[index]!);
+            } catch (error) {
+                if (!failed) {
+                    failed = true;
+                    firstError = error;
+                }
+                return;
+            }
+        }
+    };
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    if (failed) throw firstError;
+}
+
 export function assembleAutomationRuntime(input: Readonly<{
     credentials: StoredCredentials | null;
     activationTargets: ResolvedContributionRegistry['activationTargets'];
@@ -215,10 +250,12 @@ export function assembleAutomationRuntime(input: Readonly<{
         const sourceCustody = input.readPluginSourceCustody(entry.caller.pluginId);
         const projection = entry.owner.readPublicProjection();
         if (!sourceCustody || !lifecycle.isCurrent() || projection.kind !== 'available') return;
-        for (const definition of projection.definitions) {
-            if ((definition.eventRef.localId !== 'machine-offline' && definition.eventRef.localId !== 'machine-online')
-                || definition.observationTransport.kind !== 'checkpointedPull'
-                || !arePluginMachineMaterializationRefsEqual(definition.observationTransport.watcherMaterializationRef, entry.caller)) continue;
+        const eligible = projection.definitions.filter((definition) => (
+            (definition.eventRef.localId === 'machine-offline' || definition.eventRef.localId === 'machine-online')
+            && definition.observationTransport.kind === 'checkpointedPull'
+            && arePluginMachineMaterializationRefsEqual(definition.observationTransport.watcherMaterializationRef, entry.caller)
+        ));
+        await runBoundedConcurrent(eligible, NATIVE_PRESENCE_FANOUT_CONCURRENCY, lifecycle.retirementSignal, async (definition) => {
             const result = await nativeEventAdmission({ actionId: 'automation.event.source.status.report',
                 caller: { kind: 'plugin', pluginId: entry.caller.pluginId, occurrenceId: entry.occurrenceId,
                     sourceCustody, materialization: entry.caller }, signal: lifecycle.retirementSignal,
@@ -228,7 +265,7 @@ export function assembleAutomationRuntime(input: Readonly<{
                     nextRetryAt: null, observedDelta: 0, admittedDelta: 0, skippedDelta: 0 },
             });
             if ('ok' in result && result.ok === false) throw Object.assign(new Error(result.errorCode), { code: result.errorCode });
-        }
+        });
         reportedNativePresenceRevisions.set(entry.owner, projection.revision);
     }
     const assembly = Object.freeze({
@@ -258,18 +295,31 @@ export function assembleAutomationRuntime(input: Readonly<{
                         signal: input.resolveConsumerLifecycle(caller.pluginId).retirementSignal });
                 }
             }
-            for (const read of reads.values()) {
-                const result = MachinePresenceReadResultV1Schema.parse(await input.readNativePresence(read.definition, read.target, read.signal));
-                if (result.kind !== 'present') continue;
-                for (const fact of result.occurrences ?? []) {
-                    const eligible = new Set(read.definitions.filter(definition => {
-                        const config = definition.sourceConfig;
-                        return !(config && typeof config === 'object' && !Array.isArray(config)
-                            && typeof config.afterRevision === 'number' && fact.revision <= config.afterRevision);
-                    }).map(definition => definition.triggerId));
-                    const definitions = fact.definitions.filter(selector => eligible.has(selector.triggerId));
-                    if (definitions.length) await this.admitMachinePresenceOccurrences([{ ...fact, definitions }]);
-                }
+            const readList = [...reads.values()];
+            const pendingOccurrencesByRead: MachinePresenceAutomationOccurrenceV1[][] = Array.from({ length: readList.length }, () => []);
+            await runBoundedConcurrent(
+                readList.map((read, index) => ({ read, index })),
+                NATIVE_PRESENCE_FANOUT_CONCURRENCY,
+                undefined,
+                async ({ read, index }) => {
+                    const result = MachinePresenceReadResultV1Schema.parse(await input.readNativePresence!(read.definition, read.target, read.signal));
+                    if (result.kind !== 'present') return;
+                    const collected: MachinePresenceAutomationOccurrenceV1[] = [];
+                    for (const fact of result.occurrences ?? []) {
+                        const eligible = new Set(read.definitions.filter(definition => {
+                            const config = definition.sourceConfig;
+                            return !(config && typeof config === 'object' && !Array.isArray(config)
+                                && typeof config.afterRevision === 'number' && fact.revision <= config.afterRevision);
+                        }).map(definition => definition.triggerId));
+                        const definitions = fact.definitions.filter(selector => eligible.has(selector.triggerId));
+                        if (definitions.length) collected.push({ ...fact, definitions });
+                    }
+                    pendingOccurrencesByRead[index] = collected;
+                },
+            );
+            const allPendingOccurrences = pendingOccurrencesByRead.flat();
+            if (allPendingOccurrences.length > 0) {
+                await this.admitMachinePresenceOccurrences(allPendingOccurrences);
             }
         },
         /** Native presence owns candidate selection; the adopted private Event
@@ -281,17 +331,20 @@ export function assembleAutomationRuntime(input: Readonly<{
                 const lifecycle = input.resolveConsumerLifecycle(caller.pluginId);
                 const sourceCustody = input.readPluginSourceCustody(caller.pluginId);
                 if (!sourceCustody || !lifecycle.isCurrent()) continue;
-                for (const fact of occurrences) {
+                if (owner.readPublicProjection().kind === 'initializing') {
+                    await owner.reconcileCatalog(lifecycle.retirementSignal);
+                }
+                await runBoundedConcurrent(occurrences, NATIVE_PRESENCE_FANOUT_CONCURRENCY, lifecycle.retirementSignal, async (fact) => {
                     const eventRef = { pluginId: caller.pluginId, localId: `machine-${fact.transition}` };
                     let projection = owner.readPublicProjection({ definitions: fact.definitions });
                     if (projection.kind === 'initializing') {
                         await owner.reconcileCatalog(lifecycle.retirementSignal);
                         projection = owner.readPublicProjection({ definitions: fact.definitions });
                     }
-                    if (projection.kind !== 'available') continue;
+                    if (projection.kind !== 'available') return;
                     const definitions = projection.definitions.filter(definition =>
                         definition.eventRef.pluginId === eventRef.pluginId && definition.eventRef.localId === eventRef.localId);
-                    if (!definitions.length) continue;
+                    if (!definitions.length) return;
                     const result = await nativeEventAdmission({ actionId: 'automation.event.admit',
                         caller: { kind: 'plugin', pluginId: caller.pluginId, occurrenceId, sourceCustody, materialization: caller },
                         signal: lifecycle.retirementSignal,
@@ -305,7 +358,7 @@ export function assembleAutomationRuntime(input: Readonly<{
                                 triggerId: definition.triggerId, triggerRevision: definition.triggerRevision, sourceSelectorId: definition.sourceSelectorId })) },
                     });
                     if ('ok' in result && result.ok === false) throw Object.assign(new Error(result.errorCode), { code: result.errorCode });
-                }
+                });
             }
         },
         /** Absent `pluginIds` dirties every adopted catalog; present, only those plugins'. */

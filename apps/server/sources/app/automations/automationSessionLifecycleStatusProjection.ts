@@ -63,49 +63,33 @@ export async function loadAutomationSessionLifecycleStatusProjections(params: Re
     const currentTurnCandidates = candidates.filter(({ stored }) => (
         stored.definition.policy.kind === "currentTurn"
     ));
-    const sourceSessionIds = [...new Set(currentTurnCandidates.flatMap(({ stored }) => (
-        stored.definition.sourceSessionId ? [stored.definition.sourceSessionId] : []
-    )))];
     const id = workflowRunSqlIdentifier;
     const applicableRunStates = Object.values(StoredAutomationRunState)
         .filter((state) => projectAutomationOccurrenceState(state) !== null);
-    const [sessionPages, turnPages, receiptPages, runPages] = await Promise.all([
-        Promise.all(automationPortableQueryChunks({ values: sourceSessionIds, bindingsPerValue: 1 })
-            .map((page) => client.session.findMany({
-                where: { id: { in: [...page] } },
-                select: { id: true },
-            }))),
-        Promise.all(automationPortableQueryChunks({ values: currentTurnCandidates, bindingsPerValue: 2 })
-            .map((page) => client.sessionTurn.findMany({
-                where: { OR: page.map(({ stored }) => ({
-                    sessionId: stored.definition.sourceSessionId,
-                    turnId: stored.definition.policy.kind === "currentTurn"
-                        ? stored.definition.policy.sourceTurnId
-                        : "",
-                })) },
-                select: { sessionId: true, turnId: true, status: true },
-            }))),
-        Promise.all(automationPortableQueryChunks({
-            values: currentTurnCandidates,
-            bindingsPerValue: 2,
-            fixedBindings: 4,
-        }).map((page) => client.sessionTurnMutationReceipt.findMany({
-            where: {
-                action: { in: [...AUTOMATION_SESSION_LIFECYCLE_TERMINAL_NO_RUN_ACTIONS] },
-                decision: "applied",
-                OR: page.map(({ stored }) => ({
-                    sessionId: stored.definition.sourceSessionId,
-                    turnId: stored.definition.policy.kind === "currentTurn"
-                        ? stored.definition.policy.sourceTurnId
-                        : "",
-                })),
-            },
-            select: { id: true, sessionId: true, turnId: true, action: true },
-            orderBy: [{ appliedAt: "asc" }, { id: "asc" }],
-        }))),
-        Promise.all(automationPortableQueryChunks({
-            values: candidates, bindingsPerValue: 3, fixedBindings: applicableRunStates.length,
-        }).map((page) => client.$queryRaw<LifecycleStatusRun[]>(prismaRuntime.sql`
+    const hasCurrentTurnCandidates = currentTurnCandidates.length > 0;
+    const runPages: LifecycleStatusRun[][] = [];
+    for (const page of automationPortableQueryChunks({
+        values: candidates,
+        bindingsPerValue: hasCurrentTurnCandidates ? 4 : 1,
+        fixedBindings: applicableRunStates.length,
+    })) {
+        const triggerIds = page.map(({ trigger }) => trigger.id);
+        const pageCurrentTurn = page.filter(({ stored }) => stored.definition.policy.kind === "currentTurn");
+        const pageNonCurrentTurnIds = page
+            .filter(({ stored }) => stored.definition.policy.kind !== "currentTurn")
+            .map(({ trigger }) => trigger.id);
+        const narrowingArms = [
+            ...(pageNonCurrentTurnIds.length > 0
+                ? [prismaRuntime.sql`r.${id("triggerId")} IN (${prismaRuntime.join(pageNonCurrentTurnIds)})`]
+                : []),
+            ...pageCurrentTurn.map(({ trigger, stored }) => prismaRuntime.sql`(r.${id("triggerId")} = ${trigger.id}
+                AND r.${id("causeSourceSessionId")} = ${stored.definition.sourceSessionId}
+                AND r.${id("causeSourceTurnId")} = ${stored.definition.policy.kind === "currentTurn" ? stored.definition.policy.sourceTurnId : ""})`),
+        ];
+        const currentTurnFilter = pageCurrentTurn.length > 0
+            ? prismaRuntime.sql` AND (${prismaRuntime.join(narrowingArms, " OR ")})`
+            : prismaRuntime.empty;
+        runPages.push(await client.$queryRaw<LifecycleStatusRun[]>(prismaRuntime.sql`
             SELECT ${id("id")}, ${id("state")}, ${id("triggerId")}, ${id("causeSessionLifecycleEvent")},
                 ${id("causeSourceSessionId")}, ${id("causeSourceTurnId")}
             FROM (
@@ -116,35 +100,116 @@ export async function loadAutomationSessionLifecycleStatusProjections(params: Re
                 FROM ${id("AutomationRun")} r
                 WHERE r.${id("causeKind")} = 'trigger' AND r.${id("causeTriggerKind")} = 'sessionLifecycle'
                     AND r.${id("state")} IN (${workflowRunSqlEnumList("AutomationRunState", applicableRunStates)})
-                    AND (${prismaRuntime.join(page.map(({ trigger, stored }) => (
-                        stored.definition.policy.kind === "currentTurn"
-                            ? prismaRuntime.sql`(r.${id("triggerId")} = ${trigger.id}
-                                AND r.${id("causeSourceSessionId")} = ${stored.definition.sourceSessionId}
-                                AND r.${id("causeSourceTurnId")} = ${stored.definition.policy.sourceTurnId})`
-                            : prismaRuntime.sql`r.${id("triggerId")} = ${trigger.id}`
-                    )), " OR ")})
+                    AND r.${id("triggerId")} IN (${prismaRuntime.join(triggerIds)})${currentTurnFilter}
             ) ranked
             WHERE ranked.${id("lifecycleStatusRank")} = 1
-        `))),
-    ]);
+        `));
+    }
 
-    const existingSessions = new Set(sessionPages.flat().map((session) => session.id));
-    const turnByKey = new Map(turnPages.flat().map((turn) => [
-        sourceKey(turn.sessionId, turn.turnId),
-        turn.status,
-    ]));
     const latestRunByTrigger = new Map<string, LifecycleStatusRun>();
     for (const run of runPages.flat()) {
         if (run.triggerId !== null) latestRunByTrigger.set(run.triggerId, run);
     }
+
+    // Identify which currentTurn triggers still require session, receipt, or turn rows.
+    // Triggers with an active (non-terminal) bound Run settle immediately without reading Session/Turn tables.
+    const boundRunByTriggerId = new Map<string, LifecycleStatusRun>();
+    const sessionCheckCandidates: typeof currentTurnCandidates = [];
+    for (const candidate of currentTurnCandidates) {
+        const { trigger, stored } = candidate;
+        const definition = stored.definition;
+        const latestRun = latestRunByTrigger.get(trigger.id);
+        const boundRun = latestRun
+            && stored.remainingOccurrences === 0
+            && latestRun.causeSourceSessionId === definition.sourceSessionId
+            && latestRun.causeSourceTurnId === (definition.policy.kind === "currentTurn" ? definition.policy.sourceTurnId : undefined)
+            && definition.events.some((event) => event === latestRun.causeSessionLifecycleEvent)
+            ? latestRun
+            : undefined;
+        if (boundRun) {
+            boundRunByTriggerId.set(trigger.id, boundRun);
+            if (!isTerminalAutomationRunState(boundRun.state)) continue;
+        }
+        sessionCheckCandidates.push(candidate);
+    }
+
+    const sourceSessionIds = [...new Set(sessionCheckCandidates.flatMap(({ stored }) => (
+        stored.definition.sourceSessionId ? [stored.definition.sourceSessionId] : []
+    )))];
+    const existingSessions = new Set<string>();
+    for (const page of automationPortableQueryChunks({ values: sourceSessionIds, bindingsPerValue: 1 })) {
+        const rows = await client.session.findMany({
+            where: { id: { in: [...page] } },
+            select: { id: true },
+        });
+        for (const session of rows) existingSessions.add(session.id);
+    }
+
+    // Deduplicate (sessionId, turnId) pairs for currentTurn triggers whose session exists and have no bound Run.
+    const uniqueTurnPairs = new Map<string, Readonly<{ sessionId: string; turnId: string }>>();
+    for (const { trigger, stored } of sessionCheckCandidates) {
+        if (boundRunByTriggerId.has(trigger.id)) continue;
+        const sessionId = stored.definition.sourceSessionId;
+        if (!sessionId || !existingSessions.has(sessionId) || stored.definition.policy.kind !== "currentTurn") continue;
+        const turnId = stored.definition.policy.sourceTurnId;
+        const key = sourceKey(sessionId, turnId);
+        if (!uniqueTurnPairs.has(key)) uniqueTurnPairs.set(key, { sessionId, turnId });
+    }
+
+    const buildSessionTurnGroups = (pairs: readonly Readonly<{ sessionId: string; turnId: string }>[]) => {
+        const bySession = new Map<string, string[]>();
+        for (const pair of pairs) {
+            const list = bySession.get(pair.sessionId);
+            if (list) list.push(pair.turnId);
+            else bySession.set(pair.sessionId, [pair.turnId]);
+        }
+        return [...bySession.entries()].map(([sessionId, turnIds]) => (
+            turnIds.length === 1
+                ? { sessionId, turnId: turnIds[0]! }
+                : { sessionId, turnId: { in: turnIds } }
+        ));
+    };
+
     const receiptStatusBySource = new Map<string, AutomationSessionLifecycleTriggerStatus>();
-    for (const receipt of receiptPages.flat()) {
-        if (receipt.turnId === null) continue;
-        const status = receipt.action === "fail"
-            ? { state: "sourceFailed", runId: null } as const
-            : { state: "sourceCancelled", runId: null } as const;
-        const key = sourceKey(receipt.sessionId, receipt.turnId);
-        if (!receiptStatusBySource.has(key)) receiptStatusBySource.set(key, status);
+    const pairList = [...uniqueTurnPairs.values()];
+    for (const page of automationPortableQueryChunks({
+        values: pairList,
+        bindingsPerValue: 2,
+        fixedBindings: 4,
+    })) {
+        const groups = buildSessionTurnGroups(page);
+        const receipts = await client.sessionTurnMutationReceipt.findMany({
+            where: {
+                action: { in: [...AUTOMATION_SESSION_LIFECYCLE_TERMINAL_NO_RUN_ACTIONS] },
+                decision: "applied",
+                ...(groups.length === 1 ? groups[0]! : { OR: groups }),
+            },
+            select: { id: true, sessionId: true, turnId: true, action: true },
+            orderBy: [{ appliedAt: "asc" }, { id: "asc" }],
+        });
+        for (const receipt of receipts) {
+            if (receipt.turnId === null) continue;
+            const status = receipt.action === "fail"
+                ? { state: "sourceFailed", runId: null } as const
+                : { state: "sourceCancelled", runId: null } as const;
+            const key = sourceKey(receipt.sessionId, receipt.turnId);
+            if (!receiptStatusBySource.has(key)) receiptStatusBySource.set(key, status);
+        }
+    }
+
+    const remainingTurnPairs = pairList.filter(
+        (pair) => !receiptStatusBySource.has(sourceKey(pair.sessionId, pair.turnId)),
+    );
+    const turnByKey = new Map<string, string>();
+    for (const page of automationPortableQueryChunks({ values: remainingTurnPairs, bindingsPerValue: 2 })) {
+        const groups = buildSessionTurnGroups(page);
+        const turns = await client.sessionTurn.findMany({
+            where: groups.length === 1 ? groups[0]! : { OR: groups },
+            select: { sessionId: true, turnId: true, status: true },
+        });
+        for (const turn of turns) {
+            turnByKey.set(sourceKey(turn.sessionId, turn.turnId), turn.status);
+        }
     }
 
     for (const { automation, trigger, stored } of candidates) {
@@ -161,13 +226,7 @@ export async function loadAutomationSessionLifecycleStatusProjections(params: Re
         // changing the policy starts a new budget.
         const boundRun = definition.policy.kind !== "currentTurn"
             ? latestRun
-            : latestRun
-                && stored.remainingOccurrences === 0
-                && latestRun.causeSourceSessionId === definition.sourceSessionId
-                && latestRun.causeSourceTurnId === definition.policy.sourceTurnId
-                && definition.events.some((event) => event === latestRun.causeSessionLifecycleEvent)
-                ? latestRun
-                : undefined;
+            : boundRunByTriggerId.get(trigger.id);
         if (boundRun && !isTerminalAutomationRunState(boundRun.state)) {
             perTrigger.set(trigger.id, admittedStatus(boundRun));
             continue;

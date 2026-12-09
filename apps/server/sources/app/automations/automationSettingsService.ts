@@ -8,8 +8,10 @@ import type { Prisma } from "@prisma/client";
 
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { emitAutomationAssignmentUpdated } from "@/app/automations/automationChangePublisher";
+import { workflowRunSqlIdentifier } from "@/app/workflows/workflowRunAttention";
 import { afterTx, inTx } from "@/storage/inTx";
 import { db } from "@/storage/db";
+import { prismaRuntime } from "@/storage/prisma";
 
 const automationSettingsSelect = {
     automationMaxActiveRunsPerMachine: true,
@@ -83,26 +85,40 @@ export async function updateAutomationSettings(params: Readonly<{
             kind: "automation",
             entityId: AUTOMATION_SETTINGS_CHANGE_ENTITY_ID,
         });
-        const assignments = await tx.automationAssignment.findMany({
-            where: {
-                automation: { accountId: params.accountId },
-            },
-            select: {
-                machineId: true,
-                automationId: true,
-                enabled: true,
-                updatedAt: true,
-            },
-            orderBy: [{ machineId: "asc" }, { automationId: "asc" }],
-        });
-        const assignmentByMachineId = new Map<string, typeof assignments[number]>();
-        for (const assignment of assignments) {
-            if (!assignmentByMachineId.has(assignment.machineId)) {
-                assignmentByMachineId.set(assignment.machineId, assignment);
-            }
-        }
+        const id = workflowRunSqlIdentifier;
+        const assignments = await tx.$queryRaw<Array<{
+            machineId: string;
+            automationId: string;
+            enabled: boolean | number;
+            updatedAt: Date | bigint | number | string;
+        }>>(prismaRuntime.sql`
+            SELECT ${id("machineId")}, ${id("automationId")}, ${id("enabled")}, ${id("updatedAt")}
+            FROM (
+                SELECT aa.${id("machineId")} AS ${id("machineId")},
+                    aa.${id("automationId")} AS ${id("automationId")},
+                    aa.${id("enabled")} AS ${id("enabled")},
+                    aa.${id("updatedAt")} AS ${id("updatedAt")},
+                    ROW_NUMBER() OVER (
+                        PARTITION BY aa.${id("machineId")}
+                        ORDER BY aa.${id("automationId")} ASC
+                    ) AS ${id("rn")}
+                FROM ${id("AutomationAssignment")} aa
+                INNER JOIN ${id("Automation")} a ON a.${id("id")} = aa.${id("automationId")}
+                WHERE a.${id("accountId")} = ${params.accountId}
+            ) ranked
+            WHERE ranked.${id("rn")} = 1
+            ORDER BY ranked.${id("machineId")} ASC
+        `);
+        const normalizedAssignments = assignments.map((assignment) => ({
+            machineId: assignment.machineId,
+            automationId: assignment.automationId,
+            enabled: Boolean(assignment.enabled),
+            updatedAt: assignment.updatedAt instanceof Date
+                ? assignment.updatedAt
+                : new Date(typeof assignment.updatedAt === "bigint" ? Number(assignment.updatedAt) : assignment.updatedAt),
+        }));
         afterTx(tx, () => {
-            for (const assignment of assignmentByMachineId.values()) {
+            for (const assignment of normalizedAssignments) {
                 emitAutomationAssignmentUpdated({
                     accountId: params.accountId,
                     machineId: assignment.machineId,

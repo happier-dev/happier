@@ -54,9 +54,12 @@ type StepPresentation = Readonly<{
 
 const NO_OCCURRENCE_FACTS: readonly StepOccurrenceFact[] = [];
 const NO_INVOCATIONS: readonly WorkflowRunInvocationIndexV1[] = [];
+const EMPTY_WORKFLOW_PATH: readonly string[] = Object.freeze([]);
+const ROOT_BLOCK_LIST = Object.freeze({ kind: 'root' as const });
+const EMPTY_DROPDOWN_ITEMS: readonly never[] = Object.freeze([]);
 const ignoreDocumentEdit = () => {};
 
-export function WorkflowRunOccurrenceSelector(props: Readonly<{
+export const WorkflowRunOccurrenceSelector = React.memo(function WorkflowRunOccurrenceSelector(props: Readonly<{
     reviewerStatus?: WorkflowReviewerStatus;
     invocationStatusContext?: WorkflowInvocationLifecycleContext;
     invocations: readonly WorkflowRunInvocationIndexV1[];
@@ -68,17 +71,32 @@ export function WorkflowRunOccurrenceSelector(props: Readonly<{
     testIDPrefix: string;
 }>): React.ReactElement {
     const [open, setOpen] = React.useState(false);
-    const items = props.invocations.map((invocation) => {
-        const elapsed = formatWorkflowInvocationElapsedLabel(props.progressById?.get(invocation.id)?.timing);
-        return {
-            id: invocation.id,
-            testID: `${props.testIDPrefix}-occurrence-${invocation.id}`,
-            title: props.label(invocation),
-            checked: invocation.id === props.selectedInvocationId,
-            rightElement: <>{elapsed === null ? null : <Text style={styles.provenance}>{elapsed}</Text>}
-                <WorkflowLifecycleStatus lifecycle={invocation.lifecycle} presentation={props.reviewerStatus} blockKind={props.blockKind} context={props.invocationStatusContext} chrome="plain" /></>,
-        };
-    });
+    // Only project the full occurrence list (and per-row status JSX) while the menu is open.
+    // When closed, DropdownMenu only needs the single selected item for the trigger label.
+    const items = React.useMemo(() => {
+        if (!open) {
+            if (props.selectedInvocationId === null) return EMPTY_DROPDOWN_ITEMS;
+            const selected = props.invocations.find((invocation) => invocation.id === props.selectedInvocationId);
+            if (!selected) return EMPTY_DROPDOWN_ITEMS;
+            return [{
+                id: selected.id,
+                testID: `${props.testIDPrefix}-occurrence-${selected.id}`,
+                title: props.label(selected),
+                checked: true,
+            }];
+        }
+        return props.invocations.map((invocation) => {
+            const elapsed = formatWorkflowInvocationElapsedLabel(props.progressById?.get(invocation.id)?.timing);
+            return {
+                id: invocation.id,
+                testID: `${props.testIDPrefix}-occurrence-${invocation.id}`,
+                title: props.label(invocation),
+                checked: invocation.id === props.selectedInvocationId,
+                rightElement: <>{elapsed === null ? null : <Text style={styles.provenance}>{elapsed}</Text>}
+                    <WorkflowLifecycleStatus lifecycle={invocation.lifecycle} presentation={props.reviewerStatus} blockKind={props.blockKind} context={props.invocationStatusContext} chrome="plain" /></>,
+            };
+        });
+    }, [open, props.blockKind, props.invocationStatusContext, props.invocations, props.label, props.progressById, props.reviewerStatus, props.selectedInvocationId, props.testIDPrefix]);
     return <DropdownMenu open={open} onOpenChange={setOpen} items={items}
         selectedId={props.selectedInvocationId}
         onSelect={(id) => { setOpen(false); props.onSelectInvocation(id); }}
@@ -90,7 +108,7 @@ export function WorkflowRunOccurrenceSelector(props: Readonly<{
             <Text style={styles.action}>{selectedItem?.title ?? t('workflows.run.selectOccurrence')}</Text>
         </HappierPressable>}
     />;
-}
+});
 
 /**
  * What a step's footer link opens, in the words of what is there: a held step is reviewed, an agent
@@ -143,7 +161,7 @@ export function WorkflowRunSteps(props: Readonly<{
     occurrenceLabel: (entry: WorkflowInvocationStructureEntry) => string | null;
     testIDPrefix: string;
 }>): React.ReactElement {
-    const workflowPath = props.workflowPath ?? [];
+    const workflowPath = props.workflowPath ?? EMPTY_WORKFLOW_PATH;
     const scopeKey = resolveWorkflowFlowScopedNodeId('$root', workflowPath);
     const sourceKey = props.sourceKey ?? '$root';
     const presentEngine = useRoleEnginePresentation(props.serverId);
@@ -194,21 +212,24 @@ export function WorkflowRunSteps(props: Readonly<{
         props.inputs, props.sessionDisplayLabelsById, presentEngine, props.invocationStatusContext,
         props.runId, props.machineId, props.serverId, props.testIDPrefix, props.notStartedLabel, props.reviewerStatuses, sourceKey, preferredLanguage]);
     const previousPresentations = React.useRef(new Map<string, StepPresentation>());
-    const factsByBlock = new Map<string, StepOccurrenceFact[]>();
-    for (const invocation of props.invocations) {
-        const entry = props.structure.get(invocation.id);
-        if (entry === undefined) continue;
-        const path = entry.occurrence.filter(coordinate => coordinate.kind === 'workflow');
-        if (!workflowPath.every((id, index) => path[index]?.blockId === id)) continue;
-        const localBlockId = path.length > workflowPath.length ? path[workflowPath.length]?.blockId : entry.blockId;
-        if (localBlockId == null) continue;
-        const fact = { invocation, progress: props.progressById?.get(invocation.id), label: props.occurrenceLabel(entry) };
-        for (const ancestor of ancestorsByBlock.get(localBlockId) ?? []) {
-            const facts = factsByBlock.get(ancestor) ?? [];
-            facts.push(fact);
-            factsByBlock.set(ancestor, facts);
+    const factsByBlock = React.useMemo(() => {
+        const result = new Map<string, StepOccurrenceFact[]>();
+        for (const invocation of props.invocations) {
+            const entry = props.structure.get(invocation.id);
+            if (entry === undefined) continue;
+            const path = entry.occurrence.filter(coordinate => coordinate.kind === 'workflow');
+            if (!workflowPath.every((id, index) => path[index]?.blockId === id)) continue;
+            const localBlockId = path.length > workflowPath.length ? path[workflowPath.length]?.blockId : entry.blockId;
+            if (localBlockId == null) continue;
+            const fact = { invocation, progress: props.progressById?.get(invocation.id), label: props.occurrenceLabel(entry) };
+            for (const ancestor of ancestorsByBlock.get(localBlockId) ?? []) {
+                const facts = result.get(ancestor) ?? [];
+                facts.push(fact);
+                result.set(ancestor, facts);
+            }
         }
-    }
+        return result;
+    }, [ancestorsByBlock, props.invocations, props.occurrenceLabel, props.progressById, props.structure, scopeKey]);
     const nextPresentations = new Map<string, StepPresentation>();
     const renderStep = (blockId: string): WorkflowDocumentStepSlots => {
             const facts = factsByBlock.get(blockId) ?? NO_OCCURRENCE_FACTS;
@@ -341,19 +362,28 @@ export function WorkflowRunSteps(props: Readonly<{
     };
     for (const blockId of blockIds) renderStep(blockId);
     previousPresentations.current = nextPresentations;
-    const presentation: WorkflowDocumentPresentation = {
+    const composerScope = React.useMemo(() => ({
+        kind: 'machine' as const,
+        machineId: props.machineId,
+        ...(props.serverId ? { serverId: props.serverId } : {}),
+    }), [props.machineId, props.serverId]);
+    const presentationNote = React.useMemo(
+        () => (workflowPath.length === 0 ? <Text style={styles.sectionLabel}>{t('workflows.run.frozenVersion')}</Text> : null),
+        [preferredLanguage, workflowPath.length],
+    );
+    const presentation = React.useMemo<WorkflowDocumentPresentation>(() => ({
         editable: false,
-        note: workflowPath.length === 0 ? <Text style={styles.sectionLabel}>{t('workflows.run.frozenVersion')}</Text> : null,
-        step: blockId => nextPresentations.get(blockId)?.slots ?? null,
-    };
+        note: presentationNote,
+        step: blockId => previousPresentations.current.get(blockId)?.slots ?? null,
+    }), [presentationContext, factsByBlock, notTaken, props.selectedInvocationId, presentationNote]);
     const selectBlock = React.useCallback((blockId: string | null) => {
         const occurrences = blockId === null ? NO_INVOCATIONS : byBlock.get(blockId) ?? NO_INVOCATIONS;
         if (occurrences.length === 1) selectInvocation(occurrences[0]!.id);
     }, [byBlock, selectInvocation]);
     return <WorkflowBlockListEditor
-        draft={draft} list={{ kind: 'root' }} blocks={draft.blocks} depth={0}
+        draft={draft} list={ROOT_BLOCK_LIST} blocks={draft.blocks} depth={0}
         selectedBlockId={selectedBlockId} validation={validation}
-        composerScope={{ kind: 'machine', machineId: props.machineId, ...(props.serverId ? { serverId: props.serverId } : {}) }}
+        composerScope={composerScope}
         composerCustody={custody}
         onChange={ignoreDocumentEdit} onCustomize={ignoreDocumentEdit}
         onSelect={selectBlock}

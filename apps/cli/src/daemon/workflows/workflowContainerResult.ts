@@ -38,10 +38,14 @@ export async function materializeWorkflowContainerResult(
       return await valueOf(row) ?? null;
     }));
   }
-  const result: Record<string, WorkflowJsonValue> = {};
-  for (const row of rows) {
+  const values = await Promise.all(rows.map(async (row) => {
     if (!row) throw new WorkflowInputResolutionError('missing_reference');
-    const value = await valueOf(row);
+    return await valueOf(row);
+  }));
+  const result: Record<string, WorkflowJsonValue> = {};
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    const value = values[i];
     if (value === undefined) continue;
     result[row.blockId] = value;
     // Branch exports belong to the containing lexical list as well as the

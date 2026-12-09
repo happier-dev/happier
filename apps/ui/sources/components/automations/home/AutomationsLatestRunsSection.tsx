@@ -12,7 +12,9 @@ import { Item } from '@/components/ui/lists/Item';
 import { workStatusGlyphColor, workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
 import { WORKFLOWS_NEW_ROUTE } from '@/components/workflows/workflowsRoutes';
 import { useAutomationsSupport } from '@/hooks/server/useAutomationsSupport';
-import { useActiveServerAccountScopeLifetime, useAutomations } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storageStore';
+import type { AutomationDefinition } from '@/sync/domains/automations/automationTypes';
 import { retainAutomationCatalogDemand } from '@/sync/domains/automations/automationReadDemand';
 import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -30,6 +32,67 @@ import {
 } from './latestAutomationRuns';
 
 const AUTOMATIONS_ROUTE = '/automations';
+
+type VisibleAutomationsSlice = Readonly<{
+    hasAny: boolean;
+    automations: readonly AutomationDefinition[];
+}>;
+
+const EMPTY_AUTOMATION_DEFINITIONS: readonly AutomationDefinition[] = Object.freeze([]);
+const EMPTY_VISIBLE_AUTOMATIONS: VisibleAutomationsSlice = Object.freeze({
+    hasAny: false,
+    automations: EMPTY_AUTOMATION_DEFINITIONS,
+});
+
+function useVisibleAutomationDefinitions(
+    automationIds: readonly string[],
+    presented: boolean,
+): VisibleAutomationsSlice {
+    const previousRef = React.useRef<VisibleAutomationsSlice>(EMPTY_VISIBLE_AUTOMATIONS);
+    const idsKey = automationIds.join('\u0000');
+    const selector = React.useMemo(() => {
+        const ids = idsKey.length === 0 ? [] : idsKey.split('\u0000');
+        return (state: { isDataReady?: boolean; automations?: Record<string, AutomationDefinition> }): VisibleAutomationsSlice => {
+            if (!presented) return previousRef.current;
+            const byId = state.isDataReady === false ? undefined : state.automations;
+            if (!byId) {
+                const next = EMPTY_VISIBLE_AUTOMATIONS;
+                previousRef.current = next;
+                return next;
+            }
+            const prev = previousRef.current;
+            if (ids.length === 0) {
+                const hasAny = Object.keys(byId).length > 0;
+                if (prev.hasAny === hasAny && prev.automations.length === 0) return prev;
+                const next: VisibleAutomationsSlice = { hasAny, automations: EMPTY_AUTOMATION_DEFINITIONS };
+                previousRef.current = next;
+                return next;
+            }
+            const nextDefinitions: AutomationDefinition[] = [];
+            for (const id of ids) {
+                const definition = byId[id];
+                if (definition) nextDefinitions.push(definition);
+            }
+            const hasAny = nextDefinitions.length > 0 || Object.keys(byId).length > 0;
+            if (
+                prev.hasAny === hasAny
+                && prev.automations.length === nextDefinitions.length
+                && prev.automations.every((item, index) => {
+                    const candidate = nextDefinitions[index]!;
+                    return item.id === candidate.id
+                        && item.name === candidate.name
+                        && item.targetType === candidate.targetType;
+                })
+            ) {
+                return prev;
+            }
+            const next: VisibleAutomationsSlice = { hasAny, automations: nextDefinitions };
+            previousRef.current = next;
+            return next;
+        };
+    }, [idsKey, presented]);
+    return useStorage(selector as never) as VisibleAutomationsSlice;
+}
 
 /**
  * Nothing has run yet: the scene, what will appear, and, before any workflow exists, the one way to make
@@ -55,13 +118,21 @@ function AutomationsLatestRunsWidget(props: HubSectionProps) {
     const router = useRouter();
     const presented = useLayoutPresentationActive();
     const lifetime = useActiveServerAccountScopeLifetime(presented);
-    const automations = useAutomations();
     const runWindow = useWorkflowRunWindow('automationLatest', { demanded: presented });
+    const visibleRuns = React.useMemo(
+        () => runWindow.rows.flatMap(row => row.automation ? [row.automation] : []).slice(0, HOME_WIDGET_BODY_ROWS),
+        [runWindow.rows],
+    );
+    const visibleAutomationIds = React.useMemo(
+        () => [...new Set(visibleRuns.map((run) => run.automationId))],
+        [visibleRuns],
+    );
+    const automationSlice = useVisibleAutomationDefinitions(visibleAutomationIds, presented);
     const rows = React.useMemo(() => projectLatestAutomationRuns({
-        automations,
-        runs: runWindow.rows.flatMap(row => row.automation ? [row.automation] : []),
+        automations: automationSlice.automations,
+        runs: visibleRuns,
         count: HOME_WIDGET_BODY_ROWS,
-    }), [automations, runWindow.rows]);
+    }), [automationSlice.automations, visibleRuns]);
 
     const [definitions, setDefinitions] = React.useState<'loading' | 'loaded' | 'failed'>('loading');
     const [retryRevision, retryDefinitions] = React.useReducer((revision: number) => revision + 1, 0);
@@ -78,10 +149,11 @@ function AutomationsLatestRunsWidget(props: HubSectionProps) {
         );
         return () => { current = false; release(); };
     }, [lifetime, retryRevision]);
-    const refresh = () => {
+    const retryRuns = runWindow.retry;
+    const refresh = React.useCallback(() => {
         retryDefinitions();
-        runWindow.retry();
-    };
+        retryRuns();
+    }, [retryRuns]);
     const failed = definitions === 'failed' || runWindow.status === 'failed';
 
     const openAutomations = React.useCallback(() => {
@@ -100,7 +172,7 @@ function AutomationsLatestRunsWidget(props: HubSectionProps) {
 
     const hasRows = rows.length > 0;
     // Before the first workflow there is nothing to open: the card's one action is making one.
-    const noWorkflows = automations.length === 0 && !hasRows;
+    const noWorkflows = !automationSlice.hasAny && !hasRows;
     let body: WidgetFrameBody;
     if (hasRows) {
         body = {
@@ -115,7 +187,7 @@ function AutomationsLatestRunsWidget(props: HubSectionProps) {
             action: { label: t('common.retry'), onPress: refresh },
             diagnosticCode: 'home_automations_read_failed',
         };
-    } else if (runWindow.knownAt === null || (definitions === 'loading' && automations.length === 0)) {
+    } else if (runWindow.knownAt === null || (definitions === 'loading' && !automationSlice.hasAny)) {
         // First load only. Automations this device already knows, or an answered read that found none,
         // answer at once; the refresh behind them (each return to Home) never puts a known answer back into a skeleton.
         body = { kind: 'loading', accessibilityLabel: t('homeWidgets.latestRunsLoading') };
@@ -164,6 +236,7 @@ export const LatestRunRow = React.memo(function LatestRunRow(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     const { row, onOpen } = props;
+    const handlePress = React.useCallback(() => onOpen(row), [onOpen, row]);
     // The shared status vocabulary: done is quiet ink, failure rose, a Run to look at the attention amber.
     const statusTone = automationRunStatusTone(row.tone);
     const toneColor = workStatusGlyphColor(theme.colors, statusTone);
@@ -183,7 +256,7 @@ export const LatestRunRow = React.memo(function LatestRunRow(props: Readonly<{
             // A widget's rows are a compact list's rows.
             density="compact"
             showChevron={false}
-            onPress={() => onOpen(row)}
+            onPress={handlePress}
         />
     );
 });

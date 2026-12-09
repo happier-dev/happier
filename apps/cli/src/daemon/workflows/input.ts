@@ -194,15 +194,25 @@ export async function resolveWorkflowActionFieldBinding(
     reference.kind === 'origin_session_id' ? originSessionId ?? null : await resolveWorkflowValueReference(reference, runtime);
   if (binding.kind === 'text') {
     if (textEncoding === undefined) throw new WorkflowInputResolutionError('invalid_input');
-    const values = new Map<number, WorkflowJsonValue | undefined>();
-    for (const index of listWorkflowActionTextInputIndexesV1(binding.document)) {
-      const reference = binding.input[index];
-      if (reference === undefined) throw new WorkflowInputResolutionError('missing_reference');
+    const indexes = listWorkflowActionTextInputIndexesV1(binding.document);
+    for (const index of indexes) {
+      if (binding.input[index] === undefined) throw new WorkflowInputResolutionError('missing_reference');
+    }
+    const entries = await Promise.all(indexes.map(async (index) => {
+      const reference = binding.input[index]!;
       try {
-        values.set(index, await resolve(reference));
+        return { ok: true as const, index, value: await resolve(reference) };
       } catch (error) {
-        if (reference.kind !== 'trigger_event' || !(error instanceof WorkflowInputResolutionError) || error.code !== 'missing_reference') throw error;
+        if (reference.kind === 'trigger_event' && error instanceof WorkflowInputResolutionError && error.code === 'missing_reference') {
+          return { ok: true as const, index, value: undefined };
+        }
+        return { ok: false as const, error };
       }
+    }));
+    const values = new Map<number, WorkflowJsonValue | undefined>();
+    for (const entry of entries) {
+      if (!entry.ok) throw entry.error;
+      if (entry.value !== undefined) values.set(entry.index, entry.value);
     }
     const rendered = renderWorkflowActionTextV1(binding.document, textEncoding, index => values.get(index));
     if (!rendered.ok) throw new WorkflowInputResolutionError('invalid_input');
