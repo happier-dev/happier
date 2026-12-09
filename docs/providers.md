@@ -438,6 +438,9 @@ descriptors. Missing control metadata remains unknown, and budget/toggle control
 do not invent effort tiers. The SDK exposes Protocol's existing effort vocabulary
 and builder for bundled and external parser authors alike. Vercel's catalog has
 no structured default; the builder applies Happier's shared selection policy.
+The catalog and manual-model path accept Vercel virtual model IDs in the
+`vmc/<slug>` namespace. The endpoint receives the ID unchanged so that Vercel
+applies the routing saved for that virtual model.
 
 The connection detail and Connected Account source use the same credits parser
 and Usage view. Sign-in supplies the selected team as a query parameter on

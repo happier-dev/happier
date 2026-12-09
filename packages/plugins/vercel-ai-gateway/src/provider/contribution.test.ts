@@ -6,6 +6,7 @@ import { ProviderUsageParseResultV1Schema } from '@happier-dev/protocol/provider
 import { ProviderContributionV1Schema } from '@happier-dev/plugin-sdk/providers';
 import { resolveProviderBindingCompatibilityWithFingerprintV1 } from '@happier-dev/plugin-sdk/providers';
 import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
+import { applyProviderCatalogRefreshV1, mergeProviderCatalogV1 } from '@happier-dev/protocol/providers/catalog/merge';
 import { resolveProviderModelPickerVisibility } from '@happier-dev/protocol/providers/catalog/modelPickerVisibility';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { assertBundledProviderVerificationV1 } from '../../../../../apps/cli/scripts/build-owned/bundledProviderVerification';
@@ -71,5 +72,28 @@ describe('Vercel AI Gateway Provider projection', () => {
     }
     expect(resolveProviderModelPickerVisibility({ connectionId: 'pc_vercel', kind: provider.kind }))
       .toMatchObject({ shown: false, defaultReason: 'manyModels' });
+  });
+
+  it.each(['catalog', 'manual'] as const)('accepts a team virtual model from %s on the bundled Agent routes', (source) => {
+    const provider = ProviderContributionV1Schema.parse(PLUGIN_MANIFEST.contributes.providers[0]);
+    const modelId = 'vmc/team-model';
+    const empty = { snapshot: null, staleProbeModels: [] };
+    const { rows } = mergeProviderCatalogV1({ staticModels: [],
+      manualModels: source === 'manual' ? [{ id: modelId, name: 'Team model', addedAt: 1 }] : [],
+      probeState: source === 'catalog' ? applyProviderCatalogRefreshV1(empty, {
+        status: 'success', observedAt: 1, models: parseVercelModels(fixture).models,
+      }) : empty,
+    });
+    const model = rows.find(row => row.descriptor.id === modelId)?.descriptor;
+    if (!model) throw new Error('The active catalog omitted the virtual model');
+    expect(model.upstreamRef).toBeUndefined();
+    for (const [manifest, protocol] of [[claude, 'anthropic'], [codex, 'openai-responses'], [opencode, 'openai-responses']] as const) {
+      const { result } = resolveProviderBindingCompatibilityWithFingerprintV1({
+        agentTargetKey: `agent:${manifest.contributes.agents[0]!.id}`,
+        agent: AgentProviderRequirementsV1Schema.parse(manifest.contributes.agents[0]!.providerRequirements),
+        endpoints: provider.endpointTemplates, credential: provider.credential, model, adapterVersion: 1,
+      });
+      expect(result).toMatchObject({ status: 'experimental', selectedProtocol: protocol });
+    }
   });
 });
