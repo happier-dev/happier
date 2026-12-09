@@ -13,9 +13,13 @@ export function assertAgentLaunchModelSourceSelection(input: Readonly<{
     modelAccountCount: number;
     hasOtherModelSource: boolean;
     conflict: Readonly<{ code: string; message: string }>;
+    providerConflict?: Readonly<{ code: string; message: string }>;
 }>): void {
-    if (input.modelAccountCount > 1 || (input.modelAccountCount > 0 && input.hasOtherModelSource)) {
+    if (input.modelAccountCount > 1) {
         throw new PluginError(input.conflict);
+    }
+    if (input.modelAccountCount === 1 && input.hasOtherModelSource) {
+        throw new PluginError(input.providerConflict ?? input.conflict);
     }
 }
 

@@ -1,5 +1,5 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { requireAgentLaunchModelId } from '@happier-dev/plugin-sdk/agents/runtime';
+import { assertAgentLaunchModelSourceSelection, requireAgentLaunchModelId } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createSecureTempDirectorySync, writeSecureTempTextFileSync } from '@happier-dev/plugin-sdk/fs';
 import type { ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { AgentAcpModelControls, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -85,8 +85,13 @@ export async function prepareCodeBuddyConnectedAccount(
   }
   const selectedKey = selectedKeys[0];
   if (!selectedKey) return null;
-  if (selectedKeys.length > 1) refuse('codebuddy_connected_account_conflict', 'Select one connected model account for CodeBuddy.');
-  if (request.providerBinding) refuse('codebuddy_subscription_provider_conflict', 'Select either a connected model account or a Provider connection for CodeBuddy.');
+  assertAgentLaunchModelSourceSelection({
+    modelAccountCount: selectedKeys.length,
+    hasOtherModelSource: Boolean(request.providerBinding),
+    conflict: { code: 'codebuddy_connected_account_conflict', message: 'Select one connected model account for CodeBuddy.' },
+    providerConflict: { code: 'codebuddy_subscription_provider_conflict',
+      message: 'Select either a connected model account or a Provider connection for CodeBuddy.' },
+  });
   const modelId = requireAgentLaunchModelId(request.modelId, 'Select an explicit model before starting CodeBuddy with a connected account.');
   const { row } = selectedKey;
   const materialized = await accounts.materialize(row.purpose, { kind: 'environment',
