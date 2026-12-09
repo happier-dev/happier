@@ -1,5 +1,6 @@
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentSessionHostServices } from '@happier-dev/plugin-sdk/agents/runtime';
+import { isPluginError } from '@happier-dev/plugin-sdk';
 
 type Attachment = Parameters<NonNullable<AgentSessionHostServices['firstTurnAttachment']>>[0];
 
@@ -19,8 +20,15 @@ export function createCodexCloudTurn(
         message: 'A Codex Cloud thread requires its original UUID.' } };
     }
     const { exec } = context.services;
-    const { executable } = await exec.systemTools.resolve({ toolId: 'codex-cli', purpose: 'Resume Codex Cloud thread', signal });
-    const result = await exec.run({ executable, cwd: request.cwd, env,
+    const tool = await exec.systemTools.resolve({ toolId: 'codex-cli', purpose: 'Resume Codex Cloud thread', signal })
+      .then(value => ({ kind: 'resolved' as const, value }), (error: unknown) => {
+        if (!isPluginError(error)) throw error;
+        return { kind: 'refused' as const, diagnostic: {
+          code: error.code, severity: 'error' as const, message: error.message, details: error.details,
+        } };
+      });
+    if (tool.kind === 'refused') return tool;
+    const result = await exec.run({ executable: tool.value.executable, cwd: request.cwd, env,
       args: ['exec', '--cloud', '--json', '--skip-git-repo-check', 'resume', providerSessionId, '-'],
       stdin: new TextEncoder().encode(text),
     }, { signal, nativeLaunch: context.session.services.nativeLaunch });

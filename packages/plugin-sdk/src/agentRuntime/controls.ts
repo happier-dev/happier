@@ -2,6 +2,7 @@ import type { PluginDiagnosticData } from '../diagnostics.js';
 import type { SessionGoalControlFailureV1 } from '../actions/dtos/pluginActionDtoSupport.generated.js';
 import type { SkillCatalogItemV1 } from '@happier-dev/protocol/runtime/catalog/skills';
 import type { SessionRollbackEffects, SessionRollbackMode } from '@happier-dev/protocol/sessions/rollback';
+import type { AgentSessionConfigurationSnapshotV1 } from '@happier-dev/protocol/runtime';
 import type {
   AgentSessionExecutionRunRuntimeFactoryV1,
 } from './executionRun.js';
@@ -262,6 +263,10 @@ export interface AgentSessionContinuationControl {
 
 export interface AgentSessionRuntimeFactory {
   readonly transcriptIdentity?: AgentTranscriptIdentityCodec;
+  /** Select the transport for a retained vendor source. A null result refuses that source. */
+  readonly resolveRetainedSourceDescriptor?: (
+    source: NonNullable<NonNullable<AgentSessionConfigurationSnapshotV1['providerSessionResume']>['source']>,
+  ) => NonNullable<AgentSessionOpenRequest['runtimeDescriptorV1']> | null;
   /** Developer Preview: selected runtime owns placement and captures its launch intent. */
   readonly resolveTerminalPresentation?: (selection: Readonly<
     Pick<AgentSessionOpenRequest, 'runtimeDescriptorV1' | 'launchEnvironment'>

@@ -165,6 +165,11 @@ export const createCodexAgentRuntime = ((_context: Parameters<AgentRuntimeFactor
   return {
     sessions: {
       ...controls,
+      resolveRetainedSourceDescriptor(source) {
+        return source === 'cloud'
+          ? { v: 1, agentId: 'codex', agent: { backendMode: 'appServer', appServerTransport: 'cloud' } }
+          : null;
+      },
       async resolveTerminalPresentation(selection) {
         const backendMode = readCodexBackendMode(selection);
         const source = selection.runtimeDescriptorV1;

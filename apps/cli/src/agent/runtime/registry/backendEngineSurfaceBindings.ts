@@ -668,6 +668,13 @@ export function resolveBackendExecutionSurfacesFromNativeAgentRuntime(params: Re
         isCurrent: params.isCurrent,
     });
     const terminal = runtimeSurfaces?.terminal;
+    const resolveRetainedSource = params.runtime.sessions?.resolveRetainedSourceDescriptor;
+    const retainedSourceBinding: Pick<BackendExecutionSurfaces, 'resolveRetainedSourceDescriptor'> = resolveRetainedSource
+        ? { resolveRetainedSourceDescriptor(source) {
+            assertCurrentNativeAgentSurfaceGeneration(params);
+            return resolveRetainedSource(source);
+        } }
+        : {};
     const terminalSurfaceAvailable = Boolean(
         attach || params.hostExecutionSurfaces?.attach
             || (terminal && params.declaredAgentSurfaceFamilies.has('terminalRuntime')),
@@ -689,6 +696,7 @@ export function resolveBackendExecutionSurfacesFromNativeAgentRuntime(params: Re
         return selected;
     };
     if (!terminal) return {
+        ...retainedSourceBinding,
         resolveTerminalPresentation,
         terminalRuntime: null,
         externalSession: null,
@@ -706,6 +714,7 @@ export function resolveBackendExecutionSurfacesFromNativeAgentRuntime(params: Re
             pluginId: params.backend.pluginId,
         });
         return {
+            ...retainedSourceBinding,
             resolveTerminalPresentation,
             terminalRuntime: null,
             externalSession: null,
@@ -927,6 +936,7 @@ export function resolveBackendExecutionSurfacesFromNativeAgentRuntime(params: Re
     }) satisfies TerminalRuntimeLaunch;
 
     return {
+        ...retainedSourceBinding,
         resolveTerminalPresentation,
         terminalRuntime: Object.freeze({ launch }),
         externalSession: null,

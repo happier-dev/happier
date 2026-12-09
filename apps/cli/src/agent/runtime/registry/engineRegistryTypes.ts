@@ -195,6 +195,7 @@ export type NativeAgentSessionInteractionHostBinding = Readonly<{
 }>;
 
 export type BackendExecutionSurfaces = Readonly<{
+    resolveRetainedSourceDescriptor?: AgentSessionRuntimeFactory['resolveRetainedSourceDescriptor'];
     resolveTerminalPresentation?: (
         selection: Parameters<NonNullable<AgentSessionRuntimeFactory['resolveTerminalPresentation']>>[0],
     ) => ReturnType<NonNullable<AgentSessionRuntimeFactory['resolveTerminalPresentation']>>;

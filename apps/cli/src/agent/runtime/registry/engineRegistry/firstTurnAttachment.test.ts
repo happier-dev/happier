@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { createCodexAgentRuntime } from '../../../../../../../packages/plugins/codex/src/agent/runtime/engine';
 
 import { createFirstTurnAttachmentRuntime } from './firstTurnAttachment';
@@ -14,7 +15,13 @@ const input = {
 };
 
 describe('Session first-turn attachment', () => {
-    it.each(['completed', 'approval'] as const)('carries the exact Codex command and settles a %s native turn', async outcome => {
+    it('gets the retained Cloud transport descriptor from the registered Codex Session runtime', () => {
+        const runtime = createCodexAgentRuntime({ plugin: { id: 'happier.agent.codex', version: '1.0.0' }, agent: { id: 'codex' }, signal: new AbortController().signal });
+        expect(runtime.sessions.resolveRetainedSourceDescriptor('cloud')).toMatchObject({ v: 1, agentId: 'codex',
+            agent: { backendMode: 'appServer', appServerTransport: 'cloud' } });
+    });
+
+    it.each(['completed', 'approval', 'missing executable'] as const)('carries the exact Codex command and settles a %s native turn', async outcome => {
         const signal = new AbortController().signal;
         const providerSessionId = '5db9d20b-19f9-41b8-a786-0f42369fd81d';
         const runtime = createCodexAgentRuntime({ plugin: { id: 'happier.agent.codex', version: '1.0.0' }, agent: { id: 'codex' }, signal });
@@ -35,14 +42,24 @@ describe('Session first-turn attachment', () => {
         };
         const context = {
             signal, session: { services: { firstTurnAttachment: (attachment: Parameters<typeof createFirstTurnAttachmentRuntime>[0]) => createFirstTurnAttachmentRuntime(attachment, signal) } },
-            services: { exec: { ...exec, systemTools: { resolve: async () => ({ executable: {} }) } } },
+            services: { exec: { ...exec, systemTools: { resolve: async () => {
+                if (outcome === 'missing executable') throw new PluginError({ code: 'plugin_exec_system_tool_unavailable' });
+                return { executable: {} };
+            } } } },
         } as unknown as AgentSessionRuntimeContext;
         const session = await runtime.sessions.open({ ...request, providerSessionId,
-            runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer', appServerTransport: 'cloud' } },
+            runtimeDescriptorV1: runtime.sessions.resolveRetainedSourceDescriptor('cloud') ?? undefined,
         }, context);
         expect(invocations).toBe(0);
         const events: AgentSessionRuntimeEvent[] = [];
         session.watch(event => events.push(event));
+        if (outcome === 'missing executable') {
+            await expect(session.send(input)).resolves.toMatchObject({ status: 'rejected', retryable: false,
+                diagnostic: { code: 'plugin_exec_system_tool_unavailable' } });
+            expect(events).toMatchObject([{ kind: 'input-rejected', diagnostic: { code: 'plugin_exec_system_tool_unavailable' } }]);
+            expect(invocations).toBe(0);
+            return;
+        }
         await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
         expect(invocations).toBe(1);
         expect(events).toContainEqual(expect.objectContaining({ kind: 'provider-session-id', providerSessionId }));
