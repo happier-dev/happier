@@ -2140,9 +2140,14 @@ describe('Environment Telemetry capability views', () => {
           },
         };
       }
+      const trend = { totalEvents: 42, uniqueActors: 42, buckets: [{ at: now - 60_000, events: 42, uniqueActors: 42 }] };
+      const breakdown = { rows: [{ key: '/pricing', events: 42, uniqueActors: 42 }], hasMore: false };
       const fallback = {
-        trend: { totalEvents: 42, uniqueActors: 42, buckets: [{ at: now - 60_000, events: 42, uniqueActors: 42 }] },
-        breakdown: { rows: [{ key: '/pricing', events: 42, uniqueActors: 42 }], hasMore: false },
+        trend,
+        breakdown,
+        overview: { trend, previous: trend, pageviews: trend, breakdowns: {
+          device: breakdown, service: breakdown, path: breakdown, referrer: breakdown, event: breakdown, browser: breakdown,
+        } },
         retention: { cohorts: [], stickiness: { dau: 0, wau: 0, mau: 0, dauOverWau: null, dauOverMau: null, wauOverMau: null } },
         names: { events: [], hasMore: false },
         properties: { propertyKeys: [], hasMore: false },
@@ -2175,6 +2180,7 @@ describe('Environment Telemetry capability views', () => {
     try {
       await waitForHomeGovernance(() => {
         expect(rawFunnelPayloads.length).toBeGreaterThan(0);
+        expect(screen.findByTestId('project-deployments.telemetry.product.trend')).not.toBeNull();
       });
       const serialized = JSON.stringify(rawFunnelPayloads[0]);
       expect(serialized).not.toContain('Confidential Onboarding Funnel');
