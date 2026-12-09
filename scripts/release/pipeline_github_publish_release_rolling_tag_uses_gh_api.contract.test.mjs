@@ -75,6 +75,10 @@ if [ "$1" = "release" ] && [ "$2" = "view" ]; then
 fi
 
 if [ "$1" = "api" ]; then
+  if [ "$2" = "repos/test/test/releases/tags/dev-test" ] && [ "$3" = "--jq" ] && [ "$4" != ".id" ]; then
+    printf '%s' '{"assets":[{"id":91,"name":"old.apk"},{"id":92,"name":"native-fingerprint-ios-publicdev.json"}]}' | jq -r "$4"
+    exit 0
+  fi
   # Return a deterministic old sha for the tag ref probe.
   if echo "$*" | grep -q "repos/test/test/git/ref/tags/dev-test"; then
     echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -124,7 +128,9 @@ exit 0
       '--notes',
       'Rolling dev build.',
       '--prune-assets',
-      'false',
+      'true',
+      '--preserve-assets',
+      'native-fingerprint-ios-publicdev.json',
       '--assets',
       asset,
     ],
@@ -152,6 +158,9 @@ exit 0
   assert.match(log, /gh release edit dev-test --latest=false --title Dev Test --notes Approved exact candidate notes\./);
   assert.doesNotMatch(log, /--generate-notes/);
   assert.doesNotMatch(log, /Rolling dev build\.|Full diff:|### Commits/);
+
+  assert.match(log, /DELETE repos\/test\/test\/releases\/assets\/91/);
+  assert.doesNotMatch(log, /DELETE repos\/test\/test\/releases\/assets\/92/);
 
   const gitCalls = fs.readFileSync(gitLog, 'utf8');
   assert.doesNotMatch(gitCalls, /\bgit push\b/);

@@ -46,7 +46,7 @@ const RESUMABLE_VERIFIED_SURFACES = new Map([
 const TRUSTED_RELEASE_CONTROL_BRANCHES = new Set(['dev', 'preview', 'main']);
 const RESUMABLE_WORKFLOW_EVENTS = new Map([
   ['.github/workflows/nightly-dev.yml', new Set(['schedule', 'workflow_dispatch'])],
-  ['.github/workflows/release.yml', new Set(['workflow_dispatch'])],
+  ['.github/workflows/release.yml', new Set(['schedule', 'workflow_dispatch'])],
   ['.github/workflows/release-preview-and-production.yml', new Set(['workflow_dispatch'])],
 ]);
 
@@ -245,14 +245,20 @@ export function inspectReleaseResumeOrigin(input) {
   if (repository.full_name !== expectedRepository || headRepository.full_name !== expectedRepository) {
     throw new Error('[release] resume origin must belong to the expected repository and head repository');
   }
-  // Canonical release recovery also reads completed origins from the retired wrapper.
-  if (workflowPath !== expectedWorkflowPath && !(expectedWorkflowPath === '.github/workflows/release.yml'
-    && workflowPath === '.github/workflows/release-preview-and-production.yml')) {
+  // Historical origins translate here; callers never broaden the expected workflow.
+  const historicalOrigin = expectedWorkflowPath === '.github/workflows/release.yml'
+    && ((workflowPath === '.github/workflows/release-preview-and-production.yml' && ['preview', 'production'].includes(input.expected.channel))
+      || (workflowPath === '.github/workflows/nightly-dev.yml' && input.expected.channel === 'dev'));
+  if (workflowPath !== expectedWorkflowPath && !historicalOrigin) {
     throw new Error(`[release] resume origin workflow path does not match ${expectedWorkflowPath}`);
   }
   const allowedEvents = RESUMABLE_WORKFLOW_EVENTS.get(workflowPath);
   if (!allowedEvents || !allowedEvents.has(requiredString(run.event, 'resume origin event'))) {
     throw new Error('[release] resume origin event is not supported for the expected workflow');
+  }
+  if ((workflowPath === '.github/workflows/release.yml' && run.event === 'schedule' && input.expected.channel !== 'dev')
+    || (workflowPath === '.github/workflows/nightly-dev.yml' && input.expected.channel !== 'dev')) {
+    throw new Error('[release] resume origin event and channel do not match the scheduled dev release contract');
   }
   if (!TRUSTED_RELEASE_CONTROL_BRANCHES.has(requiredString(run.head_branch, 'resume origin control branch'))) {
     throw new Error('[release] resume origin control branch is not trusted');
@@ -279,16 +285,17 @@ export function inspectReleaseResumeOrigin(input) {
         ? 'happier-release-status-preview' : 'happier-release-status';
     } else {
       const scoped = workflowPath === '.github/workflows/release.yml'
-        && artifacts.some(artifact => ['happier-release-status-preview', 'happier-release-status-production'].includes(String(artifact.name)));
+        && (input.expected.channel === 'dev' || artifacts.some(artifact => ['happier-release-status-dev', 'happier-release-status-preview', 'happier-release-status-production'].includes(String(artifact.name))));
       if (scoped && artifacts.some(artifact => artifact.name === 'happier-release-status')) {
         throw new Error('[release] resume status artifact topology is ambiguous');
       }
       statusArtifactName = scoped ? `happier-release-status-${input.expected.channel}` : 'happier-release-status';
     }
   }
-  if (statusArtifactName !== 'happier-release-status'
-    && (!['preview', 'production'].includes(input.expected.channel)
-      || statusArtifactName !== `happier-release-status-${input.expected.channel}`)) {
+  if ((workflowPath === '.github/workflows/release.yml' && input.expected.channel === 'dev' && statusArtifactName !== 'happier-release-status-dev')
+    || (statusArtifactName !== 'happier-release-status'
+    && (!['dev', 'preview', 'production'].includes(input.expected.channel)
+      || statusArtifactName !== `happier-release-status-${input.expected.channel}`))) {
     throw new Error('[release] resume status artifact name must match the requested channel');
   }
   const matches = artifacts.filter(artifact => artifact.name === statusArtifactName);
@@ -315,6 +322,11 @@ export function inspectReleaseResumeOrigin(input) {
  */
 export function resolveReleaseResume(input) {
   const inspected = inspectReleaseResumeOrigin(input);
+  const legacyNightly = inspected.workflowPath === '.github/workflows/nightly-dev.yml';
+  const devDelivery = input.expected.channel === 'dev';
+  const requestedSurfaces = devDelivery
+    ? new Map([...RESUMABLE_REQUESTED_SURFACES, ['ui_mobile', 'uiMobile'], ['ui_desktop', 'uiDesktop']])
+    : RESUMABLE_REQUESTED_SURFACES;
   const downloadedDigest = requiredString(input.downloadedDigest, 'downloaded status digest').toLowerCase();
   if (downloadedDigest !== inspected.artifactDigest) {
     throw new Error('[release] downloaded resume status artifact digest does not match GitHub metadata');
@@ -332,6 +344,8 @@ export function resolveReleaseResume(input) {
   }
   const statusRun = asRecord(status.run, 'resume status run');
   const originRun = asRecord(input.originRun, 'origin run');
+  /** @type {number | undefined} */
+  let desktopOriginRunId;
   if (statusRun.id !== originRun.id || statusRun.url !== originRun.html_url) {
     throw new Error('[release] resume status run identity does not match the origin run');
   }
@@ -346,9 +360,10 @@ export function resolveReleaseResume(input) {
 
   /** @type {Record<'cli' | 'stack' | 'server' | 'ui-web', string>} */
   const versions = { cli: '', stack: '', server: '', 'ui-web': '' };
-  /** @type {Record<'deployDocs' | 'deployServer' | 'deployUi' | 'deployWebsite' | 'docker' | 'npm', boolean>} */
-  const requested = { deployDocs: false, deployServer: false, deployUi: false, deployWebsite: false, docker: false, npm: false };
-  /** @type {Record<'cliRolling' | 'deployDocs' | 'deployServer' | 'deployUi' | 'deployWebsite' | 'docker' | 'npm' | 'serverRolling' | 'stackRolling' | 'uiWebRolling', boolean>} */
+  /** @type {Record<'deployDocs' | 'deployServer' | 'deployUi' | 'deployWebsite' | 'docker' | 'npm', boolean> & { uiMobile?: boolean; uiDesktop?: boolean }} */
+  const requested = { deployDocs: false, deployServer: false, deployUi: false, deployWebsite: false, docker: false, npm: false,
+    ...(devDelivery ? { uiMobile: false, uiDesktop: false } : {}) };
+  /** @type {Record<'cliRolling' | 'deployDocs' | 'deployServer' | 'deployUi' | 'deployWebsite' | 'docker' | 'npm' | 'serverRolling' | 'stackRolling' | 'uiWebRolling', boolean> & { uiMobile?: boolean; uiDesktop?: boolean }} */
   const completed = {
     cliRolling: false,
     deployDocs: false,
@@ -360,6 +375,7 @@ export function resolveReleaseResume(input) {
     serverRolling: false,
     stackRolling: false,
     uiWebRolling: false,
+    ...(devDelivery ? { uiMobile: false, uiDesktop: false } : {}),
   };
   const resumeInputs = {
     deployUi: { deployWeb: false, expoAction: 'none', desktopMode: 'none' },
@@ -369,16 +385,17 @@ export function resolveReleaseResume(input) {
   for (const [index, rawSurface] of status.surfaces.entries()) {
     const surface = asRecord(rawSurface, `resume status surface ${index}`);
     const surfaceId = requiredString(surface.id, `resume status surface ${index} id`);
-    if (surfaceId === 'ui_desktop' && input.expected.workflowPath === '.github/workflows/nightly-dev.yml') {
+    if (surfaceId === 'ui_desktop' && devDelivery && surface.requested === true) {
       const identity = asRecord(surface.identity, 'desktop candidate identity');
       if (identity.candidateOriginRunId !== undefined) {
         if (!Number.isSafeInteger(identity.candidateOriginRunId) || Number(identity.candidateOriginRunId) < 1) {
           throw new Error('[release] desktop candidate origin run ID must be a positive safe integer');
         }
-        if (identity.candidateOriginRunId !== originRun.id) {
+        if (identity.candidateOriginRunId !== originRun.id && !(surface.state === 'published' && surface.result === 'accepted')) {
           throw new Error(`[release] resume the original desktop candidate run ${identity.candidateOriginRunId}; chained desktop recovery is not supported`);
         }
       }
+      desktopOriginRunId = Number(identity.candidateOriginRunId ?? originRun.id);
     }
     const verifiedCompletionKey = RESUMABLE_VERIFIED_SURFACES.get(surfaceId);
     if (verifiedCompletionKey && surface.requested === true && surface.state === 'complete' && surface.result === 'success') {
@@ -391,9 +408,9 @@ export function resolveReleaseResume(input) {
       }
       completed[/** @type {'cliRolling' | 'serverRolling' | 'stackRolling' | 'uiWebRolling'} */ (verifiedCompletionKey)] = true;
     }
-    const requestKey = RESUMABLE_REQUESTED_SURFACES.get(surfaceId);
+    const requestKey = requestedSurfaces.get(surfaceId);
     if (requestKey) {
-      const typedRequestKey = /** @type {'deployDocs' | 'deployServer' | 'deployUi' | 'deployWebsite' | 'docker' | 'npm'} */ (requestKey);
+      const typedRequestKey = /** @type {'deployDocs' | 'deployServer' | 'deployUi' | 'deployWebsite' | 'docker' | 'npm' | 'uiMobile' | 'uiDesktop'} */ (requestKey);
       if (seenRequestedSurfaces.has(surfaceId)) {
         throw new Error(`[release] duplicate resumable requested surface: ${surfaceId}`);
       }
@@ -419,7 +436,9 @@ export function resolveReleaseResume(input) {
       }
       if (surface.requested && surfaceId === 'npm') {
         try {
-          const identity = asRecord(surface.identity, 'requested npm identity');
+          const serializedIdentity = asRecord(surface.identity, 'requested npm identity');
+          // The retired nightly workflow selected only CLI npm and did not serialize these inputs.
+          const identity = legacyNightly ? { publishCli: true, publishStack: false, publishServer: false, ...serializedIdentity } : serializedIdentity;
           if (requiredSha(identity.sourceSha, 'requested npm source SHA') !== statusSourceSha) {
             throw new Error('requested npm source SHA does not match the release');
           }
@@ -495,8 +514,8 @@ export function resolveReleaseResume(input) {
     if (!expectedOperationId) throw new Error('[release] resume origin contains no verified immutable candidates to reuse');
     console.warn('[release] Resume origin has no built immutable candidates; starting a fresh run for the same prepared operation.');
   }
-  if (input.expected.workflowPath !== '.github/workflows/nightly-dev.yml') {
-    for (const surfaceId of RESUMABLE_REQUESTED_SURFACES.keys()) {
+  if (!legacyNightly) {
+    for (const surfaceId of requestedSurfaces.keys()) {
       if (!seenRequestedSurfaces.has(surfaceId)) {
         throw new Error(`[release] release resume status is missing requested surface: ${surfaceId}`);
       }
@@ -518,13 +537,14 @@ export function resolveReleaseResume(input) {
       expectedSourceSha: input.expected.sourceSha, operationId: expectedOperationId, workflowPath: inspected.workflowPath,
       channel: input.expected.channel, statusArtifactName: inspected.statusArtifactName, requested: requested.deployUi, expoAction: resumeInputs.deployUi.expoAction,
     }),
-    ...(input.expected.workflowPath === '.github/workflows/nightly-dev.yml' || (requested.deployUi && resumeInputs.deployUi.desktopMode !== 'none')
+    ...(desktopOriginRunId === undefined ? {} : { desktopOriginRunId }),
+    ...((legacyNightly || requested.uiDesktop || (requested.deployUi && resumeInputs.deployUi.desktopMode !== 'none')) && !completed.uiDesktop
       ? { desktop: resolveDesktopArtifacts(input.artifacts, originRun, inspected.workflowSha, input.expected.channel,
-        input.expected.workflowPath === '.github/workflows/nightly-dev.yml') } : {}),
+        legacyNightly) } : {}),
     versions: validated.versions,
     requested,
     completed,
-    ...(input.expected.workflowPath !== '.github/workflows/nightly-dev.yml' ? { resumeInputs } : {}),
+    ...(!legacyNightly || input.expected.workflowPath === '.github/workflows/release.yml' ? { resumeInputs } : {}),
   };
 }
 
@@ -682,6 +702,7 @@ export async function main(argv = process.argv.slice(2)) {
       source_sha: resolved.sourceSha,
       verification_risks_json: JSON.stringify(resolved.verificationRisks),
       desktop_run_number: resolved.desktop?.runNumber ?? '',
+      desktop_origin_run_id: resolved.desktopOriginRunId ?? '',
       desktop_artifacts: JSON.stringify(resolved.desktop?.artifacts ?? {}),
       desktop_finalized_artifacts: JSON.stringify(resolved.desktop?.finalizedArtifacts ?? {}),
       cli_version: resolved.versions.cli,
@@ -694,6 +715,8 @@ export async function main(argv = process.argv.slice(2)) {
       deploy_website_requested: resolved.requested.deployWebsite,
       docker_requested: resolved.requested.docker,
       npm_requested: resolved.requested.npm,
+      ui_mobile_requested: resolved.requested.uiMobile ?? false,
+      ui_desktop_requested: resolved.requested.uiDesktop ?? false,
       deploy_docs_complete: resolved.completed.deployDocs,
       deploy_server_complete: resolved.completed.deployServer,
       deploy_ui_complete: resolved.completed.deployUi,
@@ -704,6 +727,8 @@ export async function main(argv = process.argv.slice(2)) {
       deploy_website_complete: resolved.completed.deployWebsite,
       docker_complete: resolved.completed.docker,
       npm_complete: resolved.completed.npm,
+      ui_mobile_complete: resolved.completed.uiMobile ?? false,
+      ui_desktop_complete: resolved.completed.uiDesktop ?? false,
       cli_rolling_complete: resolved.completed.cliRolling,
       stack_rolling_complete: resolved.completed.stackRolling,
       server_rolling_complete: resolved.completed.serverRolling,

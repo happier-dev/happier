@@ -62,6 +62,10 @@ test('rejects untrusted refs and unsupported irreversible activation', () => {
   assert.throws(() => validateReleaseDispatch({ ...base, qualifiedV4ActivationApproval: true }), /not implemented/u);
 });
 
+test('retired preview requests remain refused at root admission', () => {
+  assert.throws(() => validateReleaseDispatch({ ...base, environment: 'preview', confirm: 'release dev to preview' }), /no longer receives updates/u);
+});
+
 test('accepts explicit reasoned waivers and rejects unknown or identity-critical suite waivers', () => {
   assert.deepEqual(validateReleaseDispatch({
     ...base,

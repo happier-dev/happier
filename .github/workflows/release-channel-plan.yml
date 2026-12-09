@@ -22,22 +22,29 @@ permissions:
 
 jobs:
   plan:
-    name: Admit and plan exact release candidate
+    name: Plan admitted exact release candidate
     permissions:
       contents: read
       actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
-      source_ref: ${{ steps.dispatch.outputs.source_ref }}
-      base_ref: ${{ steps.dispatch.outputs.base_ref }}
-      base_sha: ${{ steps.dispatch.outputs.base_sha }}
-      validation_profile: ${{ steps.profile.outputs.profile }}
-      checks_profile: ${{ steps.profile.outputs.checks_profile }}
+      source_ref: ${{ fromJSON(steps.request.outputs.request_json).source_ref }}
+      base_ref: ${{ fromJSON(steps.request.outputs.request_json).base_ref }}
+      base_sha: ${{ fromJSON(steps.request.outputs.request_json).base_sha }}
+      validation_profile: ${{ fromJSON(steps.request.outputs.request_json).validation_profile }}
+      checks_profile: ${{ fromJSON(steps.request.outputs.request_json).checks_profile }}
       resume_verification_risks_json: ${{ steps.resolve_resume.outputs.verification_risks_json }}
+      resume_desktop_origin_run_id: ${{ steps.resolve_resume.outputs.desktop_origin_run_id }}
       resume_desktop_run_number: ${{ steps.resolve_resume.outputs.desktop_run_number }}
       resume_desktop_artifacts: ${{ steps.resolve_resume.outputs.desktop_artifacts }}
       resume_desktop_finalized_artifacts: ${{ steps.resolve_resume.outputs.desktop_finalized_artifacts }}
+      source_head_sha: ${{ fromJSON(steps.request.outputs.request_json).head_sha }}
+      channel_suffix: ${{ inputs.environment == 'production' && 'stable' || inputs.environment }}
+      ui_mobile_requested: ${{ inputs.environment == 'dev' }}
+      ui_desktop_requested: ${{ inputs.environment == 'dev' }}
+      resume_mobile_complete: ${{ steps.resolve_resume.outputs.ui_mobile_complete }}
+      resume_desktop_complete: ${{ steps.resolve_resume.outputs.ui_desktop_complete }}
       resume_source_sha: ${{ steps.resolve_resume.outputs.source_sha }}
       resume_cli_version: ${{ steps.resolve_resume.outputs.cli_version }}
       resume_stack_version: ${{ steps.resolve_resume.outputs.stack_version }}
@@ -86,42 +93,42 @@ jobs:
       bump_server: ${{ steps.bump_plan.outputs.bump_server }}
       bump_website: ${{ steps.bump_plan.outputs.bump_website }}
       should_bump: ${{ steps.bump_plan.outputs.should_bump }}
-      publish_cli: ${{ steps.bump_plan.outputs.publish_cli }}
-      publish_stack: ${{ steps.resolve_resume.outputs.stack_requested == 'true' || steps.bump_plan.outputs.publish_stack == 'true' }}
-      publish_server: ${{ steps.bump_plan.outputs.publish_server }}
+      publish_cli: ${{ inputs.environment == 'dev' && 'true' || (steps.bump_plan.outputs.publish_cli) }}
+      publish_stack: ${{ inputs.environment == 'dev' && 'true' || (steps.resolve_resume.outputs.stack_requested == 'true' || steps.bump_plan.outputs.publish_stack == 'true') }}
+      publish_server: ${{ inputs.environment != 'dev' && steps.bump_plan.outputs.publish_server }}
       source_sha: ${{ steps.planning_source.outputs.source_sha }}
-      publish_server_runtime_needed: ${{ steps.resolve_resume.outputs.server_requested == 'true' || steps.bump_plan.outputs.publish_server_runtime == 'true' }}
-      publish_cli_binaries_needed: ${{ steps.resolve_resume.outputs.cli_requested == 'true' || steps.bump_plan.outputs.publish_cli_binaries == 'true' }}
-      publish_homebrew_tap_needed: ${{ fromJSON(steps.request.outputs.request_json).environment == 'production' && vars.HOMEBREW_TAP_REPO_NAME != '' && (steps.resolve_resume.outputs.cli_requested == 'true' || steps.bump_plan.outputs.publish_cli_binaries == 'true') }}
-      publish_ui_web_needed: ${{ steps.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true' }}
+      publish_server_runtime_needed: ${{ inputs.environment == 'dev' && 'true' || (steps.resolve_resume.outputs.server_requested == 'true' || steps.bump_plan.outputs.publish_server_runtime == 'true') }}
+      publish_cli_binaries_needed: ${{ inputs.environment == 'dev' && 'true' || (steps.resolve_resume.outputs.cli_requested == 'true' || steps.bump_plan.outputs.publish_cli_binaries == 'true') }}
+      publish_homebrew_tap_needed: ${{ inputs.environment != 'dev' && (fromJSON(steps.request.outputs.request_json).environment == 'production' && vars.HOMEBREW_TAP_REPO_NAME != '' && (steps.resolve_resume.outputs.cli_requested == 'true' || steps.bump_plan.outputs.publish_cli_binaries == 'true')) }}
+      publish_ui_web_needed: ${{ inputs.environment == 'dev' && 'true' || (steps.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true') }}
       reuse_ui_web_version: ${{ steps.ui_web_candidate.outputs.reuse_version }}
-      publish_docker_needed: ${{ steps.resolve_resume.outputs.docker_requested == 'true' || steps.bump_plan.outputs.publish_docker_relay == 'true' || steps.bump_plan.outputs.publish_docker_dev_box == 'true' }}
-      publish_docker_relay_needed: ${{ (steps.resolve_resume.outputs.docker_requested == 'true' && steps.resolve_resume.outputs.server_requested == 'true') || steps.bump_plan.outputs.publish_docker_relay == 'true' }}
-      publish_docker_dev_box_needed: ${{ (steps.resolve_resume.outputs.docker_requested == 'true' && steps.resolve_resume.outputs.cli_requested == 'true') || steps.bump_plan.outputs.publish_docker_dev_box == 'true' }}
-      publish_npm_needed: ${{ steps.resolve_resume.outputs.npm_requested == 'true' || steps.bump_plan.outputs.publish_cli == 'true' || steps.bump_plan.outputs.publish_stack == 'true' || steps.bump_plan.outputs.publish_server == 'true' }}
-      npm_publish_cli_needed: ${{ steps.resolve_resume.outputs.npm_publish_cli_requested == 'true' || steps.bump_plan.outputs.publish_cli == 'true' }}
-      npm_publish_stack_needed: ${{ steps.resolve_resume.outputs.npm_publish_stack_requested == 'true' || steps.bump_plan.outputs.publish_stack == 'true' }}
-      npm_publish_server_needed: ${{ steps.resolve_resume.outputs.npm_publish_server_requested == 'true' || steps.bump_plan.outputs.publish_server == 'true' }}
+      publish_docker_needed: ${{ inputs.environment == 'dev' && 'true' || (steps.resolve_resume.outputs.docker_requested == 'true' || steps.bump_plan.outputs.publish_docker_relay == 'true' || steps.bump_plan.outputs.publish_docker_dev_box == 'true') }}
+      publish_docker_relay_needed: ${{ inputs.environment == 'dev' && 'true' || ((steps.resolve_resume.outputs.docker_requested == 'true' && steps.resolve_resume.outputs.server_requested == 'true') || steps.bump_plan.outputs.publish_docker_relay == 'true') }}
+      publish_docker_dev_box_needed: ${{ inputs.environment == 'dev' && 'true' || ((steps.resolve_resume.outputs.docker_requested == 'true' && steps.resolve_resume.outputs.cli_requested == 'true') || steps.bump_plan.outputs.publish_docker_dev_box == 'true') }}
+      publish_npm_needed: ${{ inputs.environment == 'dev' && 'true' || (steps.resolve_resume.outputs.npm_requested == 'true' || steps.bump_plan.outputs.publish_cli == 'true' || steps.bump_plan.outputs.publish_stack == 'true' || steps.bump_plan.outputs.publish_server == 'true') }}
+      npm_publish_cli_needed: ${{ inputs.environment == 'dev' && 'true' || (steps.resolve_resume.outputs.npm_publish_cli_requested == 'true' || steps.bump_plan.outputs.publish_cli == 'true') }}
+      npm_publish_stack_needed: ${{ inputs.environment != 'dev' && (steps.resolve_resume.outputs.npm_publish_stack_requested == 'true' || steps.bump_plan.outputs.publish_stack == 'true') }}
+      npm_publish_server_needed: ${{ inputs.environment != 'dev' && (steps.resolve_resume.outputs.npm_publish_server_requested == 'true' || steps.bump_plan.outputs.publish_server == 'true') }}
       compatibility_analysis_required: ${{ steps.plan.outputs.compatibility_analysis_required }}
-      verification_risks_json: ${{ steps.resolve_resume.outputs.verification_risks_json || steps.plan.outputs.verification_risks_json }}
-      risk_cli_upgrade: ${{ steps.resolve_resume.outputs.verification_risks_json != '' && (fromJSON(steps.resolve_resume.outputs.verification_risks_json).cliUpgrade && 'true' || 'false') || steps.plan.outputs.risk_cli_upgrade }}
-      risk_session_continuity: ${{ steps.resolve_resume.outputs.verification_risks_json != '' && (fromJSON(steps.resolve_resume.outputs.verification_risks_json).sessionContinuity && 'true' || 'false') || steps.plan.outputs.risk_session_continuity }}
-      risk_relay_upgrade: ${{ steps.resolve_resume.outputs.verification_risks_json != '' && (fromJSON(steps.resolve_resume.outputs.verification_risks_json).relayUpgrade && 'true' || 'false') || steps.plan.outputs.risk_relay_upgrade }}
-      risk_mysql_contract: ${{ steps.plan.outputs.risk_mysql_contract }}
-      risk_platform_services: ${{ steps.plan.outputs.risk_platform_services }}
-      risk_trust_roots: ${{ steps.plan.outputs.risk_trust_roots }}
-      release_notes_github_markdown: ${{ steps.release_notes.outputs.github_markdown }}
-      release_notes_expo_message: ${{ steps.release_notes.outputs.expo_message }}
-      deploy_ui_needed: ${{ steps.deploy_plan.outputs.deploy_ui_needed }}
-      deploy_server_needed: ${{ steps.deploy_plan.outputs.deploy_server_needed }}
-      deploy_website_needed: ${{ steps.deploy_plan.outputs.deploy_website_needed }}
-      deploy_docs_needed: ${{ steps.deploy_plan.outputs.deploy_docs_needed }}
-      deploy_ui_requested: ${{ steps.resolve_resume.outputs.deploy_ui_requested == 'true' || (contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',ui,') && (steps.deploy_plan.outputs.deploy_ui_needed == 'true' || steps.bump_plan.outputs.bump_app != 'none' || fromJSON(steps.request.outputs.request_json).force_deploy == true || fromJSON(steps.request.outputs.request_json).ui_expo_action != 'none' || fromJSON(steps.request.outputs.request_json).desktop_mode != 'none')) }}
-      deploy_ui_resume_complete: ${{ steps.resolve_resume.outputs.deploy_ui_complete == 'true' && steps.resolve_resume.outputs.deploy_ui_web_requested == format('{0}', steps.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true') && steps.resolve_resume.outputs.deploy_ui_expo_action == fromJSON(steps.request.outputs.request_json).ui_expo_action && steps.resolve_resume.outputs.deploy_ui_desktop_mode == fromJSON(steps.request.outputs.request_json).desktop_mode }}
-      deploy_server_requested: ${{ steps.resolve_resume.outputs.deploy_server_requested == 'true' || (contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',server,') && (steps.deploy_plan.outputs.deploy_server_needed == 'true' || steps.bump_plan.outputs.bump_server != 'none' || fromJSON(steps.request.outputs.request_json).force_deploy == true)) }}
-      deploy_website_requested: ${{ steps.resolve_resume.outputs.deploy_website_requested == 'true' || (contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',website,') && (steps.deploy_plan.outputs.deploy_website_needed == 'true' || steps.bump_plan.outputs.bump_website != 'none' || fromJSON(steps.request.outputs.request_json).force_deploy == true)) }}
-      deploy_docs_requested: ${{ steps.resolve_resume.outputs.deploy_docs_requested == 'true' || (contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',docs,') && (steps.deploy_plan.outputs.deploy_docs_needed == 'true' || fromJSON(steps.request.outputs.request_json).force_deploy == true)) }}
-      deploy_ui_web: ${{ steps.resolve_resume.outputs.deploy_ui_web_requested == 'true' || format('{0}', steps.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true') == 'true' }}
+      verification_risks_json: ${{ steps.resolve_resume.outputs.verification_risks_json || steps.dev_risk.outputs.verification_risks_json || steps.plan.outputs.verification_risks_json }}
+      risk_cli_upgrade: ${{ steps.resolve_resume.outputs.verification_risks_json != '' && (fromJSON(steps.resolve_resume.outputs.verification_risks_json).cliUpgrade && 'true' || 'false') || steps.dev_risk.outputs.risk_cli_upgrade || steps.plan.outputs.risk_cli_upgrade }}
+      risk_session_continuity: ${{ steps.resolve_resume.outputs.verification_risks_json != '' && (fromJSON(steps.resolve_resume.outputs.verification_risks_json).sessionContinuity && 'true' || 'false') || steps.dev_risk.outputs.risk_session_continuity || steps.plan.outputs.risk_session_continuity }}
+      risk_relay_upgrade: ${{ steps.resolve_resume.outputs.verification_risks_json != '' && (fromJSON(steps.resolve_resume.outputs.verification_risks_json).relayUpgrade && 'true' || 'false') || steps.dev_risk.outputs.risk_relay_upgrade || steps.plan.outputs.risk_relay_upgrade }}
+      risk_mysql_contract: ${{ inputs.environment != 'dev' && (steps.plan.outputs.risk_mysql_contract) }}
+      risk_platform_services: ${{ inputs.environment != 'dev' && (steps.plan.outputs.risk_platform_services) }}
+      risk_trust_roots: ${{ inputs.environment != 'dev' && (steps.plan.outputs.risk_trust_roots) }}
+      release_notes_github_markdown: ${{ inputs.environment == 'dev' && fromJSON(steps.request.outputs.request_json).release_message || steps.release_notes.outputs.github_markdown }}
+      release_notes_expo_message: ${{ inputs.environment == 'dev' && fromJSON(steps.request.outputs.request_json).release_message || steps.release_notes.outputs.expo_message }}
+      deploy_ui_needed: ${{ inputs.environment != 'dev' && (steps.deploy_plan.outputs.deploy_ui_needed) }}
+      deploy_server_needed: ${{ inputs.environment != 'dev' && (steps.deploy_plan.outputs.deploy_server_needed) }}
+      deploy_website_needed: ${{ inputs.environment != 'dev' && (steps.deploy_plan.outputs.deploy_website_needed) }}
+      deploy_docs_needed: ${{ inputs.environment != 'dev' && (steps.deploy_plan.outputs.deploy_docs_needed) }}
+      deploy_ui_requested: ${{ inputs.environment != 'dev' && (steps.resolve_resume.outputs.deploy_ui_requested == 'true' || (contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',ui,') && (steps.deploy_plan.outputs.deploy_ui_needed == 'true' || steps.bump_plan.outputs.bump_app != 'none' || fromJSON(steps.request.outputs.request_json).force_deploy == true || fromJSON(steps.request.outputs.request_json).ui_expo_action != 'none' || fromJSON(steps.request.outputs.request_json).desktop_mode != 'none'))) }}
+      deploy_ui_resume_complete: ${{ inputs.environment != 'dev' && (steps.resolve_resume.outputs.deploy_ui_complete == 'true' && steps.resolve_resume.outputs.deploy_ui_web_requested == format('{0}', steps.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true') && steps.resolve_resume.outputs.deploy_ui_expo_action == fromJSON(steps.request.outputs.request_json).ui_expo_action && steps.resolve_resume.outputs.deploy_ui_desktop_mode == fromJSON(steps.request.outputs.request_json).desktop_mode) }}
+      deploy_server_requested: ${{ inputs.environment != 'dev' && (steps.resolve_resume.outputs.deploy_server_requested == 'true' || (contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',server,') && (steps.deploy_plan.outputs.deploy_server_needed == 'true' || steps.bump_plan.outputs.bump_server != 'none' || fromJSON(steps.request.outputs.request_json).force_deploy == true))) }}
+      deploy_website_requested: ${{ inputs.environment != 'dev' && (steps.resolve_resume.outputs.deploy_website_requested == 'true' || (contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',website,') && (steps.deploy_plan.outputs.deploy_website_needed == 'true' || steps.bump_plan.outputs.bump_website != 'none' || fromJSON(steps.request.outputs.request_json).force_deploy == true))) }}
+      deploy_docs_requested: ${{ inputs.environment != 'dev' && (steps.resolve_resume.outputs.deploy_docs_requested == 'true' || (contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',docs,') && (steps.deploy_plan.outputs.deploy_docs_needed == 'true' || fromJSON(steps.request.outputs.request_json).force_deploy == true))) }}
+      deploy_ui_web: ${{ inputs.environment != 'dev' && (steps.resolve_resume.outputs.deploy_ui_web_requested == 'true' || format('{0}', steps.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true') == 'true') }}
       deploy_ui_expo_action: ${{ steps.resolve_resume.outputs.deploy_ui_expo_action != 'none' && steps.resolve_resume.outputs.deploy_ui_expo_action || fromJSON(steps.request.outputs.request_json).ui_expo_action }}
       deploy_ui_desktop_mode: ${{ (steps.resolve_resume.outputs.deploy_ui_desktop_mode == 'build_and_publish' || fromJSON(steps.request.outputs.request_json).desktop_mode == 'build_and_publish') && 'build_and_publish' || (steps.resolve_resume.outputs.deploy_ui_desktop_mode == 'build_only' || fromJSON(steps.request.outputs.request_json).desktop_mode == 'build_only') && 'build_only' || 'none' }}
     steps:
@@ -144,10 +151,25 @@ jobs:
         run: |
           node --input-type=module -e '
             import { appendFileSync } from "node:fs";
+            import { resolveNormalReleaseProfile } from "./scripts/pipeline/release-validation/resolve-profile.mjs";
             const request = JSON.parse(process.env.REQUEST_JSON);
             const admitted = JSON.parse(process.env.ADMISSION_JSON);
             const environment = process.env.RELEASE_ENVIRONMENT;
-            const result = {
+            const devProfile = environment === "dev" ? resolveNormalReleaseProfile("integrated") : undefined;
+            const result = environment === "dev" ? {
+              ...admitted,
+              environment,
+              source_ref: "dev",
+              source_branch: "dev",
+              authorized_promotion_source_sha: admitted.source_sha,
+              validation_profile: devProfile.profile,
+              checks_profile: devProfile.checksProfile,
+              resume_run_id: request.resume_run_id || "",
+              deploy_targets: "",
+              ui_expo_action: "none",
+              desktop_mode: "none",
+              force_deploy: false,
+            } : {
               ...request,
               ...admitted,
               environment,
@@ -161,58 +183,13 @@ jobs:
             };
             appendFileSync(process.env.GITHUB_OUTPUT, `request_json=${JSON.stringify(result)}\n`);
           '
-      - name: Resolve public profile
-        id: profile
-        env:
-          VALIDATION_PROFILE: ${{ fromJSON(steps.request.outputs.request_json).validation_profile }}
-        run: |
-          set -euo pipefail
-          node scripts/pipeline/release-validation/resolve-profile.mjs "$VALIDATION_PROFILE"
-      - name: Validate release dispatch
-        id: dispatch
-        env:
-          AUTHORIZED_PROMOTION_SOURCE_SHA: ${{ fromJSON(steps.request.outputs.request_json).authorized_promotion_source_sha }}
-          RESUME_RUN_ID: ${{ fromJSON(steps.request.outputs.request_json).resume_run_id }}
-          HMAINT_OPERATION_ID: ${{ fromJSON(steps.request.outputs.request_json).hmaint_operation_id }}
-          HMAINT_ATTEMPT_ID: ${{ fromJSON(steps.request.outputs.request_json).hmaint_attempt_id }}
-          RELEASE_DISPATCH_ADMITTED: "true"
-          VALIDATION_PROFILE: ${{ fromJSON(steps.request.outputs.request_json).validation_profile }}
-          HOTFIX_BASE_REF: ${{ fromJSON(steps.request.outputs.request_json).hotfix_base_ref }}
-          PLANNING_BASE_SHA: ${{ fromJSON(steps.request.outputs.request_json).planning_base_sha }}
-          RELEASE_NOTES_ID: ${{ fromJSON(steps.request.outputs.request_json).release_notes_id }}
-          CONFIRM: ${{ fromJSON(steps.request.outputs.request_json).confirm }}
-          DEPLOY_TARGETS: ${{ fromJSON(steps.request.outputs.request_json).deploy_targets }}
-          UI_EXPO_ACTION: ${{ fromJSON(steps.request.outputs.request_json).ui_expo_action }}
-          DESKTOP_MODE: ${{ fromJSON(steps.request.outputs.request_json).desktop_mode }}
-          ENVIRONMENT: ${{ fromJSON(steps.request.outputs.request_json).environment }}
-          DRY_RUN: ${{ fromJSON(steps.request.outputs.request_json).dry_run }}
-          WAIVE_CI: ${{ fromJSON(steps.request.outputs.request_json).waive_ci }}
-          INCLUDE_VALIDATION_SUITES: ${{ fromJSON(steps.request.outputs.request_json).include_validation_suites }}
-          WAIVE_VALIDATION_SUITES: ${{ fromJSON(steps.request.outputs.request_json).waive_validation_suites }}
-          OVERRIDE_REASON: ${{ fromJSON(steps.request.outputs.request_json).override_reason }}
-        run: |
-          set -euo pipefail
-          node scripts/pipeline/release/validate-release-dispatch.mjs
-      - name: Record explicit maintainer overrides
-        if: ${{ fromJSON(steps.request.outputs.request_json).waive_ci == true || fromJSON(steps.request.outputs.request_json).waive_validation_suites != '' }}
-        env:
-          WAIVE_CI: ${{ fromJSON(steps.request.outputs.request_json).waive_ci }}
-          WAIVE_VALIDATION_SUITES: ${{ fromJSON(steps.request.outputs.request_json).waive_validation_suites }}
-          OVERRIDE_REASON: ${{ fromJSON(steps.request.outputs.request_json).override_reason }}
-        run: |
-          {
-            echo '### Maintainer release overrides'
-            if [ "$WAIVE_CI" = "true" ]; then echo '- Exact-SHA CI evidence: **WAIVED**'; fi
-            if [ -n "$WAIVE_VALIDATION_SUITES" ]; then echo "- Validation suites: **WAIVED** ($WAIVE_VALIDATION_SUITES)"; fi
-            echo "- Reason: $OVERRIDE_REASON"
-          } >> "$GITHUB_STEP_SUMMARY"
       - name: Resolve resumable release candidates
         id: resolve_resume
         uses: ./.github/actions/resolve-release-resume
         with:
           origin_run_id: ${{ fromJSON(steps.request.outputs.request_json).resume_run_id }}
           expected_workflow: .github/workflows/release.yml
-          expected_channel: ${{ fromJSON(steps.request.outputs.request_json).environment == 'production' && 'production' || 'preview' }}
+          expected_channel: ${{ inputs.environment }}
           expected_source_sha: ${{ fromJSON(steps.request.outputs.request_json).authorized_promotion_source_sha }}
           expected_operation_id: ${{ fromJSON(steps.request.outputs.request_json).hmaint_operation_id }}
           status_artifact_name: ""
@@ -237,14 +214,38 @@ jobs:
             echo "Checked out source did not match the preflight-bound release SHA." >&2
             exit 1
           fi
+      - name: Resolve dev risk since the last fully promoted source
+        if: ${{ inputs.environment == 'dev' && steps.resolve_resume.outputs.verification_risks_json == '' }}
+        id: dev_risk
+        working-directory: release-source
+        env:
+          CANDIDATE_SOURCE_SHA: ${{ steps.planning_source.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          git fetch --force --no-tags origin 'refs/tags/ui-web-dev:refs/tags/ui-web-dev' 2>/dev/null || true
+          if base="$(git rev-parse 'ui-web-dev^{commit}' 2>/dev/null)"; then
+            :
+          else
+            base="$(git rev-list --max-parents=0 HEAD | tail -n 1)"
+          fi
+          node ../scripts/pipeline/release/analyze-release-change.mjs \
+            --base "$base" \
+            --head "$CANDIDATE_SOURCE_SHA" \
+            --profile integrated \
+            --has-cli-candidate true \
+            --has-server-candidate true \
+            --has-published-relay-predecessor false \
+            --repository-root "$PWD" \
+            --github-output "$GITHUB_OUTPUT"
       - name: Compute changed components (current target..authorized source)
+        if: ${{ inputs.environment != 'dev' }}
         id: plan
         working-directory: release-source
         env:
           VALIDATION_PROFILE: ${{ fromJSON(steps.request.outputs.request_json).validation_profile }}
-          PLAN_SOURCE_REF: ${{ steps.dispatch.outputs.source_ref }}
-          PLAN_BASE_REF: ${{ steps.dispatch.outputs.base_ref }}
-          PLAN_BASE_SHA: ${{ steps.dispatch.outputs.base_sha }}
+          PLAN_SOURCE_REF: ${{ fromJSON(steps.request.outputs.request_json).source_ref }}
+          PLAN_BASE_REF: ${{ fromJSON(steps.request.outputs.request_json).base_ref }}
+          PLAN_BASE_SHA: ${{ fromJSON(steps.request.outputs.request_json).base_sha }}
         run: |
           set -euo pipefail
 
@@ -259,6 +260,7 @@ jobs:
             --head "$source_sha" \
             --out "$GITHUB_OUTPUT"
       - name: Compute versioned component changes (latest release tags..release head)
+        if: ${{ inputs.environment != 'dev' }}
         id: versioned_plan
         working-directory: release-source
         env:
@@ -276,6 +278,7 @@ jobs:
             --head "$plan_head_sha" \
             --out "$GITHUB_OUTPUT"
       - name: Release plan summary
+        if: ${{ inputs.environment != 'dev' }}
         env:
           APP_BASELINE_TAG: ${{ steps.versioned_plan.outputs.app_baseline_tag || 'none' }}
           CHANGED_CLI: ${{ steps.plan.outputs.changed_cli }}
@@ -285,7 +288,7 @@ jobs:
           CHANGED_STACK: ${{ steps.plan.outputs.changed_stack }}
           CHANGED_UI: ${{ steps.plan.outputs.changed_ui }}
           CHANGED_WEBSITE: ${{ steps.plan.outputs.changed_website }}
-          CHECKS_PROFILE: ${{ steps.profile.outputs.checks_profile }}
+          CHECKS_PROFILE: ${{ fromJSON(steps.request.outputs.request_json).checks_profile }}
           CLI_BASELINE_TAG: ${{ steps.versioned_plan.outputs.cli_baseline_tag || 'none' }}
           COMMIT_COUNT: ${{ steps.plan.outputs.commit_count }}
           CONFIRM: ${{ fromJSON(steps.request.outputs.request_json).confirm }}
@@ -334,6 +337,7 @@ jobs:
             echo "- server: \`$VERSIONED_SERVER_CHANGED\` (baseline=\`$SERVER_BASELINE_TAG\`)"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Resolve publish + bump plan
+        if: ${{ inputs.environment != 'dev' }}
         id: bump_plan
         working-directory: release-source
         env:
@@ -389,6 +393,7 @@ jobs:
             --resume-server-version "${RESUME_SERVER_VERSION}" \
             --github-output "$GITHUB_OUTPUT"
       - name: Resolve immutable UI-web candidate
+        if: ${{ inputs.environment != 'dev' }}
         id: ui_web_candidate
         working-directory: release-source
         env:
@@ -405,6 +410,7 @@ jobs:
             --resume-version "$RESUME_VERSION" \
             --github-output "$GITHUB_OUTPUT"
       - name: Project approved release notes from exact candidate
+        if: ${{ inputs.environment != 'dev' }}
         id: release_notes
         env:
           RELEASE_NOTES_ID: ${{ fromJSON(steps.request.outputs.request_json).release_notes_id }}
@@ -452,6 +458,7 @@ jobs:
               }
             '
       - name: Compute deploy plan (deploy/<env>/* behind release source?)
+        if: ${{ inputs.environment != 'dev' }}
         id: deploy_plan
         working-directory: release-source
         env:
@@ -474,7 +481,7 @@ jobs:
             --deploy-docs "${DEPLOY_DOCS}" \
             --github-output "$GITHUB_OUTPUT"
       - name: Admit reconstructable resumed UI publication intent
-        if: ${{ steps.resolve_resume.outputs.deploy_ui_requested == 'true' }}
+        if: ${{ inputs.environment != 'dev' && steps.resolve_resume.outputs.deploy_ui_requested == 'true' }}
         env:
           CURRENT_EXPO_ACTION: ${{ fromJSON(steps.request.outputs.request_json).ui_expo_action }}
           RESUME_EXPO_ACTION: ${{ steps.resolve_resume.outputs.deploy_ui_expo_action }}

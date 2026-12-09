@@ -143,7 +143,9 @@ export async function handleAuthLogin(args: string[]): Promise<void> {
     const result = await authAndSetupMachineIfNeeded({ callerIntent });
     console.log(ok('Signed in'));
     console.log(definitionList([{ label: 'Machine ID', value: result.machineId }], { indent: '  ' }));
-    const backgroundServiceReady = await reconcileDefaultFollowingBackgroundServicesAfterAuthentication();
+    const backgroundServiceReady = await reconcileDefaultFollowingBackgroundServicesAfterAuthentication({
+      suggestServiceInstallWhenMissing: callerIntent === 'standalone',
+    });
     if (!backgroundServiceReady && callerIntent === 'setup-managed') {
       process.exitCode = 1;
     }

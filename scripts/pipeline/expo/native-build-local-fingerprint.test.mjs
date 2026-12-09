@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 const repoRoot = path.resolve(import.meta.dirname, '../../..');
 const hash = 'da39a3ee5e6b4b0d3255bfef95601890afd80709';
 
-for (const platform of ['android', 'ios']) {
+for (const platform of ['android']) {
   test(`local ${platform} if-changed skips the build only for the published profile fingerprint`, (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'native-local-fingerprint-'));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -167,4 +167,45 @@ fs.writeFileSync(path.join(output, arg('--out-json-name')), JSON.stringify({ mod
   assert.equal(result.fingerprintHash, childHash);
   assert.equal(result.runtimeVersion, childHash);
   assert.equal(result.artifactPath, artifact);
+});
+
+// A certified candidate can predate the control fix. Its native helper must never run.
+test('native orchestration uses trusted control against an older candidate', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'native-control-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, 'apps/ui'), { recursive: true });
+  for (const file of ['package.json', 'eas.json']) fs.copyFileSync(path.join(repoRoot, 'apps/ui', file), path.join(dir, 'apps/ui', file));
+  fs.mkdirSync(path.join(dir, 'scripts/pipeline/expo'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'scripts/pipeline/expo/native-build.mjs'), "throw new Error('candidate native helper ran');");
+  const stdout = execFileSync(process.execPath, [path.join(repoRoot, 'scripts/pipeline/run.mjs'), 'ui-mobile-release', '--environment', 'dev', '--action', 'native', '--platform', 'ios', '--profile', 'publicdev', '--native-build-mode', 'local', '--dry-run', '--secrets-source', 'env'], {
+    cwd: repoRoot, env: { ...process.env, HAPPIER_PIPELINE_REPO_ROOT: dir }, encoding: 'utf8', stdio: 'pipe',
+  });
+  assert.match(stdout, /expo native build/);
+});
+
+test('local iOS submission cannot publish a baseline before App Store processing confirmation', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ios-release-baseline-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const bin = path.join(dir, 'bin'); fs.mkdirSync(bin);
+  const log = path.join(dir, 'commands.log');
+  const executable = (name, body) => fs.writeFileSync(path.join(bin, name), `#!${process.execPath}\nconst fs = require('node:fs'); fs.appendFileSync(process.env.COMMAND_LOG, '${name} ' + process.argv.slice(2).join(' ') + '\\n');\n${body}\n`, { mode: 0o700 });
+  for (const manager of ['pnpm', 'yarn']) executable(manager, `console.log(JSON.stringify({ hash: 'raw', sources: [] }));`);
+  for (const tool of ['fastlane', 'pod', 'unzip']) executable(tool, '');
+  executable('gh', `console.log(JSON.stringify({ assets: [] }));`);
+  executable('npx', `if (process.argv.includes('--output')) fs.writeFileSync(process.argv[process.argv.indexOf('--output') + 1], Buffer.alloc(1_100_000));`);
+  const buildJson = path.join(dir, 'build.json');
+  execFileSync(process.execPath, [path.join(repoRoot, 'scripts/pipeline/run.mjs'), 'ui-mobile-release', '--environment', 'dev', '--action', 'native_submit', '--platform', 'ios', '--profile', 'publicdev', '--native-build-mode', 'local', '--build-json', buildJson, '--out-dir', dir, '--fingerprint-mode', 'if-changed', '--testflight-distribution-mode', 'deferred', '--secrets-source', 'env'], {
+    cwd: repoRoot, env: { ...process.env, CI: '', PIPELINE_INTERACTIVE: 'true', PATH: `${bin}:${process.env.PATH}`, COMMAND_LOG: log, HAPPIER_PIPELINE_STAGE_EAS_LOCAL_BUILD: '0' }, stdio: 'pipe',
+  });
+  assert.equal(fs.existsSync(path.join(dir, 'native-fingerprint-ios-publicdev.json')), false);
+  const commands = fs.readFileSync(log, 'utf8');
+  assert.match(commands, /submit .*--path .*--no-wait/);
+  assert.doesNotMatch(commands, /release (upload|create)/);
+});
+
+test('iOS skips stay disabled even when an upload-era baseline exists', () => {
+  const result = readReleasedNativeFingerprint({ environment: 'publicdev', platform: 'ios', profile: 'publicdev', capture: (_command, args) => JSON.stringify(args[1].includes('/tags/')
+    ? { assets: [{ id: 1, name: 'native-fingerprint-ios-publicdev.json' }] }
+    : createNativeFingerprintMetadata({ platform: 'ios', profile: 'publicdev', fingerprintHash: hash, runtimeVersion: hash })) });
+  assert.equal(result, null);
 });

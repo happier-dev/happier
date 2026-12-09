@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
@@ -126,7 +127,7 @@ test('preview and stable releases advance a pre-promotion issue snapshot only af
   assert.equal(snapshot['continue-on-error'], true);
   assert.ok(!(workflow.jobs.plan.needs ?? []).includes('snapshot_release_issues'));
 
-  assert.deepEqual(advance.needs, ['snapshot_release_issues', 'release_verify', 'release_status']);
+  for (const dependency of ['snapshot_release_issues', 'release_verify', 'release_status']) assert.ok(advance.needs.includes(dependency), dependency);
   assert.equal(advance['continue-on-error'], true);
   assert.equal(advance.permissions.issues, 'write');
   assert.match(String(advance.if), /needs\.release_verify\.result == 'success'/);
@@ -142,7 +143,8 @@ test('preview and stable releases advance a pre-promotion issue snapshot only af
   assert.match(JSON.stringify(advance.steps), /stage:source/);
   assert.match(JSON.stringify(advance.steps), /stage:dev/);
   assert.match(JSON.stringify(advance.steps), /stage:preview/);
-  assert.match(JSON.stringify(advance.steps), /inputs\.environment == 'production' && 'stage:stable' \|\| 'stage:preview'/);
+  const toStage = advance.steps.find(step => step.env?.TO_STAGE).env.TO_STAGE;
+  for (const [environment, stage] of [['production', 'stage:stable'], ['preview', 'stage:preview'], ['dev', 'stage:dev']]) assert.equal(evaluate(toStage, { environment }, {}), stage);
 });
 
 test('release workflow binds admitted notes and source before products and moves the channel last', async () => {
@@ -182,18 +184,20 @@ test('release workflow derives validation, notes, and terminal status from the e
   const releaseStatus = raw.slice(raw.indexOf('\n  release_status:'), raw.indexOf('\n  sync_dev:'));
 
   const plan = await loadPlan();
-  const profile = plan.steps.find((step) => step.id === 'profile');
-  assert.equal(plan.outputs.validation_profile, '${{ steps.profile.outputs.profile }}');
-  assert.equal(plan.outputs.checks_profile, '${{ steps.profile.outputs.checks_profile }}');
-  assert.equal(profile.env.VALIDATION_PROFILE, '${{ fromJSON(steps.request.outputs.request_json).validation_profile }}');
-  assert.match(profile.run, /release-validation\/resolve-profile\.mjs/);
+  assert.equal(plan.steps.find((step) => step.id === 'profile'), undefined, 'the channel consumes the admitted standard profile');
+  const steps = {
+    request: { outputs: { request_json: JSON.stringify({ validation_profile: 'hotfix', checks_profile: 'full' }) } },
+    release_notes: { outputs: { github_markdown: 'Approved exact-source notes.', expo_message: 'Approved exact-source Expo notes.' } },
+  };
+  assert.equal(evaluate(plan.outputs.validation_profile, { environment: 'production' }, {}, {}, steps), 'hotfix');
+  assert.equal(evaluate(plan.outputs.checks_profile, { environment: 'production' }, {}, {}, steps), 'full');
   assert.doesNotMatch(raw, /inputs\.checks_profile/);
   const checkout = plan.steps.find((step) => step.with?.path === 'release-source');
   assert.equal(checkout.with.ref, '${{ fromJSON(steps.request.outputs.request_json).authorized_promotion_source_sha }}');
   const notes = plan.steps.find((step) => step.id === 'release_notes');
   assert.match(notes.run, /project-release-notes\.mjs/);
-  assert.equal(plan.outputs.release_notes_github_markdown, '${{ steps.release_notes.outputs.github_markdown }}');
-  assert.equal(plan.outputs.release_notes_expo_message, '${{ steps.release_notes.outputs.expo_message }}');
+  assert.equal(evaluate(plan.outputs.release_notes_github_markdown, { environment: 'production' }, {}, {}, steps), steps.release_notes.outputs.github_markdown);
+  assert.equal(evaluate(plan.outputs.release_notes_expo_message, { environment: 'production' }, {}, {}, steps), steps.release_notes.outputs.expo_message);
   assert.match(candidateVerification, /validation_profile:\s*\$\{\{\s*fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.validation_profile\s*\}\}/);
   assert.doesNotMatch(raw, /release_verify:[\s\S]*?fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.checks_profile == 'full'/);
   assert.doesNotMatch(candidateVerification, /run_(?:installers_smoke|binary_smoke|cli_update_continuity|daemon_continuity|session_continuity):/);
