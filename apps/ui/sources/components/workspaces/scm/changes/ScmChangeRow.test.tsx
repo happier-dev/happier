@@ -91,10 +91,12 @@ describe('ScmChangeRow', () => {
   it('does not present incomplete statistics as exact zeros', async () => {
     const { ScmChangeRow } = await import('./ScmChangeRow');
     const screen = await renderScreen(<ScmChangeRow theme={createScmChangeRowTheme()} onPress={() => {}} file={{ fileName: 'large.txt', filePath: '', fullPath: 'large.txt', status: 'untracked', isIncluded: false, linesAdded: 0, linesRemoved: 0, isComplete: false }} />);
-    const text = JSON.stringify(screen.tree.toJSON());
+    const text = screen.getTextContent();
     expect(text).not.toContain('+0');
     expect(text).not.toContain('-0');
-    expect(text).toContain('common.unavailable');
+    expect(text).not.toContain('−0');
+    expect(screen.findAll(node => typeof node.type === 'string' &&
+      node.props.accessibilityLabel === 'common.unavailable')).toHaveLength(1);
   });
   it.each([
     { fileName: 'manual.pdf', density: 'compact' as const },

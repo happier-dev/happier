@@ -240,10 +240,9 @@ describe('CodeLineRow', () => {
             rowPressable.props.onHoverIn();
         });
 
-        const closeCommentButton = findTestInstanceByTypeWithProps(screen.tree, 'Pressable' as any, {
-            accessibilityRole: 'button',
-            accessibilityLabel: 'Close comment',
-        });
+        const closeCommentButton = screen.findAll(node => typeof node.type === 'string' &&
+            node.props.role === 'button' &&
+            node.props.accessibilityLabel === 'Close comment')[0];
         expect(closeCommentButton).toBeTruthy();
     });
 
@@ -281,10 +280,8 @@ describe('CodeLineRow', () => {
             alignItems: 'center',
         });
 
-        const buttons = findTestInstanceByTypeWithProps(screen.tree, 'Pressable' as any, {
-            accessibilityRole: 'button',
-            testID: 'review-comment-line-affordance',
-        });
+        const buttons = screen.findAllHostsByTestId('review-comment-line-affordance')
+            .find(node => node.props.role === 'button');
         expect(buttons).toBeTruthy();
 
         const stopPropagation = vi.fn();
