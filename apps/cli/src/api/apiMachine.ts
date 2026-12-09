@@ -1842,7 +1842,7 @@ export class ApiMachineClient {
             void (async () => {
                 const authority = await captureRecipientPreparationAuthority(signal);
                 if (!authority || !await authority.isCurrent()) return;
-                const homeId = await resolveServerProfileHomeIdentityId(machineRuntimeServerId);
+                const homeId = this.lifecycleDependencies.resolveCurrentServerIdentityId?.();
                 if (!homeId || !await authority.isCurrent()) return;
                 const { readCurrentMachineInstallation } = await import('@/daemon/identity/currentMachineInstallation');
                 const { upgradeOwnMachineContentRoot } =

@@ -15,6 +15,10 @@ import {
 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
 import type { z } from 'zod/mini';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+
+const { io } = vi.hoisted(() => ({ io: vi.fn() }));
+vi.mock('socket.io-client', () => ({ io }));
 
 const accountId = 'account-incumbent';
 const homeId = 'srv_predecessor';
@@ -72,9 +76,18 @@ it('does not probe the absent upgrade route when activation is off', async () =>
     });
 });
 
-it('authenticates the retained recovery key and readies the same 0.2 installation', async () => {
+it('acknowledges the retained 0.2 installation on the bound Home with a URL-only saved profile', async () => {
     vi.doMock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({ pqcWriterActivationEnabled: true }));
     await withPredecessorInstallation(async ({ scope, secret, incumbent, identity, readStoredCredentials }) => {
+        const { readSettings, writeSettings } = await import('@/persistence');
+        const { resolveServerProfileHomeIdentityId } = await import('@/server/serverProfiles');
+        const { updateMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+        const settings = await readSettings();
+        await writeSettings({ ...settings, servers: { ...settings.servers,
+            [scope.serverId]: { id: scope.serverId, name: 'Released Home', serverUrl, webappUrl: serverUrl, createdAt: 1, updatedAt: 1 },
+        } });
+        await updateMachineRegistration(current => ({ ...current, machineId, accountId }));
+        await expect(resolveServerProfileHomeIdentityId(scope.serverId)).resolves.toBeNull();
         const accountKey = deriveEd25519KeyPair(secret);
         const facts = { accountId, homeId, ed25519Pk: encodeBase64(accountKey.publicKey, 'base64url'),
             predecessorInstallations: [computeAccountPqEnrollmentPredecessorInstallationId(machineId, incumbent.publicKey)] };
@@ -130,7 +143,7 @@ it('authenticates the retained recovery key and readies the same 0.2 installatio
             if (url.endsWith('/content-root-upgrade')) {
                 const operation = MachineContentRootUpgradeOperationV1Schema.parse(body);
                 if (operation.op !== 'acknowledge' || !('ack' in operation)) throw new Error('Expected direct ACK');
-                expect(operation.request.request.signInId).toBe(row.signInId);
+                expect(operation.request.request).toMatchObject({ homeId, machineId, signInId: row.signInId });
                 expect(operation.ack).toMatchObject({ source: 'local-recovery', accountXWingPk: binding.xWingDraft11Pk });
                 expect(verifyMachineContentRootRequestV1(operation.request, incumbent.publicKey)).toBe(true);
                 const message = createMachineContentRootDirectAcknowledgementInputV1(operation.ack);
@@ -142,9 +155,22 @@ it('authenticates the retained recovery key and readies the same 0.2 installatio
             }
             throw new Error(`Unexpected POST ${url}`);
         });
-        const { upgradeOwnMachineContentRoot } = await import('./upgradeMachineContentRoot');
-        await upgradeOwnMachineContentRoot(scope);
-        expect(row).toMatchObject({ id: machineId, signInId: signedSignIn, ready: true });
-        expect(await readStoredCredentials()).toMatchObject({ token: token(signedSignIn), encryption: { type: 'legacy', secret } });
+        const { ApiMachineClient } = await import('@/api/apiMachine');
+        const machine = { id: machineId, encryptionMode: 'e2ee' as const, metadata: null, metadataVersion: 0,
+            daemonState: null, daemonStateVersion: 0, encryptionKey: secret, encryptionVariant: 'legacy' as const };
+        bindApiSessionSocketMock(io, createApiSessionSocketStub());
+        const client = new ApiMachineClient(scope.credentials.token, machine, undefined, {
+            loadMachine: async () => machine,
+            resolveCurrentServerIdentityId: () => homeId,
+        });
+        try {
+            client['wakeMachineContentRootUpgrades']('reconnect', scope.signal);
+            await vi.waitFor(() => expect(row, 'retained Machine ACK').toMatchObject({
+                id: machineId, signInId: signedSignIn, ready: true,
+            }), { timeout: 3_000 });
+            expect(await readStoredCredentials()).toMatchObject({ token: token(signedSignIn), encryption: { type: 'legacy', secret } });
+        } finally {
+            await client.shutdown();
+        }
     });
-});
+}, 90_000);
