@@ -410,12 +410,19 @@ describe("Team credential resource routes (SQLite integration)", () => {
 
     it.each(['oauth', 'token'] as const)('refuses direct Team sharing for a Vercel Gateway purpose using %s', async (authenticationModeId) => {
         const owner = await createAccount();
-        const outsider = await createAccount();
+        const member = await createAccount();
+        const admin = await createAccount();
         const team = await db.team.create({ data: { name: 'Brokered model purpose' } });
         await db.teamMembership.createMany({ data: [
             { teamId: team.id, accountId: owner.id, role: 'owner' },
-            { teamId: team.id, accountId: outsider.id, role: 'member' },
+            { teamId: team.id, accountId: member.id, role: 'member' },
+            { teamId: team.id, accountId: admin.id, role: 'admin' },
         ] });
+        const broker = await db.machine.create({ data: {
+            id: `gateway-broker-${owner.id}`, accountId: owner.id, metadata: '{}', kind: 'persistent',
+            operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
         const service = { pluginId: 'happier.machine.vercel', localId: 'vercel-account' };
         const account = { service, accountId: 'granted-team' };
         const created = await mutateQualifiedConnectedServiceCredential({
@@ -442,7 +449,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
         const resourceId = `brokered-purpose-${owner.id}`;
         const draft = { teamId: team.id, resourceId, displayName: plainPrivateLabel('Gateway models'), source: qualified,
             deliveryPolicy: { preferredAllowedModes: ['brokered'] }, sessionUsePolicy: 'personal_allowed',
-            brokerPlacement: null, requestPolicy: null, allMembersAllowedRoutes: ['brokered'],
+            brokerPlacement: { kind: 'machine', machineId: broker.id }, requestPolicy: null, allMembersAllowedRoutes: ['brokered'],
             groupGrants: [], memberGrants: [], usageLimits: [] };
         for (const preferredAllowedModes of [['direct'], ['brokered', 'direct']]) {
             const refused = await post('/v1/teams/credential-resources/create', owner.id, {
@@ -451,7 +458,10 @@ describe("Team credential resource routes (SQLite integration)", () => {
             expect.soft(refused.statusCode, refused.body).toBe(400);
             expect.soft(refused.json()).toEqual({ error: 'disclosure_not_allowed' });
         }
-        const foreign = await post('/v1/teams/credential-resources/create', outsider.id, draft);
+        const unauthorized = await post('/v1/teams/credential-resources/create', member.id, draft);
+        expect.soft(unauthorized.statusCode, unauthorized.body).toBe(403);
+        expect.soft(unauthorized.json()).toEqual({ error: 'forbidden' });
+        const foreign = await post('/v1/teams/credential-resources/create', admin.id, draft);
         expect.soft(foreign.json(), foreign.body).toEqual({ error: 'source_replaced_or_missing' });
 
         const brokered = await post('/v1/teams/credential-resources/create', owner.id, draft);
