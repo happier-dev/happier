@@ -217,7 +217,8 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
             if (!config.ok || !config.config) return reply.code(503).send({ error: "provider_unavailable" });
             plansConfig = config.config;
             const selected = resolveCheckoutProduct(config.config, product);
-            ({ productId, minimumMinor, isPlan } = selected);
+            ({ productId, isPlan } = selected);
+            if ('minimumMinor' in selected) minimumMinor = selected.minimumMinor;
             if ('price' in selected) price = selected.price;
         }
         if (!productId) return reply.code(404).send({ error: "checkout_unavailable" });
