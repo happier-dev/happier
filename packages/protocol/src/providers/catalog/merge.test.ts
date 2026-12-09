@@ -252,6 +252,29 @@ describe('provider catalog merge', () => {
     });
   });
 
+  it('fills only absent reasoning evidence on augmented static models from their exact live rows', () => {
+    const reasoning = {
+      capabilities: { reasoningControls: 'supported' as const },
+      modelOptions: [{ id: 'reasoning_effort', name: 'Thinking', type: 'select', currentValue: 'max',
+        options: [{ value: 'max', name: 'Max' }] }],
+    };
+    const rows = mergeProviderCatalogV1({
+      staticModels: [
+        { id: 'unclassified', name: 'Unclassified', capabilities: { toolRoundTrips: 'supported' } },
+        { id: 'unsupported', name: 'Explicitly unsupported', capabilities: { reasoningControls: 'unsupported' } },
+      ],
+      manualModels: [],
+      probeState: { snapshot: { observedAt: 20, stale: false,
+        models: [{ id: 'unclassified', ...reasoning }, { id: 'unsupported', ...reasoning }] }, staleProbeModels: [] },
+    }).rows;
+
+    expect(rows.map(({ descriptor }) => descriptor)).toEqual([
+      { id: 'unclassified', name: 'Unclassified', capabilities: { toolRoundTrips: 'supported', reasoningControls: 'supported' },
+        modelOptions: reasoning.modelOptions },
+      { id: 'unsupported', name: 'Explicitly unsupported', capabilities: { reasoningControls: 'unsupported' } },
+    ]);
+  });
+
   it('lets an authoritative probe snapshot own membership while exact static rows enrich presentation', () => {
     const merged = mergeProviderCatalogV1({
       staticModels: [

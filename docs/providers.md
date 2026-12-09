@@ -4183,7 +4183,9 @@ The merger fills absent reasoning facts with `reasoningControls: 'supported'`
 and the shared `reasoning_effort` option. Probe-reported reasoning facts and
 curated/static reasoning facts take precedence, including explicit unsupported
 or unknown controls. A model listed by a probe without reasoning facts can use
-the manual declaration. Without either source of evidence, reasoning controls
+the manual declaration. When a Provider augments a static catalog, an exact
+probed model can fill missing reasoning controls on its static entry while
+preserving other curated metadata. Without a source of evidence, reasoning controls
 remain unavailable. Effort controls appear only when the selected Agent can
 apply the selected model's declared tiers. Anthropic API compatibility alone
 does not enable Claude Code's Ultracode control.

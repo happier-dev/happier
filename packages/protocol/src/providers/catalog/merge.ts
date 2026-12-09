@@ -171,6 +171,15 @@ function authoritativeProbeDescriptor(
   };
 }
 
+function isReasoningOption(option: AgentModelOption): boolean {
+  return option.id === PROVIDER_REASONING_EFFORT_OPTION_ID
+    || option.overridesWhenOn?.optionIds.includes(PROVIDER_REASONING_EFFORT_OPTION_ID) === true;
+}
+
+function hasReasoningFacts(model: Pick<ProviderModelDescriptorV1, 'capabilities' | 'modelOptions'> | undefined): boolean {
+  return model?.capabilities?.reasoningControls !== undefined || model?.modelOptions?.some(isReasoningOption) === true;
+}
+
 export function mergeProviderCatalogV1(input: Readonly<{
   staticModels: readonly ProviderModelDescriptorV1[];
   manualModels: readonly ProviderManualModelV1[];
@@ -207,13 +216,12 @@ export function mergeProviderCatalogV1(input: Readonly<{
   const emit = (id: string, descriptor: ProviderModelDescriptorV1, confidence: ProviderMergedCatalogRowV1['confidence']) => {
     const manual = manualById.get(id);
     const probe = probeById.get(id);
-    if (manual?.reasoningEffortLevels) {
+    const manualEffort = manual?.reasoningEffortLevels;
+    const canFillMissingStaticEffort = confidence === 'verified_static' && hasReasoningFacts(probe) && !hasReasoningFacts(descriptor);
+    if (manualEffort || canFillMissingStaticEffort) {
       // Explicit source facts (including unsupported) outrank a user's declaration.
       // Dependent controls travel with their reasoning option, never with a losing source.
-      const isReasoningOption = (option: AgentModelOption) => option.id === PROVIDER_REASONING_EFFORT_OPTION_ID
-        || option.overridesWhenOn?.optionIds.includes(PROVIDER_REASONING_EFFORT_OPTION_ID) === true;
-      const source = [probe, staticById.get(id)].find(model => model
-        && (model.capabilities?.reasoningControls !== undefined || model.modelOptions?.some(isReasoningOption)));
+      const source = [probe, staticById.get(id)].find(hasReasoningFacts);
       const reasoningControls = source ? source.capabilities?.reasoningControls : 'supported';
       const { reasoningControls: _previous, ...otherCapabilities } = descriptor.capabilities ?? {};
       descriptor = {
@@ -222,7 +230,7 @@ export function mergeProviderCatalogV1(input: Readonly<{
         modelOptions: [
           ...(descriptor.modelOptions?.filter(option => !isReasoningOption(option)) ?? []),
           ...(source ? source.modelOptions?.filter(isReasoningOption) ?? []
-            : buildProviderReasoningModelOptions({ supportedLevels: manual.reasoningEffortLevels })),
+            : buildProviderReasoningModelOptions({ supportedLevels: manualEffort ?? [] })),
         ],
       };
     }

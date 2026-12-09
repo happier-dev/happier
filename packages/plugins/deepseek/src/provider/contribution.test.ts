@@ -30,6 +30,14 @@ describe('DEEPSEEK_PROVIDER_CONTRIBUTION', () => {
           })] }),
         { id: 'deepseek-new' },
       ]);
+      const { rows } = mergeProviderCatalogV1({ staticModels: catalog.staticModels, manualModels: [],
+        probeState: { snapshot: { models: inventory.models, observedAt: 20, stale: false }, staleProbeModels: [] } });
+      expect(rows.find(({ descriptor }) => descriptor.id === 'deepseek-flash')?.descriptor).toMatchObject({
+        name: 'DeepSeek V4.1 Flash', capabilities: { reasoningControls: 'supported' },
+        modelOptions: inventory.models[0]?.modelOptions,
+      });
+      expect(rows.find(({ descriptor }) => descriptor.id === 'deepseek-v4-pro')?.descriptor.inlineCompletion)
+        .toMatchObject({ operationId: 'native-fim', maxOutputTokens: 4096 });
     } finally { await kit.dispose(); }
   });
 
