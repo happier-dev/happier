@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { reviewFollowUpParentKey } from '@happier-dev/protocol/reviews/resolveEffectiveReviewFindings';
 import { projectReviewFindingsOverlay, type ReviewFindingsOverlayReview } from '@happier-dev/protocol/reviews/projectReviewFindingsOverlay';
 import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -17,7 +18,7 @@ import { resolveEffectiveReviewFindings } from '@/components/sessions/reviews/me
 import { resolveExecutionRunBackendLabel } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
-import { useSessionMessages } from '@/sync/domains/state/storage';
+import { useSessionReviewFollowUps } from '@/sync/domains/state/storage';
 import { sessionExecutionRunGet } from '@/sync/ops/sessionExecutionRuns';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
@@ -200,8 +201,11 @@ export function useWalkthroughReview(params: Readonly<{
         ])],
     ])), [runIds, reviewEntriesIndex]);
     const comments = useReviewRunsComments({ scope: sessionId ? scope : null, sessionId, runIds: commentRunIds, reviewIdsByRunId, commentIdsByRunId, enabled: Boolean(sessionId) && commentRunIds.length > 0 });
-    // Effective findings read structured follow-up meta, never streamed text.
-    const { messages } = useSessionMessages(sessionId, { enabled: Boolean(sessionId) && runIds.length > 0, textUpdates: false });
+    const followUpKeys = React.useMemo(() => runIds.map(runId => {
+        const runRef = reviewEntriesIndex.readByRunId.get(runId)?.payload?.runRef;
+        return runRef ? reviewFollowUpParentKey(runRef) : null;
+    }), [runIds, reviewEntriesIndex]);
+    const followUps = useSessionReviewFollowUps(sessionId, followUpKeys);
     const retry = React.useCallback(async () => {
         setRetryVersion(version => version + 1);
         if (scope && sessionId) await Promise.all(commentRunIds.map(runId => loadReviewRunComments({ scope, sessionId, runId,
@@ -214,7 +218,7 @@ export function useWalkthroughReview(params: Readonly<{
         const reviewerLabelByRunId: Record<string, string> = {};
         const readStateByRunId: Record<string, ReviewRunRead['state']> = {};
         const outputReadStateByRunId: Record<string, 'ready' | 'loading' | 'unavailable'> = {};
-        const reviews = runIds.map((runId): ReviewFindingsOverlayReview => {
+        const reviews = runIds.map((runId, index): ReviewFindingsOverlayReview => {
             const read = reviewEntriesIndex.readByRunId.get(runId);
             const recorded = reviewEntriesIndex.recordedByRunId.get(runId);
             const payload = read?.payload ?? null;
@@ -228,7 +232,7 @@ export function useWalkthroughReview(params: Readonly<{
             const snapshot = commentIdx === undefined ? undefined : comments[commentIdx];
             const output = resolveReviewRunOutput({ payload, recorded, comments: snapshot });
             outputReadStateByRunId[runId] = output.readState;
-            const findings = payload ? resolveEffectiveReviewFindings({ runRef, initialFindings: payload.findings, messages }).findings : output.findings;
+            const findings = payload ? resolveEffectiveReviewFindings({ runRef, initialFindings: payload.findings, followUps: followUps[index] }).findings : output.findings;
             const anchorsByFindingId: Record<string, ReviewCommentAnchorV1> = {};
             for (const comment of snapshot?.comments ?? []) {
                 if (comment.findingId) anchorsByFindingId[comment.findingId] = comment.anchor;
@@ -278,5 +282,5 @@ export function useWalkthroughReview(params: Readonly<{
             comparisonFreshness: producer?.kind === 'review' ? producer.comparisonFreshness ?? null : null,
             retry,
         };
-    }, [comments, comparison, messages, producer, reviewEntriesIndex, runIds, runReads, walkthrough, retry]);
+    }, [comments, comparison, followUps, producer, reviewEntriesIndex, runIds, runReads, walkthrough, retry]);
 }

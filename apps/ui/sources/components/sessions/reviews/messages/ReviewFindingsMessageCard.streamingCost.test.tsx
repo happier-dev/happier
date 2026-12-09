@@ -2,13 +2,9 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '@happier-dev/session-core/messages';
-import { createReducer } from '@happier-dev/session-core/reducer';
-
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { standardCleanup } from '@/dev/testkit';
 import { installToolShellCommonModuleMocks } from '@/components/tools/shell/views/ToolView.testHelpers';
 import { createTestSessionTranscriptSource, renderWithSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
-import { getStorage, storage } from '@/sync/domains/state/storage';
-import { createMessagesByRefsSelector, type MessagesByRefsSelectorOptions } from '@/sync/store/messageSelection';
 import * as resolveEffectiveModule from './resolveEffectiveReviewFindings';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -23,59 +19,18 @@ vi.mock('@/sync/ops/sessionExecutionRuns', () => ({
 
 import { ReviewFindingsMessageCard } from './ReviewFindingsMessageCard';
 
-const initialState = storage.getState();
-
 afterEach(() => {
     standardCleanup();
     vi.restoreAllMocks();
-    storage.setState(initialState, true);
 });
 
-describe('W16-C ReviewFindingsMessageCard streaming cost contract', () => {
-    it('does not re-scan transcript or re-render ReviewFindingsMessageCard on streamed text deltas', async () => {
-        const sessionId = 'sess-stream-cost';
-        const streamingMsgId = 'msg-streaming';
-        const messagesById: Record<string, Message> = {
-            [streamingMsgId]: {
-                id: streamingMsgId,
-                kind: 'agent-text',
-                createdAt: 100,
-                text: 'Thinking...',
-                isThinking: false,
-            } as Message,
-        };
-        const messageIdsOldestFirst = [streamingMsgId];
-        for (let i = 0; i < 40; i += 1) {
-            const id = `msg-hist-${i}`;
-            messagesById[id] = {
-                id,
-                kind: 'agent-text',
-                createdAt: 10 + i,
-                text: `Historical message ${i}`,
-                isThinking: false,
-            } as Message;
-            messageIdsOldestFirst.unshift(id);
-        }
-
-        const reducerState = createReducer();
-        getStorage().setState((state) => ({
-            ...state,
-            sessionMessages: {
-                ...state.sessionMessages,
-                [sessionId]: {
-                    messageIdsOldestFirst,
-                    messagesById,
-                    messageRevisionsById: Object.fromEntries(messageIdsOldestFirst.map((id) => [id, 1])),
-                    messagesMap: messagesById,
-                    reducerState,
-                    latestThinkingMessageId: null,
-                    latestThinkingMessageActivityAtMs: null,
-                    messagesVersion: 1,
-                    isLoaded: true,
-                },
-            },
+describe('ReviewFindingsMessageCard follow-up projection cost', () => {
+    it('does no historical probes on ordinary appends and only updates the card for the exact parent', async () => {
+        let historicalProbes = 0;
+        const history: Message[] = Array.from({ length: 40 }, (_, i) => ({
+            id: `history-${i}`, seq: i, kind: 'agent-text', localId: null, createdAt: i, text: 'History',
+            get meta() { historicalProbes++; return undefined; },
         }));
-
         const payload = {
             runRef: { runId: 'run-stream-1', callId: 'call-1', backendId: 'claude', retentionPolicy: 'resumable' as const },
             summary: 'Found 10 issues.',
@@ -94,103 +49,34 @@ describe('W16-C ReviewFindingsMessageCard streaming cost contract', () => {
             assumptions: [],
         };
 
-        const baseSource = createTestSessionTranscriptSource({
-            sessionId,
-            serverId: 'server-1',
-            authorship: { viewerScope: { serverId: 'server-1', accountId: 'acct-1' }, hasOtherNamedCollaborator: false },
-        });
-        const liveSource = {
-            ...baseSource,
-            useMessageIdsOldestFirst: () => getStorage()((state) => state.sessionMessages[sessionId]?.messageIdsOldestFirst ?? []),
-            useMessagesByIds: (ids: readonly string[], options?: MessagesByRefsSelectorOptions) => {
-                const selector = React.useMemo(
-                    () => createMessagesByRefsSelector(ids.map((messageId) => ({ sessionId, messageId })), options),
-                    [ids, options?.retain],
-                );
-                return getStorage()(selector).messages;
-            },
-        };
+        const sibling = { ...payload, runRef: { ...payload.runRef, callId: 'sibling-call' } };
+        const source = createTestSessionTranscriptSource({ messages: history });
+        const resolve = vi.spyOn(resolveEffectiveModule, 'resolveEffectiveReviewFindings');
+        const screen = await renderWithSessionTranscriptSource(<>
+            <ReviewFindingsMessageCard sessionId={source.sessionId} payload={payload} canSendMessages={false} />
+            <ReviewFindingsMessageCard sessionId={source.sessionId} payload={sibling} canSendMessages={false} />
+        </>, source);
+        const snapshot = { reducerState: null, metadata: null, agentState: null };
+        const ordinary: Message = { id: 'ordinary', seq: 40, kind: 'agent-text', localId: null, createdAt: 40, text: 'Ordinary reply' };
+        resolve.mockClear();
+        historicalProbes = 0;
+        await act(async () => source.update({ ...snapshot, messages: [...history, ordinary] }));
+        expect(historicalProbes).toBe(0);
+        expect(resolve).toHaveBeenCalledTimes(0);
+        await act(async () => source.update({ ...snapshot, messages: [...history, { ...ordinary, text: 'Streaming reply' }] }));
+        expect(historicalProbes).toBe(0);
+        expect(resolve).toHaveBeenCalledTimes(0);
 
-        await renderWithSessionTranscriptSource(
-            <ReviewFindingsMessageCard sessionId={sessionId} payload={payload} canSendMessages />,
-            liveSource,
-        );
-
-        const resolveSpy = vi.spyOn(resolveEffectiveModule, 'resolveEffectiveReviewFindings');
-        resolveSpy.mockClear();
-
-        // Simulate 25 live streaming text chunks arriving on `msg-streaming`.
-        for (let chunk = 1; chunk <= 25; chunk += 1) {
-            await act(async () => {
-                getStorage().setState((state) => {
-                    const current = state.sessionMessages[sessionId]!;
-                    const nextMessage: Message = {
-                        ...current.messagesById[streamingMsgId]!,
-                        text: `Streaming token chunk ${chunk}`,
-                    } as Message;
-                    const nextById = { ...current.messagesById, [streamingMsgId]: nextMessage };
-                    return {
-                        ...state,
-                        sessionMessages: {
-                            ...state.sessionMessages,
-                            [sessionId]: {
-                                ...current,
-                                messagesById: nextById,
-                                messagesMap: nextById,
-                                messageRevisionsById: {
-                                    ...current.messageRevisionsById,
-                                    [streamingMsgId]: chunk + 1,
-                                },
-                                messagesVersion: current.messagesVersion + 1,
-                            },
-                        },
-                    };
-                });
-            });
-        }
-
-        // Before: every single streamed text chunk re-rendered the card and ran resolveEffectiveReviewFindings
-        // (25 calls across 41 messages = 1,025 message scans for 1 card!).
-        // After: retain predicate ignores non-review-follow-up message changes -> 0 calls!
-        expect(resolveSpy).toHaveBeenCalledTimes(0);
-
-        // Real-change control: an actual review_follow_up.v1 meta update MUST notify and recompute!
-        await act(async () => {
-            getStorage().setState((state) => {
-                const current = state.sessionMessages[sessionId]!;
-                const nextMessage: Message = {
-                    ...current.messagesById[streamingMsgId]!,
-                    meta: {
-                        happier: {
-                            kind: 'review_follow_up.v1',
-                            payload: {
-                                runRef: payload.runRef,
-                                findingId: 'f-0',
-                                question: 'Should we fix this?',
-                                answer: 'Yes.',
-                            },
-                        },
-                    },
-                } as Message;
-                const nextById = { ...current.messagesById, [streamingMsgId]: nextMessage };
-                return {
-                    ...state,
-                    sessionMessages: {
-                        ...state.sessionMessages,
-                        [sessionId]: {
-                            ...current,
-                            messagesById: nextById,
-                            messagesMap: nextById,
-                            messageRevisionsById: {
-                                ...current.messageRevisionsById,
-                                [streamingMsgId]: 999,
-                            },
-                            messagesVersion: current.messagesVersion + 1,
-                        },
-                    },
-                };
-            });
-        });
-        expect(resolveSpy).toHaveBeenCalledTimes(1);
+        const updated = { ...payload.findings[0]!, title: 'Updated by reviewer' };
+        const answer: Message = { ...ordinary, id: 'answer', seq: 41, meta: { happier: {
+            kind: 'review_follow_up.v1', payload: { parentRunRef: payload.runRef, threadId: 'answer',
+                findingIds: [updated.id], requestMarkdown: 'What changed?', answerMarkdown: 'Clarified the finding.',
+                generatedAtMs: 41, updatedFindings: [updated] },
+        } } };
+        await act(async () => source.update({ ...snapshot, messages: [...history, ordinary, answer] }));
+        expect(resolve).toHaveBeenCalledTimes(1);
+        expect(resolve.mock.calls[0]?.[0].runRef).toEqual(payload.runRef);
+        expect(screen.getTextContent()).toContain('Updated by reviewer');
+        expect(historicalProbes).toBe(0);
     });
 });

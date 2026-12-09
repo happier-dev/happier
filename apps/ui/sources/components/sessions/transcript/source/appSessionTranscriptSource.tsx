@@ -18,7 +18,7 @@ import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot'
 import { sync } from '@/sync/sync';
 import { readSessionToolOutput } from '@/sync/api/session/sessionToolOutput';
 import {
-    useStorage, storage, useForkedTranscriptSnapshot, useMessagesByRefs,
+    useStorage, storage, useForkedTranscriptSnapshot, useMessagesByRefs, useSessionReviewFollowUps,
     readSessionMessagesSnapshot,
     useSessionForkSupportSource, useSessionInteractionSource,
     useSessionMessages, useSessionMessagesById, useSessionMessagesReducerState,
@@ -268,6 +268,10 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
             return useSelectedMessages(ids)[0] ?? null;
         },
         useMessagesByIds: useSelectedMessages,
+        useReviewFollowUps: (parentKeys) => {
+            const scoped = useMessageScope();
+            return useSessionReviewFollowUps(sessionId, parentKeys, scoped);
+        },
         useReducerState: (options?: Readonly<{ textUpdates?: boolean }>) => {
             const scoped = useMessageScope();
             const state = useSessionMessagesReducerState(sessionId, options);
@@ -416,7 +420,7 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
             enabled && typeof session?.activeAt === 'number' && Number.isFinite(session.activeAt) ? session.activeAt : null
         )),
     } satisfies Pick<SessionTranscriptSource,
-        | 'useMessageIdsOldestFirst' | 'useMessagesById' | 'useHasWorkflowPrompt' | 'useEventEmphasis' | 'useMessage' | 'useMessagesByIds'
+        | 'useMessageIdsOldestFirst' | 'useMessagesById' | 'useReviewFollowUps' | 'useHasWorkflowPrompt' | 'useEventEmphasis' | 'useMessage' | 'useMessagesByIds'
         | 'useReducerState' | 'useMetadata' | 'useAgentState' | 'useAgentStateSelection' | 'useWorkspacePath'
         | 'useArchivedAt' | 'useSessionTurns'
         | 'useForkSupportSource' | 'useAuthorship' | 'loadToolOutput' | 'usePendingRequests' | 'usePendingPermissionRequest' | 'usePendingUserActionRequest' | 'useAwareness' | 'useRuntimeLastObservedAt'>;

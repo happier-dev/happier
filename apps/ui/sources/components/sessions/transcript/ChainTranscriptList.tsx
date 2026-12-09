@@ -186,6 +186,7 @@ export const ChainTranscriptList = React.memo(function ChainTranscriptList(props
                 useMessagesById: dataset.useMessagesById,
                 useMessage: dataset.useMessage,
                 useMessagesByIds: dataset.useMessagesByIds,
+                useReviewFollowUps: dataset.useReviewFollowUps,
                 history: {
                     ...parentSource.history,
                     loadOlder: props.loadOlder && parentSource.loadSidechain !== null && parentSource.history.loadOlder !== null

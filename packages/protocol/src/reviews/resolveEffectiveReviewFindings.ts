@@ -20,6 +20,10 @@ export type EffectiveReviewFindings = Readonly<{
   originalByFindingId: Readonly<Record<string, ReviewFinding>>;
 }>;
 
+export function reviewFollowUpParentKey(ref: ExecutionRunStructuredRunRef): string {
+  return JSON.stringify([ref.runId, ref.callId, ref.backendId]);
+}
+
 /** Apply validated answers in canonical transcript order, scoped to the complete review Run. */
 export function resolveEffectiveReviewFindingFollowUps(params: Readonly<{
   runRef: ExecutionRunStructuredRunRef;
@@ -35,9 +39,9 @@ export function resolveEffectiveReviewFindingFollowUps(params: Readonly<{
   for (const finding of params.initialFindings) {
     findingById.set(finding.id, finding);
   }
+  const parentKey = reviewFollowUpParentKey(params.runRef);
   for (const followUp of params.followUps) {
-    const parent = followUp.parentRunRef;
-    if (parent.runId !== params.runRef.runId || parent.callId !== params.runRef.callId || parent.backendId !== params.runRef.backendId) continue;
+    if (reviewFollowUpParentKey(followUp.parentRunRef) !== parentKey) continue;
     for (const question of followUp.questions ?? []) questionById.set(question.id, question);
     const updatedById = new Map((followUp.updatedFindings ?? []).map((finding) => [finding.id, finding]));
     const askedIds = new Set([...(followUp.findingIds ?? []), ...updatedById.keys()]);

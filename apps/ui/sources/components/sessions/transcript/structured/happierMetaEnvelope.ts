@@ -1,6 +1,5 @@
 import { parseSessionMediaMessageMeta, type ParsedSessionMediaMessageMeta } from '@/sync/domains/session/media/sessionMediaMessageMeta';
-import { HappierMetaEnvelopeSchema, type HappierMetaEnvelope } from '@happier-dev/protocol/messages/structured/HappierMetaEnvelope';
-import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { readStoredHappierMetaEnvelope, type HappierMetaEnvelope } from '@happier-dev/protocol/messages/structured/HappierMetaEnvelope';
 import { AttachmentsMessageMetaV1Schema, type AttachmentsMessageMetaV1 } from '@/sync/domains/attachments/attachmentsMessageMeta';
 import type { Message } from '@happier-dev/session-core/messages';
 import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/runs/startRequest';
@@ -37,8 +36,8 @@ export function parseHappierMetaEnvelope(meta: unknown, key = 'happier'): Happie
     const record = meta as Record<string, unknown>;
     const envelope = record[key];
     if (envelope !== undefined && envelope !== null) {
-        const parsed = createStoredReadSchema(HappierMetaEnvelopeSchema).safeParse(envelope);
-        if (parsed.success) return parsed.data;
+        const parsed = readStoredHappierMetaEnvelope(envelope);
+        if (parsed) return parsed;
     }
     if (Object.prototype.hasOwnProperty.call(record, key)) return null;
 

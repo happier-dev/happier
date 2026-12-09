@@ -83,6 +83,47 @@ async function refresh() {
 }
 
 describe('a walkthrough reads findings before declaring a review complete', () => {
+    it('does no historical follow-up work on an ordinary append and applies an exact reviewer answer', async () => {
+        const runIds = ['review-run', 'other-review'];
+        const sessionId = params.host.sessionId;
+        const message = (seq: number, meta?: Record<string, unknown>) => ({
+            id: `row-${seq}`, seq, localId: null, createdAt: seq, isSidechain: false as const,
+            role: 'user' as const, content: { type: 'text' as const, text: 'Committed transcript row' }, meta,
+        });
+        storage.getState().applyMessages(sessionId, [message(1)]);
+        boundary.read = async runId => response(true, runId);
+        const hook = await renderHook(() => useWalkthroughReview({ ...params, producer: null, startedReviewRunIds: runIds }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent()?.readStateByRunId).toEqual({
+            'review-run': 'readable', 'other-review': 'readable',
+        }));
+        await flushHookEffects();
+        const before = hook.getCurrent();
+        const transcript = storage.getState().sessionMessages[sessionId]!;
+        const historical = transcript.messagesById[transcript.messageIdsOldestFirst[0]!]!;
+        let historicalProbes = 0;
+        const oldMeta = historical.meta;
+        Object.defineProperty(historical, 'meta', { get: () => {
+            // Count reads from the review consumers and the follow-up projection.
+            const stack = new Error().stack ?? '';
+            if (/\/(?:resolveEffectiveReviewFindings|useWalkthroughReview|reviewFollowUps)\.ts(?::|\?)/.test(stack)) historicalProbes++;
+            return oldMeta;
+        } });
+        await act(async () => { storage.getState().applyMessages(sessionId, [message(2)]); });
+        expect(historicalProbes).toBe(0);
+        expect(hook.getCurrent()).toBe(before);
+        const payload = ReviewFindingsV2Schema.parse(response(true).structuredMeta?.payload);
+        await act(async () => {
+            storage.getState().applyMessages(sessionId, [message(3, { happier: { kind: 'review_follow_up.v1', payload: {
+                parentRunRef: payload.runRef, threadId: 'answer', findingIds: ['finding'], requestMarkdown: 'What changed?',
+                answerMarkdown: 'Clarified the finding.', generatedAtMs: 3,
+                updatedFindings: [{ ...payload.findings[0]!, title: 'Clarified defect' }],
+            } } })]);
+        });
+        expect(JSON.stringify(hook.getCurrent()?.overlay)).toContain('Clarified defect');
+        expect(JSON.stringify(hook.getCurrent()?.overlay)).toContain('A reachable defect');
+        expect(historicalProbes).toBe(0);
+    });
+
     it('discloses the owner refusal while retaining readable findings after a failed refresh', async () => {
         boundary.read = async () => response(true);
         function Review() {

@@ -62,6 +62,7 @@ import { resolveSessionListRenderableChangeImpact } from './sessionListRenderabl
 import { hasSessionMessageToolChanges, publishSessionMessageChanges, type SessionMessageChange } from '../sessionMessageChanges';
 import { applyLatestWorkerUpdateChanges, EMPTY_LATEST_WORKER_UPDATES, type LatestWorkerUpdates } from '../latestWorkerUpdates';
 import { applySessionReturnedAnswerChanges, EMPTY_SESSION_RETURNED_ANSWERS, type SessionReturnedAnswersByRequest } from '../sessionReturnedAnswers';
+import { projectReviewFollowUps, EMPTY_REVIEW_FOLLOW_UPS_BY_PARENT, type ReviewFollowUpsByParent } from '../reviewFollowUps';
 import { hasExecutionRunSignals } from '@/sync/domains/session/participants/deriveExecutionRunPollingRefreshKey';
 import { hasRunningToolCall } from '@/sync/domains/session/changes/derivation/runningToolCalls';
 import { applySessionUserMessageHistory, removeSessionUserMessageHistory, EMPTY_SESSION_USER_MESSAGE_HISTORY, type SessionUserMessageHistory } from '../sessionUserMessageHistory';
@@ -75,6 +76,7 @@ export type SessionMessages = {
     latestWorkerUpdates?: LatestWorkerUpdates;
     /** Exact-request presentation index, derived once per transcript commit and never persisted. */
     returnedAnswersByRequest?: SessionReturnedAnswersByRequest;
+    reviewFollowUpsByParent?: ReviewFollowUpsByParent;
     /** Transient kind index; plain text arrivals do not republish execution-run support. */
     executionRunSignalMessageIds?: ReadonlySet<string>;
     /** Transient index of root rows with a running tool call (live file writes); text deltas never republish it. */
@@ -300,6 +302,7 @@ function coerceSessionMessages(input: unknown): SessionMessages {
         messagesById,
         latestWorkerUpdates: raw.latestWorkerUpdates as LatestWorkerUpdates | undefined,
         returnedAnswersByRequest: raw.returnedAnswersByRequest as SessionReturnedAnswersByRequest | undefined,
+        reviewFollowUpsByParent: raw.reviewFollowUpsByParent as ReviewFollowUpsByParent | undefined,
         executionRunSignalMessageIds: raw.executionRunSignalMessageIds as ReadonlySet<string> | undefined,
         runningToolCallMessageIds: raw.runningToolCallMessageIds as ReadonlySet<string> | undefined,
         workflowPromptMessageIds: raw.workflowPromptMessageIds as ReadonlySet<string> | undefined,
@@ -549,7 +552,7 @@ export function applyAgentStateUpdateToSessionMessages(params: Readonly<{
         || latestThinkingMessageActivityAtMs !== (existing.latestThinkingMessageActivityAtMs ?? null);
     const needsLatestWorkerUpdates = existing.latestWorkerUpdates === undefined;
     const needsReturnedAnswers = existing.returnedAnswersByRequest === undefined;
-    const needsMessageMembershipIndexes = existing.executionRunSignalMessageIds === undefined
+    const needsMessageMembershipIndexes = existing.reviewFollowUpsByParent === undefined || existing.executionRunSignalMessageIds === undefined
         || existing.runningToolCallMessageIds === undefined
         || existing.workflowPromptMessageIds === undefined || existing.eventEmphasis === undefined;
 
@@ -571,6 +574,7 @@ export function applyAgentStateUpdateToSessionMessages(params: Readonly<{
                 messages: messagesById, changed: processedMessages, previousById: previousMessages }),
             returnedAnswersByRequest: applySessionReturnedAnswerChanges({ previous: existing.returnedAnswersByRequest,
                 messages: messagesById, changes: messageChanges }),
+            reviewFollowUpsByParent: projectReviewFollowUps(existing.reviewFollowUpsByParent, messagesById, messageChanges),
             executionRunSignalMessageIds: applyExecutionRunSignalChanges(existing.executionRunSignalMessageIds, messagesById, processedMessages),
             runningToolCallMessageIds: applyRunningToolCallChanges(existing.runningToolCallMessageIds, messagesById, processedMessages),
             workflowPromptMessageIds: applyWorkflowPromptChanges(existing.workflowPromptMessageIds, messagesById, processedMessages),
@@ -600,6 +604,7 @@ function createEmptySessionMessages(): SessionMessages {
         messagesById,
         latestWorkerUpdates: EMPTY_LATEST_WORKER_UPDATES,
         returnedAnswersByRequest: EMPTY_SESSION_RETURNED_ANSWERS,
+        reviewFollowUpsByParent: EMPTY_REVIEW_FOLLOW_UPS_BY_PARENT,
         executionRunSignalMessageIds: new Set(),
         runningToolCallMessageIds: new Set(),
         workflowPromptMessageIds: new Set(),
@@ -699,7 +704,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                 const needsReturnedAnswers = state.sessionMessages[sessionId] !== undefined
                     && existingSession.returnedAnswersByRequest === undefined;
                 const needsMessageMembershipIndexes = state.sessionMessages[sessionId] !== undefined
-                    && (existingSession.executionRunSignalMessageIds === undefined
+                    && (existingSession.reviewFollowUpsByParent === undefined || existingSession.executionRunSignalMessageIds === undefined
                         || existingSession.runningToolCallMessageIds === undefined
                         || existingSession.workflowPromptMessageIds === undefined || existingSession.eventEmphasis === undefined);
                 const needsUserMessageHistory = state.sessionMessages[sessionId] !== undefined
@@ -1164,6 +1169,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                                 messages: messagesById, changed: processedMessages, previousById: previousMessages }),
                             returnedAnswersByRequest: applySessionReturnedAnswerChanges({ previous: existingSession.returnedAnswersByRequest,
                                 messages: messagesById, changes: reducedMessageChanges }),
+                            reviewFollowUpsByParent: projectReviewFollowUps(existingSession.reviewFollowUpsByParent, messagesById, reducedMessageChanges),
                             executionRunSignalMessageIds: applyExecutionRunSignalChanges(existingSession.executionRunSignalMessageIds, messagesById, processedMessages),
                             runningToolCallMessageIds: applyRunningToolCallChanges(existingSession.runningToolCallMessageIds, messagesById, processedMessages),
                             workflowPromptMessageIds: applyWorkflowPromptChanges(existingSession.workflowPromptMessageIds, messagesById, processedMessages),
@@ -1241,6 +1247,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
         applyMessagesLoaded: (sessionId: string) => set((state) => {
             const rawExistingSession = state.sessionMessages[sessionId];
             if (rawExistingSession?.isLoaded === true && rawExistingSession.latestWorkerUpdates !== undefined
+                && rawExistingSession.reviewFollowUpsByParent !== undefined
                 && rawExistingSession.returnedAnswersByRequest !== undefined && rawExistingSession.executionRunSignalMessageIds !== undefined
                 && rawExistingSession.runningToolCallMessageIds !== undefined && rawExistingSession.workflowPromptMessageIds !== undefined
                 && rawExistingSession.eventEmphasis !== undefined
@@ -1323,6 +1330,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                                 messages: messagesById, changed: Object.values(messagesById) }),
                             returnedAnswersByRequest: applySessionReturnedAnswerChanges({ previous: undefined,
                                 messages: messagesById, changes: [] }),
+                            reviewFollowUpsByParent: projectReviewFollowUps(undefined, messagesById, []),
                             executionRunSignalMessageIds: applyExecutionRunSignalChanges(undefined, messagesById, []),
                             runningToolCallMessageIds: applyRunningToolCallChanges(undefined, messagesById, []),
                             workflowPromptMessageIds: applyWorkflowPromptChanges(undefined, messagesById, []),
@@ -1357,6 +1365,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                             messages: existingSession.messagesById, changed: [] }),
                         returnedAnswersByRequest: applySessionReturnedAnswerChanges({ previous: existingSession.returnedAnswersByRequest,
                             messages: existingSession.messagesById, changes: [] }),
+                        reviewFollowUpsByParent: projectReviewFollowUps(existingSession.reviewFollowUpsByParent, existingSession.messagesById, []),
                         executionRunSignalMessageIds: applyExecutionRunSignalChanges(existingSession.executionRunSignalMessageIds, existingSession.messagesById, []),
                         runningToolCallMessageIds: applyRunningToolCallChanges(existingSession.runningToolCallMessageIds, existingSession.messagesById, []),
                         workflowPromptMessageIds: applyWorkflowPromptChanges(existingSession.workflowPromptMessageIds, existingSession.messagesById, []),

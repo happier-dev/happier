@@ -32,6 +32,7 @@ import { readSavedSecretCatalog } from '@/sync/api/account/apiSavedSecretCatalog
 import type { SessionMessagesTailBoundary } from '@/sync/runtime/sessionMessagesTailDiscontinuity';
 import { isPendingMessageForRecipient } from '@/sync/domains/pending/pendingMessageRecipient';
 import { useShallow } from 'zustand/react/shallow';
+import { selectReviewFollowUps, type ReviewFollowUpEntry } from './reviewFollowUps';
 import { ALWAYS_ACTIVE, useActiveGatedExternalStore, type ActiveSignal } from '@/utils/react/activeGatedExternalStore';
 import type { ReturnedAnswerEntry } from './sessionReturnedAnswers';
 import { EMPTY_SESSION_USER_MESSAGE_HISTORY, EMPTY_USER_MESSAGE_HISTORY, type SessionUserMessageHistory } from './sessionUserMessageHistory';
@@ -1878,6 +1879,18 @@ function sortValuesByUpdatedAtDescending<T extends { updatedAt: number }>(values
   const sorted = Object.values(values).sort((left, right) => right.updatedAt - left.updatedAt);
   sortedValuesByUpdatedAtDescendingCache.set(values, sorted);
   return sorted;
+}
+
+export function useSessionReviewFollowUps(
+  sessionId: string,
+  parentKeys: readonly (string | null)[],
+  enabled = true,
+): readonly (readonly ReviewFollowUpEntry[])[] {
+  const id = normalizeSessionId(sessionId);
+  const subscribed = enabled && id.length > 0 && parentKeys.some(key => key !== null);
+  return useStorage(useShallow(state => selectReviewFollowUps(
+    subscribed ? state.sessionMessages[id]?.reviewFollowUpsByParent : undefined, parentKeys,
+  )), { sessionMessages: subscribed ? [id] : [] });
 }
 
 export function useSessionMessages(

@@ -33,7 +33,7 @@ import { artifactResourceRoute } from '@/utils/url/resourceRoute';
 import { useReviewGroupSiblings } from '@/components/sessions/reviews/findings/useReviewGroupSiblings';
 import { useReviewRunsComments } from '@/components/sessions/reviews/findings/useReviewRunComments';
 import { resolveEffectiveReviewFindings } from '@/components/sessions/reviews/messages/resolveEffectiveReviewFindings';
-import { parseHappierMetaEnvelope } from '@/components/sessions/transcript/structured/happierMetaEnvelope';
+import { reviewFollowUpParentKey } from '@happier-dev/protocol/reviews/resolveEffectiveReviewFindings';
 import { REVIEW_SEVERITY_COLUMN_WIDTH_PX, ReviewSeveritySummary } from '@/components/sessions/reviews/findings/ReviewSeverity';
 import { ReviewWalkMeThroughButton, ReviewWalkthroughEntryHint } from '@/components/sessions/reviews/walkthrough/ReviewWalkthroughEntry';
 import {
@@ -48,7 +48,7 @@ import { Text } from '@/components/ui/text/Text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { Typography } from '@/constants/Typography';
-import { useSessionMessages } from '@/sync/domains/state/storage';
+import { useSessionReviewFollowUps } from '@/sync/domains/state/storage';
 import {
     reviewRunCommentsTargetFromFindings,
 } from '@/sync/domains/reviews/comments/reviewRunComments';
@@ -61,7 +61,6 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { StructuredFindText, useStructuredFindState } from '@/components/sessions/transcript/structured/structuredFindText';
 import { useTranscriptRowLayoutMutation } from '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext';
 import { buildReviewFindingsMessageDisplay, normalizeReviewFindingsMessagePayload, REVIEW_CARD_VISIBLE_FINDINGS } from './reviewFindingsMessageDisplay';
-import type { Message } from '@happier-dev/session-core/messages';
 import type { SessionTranscriptSource } from '@/components/sessions/transcript/source/types';
 export { projectReviewFindingsFindText } from './reviewFindingsMessageDisplay';
 
@@ -126,48 +125,32 @@ export function ReviewFindingsMessageCard(props: ReviewFindingsMessageCardProps)
     return source ? <TranscriptReviewFindingsCard {...props} source={source} /> : <PageReviewFindingsCard {...props} />;
 }
 
-function retainNonReviewFollowUpMessage(previous: Message, next: Message): boolean {
-    if (previous.meta === next.meta) return true;
-    return parseHappierMetaEnvelope(previous.meta)?.kind !== 'review_follow_up.v1'
-        && parseHappierMetaEnvelope(next.meta)?.kind !== 'review_follow_up.v1';
-}
-
-const REVIEW_FINDINGS_TRANSCRIPT_MESSAGES_OPTIONS = Object.freeze({
-    retain: retainNonReviewFollowUpMessage,
-});
-
 function TranscriptReviewFindingsCard(props: ReviewFindingsMessageCardProps & Readonly<{ source: SessionTranscriptSource }>) {
-    const ids = props.source.useMessageIdsOldestFirst();
-    // Finding state reads structured review_follow_up.v1 meta, never streamed agent text.
-    const sourceMessages = props.source.useMessagesByIds(ids, REVIEW_FINDINGS_TRANSCRIPT_MESSAGES_OPTIONS);
-    const sessionMessages = React.useMemo(() => sourceMessages.filter((message): message is Message => message !== null), [sourceMessages]);
     const { viewerScope } = props.source.useAuthorship();
     const { binding } = useServerCredentialAccountScopeBinding(viewerScope?.serverId);
     const accountLifetime = binding && areServerAccountScopesEqual(binding.scope, viewerScope) ? binding : null;
     const workspacePath = props.source.useWorkspacePath();
-    return <ReviewFindingsCardContent {...props} transcriptSource={props.source} scope={viewerScope} accountLifetime={accountLifetime} sessionMessages={sessionMessages} workspacePath={workspacePath} />;
+    return <ReviewFindingsCardContent {...props} transcriptSource={props.source} scope={viewerScope} accountLifetime={accountLifetime} useFollowUps={(_, keys) => props.source.useReviewFollowUps(keys)} workspacePath={workspacePath} />;
 }
 
 function PageReviewFindingsCard(props: ReviewFindingsMessageCardProps) {
     const accountLifetime = useReviewAccountLifetime(props.sessionId, props.serverId ?? null);
     const scope = accountLifetime?.scope ?? null;
-    // Finding state reads structured follow-up meta, never streamed text.
-    const { messages } = useSessionMessages(props.sessionId, { textUpdates: false });
-    return <ReviewFindingsCardContent {...props} transcriptSource={null} scope={scope} accountLifetime={accountLifetime} sessionMessages={messages} workspacePath={null} />;
+    return <ReviewFindingsCardContent {...props} transcriptSource={null} scope={scope} accountLifetime={accountLifetime} useFollowUps={useSessionReviewFollowUps} workspacePath={null} />;
 }
 
 function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Readonly<{
     transcriptSource: SessionTranscriptSource | null;
     scope: ServerAccountScope | null;
     accountLifetime: ServerAccountScopeLifetime | null;
-    sessionMessages: readonly Message[];
+    useFollowUps: (sessionId: string, keys: readonly string[]) => ReturnType<typeof useSessionReviewFollowUps>;
     workspacePath: string | null;
 }>) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const presentation = props.presentation ?? 'message';
     const isPage = presentation === 'page';
-    const { transcriptSource, scope, accountLifetime, sessionMessages, workspacePath } = props;
+    const { transcriptSource, scope, accountLifetime, useFollowUps, workspacePath } = props;
     const router = useRouter();
     const find = useStructuredFindState();
     const notifyLayout = useTranscriptRowLayoutMutation();
@@ -184,6 +167,8 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
         ...siblings.flatMap((sibling) => (sibling.payload ? [normalizePayload(sibling.payload)] : [])),
     ], [normalized, siblings]);
     const waitingSiblings = React.useMemo(() => siblings.filter((sibling) => sibling.payload === null), [siblings]);
+    const followUpKeys = React.useMemo(() => resultMembers.map(member => reviewFollowUpParentKey(member.runRef)), [resultMembers]);
+    const followUps = useFollowUps(sessionId, followUpKeys);
     const memberRunIds = React.useMemo(() => resultMembers.map((member) => member.runRef.runId), [resultMembers]);
     const reviewIdsByRunId = React.useMemo(() => Object.fromEntries(resultMembers.map(member => {
         const target = reviewRunCommentsTargetFromFindings(member);
@@ -208,12 +193,12 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
                 if (!topLevelByRunAndFinding.has(key)) topLevelByRunAndFinding.set(key, comment);
             }
         }
-        return resultMembers.map((member) => {
+        return resultMembers.map((member, index) => {
             const effective = resolveEffectiveReviewFindings({
                 runRef: member.runRef,
                 initialFindings: member.findings,
                 initialQuestions: member.questions,
-                messages: sessionMessages,
+                followUps: followUps[index],
             });
             const commentByFindingId = new Map<string, ReviewCommentV1>();
             for (const finding of effective.findings) {
@@ -238,7 +223,7 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
                 followUp: resolveReviewFollowUpAvailability(member.runRef),
             };
         });
-    }, [allComments, resultMembers, sessionId, sessionMessages]);
+    }, [allComments, followUps, resultMembers, sessionId]);
     const reviewerCount = members.length + waitingSiblings.length;
     const multiReviewer = reviewerCount > 1;
     const onDecideComment = React.useCallback((source: ReviewFindingDecisionTarget, decision: ReviewFindingDecision) => {
@@ -261,9 +246,9 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
     const [showAllFindings, setShowAllFindings] = React.useState(false);
     const [openThreadRowId, setOpenThreadRowId] = React.useState<string | null>(null);
     const findDisplay = React.useMemo(() => buildReviewFindingsMessageDisplay(props.payload, {
-        canNavigate: compact, canSendMessages: canAct, hasWorkspacePath: Boolean(workspacePath), sessionMessages,
+        canNavigate: compact, canSendMessages: canAct, hasWorkspacePath: Boolean(workspacePath),
         acceptedFindingsCount: implement.count,
-    }, members[0]), [props.payload, compact, canAct, workspacePath, sessionMessages, implement.count, members]);
+    }, members[0]), [props.payload, compact, canAct, workspacePath, implement.count, members]);
     React.useLayoutEffect(() => {
         if (isPage || compact || !find.revealBlockId?.startsWith('structured-review-finding:')) return;
         const row = [...rows].sort((left, right) => right.rowId.length - left.rowId.length)

@@ -6,7 +6,6 @@ import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1'
 import { changeTextTestInstance, createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installToolShellCommonModuleMocks } from '@/components/tools/shell/views/ToolView.testHelpers';
 import { getStorage } from '@/sync/domains/state/storage';
-import { createReducer } from '@happier-dev/session-core/reducer';
 import type { Message } from '@happier-dev/session-core/messages';
 import { t } from '@/text';
 import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
@@ -306,18 +305,20 @@ describe('ReviewFindingsMessageCard', () => {
         await screen.unmount();
     });
 
+    function commitFollowUpMessage(message: Extract<Message, { kind: 'agent-text' }>) {
+        getStorage().getState().applyMessages('sess_1', [{
+            id: message.id, localId: null, createdAt: message.createdAt, role: 'agent', isSidechain: false,
+            content: [{ type: 'text', text: 'Review follow-up' }], meta: message.meta,
+        }]);
+    }
+
     it('uses follow-up findings from its transcript source instead of another loaded session view', async () => {
         const payload = payloadFor([finding('f1', 'low')]);
         const followUpMessage = (title: string) => ({ id: 'follow_up_1', kind: 'agent-text' as const, localId: null, createdAt: 2, text: '', meta: { happier: { kind: 'review_follow_up.v1', payload: {
             parentRunRef: payload.runRef, threadId: 'thread_f1', findingIds: ['f1'], requestMarkdown: 'Question', answerMarkdown: 'Answer',
             updatedFindings: [finding('f1', 'low', { title })], generatedAtMs: 2,
         } } } });
-        const ambient = followUpMessage('Ambient title');
-        const messagesById = { [ambient.id]: ambient };
-        getStorage().setState({ sessionMessages: { sess_1: {
-            messageIdsOldestFirst: [ambient.id], messagesById, messagesMap: messagesById, reducerState: createReducer(),
-            latestThinkingMessageId: null, latestThinkingMessageActivityAtMs: null, messagesVersion: 1, isLoaded: true,
-        } } });
+        commitFollowUpMessage(followUpMessage('Ambient title'));
         const source = createTestSessionTranscriptSource({ sessionId: 'sess_1', serverId: home.serverId, messages: [followUpMessage('Source title')] });
         const screen = await renderWithSessionTranscriptSource(<ReviewFindingsMessageCard serverId={home.serverId} payload={payload} sessionId="sess_1" canSendMessages={false} />, source);
         expect(screen.getTextContent()).toContain('Source title');
@@ -469,24 +470,18 @@ describe('ReviewFindingsMessageCard', () => {
 
     it('asks the reviewer that found a finding in that finding\'s own thread', async () => {
         serveComments([commentFor('f1')]);
-        const messages: Message[] = [{
-                id: 'follow_up_1', kind: 'agent-text', localId: null, createdAt: 2, text: '',
-                meta: { happier: { kind: 'review_follow_up.v1', payload: {
-                    parentRunRef: { runId: 'run_1', callId: 'call_1', backendId: 'claude' },
-                    threadId: 'thread_f1',
-                    findingIds: ['f1'],
-                    requestMarkdown: 'Does it paint?',
-                    answerMarkdown: 'Only on iOS; lowered to Low.',
-                    updatedFindings: [finding('f1', 'low')],
-                    generatedAtMs: 2,
-                } } },
-            }];
-        const messagesById = Object.fromEntries(messages.map((message) => [message.id, message]));
-        getStorage().setState({ sessionMessages: { sess_1: {
-            messageIdsOldestFirst: messages.map((message) => message.id), messagesById, messagesMap: messagesById,
-            reducerState: createReducer(), latestThinkingMessageId: null, latestThinkingMessageActivityAtMs: null,
-            messagesVersion: 1, isLoaded: true,
-        } } });
+        commitFollowUpMessage({
+            id: 'follow_up_1', kind: 'agent-text', localId: null, createdAt: 2, text: '',
+            meta: { happier: { kind: 'review_follow_up.v1', payload: {
+                parentRunRef: { runId: 'run_1', callId: 'call_1', backendId: 'claude' },
+                threadId: 'thread_f1',
+                findingIds: ['f1'],
+                requestMarkdown: 'Does it paint?',
+                answerMarkdown: 'Only on iOS; lowered to Low.',
+                updatedFindings: [finding('f1', 'low')],
+                generatedAtMs: 2,
+            } } },
+        });
         const screen = await renderScreen(
             <ReviewFindingsMessageCard serverId={home.serverId} payload={payloadFor([finding('f1', 'medium')])} sessionId="sess_1" canSendMessages presentation="page" />,
         );

@@ -1,3 +1,4 @@
+import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { PluginContributionReferenceV2Schema } from '../../plugins/contributions/publicTypes.js';
@@ -17,3 +18,8 @@ export const HappierMetaEnvelopeSchema = lazyZodSchema(() => z.object({
 }));
 
 export type HappierMetaEnvelope = z.infer<typeof HappierMetaEnvelopeSchema>;
+
+export function readStoredHappierMetaEnvelope(value: unknown): HappierMetaEnvelope | null {
+  const parsed = createStoredReadSchema(HappierMetaEnvelopeSchema).safeParse(value);
+  return parsed.success ? parsed.data : null;
+}

@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { useShallow } from 'zustand/react/shallow';
+import { applyReviewFollowUpChanges, EMPTY_REVIEW_FOLLOW_UPS_BY_PARENT, selectReviewFollowUps, type ReviewFollowUpsByParent } from '@/sync/store/reviewFollowUps';
 import type { Message } from '@happier-dev/session-core/messages';
 import type { AgentState, Metadata } from '@happier-dev/session-core/state';
 import type { ReducerState } from '@happier-dev/session-core/reducer';
@@ -49,7 +51,7 @@ export function createReadOnlySessionTranscriptSource(input: ReadOnlySessionTran
         listeners.add(listener);
         return () => { listeners.delete(listener); };
     };
-    function materialize(snapshot: ReadOnlySessionTranscriptSnapshot) {
+    function materialize(snapshot: ReadOnlySessionTranscriptSnapshot, previous?: Parameters<typeof projectReviewFollowUpsForSnapshot>[1]) {
         const materializedById: Record<string, Message> = {};
         function indexMessages(messages: readonly Message[]) {
             for (const message of messages) {
@@ -65,6 +67,7 @@ export function createReadOnlySessionTranscriptSource(input: ReadOnlySessionTran
             ...snapshot,
             messagesById,
             ids: snapshot.messages.map((message) => message.id),
+            reviewFollowUpsByParent: projectReviewFollowUpsForSnapshot(snapshot.messages, previous),
             authorship: { viewerScope: null, hasOtherNamedCollaborator: snapshot.authorship?.hasOtherNamedCollaborator === true } as const,
             historyState: readHistoryState(snapshot.historyState),
             pending: listPendingRequestLists({
@@ -84,6 +87,20 @@ export function createReadOnlySessionTranscriptSource(input: ReadOnlySessionTran
             || next.isLoadingOlder !== historyStateCache.isLoadingOlder || next.hasNewer !== historyStateCache.hasNewer
             || next.isLoadingNewer !== historyStateCache.isLoadingNewer || next.targetWindow !== historyStateCache.targetWindow) historyStateCache = next;
         return historyStateCache;
+    }
+    function projectReviewFollowUpsForSnapshot(
+        messages: readonly Message[],
+        previous?: Readonly<{ messages: readonly Message[]; reviewFollowUpsByParent: ReviewFollowUpsByParent }>,
+    ) {
+        const previousRoots = new Map(previous?.messages.map(message => [message.id, message]));
+        const changes: { previous: Message | null; next: Message | null }[] = [];
+        for (const next of messages) {
+            const before = previousRoots.get(next.id) ?? null;
+            previousRoots.delete(next.id);
+            if (before !== next) changes.push({ previous: before, next });
+        }
+        for (const before of previousRoots.values()) changes.push({ previous: before, next: null });
+        return applyReviewFollowUpChanges(previous?.reviewFollowUpsByParent ?? EMPTY_REVIEW_FOLLOW_UPS_BY_PARENT, changes);
     }
     let current = materialize(input);
     function notify() {
@@ -123,6 +140,7 @@ export function createReadOnlySessionTranscriptSource(input: ReadOnlySessionTran
                 return cache.current;
             });
         },
+        useReviewFollowUps: (parentKeys) => useSelected(useShallow(snapshot => selectReviewFollowUps(snapshot.reviewFollowUpsByParent, parentKeys))),
         useReducerState: () => useSelected((snapshot) => snapshot.reducerState),
         useAwareness: () => null,
         useRuntimeLastObservedAt: () => null,
@@ -170,7 +188,7 @@ export function createReadOnlySessionTranscriptSource(input: ReadOnlySessionTran
         loadSidechain: null, navigate: null, actions,
         update: (snapshot) => {
             suppliedHistoryState = snapshot.historyState;
-            const next = materialize(snapshot);
+            const next = materialize(snapshot, current);
             // An unrelated update keeps the pending projection's identity, so its subscribers do not re-render.
             current = { ...next, pending: retainDeep(current.pending, next.pending) };
             notify();
