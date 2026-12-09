@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocation } from '@happier-dev/plugin-sdk/sessions/external';
 import { AgentExternalSessionTranscriptRawRecordSchema } from '@happier-dev/plugin-sdk/sessions/external';
+import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { KILO_PLUGIN } from '../../manifest.js';
 
 const roots: string[] = [];
@@ -21,6 +22,10 @@ async function fixture() {
   await put(sessionPath, data.session);
   for (const message of data.messages) await put(join(root, 'message', message.sessionID, `${message.id}.json`), message);
   for (const part of data.parts) await put(join(root, 'part', part.messageID, `${part.id}.json`), part);
+  return { root, data, put, sessionPath, ...await registeredReader(root) };
+}
+
+async function registeredReader(root: string) {
   const registered: AgentExternalSessionsContribution[] = [];
   // Real activate ABI; only the host registration boundary is captured.
   await KILO_PLUGIN.activate({ agents: { register: () => {},
@@ -32,8 +37,53 @@ async function fixture() {
     exec: { run: async () => { throw new Error('No vendor process launches'); } },
     ripgrep: { run: async () => { throw new Error('Decoded JSON parts are the search authority'); } },
   } as AgentExternalSessionsInvocation;
-  return { root, data, put, sessionPath, reader: registered[0]!, request: { ...invocation, source: { kind: 'kiloStorage', storageRoot: root }, maxItems: 100 } };
+  return { reader: registered[0]!, request: { ...invocation, source: { kind: 'kiloStorage', storageRoot: root }, maxItems: 100 } };
 }
+
+describe('registered Kilo 7.8.40 SQLite history', () => {
+  it('browses and imports a real session, then reads the continuation from the live WAL', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-kilo-sqlite-'));
+    roots.push(root);
+    const path = join(root, 'kilo.db');
+    const db = openSqliteDatabaseSync(path);
+    try {
+      db.exec('PRAGMA journal_mode = WAL');
+      db.exec(await readFile(new URL('./__fixtures__/kilo-sqlite-7.8.40-initial.sql', import.meta.url), 'utf8'));
+      const { reader, request } = await registeredReader(root);
+      const initial = await reader.listCandidates({ ...request, searchTarget: 'content', searchTerm: 'Reader capture question 1' });
+      expect(initial).toMatchObject({ ok: true, value: { contentCoverage: 'complete',
+        candidates: [{ remoteSessionId: expect.stringMatching(/^ses_/u), match: { snippet: expect.stringContaining('Reader capture question 1') } }] } });
+      if (!initial.ok) throw new Error('Current Kilo session could not be found');
+      const { remoteSessionId } = initial.value.candidates[0]!;
+      const session = { ...request, remoteSessionId };
+      expect(await reader.resolveSource(request)).toMatchObject({ ok: true, value: { accountingSource: {
+        watchFileChanges: { files: [path, `${path}-wal`], topologyDirectories: [root] },
+      } } });
+      expect(await reader.resolveLinkIdentity(session)).toMatchObject({ ok: true, value: { remoteSessionId } });
+      const page = await reader.pageTranscript({ ...session, direction: 'older' });
+      expect(page).toMatchObject({ ok: true, value: { items: [
+        { raw: { role: 'user', content: { text: '"Reader capture question 1."' } } },
+        { raw: { role: 'agent', content: { data: { message: 'Reader capture reply 1.' } } } },
+      ], hasMore: false } });
+      if (!page.ok || !page.value.tailCursor) throw new Error('Current Kilo session had no tail cursor');
+      expect(page.value.truncated).toBeFalsy();
+      db.exec(await readFile(new URL('./__fixtures__/kilo-sqlite-7.8.40-append.sql', import.meta.url), 'utf8'));
+      const follow = await reader.readAfterTranscript({ ...session, cursor: page.value.tailCursor });
+      expect(follow).toMatchObject({ ok: true, value: { outcome: 'advanced', items: [
+        { raw: { role: 'user', content: { text: '"Reader capture question 2."' } } },
+        { raw: { role: 'agent', content: { data: { message: 'Reader capture reply 2.' } } } },
+      ], hasMore: false } });
+      if (!follow.ok || follow.value.outcome !== 'advanced') throw new Error('Current Kilo session could not be followed');
+      expect(await reader.readAfterTranscript({ ...session, cursor: follow.value.nextCursor }))
+        .toMatchObject({ ok: true, value: { outcome: 'already_current' } });
+      db.prepare('UPDATE part SET data = ? WHERE id = ?').run(
+        JSON.stringify({ type: 'text', text: 'rewritten' }), page.value.items[0]!.id,
+      );
+      expect(await reader.readAfterTranscript({ ...session, cursor: follow.value.nextCursor }))
+        .toMatchObject({ ok: true, value: { outcome: 'source_replaced' } });
+    } finally { db.close(); }
+  });
+});
 
 describe('registered Kilo JSON history', () => {
   it('observes the complete source, honors admission-only resolution, and binds continuations to the source and query', async () => {
@@ -97,21 +147,17 @@ describe('registered Kilo JSON history', () => {
   });
 
   it('yields partial search pages under caller deadlines and continues without losing a body hit', async () => {
-    const f = await fixture(); let clock = Date.now();
-    vi.spyOn(Date, 'now').mockImplementation(() => (clock += 1));
-    let cursor: string | undefined; let hit = false; let partial = false;
-    for (let round = 0; round < 20; round++) {
-      const page = await f.reader.listCandidates({ ...f.request, searchTarget: 'content', searchTerm: 'body-only',
-        scanDeadlineAtMs: clock + 4, ...(cursor ? { cursor } : {}) });
-      expect(page.ok).toBe(true); if (!page.ok) return;
-      hit ||= page.value.candidates.length > 0;
-      partial ||= page.value.contentCoverage === 'partial';
-      if (!page.value.nextCursor) { cursor = undefined; break; }
-      expect(await f.reader.listCandidates({ ...f.request, searchTarget: 'content', searchTerm: 'different query', cursor: page.value.nextCursor }))
-        .toMatchObject({ ok: false, code: 'source_invalid' });
-      expect(page.value.nextCursor).not.toBe(cursor); cursor = page.value.nextCursor;
-    }
-    expect(partial).toBe(true); expect(hit).toBe(true); expect(cursor).toBeUndefined();
+    const f = await fixture();
+    const request = { ...f.request, searchTarget: 'content' as const, searchTerm: 'body-only' };
+    const page = await f.reader.listCandidates({ ...request, scanDeadlineAtMs: Date.now() });
+    expect(page).toMatchObject({ ok: true, value: { contentCoverage: 'partial', candidates: [], nextCursor: expect.any(String) } });
+    if (!page.ok || !page.value.nextCursor) throw new Error('Search did not return a continuation at its deadline');
+    const cursor = page.value.nextCursor;
+    expect(await f.reader.listCandidates({ ...request, searchTerm: 'different query', cursor }))
+      .toMatchObject({ ok: false, code: 'source_invalid' });
+    expect(await f.reader.listCandidates({ ...request, cursor }))
+      .toMatchObject({ ok: true, value: { contentCoverage: 'complete', nextCursor: null,
+        candidates: [{ remoteSessionId: 'ses_fixture', match: { snippet: expect.stringContaining('body-only') } }] } });
   });
 
   it('reports unknown versions and missing parts as incomplete, and confines ids and symlinks', async () => {

@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto';
-import { readFile, readdir, realpath, stat } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { basename, isAbsolute, join, relative, sep } from 'node:path';
+import type { BigIntStats } from 'node:fs';
+import { lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { openSqliteDatabaseSync, resolveHomeDirFromEnvironment, type SqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import type { AgentExternalSessionSource, AgentExternalSessionsFailureCode } from '@happier-dev/plugin-sdk/sessions/external';
+
+export const KILO_IO_CONCURRENCY = 16;
 
 export class KiloStoreError extends Error {
   constructor(readonly code: AgentExternalSessionsFailureCode) { super(`Kilo native store: ${code}`); }
@@ -22,15 +25,81 @@ export function decode(value: string): Record<string, unknown> | null {
   catch { return null; }
 }
 
-export type KiloStore = Readonly<{ root: string; source: AgentExternalSessionSource }>;
-export async function resolveKiloStore(source: AgentExternalSessionSource, env: NodeJS.ProcessEnv): Promise<KiloStore> {
+export async function mapConcurrent<T, R>(
+  items: readonly T[],
+  limit: number,
+  signal: AbortSignal,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(Math.max(1, limit), items.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (true) {
+      signal.throwIfAborted();
+      const index = nextIndex++;
+      if (index >= items.length) return;
+      results[index] = await fn(items[index]!, index);
+    }
+  }));
+  return results;
+}
+
+type KiloStoreLocation = Readonly<{ root: string; source: AgentExternalSessionSource; databasePath?: string }>;
+export type KiloStore = KiloStoreLocation & Readonly<{ database?: SqliteDatabaseSync }>;
+
+async function regularFileExists(path: string): Promise<boolean> {
+  try {
+    const info = await lstat(path);
+    if (!info.isFile() || info.isSymbolicLink()) throw new KiloStoreError('source_invalid');
+    return true;
+  } catch (error) {
+    if (record(error) && error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+export async function resolveKiloStore(source: AgentExternalSessionSource, env: NodeJS.ProcessEnv): Promise<KiloStoreLocation> {
   if (source.kind !== 'kiloStorage') throw new KiloStoreError('source_invalid');
-  const configured = source.storageRoot ?? join(env.XDG_DATA_HOME && isAbsolute(env.XDG_DATA_HOME)
-    ? env.XDG_DATA_HOME : join(homedir(), '.local', 'share'), 'kilo', 'storage');
+  const data = join(env.XDG_DATA_HOME && isAbsolute(env.XDG_DATA_HOME)
+    ? env.XDG_DATA_HOME : join(resolveHomeDirFromEnvironment(env), '.local', 'share'), 'kilo');
+  const override = env.KILO_DB && env.KILO_DB !== ':memory:'
+    ? (isAbsolute(env.KILO_DB) ? env.KILO_DB : join(data, env.KILO_DB)) : null;
+  const configured = source.storageRoot ?? (override ? dirname(override) : data);
   if (typeof configured !== 'string' || !isAbsolute(configured)) throw new KiloStoreError('source_invalid');
-  const root = await realpath(configured).catch(() => { throw new KiloStoreError('unavailable'); });
+  const physical = await realpath(configured).catch(() => { throw new KiloStoreError('unavailable'); });
+  if (!(await stat(physical)).isDirectory()) throw new KiloStoreError('unsupported');
+  // The stable CLI defaults to kilo.db. A previously resolved legacy storage
+  // root still identifies the JSON store and keeps its released cursor binding.
+  const overrideParent = override ? await realpath(dirname(override)).catch(() => null) : null;
+  const databasePath = join(physical, override && overrideParent === physical ? basename(override) : 'kilo.db');
+  if ((source.storageRoot != null || env.KILO_DB !== ':memory:') && await regularFileExists(databasePath)) {
+    return { root: physical, databasePath, source: { kind: 'kiloStorage', storageRoot: physical } };
+  }
+  const root = source.storageRoot == null
+    ? await realpath(join(data, 'storage')).catch(() => { throw new KiloStoreError('unavailable'); })
+    : physical;
   if (!(await stat(root)).isDirectory()) throw new KiloStoreError('unsupported');
   return { root, source: { kind: 'kiloStorage', storageRoot: root } };
+}
+
+export async function withKiloStore<T>(
+  location: KiloStoreLocation,
+  signal: AbortSignal,
+  read: (store: KiloStore) => Promise<T>,
+): Promise<T> {
+  const path = location.databasePath;
+  if (!path) return read(location);
+  await Promise.all([regularFileExists(`${path}-wal`), regularFileExists(`${path}-shm`)]);
+  signal.throwIfAborted();
+  const database = openSqliteDatabaseSync(path, { readOnly: true });
+  try {
+    database.exec('PRAGMA trusted_schema = OFF; BEGIN');
+    return await read({ ...location, database });
+  } finally {
+    database.close();
+  }
 }
 
 // Every child read is physically confined, including ancestors of part files.
@@ -41,6 +110,45 @@ export async function confinedPath(store: KiloStore, path: string): Promise<stri
   if (suffix === '..' || suffix.startsWith(`..${sep}`) || isAbsolute(suffix)) throw new KiloStoreError('source_invalid');
   return physical;
 }
+
+function assertSingleSegment(name: string): void {
+  if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\\')) {
+    throw new KiloStoreError('source_invalid');
+  }
+}
+
+/** Confine a direct child directory inside an already-confined parent directory using lstat (no realpath). */
+export async function confinedChildDir(confinedParentDir: string, name: string): Promise<string> {
+  assertSingleSegment(name);
+  const target = join(confinedParentDir, name);
+  const info = await lstat(target);
+  if (info.isSymbolicLink() || !info.isDirectory()) throw new KiloStoreError('source_invalid');
+  return target;
+}
+
+/** Stat a direct leaf file inside an already-confined directory using lstat (no realpath). */
+export async function statConfinedLeaf(
+  confinedParentDir: string,
+  fileName: string,
+): Promise<Readonly<{ path: string; info: BigIntStats }>> {
+  assertSingleSegment(fileName);
+  const target = join(confinedParentDir, fileName);
+  const info = await lstat(target, { bigint: true });
+  if (info.isSymbolicLink() || !info.isFile()) throw new KiloStoreError('source_invalid');
+  return { path: target, info };
+}
+
+/** Read and JSON-parse a direct leaf file inside an already-confined directory (lstat, no realpath). */
+export async function readConfinedLeafDocument(
+  confinedParentDir: string,
+  fileName: string,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  const { path } = await statConfinedLeaf(confinedParentDir, fileName);
+  const bytes = await readFile(path, { encoding: 'utf8', signal });
+  try { return JSON.parse(bytes) as unknown; } catch { return null; }
+}
+
 export async function readDocument(store: KiloStore, path: string, signal?: AbortSignal): Promise<unknown> {
   const physical = await confinedPath(store, path);
   const bytes = await readFile(physical, { encoding: 'utf8', signal });
@@ -49,6 +157,9 @@ export async function readDocument(store: KiloStore, path: string, signal?: Abor
 export async function children(store: KiloStore, path: string): Promise<string[]> {
   return (await readdir(await confinedPath(store, path))).sort();
 }
+export async function childrenInConfinedDir(confinedDir: string): Promise<string[]> {
+  return (await readdir(confinedDir)).sort();
+}
 
 export type KiloSession = Readonly<{
   id: string; path: string; title?: string; cwd?: string; parentID?: string;
@@ -56,8 +167,8 @@ export type KiloSession = Readonly<{
   version: string; revert?: Readonly<{ messageID: string; partID?: string }>;
 }>;
 const sessionFields = new Set(['id', 'slug', 'projectID', 'directory', 'parentID', 'summary', 'share', 'title', 'version', 'time', 'permission', 'revert']);
-export async function readSession(store: KiloStore, path: string, signal?: AbortSignal): Promise<KiloSession> {
-  const value = await readDocument(store, path, signal);
+
+function parseSessionValue(value: unknown, path: string): KiloSession {
   if (!record(value) || !isId(value.id) || typeof value.version !== 'string' || !record(value.time)
     || Object.keys(value).some(key => !sessionFields.has(key))
     || typeof value.time.created !== 'number' || !Number.isFinite(value.time.created)
@@ -72,46 +183,144 @@ export async function readSession(store: KiloStore, path: string, signal?: Abort
     ...(typeof value.directory === 'string' ? { cwd: value.directory } : {}),
     ...(isId(value.parentID) ? { parentID: value.parentID } : {}), ...(revert ? { revert } : {}) };
 }
-export async function sessionPaths(store: KiloStore, signal: AbortSignal): Promise<string[]> {
-  const root = join(store.root, 'session');
-  let projects: string[];
-  try { projects = await children(store, root); }
-  catch (error) { if (record(error) && error.code === 'ENOENT') throw new KiloStoreError('unsupported'); throw error; }
-  const paths: string[] = [];
-  for (const project of projects) {
-    signal.throwIfAborted();
-    if (!isId(project)) continue;
-    for (const file of await children(store, join(root, project))) {
-      if (file.endsWith('.json') && isId(file.slice(0, -5))) paths.push(join(root, project, file));
-    }
-  }
-  return paths.sort();
+
+const SQLITE_SESSION_COLUMNS = 'id, project_id, title, directory, parent_id, version, time_created, time_updated, time_archived, revert';
+
+function sqliteSessionPath(root: string, row: unknown): string {
+  if (!record(row) || !isId(row.id) || !isId(row.project_id)) throw new KiloStoreError('unsupported');
+  return join(root, 'session', row.project_id, `${row.id}.json`);
 }
-export async function findSession(store: KiloStore, id: string, signal: AbortSignal): Promise<KiloSession> {
-  if (!isId(id)) throw new KiloStoreError('invalid_request');
-  for (const path of await sessionPaths(store, signal)) {
-    if (!path.endsWith(`${sep}${id}.json`)) continue;
-    const session = await readSession(store, path, signal);
-    if (session.id !== id) throw new KiloStoreError('source_invalid');
+
+export function parseKiloSqliteJson(value: unknown): unknown {
+  if (typeof value !== 'string') return null;
+  try { return JSON.parse(value) as unknown; } catch { return null; }
+}
+
+function parseSqliteSession(root: string, row: unknown): KiloSession {
+  if (!record(row)) throw new KiloStoreError('unsupported');
+  return parseSessionValue({
+    id: row.id, version: row.version, title: row.title, directory: row.directory, parentID: row.parent_id,
+    time: { created: row.time_created, updated: row.time_updated, archived: row.time_archived },
+    revert: row.revert == null ? undefined : parseKiloSqliteJson(row.revert),
+  }, sqliteSessionPath(root, row));
+}
+
+function findSqliteSession(database: SqliteDatabaseSync, root: string, id: string): KiloSession {
+  const row = database.prepare(`SELECT ${SQLITE_SESSION_COLUMNS} FROM session WHERE id = ?`).get(id);
+  if (row === undefined) throw new KiloStoreError('candidate_not_found');
+  return parseSqliteSession(root, row);
+}
+
+export function supportsKiloTranscript(store: KiloStore, session: KiloSession): boolean {
+  // SQLite normalizes migrated and new records to the current table layout;
+  // session.version is the writer version, including for migrated records.
+  return store.database !== undefined || session.version === '1.0.25';
+}
+
+export async function readSession(store: KiloStore, path: string, signal?: AbortSignal): Promise<KiloSession> {
+  if (store.database) {
+    signal?.throwIfAborted();
+    const session = findSqliteSession(store.database, store.root, basename(path, '.json'));
+    if (session.path !== path) throw new KiloStoreError('source_invalid');
     return session;
   }
-  throw new KiloStoreError('candidate_not_found');
+  const dir = await confinedPath(store, dirname(path));
+  const value = await readConfinedLeafDocument(dir, basename(path), signal);
+  return parseSessionValue(value, path);
+}
+
+export async function readSessionInConfinedDir(confinedProjectDir: string, fileName: string, signal?: AbortSignal): Promise<KiloSession> {
+  const value = await readConfinedLeafDocument(confinedProjectDir, fileName, signal);
+  return parseSessionValue(value, join(confinedProjectDir, fileName));
+}
+
+export async function sessionPaths(store: KiloStore, signal: AbortSignal): Promise<string[]> {
+  if (store.database) {
+    signal.throwIfAborted();
+    return store.database.prepare('SELECT id, project_id FROM session ORDER BY project_id, id')
+      .all().map(row => sqliteSessionPath(store.root, row));
+  }
+  const rootPath = join(store.root, 'session');
+  let sessionRoot: string;
+  let projects: string[];
+  try {
+    sessionRoot = await confinedPath(store, rootPath);
+    projects = (await readdir(sessionRoot)).sort();
+  } catch (error) { if (record(error) && error.code === 'ENOENT') throw new KiloStoreError('unsupported'); throw error; }
+  const validProjects = projects.filter(project => isId(project));
+  const perProject = await mapConcurrent(validProjects, KILO_IO_CONCURRENCY, signal, async (project) => {
+    const projectDir = await confinedChildDir(sessionRoot, project);
+    const files = await readdir(projectDir);
+    const matched: string[] = [];
+    for (const file of files) {
+      if (file.endsWith('.json') && isId(file.slice(0, -5))) matched.push(join(rootPath, project, file));
+    }
+    return matched;
+  });
+  return perProject.flat().sort();
+}
+
+export async function findSession(store: KiloStore, id: string, signal: AbortSignal): Promise<KiloSession> {
+  if (!isId(id)) throw new KiloStoreError('invalid_request');
+  if (store.database) {
+    signal.throwIfAborted();
+    return findSqliteSession(store.database, store.root, id);
+  }
+  const rootPath = join(store.root, 'session');
+  let sessionRoot: string;
+  let projects: string[];
+  try {
+    sessionRoot = await confinedPath(store, rootPath);
+    projects = (await readdir(sessionRoot)).sort();
+  } catch (error) { if (record(error) && error.code === 'ENOENT') throw new KiloStoreError('unsupported'); throw error; }
+  const validProjects = projects.filter(project => isId(project));
+  const fileName = `${id}.json`;
+  const probes = await mapConcurrent(validProjects, KILO_IO_CONCURRENCY, signal, async (project) => {
+    const projectDir = await confinedChildDir(sessionRoot, project);
+    const candidate = join(projectDir, fileName);
+    try {
+      const info = await lstat(candidate);
+      if (info.isSymbolicLink() || !info.isFile()) throw new KiloStoreError('source_invalid');
+      return { projectDir, fileName, fullPath: join(rootPath, project, fileName) };
+    } catch (error) {
+      if (record(error) && error.code === 'ENOENT') return null;
+      throw error;
+    }
+  });
+  const hit = probes.find(item => item !== null);
+  if (!hit) throw new KiloStoreError('candidate_not_found');
+  const session = await readSessionInConfinedDir(hit.projectDir, hit.fileName, signal);
+  if (session.id !== id) throw new KiloStoreError('source_invalid');
+  return { ...session, path: hit.fullPath };
 }
 
 export async function observationFiles(store: KiloStore, signal: AbortSignal): Promise<string[]> {
+  if (store.databasePath) return [store.databasePath, `${store.databasePath}-wal`];
   const files: string[] = [];
-  async function walk(path: string): Promise<void> {
-    for (const entry of await readdir(await confinedPath(store, path), { withFileTypes: true })) {
+  async function walkDir(confinedDir: string, logicalDir: string): Promise<void> {
+    signal.throwIfAborted();
+    const entries = await readdir(confinedDir, { withFileTypes: true });
+    const subdirs: Array<{ confined: string; logical: string }> = [];
+    for (const entry of entries) {
       signal.throwIfAborted();
-      const child = join(path, entry.name);
-      if (entry.isDirectory()) await walk(child);
-      else if (entry.isFile() && entry.name.endsWith('.json')) files.push(child);
-      else if (entry.isSymbolicLink()) throw new KiloStoreError('source_invalid');
+      const childLogical = join(logicalDir, entry.name);
+      if (entry.isSymbolicLink()) throw new KiloStoreError('source_invalid');
+      if (entry.isDirectory()) {
+        subdirs.push({ confined: join(confinedDir, entry.name), logical: childLogical });
+      } else if (entry.isFile() && entry.name.endsWith('.json')) {
+        files.push(childLogical);
+      }
+    }
+    if (subdirs.length > 0) {
+      await mapConcurrent(subdirs, KILO_IO_CONCURRENCY, signal, sub => walkDir(sub.confined, sub.logical));
     }
   }
   for (const family of ['session', 'message', 'part']) {
-    try { await walk(join(store.root, family)); }
-    catch (error) { if (!record(error) || error.code !== 'ENOENT') throw error; }
+    const logical = join(store.root, family);
+    try {
+      const physical = await confinedPath(store, logical);
+      await walkDir(physical, logical);
+    } catch (error) { if (!record(error) || error.code !== 'ENOENT') throw error; }
   }
   return files.sort();
 }
