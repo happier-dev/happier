@@ -11,7 +11,7 @@ import {
 } from '@/components/widgets/area/useWidgetAreaLayout';
 import type { WidgetSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import type { MachineAttentionCollection, MachineAttentionEntry } from '@/components/machines/attention/collectMachineAttention';
+import type { useMachineAttention } from '@/sync/domains/machines/resources/useMachineAttention';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
@@ -28,22 +28,25 @@ export function MachinesDashboardArea(props: Readonly<{
   /** The fleet as the page lists it (its first online machine, its first machine): binds the preset's group. */
   fleet: Readonly<{ firstOnline: MachinesWidgetPresetMachine | null; first: MachinesWidgetPresetMachine | null; onlineKeys: readonly string[]; presenceLoaded: boolean }>;
   /** The same visible Homes and attention census that the page presents. */
-  attention: Pick<MachineAttentionCollection<MachineAttentionEntry>, 'entries' | 'reportingMachineKeys'>;
+  attention: Pick<ReturnType<typeof useMachineAttention>, 'firstUrgent' | 'firstReportingMachineKey'>;
 }>) {
   const language = usePreferredLanguage();
   const viewer = useActiveServerAccountScope();
   const { serverId } = useActiveServerSnapshot();
   const thisComputer = useThisComputerMachineId();
+  const urgentHome = props.attention.firstUrgent?.serverId;
+  const urgentMachine = props.attention.firstUrgent?.machineId;
+  const { firstReportingMachineKey } = props.attention;
   const pinnedMachine = React.useMemo(
     () => selectMachinesPresetMachine({
       serverId: serverId ?? null,
       presenceLoaded: props.fleet.presenceLoaded,
-      needsYou: props.attention.entries.filter(entry => entry.attention.level === 'needs_you'),
+      needsYou: urgentMachine ? [{ serverId: urgentHome, machineId: urgentMachine }] : [],
       thisComputerMachineId: thisComputer ?? null,
-      reportingMachineKeys: props.attention.reportingMachineKeys,
+      reportingMachineKeys: firstReportingMachineKey ? [firstReportingMachineKey] : [],
       fleet: props.fleet,
     }),
-    [props.attention, props.fleet, serverId, thisComputer],
+    [firstReportingMachineKey, props.fleet, serverId, thisComputer, urgentHome, urgentMachine],
   );
   const names = React.useMemo(
     () => ({

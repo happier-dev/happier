@@ -21,7 +21,9 @@ export type CollectionVirtualizerHandle = Readonly<{
 type CollectionVirtualizerBase<Item> = Readonly<{
   keyForItem(item: Item, index: number): string;
   /** Section-local index for grouped rows; null for a flat window. */
-  renderItem(item: Item, index: number, sectionIndex: number | null): ReactNode;
+  renderItem(item: Item, index: number, sectionIndex: number | null,
+    /** False for ordered page rows mounted only to preserve traversal. */
+    rowPresented?: boolean): ReactNode;
   /** Publish after mount, withdraw on unmount; no DOM or native ref crosses the seam. */
   onHandle(handle: CollectionVirtualizerHandle | null): void;
   role: 'list' | 'listbox' | 'grid' | 'treegrid' | 'radiogroup' | 'group';

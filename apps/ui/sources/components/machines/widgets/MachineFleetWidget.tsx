@@ -251,31 +251,35 @@ function FleetBody(props: MachineWidgetBodyProps) {
   const { serverId, status, settled: machineListSettled, refresh, fleet, presence, ranked, needsByKey } =
     useMachineFleetModel(props.serverId, size === 'large' ? 'none' : 'reasons');
   const rowReasons = useMachineAttentionRowReader(needsByKey);
-  const rowFleet = size === 'large' ? NO_FLEET_ROWS : fleet;
-  const order = useFleetRowOrder(rowFleet, ranked);
-  const byKey = React.useMemo(() => new Map(rowFleet.map(entry => [entry.key, entry])), [rowFleet]);
-  const online = React.useMemo(() => order.flatMap(key => {
-    const row = byKey.get(key);
-    return row && row.online !== false ? [row] : [];
-  }), [order, byKey]);
   const { offline } = presence;
   const hasFleetRows = fleet.length > 1;
   const listed = hasFleetRows && (size === 'small' || size === 'wide');
+  const expanded = !listed && size !== 'large';
+  const candidates = React.useMemo(() => expanded ? [...presence.online, ...presence.unknown] : NO_FLEET_ROWS,
+    [expanded, presence.online, presence.unknown]);
+  const online = useFleetRowOrder(expanded, candidates, ranked);
+  const previewByKey = React.useMemo(() => listed ? new Map(presence.online.map(row => [row.key, row])) : null,
+    [listed, presence.online]);
+  const heldPreview = React.useRef<readonly string[]>([]);
   const listedRows = React.useMemo(() => {
-    if (!listed) return NO_FLEET_ROWS;
-    if (ranked.length === 0) {
-      const fallback: FleetMachine[] = [];
-      for (const row of online) {
-        if (row.online) fallback.push(row);
-        if (fallback.length === 2) return fallback;
-      }
-      return fallback.concat(presence.unknown.slice(0, 2 - fallback.length));
-    }
-    return ranked.flatMap(key => {
-      const row = byKey.get(key);
+    if (!previewByKey) return NO_FLEET_ROWS;
+    const attention = ranked.flatMap(key => {
+      const row = previewByKey.get(key);
       return row ? [row] : [];
     });
-  }, [listed, ranked, byKey, online, presence.unknown]);
+    const preview = attention.slice(0, 2);
+    for (const key of heldPreview.current) {
+      if (preview.length === 2) break;
+      const row = previewByKey.get(key);
+      if (row && !preview.includes(row)) preview.push(row);
+    }
+    for (const row of presence.online) {
+      if (preview.length === 2) break;
+      if (!preview.includes(row)) preview.push(row);
+    }
+    heldPreview.current = preview.map(row => row.key);
+    return attention.length > 0 ? attention : preview.concat(presence.unknown.slice(0, 2 - preview.length));
+  }, [presence.online, presence.unknown, previewByKey, ranked]);
   const language = usePreferredLanguage();
   // Ranked subjects come from the same online fleet. With no attention the preview takes up to
   // two online rows, then fills any remaining slot with unknown presence.
@@ -372,7 +376,7 @@ const FleetOrderedWindow = React.memo(function FleetOrderedWindow(props: Readonl
   sequence: string;
   rows: readonly FleetMachine[];
   geometry: PageCollectionGeometry;
-  renderRow(row: FleetMachine): React.ReactNode;
+  renderRow(row: FleetMachine, rowPresented: boolean): React.ReactNode;
   meters: boolean;
   reportWindow: FleetWindowReport;
   testID: string;
@@ -397,9 +401,9 @@ const FleetOrderedWindow = React.memo(function FleetOrderedWindow(props: Readonl
   const request = React.useMemo<CollectionVirtualizerRequest<FleetMachine>>(() => ({
     kind: 'flat', items: rows, keyForItem: readFleetKey, role: 'group', rowCount: rows.length, onHandle: noop,
     testID: `${testID}.window.${sequence}`,
-    renderItem: row => <FleetWindowCell rowKey={row.key} retain={retain} holdFocus={geometry.orderedColumns === undefined}
+    renderItem: (row, _index, _section, rowPresented = true) => <FleetWindowCell rowKey={row.key} retain={retain} holdFocus={geometry.orderedColumns === undefined}
       testID={`${testID}.${sequence === 'cards' ? 'card' : 'row'}-window.${row.machine.id}`}>
-      {renderRow(row)}
+      {renderRow(row, rowPresented)}
     </FleetWindowCell>,
   }), [geometry.orderedColumns, rows, renderRow, retain, sequence, testID]);
   return <PageCollectionVirtualizer request={request} geometry={geometry} tracker={tracker} tabStopKey={null}
@@ -439,8 +443,8 @@ const FleetRowSequence = React.memo(function FleetRowSequence(
     ...FLEET_ROW_GEOMETRY,
     orderedColumns: { gap: MACHINE_WIDGET_COLUMN_GAP, minColumnWidth: MACHINE_WIDGET_COLUMN_MIN_WIDTH, stackedGap },
   } : FLEET_ROW_GEOMETRY, [columns, stackedGap]);
-  const renderRow = React.useCallback((entry: FleetMachine) => (
-    <FleetWindowedRowContent entry={entry} compact={compact} reasons={reasons} style={style} metrics={metrics}
+  const renderRow = React.useCallback((entry: FleetMachine, rowPresented: boolean) => (
+    <FleetWindowedRowContent entry={entry} compact={compact} rowPresented={rowPresented} reasons={reasons} style={style} metrics={metrics}
       onOpen={onOpen} testID={`${testID}.machine.${entry.machine.id}`} />
   ), [compact, reasons, style, metrics, onOpen, testID]);
   if (rows.length === 0) return null;
@@ -482,6 +486,7 @@ const FleetWindowedRowContent = React.memo(function FleetWindowedRowContent(
     entry: FleetMachine;
     reasons: MachineAttentionRowReader;
     compact: boolean;
+    rowPresented: boolean;
   }>,
 ) {
   const need = useMachineAttentionRow(reasons, props.entry.key);
@@ -522,19 +527,20 @@ function useFleetWindowDemand(serverId: string): FleetWindowReport {
 }
 
 /**
- * The rows' order, held while the person looks (lab FL "Order"): worst first, then calm with this computer
- * first, offline last. Machines that need the person always lead, even when that fact arrives after the rows;
- * a machine that recovers keeps its place, and a new machine joins the end.
+ * Hold the expanded sequence of online and unknown Machines. Attention leads, recovered rows retain
+ * their relative place, and new calm rows join the end. Tall draws the offline group separately.
  */
-function useFleetRowOrder(fleet: readonly FleetMachine[], ranked: readonly string[]) {
+function useFleetRowOrder(expanded: boolean, candidates: readonly FleetMachine[], ranked: readonly string[]) {
   const held = React.useRef<readonly string[]>([]);
+  const byKey = React.useMemo(() => new Map(candidates.map(entry => [entry.key, entry])), [candidates]);
   return React.useMemo(() => {
-    const needing = new Set(ranked);
-    const fresh = fleet.filter((entry) => !needing.has(entry.key)).map((entry) => entry.key);
-    const next = [...ranked, ...mergeStableProcessOrder(held.current.filter((key) => !needing.has(key)), fresh)];
-    if (next.length !== held.current.length || next.some((key, index) => key !== held.current[index])) held.current = next;
-    return held.current;
-  }, [fleet, ranked]);
+    if (!expanded) return NO_FLEET_ROWS;
+    const leading = ranked.filter(key => byKey.has(key));
+    const needing = new Set(leading);
+    const fresh = candidates.filter(entry => !needing.has(entry.key)).map(entry => entry.key);
+    held.current = [...leading, ...mergeStableProcessOrder(held.current, fresh)];
+    return held.current.map(key => byKey.get(key)!);
+  }, [byKey, candidates, expanded, ranked]);
 }
 
 /** "4 others are calm · studio is offline": the machines a small size does not list, in one quiet line. */
@@ -579,13 +585,14 @@ const FleetMachineRow = React.memo(function FleetMachineRow(props: FleetRowPrese
   entry: FleetMachine;
   need: MachineAttentionEntry | null;
   compact: boolean;
+  rowPresented: boolean;
 }>) {
   const { theme } = useUnistyles();
   const reducedMotion = useReducedMotionPreference();
   const { entry, need } = props;
   const activity = useMachineActivity(entry.online === false ? entry.machine : null);
   const target = React.useMemo(() => ({ serverId: entry.serverId, machineId: entry.machine.id }), [entry.machine.id, entry.serverId]);
-  const working = useMachineWorkingCount(target, entry.online === true);
+  const working = useMachineWorkingCount(target, entry.online === true && props.rowPresented);
   const reason = need ? selectHeadlineReason(need.attention) : null;
   const tone = reason ? resolveMachineAttentionWordColor(theme.colors) : null;
   const word = reason ? describeMachineAttentionWord(reason) : null;

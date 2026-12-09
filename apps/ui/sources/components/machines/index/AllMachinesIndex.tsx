@@ -56,7 +56,7 @@ import type { MachineAttentionEntry } from '@/components/machines/attention/coll
 import { useMachineAttention } from '@/sync/domains/machines/resources/useMachineAttention';
 import { MachinesNeedsYouList } from '@/components/machines/attention/MachinesNeedsYouList';
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
-import { describeFleetDescription, describeFleetTitle, describeMachineAttentionWord, describeMachineReasonDetail, selectAttentionSubjects, selectFleetLookSubjects, selectHeadlineReason } from '@/components/machines/summary/machineResourceSentences';
+import { describeFleetDescription, describeFleetTitle, describeMachineAttentionWord, describeMachineReasonDetail, selectHeadlineReason } from '@/components/machines/summary/machineResourceSentences';
 import { MachineEnrollmentRecoveryLine, MachineListRowSummary, useMachineRowNeedsAttention } from '@/components/machines/summary/MachineListRowSummary';
 import { MACHINE_CARD_METRICS_HEIGHT_PX, MachineCardBody } from './MachineCardBody';
 import { useMachineIndexCardAttention } from './machineIndexCardAttention';
@@ -292,11 +292,13 @@ function AllMachinesIndexBody() {
     const sections = React.useMemo(() => collection.sections.filter(section => !section.archived), [collection.sections]);
     // What each machine publishes (plan 20): the fleet sentence and Needs you first.
     const attention = useMachineAttention(viewModel.visibleMachineGroups);
-    const attentionSubjects = React.useMemo(() => selectAttentionSubjects(attention.entries), [attention.entries]);
-    // Needs you lists what the fleet sentence counts: resource reasons and failing services (TH MB-2).
-    const lookSubjects = React.useMemo(() => selectFleetLookSubjects(attention.entries, attentionSubjects), [attention.entries, attentionSubjects]);
-    const needsYouSubjectKeys = useReconciledStableRows(React.useMemo(() => lookSubjects.map(entry => entry.key), [lookSubjects]), String);
-    const needsYouKeys = React.useMemo(() => new Set(needsYouSubjectKeys), [needsYouSubjectKeys]);
+    const { lookKeys, rankedKeys, entriesByKey } = attention;
+    const needsYouKeys = React.useMemo(() => new Set(lookKeys), [lookKeys]);
+    const lookCount = lookKeys.length;
+    const lookSubject = lookCount === 1 ? entriesByKey.get(lookKeys[0]!) : undefined;
+    const lookSubjects = React.useMemo(() => lookKeys.map(key => entriesByKey.get(key)!), [entriesByKey, lookKeys]);
+    const attentionSubjects = React.useMemo(() => rankedKeys === lookKeys ? lookSubjects : rankedKeys.map(key => entriesByKey.get(key)!),
+        [entriesByKey, lookKeys, lookSubjects, rankedKeys]);
     const openAttention = React.useCallback((entry: MachineAttentionEntry, tab: MachinePageTabParams | null) => {
         const result = runGuardedNavigation(() => router.push(machinePageHref({ door, target: { machineId: entry.machineId, serverId: entry.serverId },
             ...(tab ? { tab } : {}) }) as never));
@@ -318,13 +320,13 @@ function AllMachinesIndexBody() {
     const { fleetTitle, fleetDescription } = React.useMemo(() => {
         void language;
         if (holding) return { fleetTitle: null, fleetDescription: null };
-        const sentenceInputs = { lookSubjects, reportingCount: attention.reportingCount };
-        const titleShown = lookSubjects.length === 0;
+        const sentenceInputs = { lookCount, lookSubject, reportingCount: attention.reportingCount };
+        const titleShown = lookCount === 0;
         return {
             fleetTitle: titleShown ? describeFleetTitle(sentenceInputs) : null,
             fleetDescription: describeFleetDescription({ ...sentenceInputs, onlineCount: attention.onlineCount, nowMs: Date.now(), titleShown }),
         };
-    }, [attention.onlineCount, attention.reportingCount, holding, language, lookSubjects]);
+    }, [attention.onlineCount, attention.reportingCount, holding, language, lookCount, lookSubject]);
     const items = useMachineCollectionPresenceRows(holding ? NO_ITEMS : answeredItems);
     const presence = React.useMemo(() => partitionMachineCollectionRailRows(items, true), [items]);
     const fleetCount = holding ? 0 : collection.machineCount;

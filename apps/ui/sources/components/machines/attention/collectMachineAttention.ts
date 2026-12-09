@@ -21,13 +21,6 @@ export type MachineAttentionFact = Readonly<{
 export type MachineAttentionEntry = MachineAttentionFact & MachineAttentionSubject;
 export type MachineAttentionReport = Readonly<{ entry: MachineAttentionFact; reporting: boolean }>;
 
-export type MachineAttentionCollection<T> = Readonly<{
-    entries: readonly T[];
-    reportingCount: number;
-    onlineCount: number;
-    reportingMachineKeys: readonly string[];
-}>;
-
 /** The published managed-services failing count the machine row shows; 0 when it reports none. */
 function readMachineFailingServices(daemonState: unknown): number {
     const failing = inputObject(inputObject(daemonState)?.managedServices)?.failing;

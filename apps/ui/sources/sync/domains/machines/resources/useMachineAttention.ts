@@ -1,8 +1,8 @@
 import * as React from 'react';
 
 import { createMachineAttentionGroupReader } from '@/components/machines/attention/machineAttentionGroupReader';
-import { compareMachineAttentionRanks, type MachineAttentionRank } from '@/components/machines/summary/machineResourceSentences';
-import type { MachineAttentionCollection, MachineAttentionEntry, MachineAttentionReport } from '@/components/machines/attention/collectMachineAttention';
+import { appendFleetServiceLookSubjects, compareMachineAttentionRanks } from '@/components/machines/summary/machineResourceSentences';
+import type { MachineAttentionEntry, MachineAttentionReport } from '@/components/machines/attention/collectMachineAttention';
 import type { ActiveSelectionMachineGroup } from '@/components/settings/machines/hooks/useActiveSelectionMachineGroups';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -14,11 +14,19 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { getStorage } from '@/sync/domains/state/storage';
 
 const inventorySelection = { fromInventory: (machine: Machine): Machine => machine };
-const noEntriesByKey: ReadonlyMap<string, MachineAttentionEntry> = new Map();
+const noKeys: readonly string[] = [];
 
-type MachineAttentionSnapshot = MachineAttentionCollection<MachineAttentionEntry> & Readonly<{
+export type MachineGuardActionEntry = Readonly<{ entry: MachineAttentionEntry; home: number; ordinal: number }>;
+
+type MachineAttentionSnapshot = Readonly<{
+    onlineCount: number;
+    reportingCount: number;
+    guardEntries: readonly MachineGuardActionEntry[];
+    lookKeys: readonly string[];
     rankedKeys: readonly string[];
     entriesByKey: ReadonlyMap<string, MachineAttentionEntry>;
+    firstReportingMachineKey: string | null;
+    firstUrgent: Readonly<{ serverId: string; machineId: string }> | null;
 }>;
 
 type AttentionGroupTarget = Readonly<{
@@ -70,51 +78,86 @@ export function useMachineAttention(groups: readonly ActiveSelectionMachineGroup
             readGroups.map(read => read(nowMs, changed, replacement));
     }, [groupTargets, readGroup, readers]);
     const namedReports = React.useMemo(() => new WeakMap<MachineAttentionReport, MachineAttentionEntry>(), []);
-    const readRankedKeys = React.useMemo(() => {
-        let previousRanks: readonly ReadonlyMap<string, MachineAttentionRank>[] = [];
-        let keys: readonly string[] = [];
-        return (groups: ReturnType<typeof readDemandedInputs>) => {
-            if (groups.length === previousRanks.length && groups.every((group, index) => group.ranks === previousRanks[index])) return keys;
-            previousRanks = groups.map(group => group.ranks);
-            const next = previousRanks.flatMap(rank => [...rank]).sort(([, left], [, right]) => compareMachineAttentionRanks(left, right))
-                .map(([key]) => key);
-            if (next.length !== keys.length || next.some((key, index) => key !== keys[index])) keys = next;
-            return keys;
+    const readOrder = React.useMemo(() => {
+        type Group = ReturnType<typeof readDemandedInputs>[number];
+        let previous: readonly Group[] = [];
+        let rankedKeys = noKeys;
+        let lookKeys = noKeys;
+        let firstReportingMachineKey: string | null = null;
+        const hold = (before: readonly string[], after: readonly string[]) =>
+            before.length === after.length && before.every((key, index) => key === after[index]) ? before : after;
+        return (groups: readonly Group[]) => {
+            const same = (field: 'ranks' | 'serviceKeys' | 'reportingKeys' | 'rosterOrder') => groups.length === previous.length
+                && groups.every((group, index) => group[field] === previous[index]![field]);
+            const sameOrder = same('rosterOrder');
+            const sameRanks = sameOrder && same('ranks');
+            const sameServices = sameOrder && same('serviceKeys');
+            const sameReporting = sameOrder && same('reportingKeys');
+            previous = groups;
+            if (!sameRanks) {
+                // Equal names and ages keep their order in the roster, including across Homes.
+                const ranked = groups.flatMap((group, home) => Array.from(group.ranks, ([key, rank]) => ({
+                    key, rank, home, at: group.rosterOrder.get(key) ?? 0,
+                })));
+                ranked.sort((left, right) => compareMachineAttentionRanks(left.rank, right.rank) || left.home - right.home || left.at - right.at);
+                rankedKeys = hold(rankedKeys, ranked.map(entry => entry.key));
+            }
+            if (named && (!sameRanks || !sameServices)) {
+                const services = groups.flatMap(group => [...group.serviceKeys].sort((left, right) =>
+                    group.rosterOrder.get(left)! - group.rosterOrder.get(right)!));
+                lookKeys = hold(lookKeys, appendFleetServiceLookSubjects(rankedKeys, services));
+            }
+            if (named && !sameReporting) {
+                firstReportingMachineKey = null;
+                const reportingHome = groups.find(group => group.reportingKeys.size > 0);
+                if (reportingHome) {
+                    let firstOrdinal = Infinity;
+                    for (const key of reportingHome.reportingKeys) {
+                        const ordinal = reportingHome.rosterOrder.get(key)!;
+                        if (ordinal >= firstOrdinal) continue;
+                        firstOrdinal = ordinal;
+                        firstReportingMachineKey = key;
+                    }
+                }
+            }
+            return { rankedKeys, lookKeys, firstReportingMachineKey };
         };
-    }, [readDemandedInputs]);
+    }, [named, readDemandedInputs]);
     const readSnapshot = React.useCallback((_nowMs: number, _changed?: ReadonlySet<Machine>,
         groups: ReturnType<typeof readDemandedInputs> = []): MachineAttentionSnapshot => {
-        const entries: MachineAttentionEntry[] = [];
-        const reportingMachineKeys: string[] = [];
         let onlineCount = 0;
         let reportingCount = 0;
-        const entriesByKey = named ? null : new Map<string, MachineAttentionEntry>();
-        for (const group of groups) {
-            const { rows, names } = group;
-            if (!named) {
-                onlineCount += group.onlineCount;
-                reportingCount += group.reportingCount;
-            }
-            for (const [machineId, { inputs: [online], report }] of rows) {
-                if (named && online) onlineCount++;
+        const guardEntries: MachineGuardActionEntry[] = [];
+        const entriesByKey = new Map<string, MachineAttentionEntry>();
+        let firstUrgent: MachineAttentionEntry | null = null;
+        for (const [home, group] of groups.entries()) {
+            onlineCount += group.onlineCount;
+            reportingCount += group.reportingCount;
+            let firstUrgentInHome: MachineAttentionEntry | null = null;
+            let firstUrgentOrdinal = Infinity;
+            for (const [machineId, { report }] of group.rows) {
                 if (!report) continue;
-                if (named) {
-                    reportingCount++;
-                    if (report.reporting) reportingMachineKeys.push(report.entry.key);
-                }
-                const name = names?.get(machineId) ?? machineId;
+                const name = group.names?.get(machineId) ?? machineId;
                 let entry = namedReports.get(report);
                 if (!entry || entry.name !== name) {
                     entry = { ...report.entry, name };
                     namedReports.set(report, entry);
                 }
-                if (entriesByKey) entriesByKey.set(entry.key, entry);
-                else entries.push(entry);
+                entriesByKey.set(entry.key, entry);
+                if (!named) continue;
+                const ordinal = group.rosterOrder.get(entry.key)!;
+                if (!firstUrgent && entry.attention.level === 'needs_you' && ordinal < firstUrgentOrdinal) {
+                    firstUrgentInHome = entry;
+                    firstUrgentOrdinal = ordinal;
+                }
+                if (entry.lastAutomaticAction) {
+                    guardEntries.push({ entry, home, ordinal });
+                }
             }
+            firstUrgent ??= firstUrgentInHome;
         }
-        const rankedKeys = readRankedKeys(named ? [] : groups);
-        return { entries, reportingCount, onlineCount, reportingMachineKeys, rankedKeys, entriesByKey: entriesByKey ?? noEntriesByKey };
-    }, [named, namedReports, readRankedKeys]);
+        return { ...readOrder(groups), reportingCount, onlineCount, entriesByKey, guardEntries, firstUrgent };
+    }, [named, namedReports, readOrder]);
     const targets = React.useMemo(() => groupTargets.map(group => ({ serverId: group.serverId, machineIds: group.machineIds })), [groupTargets]);
     return useMachinePresenceSnapshot(readMachines, readSnapshot, targets, undefined, readDemandedInputs, undefined, inventorySelection);
 }

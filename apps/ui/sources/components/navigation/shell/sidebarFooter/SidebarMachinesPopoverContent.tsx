@@ -65,7 +65,7 @@ import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { describeFleetTitle, selectAttentionSubjects } from '@/components/machines/summary/machineResourceSentences';
+import { describeFleetTitle } from '@/components/machines/summary/machineResourceSentences';
 
 import { machineHeaderOriginKey, setMachineHeaderOrigin } from '@/components/machines/page/machineHeaderOrigin';
 import { measureInWindow } from '@/components/ui/popover/measure';
@@ -117,12 +117,14 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
     });
     // What each machine publishes (plan 20): the sentence title, Needs you first, then everything else.
     const attention = useMachineAttention(model.visibleMachineGroups);
-    const rankedAttention = React.useMemo(() => selectAttentionSubjects(attention.entries), [attention.entries]);
-    const needsYouKeys = React.useMemo(() => new Set(rankedAttention.map(entry => entry.key)), [rankedAttention]);
+    const { rankedKeys, lookKeys, entriesByKey } = attention;
+    const needsYouKeys = React.useMemo(() => new Set(rankedKeys), [rankedKeys]);
     const language = usePreferredLanguage();
+    const lookCount = lookKeys.length;
+    const lookSubject = lookCount === 1 ? entriesByKey.get(lookKeys[0]!) : undefined;
     const fleetSentence = React.useMemo(() => describeFleetTitle({
-        subjects: attention.entries, reportingCount: attention.reportingCount, rankedAttention,
-    }) ?? t('settings.machines'), [attention.entries, attention.reportingCount, language, rankedAttention]);
+        lookCount, lookSubject, reportingCount: attention.reportingCount,
+    }) ?? t('settings.machines'), [attention.reportingCount, language, lookCount, lookSubject]);
     const machineCount = collection.machineCount;
     const summarySetting = useMachineSummarySettingValue();
     // Values are live only while the popover is open: one batched demand for the online machines it lists.
@@ -173,8 +175,8 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
     const sectionTotals = React.useMemo(() => new Map(sections.map(section => [section.key, section.rows.length])), [sections]);
     const offlineMatches = React.useMemo(() => searching && normalizedQuery && filter.activeCount === 0 ? offlineRows.filter(matches).length : 0,
         [filter.activeCount, matches, normalizedQuery, offlineRows, searching]);
-    const latestGuardAction = React.useMemo(() => searching ? null : selectLatestGuardAction(attention.entries, props.guardSeenAt),
-        [attention.entries, props.guardSeenAt, searching]);
+    const latestGuardAction = React.useMemo(() => searching ? null : selectLatestGuardAction(attention.guardEntries, props.guardSeenAt),
+        [attention.guardEntries, props.guardSeenAt, searching]);
     const demandKeys = React.useMemo(() => presenceRows
         .filter(row => row.kind === 'machine')
         .map(row => ({ serverId: row.serverId, machineId: row.kind === 'machine' ? row.machineId : '' })), [presenceRows]);
@@ -239,8 +241,8 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
     // first carries the rule above it.
     const blocks: Array<Readonly<{ key: string; node: React.ReactNode }>> = [];
     if (latestGuardAction) blocks.push({ key: 'since', node: <MachinesSinceYouLastLooked latest={latestGuardAction} /> });
-    const attentionRowCount = searching ? 0 : rankedAttention.length;
-    if (attentionRowCount > 0) blocks.push({ key: 'needsYou', node: <MachinesNeedsYouGroup subjects={rankedAttention} nowMs={nowMs} onOpen={open} /> });
+    const attentionRowCount = searching ? 0 : rankedKeys.length;
+    if (attentionRowCount > 0) blocks.push({ key: 'needsYou', node: <MachinesNeedsYouGroup subjects={rankedKeys.map(key => entriesByKey.get(key)!)} nowMs={nowMs} onOpen={open} /> });
     shownSections.forEach((section, index) => blocks.push({ key: section.key, node: (
         <MachinesPopoverSection
             section={section}

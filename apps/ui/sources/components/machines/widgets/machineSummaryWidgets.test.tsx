@@ -208,6 +208,16 @@ function seed(machine: ReturnType<typeof createMachineFixture>) {
   });
 }
 
+function seedWarmFleetRows(serverId: string, rows: ReturnType<typeof createMachineFixture>[]) {
+  // The retained roster has content before the live source supplies each row's presence answer.
+  const records = Object.fromEntries(rows.map(row => [row.id, row]));
+  storage.setState(state => ({
+    machines: { ...state.machines, ...records },
+    machineListByServerId: { ...state.machineListByServerId, [serverId]: rows },
+    machineRecordsByServerId: { ...state.machineRecordsByServerId, [serverId]: records },
+  }));
+}
+
 /** The frame lends the body its header meta slot; here it is drawn beside the body so the test can read it. */
 function MetaHost(props: Readonly<{ children: React.ReactNode }>) {
   const [meta, setMeta] = React.useState<React.ReactNode>(null);
@@ -1774,6 +1784,91 @@ describe('Machines widget presentation', () => {
     } finally { mode.mockRestore(); resolve.mockRestore(); await screen.unmount(); restore(); }
   });
 
+  it('releases the Full Fleet working-count source while only a passive endpoint is online', async () => {
+    const { PluginUiScrollActivityProvider } = await import('@happier-dev/plugin-ui/advanced');
+    const { createNearViewportTracker } = await import('@/components/widgets/nearViewport');
+    const activitySource = await import('@/activity/source/sharedActivitySourceProjection');
+    const { createSessionFixture } = await import('@/dev/testkit');
+    const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+    const read = activitySource.useSharedActivitySourceProjection;
+    const lifecycle: string[] = [];
+    const observe = vi.spyOn(activitySource, 'useSharedActivitySourceProjection').mockImplementation((...args) => {
+      React.useEffect(() => {
+        if (args[0].name !== 'createMachineWorkingCountsProjector') return;
+        lifecycle.push('acquire');
+        return () => { lifecycle.push('release'); };
+      }, [args[0]]);
+      return read(...args);
+    });
+    const at = Date.now();
+    const serverId = getActiveServerSnapshot().serverId;
+    const size = 'full';
+    const title = 'endpoint-000';
+    const ids = Array.from({ length: 60 }, (_, index) => `endpoint-${String(index).padStart(3, '0')}`);
+    const fleet = ids.map((id, index) => createMachineFixture({
+      id, active: index === 0, activeAt: index === 0 ? at : 0,
+      presenceProtocolVersion: index === 0 ? 1 : undefined,
+      metadata: { ...createMachineFixture().metadata!, displayName: id, host: id },
+    }));
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, fleet.slice(0, 1));
+    const [online] = storage.getState().machineListByServerId[serverId]!;
+    seedWarmFleetRows(serverId, [online!, ...fleet.slice(1)]);
+    const stored = storage.getState().machineListByServerId[serverId]!;
+    expect(stored.filter(machine => resolveMachineFleetPresence({ serverId, accountId: 'owner' }, machine).online === null)).toHaveLength(59);
+    let offset = 0;
+    class Shell extends EventTarget {
+      readonly dataset = { collectionRow: JSON.stringify([serverId, title]) };
+      closest() { return this; }
+      getBoundingClientRect() { return { left: 0, top: -offset, width: 200, height: 9000 }; }
+    }
+    const origin = new Shell();
+    const root = new Shell();
+    const endpoint = new Shell();
+    vi.stubGlobal('HTMLElement', Shell);
+    vi.stubGlobal('Element', Shell);
+    vi.stubGlobal('Node', EventTarget);
+    const tracker = createNearViewportTracker({ initialViewportHeight: 180, quantum: 44, overscan: false, readContentNode: () => origin });
+    tracker.onLayout({ nativeEvent: { layout: { width: 200, height: 180, x: 0, y: 0 } } });
+    const move = (y: number) => {
+      offset = y;
+      tracker.onScroll({ nativeEvent: { contentOffset: { x: 0, y }, layoutMeasurement: { width: 200, height: 180 },
+        contentSize: { width: 200, height: 9000 } } } as Parameters<typeof tracker.onScroll>[0]);
+    };
+    move(0);
+    const screen = await renderScreen(<PluginUiScrollActivityProvider tracker={tracker}>
+      <WidgetPresentationProvider value={{ size, footprint: getWidgetSizeFootprintV1('home', size)! }}>
+        <MachineFleetWidget input={{ metrics: [] }} serverId={serverId} testID="endpoint" />
+      </WidgetPresentationProvider>
+    </PluginUiScrollActivityProvider>, { createNodeMock: element => element.props.testID === 'endpoint.window.online' ? root : null });
+    const publishWork = () => {
+      const session = createSessionFixture({ id: 'endpoint-work', serverId, active: true, presence: 'online',
+        thinking: true, thinkingAt: at, activeAt: at, updatedAt: at,
+        metadata: { ...createSessionFixture().metadata!, machineId: title } });
+      storage.getState().applyServerScopedSessionListRows(serverId, [buildSessionListRenderableFromSession(session)], { source: 'ordinary', mode: 'append' });
+    };
+    try {
+      const row = () => screen.findByTestId(`endpoint.machine.${title}`);
+      expect(row()).not.toBeNull();
+      expect(lifecycle).toEqual(['acquire']);
+      await act(async () => invokeTestInstanceHandler(screen.findHostByTestId('endpoint.window.online'), 'onLayout', {
+        nativeEvent: { layout: { x: 0, y: 0, width: 200, height: 9000 } },
+      }));
+      await act(async () => move(680));
+      expect(screen.findByTestId('endpoint.machine.endpoint-001')).toBeNull();
+      expect(row()).not.toBeNull();
+      expect.soft(lifecycle).toEqual(['acquire', 'release']);
+      await act(async () => publishWork());
+      const focus = new Event('focusin');
+      Object.defineProperty(focus, 'target', { value: endpoint });
+      await act(async () => root.dispatchEvent(focus));
+      expect.soft(lifecycle).toEqual(['acquire', 'release', 'acquire']);
+      expect(screen.getTextContent()).toContain('machineDetailPage.work.working');
+      await screen.pressByTestIdAsync(`endpoint.machine.${title}`);
+      const { router } = await import('expo-router');
+      expect(router.push).toHaveBeenLastCalledWith(expect.stringContaining(title));
+    } finally { await screen.unmount(); observe.mockRestore(); vi.unstubAllGlobals(); }
+  });
+
   it.each(['small', 'medium', 'wide', 'large', 'full', 'tall'] as const)(
     'keeps offline sentence work independent of a 40-subject rank change in %s Fleet',
     async size => {
@@ -1792,6 +1887,8 @@ describe('Machines widget presentation', () => {
         } });
         return groups;
       });
+      const orderOwner = await import('@/components/machines/processes/processesPresentation');
+      const merge = vi.spyOn(orderOwner, 'mergeStableProcessOrder');
       const at = Date.now();
       const serverId = getActiveServerSnapshot().serverId;
       const scope = { serverId, accountId: 'owner' };
@@ -1826,10 +1923,14 @@ describe('Machines widget presentation', () => {
         expect(order()).toEqual(['rank-000', 'rank-001']);
         if (size !== 'large') expect(offlineVisits).toBeGreaterThanOrEqual(360);
         offlineVisits = 0;
+        merge.mockClear();
         await act(async () => push({ ...machines[1]!, daemonStateVersion: 2,
           daemonState: { resources: { ...resources, attention: attention(at - 180_000) } } }));
         expect(order()).toEqual(size === 'large' ? ['rank-000', 'rank-001'] : ['rank-001', 'rank-000']);
         expect.soft(offlineVisits, 'offline visits after a rank-only swap').toBe(0);
+        const offlineKeys = new Set(machines.slice(40).map(row => JSON.stringify([serverId, row.id])));
+        expect.soft(merge.mock.calls.flat(2).filter(key => offlineKeys.has(key)), 'offline keys merged on rank swap').toHaveLength(0);
+        if (size === 'small' || size === 'wide') expect.soft(merge, 'preview does not build the expanded order').not.toHaveBeenCalled();
         if (size !== 'large') {
           const offline = machines[40]!;
           await act(async () => push({ ...offline, active: true, activeAt: at + 1 }));
@@ -1842,9 +1943,50 @@ describe('Machines widget presentation', () => {
         await screen.unmount();
         await act(async () => commitPreferredLanguage(locale));
         observed.mockRestore();
+        merge.mockRestore();
       }
     },
   );
+
+  it.each(['small', 'medium', 'tall'] as const)('keeps recovery and new arrivals ordered in %s Fleet', async size => {
+    const now = Date.now();
+    const serverId = getActiveServerSnapshot().serverId;
+    const scope = { serverId, accountId: 'owner' };
+    const source = { sourceServerId: serverId, sourceAccountId: 'owner' };
+    const row = (id: string, active: boolean, attention = false) => createMachineFixture({
+      id, active, activeAt: now, presenceProtocolVersion: 1, daemonStateVersion: 1,
+      metadata: { ...createMachineFixture().metadata!, displayName: id, host: id },
+      daemonState: attention ? { resources: { ...resources, attention: { level: 'needs_you', reasons: [{
+        key: 'memory', level: 'needs_you', since: now - 1000, metric: 'memory',
+        kind: 'memory_pressure', pressure: 'critical', swapping: true,
+      }] } } } : undefined,
+    });
+    const calm = row('sequence-b', true);
+    const attention = row('sequence-c', true, true);
+    const unknown = row('sequence-d', false);
+    const offline = row('sequence-e', false);
+    const arrival = row('sequence-a', true);
+    await publishMachineInventoryForTest(scope, [calm, attention, offline]);
+    seedWarmFleetRows(serverId, [...storage.getState().machineListByServerId[serverId]!, unknown]);
+    expect(resolveMachineFleetPresence(scope, unknown).online).toBeNull();
+    const screen = await renderScreen(<WidgetPresentationProvider value={{ size, footprint: getWidgetSizeFootprintV1('home', size)! }}>
+      <MachineFleetWidget input={{ metrics: [] }} serverId={serverId} testID="sequence" />
+    </WidgetPresentationProvider>);
+    const order = () => screen.findAll(node => typeof node.type === 'string'
+      && String(node.props.testID).startsWith('sequence.row-window.sequence-')).map(node => String(node.props.testID).slice(-1));
+    try {
+      expect(order()).toEqual(size === 'small' ? ['c'] : ['c', 'b', 'd', ...(size === 'tall' ? ['e'] : [])]);
+      await act(async () => {
+        storage.getState().applyMachines([{ ...attention, daemonStateVersion: 2,
+          daemonState: { resources: { ...resources, attention: { level: 'calm', reasons: [] } } } }, arrival], false, source);
+      });
+      expect(order()).toEqual(size === 'small' ? ['c', 'b'] : ['c', 'b', 'd', 'a', ...(size === 'tall' ? ['e'] : [])]);
+      await act(async () => storage.getState().applyMachineActivityUpdates([
+        { id: unknown.id, active: true, activeAt: now + 1 }, { id: attention.id, active: false, activeAt: now + 1 },
+      ], source));
+      expect(order()).toEqual(size === 'small' ? ['b', 'a'] : ['b', 'd', 'a', ...(size === 'tall' ? ['c', 'e'] : [])]);
+    } finally { await screen.unmount(); }
+  });
 
   it.each(['small', 'medium', 'wide', 'large', 'full', 'tall'] as const)(
     'counts single-Machine work at 400 in %s Fleet',

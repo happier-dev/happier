@@ -33,6 +33,7 @@ import { t } from '@/text';
 import { useMachineField } from '@/sync/store/hooks';
 import { useMachineWorkingCount } from '@/components/machines/work/machineWorkingCounts';
 import type { MachineAttentionEntry } from '@/components/machines/attention/collectMachineAttention';
+import type { MachineGuardActionEntry } from '@/sync/domains/machines/resources/useMachineAttention';
 
 /**
  * "Needs you" (machine-surfaces-1204 a1, a3): each machine that needs you or is worth a look, worst first. The worst
@@ -190,17 +191,15 @@ function MachineNeedsYouReadings(props: Readonly<{ entry: MachineAttentionEntry;
 type LatestGuardAction = Readonly<{ entry: MachineAttentionEntry; action: MachineResourceAutomaticActionV1 }>;
 
 /** The newest thing the guard did since this device last opened the popover, if any. */
-export function selectLatestGuardAction(entries: readonly MachineAttentionEntry[], guardSeenAt: number): LatestGuardAction | null {
-    let latestEntry: MachineAttentionEntry | undefined;
-    let latestAction: MachineResourceAutomaticActionV1 | undefined;
-    for (const entry of entries) {
+export function selectLatestGuardAction(entries: readonly MachineGuardActionEntry[], guardSeenAt: number): LatestGuardAction | null {
+    let latest: (LatestGuardAction & Pick<MachineGuardActionEntry, 'home' | 'ordinal'>) | undefined;
+    for (const { entry, home, ordinal } of entries) {
         const action = entry.lastAutomaticAction;
-        if (action && action.at > guardSeenAt && action.at > (latestAction?.at ?? 0)) {
-            latestEntry = entry;
-            latestAction = action;
-        }
+        if (!action || action.at <= Math.max(guardSeenAt, 0)) continue;
+        if (!latest || action.at > latest.action.at || (action.at === latest.action.at
+            && (home < latest.home || (home === latest.home && ordinal < latest.ordinal)))) latest = { entry, action, home, ordinal };
     }
-    return latestEntry && latestAction ? { entry: latestEntry, action: latestAction } : null;
+    return latest ?? null;
 }
 
 /**

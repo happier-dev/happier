@@ -152,7 +152,108 @@ describe('always-on Machine resource attention', () => {
             const snapshot = hook.getCurrent();
             expect(snapshot.rankedKeys).toHaveLength(1);
             expect(snapshot.entriesByKey.get(snapshot.rankedKeys[0]!)?.machineId).toBe('keyed-attention');
-            expect(snapshot.entries).toHaveLength(0);
+            expect(snapshot.guardEntries).toHaveLength(0);
+            expect(snapshot.lookKeys).toHaveLength(0);
+        } finally { await hook.unmount(); }
+    });
+
+    it('holds named look order across a limit receipt and preserves the keyed detail', async () => {
+        const at = Date.now();
+        const limit = (used: number, since = 5) => ({ level: 'needs_you', reasons: [{ kind: 'limit_reached',
+            key: 'limit', level: 'needs_you', metric: 'limits', limit: 'files', used, max: 2, since }] });
+        const machines = Array.from({ length: 400 }, (_, index) => {
+            const base = resourceMachine(`named-mixed-${String(index).padStart(3, '0')}`, 'calm');
+            return { ...base, presenceProtocolVersion: 1 as const, active: index < 41, activeAt: index < 41 ? at : at - 86_400_000,
+                daemonState: { ...base.daemonState, ...(index === 40 ? { managedServices: { failing: 2 } } : {}),
+                    resources: { ...base.daemonState.resources, ...(index < 40 ? { attention: limit(3) } : {}) } } };
+        });
+        const serverId = getActiveServerSnapshot().serverId;
+        const { publishMachineInventoryForTest: publishInventory } = await import('@/dev/testkit/harness/machinePresence');
+        await publishInventory({ serverId, accountId: 'resource-account' }, machines);
+        const scope = { sourceServerId: serverId, sourceAccountId: 'resource-account' };
+        const { useMachineAttention } = await import('./useMachineAttention');
+        const sentences = await import('@/components/machines/summary/machineResourceSentences');
+        const read = await import('@/components/machines/attention/collectMachineAttention');
+        const groupReader = await import('@/components/machines/attention/machineAttentionGroupReader');
+        const createReader = groupReader.createMachineAttentionGroupReader;
+        const projectionVisits: string[] = [];
+        const visit = vi.spyOn(groupReader, 'createMachineAttentionGroupReader').mockImplementation((...args) => {
+            const readGroup = createReader(...args);
+            return (...inputs) => {
+                const snapshot = readGroup(...inputs);
+                const rows = new Proxy(snapshot.rows, { get(target, property) {
+                    if (property === Symbol.iterator) return function* () {
+                        for (const row of target) {
+                            projectionVisits.push(row[0]);
+                            yield row;
+                        }
+                    };
+                    const value: unknown = Reflect.get(target, property, target);
+                    return typeof value === 'function' ? value.bind(target) : value;
+                } });
+                return { ...snapshot, rows };
+            };
+        });
+        const inputs = vi.spyOn(read, 'readMachineAttentionRowInputs');
+        const compare = vi.spyOn(sentences, 'compareMachineAttentionRanks');
+        const groups = [{ serverId, accountScope: { serverId, accountId: 'resource-account' },
+            serverName: '', status: 'idle' as const, machines: storage.getState().machineListByServerId[serverId] ?? [] }];
+        const hook = await renderHook(() => useMachineAttention(groups));
+        const key = (index: number) => JSON.stringify([serverId, machines[index]!.id]);
+        const push = (index: number, attention: ReturnType<typeof limit>) => {
+            const machine = storage.getState().machineRecordsByServerId[serverId]![machines[index]!.id]!;
+            return storage.getState().applyMachines([{ ...machine, daemonStateVersion: machine.daemonStateVersion + 1,
+                daemonState: { ...machine.daemonState, resources: { ...machine.daemonState.resources, attention } } }], false, scope);
+        };
+        try {
+            const initial = hook.getCurrent();
+            expect.soft(initial.rankedKeys).toEqual(machines.slice(0, 40).map((_, index) => key(index)));
+            expect.soft(initial.lookKeys).toEqual(machines.slice(0, 41).map((_, index) => key(index)));
+            expect.soft(initial.entriesByKey?.size).toBe(41);
+            expect.soft(initial.firstUrgent?.machineId).toBe(machines[0]!.id);
+            expect.soft(initial.firstReportingMachineKey).toBe(key(0));
+            inputs.mockClear(); compare.mockClear(); projectionVisits.length = 0;
+            await act(async () => push(39, limit(4)));
+            const current = hook.getCurrent();
+            expect.soft(inputs.mock.calls.map(([machine]) => machine.id)).toEqual([machines[39]!.id]);
+            expect.soft(projectionVisits, 'named reads only visit look subjects').toEqual(machines.slice(0, 41).map(machine => machine.id));
+            expect.soft(compare).not.toHaveBeenCalled();
+            expect.soft(current.lookKeys).toBe(initial.lookKeys);
+            expect.soft(current.entriesByKey?.get(key(39))?.attention.reasons[0]).toMatchObject({ used: 4 });
+            expect.soft(current.entriesByKey?.get(key(0))).toBe(initial.entriesByKey?.get(key(0)));
+            await act(async () => push(39, limit(4, 1)));
+            expect.soft(hook.getCurrent().lookKeys[0]).toBe(key(39));
+            expect.soft(hook.getCurrent().firstUrgent?.machineId).toBe(machines[0]!.id);
+            expect.soft(compare).toHaveBeenCalled();
+        } finally { await hook.unmount(); inputs.mockRestore(); compare.mockRestore(); visit.mockRestore(); }
+    });
+
+    it('updates both sentences that name a singleton after its disk label changes', async () => {
+        const base = resourceMachine('studio', 'calm');
+        const disk = (volumeLabel: string) => ({ level: 'look', reasons: [{ kind: 'disk_nearly_full', key: 'disk',
+            metric: 'disk', level: 'look', nextStep: 'free_up_space', since: 1, volumeId: 'data', volumeLabel }] });
+        const machine = { ...base, daemonState: { ...base.daemonState, resources: { ...base.daemonState.resources, attention: disk('/older') } } };
+        const serverId = getActiveServerSnapshot().serverId;
+        const { publishMachineInventoryForTest: publishInventory } = await import('@/dev/testkit/harness/machinePresence');
+        await publishInventory({ serverId, accountId: 'resource-account' }, [machine]);
+        const { useMachineAttention } = await import('./useMachineAttention');
+        const { describeFleetTitle, describeFleetDescription } = await import('@/components/machines/summary/machineResourceSentences');
+        const groups = [{ serverId, accountScope: { serverId, accountId: 'resource-account' },
+            serverName: '', status: 'idle' as const, machines: storage.getState().machineListByServerId[serverId] ?? [] }];
+        const hook = await renderHook(() => useMachineAttention(groups));
+        const sentences = () => {
+            const { lookKeys, entriesByKey, reportingCount, onlineCount } = hook.getCurrent();
+            const input = { reportingCount, lookCount: lookKeys?.length, lookSubject: entriesByKey?.get(lookKeys[0]!) };
+            return [describeFleetTitle(input), describeFleetDescription({ ...input, titleShown: false, onlineCount, nowMs: Date.now() })];
+        };
+        try {
+            const previous = hook.getCurrent().lookKeys;
+            expect(sentences()).toEqual([expect.stringContaining('/older'), expect.stringContaining('/older')]);
+            await act(async () => storage.getState().applyMachines([{ ...machine, daemonStateVersion: machine.daemonStateVersion + 1,
+                daemonState: { ...machine.daemonState, resources: { ...machine.daemonState.resources, attention: disk('/newer') } } }],
+            false, { sourceServerId: serverId, sourceAccountId: 'resource-account' }));
+            expect(hook.getCurrent().lookKeys).toBe(previous);
+            expect(sentences()).toEqual([expect.stringContaining('/newer'), expect.stringContaining('/newer')]);
         } finally { await hook.unmount(); }
     });
 
@@ -169,7 +270,7 @@ describe('always-on Machine resource attention', () => {
             serverName: '', status: 'idle', machines: storage.getState().machineListByServerId[serverId] ?? [],
         }]));
         try {
-            expect(hook.getCurrent().entries).toHaveLength(2);
+            expect(hook.getCurrent().entriesByKey.size).toBe(1);
             const snapshot = hook.getCurrent();
             collect.mockClear(); names.mockClear();
             await act(async () => {
@@ -195,7 +296,7 @@ describe('always-on Machine resource attention', () => {
             });
             expect(collect).toHaveBeenCalledTimes(1);
             expect(names).toHaveBeenCalledTimes(1);
-            expect(hook.getCurrent().entries.find(entry => entry.machineId === fixtures[0]!.id))
+            expect(hook.getCurrent().entriesByKey.get(JSON.stringify([serverId, fixtures[0]!.id])))
                 .toMatchObject({ name: 'Renamed attention Machine', lastAutomaticAction: { at: 42, kind: 'stopped_service', facts: { count: 3 } } });
         } finally { await hook.unmount(); collect.mockRestore(); names.mockRestore(); }
     });

@@ -193,16 +193,29 @@ export function selectAttentionSubjects<T extends MachineAttentionSubject>(subje
 export function selectFleetLookSubjects<T extends MachineAttentionSubject>(
     subjects: readonly T[], attention: readonly T[] = selectAttentionSubjects(subjects),
 ): readonly T[] {
-    const named = new Set(attention);
-    return [...attention, ...subjects.filter(subject => !named.has(subject) && (subject.failingServices ?? 0) > 0)];
+    return appendFleetServiceLookSubjects(attention, subjects.filter(hasFleetFailingServices));
+}
+
+export function hasFleetFailingServices(subject: Pick<MachineAttentionSubject, 'failingServices'>): boolean {
+    return (subject.failingServices ?? 0) > 0;
+}
+
+/** Resource reasons lead and service-only subjects follow in roster order. */
+export function appendFleetServiceLookSubjects<T>(ranked: readonly T[], services: readonly T[]): readonly T[] {
+    if (services.length === 0) return ranked;
+    const named = new Set(ranked);
+    return [...ranked, ...services.filter(subject => !named.has(subject))];
 }
 
 type FleetLookSource =
     | Readonly<{ lookSubjects: readonly MachineAttentionSubject[] }>
+    | Readonly<{ lookCount: number; lookSubject?: MachineAttentionSubject }>
     | Readonly<{ subjects: readonly MachineAttentionSubject[]; rankedAttention?: readonly MachineAttentionSubject[] }>;
 
-function readFleetLook(source: FleetLookSource): readonly MachineAttentionSubject[] {
-    return 'lookSubjects' in source ? source.lookSubjects : selectFleetLookSubjects(source.subjects, source.rankedAttention);
+function readFleetLook(source: FleetLookSource): Readonly<{ count: number; subject?: MachineAttentionSubject }> {
+    if ('lookCount' in source) return { count: source.lookCount, subject: source.lookSubject };
+    const subjects = 'lookSubjects' in source ? source.lookSubjects : selectFleetLookSubjects(source.subjects, source.rankedAttention);
+    return { count: subjects.length, subject: subjects[0] };
 }
 
 /**
@@ -214,38 +227,29 @@ export function describeFleetTitle(input: FleetLookSource & Readonly<{ reporting
     return input.reportingCount === 0 ? null : describeFleetLookTitle(readFleetLook(input));
 }
 
-function describeFleetLookTitle(look: readonly MachineAttentionSubject[]): string {
-    if (look.length === 0) return t('machineAttention.fleet.calm');
-    if (look.length === 1) {
-        const subject = look[0]!;
+function describeFleetLookTitle({ count, subject }: ReturnType<typeof readFleetLook>): string {
+    if (count === 0) return t('machineAttention.fleet.calm');
+    if (count === 1 && subject) {
         const reason = selectHeadlineReason(subject.attention);
         return reason ? describeMachineReasonPhrase(subject.name, reason)
             : t('machineAttention.phrases.servicesFailing', { machine: subject.name, count: subject.failingServices ?? 0 });
     }
-    return t('machineAttention.fleet.count', { count: look.length });
+    return t('machineAttention.fleet.count', { count });
 }
 
 /**
  * The sentence under the fleet title: only how the others online are. The title counts or names the machines
  * that need a look and the Needs-you rows beneath name each with its reason, so the sentence never names them again.
  */
-export function describeFleetDescription(input: (
-    | (FleetLookSource & Readonly<{ titleShown?: boolean }>)
-    | Readonly<{ lookCount: number; titleShown?: true }>
-) & Readonly<{ reportingCount: number; onlineCount: number; nowMs: number }>): string | null {
+export function describeFleetDescription(input: FleetLookSource & Readonly<{
+    titleShown?: boolean; reportingCount: number; onlineCount: number; nowMs: number;
+}>): string | null {
     if (input.reportingCount === 0) return null;
-    let lookCount: number;
-    let lead: string | null = null;
-    if ('lookCount' in input) {
-        lookCount = input.lookCount;
-    } else {
-        const look = readFleetLook(input);
-        lookCount = look.length;
-        // A surface without a title leads with the fleet title, which can name a single machine (TH MB-2).
-        if (input.titleShown === false && lookCount > 0) {
-            lead = t('machineAttention.fleet.sentenceOne', { phrase: describeFleetLookTitle(look) });
-        }
-    }
+    const look = readFleetLook(input);
+    const lookCount = look.count;
+    // A surface without a title leads with the fleet title, which can name a single Machine.
+    const lead = input.titleShown === false && lookCount > 0
+        ? t('machineAttention.fleet.sentenceOne', { phrase: describeFleetLookTitle(look) }) : null;
     const calmOnline = Math.max(0, input.onlineCount - lookCount);
     const calm = calmOnline === 0 ? null : lookCount === 0
         ? t('machineAttention.fleet.allOnlineCalm', { count: calmOnline })

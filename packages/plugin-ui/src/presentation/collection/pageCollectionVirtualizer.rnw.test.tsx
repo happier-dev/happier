@@ -26,12 +26,17 @@ describe('page collection initial geometry', () => {
     const request: CollectionVirtualizerRequest<string> = {
       kind: 'flat', items: ['row'], keyForItem: item => item,
       renderItem: item => { rendered++; return <Text testID={item}>{item}</Text>; },
-      onHandle() {}, role: 'list',
+      onHandle() {}, role: 'list', testID: 'measured-window',
     };
     const mount = mountThroughReactNativeWeb(<PageCollectionVirtualizer request={request} tracker={tracker}
       geometry={{ rowHeight: () => 40, headerHeight: 20, width: 390, defaultRowHeight: 40 }} tabStopKey={null} />);
+    const layout = () => {
+      const root = mount.container.querySelector('[data-testid="measured-window"]')!;
+      Reflect.get(root, '__reactLayoutHandler')({ nativeEvent: { layout: { x: 0, y: top, width: 390, height: 40 } } });
+    };
     try {
-      await act(async () => {});
+      await act(async () => { layout(); queueMicrotask(tracker.invalidateLayout); });
+      expect.soft(measured, 'attach, first layout and content invalidation in one commit').toBe(1);
       expect(mount.container.querySelector('[data-testid="row"]')).not.toBeNull();
       const beforeRender = rendered;
       const beforeMeasure = measured;
@@ -40,7 +45,9 @@ describe('page collection initial geometry', () => {
       expect(rendered - beforeRender).toBe(0);
 
       top = 160;
-      await act(async () => { tracker.invalidateLayout(); });
+      const beforeShift = measured;
+      await act(async () => { layout(); tracker.invalidateLayout(); });
+      expect.soft(measured - beforeShift, 'one measure after position-only shift').toBe(1);
       expect(mount.container.querySelector('[data-testid="row"]')).toBeNull();
     } finally { mount.unmount(); }
   });

@@ -646,11 +646,11 @@ describe('SidebarMachinesPopoverContent', () => {
             reachable.mockClear();
             await act(async () => storage.getState().applyMachines([changed], false, scope));
             const reasonVisits = reachable.mock.calls.map(([, row]) => row?.id);
-            const replaced = projection!.entries.filter((entry, index) => entry !== initialProjection.entries[index]).map(entry => entry.machineId);
+            const removed = initialProjection.rankedKeys.filter(key => !projection!.entriesByKey.has(key));
             expect(readTitle()).toBe('machineAttention.fleet.count:39');
             expect(encodedTargets).toBe(0);
-            expect({ metadataVisits: metadataVisits.length, reasonVisits: reasonVisits.length, replaced })
-                .toEqual({ metadataVisits: 1, reasonVisits: 1, replaced: ['worker-0'] });
+            expect({ metadataVisits: metadataVisits.length, reasonVisits: reasonVisits.length, removed })
+                .toEqual({ metadataVisits: 1, reasonVisits: 1, removed: [JSON.stringify([HOME, 'worker-0'])] });
             expect(new Set([...metadataVisits, ...reasonVisits])).toEqual(new Set(['worker-0']));
 
             const joined = machine('worker-399-new', { daemonState: machines[399]!.daemonState,
@@ -682,23 +682,25 @@ describe('SidebarMachinesPopoverContent', () => {
     it('selects one latest guard action across 400 entries and skips guard selection during search', async () => {
         const attention = await import('@/sync/domains/machines/resources/useMachineAttention');
         const read = attention.useMachineAttention;
-        const wrapped = new WeakMap<ReturnType<typeof read>['entries'], ReturnType<typeof read>['entries']>();
+        const wrapped = new WeakMap<ReturnType<typeof read>['guardEntries'], ReturnType<typeof read>['guardEntries']>();
         let visits = 0;
         const instrument = vi.spyOn(attention, 'useMachineAttention').mockImplementation(groups => {
             const result = read(groups);
-            let entries = wrapped.get(result.entries);
+            const candidates = result.guardEntries ?? ('entries' in result
+                ? (result.entries as typeof result.guardEntries) : []);
+            let entries = wrapped.get(candidates);
             if (!entries) {
-                entries = [...result.entries];
-                // Count direct traversals of the held roster; all selection and presentation stay real.
+                entries = [...candidates];
+                // Observe the real selection walking only reporting guard candidates.
                 Object.defineProperty(entries, Symbol.iterator, { value: function* () {
-                    for (const entry of result.entries) {
+                    for (const entry of candidates) {
                         visits++;
                         yield entry;
                     }
                 } });
-                wrapped.set(result.entries, entries);
+                wrapped.set(candidates, entries);
             }
-            return { ...result, entries };
+            return { ...result, guardEntries: entries, ...('entries' in result ? { entries } : {}) };
         });
         const at = Date.now();
         const machines = Array.from({ length: 400 }, (_, index) => machine(`guard-${index}`, {
@@ -713,7 +715,7 @@ describe('SidebarMachinesPopoverContent', () => {
             const screen = await renderPopover();
             const undoId = `sidebar-machines-guard.${HOME}.guard-399.undo`;
             expect(screen.findByTestId(undoId)).not.toBeNull();
-            expect(visits).toBe(400);
+            expect(visits).toBe(2);
             await screen.pressByTestIdAsync('sidebar-machines-search');
             expect(screen.findByTestId(undoId)).toBeNull();
             visits = 0;

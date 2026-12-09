@@ -71,9 +71,9 @@ async function bundleFixture() {
           window.position = position;
           const [action, setAction] = useState('Processes');
           window.replaceAction = () => setAction('Inspect');
-          const renderItem = id => {
+          const renderItem = (id, _index, _section, rowPresented = true) => {
             window.wrapperPreparations = (window.wrapperPreparations ?? 0) + 1;
-            return <div style={{ height: id === '0' && expanded ? 64 : 40 }}>
+            return <div data-testid={id + '-activity'} data-presented={String(rowPresented)} style={{ height: id === '0' && expanded ? 64 : 40 }}>
               <button data-testid={id + '-open'}>Open</button>
               <button data-testid={id + '-action'}>{action}</button>
             </div>;
@@ -280,8 +280,10 @@ for (const width of [520, 200]) {
     await before.focus();
     await wheelToMiddle();
     assert.equal(await activeControl(page), 'before-machines');
+    assert.equal(await page.getByTestId('0-activity').getAttribute('data-presented'), 'false');
     await page.keyboard.press('Tab');
     assert.equal(await activeControl(page), '0-open');
+    await page.waitForFunction(() => document.querySelector('[data-testid="0-activity"]').dataset.presented === 'true');
     await page.keyboard.press('Shift+Tab');
     assert.equal(await activeControl(page), 'before-machines');
 

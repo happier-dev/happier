@@ -6563,10 +6563,12 @@ describe('grid', () => {
   it('mounts only the cards near the page window, however large the library (page scroll)', async () => {
     const mountedCards = async (count: number) => {
       const tracker = pageTracker();
+      const measureSpan = vi.spyOn(tracker, 'measureSpan');
       const view = mount({ presentation: 'grid', grouped: false, detail: 'none', scroll: 'page', items: library(count), scrollTracker: tracker });
       try {
         view.measure(1440);
         await act(async () => {});
+        expect(measureSpan).toHaveBeenCalledTimes(1);
         const cards = () => view.container.querySelectorAll('[data-testid$=":card"]').length;
         const atTop = cards();
         expect(view.query('row:art-0:card')).not.toBeNull();

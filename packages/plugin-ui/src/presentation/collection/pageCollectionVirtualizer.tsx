@@ -163,7 +163,7 @@ function usePageWindowSpan(tracker: PluginUiScrollActivityTracker, presented: bo
   const lastMeasuredSpan = useRef(span);
   const active = useRef(presented);
   useLayoutEffect(() => { active.current = presented; }, [presented]);
-  const measure = useCallback(async () => {
+  const readSpan = useCallback(async () => {
     if (!active.current) return;
     const node = root.current;
     const measured = await tracker.measureSpan(node);
@@ -175,6 +175,22 @@ function usePageWindowSpan(tracker: PluginUiScrollActivityTracker, presented: bo
     lastMeasuredSpan.current = next;
     setSpan(next);
   }, [readPinnedHeaderHeight, tracker]);
+  const scheduled = useRef(false);
+  const latestRead = useRef(readSpan);
+  useLayoutEffect(() => { latestRead.current = readSpan; }, [readSpan]);
+  const measure = useCallback(() => {
+    if (Platform.OS !== 'web') {
+      void latestRead.current();
+      return;
+    }
+    if (scheduled.current) return;
+    scheduled.current = true;
+    // The host can deliver a content-size revision in the commit's microtasks.
+    queueMicrotask(() => queueMicrotask(() => {
+      scheduled.current = false;
+      void latestRead.current();
+    }));
+  }, []);
   useLayoutEffect(() => {
     if (!presented) return;
     let revision = tracker.getLayoutRevision();
@@ -186,7 +202,7 @@ function usePageWindowSpan(tracker: PluginUiScrollActivityTracker, presented: bo
     });
     void measure();
     return unsubscribe;
-  }, [measure, presented, tracker]);
+  }, [measure, presented, readSpan, tracker]);
   return { root, span, measure };
 }
 
@@ -577,11 +593,13 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
   // Moving focus within the window does not change the physically drawn cells.
   const readInteractionPin = (key: string | null) => {
     const at = key === null ? undefined : cellIndex.cellOfKey.get(key);
-    return at !== undefined && outsideWindow(at) && !retainedPins.has(at) ? at : undefined;
+    return at !== undefined && outsideWindow(at) ? at : undefined;
   };
   const tabStopPin = readInteractionPin(tabStopKey);
   const focusedPin = readInteractionPin(orderedTab.focused);
   const requestedPin = readInteractionPin(orderedTab.requested);
+  const presentedFocusPin = orderedColumns === undefined ? undefined : focusedPin;
+  const presentedRevealPin = orderedColumns === undefined ? undefined : requestedPin;
   const heldPins = useRef<readonly number[]>([]);
   const pinnedCells = useMemo(() => {
     const pinned = new Set(retainedPins);
@@ -640,7 +658,8 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
           <View key={cell.key} {...{ dataSet: { collectionRow: cell.key } }}
             style={{ ...column, position: 'absolute', top: orderedOffsetAt(at) }}
             onLayout={(event: HappierLayoutChangeEvent) => recordHeight(at, event.nativeEvent.layout.height)}>
-            {request.renderItem(cell.items[0]!, cell.index, null)}
+            {request.renderItem(cell.items[0]!, cell.index, null,
+              !outsideWindow(at) || at === presentedFocusPin || at === presentedRevealPin)}
           </View>,
         );
       }
@@ -716,7 +735,8 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
     }
     return content;
   }, [cellIndex, cells, first, last, firstTrailing, lastTrailing, flatDirectory, geometry.directory, halfColumnGap,
-    orderedColumns, orderedOffsetAt, pinnedCells, placement, recordHeight, request, rowTabs, sideBySide, split, totalHeight]);
+    orderedColumns, orderedOffsetAt, outsideWindow, presentedFocusPin, presentedRevealPin, pinnedCells, placement, recordHeight, request,
+    rowTabs, sideBySide, split, totalHeight]);
   // A flat list's own sheet (`renderRows`) holds its rows' collection element, beside the sheet's totals.
   const semantics = request.kind === 'flat' && request.renderRows !== undefined ? null : request;
   return (

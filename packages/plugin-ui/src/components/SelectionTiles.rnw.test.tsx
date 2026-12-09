@@ -582,10 +582,11 @@ describe('SelectionTiles', () => {
   it('draws a page-scrolled card group only near the page window, keeping the chosen card', async () => {
     const options = Array.from({ length: 200 }, (_, index) => ({ id: `c${index}`, title: `Choice ${index}`, subtitle: 'Proposal' }));
     const pageWindow = { top: 0, bottom: 400 };
+    const measureSpan = vi.fn(async () => ({ top: 0 }));
     const tracker: PluginUiScrollActivityTracker = {
       onScroll() {}, onLayout() {}, onContentSizeChange() {}, invalidateLayout() {},
       getLayoutRevision: () => 0, getWindow: () => pageWindow,
-      subscribe: () => () => {}, measureSpan: async () => ({ top: 0 }),
+      subscribe: () => () => {}, measureSpan,
     };
     const mount = mountThroughReactNativeWeb(<PluginUiScrollActivityProvider tracker={tracker}>
       <HappierSelectionTiles scroll="page" maximumColumns={1} accessibilityLabel="Options" testIdPrefix="opt" value="c150" onChange={() => {}}
@@ -595,6 +596,7 @@ describe('SelectionTiles', () => {
       const group = mount.container.querySelector<HTMLElement>('[role="radiogroup"]')!;
       const handler = Reflect.get(group, '__reactLayoutHandler');
       await act(async () => { handler({ nativeEvent: { layout: { x: 0, y: 0, width: 360, height: 400 } } }); });
+      expect(measureSpan).toHaveBeenCalledTimes(1);
       const drawn = radios(mount.container);
       expect(drawn.length).toBeGreaterThan(0);
       expect(drawn.length).toBeLessThan(200);
