@@ -8,7 +8,9 @@ import { CRAWLER_AGENT, parseRobots } from './robots.js';
 import { httpUrl, type Site } from './sites.js';
 import { isCrawlRedirect, publicCrawlConnection, requestPinnedPage, type CrawlLookup } from './crawlTransport.js';
 
-type PageMetadata = Omit<ReturnType<typeof parsePage>, 'links' | 'analysis'> & { analysis?: ReturnType<typeof parsePage>['analysis'] };
+type ParsedPage = ReturnType<typeof parsePage>;
+type PageAnalysis = Omit<ParsedPage['analysis'], 'edges'> & Partial<Pick<ParsedPage['analysis'], 'edges'>> & { edgesTruncated?: true };
+type PageMetadata = Omit<ParsedPage, 'links' | 'analysis'> & { analysis?: PageAnalysis };
 const emptyPage: PageMetadata = { title: null, metaDescription: null, canonicalUrl: null, h1: null, robotsMeta: null,
     ogTitle: null, ogDescription: null, ogImage: null, schemaTypes: [], jsonLd: 'absent' };
 export type Page = PageMetadata & {
@@ -35,9 +37,9 @@ const MAX_RETRY_AFTER_MS = 5_000;
 const MAX_CRAWL_CONCURRENCY = 6;
 
 function retryDelay(headers: Headers, attempt: number): number {
-    const seconds = headers.get('retry-after')?.trim() ?? '';
-    return /^\d+$/.test(seconds) ? Math.min(Number(seconds) * 1_000, MAX_RETRY_AFTER_MS)
-        : 250 * 2 ** attempt;
+    const value = headers.get('retry-after')?.trim() ?? '';
+    const delay = /^\d+$/.test(value) ? Number(value) * 1_000 : Date.parse(value) - Date.now();
+    return Number.isNaN(delay) ? 250 * 2 ** attempt : Math.min(Math.max(0, delay), MAX_RETRY_AFTER_MS);
 }
 
 export async function crawlSite(
@@ -83,7 +85,8 @@ export async function crawlSite(
                 const response = http ? { ...await http.request(input, { signal: requestSignal }), ttfbMs: null }
                     : await requestPinnedPage(target, connection, input, requestSignal);
                 const headers = new Headers(response.headers);
-                if (response.status === 429 && attempt < MAX_RATE_LIMIT_RETRIES) {
+                if ((response.status === 429 || response.status === 503 && headers.has('retry-after'))
+                    && attempt < MAX_RATE_LIMIT_RETRIES) {
                     await timers.setTimeout(retryDelay(headers, attempt), undefined, { signal });
                     continue;
                 }

@@ -2,11 +2,13 @@ import { isPluginError } from '@happier-dev/plugin-sdk';
 import { noindex } from './robots.js';
 import type { readAuditSnapshot } from './crawlRepository.js';
 import { checkCrawlGraph, seoFindingFor, type Finding } from './checks.js';
+import { SEO_CHECKS, isSeoCheckCode, type SeoCheckPolicy } from './checkRegistry.js';
+import { analyzeLinkGraph } from './analyzeLinkGraph.js';
 
 type Snapshot = NonNullable<Awaited<ReturnType<typeof readAuditSnapshot>>>;
 const retiredSchemas = new Set(['FAQPage', 'HowTo', 'SearchAction']);
 
-export function auditCrawl(snapshot: Snapshot) {
+export function auditCrawl(snapshot: Snapshot, rules: readonly SeoCheckPolicy[] = []) {
     const findings: Finding[] = [];
     const report = (...input: Parameters<typeof seoFindingFor>) => findings.push(seoFindingFor(...input));
     const byTitle = new Map<string, string[]>();
@@ -53,9 +55,29 @@ export function auditCrawl(snapshot: Snapshot) {
     const graph = checkCrawlGraph({ pages: snapshot.pages, links: snapshot.links, root: snapshot.crawl.servingUrl,
         complete: !detailPruned && !snapshot.crawl.truncated && !snapshot.pages.some(page => page.fetchError || (page.statusCode ?? 0) >= 500),
         sitemapComplete: snapshot.crawl.sitemapStatus === 'present' });
+    const policy = new Map(rules.map(rule => [rule.code, rule]));
+    const byUrl = new Map(snapshot.pages.map(page => [page.url, page]));
+    const occurrences = [...findings, ...graph.findings].flatMap(finding => {
+        const rule = policy.get(finding.code);
+        if (rule?.enabled === false) return [];
+        const guidance = isSeoCheckCode(finding.code) ? SEO_CHECKS[finding.code] : undefined;
+        const evidence = finding.evidence ?? finding.urls.flatMap(url => {
+            const page = byUrl.get(url);
+            return page ? [{ kind: 'page' as const, url, statusCode: page.statusCode }] : [];
+        });
+        return [{ ...finding, severity: rule?.severity ?? finding.severity, evidence,
+            ...(guidance ? { guidance: { why: guidance.why, fix: guidance.fix } } : {}) }];
+    });
+    const analysis = {
+        status: graph.graphCoverage.status === 'observed' ? 'done' as const : 'partial' as const,
+        edgeEvidenceComplete: snapshot.pages.filter(page => page.analysis).every(
+            page => page.analysis?.edges !== undefined && !page.analysis.edgesTruncated,
+        ),
+        pages: snapshot.links ? analyzeLinkGraph([...byUrl.keys()], snapshot.crawl.servingUrl, snapshot.links) : [],
+    };
     return { crawl: snapshot.crawl, robots: snapshot.robots,
         llms: snapshot.llms && { ...snapshot.llms, experimental: true as const },
-        detailPruned, graphCoverage: graph.graphCoverage, findings: [...findings, ...graph.findings] };
+        detailPruned, graphCoverage: graph.graphCoverage, analysis, findings: occurrences };
 }
 
 export type AuditSourceError = { source: string; code: string };

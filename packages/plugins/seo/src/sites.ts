@@ -19,6 +19,10 @@ const triggerRefs = defineProtocolObject({ deploy: triggerRef.optional(), daily:
 const cloudGscSecret = defineProtocolObject({ resourceId: text, revision: defineProtocolNumber({ integer: true, minimum: 1 }) }, { policy: 'closed' });
 const keywordTarget = defineProtocolObject({ termId: text, targetUrl: text }, { policy: 'closed' });
 const keywordAttachment = defineProtocolObject({ listId: text, targets: defineProtocolArray(keywordTarget) }, { policy: 'closed' });
+const checkPolicy = defineProtocolObject({
+    code: text, enabled: boolean.optional(),
+    severity: defineProtocolUnion([defineProtocolLiteral('Critical'), defineProtocolLiteral('Warning'), defineProtocolLiteral('Info')]).optional(),
+}, { policy: 'closed' });
 const settings = {
     displayName: text, baseUrl: text, homeMachineId: text, serverId: text,
     environmentId: nullableText.optional(), gscProperty: nullableText.optional(),
@@ -30,6 +34,7 @@ const settings = {
     workspaceTarget: defineProtocolUnion([workspaceTarget, defineProtocolLiteral(null)]).optional(),
     noSitemapPageLimit: defineProtocolNumber({ integer: true, minimum: 1 }).optional(),
     sitemapPageLimit: defineProtocolNumber({ integer: true, minimum: 1 }).optional(),
+    checkPolicy: defineProtocolArray(checkPolicy).optional(),
 };
 const siteSchema = defineProtocolObject({
     ...settings, id: text, environmentId: nullableText, gscProperty: nullableText,

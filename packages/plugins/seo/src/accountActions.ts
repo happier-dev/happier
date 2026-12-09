@@ -57,11 +57,11 @@ const actions = {
             const service = services.growthPlacement;
             const placement = await service?.read(site.id, { signal }) ?? null;
             if (service && growthPlacementHasCloudHistory(placement)) {
-                const snapshot = await readCloudAuditSnapshot(service, site.id, signal);
+                const snapshot = await readCloudAuditSnapshot(service, site.id, signal, value.crawlId);
                 if (!snapshot) return { crawl: null, findings: [], extensions: [], sourceErrors: [] };
                 const sourceErrors: AuditSourceError[] = [];
                 const extensions = value.includeExtensions ? await readAuditExtensions(site, snapshot.crawl.crawlId, context, sourceErrors) : [];
-                return { ...auditCrawl(snapshot), extensions, sourceErrors };
+                return { ...auditCrawl(snapshot, site.checkPolicy), extensions, sourceErrors };
             }
             if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
             return services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId: ids.auditLocal }, value, {

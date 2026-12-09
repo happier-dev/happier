@@ -82,11 +82,32 @@ export function countPage(counts: ReturnType<typeof emptyPageCounts>, page: Pick
     if (band === 2 || band === 3 || band === 4 || band === 5) counts[`pages${band}xx`]++;
 }
 
+function retainPageEvidence(page: Page): Page {
+    const { analysis } = page;
+    if (!analysis?.edges?.length) return page;
+    // Machine history diff returns two page values per result row, with the nested JSON encoded as text.
+    const { maximumInputBytes, maximumResultBytes } = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1;
+    const budget = Math.min(maximumInputBytes, Math.floor(maximumResultBytes / 2));
+    const edges: NonNullable<typeof analysis.edges> = [];
+    const retained: Page = { ...page, analysis: { ...analysis, edges, edgesTruncated: true } };
+    for (const edge of analysis.edges) {
+        edges.push(edge);
+        const values = pageValues('', retained);
+        const diffValue = JSON.stringify({ url: page.url, current: values, previous: null });
+        const bytes = new TextEncoder().encode(JSON.stringify([{ value: diffValue, more: 1 }])).byteLength;
+        if (bytes > budget) {
+            edges.pop();
+            return retained;
+        }
+    }
+    return page;
+}
+
 export function createCrawlRecord(crawlId: string, header: CrawlHeader, output: CrawlOutput) {
     const { pages, links, ...facts } = output;
     const counts = emptyPageCounts();
     for (const page of pages) countPage(counts, page);
-    return { crawlId, header, summary: { ...facts, ...counts, graphObserved: true }, pages, links };
+    return { crawlId, header, summary: { ...facts, ...counts, graphObserved: true }, pages: pages.map(retainPageEvidence), links };
 }
 
 type CrawlRecord = ReturnType<typeof createCrawlRecord>;
@@ -155,9 +176,10 @@ function projectAuditSnapshot(crawl: Crawl, rows: readonly PageRow[], links: rea
         llms: JSON.parse(crawl.llms ?? 'null') as CrawlOutput['llms'] | null };
 }
 
-export async function readAuditSnapshot(siteId: string, db: DaemonDatabase, signal: AbortSignal) {
+export async function readAuditSnapshot(siteId: string, db: DaemonDatabase, signal: AbortSignal, crawlId?: string) {
     const [crawl] = await db.query<Crawl>(`SELECT * FROM crawls WHERE site_id=? AND state='succeeded'
-        ORDER BY started_at DESC,id DESC LIMIT 1`, [siteId], { signal });
+        ${crawlId === undefined ? '' : 'AND id=?'} ORDER BY started_at DESC,id DESC LIMIT 1`,
+        crawlId === undefined ? [siteId] : [siteId, crawlId], { signal });
     if (!crawl) return null;
     const rows = await collectPages<PageRow>(last => readCrawlPages(db, siteId, crawl.id, last?.url ?? '', signal));
     const links = crawl.graph_observed ? await collectPages<{ source_url: string; target_url: string }>(last =>
@@ -231,9 +253,9 @@ export async function readCloudCrawlPageRows(service: CloudHistoryReader, siteId
     return [...pages.values()].sort((a, b) => a.url < b.url ? -1 : Number(a.url !== b.url));
 }
 
-export async function readCloudAuditSnapshot(service: CloudHistoryReader, siteId: string, signal: AbortSignal) {
+export async function readCloudAuditSnapshot(service: CloudHistoryReader, siteId: string, signal: AbortSignal, crawlId?: string) {
     const headers = await cloudCrawlHeaders(service, siteId, signal);
-    const selection = headers.find(({ row }) => row.state === 'succeeded');
+    const selection = headers.find(({ row }) => row.state === 'succeeded' && (crawlId === undefined || row.id === crawlId));
     if (!selection) return null;
     const { row: crawl, native } = selection;
     const links: StoredLink[] = [];

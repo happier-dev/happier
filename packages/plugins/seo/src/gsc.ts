@@ -32,7 +32,7 @@ function backfillStart(end: string) {
 
 export const gscSyncInput = defineProtocolObject({ siteId: text, connectedAccount: gscAccountRef }, { policy: 'closed' });
 export const gscAuditInput = defineProtocolObject({ siteId: text, connectedAccount: gscAccountRef.optional(),
-    includeExtensions: defineProtocolLiteral(true).optional(),
+    crawlId: text.optional(), includeExtensions: defineProtocolLiteral(true).optional(),
 }, { policy: 'closed' });
 export const gscReportInput = defineProtocolObject({ siteId: text, connectedAccount: gscAccountRef.optional(),
     compareDeployCrawlId: text.optional(), startDate: text.optional(), endDate: text.optional(),

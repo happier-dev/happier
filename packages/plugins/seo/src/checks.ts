@@ -1,4 +1,5 @@
 import type { Page } from './crawler.js';
+import type { CrawlDomEdge } from './html.js';
 import { SEO_CHECKS, type SeoCheckCode } from './checkRegistry.js';
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
@@ -14,7 +15,11 @@ export const seoFinding = defineProtocolObject({
     severity: defineProtocolUnion([defineProtocolLiteral('Critical'), defineProtocolLiteral('Warning'), defineProtocolLiteral('Info')]),
     message: text, urls: defineProtocolArray(text),
 }, { policy: 'closed' });
-export type Finding = ReturnType<typeof seoFinding.parse>;
+type PageEvidence = { kind: 'page'; url: string; statusCode: number | null };
+export type Finding = ReturnType<typeof seoFinding.parse> & {
+    evidence?: readonly (CrawlDomEdge | PageEvidence)[];
+    guidance?: { why: string; fix: string };
+};
 
 export function seoFindingFor(code: SeoCheckCode, message: string, urls: string[]): Finding {
     const { kind, severity } = SEO_CHECKS[code];
@@ -50,14 +55,29 @@ export function checkCrawlGraph(input: {
     }
     const byUrl = new Map(pages.map(page => [page.url, page]));
     const targetsWithInbound = new Set<string>();
+    const linkObservations = new Map<string, Map<string, CrawlDomEdge[]>>();
     let unobservedTargets = 0;
     for (const { source_url: source, target_url: target } of links ?? []) {
-        if (!byUrl.has(source)) continue;
+        const sourcePage = byUrl.get(source);
+        if (!sourcePage) continue;
         if (source !== target) targetsWithInbound.add(target);
         const page = byUrl.get(target);
         if (!page || page.fetchError || page.statusCode === null) unobservedTargets++;
         else if (page.statusCode === 404 || page.statusCode === 410) {
-            report('broken_internal_link', 'An internal link points to a missing page.', [source, target]);
+            let observations = linkObservations.get(source);
+            if (!observations) {
+                observations = new Map();
+                for (const edge of sourcePage.analysis?.edges ?? []) {
+                    if (edge.kind !== 'link') continue;
+                    const matches = observations.get(edge.targetUrl) ?? [];
+                    matches.push(edge);
+                    observations.set(edge.targetUrl, matches);
+                }
+                linkObservations.set(source, observations);
+            }
+            const finding = seoFindingFor('broken_internal_link', 'An internal link points to a missing page.', [source, target]);
+            const evidence = observations.get(target);
+            findings.push(evidence ? { ...finding, evidence } : finding);
         }
     }
 

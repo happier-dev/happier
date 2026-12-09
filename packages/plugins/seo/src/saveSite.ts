@@ -87,6 +87,7 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
     const cloudGscSecret = input.cloudGscSecret ?? old?.cloudGscSecret;
     const workspaceTarget = input.workspaceTarget === undefined ? old?.workspaceTarget : input.workspaceTarget;
     const sitemapPageLimit = input.sitemapPageLimit ?? old?.sitemapPageLimit;
+    const checkPolicy = input.checkPolicy ?? old?.checkPolicy;
     const indexNowKey = input.indexNowKey === undefined ? old?.indexNowKey : input.indexNowKey;
     if (indexNowKey && !/^[a-zA-Z0-9-]{8,128}$/.test(indexNowKey)) throw new PluginError({ code: 'seo_invalid_indexnow_key' });
     const bingProperty = input.bingProperty === undefined ? old?.bingProperty : input.bingProperty;
@@ -99,6 +100,7 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
         ...(cloudGscSecret === undefined ? {} : { cloudGscSecret }),
         noSitemapPageLimit: input.noSitemapPageLimit ?? SITE_PAGE_LIMIT,
         ...(sitemapPageLimit === undefined ? {} : { sitemapPageLimit }),
+        ...(checkPolicy === undefined ? {} : { checkPolicy }),
         ...(crawlAfterDeploy === undefined ? {} : { crawlAfterDeploy }),
         ...(syncGscDaily === undefined ? {} : { syncGscDaily }),
         ...(workspaceTarget === undefined ? {} : { workspaceTarget }),

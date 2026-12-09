@@ -96,20 +96,88 @@ function structuredData($: CheerioAPI) {
     return { schemaTypes: [...types].sort(), jsonLd: status, schemaIssues: [...schemaIssues].sort() };
 }
 
+type DomEdge = Readonly<{
+    sourceUrl: string; targetUrl: string; anchor: string | null; rel: readonly string[];
+    nofollow: boolean; landmark: string | null; domPath: string; origin: 'raw';
+}>;
+export type CrawlDomEdge = DomEdge & (
+    { kind: 'link' | 'resource' | 'canonical' } | { kind: 'hreflang'; language: string }
+);
+
+function documentEdges($: CheerioAPI, sourceUrl: string, documentUrl: string): CrawlDomEdge[] {
+    const edges: CrawlDomEdge[] = [];
+    const nodes = $('a[href], link[href], [src], video[poster], object[data]').toArray();
+    const paths = new Map<(typeof nodes)[number], string>();
+    const positions = new Map<(typeof nodes)[number], number>();
+    const landmarkSelector = 'header, nav, main, aside, footer, [role=banner], [role=navigation], '
+        + '[role=main], [role=complementary], [role=contentinfo]';
+    for (const node of nodes) {
+        const element = $(node);
+        const { href, src, poster, data } = node.attribs;
+        const rel = (node.attribs.rel ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+        const language = node.attribs.hreflang?.trim().toLowerCase();
+        const observations: ({ kind: 'link' | 'resource' | 'canonical'; targetUrl: string }
+            | { kind: 'hreflang'; targetUrl: string; language: string })[] = [];
+        if (href !== undefined && node.name === 'a' && !element.closest('script, style, noscript').length) {
+            const target = httpUrl(href, documentUrl);
+            if (target) observations.push({ kind: 'link', targetUrl: target.href });
+        }
+        if (href !== undefined && node.name === 'link') {
+            if (rel.includes('canonical')) {
+                for (const targetUrl of canonicalTargets([href], documentUrl)) observations.push({ kind: 'canonical', targetUrl });
+            }
+            if (rel.includes('alternate') && language) {
+                const target = httpUrl(href, documentUrl);
+                if (target) observations.push({ kind: 'hreflang', targetUrl: target.href, language });
+            }
+        }
+        const resourceHref = node.name === 'link' && !rel.includes('canonical') && !(rel.includes('alternate') && language) ? href : undefined;
+        for (const address of [resourceHref, src, node.name === 'video' ? poster : undefined, node.name === 'object' ? data : undefined]) {
+            const target = address?.trim() ? httpUrl(address, documentUrl) : null;
+            if (target) observations.push({ kind: 'resource', targetUrl: target.href });
+        }
+        if (!observations.length) continue;
+        const landmark = element.closest(landmarkSelector);
+        const landmarkNode = landmark.get(0);
+        const landmarkName = landmark.attr('role') ?? (landmarkNode && 'tagName' in landmarkNode ? landmarkNode.tagName : null);
+        let domPath = '';
+        for (const ancestor of [...element.parents().toArray().reverse(), node]) {
+            const knownPath = paths.get(ancestor);
+            if (knownPath !== undefined) {
+                domPath = knownPath;
+                continue;
+            }
+            if (!positions.has(ancestor)) {
+                const siblings = ancestor.parent ? $(ancestor.parent).children() : $(ancestor);
+                const counts = new Map<string, number>();
+                for (const sibling of siblings) {
+                    const count = (counts.get(sibling.name) ?? 0) + 1;
+                    counts.set(sibling.name, count);
+                    positions.set(sibling, count);
+                }
+            }
+            const step = ancestor.name + ':nth-of-type(' + (positions.get(ancestor) ?? 1) + ')';
+            domPath = domPath ? domPath + ' > ' + step : step;
+            paths.set(ancestor, domPath);
+        }
+        for (const observation of observations) edges.push({
+            ...observation, sourceUrl, anchor: observation.kind === 'link' ? evidence(element.text()) : null,
+            rel, nofollow: rel.includes('nofollow'), landmark: landmarkName,
+            domPath, origin: 'raw',
+        });
+    }
+    return edges;
+}
+
 export function parsePage(html: string, url: string) {
     const $ = load(html);
     restoreStreamedContent($);
     $('[hidden], template').remove();
     const base = $('base[href]').first().attr('href');
     const documentUrl = (base && httpUrl(base, url)?.href) || url;
-    const canonicals = canonicalTargets(
-        $('link[rel~="canonical" i][href]').toArray().map(node => node.attribs.href), documentUrl,
-    );
-    const hreflang = $('link[rel~="alternate" i][hreflang][href]').toArray().flatMap(node => {
-        const target = httpUrl(node.attribs.href, documentUrl);
-        const language = node.attribs.hreflang.trim().toLowerCase();
-        return target && language ? [{ language, url: target.href }] : [];
-    });
+    const edges = documentEdges($, url, documentUrl);
+    const canonicals = [...new Set(edges.flatMap(edge => edge.kind === 'canonical' ? [edge.targetUrl] : []))];
+    const hreflang = edges.flatMap(edge => edge.kind === 'hreflang' ? [{ language: edge.language, url: edge.targetUrl }] : []);
     const meta = (name: string) => $(`meta[name="${name}" i]`).first().attr('content');
     const og = (property: string) => $(`meta[property="og:${property}" i]`).first().attr('content');
     const image = og('image');
@@ -129,7 +197,7 @@ export function parsePage(html: string, url: string) {
     const fingerprint = words.length >= 5
         ? votes.reduce((hash, vote, bit) => vote > 0 ? hash | (1 << bit) : hash, 0) : null;
     return {
-        analysis: { canonicals, hreflang, schemaIssues: schema.schemaIssues,
+        analysis: { canonicals, hreflang, edges, schemaIssues: schema.schemaIssues,
             contentDigest: content ? createHash('sha256').update(content).digest('hex') : null, fingerprint,
             emptyShell: !content && hasScript && $('body img, body video, body svg, body iframe, body canvas').length === 0 },
         title: normalizedText($('title').first().text()), metaDescription: normalizedText(meta('description')),
@@ -138,9 +206,6 @@ export function parsePage(html: string, url: string) {
         ogTitle: normalizedText(og('title')), ogDescription: normalizedText(og('description')),
         ogImage: image?.trim() ? httpUrl(image, documentUrl)?.href ?? null : null,
         schemaTypes: schema.schemaTypes, jsonLd: schema.jsonLd,
-        links: $('a[href]').toArray().flatMap(node => {
-            const target = httpUrl(node.attribs.href, documentUrl);
-            return target ? [target.href] : [];
-        }),
+        links: edges.flatMap(edge => edge.kind === 'link' ? [edge.targetUrl] : []),
     };
 }

@@ -749,7 +749,8 @@ describe('crawler network boundaries and sitemap limits', () => {
     it('diagnoses observed links after reload without probing unobserved targets', async () => {
         const lookup = vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
         const documents: Record<string, string> = {
-            '/': '<html><link rel="canonical" href="/unknown"></html><a href="/gone">Broken</a><a href="/gone#duplicate">Again</a>',
+            '/': '<html><link rel="canonical" href="/unknown"></html><a href="/gone">Broken</a><a href="/gone#duplicate">Again</a>'
+                + '<img src="/diagram.png">'.repeat(160),
             '/article': '<html><link rel="canonical" href="/gone#article"></html>',
             '/sitemap.xml': urlset(['/', '/article', '/gone']),
             '/llms.txt': '# Docs\n- [A](/gone#top)\n- [B](/gone#bottom)\n- [Article](/article)',
@@ -759,14 +760,18 @@ describe('crawler network boundaries and sitemap limits', () => {
             return webResponse(url, documents[pathname] ?? '', pathname in documents ? 200 : 404);
         });
         const { site, action } = await hostFixture(fixtureOrigin, { request });
-        await expect(action('crawls/run', { siteId: site.id })).resolves.toMatchObject({ state: 'succeeded', pagesTotal: 3 });
+        const crawl = await action('crawls/run', { siteId: site.id }) as { crawlId: string };
+        expect(crawl).toMatchObject({ state: 'succeeded', pagesTotal: 3 });
         expect(request.mock.calls.map(([input]) => new URL(input.url).pathname)).toEqual([
             '/robots.txt', '/', '/sitemap.xml', '/llms.txt', '/article', '/gone',
         ]);
         expect(lookup).toHaveBeenCalledTimes(6);
-        await expect(action('audit/run', { siteId: site.id })).resolves.toMatchObject({
+        await expect(action('audit/run', { siteId: site.id, crawlId: crawl.crawlId })).resolves.toMatchObject({
+            analysis: { edgeEvidenceComplete: false },
             llms: expect.objectContaining({ experimental: true }),
-            findings: expect.arrayContaining([expect.objectContaining({ code: 'broken_internal_link', urls: [fixtureOrigin + '/', fixtureOrigin + '/gone'] }),
+            findings: expect.arrayContaining([expect.objectContaining({ code: 'broken_internal_link',
+                urls: [fixtureOrigin + '/', fixtureOrigin + '/gone'],
+                evidence: [expect.objectContaining({ kind: 'link', anchor: 'Broken' }), expect.objectContaining({ kind: 'link', anchor: 'Again' })] }),
                 expect.objectContaining({ code: 'orphan_page', urls: [fixtureOrigin + '/article'] }),
                 expect.objectContaining({ code: 'broken_llms_link' }),
                 expect.objectContaining({ code: 'broken_canonical' })]),

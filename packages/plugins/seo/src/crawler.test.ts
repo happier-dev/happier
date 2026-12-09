@@ -69,6 +69,23 @@ it('cancels the backoff without retrying', async () => {
     expect(request).toHaveBeenCalledTimes(1);
 });
 
+it.each([429, 503])('honors an HTTP-date Retry-After from status %s', async (status) => {
+    useSimulatedClock();
+    const now = Date.UTC(2026, 11, 9);
+    vi.spyOn(Date, 'now').mockImplementation(() => now + performance.now());
+    const attempts: number[] = [];
+    const request = vi.fn<HttpService['request']>(async ({ url }) => {
+        if (!url.endsWith('robots.txt')) return reply(url, 404);
+        attempts.push(performance.now());
+        return attempts.length === 1
+            ? reply(url, status, { 'retry-after': new Date(now + 2_000).toUTCString() })
+            : reply(url);
+    });
+    await expect(crawlSite(site, { request }, new AbortController().signal, undefined, { minHostDelayMs: 0 }))
+        .resolves.toMatchObject({ state: 'succeeded' });
+    expect(attempts).toEqual([0, 2_000]);
+});
+
 it('counts documents and page reads against the explicit crawl request limit', async () => {
     const sitemap = new TextEncoder().encode('<urlset><url><loc>/one</loc></url><url><loc>/two</loc></url></urlset>');
     const request = vi.fn<HttpService['request']>(async ({ url }) => url.endsWith('/sitemap.xml')

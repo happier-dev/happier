@@ -138,9 +138,9 @@ const actions = {
         async run(value: ReturnType<typeof gscAuditInput.parse>, context: PluginInvocationContext): Promise<AuditResult> {
             const { siteId } = value;
             const { db, site } = await history(siteId, context);
-            const snapshot = await readAuditSnapshot(siteId, db, context.signal);
+            const snapshot = await readAuditSnapshot(siteId, db, context.signal, value.crawlId);
             if (!snapshot) return { crawl: null, findings: [], extensions: [], sourceErrors: [] };
-            const audit = auditCrawl(snapshot);
+            const audit = auditCrawl(snapshot, site.checkPolicy);
             const { signal, services } = context;
             const searchErrors: AuditSourceError[] = [];
             const search = value.connectedAccount

@@ -24,6 +24,15 @@ lease recovery. Terminal settlement charges recorded pages and releases the
 remaining reservation. The Cloud growth target retains its existing database
 column and Search Console storage shape.
 
+SEO Audit accepts an optional `crawlId` for replay from retained history.
+Omission selects the latest successful crawl in the site's current placement.
+Both placements apply the site's current built-in check policy. Site rows that
+omit `checkPolicy` use the registry defaults. Load matching 0.3 SEO action and
+collection manifests before writing policy or calling Audit with a crawl ID.
+Retained page analysis can carry typed DOM observations. Older rows remain
+readable. Audit reports whether it has complete retained edge evidence
+independently of its graph coverage. The contributor finding schema stays stable.
+
 ## Scheduled Cloud Growth quota reservations (unreleased 0.3)
 
 Apply `20261209123000_cloud_growth_usage_reservation` before loading the
