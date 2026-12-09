@@ -97,6 +97,8 @@ declare module 'fastify' {
     interface FastifyContextConfig {
         /** Raw API-token bearer requests are denied unless an HTTP route explicitly opts in. */
         allowApiToken?: true;
+        /** A Restricted Machine may present its exact installation identity for registration. */
+        allowRestrictedMachineRegistration?: true;
         /** Explicit scope-aware surface; an ordinary PAT opt-in does not admit restricted grants. */
         allowScopedApiToken?: true;
         /** Session operation checked through the shared grant and effective-access admission owner. */
@@ -158,6 +160,8 @@ declare module 'fastify' {
         authTerminalPairingClaimConsumed?: true;
         /** Verified terminal pairing and deployment enrollment facts. */
         authTerminalCredential?: VerifiedAuthToken["terminalCredential"];
+        /** Current installation scope from a server-signed Restricted Machine credential. */
+        authRestrictedMachine?: VerifiedAuthToken["restrictedMachine"];
         /** Server-produced method/provider facts carried by the verified credential. */
         authTokenAuthenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
         /** Request-local verified provenance for an admitted PAT; never a raw bearer. */

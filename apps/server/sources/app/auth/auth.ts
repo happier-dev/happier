@@ -9,6 +9,7 @@ import { PredecessorMachineCredentialScopeV1Schema, type PredecessorMachineCrede
 import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from "@prisma/client";
 import { AccountEncryptionMigrateExternalAuthBindingDigestV1Schema } from '@happier-dev/protocol/account/encryptionMigrate';
+import { RestrictedMachineCredentialScopeV1Schema, type RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import { AUTH_TOKEN_AUTHENTICATION_EVIDENCE_MAX_ITEMS, AuthTokenProvenanceSchema, AuthTokenProvenanceV2Schema, readAuthTokenProvenance, AuthTokenAuthenticationEvidenceSnapshotV1Schema, CommunityIndexPublisherCredentialClaimsV1Schema, type AuthTokenAuthority, type AuthTokenKind, type AuthTokenProvenanceAny, type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
 import { PasswordCredentialMutationDigestV1Schema } from '@happier-dev/protocol/auth/passwordMutationChallenge';
 import { parseAccountApiTokenBearerV1, AccountApiTokenCreateEncryptionV1Schema, AccountApiTokenEncryptionAccessSchema, type AccountApiTokenCreateEncryptionV1, type AccountApiTokenEncryptionAccess, type AccountApiTokenEncryptionAccessResponseV1, type ParsedAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
@@ -153,6 +154,7 @@ type DecodedAuthToken = Readonly<{
     expiresAt?: number;
     tokenEpoch: number;
     provenance: AuthTokenProvenanceAny;
+    restrictedMachine?: RestrictedMachineCredentialScopeV1;
     signInId?: string;
     predecessorMachine?: PredecessorMachineCredentialScopeV1;
     legacySignIn: boolean;
@@ -221,6 +223,7 @@ export class AccountSignInMissingError extends Error {}
 export type VerifiedAuthToken = Readonly<{
     signIn?: SignedCredentialCurrentness["signIn"];
     predecessorMachine?: SignedCredentialCurrentness["predecessorMachine"];
+    restrictedMachine?: RestrictedMachineCredentialScopeV1;
     legacySignIn?: true;
     userId: string;
     /** Current signed terminal selector; live sockets subscribe to its Machine owner's withdrawal. */
@@ -1660,12 +1663,17 @@ class AuthModule {
         const signIn = options.signIn;
         if (signIn === undefined) throw new Error("A signed credential must declare its sign-in lifecycle");
         const directoryPublisher = options.kind === "community_index_publisher";
+        const restrictedMachine = options.kind === "restricted_machine";
+        if (restrictedMachine) {
+            RestrictedMachineCredentialScopeV1Schema.parse(this.asTokenExtras(extras)?.restrictedMachine);
+            if (signIn === "new" || !("existing" in signIn)) throw new AccountSignInMissingError();
+        }
         if (directoryPublisher && (signIn === "new" || !("existing" in signIn))) throw new AccountSignInMissingError();
         let sid: string | undefined;
         if (signIn !== "new" && "existing" in signIn) {
             const existing = signIn.existing;
             if (!await tx.accountSignIn.findUnique({
-                where: { id: existing, accountId: userId, ...(directoryPublisher ? { kind: "account_directory" } : {}) },
+                where: { id: existing, accountId: userId, ...(directoryPublisher ? { kind: "account_directory" } : restrictedMachine ? { kind: "terminal" } : {}) },
                 select: { id: true },
             })) {
                 throw new AccountSignInMissingError();
@@ -2236,17 +2244,35 @@ class AuthModule {
                 || claims.data.issuerServerIdentityId !== await getOrCreateServerIdentityId(process.env)) return null;
         }
 
+        if (decoded.restrictedMachine && decoded.restrictedMachine.homeId !== await getOrCreateServerIdentityId(process.env)) return null;
+
         // Cached claims still cross currentness at every request.
         const terminal = decoded.provenance.kind === "terminal" ? { extras: decoded.extras } : undefined;
         const requiresTerminalLookup = terminal && (
             !decoded.signInId || Object.hasOwn(this.asTokenExtras(terminal.extras) ?? {}, "deploymentAppEnrollment")
         );
         const currentCredential = await inTx(
-            tx => this.isSignedCredentialCurrent(tx, {
-                accountId: decoded.userId, tokenEpoch: decoded.tokenEpoch, signInId: decoded.signInId, terminal,
-                legacySignIn: decoded.legacySignIn, predecessorMachine: decoded.predecessorMachine,
-            }),
-            { readOnly: true, singleStatementRead: !requiresTerminalLookup },
+            async tx => {
+                const current = await this.isSignedCredentialCurrent(tx, {
+                    accountId: decoded.userId, tokenEpoch: decoded.tokenEpoch, signInId: decoded.signInId, terminal,
+                    legacySignIn: decoded.legacySignIn, predecessorMachine: decoded.predecessorMachine,
+                });
+                const scope = decoded.restrictedMachine;
+                if (!scope || !current) return current;
+                if (!current.signIn) return null;
+                if (current.signIn.machineId === null) return current;
+                if (current.signIn.machineId !== scope.machineId) return null;
+                const machine = await tx.machine.findFirst({
+                    where: {
+                        id: scope.machineId, accountId: decoded.userId, signInId: current.signIn.id,
+                        installationId: scope.installationId, accessClass: 'restricted',
+                        revokedAt: null, replacedByMachineId: null,
+                    },
+                    select: { id: true },
+                });
+                return machine ? current : null;
+            },
+            { readOnly: true, singleStatementRead: !requiresTerminalLookup && !decoded.restrictedMachine },
         );
         if (!currentCredential) {
             return decoded.provenance.kind === "ephemeral_session_runner"
@@ -2266,6 +2292,7 @@ class AuthModule {
             ...currentCredential,
             tokenEpoch: decoded.tokenEpoch,
             extras: decoded.extras,
+            ...(decoded.restrictedMachine ? { restrictedMachine: decoded.restrictedMachine } : {}),
             authTokenKind: decoded.provenance.kind,
             authTokenMintedAuthority: decoded.provenance.authority,
             authority: effectiveCredentialAuthority({
@@ -2551,6 +2578,10 @@ class AuthModule {
         if (predecessorMachine && (!predecessorMachine.success || legacy || sid !== undefined
             || readinessProbe === true || provenance.kind !== "terminal")) return null;
         if (sid !== undefined && (typeof sid !== "string" || sid.length === 0 || legacy)) return null;
+        const restrictedMachine = provenance.kind === "restricted_machine"
+            ? RestrictedMachineCredentialScopeV1Schema.safeParse(publicExtras.restrictedMachine)
+            : undefined;
+        if (restrictedMachine && (!restrictedMachine.success || sid === undefined || readinessProbe === true)) return null;
         const legacySignIn = sid === undefined && (legacy || readinessProbe !== true)
             && (provenance.kind === "account" || provenance.kind === "terminal" || provenance.kind === "account_directory");
         return {
@@ -2558,6 +2589,7 @@ class AuthModule {
             ...(typeof payload.expiresAt === 'number' ? { expiresAt: payload.expiresAt } : {}),
             ...(sid !== undefined ? { signInId: sid } : {}),
             ...(predecessorMachine?.success ? { predecessorMachine: predecessorMachine.data } : {}),
+            ...(restrictedMachine?.success ? { restrictedMachine: restrictedMachine.data } : {}),
             legacySignIn,
             extras: this.withoutProvenance(
                 this.withoutTokenEpoch(publicExtras),

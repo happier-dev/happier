@@ -5,7 +5,11 @@ import { decodeMachineStoredContent, encodeMachineStoredContent } from '@/storag
 import { removeAutomationMachineAssignmentsTx } from "@/app/automations/automationMachineAssignmentRemoval";
 import { type MachineKind, isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, isLegacyEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
-import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
+import { readAccountSealRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { accountSealRecipientFingerprint } from '@/app/encryption/sealToAccountRecipient';
+import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { isPlainMachineDataKeyMarker, machineStoredContentMatchesAccountMode } from "@happier-dev/protocol/machines/machineStoredContent";
@@ -36,7 +40,7 @@ import {
     type MachineRegistrationReplacementResult,
 } from "./applyVerifiedMachineRegistrationReplacement";
 import { MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from "@happier-dev/protocol/machines/identity/installationIdentity";
-import { computeContentPublicKeyFingerprint, matchesMachineInstallationIdentity, type VerifiedMachineInstallationIdentity } from "./installationProof";
+import { computeContentPublicKeyFingerprint, matchesMachineInstallationIdentity, verifyMachineInstallationBindingForRegistration, type VerifiedMachineInstallationIdentity } from "./installationProof";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { admitRegisteredPersistentMachineInTx } from "@/app/plans/accountPlanEntitlement";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
@@ -146,6 +150,7 @@ export type MachineRegistrationCredential = Readonly<{
     managedEnrollment?: MachineEnrollmentCorrelationV1;
     signInId?: string;
     rePairInstallation?: VerifiedMachineInstallationIdentity;
+    restrictedMachine?: RestrictedMachineCredentialScopeV1;
 }>;
 
 /** The legacy bearer can reconnect an incumbent but cannot introduce or retire installation identity. */
@@ -252,6 +257,7 @@ export async function createMachineWithInstallationIdentityInTx(
         runnerContentKeyBinding?: Readonly<Record<string, unknown>> | null;
         installationIdentity: VerifiedMachineInstallationIdentity | null;
         contentPublicKeyFingerprint: string | null;
+        installationDataEncryptionKey?: string;
         replacementReason: string;
         managedEnrollment?: MachineEnrollmentCorrelationV1;
         declarationBodies?: ManagedDeclarationBodies;
@@ -270,6 +276,14 @@ export async function createMachineWithInstallationIdentityInTx(
     const requiredSignInId = params.installationIdentity
         ? await requireCurrentMachineInstallationSignInInTx(tx, params.accountId, params)
         : undefined;
+    const restricted = params.restrictedMachine;
+    const installationEnvelope = params.installationDataEncryptionKey === undefined ? null
+        : decodeEncryptedDataKeyEnvelopeV1Base64(params.installationDataEncryptionKey);
+    if (restricted && (!isPersistentMachine(params) || !requiredSignInId || restricted.machineId !== params.machineId
+        || restricted.installationId !== params.installationIdentity?.installationId || params.installationIdentity.replacesMachineId
+        || restricted.homeId !== await readCurrentServerIdentityId(process.env, tx))) {
+        throw new MachineRegistrationReplacementError(403, 'credential_scope_denied');
+    }
     // Persistent registration must recheck Account mode in its creation transaction;
     // Runner content is admitted separately against its signed activation facts.
     if (isPersistentMachine(params)) {
@@ -286,10 +300,25 @@ export async function createMachineWithInstallationIdentityInTx(
         })) {
             throw new MachineStorageModeMismatchError();
         }
+        if (restricted && currentness.currentness.encryptionMode !== "e2ee") throw new MachineStorageModeMismatchError();
         if (currentness.currentness.encryptionMode === "e2ee") {
             const envelope = typeof params.dataEncryptionKey === "string"
                 ? decodeEncryptedDataKeyEnvelopeV1Base64(params.dataEncryptionKey) : null;
-            if (account?.pqRecoveryRotationProofV1 !== null) {
+            if (restricted) {
+                if (!pqcWriterActivationEnabled || !installationEnvelope || !envelope
+                    || readEncryptedDataKeyEnvelopeV1Tag(installationEnvelope) !== ENCRYPTED_DATA_KEY_OTHER_TAG
+                    || readEncryptedDataKeyEnvelopeV1Tag(envelope) !== ENCRYPTED_DATA_KEY_OTHER_TAG) {
+                    throw new MachineStorageModeMismatchError();
+                }
+                const recipient = await readAccountSealRecipientInTx(tx, params.accountId);
+                const current = await readCurrentAccountPqBindingInTx(tx, params.accountId);
+                if (recipient.kind !== 'other' || !current || params.installationIdentity?.contentPublicKeyFingerprint !== accountSealRecipientFingerprint(recipient)
+                    || !await verifyMachineInstallationBindingForRegistration({ binding: params.installationIdentity?.installationBinding,
+                        identity: params.installationIdentity, homeId: restricted.homeId, accountId: params.accountId,
+                        machineId: params.machineId, accountSigningPublicKey: decodeBase64(current.binding.mlDsa65Pk, 'base64url') })) {
+                    throw new MachineStorageModeMismatchError();
+                }
+            } else if (account?.pqRecoveryRotationProofV1 !== null) {
                 if (!pqcWriterActivationEnabled || !requiredSignInId || !params.installationIdentity?.contentPublicKeyFingerprint
                     || !envelope || readEncryptedDataKeyEnvelopeV1Tag(envelope) !== ENCRYPTED_DATA_KEY_SELF_TAG) {
                     throw new MachineStorageModeMismatchError();
@@ -325,6 +354,7 @@ export async function createMachineWithInstallationIdentityInTx(
             accountId: params.accountId,
             metadata: params.metadata,
             metadataVersion: 1,
+            ...(restricted ? { accessClass: 'restricted' as const, installationDataEncryptionKey: installationEnvelope } : {}),
             daemonState: params.daemonState || null,
             daemonStateVersion: params.daemonState ? 1 : 0,
             dataEncryptionKey: params.dataEncryptionKey

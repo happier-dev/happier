@@ -11,6 +11,7 @@ import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorCon
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { log } from "@/utils/logging/log";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { auth } from "@/app/auth/auth";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -347,12 +348,14 @@ export function machinesRoutes(app: Fastify) {
 
     app.post('/v1/machines', {
         preHandler: app.authenticate,
+        config: { allowRestrictedMachineRegistration: true },
         schema: {
             body: z.object({
                 id: z.string(),
                 metadata: z.string(), // Encrypted metadata
                 daemonState: z.optional(z.string()), // Encrypted daemon state
                 dataEncryptionKey: z.nullish(z.string()),
+                installationDataEncryptionKey: z.optional(z.string()),
                 /**
                  * When an E2EE `dataEncryptionKey` is provided, the client must also provide its account content public key.
                  * This allows the server to reject token/key mismatches that would otherwise create "poisoned" machine rows.
@@ -383,6 +386,7 @@ export function machinesRoutes(app: Fastify) {
             metadata,
             daemonState,
             dataEncryptionKey,
+            installationDataEncryptionKey,
             contentPublicKey: contentPublicKeyB64,
             contentPublicKeySig: contentPublicKeySigB64,
             installationId,
@@ -396,6 +400,11 @@ export function machinesRoutes(app: Fastify) {
             contentPublicKeyFingerprint,
             managedEnrollment,
         } = request.body;
+        const restricted = request.authRestrictedMachine;
+        if ((!restricted && installationDataEncryptionKey !== undefined)
+            || (restricted && (replacesMachineId !== undefined || rePairSignIn))) {
+            return reply.code(403).send({ error: 'credential_scope_denied' });
+        }
         const [accountStorageState, machine] = await Promise.all([
             db.account.findUnique({
                 where: { id: userId },
@@ -496,7 +505,7 @@ export function machinesRoutes(app: Fastify) {
             ? decodeEncryptedDataKeyEnvelopeV1Base64(dataEncryptionKey) : null;
         const proposedSelfEnvelope = proposedEnvelope && readEncryptedDataKeyEnvelopeV1Tag(proposedEnvelope) === ENCRYPTED_DATA_KEY_SELF_TAG;
         // The create transaction checks SELF against the Account's signed current recipient.
-        if (machineStorageMode === "e2ee" && typeof dataEncryptionKey === "string" && !proposedSelfEnvelope) {
+        if (machineStorageMode === "e2ee" && typeof dataEncryptionKey === "string" && !proposedSelfEnvelope && !restricted) {
             const requireContentPublicKeyForDek = parseBooleanEnv(
                 requestHomeEnv.HAPPIER_MACHINES_REQUIRE_CONTENT_PUBLIC_KEY_FOR_DEK,
                 false,
@@ -684,8 +693,43 @@ export function machinesRoutes(app: Fastify) {
         const verifiedInstallationIdentity = installationRegistration.identity && verifiedInstallationBinding !== undefined
             ? { ...installationRegistration.identity, installationBinding: verifiedInstallationBinding }
             : installationRegistration.identity;
+        if (restricted && (!verifiedInstallationIdentity?.installationBinding
+            || verifiedInstallationIdentity.installationId !== restricted.installationId
+            || verifiedInstallationIdentity.installationBinding.homeId !== restricted.homeId)) {
+            return reply.code(403).send({ error: 'credential_scope_denied' });
+        }
+        const readRestrictedRegistrationReplayInTx = async (tx: Tx) => {
+            const current = await auth.isSignedCredentialCurrent(tx, {
+                accountId: userId, tokenEpoch: request.authTokenEpoch, signInId: request.authSignInId,
+            });
+            const installed = await tx.machine.findUnique({
+                where: { accountId_id: { accountId: userId, id } }, include: { managedResource: true },
+            }).then(decodeMachineStoredContent);
+            if (!installed || !restricted || installed.accessClass !== 'restricted' || installed.revokedAt
+                || installed.replacedByMachineId || !installed.installationDataEncryptionKey || !installed.signInId
+                || current?.signIn?.id !== installed.signInId || current.signIn.machineId !== id
+                || installed.installationId !== restricted.installationId) {
+                throw new MachineRegistrationReplacementError(403, 'credential_scope_denied');
+            }
+            const update = resolveInstallationIdentityUpdate(installed, verifiedInstallationIdentity);
+            if (!update.ok || Object.keys(update.data).length > 0) {
+                throw new MachineRegistrationReplacementError(403, 'credential_scope_denied');
+            }
+            return serializeMachineRowForRequestInTx(tx, installed, request, accountMode);
+        };
+        const sendRestrictedRegistrationReplay = async () => {
+            try {
+                return reply.send({ machine: await inTx(readRestrictedRegistrationReplayInTx, { readOnly: true }) });
+            } catch (error) {
+                if (error instanceof MachineRegistrationReplacementError) {
+                    return reply.code(error.statusCode).send({ error: error.reason });
+                }
+                throw error;
+            }
+        };
         const registrationCredential = {
             managedEnrollment,
+            ...(restricted ? { restrictedMachine: restricted, installationDataEncryptionKey } : {}),
             legacySignIn: request.authLegacySignIn,
             tokenEpoch: request.authTokenEpoch,
             currentSignInId: request.authSignInId,
@@ -704,6 +748,7 @@ export function machinesRoutes(app: Fastify) {
         }
 
         if (machine) {
+            if (restricted) return sendRestrictedRegistrationReplay();
             if (machine.revokedAt) {
                 return reply.code(410).send({ error: 'machine_revoked' });
             }
@@ -955,6 +1000,7 @@ export function machinesRoutes(app: Fastify) {
                 // Concurrency safety: multiple clients may race to create the same machine (e.g. daemon + session spawns).
                 // If we lost the race, fetch the winner row and return it instead of surfacing a 500.
                 if (isPrismaErrorCode(e, 'P2002')) {
+                    if (restricted) return sendRestrictedRegistrationReplay();
                     const existingSameAccount = await db.machine.findFirst({ where: { accountId: userId, id } }).then(decodeMachineStoredContent);
                     if (existingSameAccount) {
                         if (existingSameAccount.revokedAt) {

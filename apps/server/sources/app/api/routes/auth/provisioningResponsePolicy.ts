@@ -25,8 +25,12 @@ export type ProvisioningResponsePolicyResult =
     }>;
 
 /** Parse the public outer provisioning variant without opening its ciphertext. */
-export function inspectProvisioningResponseKind(responseBase64: string, allowAccountSigningKeyPin = false): ProvisioningResponseKind | null {
-    const maxLength = allowAccountSigningKeyPin
+export function inspectProvisioningResponseKind(
+    responseBase64: string,
+    allowAccountSigningKeyPin = false,
+    allowRestrictedMachine = false,
+): ProvisioningResponseKind | null {
+    const maxLength = allowAccountSigningKeyPin || allowRestrictedMachine
         ? 4 * Math.ceil(TERMINAL_PROVISIONING_MAX_RESPONSE_BYTES / 3)
         : PROVISIONING_RESPONSE_MAX_BASE64_CHARACTERS;
     if (responseBase64.length === 0 || responseBase64.length > maxLength) {
@@ -39,7 +43,7 @@ export function inspectProvisioningResponseKind(responseBase64: string, allowAcc
         return null;
     }
     if (privacyKit.encodeBase64(payload) !== responseBase64) return null;
-    return inspectTerminalProvisioningV3Payload(payload, allowAccountSigningKeyPin)?.type ?? null;
+    return inspectTerminalProvisioningV3Payload(payload, { allowAccountSigningKeyPin, supportsRestrictedMachine: allowRestrictedMachine })?.type ?? null;
 }
 
 /**
@@ -63,8 +67,9 @@ export async function evaluateProvisioningResponsePolicy(input: Readonly<{
     responseKind: ProvisioningResponseKind;
     allowRotatedTerminal?: boolean;
     allowAccountSigningKeyPin?: boolean;
+    allowRestrictedMachine?: boolean;
 }>): Promise<ProvisioningResponsePolicyResult> {
-    const kind = inspectProvisioningResponseKind(input.responseBase64, input.allowAccountSigningKeyPin);
+    const kind = inspectProvisioningResponseKind(input.responseBase64, input.allowAccountSigningKeyPin, input.allowRestrictedMachine);
     if (!kind) {
         return { status: "rejected", reason: "invalid_provisioning_response" };
     }
@@ -77,6 +82,12 @@ export async function evaluateProvisioningResponsePolicy(input: Readonly<{
         return { status: "rejected", reason: "provisioning_material_unavailable" };
     }
     const encryptionMode = currentness.currentness.encryptionMode;
+    if (kind === "restricted") {
+        return encryptionMode === 'e2ee' && pqcWriterActivationEnabled
+            && await readCurrentAccountPqBindingInTx(input.tx, input.accountId)
+            ? { status: "accepted", kind }
+            : { status: "rejected", reason: "provisioning_material_unavailable" };
+    }
     const rotatedBinding = encryptionMode === 'e2ee' && input.account.pqRecoveryRotationProofV1 !== null;
     const expected = resolveTerminalProvisioningVariantV2({ encryptionMode, rotatedBinding });
     if (expected !== kind) {

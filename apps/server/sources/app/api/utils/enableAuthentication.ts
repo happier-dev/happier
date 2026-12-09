@@ -410,6 +410,7 @@ export function enableAuthentication(app: Fastify) {
         request.authLegacySignIn = principal.legacySignIn;
         request.authTerminalPairingClaimConsumed = principal.terminalPairingClaimConsumed;
         request.authTerminalCredential = principal.terminalCredential;
+        request.authRestrictedMachine = principal.restrictedMachine;
         if (logDiagnostics) {
             log({ module: 'auth-decorator' }, `Auth success - user: ${principal.accountId}`);
         }

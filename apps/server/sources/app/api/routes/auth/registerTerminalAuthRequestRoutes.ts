@@ -3,6 +3,11 @@ import { createAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { z } from "zod/mini";
 import * as privacyKit from "privacy-kit";
 import { createHash } from "node:crypto";
+import { AccountPqCurrentBindingProofSchema } from "@happier-dev/protocol/crypto/accountPqCurrentBinding";
+import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
+import { MachineAccessClassV1Schema } from "@happier-dev/protocol/machines/machineAccessV1";
+import { readCurrentAccountPqBindingInTx } from "@/app/encryption/accountContentKeyAdmission";
+import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { TerminalApprovalSuccessSchema, type TerminalApprovalSuccess } from "@happier-dev/protocol/auth/terminalApproval";
 import { db } from "@/storage/db";
 import { AccountSignInMissingError, auth } from "@/app/auth/auth";
@@ -25,6 +30,7 @@ import { AuthTokenAuthenticationEvidenceSnapshotV1Schema, type AuthTokenAuthenti
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { deploymentAppTerminalEnrollmentIsActiveInTx } from '@/app/deployments/deploymentAppEnrollment';
 import {
+    MachineInstallationBindingV1Schema,
     MachineInstallationPairingCandidateV1Schema,
     selectMachineInstallationBindingPayloadV1,
     verifyMachineInstallationBindingV1,
@@ -347,6 +353,8 @@ export function registerTerminalAuthRequestRoutes(
                         response: z.string(),
                         serverIdentityId: z.optional(z.string()),
                         installationBinding: z.optional(z.unknown()),
+                        accessClass: z.optional(z.literal("restricted")),
+                        accountPqBinding: z.optional(AccountPqCurrentBindingProofSchema),
                     }),
                 ]),
                 409: z.object({ error: z.enum([
@@ -409,6 +417,25 @@ export function registerTerminalAuthRequestRoutes(
 
         const serverIdentityId = await getOrCreateServerIdentityId(process.env);
         const tokenResult = await inTx(async (tx) => {
+            const provisioningKind = inspectProvisioningResponseKind(response, true, true);
+            const restricted = provisioningKind === "restricted";
+            const restrictedCustody = restricted ? await (async () => {
+                if (!pqcWriterActivationEnabled || authRequest.approvalTokenEpoch === null) return null;
+                await acquireAccountSessionOwnerMetadataFenceInTx(tx, responseAccountId, 'content');
+                const current = await readCurrentAccountPqBindingInTx(tx, responseAccountId);
+                if (!current) return null;
+                const binding = await verifyApprovedInstallationBinding({
+                    binding: authRequest.installationBinding,
+                    candidate: authRequest.installationBindingCandidate,
+                    homeId: serverIdentityId,
+                    accountId: responseAccountId,
+                    accountSigningPublicKey: Buffer.from(current.binding.mlDsa65Pk, "base64url"),
+                });
+                if (!binding || binding === "account_not_enrolled") return null;
+                const { machineId, installationId } = binding;
+                return { proof: current.proof, scope: { v: 1 as const, homeId: serverIdentityId, machineId, installationId } };
+            })() : null;
+            if (restricted && !restrictedCustody) return { status: "evidence_unavailable" } as const;
             const resolved = await resolveApprovedTerminalEvidenceInTx(tx, {
                 accountId: responseAccountId,
                 approvalTokenEpoch: authRequest.approvalTokenEpoch,
@@ -425,7 +452,6 @@ export function registerTerminalAuthRequestRoutes(
 
             // Minting failure rolls back the claim. Pairing provenance requires
             // a consumed, hardened claim carrying the Account's active content custody.
-            const provisioningKind = inspectProvisioningResponseKind(response, true);
             const terminalPairingClaimConsumedV1 = authRequest.deploymentAppEnrollment === null
                 && (provisioningKind === "dataKey" || provisioningKind === "rotatedContent");
             const token = await auth.createTokenInTx(tx, responseAccountId, {
@@ -434,13 +460,14 @@ export function registerTerminalAuthRequestRoutes(
                     ? { deploymentAppEnrollment: authRequest.deploymentAppEnrollment }
                     : {}),
                 ...(terminalPairingClaimConsumedV1 ? { terminalPairingClaimConsumedV1: true } : {}),
+                ...(restrictedCustody ? { restrictedMachine: restrictedCustody.scope } : {}),
             }, {
                 signIn: { existing: authRequest.id },
-                kind: "terminal",
+                kind: restrictedCustody ? "restricted_machine" : "terminal",
                 authority: "account_automation",
                 ...(resolved.evidence.length > 0 ? { authenticationEvidence: resolved.evidence } : {}),
             });
-            return { status: "created", token } as const;
+            return { status: "created", token, restrictedCustody } as const;
         }).catch(error => {
             if (error instanceof AccountSignInMissingError) return { status: "consumed" } as const;
             throw error;
@@ -449,9 +476,14 @@ export function registerTerminalAuthRequestRoutes(
         if (tokenResult.status === "evidence_unavailable") {
             return reply.code(409).send({ error: "credential_authentication_evidence_unavailable" as const });
         }
-        return reply.send(buildTerminalAuthAuthorizedPayload({
-            token: tokenResult.token, response, serverIdentityId, installationBinding: authRequest.installationBinding,
-        }));
+        return reply.send({
+            ...buildTerminalAuthAuthorizedPayload({
+                token: tokenResult.token, response, serverIdentityId, installationBinding: authRequest.installationBinding,
+            }),
+            ...(tokenResult.restrictedCustody ? {
+                accessClass: "restricted" as const, accountPqBinding: tokenResult.restrictedCustody.proof,
+            } : {}),
+        });
 
     });
 
@@ -463,7 +495,8 @@ export function registerTerminalAuthRequestRoutes(
             body: z.strictObject({
                 response: z.string(),
                 publicKey: z.string(),
-                responseKind: z.optional(z.enum(["tokenOnly", "dataKey", "rotatedContent"])),
+                responseKind: z.optional(z.enum(["tokenOnly", "dataKey", "rotatedContent", "restricted"])),
+                accessClass: z.optional(MachineAccessClassV1Schema),
                 authorizeUnattendedTeamAccess: z.optional(z.boolean()),
                 installationBinding: z.optional(z.unknown()),
             }),
@@ -508,6 +541,11 @@ export function registerTerminalAuthRequestRoutes(
         }
         const publicKeyHex = privacyKit.encodeHex(publicKey);
         const requestedUnattendedAccess = request.body.authorizeUnattendedTeamAccess === true;
+        const restricted = request.body.accessClass === "restricted";
+        if (restricted !== (responseKind === "restricted") || (restricted && requestedUnattendedAccess)) {
+            return reply.code(409).send({ error: "provisioning_kind_mismatch" });
+        }
+        const capturesApprovalEpoch = requestedUnattendedAccess || restricted;
         const submittedInstallationBinding = request.body.installationBinding;
         const bindingHomeId = submittedInstallationBinding === undefined ? null : await getOrCreateServerIdentityId(process.env);
         const approved = (hasEvidenceSnapshot: boolean, bindingStored: boolean) => {
@@ -547,12 +585,21 @@ export function registerTerminalAuthRequestRoutes(
             });
             if (!account) return { status: "material_unavailable" } as const;
             const candidate = MachineInstallationPairingCandidateV1Schema.safeParse(authRequest.installationBindingCandidate);
+            if (restricted) {
+                if (!authRequest.claimSecretHash || authRequest.deploymentAppEnrollment !== null
+                    || candidate.data?.supportsRestrictedMachine !== true) return { status: "update_required" } as const;
+                if (!MachineInstallationBindingV1Schema.safeParse(submittedInstallationBinding).success) {
+                    return { status: "installation_binding_invalid" } as const;
+                }
+            }
             const policy = await evaluateProvisioningResponsePolicy({
                 tx, accountId: request.userId, account,
                 responseBase64: request.body.response,
                 responseKind,
                 allowRotatedTerminal: authRequest.claimSecretHash !== null && authRequest.deploymentAppEnrollment === null,
-                allowAccountSigningKeyPin: submittedInstallationBinding !== undefined && candidate.data?.supportsAccountSigningKeyPin === true,
+                allowAccountSigningKeyPin: !restricted && submittedInstallationBinding !== undefined
+                    && candidate.data?.supportsAccountSigningKeyPin === true,
+                allowRestrictedMachine: restricted,
             });
             if (policy.status === "rejected") {
                 return { status: "policy_rejected", reason: policy.reason } as const;
@@ -566,7 +613,8 @@ export function registerTerminalAuthRequestRoutes(
                     accountId: request.userId,
                     accountSigningPublicKey: account.pqSigningPublicKey,
                 });
-            if (submittedInstallationBinding !== undefined && verifiedBinding === null) {
+            if ((submittedInstallationBinding !== undefined && verifiedBinding === null)
+                || (restricted && verifiedBinding === "account_not_enrolled")) {
                 return { status: "installation_binding_invalid" } as const;
             }
             const installationBinding = verifiedBinding === "account_not_enrolled" ? null : verifiedBinding;
@@ -575,7 +623,7 @@ export function registerTerminalAuthRequestRoutes(
                 const existingAuthorized = authRequest.approvalTokenEpoch !== null;
                 return authRequest.response === request.body.response
                     && authRequest.responseAccountId === request.userId
-                    && existingAuthorized === requestedUnattendedAccess
+                    && existingAuthorized === capturesApprovalEpoch
                     ? approved(authRequest.authenticationEvidence !== null, authRequest.installationBinding !== null)
                     : { status: "already_completed" } as const;
             }
@@ -599,7 +647,7 @@ export function registerTerminalAuthRequestRoutes(
                     response: request.body.response,
                     responseAccountId: request.userId,
                     authenticationEvidence: evidenceSnapshot,
-                    approvalTokenEpoch: requestedUnattendedAccess ? account.tokenEpoch : null,
+                    approvalTokenEpoch: capturesApprovalEpoch ? account.tokenEpoch : null,
                     ...(installationBinding === null ? {} : { installationBinding }),
                 },
             });
@@ -619,7 +667,7 @@ export function registerTerminalAuthRequestRoutes(
             });
             return raced?.response === request.body.response
                 && raced.responseAccountId === request.userId
-                && (raced.approvalTokenEpoch !== null) === requestedUnattendedAccess
+                && (raced.approvalTokenEpoch !== null) === capturesApprovalEpoch
                 ? approved(raced.authenticationEvidence !== null, raced.installationBinding !== null)
                 : { status: "already_completed" } as const;
         });

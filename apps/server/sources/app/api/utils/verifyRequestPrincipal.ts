@@ -79,6 +79,7 @@ export type VerifiedRequestPrincipal = Readonly<{
     tokenEpoch?: number;
     signIn?: VerifiedAuthToken["signIn"];
     predecessorMachine?: VerifiedAuthToken["predecessorMachine"];
+    restrictedMachine?: VerifiedAuthToken["restrictedMachine"];
     legacySignIn?: true;
     terminalPairingClaimConsumed?: true;
     kind: AuthTokenKind;
@@ -113,6 +114,7 @@ type VerifiedTokenProvenance = Readonly<{
     tokenEpoch?: number;
     signIn?: VerifiedAuthToken["signIn"];
     predecessorMachine?: VerifiedAuthToken["predecessorMachine"];
+    restrictedMachine?: VerifiedAuthToken["restrictedMachine"];
     legacySignIn?: VerifiedAuthToken["legacySignIn"];
     terminalCredential?: VerifiedAuthToken["terminalCredential"];
     extras?: unknown;
@@ -318,6 +320,7 @@ export async function verifyRequestPrincipal(input: Readonly<{
         tokenEpoch?: number;
         signIn?: VerifiedAuthToken["signIn"];
         predecessorMachine?: VerifiedAuthToken["predecessorMachine"];
+        restrictedMachine?: VerifiedAuthToken["restrictedMachine"];
         legacySignIn?: true;
         terminalPairingClaimConsumed?: true;
         kind: AuthTokenKind;
@@ -338,6 +341,7 @@ export async function verifyRequestPrincipal(input: Readonly<{
     if (verified.tokenEpoch !== undefined) principal.tokenEpoch = verified.tokenEpoch;
     if (verified.signIn) principal.signIn = verified.signIn;
     if (verified.predecessorMachine) principal.predecessorMachine = verified.predecessorMachine;
+    if (verified.restrictedMachine) principal.restrictedMachine = verified.restrictedMachine;
     if (verified.legacySignIn) principal.legacySignIn = true;
     if (terminalPairingClaimConsumed) principal.terminalPairingClaimConsumed = true;
     if (verified.terminalCredential) principal.terminalCredential = verified.terminalCredential;

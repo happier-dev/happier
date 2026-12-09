@@ -11,7 +11,7 @@ import { evaluateApiTokenGrantV1, isApiTokenGrantRestrictedV1, type ApiTokenGran
 import { canCredentialDecideV1 } from "@happier-dev/protocol/actions/decisionAuthority";
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { type ActionId } from '@happier-dev/protocol/actions/actionIds';
-import type { VerifiedApiTokenPrincipal } from "@/app/auth/auth";
+import type { VerifiedApiTokenPrincipal, VerifiedAuthToken } from "@/app/auth/auth";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { readCurrentSessionAccessForOperation, type EffectiveSessionAccess, type SessionCapability } from "@/app/session/access/sessionAccess";
 import { readExternalActionPendingResetStartPurpose } from '@/app/auth/externalActionPendingResetStartPurpose';
@@ -126,6 +126,7 @@ type AuthenticatedRouteRequest = Readonly<{
     url?: string;
     authTokenKind?: unknown;
     authTokenLegacy?: unknown;
+    authRestrictedMachine?: VerifiedAuthToken["restrictedMachine"];
     userId?: unknown;
     sessionRuntimePrincipal?: VerifiedEphemeralSessionRunnerPrincipal;
     apiTokenPrincipal?: Readonly<{ grant: ApiTokenGrantV1 }>;
@@ -138,6 +139,7 @@ type AuthenticatedRouteRequest = Readonly<{
         url?: string;
         config?: Readonly<{
             allowApiToken?: unknown;
+            allowRestrictedMachineRegistration?: unknown;
             allowScopedApiToken?: unknown;
             apiTokenSessionAction?: unknown;
             apiTokenSessionActionWhen?: Readonly<{ field: 'withdraw'; equals: 'true'; actionId: ActionId }>;
@@ -376,6 +378,12 @@ export function isRestrictedAuthTokenDeniedForRoute(
             return request.routeOptions?.config?.allowAccountDirectoryToken !== true;
         case "community_index_publisher":
             return request.routeOptions?.config?.allowCommunityIndexPublisherToken !== true;
+        case "restricted_machine": {
+            const scope = request.authRestrictedMachine;
+            const body = readRecord(request.body);
+            return request.routeOptions?.config?.allowRestrictedMachineRegistration !== true
+                || request.method !== "POST" || !scope || body?.id !== scope.machineId || body.installationId !== scope.installationId;
+        }
         case "ephemeral_session_runner":
             return !isEphemeralSessionRunnerRequestBound(request);
         default:

@@ -40,8 +40,12 @@ import {
     type MachineContentRootUpgradeDirectAckV1,
     type MachineContentRootUpgradeRequestV1,
 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
+import { createAccountPqCurrentBindingSigningInput } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
+import { signMachineInstallationBindingV1, tagMachineInstallationPairingCandidateV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import * as terminalProvisioning from '@happier-dev/protocol/crypto/terminalProvisioningV2';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { openMachineInstallationDataKeyEnvelopeV1, sealMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { auth } from '@/app/auth/auth';
 import { transitionMachineContentKeyInTx } from '@/app/machines/transitionMachineContentKeyInTx';
 import { hashPasswordMaterial } from '@/app/auth/password/passwordMaterialVerifier';
@@ -142,6 +146,127 @@ describe('Account recovery key rotation', () => {
             const machineRead = await app.inject({ method: 'POST', url: rotationPath, headers, payload: { operation: 'read' } });
             expect(machineRead.statusCode).toBe(403);
             expect(machineRead.json()).toEqual({ error: 'present_user_required' });
+        }, { authentication: 'real' });
+    });
+
+    it('claims Restricted installation custody only after explicit binding admission', async () => {
+        const f = await createRotationAccountFixture(false);
+        const headers = { authorization: `Bearer ${f.token}` };
+        await withAuthenticatedTestApp(app => {
+            machinesRoutes(app);
+            registerAccountEncryptionRoutes(app);
+            registerTerminalAuthRequestRoutes(app, {
+                terminalAuthPolicy: resolveTerminalAuthRequestPolicyFromEnv(process.env),
+                isTerminalAuthExpired: () => false,
+            });
+        }, async app => {
+            const enrolled = await app.inject({ method: 'PATCH', url: '/v1/account/encryption', headers, payload: f.enrollment });
+            expect(enrolled.statusCode, enrolled.body).toBe(200);
+            const pqBinding = await inTx(tx => readCurrentAccountPqBindingInTx(tx, f.accountId));
+            if (!pqBinding) throw new Error('Expected the enrolled Account binding');
+            const terminal = tweetnacl.box.keyPair();
+            const claimSecret = randomBytes(32);
+            const publicKey = encodeBase64(terminal.publicKey);
+            const machineId = randomUUID();
+            const installationId = randomUUID();
+            const installation = tweetnacl.sign.keyPair();
+            const xwing = await createXWingDraft11Recipient(randomBytes(32));
+            const candidate = {
+                v: 1 as const, machineId, installationId, supportsRestrictedMachine: true as const,
+                installationEd25519Pk: toWire(installation.publicKey), installationXWingPk: toWire(xwing.publicKey),
+            };
+            const pairing = { terminalEphemeralPublicKey: terminal.publicKey, pairingSecret: new Uint8Array(randomBytes(32)),
+                createdAtMs: 1, expiresAtMs: 100, randomBytes };
+            const scope = { v: 1 as const, homeId, machineId, installationId };
+            const installationBinding = await signMachineInstallationBindingV1({
+                payload: { ...scope, accountId: f.accountId, installationEd25519Pk: candidate.installationEd25519Pk,
+                    installationXWingPk: candidate.installationXWingPk },
+                accountMlDsa65Pk: f.enrollment.mlDsa65Pk, recoverySecret: f.recoverySecret, randomBytes,
+            });
+            expect(installationBinding).toBeTruthy();
+            const start = await app.inject({ method: 'POST', url: '/v1/auth/request', payload: {
+                publicKey, supportsV2: true, claimSecretHash: createHash('sha256').update(claimSecret).digest('base64url'),
+                installationBindingCandidate: tagMachineInstallationPairingCandidateV1({
+                    candidate, pairingSecret: pairing.pairingSecret, terminalPublicKey: terminal.publicKey,
+                }),
+            } });
+            expect(start.statusCode, start.body).toBe(200);
+            const accountPqBindingDigest = new Uint8Array(createHash('sha256')
+                .update(createAccountPqCurrentBindingSigningInput(pqBinding.binding)).digest());
+            const response = terminalProvisioning.sealTerminalProvisioningV3Response(pairing, {
+                type: 'restricted', accountPqBindingDigest,
+            });
+            const approve = (accessClass: string, binding: unknown) => app.inject({
+                method: 'POST', url: '/v1/auth/response', headers,
+                payload: { publicKey, response: encodeBase64(response), responseKind: 'restricted', accessClass, installationBinding: binding },
+            });
+            const missing = await approve('restricted', undefined);
+            expect.soft(missing.statusCode, missing.body).toBe(409);
+            expect.soft(missing.json()).toEqual({ error: 'installation_binding_invalid' });
+            const full = await approve('full', installationBinding);
+            expect.soft(full.statusCode).toBe(409);
+            const approved = await approve('restricted', installationBinding);
+            expect(approved.statusCode, approved.body).toBe(200);
+
+            const claim = () => app.inject({ method: 'POST', url: '/v1/auth/request/claim',
+                payload: { publicKey, claimSecret: toWire(claimSecret) } });
+            const claimed = await claim();
+            expect(claimed.statusCode, claimed.body).toBe(200);
+            const wire = claimed.json<{ token: string; response: string }>();
+            expect(wire).toMatchObject({ accessClass: 'restricted', installationBinding, accountPqBinding: pqBinding.proof });
+            expect(terminalProvisioning.openTerminalProvisioningV3Response({
+                ...pairing, payload: decodeBase64(wire.response), recipientSecretKey: terminal.secretKey,
+                supportsRestrictedMachine: true, nowMs: 2,
+            })).toEqual({ type: 'restricted', accountPqBindingDigest });
+            const verified = await auth.verifyTokenForRoute(wire.token);
+            expect(verified).toMatchObject({ userId: f.accountId, authTokenKind: 'restricted_machine',
+                authority: 'account_automation', restrictedMachine: scope, extras: { restrictedMachine: scope } });
+            expect(verified?.extras).not.toHaveProperty('terminalPairingClaimConsumedV1');
+            expect((await claim()).statusCode).toBe(410);
+            const forbidden = await app.inject({ method: 'GET', url: '/v1/account/encryption',
+                headers: { authorization: `Bearer ${wire.token}` } });
+            expect(forbidden.statusCode).toBe(403);
+
+            // This branch is available after the Account write switch admits OTHER wraps.
+            await db.account.update({ where: { id: f.accountId }, data: { accountScopedWriteV2At: new Date() } });
+            if (!installationBinding) throw new Error('Expected the signed installation binding');
+            const machineKey = randomBytes(32);
+            const accountRecipient = decodeBase64(pqBinding.binding.xWingDraft11Pk, 'base64url');
+            const contentPublicKeyFingerprint = computeContentPublicKeyFingerprint(accountRecipient);
+            const accountEnvelope = sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'machine', dataKey: machineKey,
+                recipientPublicKey: accountRecipient, randomBytes, kem: await loadXWingDraft11() });
+            const machineEnvelope = await sealMachineInstallationDataKeyEnvelopeV1({ binding: installationBinding,
+                expected: { ...scope, accountId: f.accountId, installationEd25519Pk: candidate.installationEd25519Pk,
+                    installationXWingPk: candidate.installationXWingPk },
+                accountMlDsa65Pk: pqBinding.binding.mlDsa65Pk, dataKey: machineKey, scope: { purpose: 'machine' }, randomBytes });
+            if (!machineEnvelope) throw new Error('Expected a Machine key sealed to its installation');
+            const registration = async (targetMachineId = machineId, targetInstallationId = installationId) => app.inject({
+                method: 'POST', url: '/v1/machines', headers: { authorization: `Bearer ${wire.token}` }, payload: {
+                    id: targetMachineId, installationId: targetInstallationId, metadata: 'encrypted-metadata',
+                    installationPublicKey: candidate.installationEd25519Pk,
+                    installationXWingPublicKey: candidate.installationXWingPk, installationBinding,
+                    installationProof: signMachineInstallationProof({ payload: { version: 1, accountId: f.accountId,
+                        machineId: targetMachineId, installationId: targetInstallationId,
+                        installationXWingPublicKey: candidate.installationXWingPk, contentPublicKeyFingerprint },
+                    privateKey: toWire(installation.secretKey) }),
+                    dataEncryptionKey: encodeBase64(accountEnvelope), installationDataEncryptionKey: encodeBase64(machineEnvelope),
+                    contentPublicKeyFingerprint,
+                },
+            });
+            expect((await registration(randomUUID())).statusCode).toBe(403);
+            expect((await registration(machineId, randomUUID())).statusCode).toBe(403);
+            const registered = await registration();
+            expect(registered.statusCode, registered.body).toBe(200);
+            expect((await registration()).statusCode).toBe(200);
+            const machine = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
+            expect(machine).toMatchObject({ accountId: f.accountId, accessClass: 'restricted', installationId,
+                signInId: verified?.signIn?.id, dataEncryptionKey: accountEnvelope, installationDataEncryptionKey: machineEnvelope });
+            const key = await openMachineInstallationDataKeyEnvelopeV1({ envelope: machine.installationDataEncryptionKey!,
+                recipient: { ...scope, accountId: f.accountId }, scope: { purpose: 'machine' }, installationXWing: xwing });
+            expect(key).toEqual(new Uint8Array(machineKey));
+            expect((await auth.verifyTokenForRoute(wire.token))?.signIn?.machineId).toBe(machineId);
+            xwing.secretKey.fill(0);
+            machineKey.fill(0);
         }, { authentication: 'real' });
     });
 

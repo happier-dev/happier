@@ -12,6 +12,7 @@ export const AuthTokenKindSchema = lazyZodSchema(() => z.enum([
   'account_directory',
   'community_index_publisher',
   'terminal',
+  'restricted_machine',
   'api_token',
   'ephemeral_session_runner',
 ]));
@@ -26,6 +27,14 @@ export const AuthTokenAuthoritySchema = lazyZodSchema(() => z.enum([
 export type AuthTokenAuthority = z.infer<typeof AuthTokenAuthoritySchema>;
 
 const AuthTokenEvidenceString = z.string().check(z.trim(), z.minLength(1), z.maxLength(512));
+
+export const RestrictedMachineCredentialScopeV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  homeId: AuthTokenEvidenceString,
+  machineId: AuthTokenEvidenceString,
+  installationId: AuthTokenEvidenceString,
+}));
+export type RestrictedMachineCredentialScopeV1 = z.infer<typeof RestrictedMachineCredentialScopeV1Schema>;
 
 export const COMMUNITY_INDEX_PUBLISH_SCOPE_V1 = 'community_index:publish';
 export const CommunityIndexPublisherCredentialClaimsV1Schema = lazyZodSchema(() => z.strictObject({
@@ -92,6 +101,7 @@ export const AUTH_TOKEN_KIND_AUTHORITIES: Readonly<Record<AuthTokenKind, AuthTok
   account_directory: 'present_user',
   community_index_publisher: 'account_automation',
   terminal: 'account_automation',
+  restricted_machine: 'account_automation',
   api_token: 'account_automation',
   ephemeral_session_runner: 'session_runtime',
 });
