@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { DeploymentBindingsSetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_TELEMETRY_BINDINGS_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -9,12 +9,16 @@ import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protoco
 import { readExecutorKeyPinFromMachineContentV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1, DATABASE_TELEMETRY_MACHINE_ROLE_CATALOG_V1, isMachineRoleActiveV1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
+import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { DeploymentTargetLinkHeaderV1, EnvironmentSecretBindingInputV1, EnvironmentVariableBindingInputV1 } from '@happier-dev/deployments/contracts/v1';
 import { TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1, resolveTelemetryCollectorSelectionV1 } from '@happier-dev/deployments/telemetry';
 import type { StoredCredentials } from '@/persistence';
+import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createCliPersonalSavedSecretActionExecute } from '@/settings/secrets/personalSavedSecretActionHost';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createDeploymentTemplateGeneratedSecretForHost } from '../templates/generatedSecretForHost';
 import { sameBindingIntent } from '../secrets/sameBindingIntent';
@@ -47,6 +51,58 @@ const refuse = (code: string, details?: unknown): never => { throw createActionE
 export function createEnvironmentTelemetrySetForHost(host: Host) {
     return async (input: DeploymentEnvironmentTelemetrySetInputV1, context: ActionExecutorContext):
         Promise<DeploymentEnvironmentTelemetrySetSuccessV1 | ActionExecuteFailure> => {
+        let createdSecret: Readonly<{
+            ref: string;
+            resourceRevision: number;
+            credentials: StoredCredentials;
+            operation: SavedSecretOperationContextV1 | undefined;
+            signal: AbortSignal;
+        }> | undefined;
+        const deleteUnusedCreatedSecret = async (): Promise<Readonly<{ errorCode: string; error: string }> | undefined> => {
+            if (!createdSecret) return undefined;
+            const { ref: secretRef, resourceRevision, credentials, operation, signal } = createdSecret;
+            createdSecret = undefined;
+            try {
+                const parsed = parseSavedSecretRefV1(secretRef);
+                if (parsed.kind !== 'shared_resource') return { errorCode: 'deployment_invalid', error: 'deployment_invalid' };
+                const baseUrl = operation?.serverHttpBaseUrl ?? host.serverHttpBaseUrl;
+                return await runWithServerHttpBaseUrl(baseUrl, async () => {
+                    const home = createAccountServerActionDeps({
+                        token: credentials.token,
+                        credentials,
+                        ...(operation ? { isCredentialCurrent: () => operation.isCurrent(signal) } : {}),
+                    }).homeDomainAction;
+                    if (!home) return { errorCode: 'saved_secret_cleanup_unavailable', error: 'saved_secret_cleanup_unavailable' };
+                    const executePersonal = createCliPersonalSavedSecretActionExecute({
+                        credentials,
+                        operationContext: operation,
+                        serverHttpBaseUrl: baseUrl,
+                        home,
+                        onlyIfUnshared: true,
+                    });
+                    const deleted = await executePersonal({
+                        actionId: 'secrets.delete',
+                        input: { secretId: parsed.resourceId, expectedUpdatedAt: resourceRevision },
+                        context: { surface: 'cli', signal },
+                    });
+                    const failed = ActionExecuteFailureSchema.safeParse(deleted);
+                    return failed.success ? { errorCode: failed.data.errorCode, error: failed.data.error } : undefined;
+                });
+            } catch (cleanupError) {
+                const projected = projectDeploymentException(cleanupError, { signal, phase: 'deployment.telemetry.set.cleanup' });
+                return { errorCode: projected.errorCode, error: projected.error };
+            }
+        };
+        const attachCleanupFailure = (
+            failure: ActionExecuteFailure,
+            cleanupFailure: Readonly<{ errorCode: string; error: string }> | undefined,
+        ): ActionExecuteFailure => {
+            if (!cleanupFailure) return failure;
+            const existingDetails = failure.details !== null && typeof failure.details === 'object' && !Array.isArray(failure.details)
+                ? failure.details as Record<string, unknown>
+                : failure.details === undefined ? {} : { causeDetails: failure.details };
+            return { ...failure, details: { ...existingDetails, cleanupFailure } };
+        };
         try {
             if (input.serverId !== host.serverId) return refuse('server_scope_mismatch');
             const current = await host.readEnvironment({ environmentId: input.environmentId, context });
@@ -138,6 +194,7 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
                         profile: { kind: 'base64url-32-bytes' }, audience: { accountGrants: [], teamGrants: [], groupGrants: [] },
                         expectedScopeKey: resolveAccountSettingsScopeKey(credentials), signal, readCredentials: async () => credentials,
                         operationContext: operation });
+                    createdSecret = { ref: secret.ref, resourceRevision: secret.resourceRevision, credentials, operation, signal };
                 }
                 const values: Record<typeof TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1[number], EnvironmentVariableBindingInputV1['source']> = {
                     OTEL_EXPORTER_OTLP_ENDPOINT: exporterEndpoint,
@@ -165,9 +222,10 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
                     ...(pinChanged ? { telemetryCollector: collectorPin } : {}),
                     ...(eventsPublicKey === undefined ? {} : { eventsPublicKey }),
                     remove: remove.filter(binding => !replaced.has(`${binding.phase}:${binding.name}`)) }) });
-            if (!result.ok) return result;
+            if (!result.ok) return attachCleanupFailure(result, await deleteUnusedCreatedSecret());
             const saved = DeploymentBindingsSetResultV1Schema.parse(result.result);
             if (!saved.ok) return refuse(saved.error);
+            createdSecret = undefined;
             if (!worker) return success(saved.revision, eventsPublicKey ?? undefined);
             const destination = saved.providerVariables?.telemetryDestination;
             if (!destination) return refuse('deployment_content_unavailable', { revision: saved.revision });
@@ -177,6 +235,9 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
             return destination.configured.length === 0
                 ? settled
                 : { ...settled, state: 'wrangler_required', destinations: destination.configured };
-        } catch (error) { return projectDeploymentException(error, { signal: context.signal, phase: 'deployment.telemetry.set' }); }
+        } catch (error) {
+            const projected = projectDeploymentException(error, { signal: context.signal, phase: 'deployment.telemetry.set' });
+            return attachCleanupFailure(projected, await deleteUnusedCreatedSecret());
+        }
     };
 }

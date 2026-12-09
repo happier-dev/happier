@@ -9,6 +9,8 @@ import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/s
 import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRowMutationV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { ProfileRowsListResponseV1Schema, ProfileReferenceGuardReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
@@ -87,6 +89,12 @@ export async function createSavedSecretsCliHttpFixture(options: Readonly<{ loseC
       if (url.pathname === '/v1/account/saved-secrets/resources/delete' && request.method === 'POST') {
         const input = SharedSavedSecretDeleteInputV1Schema.parse(JSON.parse(bytes));
         writes.push(input); resources.delete(input.resourceId); return send({ resourceId: input.resourceId });
+      }
+      if (url.pathname === machinePresetActionEndpointPathV1('machines.presets.list') && request.method === 'POST') {
+        return send({ kind: 'listed', presets: [] });
+      }
+      if (url.pathname === managedMachineActionEndpointPathV1('machines.managed.list') && request.method === 'POST') {
+        return send({ machines: [] });
       }
       if (url.pathname === '/v1/account/entity-rows/prompt-library') return send({ status: 'listed', rows: [...records].map(([key, record]) => ({
         key, revision: 3, content: { t: 'plain', v: record },

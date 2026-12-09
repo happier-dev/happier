@@ -244,7 +244,7 @@ describe('Vercel collector exporter', () => {
     } finally { await fixture.close(); }
   });
 
-  it('does not mutate the incumbent secret when bindings.set fails during rotate, allowing clean retry at the same expectedRevision', async () => {
+  it('does not mutate the incumbent secret and deletes the unused rotated secret when bindings.set fails, allowing clean retry at the same expectedRevision', async () => {
     const fixture = await createSavedSecretsCliHttpFixture();
     try {
       const credentials = await fixture.deps.readCredentialsFn?.();
@@ -264,6 +264,14 @@ describe('Vercel collector exporter', () => {
       }));
       await expect(first.result).resolves.toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
       expect(fixture.writes.some(write => write.resourceId === 'resource-id')).toBe(false);
+      expect(fixture.writes).toHaveLength(2);
+      const firstCreatedResourceId = String(fixture.writes[0]!.resourceId);
+      expect(firstCreatedResourceId).not.toBe('resource-id');
+      expect(fixture.writes[1]).toMatchObject({
+        resourceId: firstCreatedResourceId,
+        expectedRevision: 1,
+        onlyIfUnshared: true,
+      });
 
       const retry = fixture.inHome(() => run({ encryptionMode: 'plain' }, [endpoint], {
         rotateOn: { credentials, serverHttpBaseUrl: fixture.origin, savedSecretOperationContext },
@@ -273,11 +281,47 @@ describe('Vercel collector exporter', () => {
       expect(fixture.writes.some(write => write.resourceId === 'resource-id')).toBe(false);
       const retryResourceId = String(fixture.writes.at(-1)!.resourceId);
       expect(retryResourceId).not.toBe('resource-id');
+      expect(retryResourceId).not.toBe(firstCreatedResourceId);
       expect(retry.invoked).toEqual([expect.objectContaining({ set: expect.arrayContaining([
         expect.objectContaining({ name: 'OTEL_EXPORTER_OTLP_HEADERS',
           source: { kind: 'secret', ref: `happier:shared-secret:v1:${retryResourceId}`, resourceRevision: 1 } }),
       ]) })]);
     } finally { await fixture.close(); }
+  });
+
+  it('preserves the typed bind failure and reports cleanupFailure beside it when deleting the unused rotated secret fails', async () => {
+    const fixture = await createSavedSecretsCliHttpFixture();
+    try {
+      const credentials = await fixture.deps.readCredentialsFn?.();
+      if (!credentials) throw new Error('Missing fixture credentials');
+      const endpoint = { ...createDeploymentVariableBindingV1({
+        phase: 'runtime', name: 'OTEL_EXPORTER_OTLP_ENDPOINT',
+        source: { kind: 'value', value: 'https://collector.example.test/' },
+      }), managedBy: 'telemetry' as const };
+      const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({
+        credentials, serverHttpBaseUrl: fixture.origin, isCurrent: async () => true,
+        snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 7, loadedAtMs: 1,
+          scopeKey: fixture.inHome(() => resolveAccountSettingsScopeKey(credentials)), settingsSecretsReadKeys: [] },
+      });
+      const failed = fixture.inHome(() => run({ encryptionMode: 'plain' }, [endpoint], {
+        rotateOn: { credentials, serverHttpBaseUrl: fixture.origin, savedSecretOperationContext },
+        childInvoke: async () => {
+          await fixture.close();
+          return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' };
+        },
+      }));
+      await expect(failed.result).resolves.toMatchObject({
+        ok: false,
+        errorCode: 'deployment_conflict',
+        error: 'deployment_conflict',
+        details: {
+          cleanupFailure: {
+            errorCode: expect.any(String),
+            error: expect.any(String),
+          },
+        },
+      });
+    } finally { await fixture.close().catch(() => undefined); }
   });
 
   it('allows a second Environment manager to rotate without custody of the first manager private Saved Secret', async () => {
