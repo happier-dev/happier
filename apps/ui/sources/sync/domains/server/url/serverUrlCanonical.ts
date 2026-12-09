@@ -8,11 +8,18 @@ const SERVER_URL_CANONICAL_CACHE_LIMIT = 256;
 const canonicalServerUrlCache = new Map<string, string>();
 const comparableServerUrlCache = new Map<string, string>();
 
+let lastCanonicalRaw: string | undefined;
+let lastCanonicalValue = '';
+let lastComparableRaw: string | undefined;
+let lastComparableValue = '';
+
 function readBoundedCache(cache: Map<string, string>, key: string): string | undefined {
     const value = cache.get(key);
     if (value === undefined) return undefined;
-    cache.delete(key);
-    cache.set(key, value);
+    if (cache.size >= SERVER_URL_CANONICAL_CACHE_LIMIT) {
+        cache.delete(key);
+        cache.set(key, value);
+    }
     return value;
 }
 
@@ -27,7 +34,7 @@ function writeBoundedCache(cache: Map<string, string>, key: string, value: strin
 }
 
 function canonicalizeServerUrlUncached(raw: string): string {
-    const value = String(raw ?? '').trim();
+    const value = raw.trim();
     if (!value) return '';
     const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(value);
     try {
@@ -48,10 +55,19 @@ function canonicalizeServerUrlUncached(raw: string): string {
 }
 
 export function canonicalizeServerUrl(raw: string): string {
-    const key = String(raw ?? '');
+    const key = typeof raw === 'string' ? raw : String(raw ?? '');
+    if (!key) return '';
+    if (key === lastCanonicalRaw) return lastCanonicalValue;
     const cached = readBoundedCache(canonicalServerUrlCache, key);
-    if (cached !== undefined) return cached;
-    return writeBoundedCache(canonicalServerUrlCache, key, canonicalizeServerUrlUncached(key));
+    if (cached !== undefined) {
+        lastCanonicalRaw = key;
+        lastCanonicalValue = cached;
+        return cached;
+    }
+    const next = writeBoundedCache(canonicalServerUrlCache, key, canonicalizeServerUrlUncached(key));
+    lastCanonicalRaw = key;
+    lastCanonicalValue = next;
+    return next;
 }
 
 /**
@@ -72,16 +88,26 @@ export function resolveIndependentHttpsServerOrigin(raw: string): string | null 
 }
 
 export function createServerUrlComparableKey(raw: string): string {
-    const key = String(raw ?? '');
+    const key = typeof raw === 'string' ? raw : String(raw ?? '');
+    if (!key) return '';
+    if (key === lastComparableRaw) return lastComparableValue;
     const cached = readBoundedCache(comparableServerUrlCache, key);
-    if (cached !== undefined) return cached;
+    if (cached !== undefined) {
+        lastComparableRaw = key;
+        lastComparableValue = cached;
+        return cached;
+    }
     const canonical = canonicalizeServerUrl(key);
     if (!canonical) return '';
+    let next: string;
     try {
-        return writeBoundedCache(comparableServerUrlCache, key, createProtocolServerUrlComparableKey(canonical));
+        next = writeBoundedCache(comparableServerUrlCache, key, createProtocolServerUrlComparableKey(canonical));
     } catch {
-        return writeBoundedCache(comparableServerUrlCache, key, '');
+        next = writeBoundedCache(comparableServerUrlCache, key, '');
     }
+    lastComparableRaw = key;
+    lastComparableValue = next;
+    return next;
 }
 
 /** Diagnostics compare endpoints, including their paths, rather than credential scopes alone. */

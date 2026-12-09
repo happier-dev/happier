@@ -8,7 +8,7 @@ import { LruMap } from '@/utils/cache/lruMap';
 import type { MachineDisplayRenderable } from '@/sync/domains/machines/machineDisplayRenderable';
 import { getMachineDisplayName, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { machineCollectionValues, type MachineCollection } from '@/sync/domains/machines/identity/machineCollection';
-import { buildProjectGroupDisplayIndex, projectGroupIdentityKey, type ProjectGroupDisplay } from '@/sync/domains/workspaces/projectGroupDisplay';
+import { buildProjectGroupDisplayIndex, createProjectGroupIdentityKeyResolver, projectGroupIdentityKey, type ProjectGroupDisplay } from '@/sync/domains/workspaces/projectGroupDisplay';
 import type { ProjectOrganizationRow } from '@/sync/domains/workspaces/projectAccountRows';
 import type { SessionOrganizationListViewState } from '@/sync/domains/session/organization/viewState';
 import type { SessionOrganizationDisplayState } from '@/sync/domains/session/organization/types';
@@ -62,8 +62,36 @@ const SESSION_LIST_PROJECT_HEADER_VIEW_MODEL_STATE_CACHE = new LruMap<string, Pr
     maxEntries: readSessionListShellCacheMaxEntriesFromEnv(),
 });
 
-function appendCachePart(parts: string[], value: string): void {
-    parts.push(value);
+const LEGACY_WORKSPACE_KEY_RE = /^wl_[0-9a-f]{8}$/;
+
+function encodeCacheString(value: string | null | undefined): string {
+    if (value == null) return '_';
+    return `${value.length}:${value}`;
+}
+
+function encodeWorkspaceForCacheKey(workspace: SessionListIndexItem['workspace']): string {
+    if (!workspace) return '_';
+    if (workspace.t === 'workspaceRef') {
+        return `R${encodeCacheString(workspace.serverId)}${encodeCacheString(workspace.workspaceRefId)}`;
+    }
+    if (workspace.t === 'managedSessions') {
+        return `M${encodeCacheString(workspace.serverId)}${encodeCacheString(workspace.machineId)}`;
+    }
+    if (workspace.t === 'workspaceScope') {
+        return `S${encodeCacheString(workspace.serverId)}${encodeCacheString(workspace.machineId)}${encodeCacheString(workspace.rootPath)}`;
+    }
+    const serialized = JSON.stringify(workspace);
+    return `J${serialized.length}:${serialized}`;
+}
+
+function hasLegacyWorkspaceKey(record: Readonly<Record<string, unknown>> | null | undefined): boolean {
+    if (!record) return false;
+    for (const key in record) {
+        if (Object.prototype.hasOwnProperty.call(record, key) && LEGACY_WORKSPACE_KEY_RE.test(key)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 type ProjectHeaderProjectionInput = Readonly<{
@@ -122,25 +150,35 @@ function refreshWorkspaceColors(cache: ProjectHeaderCache, input: ProjectHeaderP
 function refreshLegacyLabelHints(cache: ProjectHeaderCache, input: ProjectHeaderProjectionInput): void {
     if (!cache.baseScopeHints) return;
     const home = input.workspaceRefsServerId;
-    const labels = Object.entries(input.workspaceLabels ?? {}).filter(([key]) => /^wl_[0-9a-f]{8}$/.test(key));
     const admittedLabels: Array<readonly [string, string]> = [];
-    for (const [key, label] of labels) {
-        if (!home) continue;
-        const display = input.legacyWorkspaceLabelDisplayStatesByKey?.[buildSessionOrganizationLabelKey({
-            serverId: home, labelKind: 'workspace', scopeKey: key,
-        })];
-        if (display?.status !== 'available') continue;
-        const value = display.value;
-        const currentLabel = typeof value === 'string' ? value
-            : value && typeof value === 'object' && 'label' in value && typeof value.label === 'string' ? value.label : undefined;
-        if (currentLabel === label) admittedLabels.push([key, label]);
+    const workspaceLabels = input.workspaceLabels;
+    if (home && workspaceLabels) {
+        for (const key in workspaceLabels) {
+            if (!Object.prototype.hasOwnProperty.call(workspaceLabels, key) || !LEGACY_WORKSPACE_KEY_RE.test(key)) continue;
+            const label = workspaceLabels[key];
+            const display = input.legacyWorkspaceLabelDisplayStatesByKey?.[buildSessionOrganizationLabelKey({
+                serverId: home, labelKind: 'workspace', scopeKey: key,
+            })];
+            if (display?.status !== 'available') continue;
+            const value = display.value;
+            const currentLabel = typeof value === 'string' ? value
+                : value && typeof value === 'object' && 'label' in value && typeof value.label === 'string' ? value.label : undefined;
+            if (currentLabel === label) admittedLabels.push([key, label]);
+        }
     }
-    const labelsKey = JSON.stringify([home, admittedLabels]);
+    let labelsKey = encodeCacheString(home);
+    if (admittedLabels.length > 0) {
+        const parts: string[] = [labelsKey];
+        for (const [key, label] of admittedLabels) {
+            parts.push(`${key.length}:${key}${label.length}:${label}`);
+        }
+        labelsKey = parts.join('');
+    }
     if (cache.migrationLabelsKey === labelsKey && (admittedLabels.length === 0 || cache.migrationAliases)) return;
     cache.migrationLabelsKey = labelsKey;
     const hints = new Map(cache.baseScopeHints);
     // Unqualified predecessor keys are admitted only through the captured Home's opened label.
-    for (const key of hints.keys()) if (/^wl_[0-9a-f]{8}$/.test(key)) hints.delete(key);
+    for (const key of hints.keys()) if (LEGACY_WORKSPACE_KEY_RE.test(key)) hints.delete(key);
     if (home && admittedLabels.length) {
         if (!cache.migrationAliases) {
             const aliases = new Map<string, WorkspaceScopeBase | null>();
@@ -226,21 +264,23 @@ function refreshMachineNames(cache: ProjectHeaderCache, input: ProjectHeaderProj
 /** Refresh incumbent Machine labels and Project migration inputs in the same bounded cache. */
 function refreshMachineInputs(cache: ProjectHeaderCache, input: ProjectHeaderProjectionInput): SessionListProjectHeaderViewModelState {
     refreshMachineNames(cache, input);
-    const removedMigrationIds = new Set(cache.migrationMachineInputs.keys());
-    const needsLegacyMachineFacts = [...Object.keys(input.workspaceLabels ?? {}),
-        ...Object.keys(input.workspaceColorsByServerId?.[input.workspaceRefsServerId ?? ''] ?? {})]
-        .some(key => /^wl_[0-9a-f]{8}$/.test(key));
-    for (const machine of machineCollectionValues(input.machinesById)) {
-        if (!needsLegacyMachineFacts) continue;
-        removedMigrationIds.delete(machine.id);
-        const facts = JSON.stringify([machine.metadata?.homeDir, machine.replacedByMachineId, machine.replacedAt]);
-        if (cache.migrationMachineInputs.get(machine.id) !== facts) {
-            cache.migrationMachineInputs.set(machine.id, facts);
-            cache.migrationAliases = undefined;
-            cache.projectedColorsByServerId = undefined;
+    const needsLegacyMachineFacts = hasLegacyWorkspaceKey(input.workspaceLabels)
+        || hasLegacyWorkspaceKey(input.workspaceColorsByServerId?.[input.workspaceRefsServerId ?? '']);
+    if (needsLegacyMachineFacts || cache.migrationMachineInputs.size > 0) {
+        const removedMigrationIds = new Set(cache.migrationMachineInputs.keys());
+        if (needsLegacyMachineFacts) {
+            for (const machine of machineCollectionValues(input.machinesById)) {
+                removedMigrationIds.delete(machine.id);
+                const facts = `${encodeCacheString(machine.metadata?.homeDir)}${encodeCacheString(machine.replacedByMachineId)}${machine.replacedAt == null ? '_' : `N${machine.replacedAt}`}`;
+                if (cache.migrationMachineInputs.get(machine.id) !== facts) {
+                    cache.migrationMachineInputs.set(machine.id, facts);
+                    cache.migrationAliases = undefined;
+                    cache.projectedColorsByServerId = undefined;
+                }
+            }
         }
+        for (const id of removedMigrationIds) { cache.migrationMachineInputs.delete(id); cache.migrationAliases = undefined; cache.projectedColorsByServerId = undefined; }
     }
-    for (const id of removedMigrationIds) { cache.migrationMachineInputs.delete(id); cache.migrationAliases = undefined; cache.projectedColorsByServerId = undefined; }
     const { machinesById: _machines, listItems, workspaceLabels: _legacyLabels, workspaceColorsByServerId: _scopedColors, projectOrganizations,
         legacyWorkspaceLabelDisplayStatesByKey: _legacyDisplays, ...structuralInput } = input;
     cache.listInputs.add(listItems);
@@ -252,65 +292,87 @@ function refreshMachineInputs(cache: ProjectHeaderCache, input: ProjectHeaderPro
     return cache.state;
 }
 
-export function readSessionListProjectHeaderMachineId(item: Extract<SessionListIndexItem, { type: 'header' }>, _workspaceRefs: readonly WorkspaceRefV1[],
-    displayByProject?: ReadonlyMap<string, ProjectGroupDisplay>): string | null {
+function readSessionListProjectHeaderMachineIdForKey(
+    item: Extract<SessionListIndexItem, { type: 'header' }>,
+    displayByProject: ReadonlyMap<string, ProjectGroupDisplay> | undefined,
+    projectIdentityKey: string | null,
+): string | null {
     if (item.projectKey) return displayByProject
-        ? displayByProject.get(projectGroupIdentityKey(item.projectKey))?.baseline?.machineId ?? null
+        ? displayByProject.get(projectIdentityKey ?? projectGroupIdentityKey(item.projectKey))?.baseline?.machineId ?? null
         : item.workspaceScopeHint?.machineId ?? null;
     const workspace = item.workspace;
     return item.workspaceScopeHint?.machineId ?? item.machine?.id
         ?? (workspace?.t === 'workspaceRef' ? null : workspace?.machineId) ?? null;
 }
 
-function buildSessionListProjectHeaderViewModelStateCacheKey(input: ProjectHeaderProjectionInput,
-    displayByProject: ReadonlyMap<string, ProjectGroupDisplay>): string {
-    const parts: string[] = ['session-list-project-header-view-model-state'];
-    appendCachePart(parts, `machineInventory:${input.machinesById !== undefined}`);
-    appendCachePart(parts, `censusHome:${input.workspaceRefsServerId ?? ''}`);
+export function readSessionListProjectHeaderMachineId(item: Extract<SessionListIndexItem, { type: 'header' }>, _workspaceRefs: readonly WorkspaceRefV1[],
+    displayByProject?: ReadonlyMap<string, ProjectGroupDisplay>): string | null {
+    return readSessionListProjectHeaderMachineIdForKey(item, displayByProject, null);
+}
 
-    for (const row of input.projectOrganizations ?? []) {
-        appendCachePart(parts, JSON.stringify(['projectLabel', projectGroupIdentityKey(row.key), row.value.label ?? null]));
+function buildSessionListProjectHeaderViewModelStateCacheKey(
+    input: ProjectHeaderProjectionInput,
+    displayByProject: ReadonlyMap<string, ProjectGroupDisplay>,
+    resolveProjectKey: (project: QualifiedProjectKeyV1) => string,
+): string {
+    const parts: string[] = [
+        `v2|${input.machinesById !== undefined ? '1' : '0'}|${encodeCacheString(input.workspaceRefsServerId ?? '')}|${encodeCacheString(input.workspacePathDisplayModeV1 ?? 'name')}|`,
+    ];
+
+    const organizations = input.projectOrganizations;
+    if (organizations && organizations.length > 0) {
+        parts.push(`O${organizations.length}:`);
+        for (const row of organizations) {
+            const projectKey = resolveProjectKey(row.key);
+            parts.push(`${projectKey.length}:${projectKey}${encodeCacheString(row.value.label ?? null)}`);
+        }
+    } else {
+        parts.push('O0:');
     }
 
-    for (const workspaceRef of input.workspaceRefs) {
-        appendCachePart(parts, JSON.stringify([
-            'workspaceRef',
-            String(workspaceRef.id ?? ''),
-            String(workspaceRef.serverId ?? ''),
-            String(workspaceRef.machineId ?? ''),
-            String(workspaceRef.rootPath ?? ''),
-            String(workspaceRef.label ?? ''),
-            String(workspaceRef.projectKey ?? ''),
-            String(workspaceRef.createdAtMs),
-        ]));
+    const workspaceRefs = input.workspaceRefs;
+    if (workspaceRefs.length > 0) {
+        parts.push(`W${workspaceRefs.length}:`);
+        for (const workspaceRef of workspaceRefs) {
+            parts.push(
+                `${encodeCacheString(workspaceRef.id ?? '')}`
+                + `${encodeCacheString(workspaceRef.serverId ?? '')}`
+                + `${encodeCacheString(workspaceRef.machineId ?? '')}`
+                + `${encodeCacheString(workspaceRef.rootPath ?? '')}`
+                + `${encodeCacheString(workspaceRef.label ?? '')}`
+                + `${encodeCacheString(workspaceRef.projectKey ?? '')}`
+                + `${encodeCacheString(String(workspaceRef.createdAtMs))}`,
+            );
+        }
+    } else {
+        parts.push('W0:');
     }
 
+    parts.push('H:');
     for (const item of input.listItems) {
         if (item.type !== 'header' || item.headerKind !== 'project') {
             continue;
         }
 
-        appendCachePart(parts, JSON.stringify([
-            'projectHeader',
-            String(item.groupKey ?? ''),
-            String(item.title ?? ''),
-            String(item.workspaceKey ?? ''),
-            item.projectKey ? projectGroupIdentityKey(item.projectKey) : '',
-            String(item.workspace?.t ?? ''),
-            JSON.stringify(item.workspace ?? null),
-            String(item.workspaceScopeHint?.serverId ?? ''),
-            String(item.workspaceScopeHint?.machineId ?? ''),
-            String(item.workspaceScopeHint?.rootPath ?? ''),
-            String(item.seedSessionId ?? ''),
-            String(item.serverId ?? ''),
-            String(item.serverName ?? ''),
-            String(readSessionListProjectHeaderMachineId(item, input.workspaceRefs, displayByProject) ?? ''),
-        ]));
+        const projectIdentityKey = item.projectKey ? resolveProjectKey(item.projectKey) : null;
+        const machineId = readSessionListProjectHeaderMachineIdForKey(item, displayByProject, projectIdentityKey);
+        parts.push(
+            `#${encodeCacheString(item.groupKey ?? '')}`
+            + `${encodeCacheString(item.title ?? '')}`
+            + `${encodeCacheString(item.workspaceKey ?? '')}`
+            + `${encodeCacheString(projectIdentityKey ?? '')}`
+            + `${encodeWorkspaceForCacheKey(item.workspace)}`
+            + `${encodeCacheString(item.workspaceScopeHint?.serverId ?? '')}`
+            + `${encodeCacheString(item.workspaceScopeHint?.machineId ?? '')}`
+            + `${encodeCacheString(item.workspaceScopeHint?.rootPath ?? '')}`
+            + `${encodeCacheString(item.seedSessionId ?? '')}`
+            + `${encodeCacheString(item.serverId ?? '')}`
+            + `${encodeCacheString(item.serverName ?? '')}`
+            + `${encodeCacheString(machineId ?? '')}`,
+        );
     }
 
-    appendCachePart(parts, `workspacePathDisplayMode:${input.workspacePathDisplayModeV1 ?? 'name'}`);
-
-    return JSON.stringify(parts);
+    return parts.join('');
 }
 
 function shallowEqual(left: object, right: object): boolean {
@@ -358,12 +420,15 @@ let lastDisplayIndex: Readonly<{ refs: WeakRef<readonly WorkspaceRefV1[]>; organ
     index: ReadonlyMap<string, ProjectGroupDisplay> }> | null = null;
 
 /** The 1,000+ entry index depends only on refs and organizations; rebuild on new input identity and keep equal entries. */
-function readProjectDisplayIndex(refs: readonly WorkspaceRefV1[],
-    organizations: readonly ProjectOrganizationRow[] | undefined): ReadonlyMap<string, ProjectGroupDisplay> {
+function readProjectDisplayIndex(
+    refs: readonly WorkspaceRefV1[],
+    organizations: readonly ProjectOrganizationRow[] | undefined,
+    resolveProjectKey: (project: QualifiedProjectKeyV1) => string,
+): ReadonlyMap<string, ProjectGroupDisplay> {
     // Weak identities: superseded organization bodies must stay collectable.
     if (lastDisplayIndex?.refs.deref() === refs && lastDisplayIndex.organizations?.deref() === organizations
         && (organizations !== undefined || lastDisplayIndex.organizations === undefined)) return lastDisplayIndex.index;
-    const built = new Map(buildProjectGroupDisplayIndex(refs, organizations));
+    const built = buildProjectGroupDisplayIndex(refs, organizations, undefined, resolveProjectKey) as Map<string, ProjectGroupDisplay>;
     const index = lastDisplayIndex ? reuseEqualEntries(lastDisplayIndex.index, built) : built;
     lastDisplayIndex = { refs: new WeakRef(refs), organizations: organizations ? new WeakRef(organizations) : undefined, index };
     return index;
@@ -379,15 +444,17 @@ export function buildSessionListProjectHeaderViewModels(input: ProjectHeaderProj
             && cached.input.workspaceRefsServerId === input.workspaceRefsServerId
             && cached.input.workspacePathDisplayModeV1 === input.workspacePathDisplayModeV1) return refreshMachineInputs(cached, input);
     }
-    const displayByProject = readProjectDisplayIndex(input.workspaceRefs, input.projectOrganizations);
-    const cacheKey = buildSessionListProjectHeaderViewModelStateCacheKey(input, displayByProject);
+    const resolveProjectKey = createProjectGroupIdentityKeyResolver();
+    const displayByProject = readProjectDisplayIndex(input.workspaceRefs, input.projectOrganizations, resolveProjectKey);
+    const cacheKey = buildSessionListProjectHeaderViewModelStateCacheKey(input, displayByProject, resolveProjectKey);
     const cached = SESSION_LIST_PROJECT_HEADER_VIEW_MODEL_STATE_CACHE.get(cacheKey);
     if (cached) return refreshMachineInputs(cached, input);
     const headersByMachine: ProjectHeaderCache['headersByMachine'] = new Map();
     const fallbackMachines: ProjectHeaderCache['fallbackMachines'] = new Map();
     for (const item of input.listItems) {
         if (item.type !== 'header' || item.headerKind !== 'project') continue;
-        const machineId = readSessionListProjectHeaderMachineId(item, input.workspaceRefs, displayByProject);
+        const projectIdentityKey = item.projectKey ? resolveProjectKey(item.projectKey) : null;
+        const machineId = readSessionListProjectHeaderMachineIdForKey(item, displayByProject, projectIdentityKey);
         if (!machineId) continue;
         const headers = headersByMachine.get(machineId) ?? new Map();
         headers.set(item.groupKey ?? '', item.subtitle);
@@ -428,7 +495,8 @@ export function buildSessionListProjectHeaderViewModels(input: ProjectHeaderProj
 
         if (item.projectKey) groupProjectByGroupKey.set(groupKey, item.projectKey);
         const legacyWorkspaceKey = String(item.workspaceKey ?? '').trim();
-        const projectDisplay = item.projectKey ? displayByProject.get(projectGroupIdentityKey(item.projectKey)) : undefined;
+        const projectIdentityKey = item.projectKey ? resolveProjectKey(item.projectKey) : null;
+        const projectDisplay = projectIdentityKey ? displayByProject.get(projectIdentityKey) : undefined;
         const baseline = projectDisplay?.baseline;
         const workspace = item.workspace;
         const scopeHint = item.projectKey ? baseline
@@ -454,6 +522,10 @@ export function buildSessionListProjectHeaderViewModels(input: ProjectHeaderProj
             fallbackPathDisplayMode: input.workspacePathDisplayModeV1,
         }), hasCustomLabel: false };
 
+        const headerMachineId = item.projectKey
+            ? baseline?.machineId ?? null
+            : readSessionListProjectHeaderMachineIdForKey(item, displayByProject, null);
+
         projectHeaderViewModelByGroupKey.set(groupKey, {
             collapseKey: groupKey,
             displayTitle: presentation.displayTitle,
@@ -462,7 +534,7 @@ export function buildSessionListProjectHeaderViewModels(input: ProjectHeaderProj
             legacyWorkspaceKey,
             scopeHint,
             seedSessionId,
-            machineSubtitle: cache.names.get(readSessionListProjectHeaderMachineId(item, input.workspaceRefs, displayByProject) ?? '') ?? item.subtitle,
+            machineSubtitle: cache.names.get(headerMachineId ?? '') ?? item.subtitle,
             serverId: item.projectKey?.serverId ?? scopeHint?.serverId ?? item.serverId ?? null,
         });
     }

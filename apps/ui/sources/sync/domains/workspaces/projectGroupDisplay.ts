@@ -3,11 +3,66 @@ import { isEarlierProjectBaselineRefV1, projectWorkspaceRefV1, qualifyCollidingP
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import type { ProjectOrganizationRow } from './projectAccountRows';
 
+const JSON_STRING_ESCAPE_RE = /["\\\u0000-\u001f\ud800-\udfff]/;
+const PROJECT_KEY_PREFIX = '["project","';
+const PROJECT_KEY_SUFFIX = '"]';
+
+function formatProjectGroupIdentityKey(scopeId: string, projectKey: string): string {
+    if (!JSON_STRING_ESCAPE_RE.test(scopeId) && !JSON_STRING_ESCAPE_RE.test(projectKey)) {
+        return `${PROJECT_KEY_PREFIX}${scopeId}","${projectKey}${PROJECT_KEY_SUFFIX}`;
+    }
+    return JSON.stringify(['project', scopeId, projectKey]);
+}
+
+/** Batch-local Project key resolver that resolves each Home scope id once per synchronous projection. */
+export function createProjectGroupIdentityKeyResolver(): (project: QualifiedProjectKeyV1) => string {
+    const scopeIdByServerId = new Map<string, string>();
+    let lastServerId: string | undefined;
+    let lastScopeId = '';
+    return (project: QualifiedProjectKeyV1): string => {
+        const serverId = project.serverId;
+        let scopeId: string;
+        if (serverId === lastServerId) {
+            scopeId = lastScopeId;
+        } else {
+            const cached = scopeIdByServerId.get(serverId);
+            if (cached !== undefined) {
+                scopeId = cached;
+            } else {
+                scopeId = resolveServerProfileScopeIdForIdentifier(serverId) || serverId;
+                scopeIdByServerId.set(serverId, scopeId);
+            }
+            lastServerId = serverId;
+            lastScopeId = scopeId;
+        }
+        return formatProjectGroupIdentityKey(scopeId, project.projectKey);
+    };
+}
+
 export function projectGroupIdentityKey(project: QualifiedProjectKeyV1): string {
-    return JSON.stringify(['project', resolveServerProfileScopeIdForIdentifier(project.serverId) || project.serverId, project.projectKey]);
+    const scopeId = resolveServerProfileScopeIdForIdentifier(project.serverId) || project.serverId;
+    return formatProjectGroupIdentityKey(scopeId, project.projectKey);
 }
 
 export function readProjectGroupIdentityKey(value: string): QualifiedProjectKeyV1 | null {
+    if (
+        typeof value === 'string'
+        && value.startsWith(PROJECT_KEY_PREFIX)
+        && value.endsWith(PROJECT_KEY_SUFFIX)
+    ) {
+        const separatorIndex = value.indexOf('","', PROJECT_KEY_PREFIX.length);
+        if (separatorIndex > PROJECT_KEY_PREFIX.length) {
+            const serverId = value.slice(PROJECT_KEY_PREFIX.length, separatorIndex);
+            const projectKey = value.slice(separatorIndex + 3, value.length - PROJECT_KEY_SUFFIX.length);
+            if (
+                projectKey.length > 0
+                && !JSON_STRING_ESCAPE_RE.test(serverId)
+                && !JSON_STRING_ESCAPE_RE.test(projectKey)
+            ) {
+                return { serverId, projectKey };
+            }
+        }
+    }
     let parsed: unknown;
     try { parsed = JSON.parse(value); } catch { return null; }
     if (!Array.isArray(parsed) || parsed.length !== 3 || parsed[0] !== 'project'
@@ -35,10 +90,11 @@ export function readSessionListProjectDisplay(
 
 /** One Project's baseline by the index's election, without building the whole index (Space marks). */
 export function readProjectBaselineRef(workspaceRefs: readonly WorkspaceRefV1[], project: QualifiedProjectKeyV1): WorkspaceRefV1 | null {
-    const key = projectGroupIdentityKey(project);
+    const resolveKey = createProjectGroupIdentityKeyResolver();
+    const key = resolveKey(project);
     let baseline: WorkspaceRefV1 | null = null;
     for (const ref of workspaceRefs) {
-        if (projectGroupIdentityKey(projectWorkspaceRefV1(ref)) !== key) continue;
+        if (resolveKey(projectWorkspaceRefV1(ref)) !== key) continue;
         if (!baseline || isEarlierProjectBaselineRefV1(ref, baseline)) baseline = ref;
     }
     return baseline;
@@ -49,11 +105,12 @@ export function buildProjectGroupDisplayIndex(
     workspaceRefs: readonly WorkspaceRefV1[],
     organizations: readonly ProjectOrganizationRow[] = [],
     machineNames?: Readonly<Record<string, string>>,
+    resolveKey: (project: QualifiedProjectKeyV1) => string = createProjectGroupIdentityKeyResolver(),
 ): ReadonlyMap<string, ProjectGroupDisplay> {
     const result = new Map<string, ProjectGroupDisplay>();
     for (const ref of workspaceRefs) {
         const project = projectWorkspaceRefV1(ref);
-        const key = projectGroupIdentityKey(project);
+        const key = resolveKey(project);
         const previous = result.get(key)?.baseline;
         if (previous && !isEarlierProjectBaselineRefV1(ref, previous)) continue;
         const title = ref.label ?? resolveWorkspacePathBasenameV1(ref.rootPath);
@@ -61,20 +118,27 @@ export function buildProjectGroupDisplayIndex(
     }
     for (const row of organizations) {
         const project = { serverId: row.key.serverId, projectKey: row.key.projectKey };
-        const key = projectGroupIdentityKey(project);
+        const key = resolveKey(project);
         const previous = result.get(key);
         const title = row.value.label ?? previous?.title ?? null;
         result.set(key, { project, baseline: previous?.baseline ?? null, title,
             hasCustomLabel: row.value.label !== undefined });
     }
-    const titles = qualifyCollidingProjectTitlesV1(new Map([...result].map(([key, display]) => {
-        const baseline = display.baseline;
-        return [key, { title: display.title, rootPath: baseline?.rootPath,
-            machineName: baseline?.machineId === undefined ? undefined : machineNames?.[baseline.machineId] }];
-    })));
-    for (const [key, title] of titles) {
-        const display = result.get(key)!;
-        if (title !== display.title) result.set(key, { ...display, title });
+    if (result.size > 1) {
+        const titleInputs = new Map<string, { title: string | null; rootPath: string | undefined; machineName: string | undefined }>();
+        for (const [key, display] of result) {
+            const baseline = display.baseline;
+            titleInputs.set(key, {
+                title: display.title,
+                rootPath: baseline?.rootPath,
+                machineName: baseline?.machineId === undefined ? undefined : machineNames?.[baseline.machineId],
+            });
+        }
+        const titles = qualifyCollidingProjectTitlesV1(titleInputs);
+        for (const [key, title] of titles) {
+            const display = result.get(key)!;
+            if (title !== display.title) result.set(key, { ...display, title });
+        }
     }
     return result;
 }

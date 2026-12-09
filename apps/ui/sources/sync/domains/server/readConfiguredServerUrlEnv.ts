@@ -3,25 +3,29 @@ import { readWebRuntimeConfigServerUrl } from '@/sync/runtime/webRuntimeConfig';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import { readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
 
-function readFirstNonEmptyEnv(...values: Array<string | undefined>): string {
-    for (const value of values) {
-        const trimmed = String(value ?? '').trim();
-        if (trimmed) return trimmed;
-    }
-    return '';
+function trimNonEmpty(value: string | undefined): string {
+    if (!value) return '';
+    return value.trim();
 }
 
 export function readConfiguredServerUrlEnvRaw(): string {
     const policy = readOrganizationPolicy();
     const home = policy.status === 'loaded' ? policy.policy.home : undefined;
     if (home?.locked) return home.url;
-    return readFirstNonEmptyEnv(
-        readWebRuntimeConfigServerUrl(),
-        process.env.EXPO_PUBLIC_HAPPIER_SERVER_URL,
-        process.env.EXPO_PUBLIC_HAPPY_SERVER_URL,
-        process.env.EXPO_PUBLIC_SERVER_URL,
-        home?.url,
-    );
+
+    const webRuntimeUrl = readWebRuntimeConfigServerUrl();
+    if (webRuntimeUrl) return webRuntimeUrl;
+
+    const happierUrl = trimNonEmpty(process.env.EXPO_PUBLIC_HAPPIER_SERVER_URL);
+    if (happierUrl) return happierUrl;
+
+    const happyUrl = trimNonEmpty(process.env.EXPO_PUBLIC_HAPPY_SERVER_URL);
+    if (happyUrl) return happyUrl;
+
+    const genericUrl = trimNonEmpty(process.env.EXPO_PUBLIC_SERVER_URL);
+    if (genericUrl) return genericUrl;
+
+    return trimNonEmpty(home?.url);
 }
 
 function isWebRuntime(): boolean {
@@ -41,26 +45,39 @@ function isPrivateIpv4Hostname(rawHost: string): boolean {
     return false;
 }
 
+let cachedRewriteRawUrl: string | undefined;
+let cachedRewriteWebHost: string | undefined;
+let cachedRewriteResult = '';
+
 function maybeRewriteStackServerUrlToLoopbackHostname(rawUrl: string): string {
-    const value = String(rawUrl ?? '').trim();
+    const value = typeof rawUrl === 'string' ? rawUrl.trim() : String(rawUrl ?? '').trim();
     if (!value) return '';
     if (!isWebRuntime()) return value;
     if (!isStackContext()) return value;
 
     const webHost = String(window.location?.hostname ?? '').trim();
-    if (!isLoopbackHostname(webHost)) return value;
-
-    const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(value);
-    let parsed: URL;
-    try {
-        parsed = new URL(hasScheme ? value : `https://${value}`);
-    } catch {
-        return value;
+    if (value === cachedRewriteRawUrl && webHost === cachedRewriteWebHost) {
+        return cachedRewriteResult;
     }
 
-    if (!isPrivateIpv4Hostname(parsed.hostname)) return value;
-    parsed.hostname = webHost;
-    return parsed.toString();
+    let rewritten = value;
+    if (isLoopbackHostname(webHost)) {
+        const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(value);
+        try {
+            const parsed = new URL(hasScheme ? value : `https://${value}`);
+            if (isPrivateIpv4Hostname(parsed.hostname)) {
+                parsed.hostname = webHost;
+                rewritten = parsed.toString();
+            }
+        } catch {
+            // Leave invalid URL unchanged.
+        }
+    }
+
+    cachedRewriteRawUrl = value;
+    cachedRewriteWebHost = webHost;
+    cachedRewriteResult = rewritten;
+    return rewritten;
 }
 
 export function readConfiguredServerUrlEnv(): string {
