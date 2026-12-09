@@ -130,15 +130,11 @@ export type AccountSealRecipient =
     | Readonly<{ kind: "other"; recipient: VerifiedOtherResourceRecipientV1 }>
     | Readonly<{ kind: "unavailable"; reason: AccountRecipientEnvelopeUnavailableReason }>;
 
-/**
- * Once an Account writes current formats (or carries a recovery rotation
- * proof) its classical binding is retired: no Home write, and no Home-relayed
- * envelope another writer prepares, may target it.
- */
+/** Recovery rotation retires the classical E2EE recipient key. */
 export function isAccountClassicalSealRetired(
-    account: Readonly<{ accountScopedWriteV2At: Date | null; pqRecoveryRotationProofV1: unknown }>,
+    account: Readonly<{ encryptionMode: string | null; pqRecoveryRotationProofV1: unknown }>,
 ): boolean {
-    return account.accountScopedWriteV2At !== null || account.pqRecoveryRotationProofV1 !== null;
+    return account.encryptionMode === "e2ee" && account.pqRecoveryRotationProofV1 !== null;
 }
 
 /**
@@ -162,8 +158,10 @@ export async function readAccountSealRecipientInTx(tx: Tx, accountId: string): P
     if (readiness.status === "unavailable") {
         return readiness.reason === "plain_account" ? { kind: "plain" } : { kind: "unavailable", reason: readiness.reason };
     }
-    if (!isAccountClassicalSealRetired(account)) return { kind: "legacy", binding: readiness.binding };
-    if (account.accountScopedWriteV2At === null) return { kind: "unavailable", reason: "encryption_inconsistent" };
+    if (account.accountScopedWriteV2At === null) {
+        if (isAccountClassicalSealRetired(account)) return { kind: "unavailable", reason: "encryption_inconsistent" };
+        return { kind: "legacy", binding: readiness.binding };
+    }
     const current = await readCurrentAccountPqBindingInTx(tx, accountId);
     return current
         ? { kind: "other", recipient: projectVerifiedOtherResourceRecipientV1(current.binding) }

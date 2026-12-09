@@ -1,6 +1,8 @@
 import { TEAM_CREDENTIAL_RECIPIENT_MATERIAL_SEALED_MIGRATION } from "./recipientMaterialMigration";
 import { runSqliteMigrationDeploy } from "../../../../scripts/migrate.sqlite.deploy";
 import { createTeamDirectActionMaterialFixture } from './directActionMaterial.testkit';
+import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
+import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint";
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -747,6 +749,92 @@ describe("Team credential recipient material", () => {
                 nextCursor: null,
             },
         });
+    });
+
+    it("delivers Direct material to an upgraded recipient until recovery rotation", async () => {
+        // Round-4 ruling 4: after the recipient rotates, no Direct material may target its retired key.
+        const custodian = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
+        const rotated = await createRotatedE2eeAccount({ seed: 61 });
+        const upgradedMaterial = createE2eeAccountMaterial();
+        const upgraded = await db.account.create({ data: {
+            encryptionMode: "e2ee",
+            publicKey: Buffer.from(upgradedMaterial.signing.publicKey).toString("hex"),
+            contentPublicKey: Buffer.from(upgradedMaterial.contentPublicKey),
+            contentPublicKeySig: Buffer.from(upgradedMaterial.contentPublicKeySig),
+            accountScopedWriteV2At: new Date(),
+        } });
+        const team = await db.team.create({ data: { name: "Rotated Direct recipient" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: custodian.id, role: "owner" } });
+        const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: rotated.accountId, role: "member" } });
+        const upgradedMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: upgraded.id, role: "member" } });
+        const service = { pluginId: "example.accounts", localId: "service" };
+        const sourceAccount = { service, accountId: "source" };
+        const sourceCredential = await db.serviceAccountToken.create({ data: {
+            accountId: custodian.id,
+            ...createServiceAccountTokenIdentityFields({ ref: sourceAccount, authenticationModeId: "api-key" }),
+            token: Buffer.from("source-secret"),
+            metadata: directCredentialMetadata("csr_dddddddddddddddddddddd"),
+        } });
+        const resource = await db.teamCredentialResource.create({ data: {
+            teamId: team.id,
+            custodianAccountId: custodian.id,
+            displayName: storedPlainPrivateLabel("Static credential"),
+            disclosureCeiling: "direct_allowed",
+            sessionUsePolicy: "team_visibility_required",
+            sourceBindingJson: JSON.stringify({ v: 1, kind: "connected_account", target: {
+                kind: "account", account: sourceAccount,
+            }, credentialIncarnation: sourceCredential.id }),
+            memberGrants: { create: [
+                { teamMembershipId: membership.id, deliveryMode: "direct" },
+                { teamMembershipId: upgradedMembership.id, deliveryMode: "direct" },
+            ] },
+        } });
+        const sourceMember = { kind: "connected_account" as const, service, connectedAccountId: "source" };
+        const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(sourceMember);
+        const sourceVersion = computeTeamCredentialConnectedAccountSourceVersionV1({
+            sourceAccountId: sourceAccount.accountId,
+            credentialIncarnation: sourceCredential.id,
+            sourceMember,
+            credentialRevision: "csr_dddddddddddddddddddddd",
+            configurationRevision: null,
+            authenticationModeId: "api-key",
+            contributionContractVersion: TEST_DIRECT_CONTRIBUTION_CONTRACT_VERSION,
+        });
+        const census = await inTx(tx => prepareTeamCredentialRecipientMaterialInTx(tx, {
+            actorAccountId: custodian.id, teamId: team.id, resourceId: resource.id, sourceMemberKey, cursor: null,
+        }));
+        expect(census).toMatchObject({ ok: true });
+        if (!census.ok) return;
+        expect(census.recipients.map(recipient => recipient.recipientAccountId)).toEqual([upgraded.id]);
+        await expect(inTx(tx => readTeamCredentialDirectMaterialCensusInTx(tx, {
+            actorAccountId: custodian.id, teamId: team.id, resourceId: resource.id, cursor: null,
+        }))).resolves.toMatchObject({ ok: true,
+            recipients: expect.arrayContaining([
+                { recipientAccountId: rotated.accountId, readiness: "recipient_binding_changed" },
+                { recipientAccountId: upgraded.id, readiness: "preparing" },
+            ]) });
+
+        const retiredPublicKey = tweetnacl.box.keyPair.fromSecretKey(rotated.retiredContent.secretKey).publicKey;
+        const stored = createTeamCredentialDirectMaterialStoredV1({
+            recipientMode: "e2ee", recipientContentPublicKey: retiredPublicKey, randomBytes: tweetnacl.randomBytes,
+            payload: {
+                v: 1, domain: "happier.team-credential-direct-material", homeServerIdentityId: "home",
+                teamId: team.id, resourceId: resource.id, resourceRevision: resource.revision,
+                recipientAccountId: rotated.accountId, sourceMember, sourceVersion,
+                material: { kind: "qualified_connected_account", credential: { v: 1, values: { token: "secret-value" } },
+                    configuration: null, authenticationModeId: "api-key" },
+            },
+        });
+        const retiredFingerprint = (await db.account.findUniqueOrThrow({ where: { id: rotated.accountId },
+            select: { contentPublicKey: true } })).contentPublicKey;
+        await expect(inTx(tx => upsertTeamCredentialRecipientMaterialInTx(tx, {
+            actorAccountId: custodian.id, resourceId: resource.id, recipientAccountId: rotated.accountId,
+            sourceMemberKey, sourceVersion, recipientMode: "e2ee",
+            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(retiredFingerprint!),
+            stored, expectedResourceRevision: resource.revision,
+            expectedStoredSourceVersion: null, expectedPublishedSourceVersion: null,
+        }))).resolves.toMatchObject({ ok: false, reason: "recipient_binding_changed" });
+        expect(await db.teamCredentialRecipientMaterial.count({ where: { resourceId: resource.id } })).toBe(0);
     });
 
     it("does not let an older preparation overwrite a newer material tuple", async () => {

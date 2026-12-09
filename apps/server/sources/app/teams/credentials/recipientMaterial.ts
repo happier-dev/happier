@@ -7,6 +7,7 @@ import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 import { type TeamCredentialPreparationOutputV1 } from '@happier-dev/protocol/teams/credentials/actionsV1';
 
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
+import { isAccountClassicalSealRetired } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { acquireAccountChangePublicationLocksInTx } from "@/app/changes/markAccountChanged";
@@ -151,7 +152,8 @@ async function readTeamCredentialCensusPageInTx(
         select: {
             id: true,
             accountId: true,
-            account: { select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true } },
+            account: { select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
+                pqRecoveryRotationProofV1: true } },
         },
     });
     const page = membershipRows.slice(0, 100);
@@ -179,7 +181,7 @@ async function readTeamCredentialCensusPageInTx(
         const entitlement = entitlements.get(membership.accountId)!;
         if (!entitlement.ok || !entitlement.mayReceiveDirect) continue;
         const encryption = deriveAccountEncryptionCurrentnessFromRow(membership.account);
-        if (encryption.status !== "ready") {
+        if (encryption.status !== "ready" || isAccountClassicalSealRetired(membership.account)) {
             recipients.push({ recipientAccountId: membership.accountId, readiness: "recipient_binding_changed" as const });
             continue;
         }
@@ -352,7 +354,8 @@ export async function prepareTeamCredentialRecipientMaterialInTx(
             id: true,
             accountId: true,
             account: {
-                select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
+                select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
+                    pqRecoveryRotationProofV1: true },
             },
         },
     });
@@ -379,7 +382,7 @@ export async function prepareTeamCredentialRecipientMaterialInTx(
         const entitlement = entitlements.get(row.accountId)!;
         if (!entitlement.ok || !entitlement.mayReceiveDirect) continue;
         const encryption = deriveAccountEncryptionCurrentnessFromRow(row.account);
-        if (encryption.status !== "ready") continue;
+        if (encryption.status !== "ready" || isAccountClassicalSealRetired(row.account)) continue;
         recipients.push({
             recipientAccountId: row.accountId,
             recipientMode: encryption.currentness.encryptionMode,
@@ -783,11 +786,13 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
         encryptionMode: string;
         contentPublicKey: Uint8Array | null;
         contentPublicKeySig: Uint8Array | null;
+        pqRecoveryRotationProofV1: unknown;
     }>>();
     for (const chunk of portableQueryChunks({ values: entitledRecipientIds, bindingsPerValue: 1, fixedBindings: 1 })) {
         const accounts = await tx.account.findMany({
             where: { id: { in: [...chunk] } },
-            select: { id: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
+            select: { id: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
+                pqRecoveryRotationProofV1: true },
         });
         for (const account of accounts) recipientAccountsById.set(account.id, account);
     }
@@ -889,7 +894,8 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
         }
         const recipientCurrentness = deriveAccountEncryptionCurrentnessFromRow(recipient);
         if (recipientCurrentness.status !== "ready"
-            || recipientCurrentness.currentness.encryptionMode !== item.recipientMode) {
+            || recipientCurrentness.currentness.encryptionMode !== item.recipientMode
+            || isAccountClassicalSealRetired(recipient)) {
             results.push({ ok: false, reason: "recipient_binding_changed" });
             continue;
         }

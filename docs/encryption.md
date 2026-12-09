@@ -8707,6 +8707,12 @@ while a plaintext recipient receives an explicit plain stored-content envelope t
 can read. A plaintext Account never receives fabricated Account E2EE material. Source, recipient,
 credential revision, configuration revision, authentication mode, and encryption binding are
 rechecked when material is written and read so a stale preparation cannot replace current material.
+An Account that has completed its content-root upgrade remains eligible for Direct
+delivery to its verified classical key until it rotates its recovery key. Recovery
+rotation retires the classical recipient key. The source census omits that key, the
+access census reports `recipient_binding_changed`, and new commits targeting that
+key are refused. Direct delivery to the rotated recipient requires a current X-Wing
+delivery path. Previously delivered material stays readable.
 
 In 0.3 development, a signed `session.spawn_new` can page the requester's entitled
 credential catalog for the primary Team bound at mint and the admitted execution
