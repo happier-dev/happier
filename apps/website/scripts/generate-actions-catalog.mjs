@@ -80,6 +80,7 @@ const AREAS = [
       'webhooks',
       'skills',
       'boards',
+      'reports',
       'template',
       'collection',
       'dataViews',
@@ -153,6 +154,7 @@ const AREAS = [
       'plans',
       'friends',
       'supporter',
+      'operator',
     ],
   ],
   [
@@ -169,6 +171,8 @@ const AREAS = [
       'agents',
       'models',
       'registries',
+      'store',
+      'community',
     ],
   ],
   [
