@@ -112,5 +112,31 @@ describe('AutomationRunCauseSchema', () => {
       },
     });
     expect(cause.evidence).not.toHaveProperty('request');
+
+    const withAttentionKind = AutomationRunCauseSchema.parse({
+      kind: 'trigger',
+      triggerId: 'trigger-lifecycle',
+      triggerRevision: 4,
+      triggerKind: 'sessionLifecycle',
+      occurrenceKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      occurredAt: 1_700_000_000_000,
+      evidence: {
+        event: 'userActionRequired',
+        sourceSessionId: 'source-session',
+        sourceTurnId: 'source-turn',
+        requestId: 'request-2',
+        requestKind: 'user_action',
+        attentionKind: 'decision',
+        policy: { kind: 'everyMatch' },
+      },
+    });
+    expect(withAttentionKind).toMatchObject({
+      triggerKind: 'sessionLifecycle',
+      evidence: {
+        event: 'userActionRequired',
+        requestId: 'request-2',
+        attentionKind: 'decision',
+      },
+    });
   });
 });

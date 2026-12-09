@@ -23,6 +23,7 @@ export const WORKFLOW_STARTER_EXAMPLE_KEYS_V1 = [
   'daily-self-repair', 'repo-hygiene-sweep', 'work-a-labelled-queue', 'fix-an-incident',
   'check-first-ci-failure', 'check-first-sentry-regression', 'check-first-deployment-health',
   'check-first-dependency-advisory', 'check-first-flaky-test-evidence',
+  'notify-when-session-blocked', 'triage-session-questions',
 ] as const;
 export type WorkflowStarterExampleKeyV1 = (typeof WORKFLOW_STARTER_EXAMPLE_KEYS_V1)[number];
 export type WorkflowStarterExampleV1 = Readonly<{
@@ -128,6 +129,176 @@ const notifyWhenAgentWaits: WorkflowDefinitionV1 = {
   blocks: [{ kind: 'action', id: 'notify', name: 'Tell me the agent needs input', actionId: 'notifications.notify_me',
     input: { title: literal('Agent needs your input'), message: literal('Your agent is waiting for your input. Open the source session to continue.') } }],
   finalOutput: result('notify'),
+};
+
+const notifyWhenSessionBlocked: WorkflowDefinitionV1 = {
+  version: 1, defaults: {}, inputs: [],
+  blocks: [{
+    kind: 'action',
+    id: 'notify',
+    name: 'Tell me the session is blocked',
+    actionId: 'notifications.notify_me',
+    input: {
+      title: literal('Session is blocked'),
+      message: literal('Your session is blocked and needs your attention. Open the source session to unblock it.'),
+    },
+  }],
+  finalOutput: result('notify'),
+};
+
+const triageSessionQuestions: WorkflowDefinitionV1 = {
+  version: 1,
+  defaults: { conversation: { kind: 'fresh' } },
+  inputs: [
+    { name: 'sourceSessionId', valueType: 'string', required: true },
+    { name: 'requestId', valueType: 'string', required: true },
+  ],
+  blocks: [
+    {
+      kind: 'code',
+      id: 'check',
+      name: 'Check whether the decision ask needs triage',
+      code: 'const ready = Boolean(inputs.sourceSessionId && inputs.requestId); return { outcome: ready ? "continue" : "no_work", summary: ready ? "Decision ask ready for triage" : "Missing session or request context" };',
+      timeoutMs: 30_000,
+      input: [input('sourceSessionId'), input('requestId')],
+      output: {
+        kind: 'json',
+        schema: {
+          type: 'object',
+          required: ['outcome', 'summary'],
+          additionalProperties: false,
+          properties: {
+            outcome: { type: 'string', enum: ['no_work', 'continue'] },
+            summary: { type: 'string' },
+          },
+        },
+      },
+    },
+    {
+      kind: 'if',
+      id: 'gate',
+      name: 'If nothing needs triage',
+      when: {
+        kind: 'compare',
+        operator: 'eq',
+        left: result('check', ['outcome']),
+        right: literal('no_work'),
+      },
+      then: [
+        {
+          kind: 'finish',
+          id: 'finish-no-work',
+          name: 'Nothing to triage',
+          outcome: 'no_work',
+          summary: { ...result('check', ['summary']), producer: { blockId: 'check', scope: { kind: 'outer', levels: 1 } } },
+        },
+      ],
+      otherwise: [
+        {
+          ...agent(
+            'triage',
+            'Triage the pending decision question',
+            'scout',
+            'Read-only first: inspect the pending decision question on the supplied session and requestId. If the ask is incomplete or missing required context or options, return disposition "request_changes" with a concise reason explaining what is missing. If the decision carries high risk, ambiguity, or uncertainty, fail closed by returning disposition "abstain" so the person decides. Only when low-risk, unambiguous, and within the Session ApprovalProfileV1 bounds, return disposition "answer" with structured answers.',
+            [input('sourceSessionId'), input('requestId')],
+            true,
+          ),
+          result: {
+            kind: 'json',
+            schema: {
+              type: 'object',
+              required: ['disposition', 'reason'],
+              additionalProperties: false,
+              properties: {
+                disposition: { type: 'string', enum: ['answer', 'request_changes', 'abstain'] },
+                reason: { type: 'string' },
+                answers: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    required: ['question'],
+                    additionalProperties: false,
+                    properties: {
+                      question: { type: 'string' },
+                      values: { type: 'array', items: { type: 'string' } },
+                      freeText: { type: 'string' },
+                      note: { type: 'string' },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        {
+          kind: 'if',
+          id: 'act',
+          name: 'Fail closed on abstain',
+          when: {
+            kind: 'compare',
+            operator: 'eq',
+            left: result('triage', ['disposition']),
+            right: literal('abstain'),
+          },
+          then: [
+            {
+              kind: 'action',
+              id: 'notify-abstain',
+              name: 'Leave decision for the person',
+              actionId: 'notifications.notify_me',
+              input: {
+                title: literal('Decision needs your input'),
+                message: { ...result('triage', ['reason']), producer: { blockId: 'triage', scope: { kind: 'outer', levels: 1 } } },
+              },
+            },
+          ],
+          otherwise: [
+            {
+              kind: 'if',
+              id: 'respond',
+              name: 'Bounce incomplete ask or answer within ApprovalProfile',
+              when: {
+                kind: 'compare',
+                operator: 'eq',
+                left: { ...result('triage', ['disposition']), producer: { blockId: 'triage', scope: { kind: 'outer', levels: 1 } } },
+                right: literal('request_changes'),
+              },
+              then: [
+                {
+                  kind: 'action',
+                  id: 'bounce-incomplete',
+                  name: 'Request changes on incomplete ask',
+                  actionId: 'session.user_action.answer',
+                  input: {
+                    sessionId: input('sourceSessionId'),
+                    requestId: input('requestId'),
+                    decision: literal('request_changes'),
+                    reason: { ...result('triage', ['reason']), producer: { blockId: 'triage', scope: { kind: 'outer', levels: 2 } } },
+                  },
+                },
+              ],
+              otherwise: [
+                {
+                  kind: 'action',
+                  id: 'submit-answer',
+                  name: 'Answer within ApprovalProfile bounds',
+                  actionId: 'session.user_action.answer',
+                  input: {
+                    sessionId: input('sourceSessionId'),
+                    requestId: input('requestId'),
+                    decision: literal('approve'),
+                    answers: { ...result('triage', ['answers']), producer: { blockId: 'triage', scope: { kind: 'outer', levels: 2 } } },
+                    reason: { ...result('triage', ['reason']), producer: { blockId: 'triage', scope: { kind: 'outer', levels: 2 } } },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ],
+  finalOutput: result('check'),
 };
 
 const dailySummaryInSession: WorkflowDefinitionV1 = {
@@ -423,6 +594,20 @@ export const WORKFLOW_STARTER_EXAMPLES_V1 = Object.freeze([
   example('check-first-deployment-health', 'checkFirstDeploymentHealth', checkFirstDeploymentHealth, offUntilConfigured('*/10 * * * *')),
   example('check-first-dependency-advisory', 'checkFirstDependencyAdvisory', checkFirstDependencyAdvisory, offUntilConfigured('0 9 * * 1')),
   example('check-first-flaky-test-evidence', 'checkFirstFlakyTestEvidence', checkFirstFlakyTestEvidence, offUntilConfigured('0 */6 * * *')),
+  example('notify-when-session-blocked', 'notifyWhenSessionBlocked', notifyWhenSessionBlocked, {
+    kind: 'sessionLifecycle',
+    enabled: true,
+    events: ['userActionRequired'],
+    policy: { kind: 'everyMatch' },
+    filter: { v: 1, all: [{ field: '/attentionKind', op: 'eq', value: 'blocked' }] },
+  }),
+  example('triage-session-questions', 'triageSessionQuestions', triageSessionQuestions, {
+    kind: 'sessionLifecycle',
+    enabled: true,
+    events: ['userActionRequired'],
+    policy: { kind: 'everyMatch' },
+    filter: { v: 1, all: [{ field: '/attentionKind', op: 'eq', value: 'decision' }] },
+  }),
 ]);
 
 let cachedBotMemoryUpkeepEnabled: SessionInitialTriggerV1 | undefined;

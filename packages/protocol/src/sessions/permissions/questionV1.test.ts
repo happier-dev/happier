@@ -15,6 +15,15 @@ describe('Session needs-you question input', () => {
         expect(SessionNeedsYouRaiseInputV1Schema.safeParse({ ...create, mode: 'continue', assumption: 'Use revision 3', lasting: true }).success).toBe(true);
         expect(SessionNeedsYouRaiseInputV1Schema.safeParse({ requestId: 'request', withdraw: 'No longer needed' }).success).toBe(true);
     });
+    it('accepts an optional non-empty recommendation on wait decisions and rejects blank recommendations', () => {
+        const recommendation = 'Prefer revision 3 to match the production schema';
+        expect(SessionNeedsYouRaiseInputV1Schema.safeParse({ ...create, recommendation })).toMatchObject({
+            success: true,
+            data: { mode: 'wait', type: 'decision', recommendation },
+        });
+        expect(SessionNeedsYouRaiseInputV1Schema.safeParse({ ...create, recommendation: '' }).success).toBe(false);
+        expect(SessionNeedsYouRaiseInputV1Schema.safeParse({ ...create, recommendation: '   ' }).success).toBe(false);
+    });
     it('rejects empty assumptions, approval requests, and fields that impersonate host routing', () => {
         for (const input of [{ ...create, mode: 'continue' }, { ...create, mode: 'continue', assumption: '' },
             { ...create, type: 'approval' }, { ...create, currentHandler: { kind: 'person' } },

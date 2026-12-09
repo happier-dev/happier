@@ -539,6 +539,63 @@ describe('workflow input materialization', () => {
       .toThrowError('invalid_input');
   });
 
+  it('carries canonical attentionKind from admitted userActionRequired Run cause into the Workflow occurrence seed', () => {
+    const occurrenceKey = deriveAutomationOccurrenceKeyV1({
+      triggerId: 'trigger-attention',
+      evidence: {
+        v: 1,
+        kind: 'sessionLifecycle',
+        event: 'userActionRequired',
+        sourceSessionId: 'session-1',
+        sourceTurnId: 'turn-1',
+        requestId: 'req-decision-1',
+        requestKind: 'user_action',
+        occurredAt: 1_714_000_000_000,
+        facts: { attentionKind: 'decision' },
+      },
+    });
+    const cause = AutomationRunCauseSchema.parse({
+      kind: 'trigger',
+      triggerId: 'trigger-attention',
+      triggerRevision: 1,
+      triggerKind: 'sessionLifecycle',
+      occurrenceKey,
+      occurredAt: 1_714_000_000_000,
+      evidence: {
+        event: 'userActionRequired',
+        sourceSessionId: 'session-1',
+        sourceTurnId: 'turn-1',
+        requestId: 'req-decision-1',
+        requestKind: 'user_action',
+        attentionKind: 'decision',
+        policy: { kind: 'everyMatch' },
+      },
+    });
+    const seed = resolveAutomationWorkflowOccurrenceSeed({ cause, openedEvidence: null });
+    expect(seed).toMatchObject({
+      event: 'userActionRequired',
+      sourceSessionId: 'session-1',
+      requestId: 'req-decision-1',
+      attentionKind: 'decision',
+      triggerId: 'trigger-attention',
+      occurrenceKey,
+    });
+    expect(bindAutomationWorkflowInputs({
+      definition: {
+        inputs: [
+          { name: 'sourceSessionId', valueType: 'string', required: true },
+          { name: 'requestId', valueType: 'string', required: true },
+          { name: 'attentionKind', valueType: 'string', required: true },
+        ],
+      },
+      evidence: seed,
+    })).toEqual({
+      sourceSessionId: 'session-1',
+      requestId: 'req-decision-1',
+      attentionKind: 'decision',
+    });
+  });
+
   it('keeps plugin and conversation occurrence evidence opaque and exact', () => {
     const evidence = { event: { id: 'evt-1' }, request: 'ship it' } as const;
     expect(resolveAutomationWorkflowOccurrenceSeed({

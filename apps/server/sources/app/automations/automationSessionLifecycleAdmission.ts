@@ -103,7 +103,7 @@ type SessionLifecycleAdmissionSource =
     | { occurrence: ParentTurnOccurrence; sourceTurnFacts: SessionTurnFactsV1 }
     | { occurrence: Exclude<SessionLifecycleOccurrence, ParentTurnOccurrence>; sourceTurnFacts?: never };
 
-function buildLifecycleCause(params: Readonly<{
+export function buildLifecycleCause(params: Readonly<{
     triggerId: string;
     triggerRevision: number;
     definition: ReturnType<typeof decodeAutomationSessionLifecycleConfiguration>["definition"];
@@ -128,7 +128,13 @@ function buildLifecycleCause(params: Readonly<{
             ...("sourceTurnId" in occurrence && occurrence.sourceTurnId !== undefined
                 ? { sourceTurnId: occurrence.sourceTurnId } : {}),
             ...(occurrence.event === "userActionRequired"
-                ? { requestId: occurrence.requestId, requestKind: occurrence.requestKind }
+                ? {
+                    requestId: occurrence.requestId,
+                    requestKind: occurrence.requestKind,
+                    ...(occurrence.facts?.attentionKind !== undefined
+                        ? { attentionKind: occurrence.facts.attentionKind }
+                        : {}),
+                }
                 : {}),
             policy: snapshotAutomationSessionLifecyclePolicy(params.definition.policy),
         },

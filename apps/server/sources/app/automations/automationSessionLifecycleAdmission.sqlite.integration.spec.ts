@@ -32,7 +32,7 @@ import { deleteOwnedSession } from "@/app/session/delete/deleteOwnedSession";
 import { deleteWorkflowRun } from "@/app/workflows/workflowRunService";
 
 import { portableQueryChunks as automationPortableQueryChunks } from "@/storage/portableQueryChunks";
-import { admitSessionLifecycleAutomationRunsTx } from "./automationSessionLifecycleAdmission";
+import { admitSessionLifecycleAutomationRunsTx, buildLifecycleCause } from "./automationSessionLifecycleAdmission";
 import { encodeAutomationSessionLifecycleConfiguration } from "./automationSessionLifecycleConfigurationCodec";
 import { claimAutomationRun } from "./automationClaimService";
 import { admitDueAutomationScheduleTriggerTx } from "./automationRunQueueService";
@@ -1956,6 +1956,35 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         expect(blockedWrite).toMatchObject({ ok: true });
 
         await expect(db.automationRun.count({ where: { triggerId: blockedTrigger.id } })).resolves.toBe(1);
+        const blockedCause = buildLifecycleCause({
+            triggerId: blockedTrigger.id,
+            triggerRevision: 1,
+            definition: {
+                v: 1,
+                kind: "sessionLifecycle",
+                subject: { kind: "session", serverId: "home", sessionId: current.sessionId },
+                events: ["userActionRequired"],
+                policy: { kind: "nextMatches", count: 1 },
+                filter: { v: 1, all: [{ field: "/attentionKind", op: "eq", value: "blocked" }] },
+            },
+            occurrence: {
+                v: 1,
+                kind: "sessionLifecycle",
+                event: "userActionRequired",
+                sourceSessionId: current.sessionId,
+                sourceTurnId: current.turnId,
+                requestId: "req-blocked-1",
+                requestKind: "user_action",
+                occurredAt: Date.now(),
+                facts: { attentionKind: "blocked" },
+            },
+        });
+        expect(blockedCause.evidence).toMatchObject({
+            event: "userActionRequired",
+            requestId: "req-blocked-1",
+            requestKind: "user_action",
+            attentionKind: "blocked",
+        });
         await expect(db.automationTrigger.findUniqueOrThrow({
             where: { id: blockedTrigger.id },
             select: { remainingOccurrences: true },

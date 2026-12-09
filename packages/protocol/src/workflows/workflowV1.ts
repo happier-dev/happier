@@ -374,6 +374,31 @@ function canonicalFailureFields(): { onFailure: z.ZodMiniOptional<z.ZodMiniType<
   return workflowOnFailureFields(z.lazy((): z.ZodMiniType<WorkflowBlock> => WorkflowBlockSchema));
 }
 
+const RAW_TEMPLATE_INTERPOLATION_PATTERN = /\{\{/;
+
+/**
+ * Optional typed tool-free decision mode for an Agent step.
+ * When set, the coordinator executes the step with zero tools (`tools: []`),
+ * passes structured `input` values in a delimited data block, and validates
+ * the typed decision output (`yesno` | `choice` | `score`).
+ */
+export const WorkflowDecisionModeV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('yesno') }),
+  z.strictObject({
+    kind: z.literal('choice'),
+    choices: z.array(z.string().check(z.minLength(1))).check(z.minLength(2)),
+  }),
+  z.strictObject({
+    kind: z.literal('score'),
+    min: z.number(),
+    max: z.number(),
+  }).check(z.refine((mode) => Number.isFinite(mode.min) && Number.isFinite(mode.max) && mode.max > mode.min, {
+    path: ['max'],
+    message: 'Score decisionMode requires finite bounds with max > min',
+  })),
+]));
+export type WorkflowDecisionModeV1 = z.infer<typeof WorkflowDecisionModeV1Schema>;
+
 export const WorkflowStepSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('step'),
   id: WorkflowBlockIdSchema,
@@ -381,6 +406,8 @@ export const WorkflowStepSchema = lazyZodSchema(() => z.strictObject({
   document: zMini.extend(WorkflowStepComposerDocumentSchema, { text: z.string() }),
   /** Create or acquire the Session without admitting a turn. */
   inputMode: z.optional(z.literal('none')),
+  /** Optional typed tool-free decision mode (`yesno` | `choice` | `score`). */
+  decisionMode: z.optional(WorkflowDecisionModeV1Schema),
   execution: z.optional(WorkflowStepSelectionV1Schema),
   input: z._default(z.array(WorkflowValueReferenceSchema), []),
   /** Publish this leaf as a reply to the exact producer's committed Discussion result. */
@@ -394,6 +421,9 @@ export const WorkflowStepSchema = lazyZodSchema(() => z.strictObject({
   retry: z.optional(WorkflowRetryV1Schema),
 }).check(z.refine((step) => step.inputMode === 'none' || step.document.text.length > 0, {
   path: ['document', 'text'], message: 'An Agent step needs a prompt or explicit inputless creation',
+}), z.refine((step) => step.decisionMode === undefined || !RAW_TEMPLATE_INTERPOLATION_PATTERN.test(step.document.text), {
+  path: ['document', 'text'],
+  message: 'decisionMode prompts cannot use raw {{...}} template interpolation; pass dynamic data via structured input references',
 }), z.overwrite(omitEmptyWorkflowBlockName)));
 export type WorkflowStep = z.infer<typeof WorkflowStepSchema>;
 

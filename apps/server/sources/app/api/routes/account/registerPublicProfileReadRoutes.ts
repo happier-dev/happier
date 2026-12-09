@@ -23,9 +23,7 @@ export function loadPublicProfileHtml(): Promise<typeof import('@/app/account/pr
 }
 
 /** Validators describe the currently admitted representation, never a stored snapshot timestamp. */
-export function publicProfileRepresentationEtag(bytes: string | Uint8Array): string {
-    return `"${createHash('sha256').update(bytes).digest('hex')}"`;
-}
+export { publicProfileRepresentationEtag };
 
 export { matchesPublicProfileEtag } from '@/app/account/profile/publicProfileRead';
 
@@ -136,8 +134,25 @@ export function registerPublicProfileReadRoutes(app: Fastify, deps: PublicProfil
             const nowMs = Date.now();
             const rendered = await readPublicProfileRepresentation(request.params.handle, env, deps, async result => {
                 const hero = result.kind === 'published' ? createPublicProfileHero(result.view) : undefined;
+                const hasStorePublished = result.kind === 'published'
+                    && result.view.layout.items.some(item => item.kind === 'widget' && item.presentation.kind === 'store_published');
+                const storePublished = hasStorePublished
+                    ? {
+                        items: (await inReadSnapshot(tx => tx.communityIndexListing.findMany({
+                            where: { status: 'live', publisher: { username: result.view.handle } },
+                            orderBy: { slug: 'asc' },
+                            select: { slug: true, title: true, kind: true, summary: true },
+                        }))).map(row => ({
+                            slug: row.slug,
+                            title: row.title,
+                            kind: row.kind,
+                            ...(row.summary ? { summary: row.summary } : {}),
+                            href: new URL(`store/${encodeURIComponent(row.slug)}`, new URL('./', result.view.urls.page)).toString(),
+                        })),
+                    }
+                    : undefined;
                 const { renderPublicProfileHtml } = await loadPublicProfileHtml();
-                return renderPublicProfileHtml(result, hero, { service, nowMs });
+                return renderPublicProfileHtml(result, hero, { service, nowMs, ...(storePublished ? { storePublished } : {}) });
             }, { ifNoneMatch: request.headers['if-none-match'], variant: { kind: 'html', service, nowMs } });
             const { result } = rendered;
             reply.header('X-Robots-Tag', result.kind === 'published' && result.view.indexable ? 'index, follow' : 'noindex, nofollow');

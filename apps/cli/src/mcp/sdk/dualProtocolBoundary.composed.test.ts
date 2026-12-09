@@ -54,7 +54,7 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
       events: [{
         name: 'issue.created',
         description: 'Fired when an issue is created',
-        deliveryModes: ['stream', 'poll', 'webhook'],
+        delivery: ['push', 'poll', 'webhook'],
       }],
     });
     expect(listResult.events[0]?.name).toBe('issue.created');

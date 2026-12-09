@@ -34,6 +34,7 @@ const RaiseQuestionV1Schema = lazyZodSchema(() => z.strictObject({
     mode: z.enum(['wait', 'continue']),
     type: z.enum(['decision', 'blocked']),
     assumption: z.optional(NonemptyText),
+    recommendation: z.optional(NonemptyText),
     lasting: z.optional(z.boolean()),
     reason: z.optional(NonemptyText),
     title: InteractionTransientQuestionsAuthorRequestV1Schema.shape.title,

@@ -57,8 +57,8 @@ function createInMemoryCheckpointStore(): Sep3415CheckpointStore & {
 
 async function createStubSep3415McpPair(handlers: Readonly<{
   listEvents: () => McpEventDefinitionV1[];
-  pollEvents?: (params: { event: string; input?: Record<string, unknown>; cursor?: string | null; limit?: number }) => McpEventsPollResult;
-  onStreamRequest?: (params: { event: string; input?: Record<string, unknown>; cursor?: string | null }) => void;
+  pollEvents?: (params: { name: string; arguments?: Record<string, unknown>; cursor?: string | null; maxEvents?: number }) => McpEventsPollResult;
+  onStreamRequest?: (params: { name: string; arguments?: Record<string, unknown>; cursor?: string | null }, requestId: string | number) => void;
 }>) {
   const server = new Server(
     { name: 'stub-sep3415-server', version: '1.0.0' },
@@ -82,8 +82,8 @@ async function createStubSep3415McpPair(handlers: Readonly<{
     return handlers.pollEvents(request.params);
   });
 
-  server.setRequestHandler(McpEventsStreamRequestSchema, async (request) => {
-    handlers.onStreamRequest?.(request.params);
+  server.setRequestHandler(McpEventsStreamRequestSchema, async (request, extra) => {
+    handlers.onStreamRequest?.(request.params, extra.requestId);
     return { status: 'streaming' };
   });
 
@@ -97,10 +97,15 @@ async function createStubSep3415McpPair(handlers: Readonly<{
   return {
     client,
     server,
-    async emitEventNotification(event: McpEventEnvelopeV1) {
+    async emitEventNotification(
+      event: McpEventEnvelopeV1,
+      options?: Readonly<{ relatedRequestId?: string | number }>,
+    ) {
       await server.notification({
         method: 'notifications/events/event',
-        params: event,
+        params: options?.relatedRequestId !== undefined
+          ? { ...event, _meta: { relatedRequestId: options.relatedRequestId } }
+          : event,
       });
     },
     async emitListChangedNotification() {
@@ -134,12 +139,12 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
               title: { type: 'string' },
             },
           },
-          deliveryModes: ['stream', 'poll'],
+          delivery: ['push', 'poll'],
         },
         {
           name: 'deploy.finished',
           description: 'Fired when a deployment finishes',
-          deliveryModes: ['poll', 'webhook'],
+          delivery: ['poll', 'webhook'],
         },
       ],
     });
@@ -237,13 +242,13 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
 
   it('delivers push events/stream occurrences, deduplicates by (sourceIdentity, eventId) never cursor, and handles list_changed', async () => {
     let advertisedEvents: McpEventDefinitionV1[] = [
-      { name: 'pr.opened', deliveryModes: ['stream'] },
+      { name: 'pr.opened', delivery: ['push'] },
     ];
-    const streamRequests: Array<{ event: string; cursor?: string | null }> = [];
+    const streamRequests: Array<{ name: string; cursor?: string | null }> = [];
     const pair = await createStubSep3415McpPair({
       listEvents: () => advertisedEvents,
       onStreamRequest: (params) => {
-        streamRequests.push({ event: params.event, cursor: params.cursor });
+        streamRequests.push({ name: params.name, cursor: params.cursor });
       },
     });
 
@@ -279,7 +284,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       await manager.reconcileSubscriptions([spec]);
       expect(manager.getActiveSubscriptionCount()).toBe(1);
       expect(manager.getOpenConnectionCount()).toBe(1);
-      expect(streamRequests).toEqual([{ event: 'pr.opened', cursor: null }]);
+      expect(streamRequests).toEqual([{ name: 'pr.opened', cursor: null }]);
 
       // Deliver 1st event -> 1 canonical occurrence wrapped as untrusted external event.
       await pair.emitEventNotification({
@@ -327,8 +332,8 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
 
       // notifications/events/list_changed triggers catalog refresh.
       advertisedEvents = [
-        { name: 'pr.opened', deliveryModes: ['stream'] },
-        { name: 'pr.merged', deliveryModes: ['stream', 'poll'] },
+        { name: 'pr.opened', delivery: ['push'] },
+        { name: 'pr.merged', delivery: ['push', 'poll'] },
       ];
       await pair.emitListChangedNotification();
       await vi.waitFor(() => {
@@ -349,7 +354,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     let pollStep = 0;
     const pollCursorsSeen: Array<string | null | undefined> = [];
     const pair = await createStubSep3415McpPair({
-      listEvents: () => [{ name: 'job.completed', deliveryModes: ['poll'] }],
+      listEvents: () => [{ name: 'job.completed', delivery: ['poll'] }],
       pollEvents: (params) => {
         pollCursorsSeen.push(params.cursor);
         pollStep += 1;
@@ -465,7 +470,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
 
     const customTransport: Sep3415ClientTransport = {
       async listEvents() {
-        return { events: [{ name: 'alert.fired', deliveryModes: ['stream'] }] };
+        return { events: [{ name: 'alert.fired', delivery: ['push'] }] };
       },
       async pollEvents() {
         return { events: [], cursor: null };
@@ -629,7 +634,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
 
   it('P2-01: admits both subscriptions sharing (server, event, input) with canonical occurrenceId, advances each cursor only after its own admission settles, and deduplicates replays per subscription', async () => {
     const pair = await createStubSep3415McpPair({
-      listEvents: () => [{ name: 'issues.opened', deliveryModes: ['stream'] }],
+      listEvents: () => [{ name: 'issues.opened', delivery: ['push'] }],
     });
     const transport = createMcpClientSep3415Transport(pair.client);
     const checkpointStore = createInMemoryCheckpointStore();
@@ -732,7 +737,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
           close() {
             if (!closed) {
               closed = true;
-              closedStreams.push(params.event);
+              closedStreams.push(params.name);
             }
           },
         };
@@ -778,9 +783,9 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       listEvents: () => {
         listEventsCalls += 1;
         return [
-          { name: 'ev.one', deliveryModes: ['stream'] },
-          { name: 'ev.two', deliveryModes: ['stream'] },
-          { name: 'ev.three', deliveryModes: ['stream'] },
+          { name: 'ev.one', delivery: ['push'] },
+          { name: 'ev.two', delivery: ['push'] },
+          { name: 'ev.three', delivery: ['push'] },
         ];
       },
     });
@@ -813,6 +818,237 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       await new Promise(resolve => setTimeout(resolve, 25));
       expect(listEventsCalls).toBe(1);
       expect(refreshedCatalogs).toEqual(['shared-mcp']);
+    } finally {
+      await manager.dispose();
+      await pair.close();
+    }
+  });
+
+  it('HAP-01: aligns MCP Beta ext-events wire contract (delivery push, poll name/arguments/maxEvents, and request-ID-correlated concurrent same-name subscriptions)', async () => {
+    const pollParamsSeen: Array<{ name: string; arguments?: Record<string, unknown>; cursor?: string | null; maxEvents?: number }> = [];
+    const streamRequestIdsByRepo = new Map<string, string | number>();
+
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [
+        { name: 'issues.opened', delivery: ['push', 'poll'] },
+      ],
+      pollEvents: (params) => {
+        pollParamsSeen.push(params);
+        return {
+          events: [
+            {
+              eventId: 'poll-evt-1',
+              name: 'issues.opened',
+              timestamp: '2026-12-08T17:00:00.000Z',
+              data: { issue: 1 },
+              cursor: 'poll-cur-1',
+            },
+          ],
+          cursor: 'poll-cur-1',
+          hasMore: false,
+        };
+      },
+      onStreamRequest: (params, requestId) => {
+        const repo = typeof params.arguments?.repo === 'string' ? params.arguments.repo : 'unknown';
+        streamRequestIdsByRepo.set(repo, requestId);
+      },
+    });
+
+    const transport = createMcpClientSep3415Transport(pair.client);
+    const checkpointStore = createInMemoryCheckpointStore();
+    const admitted: Sep3415AdmittedOccurrenceInput[] = [];
+
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore,
+      admitOccurrence: async (occurrence) => {
+        admitted.push(occurrence);
+      },
+    });
+
+    try {
+      // 1) Discovery maps `delivery: ['push', 'poll']` to canonical transports.
+      const catalog = await discoverMcpAutomationEligibleEvents({
+        transport,
+        serverId: 'github-mcp',
+        serverTitle: 'GitHub MCP',
+      });
+      expect(catalog[0]?.event.automation.source.supportedObservationTransports).toEqual([
+        'socket',
+        'checkpointedPull',
+      ]);
+
+      // 2) Poll sends published wire params: `name`, `arguments`, `maxEvents`.
+      const polled = await transport.pollEvents({
+        name: 'issues.opened',
+        arguments: { repo: 'happier/core' },
+        cursor: null,
+        maxEvents: 25,
+      });
+      expect(polled.events).toHaveLength(1);
+      expect(pollParamsSeen).toEqual([
+        {
+          name: 'issues.opened',
+          arguments: { repo: 'happier/core' },
+          cursor: null,
+          maxEvents: 25,
+        },
+      ]);
+
+      // 3) Two concurrent subscriptions to the same event name with different arguments stay cleanly isolated by parent request ID.
+      await manager.reconcileSubscriptions([
+        {
+          subscriptionId: 'sub-repo-a',
+          serverId: 'github-mcp',
+          eventName: 'issues.opened',
+          input: { repo: 'happier/a' },
+          mode: 'stream',
+        },
+        {
+          subscriptionId: 'sub-repo-b',
+          serverId: 'github-mcp',
+          eventName: 'issues.opened',
+          input: { repo: 'happier/b' },
+          mode: 'stream',
+        },
+      ]);
+
+      const reqIdA = streamRequestIdsByRepo.get('happier/a');
+      const reqIdB = streamRequestIdsByRepo.get('happier/b');
+      expect(reqIdA).toBeDefined();
+      expect(reqIdB).toBeDefined();
+      expect(reqIdA).not.toBe(reqIdB);
+
+      await pair.emitEventNotification(
+        {
+          eventId: 'evt-a-1',
+          name: 'issues.opened',
+          timestamp: '2026-12-08T17:01:00.000Z',
+          data: { repo: 'happier/a', issue: 10 },
+          cursor: 'cur-a-1',
+        },
+        { relatedRequestId: reqIdA! },
+      );
+      await pair.emitEventNotification(
+        {
+          eventId: 'evt-b-1',
+          name: 'issues.opened',
+          timestamp: '2026-12-08T17:02:00.000Z',
+          data: { repo: 'happier/b', issue: 20 },
+          cursor: 'cur-b-1',
+        },
+        { relatedRequestId: reqIdB! },
+      );
+      // Unknown relatedRequestId must not leak to either active subscription.
+      await pair.emitEventNotification(
+        {
+          eventId: 'evt-unknown-1',
+          name: 'issues.opened',
+          timestamp: '2026-12-08T17:03:00.000Z',
+          data: { repo: 'happier/c', issue: 30 },
+          cursor: 'cur-c-1',
+        },
+        { relatedRequestId: 999_999 },
+      );
+
+      await vi.waitFor(() => {
+        expect(admitted).toHaveLength(2);
+      });
+      await new Promise(resolve => setTimeout(resolve, 25));
+      expect(admitted).toHaveLength(2);
+
+      const subAEvents = admitted.filter(item => item.subscriptionId === 'sub-repo-a');
+      const subBEvents = admitted.filter(item => item.subscriptionId === 'sub-repo-b');
+      expect(subAEvents.map(item => item.eventId)).toEqual(['evt-a-1']);
+      expect(subBEvents.map(item => item.eventId)).toEqual(['evt-b-1']);
+      expect(checkpointStore.cursors.get('sub-repo-a')).toBe('cur-a-1');
+      expect(checkpointStore.cursors.get('sub-repo-b')).toBe('cur-b-1');
+    } finally {
+      await manager.dispose();
+      await pair.close();
+    }
+  });
+
+  it('HAP-02: never advances poll cursor past an oversized payload without an explicit checkpointSafe disposition', async () => {
+    let pollCalls = 0;
+    const cursorsRequested: Array<string | null | undefined> = [];
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [{ name: 'job.output', delivery: ['poll'] }],
+      pollEvents: (params) => {
+        cursorsRequested.push(params.cursor);
+        pollCalls += 1;
+        return {
+          events: [
+            {
+              eventId: 'evt-valid-before',
+              name: 'job.output',
+              timestamp: '2026-12-08T17:10:00.000Z',
+              data: { ok: true },
+              cursor: 'cur-valid-before',
+            },
+            {
+              eventId: 'evt-oversized',
+              name: 'job.output',
+              timestamp: '2026-12-08T17:10:01.000Z',
+              data: { blob: 'x'.repeat(2048) },
+              cursor: 'cur-oversized',
+            },
+            {
+              eventId: 'evt-valid-after',
+              name: 'job.output',
+              timestamp: '2026-12-08T17:10:02.000Z',
+              data: { ok: true },
+              cursor: 'cur-valid-after',
+            },
+          ],
+          cursor: 'cur-batch-end',
+          hasMore: true,
+        };
+      },
+    });
+
+    const transport = createMcpClientSep3415Transport(pair.client);
+    const checkpointStore = createInMemoryCheckpointStore();
+    const admitted: Sep3415AdmittedOccurrenceInput[] = [];
+    const statuses: Sep3415ObserverStatusEvent[] = [];
+
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore,
+      maxPayloadBytes: 512,
+      admitOccurrence: async (occurrence) => {
+        admitted.push(occurrence);
+        return { kind: 'checkpointSafe' };
+      },
+      onStatus: (status) => {
+        statuses.push(status);
+      },
+    });
+
+    try {
+      await manager.reconcileSubscriptions([
+        {
+          subscriptionId: 'trig-oversized-poll',
+          serverId: 'ci-mcp',
+          eventName: 'job.output',
+          mode: 'poll',
+          pollIntervalMs: 30,
+          enabled: true,
+        },
+      ]);
+
+      await vi.waitFor(() => {
+        expect(pollCalls).toBeGreaterThanOrEqual(2);
+      });
+
+      // Only the valid event BEFORE the oversized event was settled; the oversized event
+      // halted the batch before `evt-valid-after` and blocked `result.cursor` advancement.
+      expect(admitted.map(item => item.eventId)).toEqual(['evt-valid-before']);
+      expect(checkpointStore.cursors.get('trig-oversized-poll')).toBe('cur-valid-before');
+      expect(checkpointStore.saveCalls.every(call => call.cursor === 'cur-valid-before')).toBe(true);
+      expect(cursorsRequested[0]).toBeNull();
+      expect(cursorsRequested[1]).toBe('cur-valid-before');
+      expect(statuses.some(s => s.state === 'attention' && s.code === 'mcp_event_payload_too_large')).toBe(true);
     } finally {
       await manager.dispose();
       await pair.close();

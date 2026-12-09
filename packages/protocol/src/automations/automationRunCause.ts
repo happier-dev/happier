@@ -26,8 +26,10 @@ import {
 } from './automationTriggerIdentity.js';
 import {
   AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1,
+  AutomationSessionLifecycleAttentionKindSchema,
   AutomationSessionLifecyclePolicySnapshotSchema,
   AutomationSessionLifecycleRequestKindSchema,
+  type AutomationSessionLifecycleAttentionKind,
   type AutomationSessionLifecyclePolicySnapshot,
   type AutomationSessionLifecycleRequestKind,
   type AutomationSessionLifecycleSignalEvent,
@@ -106,6 +108,7 @@ const AutomationSessionLifecycleRunCauseSchema = lazyZodSchema(() => z.strictObj
       sourceTurnId: IDENTIFIER_SCHEMA,
       requestId: IDENTIFIER_SCHEMA,
       requestKind: AutomationSessionLifecycleRequestKindSchema,
+      attentionKind: zMini.optional(AutomationSessionLifecycleAttentionKindSchema),
       policy: AutomationSessionLifecyclePolicySnapshotSchema,
     }),
     z.strictObject({
@@ -208,6 +211,7 @@ export type AutomationRunCause = Readonly<
       sourceTurnId: string;
       requestId: string;
       requestKind: AutomationSessionLifecycleRequestKind;
+      attentionKind?: AutomationSessionLifecycleAttentionKind;
       policy: AutomationSessionLifecyclePolicySnapshot;
     }> | Readonly<{
       event: AutomationSessionLifecycleSignalEvent;
@@ -287,6 +291,7 @@ export type AutomationRunCauseDeclarationV1 = Readonly<
       sourceTurnId: string;
       requestId: string;
       requestKind: 'permission' | 'user_action';
+      attentionKind?: 'decision' | 'approval' | 'blocked';
       policy:
         | Readonly<{ kind: 'currentTurn' }>
         | Readonly<{ kind: 'firstMatch' }>

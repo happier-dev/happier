@@ -84,7 +84,7 @@ export const McpSubscriptionUpdatedNotificationSchema = z.object({
 
 export const MCP_EVENTS_EXTENSION_ID = 'io.modelcontextprotocol/events' as const;
 
-export const McpEventDeliveryModeV1Schema = z.enum(['stream', 'poll', 'webhook']);
+export const McpEventDeliveryModeV1Schema = z.enum(['push', 'poll', 'webhook']);
 export type McpEventDeliveryModeV1 = z.infer<typeof McpEventDeliveryModeV1Schema>;
 
 export const McpEventDefinitionV1Schema = z.object({
@@ -92,7 +92,7 @@ export const McpEventDefinitionV1Schema = z.object({
   description: z.optional(z.string()),
   inputSchema: z.optional(z.record(z.string(), z.unknown())),
   payloadSchema: z.optional(z.record(z.string(), z.unknown())),
-  deliveryModes: z.optional(z.array(McpEventDeliveryModeV1Schema)),
+  delivery: z.optional(z.array(McpEventDeliveryModeV1Schema)),
 });
 export type McpEventDefinitionV1 = z.infer<typeof McpEventDefinitionV1Schema>;
 
@@ -121,8 +121,8 @@ export type McpEventEnvelopeV1 = z.infer<typeof McpEventEnvelopeV1Schema>;
 export const McpEventsStreamRequestSchema = z.object({
   method: mcpMethodLiteral('events/stream'),
   params: z.object({
-    event: z.string().check(z.minLength(1)),
-    input: z.optional(z.record(z.string(), z.unknown())),
+    name: z.string().check(z.minLength(1)),
+    arguments: z.optional(z.record(z.string(), z.unknown())),
     cursor: z.optional(z.nullable(z.string())),
   }),
 });
@@ -130,10 +130,10 @@ export const McpEventsStreamRequestSchema = z.object({
 export const McpEventsPollRequestSchema = z.object({
   method: mcpMethodLiteral('events/poll'),
   params: z.object({
-    event: z.string().check(z.minLength(1)),
-    input: z.optional(z.record(z.string(), z.unknown())),
+    name: z.string().check(z.minLength(1)),
+    arguments: z.optional(z.record(z.string(), z.unknown())),
     cursor: z.optional(z.nullable(z.string())),
-    limit: z.optional(z.number()),
+    maxEvents: z.optional(z.number()),
   }),
 });
 
@@ -174,9 +174,20 @@ export const McpEventsListChangedNotificationSchema = z.object({
   params: z.optional(z.record(z.string(), z.unknown())),
 });
 
+export const McpEventRequestIdV1Schema = z.union([z.string(), z.number()]);
+export type McpEventRequestIdV1 = z.infer<typeof McpEventRequestIdV1Schema>;
+
 export const McpEventsEventNotificationSchema = z.object({
   method: mcpMethodLiteral('notifications/events/event'),
-  params: McpEventEnvelopeV1Schema,
+  params: z.object({
+    eventId: z.string().check(z.minLength(1)),
+    name: z.string().check(z.minLength(1)),
+    timestamp: z.string().check(z.minLength(1)),
+    data: z.unknown(),
+    cursor: z.optional(z.nullable(z.string())),
+    relatedRequestId: z.optional(McpEventRequestIdV1Schema),
+    _meta: z.optional(z.record(z.string(), z.unknown())),
+  }),
 });
 
 export const McpUntrustedExternalEventEnvelopeV1Schema = z.object({

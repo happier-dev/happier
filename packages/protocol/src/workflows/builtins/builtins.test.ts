@@ -141,6 +141,9 @@ describe('built-in workflow catalog', () => {
       'backup-verify', 'nightly-backups', 'deployment-move', 'deployment-data-move', 'restore-drill', 'daily-health-digest', 'restart-when-needed',
       'investigate-failing-pr-check', 'review-opened-pull-request', 'weekly-dependency-check', 'investigate-new-sentry-issue',
       'daily-self-repair', 'repo-hygiene-sweep', 'work-a-labelled-queue', 'fix-an-incident',
+      'check-first-ci-failure', 'check-first-sentry-regression', 'check-first-deployment-health',
+      'check-first-dependency-advisory', 'check-first-flaky-test-evidence',
+      'notify-when-session-blocked', 'triage-session-questions',
     ]);
     for (const example of examples) {
       expect(WorkflowDefinitionBaseSchema.safeParse(example.definition).success, example.key).toBe(true);
@@ -156,6 +159,46 @@ describe('built-in workflow catalog', () => {
         expect(catalog.resolveBuiltinWorkflowDefinitionV1(example.key)?.definition).toEqual(example.definition);
       }
     }
+  });
+
+  it('ships Plan D.3 session-attention starters filtered by attentionKind with check-first fail-closed triage', () => {
+    const blocked = WORKFLOW_STARTER_EXAMPLES_V1.find(entry => entry.key === 'notify-when-session-blocked');
+    const triage = WORKFLOW_STARTER_EXAMPLES_V1.find(entry => entry.key === 'triage-session-questions');
+    expect(blocked).toBeDefined();
+    expect(triage).toBeDefined();
+    if (!blocked || !triage) throw new Error('missing_d3_starters');
+
+    expect(workflowStarterRequiresSession(blocked)).toBe(true);
+    expect(workflowStarterRequiresSession(triage)).toBe(true);
+    expect(WorkflowDefinitionBaseSchema.safeParse(blocked.definition).success).toBe(true);
+    expect(validateWorkflowDefinition(blocked.definition).issues).toEqual([]);
+    expect(WorkflowDefinitionBaseSchema.safeParse(triage.definition).success).toBe(true);
+    expect(validateWorkflowDefinition(triage.definition).issues).toEqual([]);
+
+    const session = { sessionId: 'sess-1', machineId: 'mach-1', serverId: 'srv-1' };
+    const resolvedBlocked = WorkflowStartersResolveResultV1Schema.parse(materializeWorkflowStarterExample(blocked, { session }));
+    const resolvedTriage = WorkflowStartersResolveResultV1Schema.parse(materializeWorkflowStarterExample(triage, { session }));
+    if (resolvedBlocked.status !== 'ready' || resolvedTriage.status !== 'ready') {
+      throw new Error('expected_ready_starters');
+    }
+
+    expect(AutomationTriggerDefinitionInputSchema.parse(resolvedBlocked.example.trigger)).toMatchObject({
+      kind: 'sessionLifecycle',
+      events: ['userActionRequired'],
+      filter: { v: 1, all: [{ field: '/attentionKind', op: 'eq', value: 'blocked' }] },
+    });
+    expect(AutomationTriggerDefinitionInputSchema.parse(resolvedTriage.example.trigger)).toMatchObject({
+      kind: 'sessionLifecycle',
+      events: ['userActionRequired'],
+      filter: { v: 1, all: [{ field: '/attentionKind', op: 'eq', value: 'decision' }] },
+    });
+
+    const triageBlocks = listBlocks(triage.definition.blocks);
+    expect(triageBlocks.some(block => block.kind === 'code' && block.id === 'check')).toBe(true);
+    expect(triageBlocks.some(block => block.kind === 'finish' && block.outcome === 'no_work')).toBe(true);
+    expect(triageBlocks.some(block => block.kind === 'action' && block.id === 'notify-abstain' && block.actionId === 'notifications.notify_me')).toBe(true);
+    expect(triageBlocks.some(block => block.kind === 'action' && block.id === 'bounce-incomplete' && block.actionId === 'session.user_action.answer')).toBe(true);
+    expect(triageBlocks.some(block => block.kind === 'action' && block.id === 'submit-answer' && block.actionId === 'session.user_action.answer')).toBe(true);
   });
 
   it('opens repository hygiene as an editable starter using the existing Hunt definition', () => {

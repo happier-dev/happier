@@ -1,6 +1,7 @@
 import { classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, projectWorkflowLoopItemDisplayLabelV1, WORKFLOW_STEP_PREPARATION_FAILED, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { prepareWorkflowExecutionSeed, WorkflowExecutionSeedError } from './executionSeed';
+import { validateWorkflowDecisionModeResultV1 } from './decisionMode';
 import { projectWorkflowWaitMetadataV1, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { listWorkflowActionFieldReferencesV1, readWorkflowActionFieldTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
 import { readWorkflowActionOutputSchemaV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -264,6 +265,8 @@ export type WorkflowStepExecutor = (params: Readonly<{
   /** One immutable execution placement frozen at Run admission. */
   executionTarget: WorkflowRunExecutionTargetV1;
   workspace: WorkflowWorkspaceDescriptorV1;
+  /** Explicit empty tool list enforced by the coordinator for tool-free decisionMode steps. */
+  tools?: readonly [];
   /** Opaque preparation produced by the target's canonical conversation owner before workspace effects. */
   preparedStep?: unknown;
   producerBinding?: WorkflowProducerBinding;
@@ -1652,7 +1655,7 @@ async function executeWorkflowHandlers(params: Readonly<{
     } catch (error) {
       const handlerFailure = workflowHandlerFailure(error);
       if (!handlerFailure) throw error;
-      if (params.recover || !failure) failure = handlerFailure;
+      if (!failure) failure = handlerFailure;
       return false;
     }
   };
@@ -3384,6 +3387,7 @@ async function executeStepBlock(
         ? { recoveryPreviousWorkspace: recoveryPrevious.workspace.descriptor }
         : {}),
       input: executionInput,
+      ...(effectiveStep.decisionMode !== undefined ? { tools: [] as const } : {}),
       execution: selectedExecution,
       ...(selectedLeaf.participant ? { participant: selectedLeaf.participant } : {}),
       executionTarget,
@@ -3728,6 +3732,13 @@ function validateStepResult(
   result: WorkflowJsonValue | undefined,
   encoding: 'raw_text' | 'typed',
 ): WorkflowJsonValue {
+  if (step.decisionMode !== undefined) {
+    const decision = validateWorkflowDecisionModeResultV1(step.decisionMode, result, encoding);
+    if (!decision.ok) {
+      throw new WorkflowLeafFailure('interrupted', 'invalid_result_contract', true, decision.reason);
+    }
+    return decision.value;
+  }
   const observation = encoding === 'typed'
     ? { encoding, value: result ?? null }
     : typeof result === 'string'

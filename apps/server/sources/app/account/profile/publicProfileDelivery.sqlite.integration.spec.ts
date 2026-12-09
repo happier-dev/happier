@@ -261,4 +261,78 @@ describe('anonymous public-profile delivery', () => {
             expect(response.headers.etag).toBeUndefined();
         });
     });
+
+    it('passes live published Store listings into renderPublicProfileHtml when the profile layout includes a store_published widget', async () => {
+        const account = await db.account.create({ data: { publicKey: 'public-profile-store-owner', username: 'store_owner' } });
+        await db.communityIndexListing.create({
+            data: {
+                slug: 'triage-bot',
+                kind: 'workflow',
+                publisherAccountId: account.id,
+                publisherByline: '@store_owner',
+                title: 'Triage Bot Workflow',
+                summary: 'Triages open session questions.',
+                markdownDescription: 'Detailed description',
+                galleryKeys: [],
+                tags: [],
+                license: 'MIT',
+                status: 'live',
+            },
+        });
+        await db.communityIndexListing.create({
+            data: {
+                slug: 'hidden-draft',
+                kind: 'workflow',
+                publisherAccountId: account.id,
+                publisherByline: '@store_owner',
+                title: 'Restricted Listing',
+                summary: 'Should not appear',
+                markdownDescription: 'Hidden',
+                galleryKeys: [],
+                tags: [],
+                license: 'MIT',
+                status: 'restricted',
+            },
+        });
+        const candidate = PublicProfilePublishBodyV1Schema.parse({
+            policy: DEFAULT_PUBLIC_PROFILE_POLICY_V1,
+            metadata: {},
+            projectSelections: [],
+            query: normalizeUsageQuery({ population: 'public_eligible_personal', period: { startMs: 1000, endMs: 2000 }, timeZoneOffsetMinutes: 0 }),
+            snapshot: {
+                v: 1,
+                computedAtMs: 2000,
+                period: { startMs: 1000, endMs: 2000, timeZoneOffsetMinutes: 0 },
+                coverage: { status: 'unknown', method: 'unknown' },
+                fieldCoverage: {},
+                facts: {},
+            },
+            appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1,
+            layout: {
+                v: 1,
+                items: [{
+                    kind: 'widget',
+                    id: 'store-items',
+                    title: 'Published in Store',
+                    size: 'wide',
+                    frameStyle: 'card',
+                    presentation: { kind: 'store_published', widgetId: 'store_published', inputs: {} },
+                }],
+            },
+        });
+        await withAuthenticatedTestApp(app => {
+            registerAccountPublicProfileRoutes(app);
+            registerPublicProfileReadRoutes(app);
+        }, async app => {
+            const headers = { 'x-test-user-id': account.id };
+            const pub = await app.inject({ method: 'POST', url: '/v1/account/public-profile/publish', headers, payload: candidate });
+            expect(pub.json().kind).toBe('updated');
+            const page = await app.inject('/@store_owner');
+            expect(page.statusCode).toBe(200);
+            expect(page.body).toContain('Triage Bot Workflow');
+            expect(page.body).toContain('Triages open session questions.');
+            expect(page.body).toContain('https://profiles.example/prefix/store/triage-bot');
+            expect(page.body).not.toContain('Restricted Listing');
+        });
+    });
 });

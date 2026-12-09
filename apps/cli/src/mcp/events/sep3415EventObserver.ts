@@ -50,17 +50,17 @@ export type Sep3415ClientTransport = Readonly<{
   ): Promise<McpEventsListResult>;
   pollEvents(
     params: Readonly<{
-      event: string;
-      input?: Record<string, unknown>;
+      name: string;
+      arguments?: Record<string, unknown>;
       cursor?: string | null;
-      limit?: number;
+      maxEvents?: number;
     }>,
     signal?: AbortSignal,
   ): Promise<McpEventsPollResult>;
   openEventStream?(
     params: Readonly<{
-      event: string;
-      input?: Record<string, unknown>;
+      name: string;
+      arguments?: Record<string, unknown>;
       cursor?: string | null;
     }>,
     handlers: Sep3415EventStreamHandlers,
@@ -69,13 +69,28 @@ export type Sep3415ClientTransport = Readonly<{
   onListChanged?(listener: () => void): () => void;
 }>;
 
+function readNotificationRelatedRequestId(
+  params: Readonly<{ relatedRequestId?: string | number; _meta?: Record<string, unknown> }>,
+): string | null {
+  const direct = params.relatedRequestId;
+  if (typeof direct === 'string' || typeof direct === 'number') {
+    return String(direct);
+  }
+  const metaValue = params._meta?.relatedRequestId;
+  if (typeof metaValue === 'string' || typeof metaValue === 'number') {
+    return String(metaValue);
+  }
+  return null;
+}
+
 /**
  * Adapts a connected `@modelcontextprotocol/sdk` `Client` into a typed
  * SEP-3415 `Sep3415ClientTransport` supporting `events/list`, `events/poll`,
  * `events/stream`, `notifications/events/event`, and `notifications/events/list_changed`.
  */
 export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTransport {
-  const eventListeners = new Map<string, Set<(event: McpEventEnvelopeV1) => Promise<void> | void>>();
+  const eventListenersByName = new Map<string, Set<(event: McpEventEnvelopeV1) => Promise<void> | void>>();
+  const eventListenersByRequestId = new Map<string, (event: McpEventEnvelopeV1) => Promise<void> | void>();
   const listChangedListeners = new Set<() => void>();
   let notificationHandlersRegistered = false;
 
@@ -85,7 +100,15 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
 
     client.setNotificationHandler(McpEventsEventNotificationSchema, async (notification) => {
       const event = McpEventEnvelopeV1Schema.parse(notification.params);
-      const listeners = eventListeners.get(event.name);
+      const relatedRequestId = readNotificationRelatedRequestId(notification.params);
+      if (relatedRequestId !== null) {
+        const listener = eventListenersByRequestId.get(relatedRequestId);
+        if (listener) {
+          await listener(event);
+        }
+        return;
+      }
+      const listeners = eventListenersByName.get(event.name);
       if (!listeners || listeners.size === 0) return;
       for (const listener of [...listeners]) {
         await listener(event);
@@ -117,10 +140,10 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
         {
           method: 'events/poll',
           params: {
-            event: params.event,
-            ...(params.input ? { input: params.input } : {}),
+            name: params.name,
+            ...(params.arguments ? { arguments: params.arguments } : {}),
             ...(params.cursor !== undefined ? { cursor: params.cursor } : {}),
-            ...(params.limit !== undefined ? { limit: params.limit } : {}),
+            ...(params.maxEvents !== undefined ? { maxEvents: params.maxEvents } : {}),
           },
         },
         McpEventsPollResultSchema as unknown as Parameters<Client['request']>[1],
@@ -131,12 +154,20 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
 
     async openEventStream(params, handlers, signal) {
       ensureNotificationHandlers();
-      let set = eventListeners.get(params.event);
+      let set = eventListenersByName.get(params.name);
       if (!set) {
         set = new Set();
-        eventListeners.set(params.event, set);
+        eventListenersByName.set(params.name, set);
       }
       set.add(handlers.onEvent);
+
+      const registeredRequestIds = new Set<string>();
+      const rawNextId = (client as unknown as { _requestMessageId?: unknown })._requestMessageId;
+      if (typeof rawNextId === 'number' || typeof rawNextId === 'string') {
+        const idKey = String(rawNextId);
+        registeredRequestIds.add(idKey);
+        eventListenersByRequestId.set(idKey, handlers.onEvent);
+      }
 
       const onListChanged = handlers.onListChanged;
       if (onListChanged) {
@@ -148,10 +179,16 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
         if (closed) return;
         closed = true;
         signal.removeEventListener('abort', cleanup);
-        eventListeners.get(params.event)?.delete(handlers.onEvent);
-        if (eventListeners.get(params.event)?.size === 0) {
-          eventListeners.delete(params.event);
+        eventListenersByName.get(params.name)?.delete(handlers.onEvent);
+        if (eventListenersByName.get(params.name)?.size === 0) {
+          eventListenersByName.delete(params.name);
         }
+        for (const idKey of registeredRequestIds) {
+          if (eventListenersByRequestId.get(idKey) === handlers.onEvent) {
+            eventListenersByRequestId.delete(idKey);
+          }
+        }
+        registeredRequestIds.clear();
         if (onListChanged) {
           listChangedListeners.delete(onListChanged);
         }
@@ -160,18 +197,24 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
       signal.addEventListener('abort', cleanup, { once: true });
 
       try {
-        await client.request(
+        const ack = await client.request(
           {
             method: 'events/stream',
             params: {
-              event: params.event,
-              ...(params.input ? { input: params.input } : {}),
+              name: params.name,
+              ...(params.arguments ? { arguments: params.arguments } : {}),
               ...(params.cursor !== undefined ? { cursor: params.cursor } : {}),
             },
           },
           McpEventsStreamAckSchema as unknown as Parameters<Client['request']>[1],
           { signal },
         );
+        const ackRequestId = (ack as Record<string, unknown> | undefined)?.requestId;
+        if (!closed && (typeof ackRequestId === 'string' || typeof ackRequestId === 'number')) {
+          const ackKey = String(ackRequestId);
+          registeredRequestIds.add(ackKey);
+          eventListenersByRequestId.set(ackKey, handlers.onEvent);
+        }
       } catch (error) {
         cleanup();
         throw error;
@@ -236,10 +279,16 @@ export type Sep3415SubscriptionSpec = Readonly<{
   maxBackoffMs?: number;
 }>;
 
+export type Sep3415EventSettlementDisposition =
+  | Readonly<{ kind: 'checkpointSafe' }>
+  | Readonly<{ kind: 'unsettled'; reason: 'aborted' | 'mcp_event_payload_too_large' | 'unsettled_admission' }>;
+
 export type Sep3415EventObserverManagerOptions = Readonly<{
   resolveTransport: (serverId: string) => Sep3415ClientTransport | null;
   checkpointStore: Sep3415CheckpointStore;
-  admitOccurrence: (occurrence: Sep3415AdmittedOccurrenceInput) => Promise<void>;
+  admitOccurrence: (
+    occurrence: Sep3415AdmittedOccurrenceInput,
+  ) => Promise<void | Sep3415EventSettlementDisposition>;
   dedupeStore?: Sep3415DedupeStore;
   maxPayloadBytes?: number;
   now?: () => number;
@@ -456,8 +505,8 @@ export function createSep3415EventObserverManager(
     async function processInboundEvent(
       rawEvent: McpEventEnvelopeV1,
       processOptions?: Readonly<{ deferCursorSave?: boolean }>,
-    ): Promise<void> {
-      if (signal.aborted) return;
+    ): Promise<Sep3415EventSettlementDisposition> {
+      if (signal.aborted) return { kind: 'unsettled', reason: 'aborted' };
       const event = McpEventEnvelopeV1Schema.parse(rawEvent);
       const occurrenceId = buildMcpEventDedupeKey(sourceIdentity, event.eventId);
       const subscriptionDedupeKey = `${spec.subscriptionId}:${occurrenceId}`;
@@ -481,14 +530,15 @@ export function createSep3415EventObserverManager(
               sourceIdentity,
               state: 'attention',
               code: 'mcp_event_payload_too_large',
+              cursor: lastCursor,
               message: error.message,
             });
-            return;
+            return { kind: 'unsettled', reason: 'mcp_event_payload_too_large' };
           }
           throw error;
         }
 
-        await options.admitOccurrence({
+        const admissionDisposition = await options.admitOccurrence({
           subscriptionId: spec.subscriptionId,
           serverId: spec.serverId,
           eventName: spec.eventName,
@@ -499,6 +549,9 @@ export function createSep3415EventObserverManager(
           observationReceivedAt: receivedAtMs,
           payload: wrapped,
         });
+        if (admissionDisposition !== undefined && admissionDisposition.kind !== 'checkpointSafe') {
+          return admissionDisposition;
+        }
         await dedupeStore.record(subscriptionDedupeKey);
       }
 
@@ -510,6 +563,7 @@ export function createSep3415EventObserverManager(
           await options.checkpointStore.saveCursor(spec.subscriptionId, lastCursor);
         }
       }
+      return { kind: 'checkpointSafe' };
     }
 
     let currentStreamHandle: Sep3415EventStreamHandle | null = null;
@@ -585,8 +639,8 @@ export function createSep3415EventObserverManager(
           try {
             const handle = await openEventStream(
               {
-                event: spec.eventName,
-                ...(spec.input ? { input: spec.input } : {}),
+                name: spec.eventName,
+                ...(spec.input ? { arguments: spec.input } : {}),
                 cursor: lastCursor,
               },
               {
@@ -676,10 +730,10 @@ export function createSep3415EventObserverManager(
             try {
               const result = await transport.pollEvents(
                 {
-                  event: spec.eventName,
-                  ...(spec.input ? { input: spec.input } : {}),
+                  name: spec.eventName,
+                  ...(spec.input ? { arguments: spec.input } : {}),
                   cursor: lastCursor,
-                  ...(spec.pollLimit !== undefined ? { limit: spec.pollLimit } : {}),
+                  ...(spec.pollLimit !== undefined ? { maxEvents: spec.pollLimit } : {}),
                 },
                 signal,
               );
@@ -704,14 +758,23 @@ export function createSep3415EventObserverManager(
               }
 
               const persistedCursor = lastCursor;
+              let batchCheckpointSafe = true;
               try {
                 for (const event of result.events) {
-                  if (signal.aborted) break;
-                  await processInboundEvent(event, { deferCursorSave: true });
+                  if (signal.aborted) {
+                    batchCheckpointSafe = false;
+                    break;
+                  }
+                  const disposition = await processInboundEvent(event, { deferCursorSave: true });
+                  if (disposition.kind !== 'checkpointSafe') {
+                    batchCheckpointSafe = false;
+                    break;
+                  }
                 }
 
                 if (
-                  !signal.aborted
+                  batchCheckpointSafe
+                  && !signal.aborted
                   && result.cursor !== undefined
                   && result.cursor !== null
                   && result.cursor !== lastCursor
@@ -724,7 +787,7 @@ export function createSep3415EventObserverManager(
                 }
               }
 
-              const nextDelayMs = result.hasMore
+              const nextDelayMs = batchCheckpointSafe && result.hasMore
                 ? 0
                 : (spec.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS);
               await abortableDelay(nextDelayMs, signal);

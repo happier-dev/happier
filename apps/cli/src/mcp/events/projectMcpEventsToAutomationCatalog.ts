@@ -60,17 +60,17 @@ function buildUniqueContributionLocalId(
 }
 
 function mapDeliveryModesToObservationTransports(
-  deliveryModes: readonly McpEventDeliveryModeV1[] | undefined,
+  delivery: readonly McpEventDeliveryModeV1[] | undefined,
   hasWebhookContribution: boolean,
 ): AutomationObservationTransportKindV1[] {
   const rawModes: readonly McpEventDeliveryModeV1[] =
-    deliveryModes && deliveryModes.length > 0 ? deliveryModes : ['stream', 'poll'];
+    delivery && delivery.length > 0 ? delivery : ['push', 'poll'];
   const result: AutomationObservationTransportKindV1[] = [];
   const pushUnique = (kind: AutomationObservationTransportKindV1) => {
     if (!result.includes(kind)) result.push(kind);
   };
   for (const mode of rawModes) {
-    if (mode === 'stream') pushUnique('socket');
+    if (mode === 'push') pushUnique('socket');
     else if (mode === 'poll') pushUnique('checkpointedPull');
     else if (mode === 'webhook' && hasWebhookContribution) pushUnique('durablePush');
   }
@@ -141,7 +141,7 @@ export function projectMcpEventsToAutomationCatalog(
     const event = McpEventDefinitionV1Schema.parse(rawEvent);
     const localId = buildUniqueContributionLocalId(params.serverId, event.name, usedLocalIds);
     const transports = mapDeliveryModesToObservationTransports(
-      event.deliveryModes,
+      event.delivery,
       webhookContributionRef !== undefined,
     );
     const supportsDurablePush = transports.includes('durablePush');
