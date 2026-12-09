@@ -7,7 +7,7 @@ import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { resolveLimitTable } from './accountLimits';
 import { isVoicePackCheckoutReady, readVoicePacksConfig } from '@/app/voice/voicePacksConfig';
 import { readPolarConfig } from '@/app/billing/polarClient';
-import { readBackupVaultConfig } from './backupVaultConfig';
+import { readBackupVaultCheckoutCatalog } from './backupVaultConfig';
 
 const PublicPackOfferSchema = z.object({
     amountMinor: z.number(), interval: z.string(), currency: z.string(), unitsPerPack: z.number(),
@@ -53,7 +53,7 @@ export function registerPublicPlansRoute(app: Fastify): void {
             seatPrices: catalog.teams.seatPrices.map(({ interval, amountMinor, currency }) => ({ interval, amountMinor, currency })),
         } : null;
         const voiceConfig = readVoicePacksConfig(env);
-        const vaultConfig = readBackupVaultConfig(env);
+        const vaultConfig = readBackupVaultCheckoutCatalog(env);
         const catalogAddOns = HAPPIER_CLOUD_PLANS_CATALOG_V1.addOns;
         const polar = readPolarConfig(env);
         const voicePack = voiceConfig.ok && isVoicePackCheckoutReady(env) && voiceConfig.config?.packs.some(pack =>

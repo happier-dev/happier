@@ -1,5 +1,6 @@
 import { z } from "zod/mini";
 
+import { readBackupVaultB2Config } from "@/app/backupVault/b2";
 import { readPolarConfig } from "@/app/billing/polarClient";
 
 export const BACKUP_VAULT_TIER_IDS = ["vault_100gb", "vault_500gb"] as const;
@@ -65,5 +66,6 @@ export function readBackupVaultCheckoutCatalog(env: NodeJS.ProcessEnv): BackupVa
     const vault = readBackupVaultConfig(env);
     if (!vault.ok) return vault;
     if (!readPolarConfig(env)?.webhookSecret) return { ok: false, error: "Polar webhook is unavailable" };
+    if (vault.config && !readBackupVaultB2Config(env)) return { ok: false, error: "Backup Vault B2 is unavailable" };
     return vault;
 }

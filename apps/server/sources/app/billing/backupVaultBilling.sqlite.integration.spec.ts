@@ -7,6 +7,7 @@ import { checkArtifactStorageBudgetInTx } from "@/app/artifacts/artifactStorageS
 import { readAccountBackupVaultInTx, writeVerifiedAccountBackupVaultInTx } from "@/app/plans/accountPlanAddOns";
 import { readBackupVaultConfig } from "@/app/plans/backupVaultConfig";
 import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
+import { registerPublicPlansRoute } from "@/app/plans/registerPublicPlansRoute";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -20,6 +21,16 @@ const VAULT_500GB_PRODUCT_ID = "11111111-1111-4111-8111-111111111105";
 const WEBHOOK_KEY = Buffer.from("backup-vault-webhook-key");
 const WEBHOOK_SECRET = `whsec_${WEBHOOK_KEY.toString("base64")}`;
 const CHECKOUT_URL = "https://buy.polar.sh/backup-vault-session";
+const VAULT_TIERS = [
+    { id: "vault_100gb", storageBytes: 100 * GB, polarProductId: VAULT_100GB_PRODUCT_ID, amountMinor: 500, currency: "usd" },
+    { id: "vault_500gb", storageBytes: 500 * GB, polarProductId: VAULT_500GB_PRODUCT_ID, amountMinor: 1500, currency: "usd" },
+];
+const VAULT_BILLING_ENV = {
+    POLAR_ACCESS_TOKEN: "polar_oat_vault_test",
+    POLAR_WEBHOOK_SECRET: WEBHOOK_SECRET,
+    HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1),
+    HAPPIER_BACKUP_VAULT__CONFIG: JSON.stringify({ v: 1, tiers: VAULT_TIERS }),
+};
 
 function signedWebhookHeaders(body: string, id = `msg_${randomUUID()}`) {
     const timestamp = String(Math.floor(Date.now() / 1000));
@@ -40,6 +51,36 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
 
     afterAll(async () => {
         await harness?.close();
+    });
+
+    it("hides Backup Vault from both catalogs and refuses checkout when B2 is missing", async () => {
+        delete process.env.HAPPIER_BACKUP_VAULT__B2;
+        const env = VAULT_BILLING_ENV;
+        Object.assign(process.env, env);
+        const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ url: CHECKOUT_URL }));
+        const app = createAuthenticatedTestApp();
+        billingRoutes(app, { env, fetchImpl });
+        registerAccountPlanRoute(app);
+        registerPublicPlansRoute(app);
+        try {
+            const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+            const headers = { "x-test-user-id": account.id };
+            const [checkout, accountPlan, publicPlans] = await Promise.all([
+                app.inject({ method: "POST", url: "/v1/billing/checkout", headers,
+                    payload: { product: "backup_vault:vault_100gb", returnUrl: "https://app.happier.dev/settings/plan" } }),
+                app.inject({ method: "GET", url: "/v1/account/plan", headers }),
+                app.inject({ method: "GET", url: "/v1/plans" }),
+            ]);
+            expect(checkout.statusCode, checkout.body).toBe(503);
+            expect(checkout.json()).toEqual({ error: "provider_unavailable" });
+            expect(fetchImpl).not.toHaveBeenCalled();
+            expect(accountPlan.statusCode, accountPlan.body).toBe(200);
+            expect(AccountPlanResponseV1Schema.parse(accountPlan.json()).offers?.backupVault).toBeUndefined();
+            expect(publicPlans.statusCode, publicPlans.body).toBe(200);
+            expect(publicPlans.json().addOns?.backupVault ?? []).toEqual([]);
+        } finally {
+            await app.close();
+        }
     });
 
     it("admits web checkout without a mailbox and reconciles monthly Backup Vault entitlement independently of Artifact storage", async () => {
@@ -64,16 +105,11 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
         });
 
         const env = {
-            POLAR_ACCESS_TOKEN: "polar_oat_vault_test",
-            POLAR_WEBHOOK_SECRET: WEBHOOK_SECRET,
+            ...VAULT_BILLING_ENV,
             HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES: String(BASE_STORAGE_BYTES),
-            HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1),
-            HAPPIER_BACKUP_VAULT__CONFIG: JSON.stringify({
-                v: 1,
-                tiers: [
-                    { id: "vault_100gb", storageBytes: 100 * GB, polarProductId: VAULT_100GB_PRODUCT_ID, amountMinor: 500, currency: "usd" },
-                    { id: "vault_500gb", storageBytes: 500 * GB, polarProductId: VAULT_500GB_PRODUCT_ID, amountMinor: 1500, currency: "usd" },
-                ],
+            HAPPIER_BACKUP_VAULT__B2: JSON.stringify({
+                v: 1, endpoint: "https://s3.us-east-005.backblazeb2.com", region: "us-east-005",
+                bucket: "test-vault", bucketId: "test-bucket", applicationKeyId: "test-key-id", applicationKey: "test-key",
             }),
         };
         Object.assign(process.env, env);
@@ -83,6 +119,7 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
         const app = createAuthenticatedTestApp();
         billingRoutes(app, { env, fetchImpl });
         registerAccountPlanRoute(app);
+        registerPublicPlansRoute(app);
         try {
             const account = await db.account.create({ data: { id: '91af2c4a-0fda-4a80-b770-1d42289634c0', publicKey: `pk-${randomUUID()}` }, select: { id: true } });
             const headers = { "x-test-user-id": account.id };
@@ -92,6 +129,12 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             expect(offers.json().offers.backupVault).toEqual([
                 { offerId: "backup_vault:vault_100gb", storageBytes: 100 * GB, amountMinor: 500, currency: "usd" },
                 { offerId: "backup_vault:vault_500gb", storageBytes: 500 * GB, amountMinor: 1500, currency: "usd" },
+            ]);
+            const publicPlans = await app.inject({ method: "GET", url: "/v1/plans" });
+            expect(publicPlans.statusCode, publicPlans.body).toBe(200);
+            expect(publicPlans.json().addOns.backupVault).toEqual([
+                { storageGb: 100, amountMinor: 500, interval: "month", currency: "usd" },
+                { storageGb: 500, amountMinor: 1500, interval: "month", currency: "usd" },
             ]);
 
             // 1. Web-only checkout compliance (Apple 3.1.1) + SKU validation
