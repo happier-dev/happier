@@ -28,9 +28,12 @@ async function fixture() {
 async function registeredReader(root: string) {
   const registered: AgentExternalSessionsContribution[] = [];
   // Real activate ABI; only the host registration boundary is captured.
-  await KILO_PLUGIN.activate({ agents: { register: () => {},
-    registerExternalSessions: (_id: string, contribution: AgentExternalSessionsContribution) => registered.push(contribution),
-  } } as Parameters<typeof KILO_PLUGIN.activate>[0]);
+  await KILO_PLUGIN.activate({
+    agents: { register: () => {},
+      registerExternalSessions: (_id: string, contribution: AgentExternalSessionsContribution) => registered.push(contribution),
+    },
+    providers: { registerUsageParser: () => {} },
+  } as Parameters<typeof KILO_PLUGIN.activate>[0]);
   expect(registered, 'Kilo must register a consumed native transcript reader').toHaveLength(1);
   const invocation = { signal: new AbortController().signal, maxSerializedBytes: 1_048_576,
     managedEndpointRead: async () => { throw new Error('No vendor server reads'); },
