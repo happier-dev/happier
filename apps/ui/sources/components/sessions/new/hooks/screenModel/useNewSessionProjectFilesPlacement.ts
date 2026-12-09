@@ -13,6 +13,7 @@ import type { ScmCredentialFreeRepositorySelectorV1 } from '@happier-dev/protoco
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { GitHubAppCloneSelectionV1 } from '@happier-dev/protocol/identity/githubApps';
 import { storage, useStorage } from '@/sync/domains/state/storage';
+import type { AgentControllerWorkspaceSupport } from '@/agents/backendCatalog/currentAgentCapabilities';
 
 export type NewSessionProjectFilesOutcome = Readonly<{
     placementKind: SessionPlacementSelectionV1['kind'] | null;
@@ -23,11 +24,8 @@ export type NewSessionProjectFilesOutcome = Readonly<{
 type ManagedProjectPlacementMode = 'in_place' | 'copy';
 type InPlaceSelection = Extract<SessionPlacementSelectionV1, { kind: 'in_place' }>;
 export type InPlaceAgentLocation = NonNullable<InPlaceSelection['agent']>;
-/**
- * Whether the selected Agent can run from the workspace's controller, from its current daemon declaration.
- * `unknown` while that declaration is being read: the requested choice stands rather than flipping.
- */
-export type ControllerAgentSupport = 'available' | 'unavailable' | 'unknown';
+/** `unknown` while the controller's declaration is being read: the requested choice stands rather than flipping. */
+type ControllerAgentSupport = AgentControllerWorkspaceSupport;
 
 /** The device-local memory of where the Agent runs, per Project (Home + NUL + workspace ref id). */
 function remoteWorkspaceAgentKey(workspace: InPlaceSelection['workspace']): string {

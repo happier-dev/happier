@@ -7249,9 +7249,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `代理及其登入留在 ${workspace}`,
       agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
         `代理及其登入留在 ${machine}；檔案、Shell 和建置在 ${workspace} 中執行`,
-      agentControllerUnavailable: ({ machine }: { machine: string }) => `此智慧體無法從 ${machine} 執行`,
+      agentControllerUnavailable: ({ machine }: { machine: string }) => `此代理無法從 ${machine} 執行`,
       agentControllerUnavailableOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `智慧體及其登入保留在 ${workspace} 中；此智慧體無法從 ${machine} 執行`,
+        `代理及其登入留在 ${workspace}；此代理無法從 ${machine} 執行`,
       theWorkspace: "工作區",
       workspaceFallbackName: "工作區",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `代理在 ${machine} · 在 ${workspace} 中工作`,

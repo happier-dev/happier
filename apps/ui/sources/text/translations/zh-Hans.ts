@@ -8336,9 +8336,9 @@ export const zhHans: TranslationStructure = {
       agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `代理及其登录留在 ${workspace}`,
       agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
         `代理及其登录留在 ${machine}；文件、Shell 和构建在 ${workspace} 中运行`,
-      agentControllerUnavailable: ({ machine }: { machine: string }) => `此智能体无法从 ${machine} 运行`,
+      agentControllerUnavailable: ({ machine }: { machine: string }) => `此代理无法从 ${machine} 运行`,
       agentControllerUnavailableOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `智能体及其登录保留在 ${workspace} 中；此智能体无法从 ${machine} 运行`,
+        `代理及其登录留在 ${workspace}；此代理无法从 ${machine} 运行`,
       theWorkspace: "工作区",
       workspaceFallbackName: "工作区",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `代理在 ${machine} · 在 ${workspace} 中工作`,

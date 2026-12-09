@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+    readAgentControllerWorkspaceSupport,
     readCurrentProjectedAgentCapabilities,
     readAgentSessionCompactionAvailability,
     readAgentSessionUsageLimitRecoveryOperations,
@@ -39,6 +40,7 @@ const projection = {
                     open: ['create', 'resume'],
                     delivery: ['newTurn', 'steer', 'followUp'],
                     cancel: true,
+                    controllerWorkspace: true,
                 },
             },
         },
@@ -133,6 +135,17 @@ describe('readCurrentProjectedAgentCapabilities', () => {
             } as any,
             agentId: 'acme-lifecycle',
         })).toBeNull();
+    });
+});
+
+describe('readAgentControllerWorkspaceSupport', () => {
+    it('answers from the ready projection: declared, not declared, or not yet known', () => {
+        expect(readAgentControllerWorkspaceSupport({ projection: projection as any, agentId: 'claude' })).toBe('available');
+        expect(readAgentControllerWorkspaceSupport({ projection: projection as any, agentId: 'codex' })).toBe('unavailable');
+        // A ready projection without the Agent declares nothing for it.
+        expect(readAgentControllerWorkspaceSupport({ projection: projection as any, agentId: 'missing' })).toBe('unavailable');
+        // Callers pass no projection until it is ready: the choice stays as requested.
+        expect(readAgentControllerWorkspaceSupport({ projection: null, agentId: 'claude' })).toBe('unknown');
     });
 });
 

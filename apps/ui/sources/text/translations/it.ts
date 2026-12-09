@@ -8851,7 +8851,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         `L’agente e il suo accesso restano su ${machine}; file, shell e build vengono eseguiti in ${workspace}`,
       agentControllerUnavailable: ({ machine }: { machine: string }) => `Questo agente non può essere eseguito da ${machine}`,
       agentControllerUnavailableOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `L'agente e il suo accesso restano in ${workspace}; questo agente non può essere eseguito da ${machine}`,
+        `L’agente e il suo accesso restano in ${workspace}; questo agente non può essere eseguito da ${machine}`,
       theWorkspace: "l’area di lavoro",
       workspaceFallbackName: "Area di lavoro",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agente su ${machine} · lavora in ${workspace}`,

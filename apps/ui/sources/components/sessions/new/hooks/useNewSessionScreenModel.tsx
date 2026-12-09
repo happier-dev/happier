@@ -113,6 +113,7 @@ import { createTemporaryComputerCreatorDependencies } from './creator/temporaryC
 import { createRunnerActivationClient } from '@/sync/api/ephemeralRunner/runnerActivationClient';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
+import { readAgentControllerWorkspaceSupport } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { COMPOSER_HOST_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { INSTALLABLES_PROJECTION_SECTIONS } from '@/capabilities/installablesRegistry';
 import { AGENT_SCOPED_PLUGIN_SETTINGS_SECTIONS } from '@/agents/registry/agentScopedPluginSettingsDeclarations';
@@ -2416,15 +2417,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const newSessionComposerPresentedRef = React.useRef(false);
     newSessionComposerPresentedRef.current = newSessionRouteIsFocused && newSessionLayoutPresented;
     const hydratedSessionPlacement = hydratedTempAuthoringDraft?.sessionPlacement ?? hydratedPersistedContentAuthoringDraft?.sessionPlacement;
-    // A remote workspace's in-place Agent can run from its controller (the selected Machine) only when the Agent's
-    // daemon V2 row declares it; read only while a workspace Project is in the draft.
-    const controllerAgentRow = useCurrentProjectedAgentCapabilities({
+    // A remote workspace's in-place Agent can run from its controller only when the Agent's daemon V2 row declares
+    // it. The controller is the selected Machine, whose projection this screen already reads.
+    const controllerAgentSupport = readAgentControllerWorkspaceSupport({
+        projection: agentCatalogMachineId === selectedMachineId ? currentProjectionInputs?.pluginProjectionV2 : null,
         agentId: agentPolicyType,
-        machineId: selectedMachineId,
-        serverId: targetServerId,
-        enabled: hydratedSessionPlacement?.kind === 'in_place'
-            || (hydratedSessionPlacement?.kind === 'machine' && hydratedSessionPlacement.projectFilesSource !== undefined
-                && 'workspace' in hydratedSessionPlacement.projectFilesSource),
     });
     const projectFilesPlacement = useNewSessionProjectFilesPlacement({
         draftKey: approvalProfileDraftKey,
@@ -2433,8 +2430,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         managedMachineSelection,
         hydratedPlacement: hydratedSessionPlacement,
         projectFilesSource,
-        controllerAgent: !controllerAgentRow ? 'unknown'
-            : supportsAgentControllerWorkspace(controllerAgentRow.capabilities?.sessions) ? 'available' : 'unavailable',
+        controllerAgent: controllerAgentSupport,
     });
     const { sessionPlacement } = projectFilesPlacement;
     const newSessionComposerFileScope = React.useMemo(() => resolveNewSessionFileSuggestionScope({

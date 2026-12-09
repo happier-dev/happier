@@ -8073,7 +8073,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         `L’agent i el seu inici de sessió es queden a ${machine}; els fitxers, l’intèrpret i les compilacions s’executen a ${workspace}`,
       agentControllerUnavailable: ({ machine }: { machine: string }) => `Aquest agent no es pot executar des de ${machine}`,
       agentControllerUnavailableOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `L'agent i el seu inici de sessió es queden a ${workspace}; aquest agent no es pot executar des de ${machine}`,
+        `L’agent i el seu inici de sessió es queden a ${workspace}; aquest agent no es pot executar des de ${machine}`,
       theWorkspace: "l’espai de treball",
       workspaceFallbackName: "Espai de treball",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agent a ${machine} · treballant a ${workspace}`,

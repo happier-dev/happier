@@ -11,6 +11,7 @@ import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessi
 import { parseExternalSessionsSourceForDeclaration } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import type { ExternalSessionsSource } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import type { AgentSessionCompactionAvailabilityV1 } from '@happier-dev/protocol/plugins/agents';
+import { supportsAgentControllerWorkspace } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
 import {
     evaluateAgentSessionCapabilitySupport,
     evaluateAgentSessionCompactionAvailability,
@@ -123,6 +124,22 @@ export function supportsCurrentProjectedAgentSurface(
     surface: CurrentProjectedAgentCapabilitySurface,
 ): boolean {
     return currentAgent?.capabilities.surfaces?.includes(surface) === true;
+}
+
+/** Whether an Agent can run from a remote workspace's controller; `unknown` until that Machine's projection is ready. */
+export type AgentControllerWorkspaceSupport = 'available' | 'unavailable' | 'unknown';
+
+/**
+ * Reads the controller-workspace declaration from the controller Machine's projection. Callers pass `null` while it
+ * is not ready; a ready projection that does not declare it for this Agent is `unavailable`.
+ */
+export function readAgentControllerWorkspaceSupport(params: Readonly<{
+    projection: PluginProjectionV2 | null | undefined;
+    agentId: string | null | undefined;
+}>): AgentControllerWorkspaceSupport {
+    if (!params.projection) return 'unknown';
+    return supportsAgentControllerWorkspace(readCurrentProjectedAgentCapabilities(params)?.capabilities.sessions)
+        ? 'available' : 'unavailable';
 }
 
 /**

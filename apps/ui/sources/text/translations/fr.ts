@@ -8441,9 +8441,9 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `L’agent et sa connexion restent dans ${workspace}`,
       agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
         `L’agent et sa connexion restent sur ${machine} ; fichiers, shell et builds s’exécutent dans ${workspace}`,
-      agentControllerUnavailable: ({ machine }: { machine: string }) => `Cet agent ne peut pas s'exécuter depuis ${machine}`,
+      agentControllerUnavailable: ({ machine }: { machine: string }) => `Cet agent ne peut pas s’exécuter depuis ${machine}`,
       agentControllerUnavailableOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `L'agent et sa connexion restent dans ${workspace} ; cet agent ne peut pas s'exécuter depuis ${machine}`,
+        `L’agent et sa connexion restent dans ${workspace} ; cet agent ne peut pas s’exécuter depuis ${machine}`,
       theWorkspace: "l’espace de travail",
       workspaceFallbackName: "Espace de travail",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agent sur ${machine} · travaille dans ${workspace}`,
