@@ -120,7 +120,17 @@ export function readEligibleMessageInlineReferenceTokens(text: string): ReturnTy
         codeRanges.push({ start: node.from, end: node.to });
         return false;
     } });
-    return tokens.filter(token => !codeRanges.some(range => token.start >= range.start && token.end <= range.end));
+    if (codeRanges.length === 0) return tokens;
+    let rangeIndex = 0;
+    return tokens.filter(token => {
+        while (rangeIndex < codeRanges.length && codeRanges[rangeIndex]!.end < token.start) {
+            rangeIndex += 1;
+        }
+        for (let i = rangeIndex; i < codeRanges.length && codeRanges[i]!.start <= token.start; i += 1) {
+            if (token.end <= codeRanges[i]!.end) return false;
+        }
+        return true;
+    });
 }
 
 /** Eligibility stays with the typed projection even when multiple tokens share one destination. */
@@ -219,13 +229,23 @@ export function resolveMessageStructuredReferences(input: MessageReferenceInput)
             ...(attachment.content ? { mediaId: attachment.content.mediaId } : {}),
         });
     }
-    for (const token of tokens) {
-        const mention = mentions.find((entry) => entry.ref === token.ref && entry.token === input.text.slice(token.start, token.end));
-        const reference = mention ? projectMessageMentionReference(mention, token.label) : attachmentReferences.get(token.ref);
-        if (reference) {
-            const previous = inline.get(token.ref);
-            if (previous) previous.tokenStarts.add(token.start);
-            else inline.set(token.ref, { ...reference, tokenStarts: new Set([token.start]) });
+    if (tokens.length > 0) {
+        let mentionByRefAndToken: Map<string, MentionRefV1> | null = null;
+        if (mentions.length > 0) {
+            mentionByRefAndToken = new Map<string, MentionRefV1>();
+            for (const entry of mentions) {
+                const key = `${entry.ref}\u0000${entry.token}`;
+                if (!mentionByRefAndToken.has(key)) mentionByRefAndToken.set(key, entry);
+            }
+        }
+        for (const token of tokens) {
+            const mention = mentionByRefAndToken?.get(`${token.ref}\u0000${input.text.slice(token.start, token.end)}`);
+            const reference = mention ? projectMessageMentionReference(mention, token.label) : attachmentReferences.get(token.ref);
+            if (reference) {
+                const previous = inline.get(token.ref);
+                if (previous) previous.tokenStarts.add(token.start);
+                else inline.set(token.ref, { ...reference, tokenStarts: new Set([token.start]) });
+            }
         }
     }
 
@@ -337,13 +357,13 @@ export function useMessageStructuredReferences(
     return React.useMemo(() => {
         if (!enabled) return NO_PROJECTION;
         const projectionInput = { meta, text, ownSessionId, nicknameTargets };
-        const previous = message && nicknameTargets?.size ? messageProjections.get(message) : undefined;
+        const previous = message ? messageProjections.get(message) : undefined;
         if (previous && previous.input.meta === meta && previous.input.text === text
             && previous.input.ownSessionId === ownSessionId && previous.input.nicknameTargets === nicknameTargets) {
             return previous.projection;
         }
         const projection = resolveMessageStructuredReferences(projectionInput);
-        if (message && nicknameTargets?.size) messageProjections.set(message, { input: projectionInput, projection });
+        if (message) messageProjections.set(message, { input: projectionInput, projection });
         return projection;
     }, [enabled, message, meta, text, ownSessionId, nicknameTargets]);
 }

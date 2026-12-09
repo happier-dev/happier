@@ -41,12 +41,28 @@ const excludedNodes = new Set([
     'HTMLBlock', 'HTMLTag', 'Escape',
 ]);
 
+const nicknamePatternCache = new WeakMap<
+    ReadonlyMap<string, InlineSessionReferenceTarget>,
+    Readonly<{ keys: readonly string[]; pattern: RegExp }>
+>();
+
+function getNicknameMatchPattern(targets: ReadonlyMap<string, InlineSessionReferenceTarget>): RegExp {
+    const cached = nicknamePatternCache.get(targets);
+    if (cached && cached.keys.length === targets.size && cached.keys.every(key => targets.has(key))) {
+        cached.pattern.lastIndex = 0;
+        return cached.pattern;
+    }
+    const keys = [...targets.keys()].sort((left, right) => right.length - left.length);
+    const alternatives = keys.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+    const pattern = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}_])(?:${alternatives})(?![\\p{L}\\p{N}\\p{M}_])`, 'gu');
+    nicknamePatternCache.set(targets, { keys, pattern });
+    return pattern;
+}
+
 /** The generated references bind to this message's display source only. */
 export function projectMessageNicknameReferences(text: string, targets: ReadonlyMap<string, InlineSessionReferenceTarget>) {
     if (targets.size === 0) return [];
-    const alternatives = [...targets.keys()].sort((left, right) => right.length - left.length)
-        .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-    const pattern = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}_])(?:${alternatives})(?![\\p{L}\\p{N}\\p{M}_])`, 'gu');
+    const pattern = getNicknameMatchPattern(targets);
     const matches = Array.from(text.matchAll(pattern));
     if (matches.length === 0) return [];
 

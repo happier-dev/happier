@@ -13,15 +13,26 @@ import { buildToolFileDiffLines, projectToolDiffLines } from './toolDiffDisplayT
 
 
 function truncateLines(text: string, maxLines: number): string {
-    const lines = text.replace(/\r\n/g, '\n').split('\n');
-    if (lines.length <= maxLines) return text;
-    return lines.slice(0, maxLines).join('\n');
+    if (maxLines <= 0) return '';
+    let newlineCount = 0;
+    let pos = -1;
+    while (newlineCount < maxLines) {
+        pos = text.indexOf('\n', pos + 1);
+        if (pos === -1) return text;
+        newlineCount += 1;
+    }
+    const cut = pos > 0 && text.charCodeAt(pos - 1) === 13 ? pos - 1 : pos;
+    const prefix = text.slice(0, cut);
+    return prefix.includes('\r\n') ? prefix.replace(/\r\n/g, '\n') : prefix;
 }
 
 function truncateOneLine(text: string, maxChars: number): string {
-    const oneLine = text.replace(/\r\n/g, '\n').split('\n')[0] ?? '';
-    if (oneLine.length <= maxChars) return oneLine;
-    return `${oneLine.slice(0, maxChars - 1)}…`;
+    const newlineIndex = text.indexOf('\n');
+    const end = newlineIndex === -1
+        ? text.length
+        : (newlineIndex > 0 && text.charCodeAt(newlineIndex - 1) === 13 ? newlineIndex - 1 : newlineIndex);
+    if (end <= maxChars) return newlineIndex === -1 ? text : text.slice(0, end);
+    return `${text.slice(0, maxChars - 1)}…`;
 }
 
 function readWriteInput(input: unknown) {
@@ -41,7 +52,7 @@ export const projectWriteDisplayText: ToolDisplayTextProjector = (tool) => proje
 export const WriteView = React.memo<ToolViewProps>(({ tool, detailLevel, sessionId, serverId, messageId }) => {
     const find = useToolFindState(messageId);
     const showLineNumbersInToolViews = useSetting('showLineNumbersInToolViews');
-    const { contents, filePath } = readWriteInput(tool.input);
+    const { contents, filePath } = React.useMemo(() => readWriteInput(tool.input), [tool.input]);
     if (detailLevel === 'title' && !find.active) {
         return (
             <ToolSectionView>

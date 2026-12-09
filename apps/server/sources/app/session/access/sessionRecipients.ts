@@ -176,14 +176,27 @@ async function resolveCurrentSessionRecipientsInTx(
     groupGrants.push(...projected.groupGrants.map(grant => ({ sessionId: grant.sessionId, teamGroupId: grant.teamGroupId, effectiveAt: grant.effectiveAt! })));
   };
 
+  const knownBySessionId = params.sessions && params.sessions.length > 0
+    ? new Map(params.sessions.map((session) => [session.id, session] as const))
+    : null;
+
   // Relation predicates and Prisma offset share the portable bind budget.
   for (const sessionIdChunk of portableQueryChunks({
     values: sessionIds,
     bindingsPerValue: 1,
     fixedBindings: 5,
   })) {
-    const known = params.sessions?.filter(session => sessionIdChunk.includes(session.id)) ?? [];
-    const unread = sessionIdChunk.filter(sessionId => !known.some(session => session.id === sessionId));
+    const known: CurrentSessionRecipientSessionRow[] = [];
+    const unread: string[] = [];
+    if (knownBySessionId) {
+      for (const sessionId of sessionIdChunk) {
+        const existing = knownBySessionId.get(sessionId);
+        if (existing) known.push(existing);
+        else unread.push(sessionId);
+      }
+    } else {
+      unread.push(...sessionIdChunk);
+    }
     const shareableSessionIds: string[] = [];
 
     let usedPostgresRawChunk = false;

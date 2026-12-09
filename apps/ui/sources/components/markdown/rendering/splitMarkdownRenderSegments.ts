@@ -67,7 +67,7 @@ function isSpecialSource(source: LocatedMarkdownBlockSource, imagesEnabled = fal
     if (source.incompleteKind) return true;
     return source.blockType === 'FencedCode'
         || source.blockType === 'Table' || source.source.trimStart().startsWith('<options>')
-        || source.source.split('\n').some((line) => readMarkdownOption(line) !== null);
+        || (source.source.includes('<option>') && source.source.split('\n').some((line) => readMarkdownOption(line) !== null));
 }
 
 function withReferenceDefinitions(markdown: string, definitions: string): string {

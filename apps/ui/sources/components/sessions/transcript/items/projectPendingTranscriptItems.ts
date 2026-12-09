@@ -56,6 +56,19 @@ export function projectPendingTranscriptItems<T extends ChatListItem | WorkflowT
     discardedMessages?: readonly DiscardedPendingMessage[] | null;
     pendingUserActionRequests?: readonly PendingPermissionRequest[] | null;
 }>): Array<T | PendingQueueItem | Extract<ChatListItem, { kind: 'pending-user-action' }>> {
+    const hasPendingOrDiscarded = params.pendingMessages.length > 0 || (params.discardedMessages?.length ?? 0) > 0;
+    if (!hasPendingOrDiscarded) {
+        const pendingUserActions = buildPendingUserActionItems(
+            params.pendingUserActionRequests,
+            params.messageIdsOldestFirst,
+            params.messagesById,
+        );
+        if (pendingUserActions.length === 0) {
+            return params.items as Array<T | PendingQueueItem | Extract<ChatListItem, { kind: 'pending-user-action' }>>;
+        }
+        return [...params.items, ...pendingUserActions];
+    }
+
     const crossover = resolvePendingTranscriptCrossover({
         committedLocalIds: collectCommittedTranscriptLocalIds(params.messageIdsOldestFirst, params.messagesById),
         pendingMessages: params.pendingMessages,
@@ -65,16 +78,21 @@ export function projectPendingTranscriptItems<T extends ChatListItem | WorkflowT
         && !isPendingTranscriptMessageHiddenByCrossover(message, crossover));
     const discarded = (params.discardedMessages ?? []).filter((message) => !isPendingTranscriptMessageHiddenByCrossover(message, crossover));
 
-    const items: Array<T | PendingQueueItem | Extract<ChatListItem, { kind: 'pending-user-action' }>> = [];
-    for (const item of params.items) {
-        const messageId = item.kind === 'message' ? item.messageId : item.kind === 'turn' ? item.turn.userMessageId : null;
-        const message = messageId ? params.messagesById[messageId] : null;
-        if (!message || !isCommittedTranscriptMessageHiddenByCrossover(message, crossover)) {
-            items.push(item);
-            continue;
-        }
-        if (item.kind === 'turn' && item.turn.content.length > 0) {
-            items.push({ ...item, turn: { ...item.turn, userMessageId: null } });
+    let items: Array<T | PendingQueueItem | Extract<ChatListItem, { kind: 'pending-user-action' }>>;
+    if (crossover.pendingOwnedLocalIds.size === 0) {
+        items = [...params.items];
+    } else {
+        items = [];
+        for (const item of params.items) {
+            const messageId = item.kind === 'message' ? item.messageId : item.kind === 'turn' ? item.turn.userMessageId : null;
+            const message = messageId ? params.messagesById[messageId] : null;
+            if (!message || !isCommittedTranscriptMessageHiddenByCrossover(message, crossover)) {
+                items.push(item);
+                continue;
+            }
+            if (item.kind === 'turn' && item.turn.content.length > 0) {
+                items.push({ ...item, turn: { ...item.turn, userMessageId: null } });
+            }
         }
     }
     if (pending.length > 0 || discarded.length > 0) {

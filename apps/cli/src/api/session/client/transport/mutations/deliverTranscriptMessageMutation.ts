@@ -9,6 +9,7 @@ import {
     SessionTranscriptObservationAckV1Schema,
     SessionTranscriptObservationBatchAckV1Schema,
     SessionTranscriptObservationProvenanceV1Schema,
+    type SessionTranscriptObservationAckV1,
 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { MessageAckResponseSchema } from '@happier-dev/protocol/updates';
 import type { SessionFollowTerminalAckFactsV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
@@ -72,26 +73,33 @@ function buildTranscriptObservationPayload(mutation: TranscriptMessageAppendMuta
     };
 }
 
-function readTranscriptObservationAck(raw: unknown, localId: string): TranscriptSocketDeliveryResult {
-    const parsed = SessionTranscriptObservationAckV1Schema.safeParse(raw);
-    if (!parsed.success) return { status: 'failed' };
-    if (parsed.data.ok !== true) {
-        return parsed.data.error === 'invalid_observation'
+function projectValidatedTranscriptObservationAck(
+    ack: SessionTranscriptObservationAckV1,
+    localId: string,
+): TranscriptSocketDeliveryResult {
+    if (ack.ok !== true) {
+        return ack.error === 'invalid_observation'
             ? { status: 'invalid' }
             : { status: 'failed' };
     }
-    if (parsed.data.localId !== localId) return { status: 'failed' };
+    if (ack.localId !== localId) return { status: 'failed' };
     return {
         status: 'delivered',
         ack: {
-            id: parsed.data.id,
-            seq: parsed.data.seq,
-            localId: parsed.data.localId,
-            didWrite: parsed.data.didWrite,
-            ...(typeof parsed.data.didUpdate === 'boolean' ? { didUpdate: parsed.data.didUpdate } : {}),
-            ...(parsed.data.followRoutes ? { followRoutes: parsed.data.followRoutes } : {}),
+            id: ack.id,
+            seq: ack.seq,
+            localId: ack.localId,
+            didWrite: ack.didWrite,
+            ...(typeof ack.didUpdate === 'boolean' ? { didUpdate: ack.didUpdate } : {}),
+            ...(ack.followRoutes ? { followRoutes: ack.followRoutes } : {}),
         },
     };
+}
+
+function readTranscriptObservationAck(raw: unknown, localId: string): TranscriptSocketDeliveryResult {
+    const parsed = SessionTranscriptObservationAckV1Schema.safeParse(raw);
+    if (!parsed.success) return { status: 'failed' };
+    return projectValidatedTranscriptObservationAck(parsed.data, localId);
 }
 
 /**
@@ -243,12 +251,20 @@ export async function deliverTranscriptMessageMutationBatch(params: Readonly<{
     /** Called once with the number of leading members about to be sent. */
     onSend?: (count: number) => void;
 }>): Promise<Readonly<{ sent: number; results: readonly TranscriptMessageMutationDeliveryResult[] }> | null> {
+    if (params.mutations.length < 2) return null;
     const mode = params.connectionContract?.transcriptTransport.mode;
     if (mode !== 'session_transcript_observation_v1' && mode !== 'session_transcript_observation_v2') return null;
     const socket = params.socket;
     if (!socket || socket.connected !== true || typeof socket.emitWithAck !== 'function') return null;
     const version = mode === 'session_transcript_observation_v2' ? 2 : 1;
-    const sessionId = params.mutations[0]?.sessionId;
+    const first = params.mutations[0];
+    const second = params.mutations[1];
+    const sessionId = first?.sessionId;
+    if (!sessionId
+        || second?.sessionId !== sessionId
+        || (version !== 2 && (first.toolOutputPart !== undefined || second.toolOutputPart !== undefined))) {
+        return null;
+    }
     const members: TranscriptMessageAppendMutationV1[] = [];
     const observations: unknown[] = [];
     let encodedBytes = Buffer.byteLength(JSON.stringify([SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1,
@@ -289,6 +305,6 @@ export async function deliverTranscriptMessageMutationBatch(params: Readonly<{
             invalid ? { status: 'invalid' } : { status: 'failed' })] };
     }
     const results = parsed.data.acks.map((ack, index) =>
-        toTranscriptMessageMutationDeliveryResult(readTranscriptObservationAck(ack, members[index]!.localId)));
+        toTranscriptMessageMutationDeliveryResult(projectValidatedTranscriptObservationAck(ack, members[index]!.localId)));
     return { sent: members.length, results };
 }

@@ -38,9 +38,17 @@ function extractReadContent(result: unknown): { content: string; numLines?: numb
 }
 
 function truncateLines(text: string, maxLines: number): { text: string; truncated: boolean } {
-    const lines = text.replace(/\r\n/g, '\n').split('\n');
-    if (lines.length <= maxLines) return { text, truncated: false };
-    return { text: lines.slice(0, maxLines).join('\n'), truncated: true };
+    if (maxLines <= 0) return { text: '', truncated: text.length > 0 };
+    let newlineCount = 0;
+    let pos = -1;
+    while (newlineCount < maxLines) {
+        pos = text.indexOf('\n', pos + 1);
+        if (pos === -1) return { text, truncated: false };
+        newlineCount += 1;
+    }
+    const cut = pos > 0 && text.charCodeAt(pos - 1) === 13 ? pos - 1 : pos;
+    const prefix = text.slice(0, cut);
+    return { text: prefix.includes('\r\n') ? prefix.replace(/\r\n/g, '\n') : prefix, truncated: true };
 }
 
 export const projectReadDisplayText: ToolDisplayTextProjector = (tool) => tool.state === 'completed'
@@ -48,8 +56,11 @@ export const projectReadDisplayText: ToolDisplayTextProjector = (tool) => tool.s
 
 export const ReadView = React.memo<ToolViewProps>(({ tool, detailLevel, messageId }) => {
     const find = useToolFindState(messageId);
+    const extracted = React.useMemo(
+        () => (tool.state === 'completed' ? extractReadContent(tool.result) : null),
+        [tool.result, tool.state],
+    );
     if (tool.state !== 'completed') return null;
-    const extracted = extractReadContent(tool.result);
     if (!extracted) {
         return (
             <ToolSectionView>

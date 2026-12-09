@@ -80,20 +80,97 @@ export function resolveTranscriptRenderWindowProjection<TItem extends RenderWind
         resolveMessageIds: params.resolveMessageIds,
         windowState: params.targetWindowState,
     });
-    const canonicalWindowedItems = [
-        ...(targetWindow.gaps.older ? [params.createWindowGapItem(targetWindow.gaps.older)] : []),
-        ...targetWindow.items,
-        ...(targetWindow.gaps.newer ? [params.createWindowGapItem(targetWindow.gaps.newer)] : []),
-    ];
+    const hasGaps = targetWindow.gaps.older !== null || targetWindow.gaps.newer !== null;
+    const isUnmodifiedFullList = !hasGaps && targetWindow.items === params.items;
+    const canonicalWindowedItems = isUnmodifiedFullList
+        ? params.items
+        : [
+            ...(targetWindow.gaps.older ? [params.createWindowGapItem(targetWindow.gaps.older)] : []),
+            ...targetWindow.items,
+            ...(targetWindow.gaps.newer ? [params.createWindowGapItem(targetWindow.gaps.newer)] : []),
+        ];
     const displayItems = orientTranscriptListItems(canonicalWindowedItems, params.listOrientation);
     const liveTailAnchor = params.resolveLiveTailAnchor?.(canonicalWindowedItems) ?? null;
 
     // Legend owns one chronological recycler data projection: the rendered list IS the
     // display projection (the FlashList-era hot/cold carve is gone).
     const listData = displayItems;
+    const outsideDataFallbackIndex = listData.length <= 0
+        ? null
+        : params.listOrientation === 'inverted'
+            ? 0
+            : listData.length - 1;
+
+    if (isUnmodifiedFullList) {
+        const count = params.items.length;
+        const isInverted = params.listOrientation === 'inverted' && count > 1;
+        let lazySourceIndexById: Map<string, number> | null = null;
+        let lazyRenderedIndexById: Map<string, number> | null = null;
+        const ensureIdIndices = () => {
+            if (!lazySourceIndexById) {
+                lazySourceIndexById = buildSourceIndexById(params.items);
+                lazyRenderedIndexById = isInverted
+                    ? buildSourceIndexById(listData)
+                    : lazySourceIndexById;
+            }
+        };
+        const mapFullIndex = (index: number): number | null => {
+            if (!Number.isInteger(index) || index < 0 || index >= count) return null;
+            return isInverted ? count - 1 - index : index;
+        };
+        const resolveRendererTargetForItemId = (itemId: string): TranscriptRendererDataTarget | null => {
+            ensureIdIndices();
+            if (!lazySourceIndexById!.has(itemId)) return null;
+            const renderedIndex = lazyRenderedIndexById!.get(itemId);
+            if (renderedIndex !== undefined) {
+                return { kind: 'data', index: renderedIndex, itemId };
+            }
+            const sourceItem = params.items[lazySourceIndexById!.get(itemId)!]!;
+            const rawTargetSeq = params.resolveSeq ? params.resolveSeq(sourceItem) : sourceItem.seq;
+            const targetSeq = typeof rawTargetSeq === 'number' && Number.isFinite(rawTargetSeq) && rawTargetSeq >= 0
+                ? Math.trunc(rawTargetSeq)
+                : null;
+            return {
+                kind: 'outside-data',
+                fallbackIndex: outsideDataFallbackIndex,
+                itemId,
+                reason: 'projection-window',
+                targetSeq,
+            };
+        };
+
+        return {
+            canonicalWindowedItems,
+            displayItems,
+            indexMap: {
+                displayIndexToSourceIndex: mapFullIndex,
+                renderedToDisplayIndex: (renderedIndex) => (
+                    Number.isInteger(renderedIndex) && renderedIndex >= 0 && renderedIndex < count ? renderedIndex : null
+                ),
+                renderedToSourceIndex: mapFullIndex,
+                renderedToWindowContentIndex: mapFullIndex,
+                resolveRendererTargetForDisplayIndex: (displayIndex) => {
+                    const normalized = Number.isInteger(displayIndex) ? displayIndex : -1;
+                    const item = normalized >= 0 ? displayItems[normalized] : undefined;
+                    if (!item) return null;
+                    if (!lazySourceIndexById) {
+                        return { kind: 'data', index: normalized, itemId: item.id };
+                    }
+                    return resolveRendererTargetForItemId(item.id);
+                },
+                resolveRendererTargetForItemId,
+                sourceIndexToDisplayIndex: mapFullIndex,
+                sourceIndexToRenderedIndex: mapFullIndex,
+                windowContentItemCount: count,
+            },
+            listData,
+            liveTailAnchor,
+            targetWindow,
+        };
+    }
+
     const sourceIndexById = buildSourceIndexById(params.items);
     const displaySourceIndices = displayItems.map((item) => sourceIndexById.get(item.id) ?? null);
-    const renderedSourceIndices = listData.map((item) => sourceIndexById.get(item.id) ?? null);
     const windowContentIndexById = new Map<string, number>();
     targetWindow.items.forEach((item, index) => {
         if (!windowContentIndexById.has(item.id)) windowContentIndexById.set(item.id, index);
@@ -105,31 +182,16 @@ export function resolveTranscriptRenderWindowProjection<TItem extends RenderWind
             sourceToDisplayIndex.set(sourceIndex, displayIndex);
         }
     });
-    const sourceToRenderedIndex = new Map<number, number>();
-    renderedSourceIndices.forEach((sourceIndex, renderedIndex) => {
-        if (sourceIndex !== null && !sourceToRenderedIndex.has(sourceIndex)) {
-            sourceToRenderedIndex.set(sourceIndex, renderedIndex);
-        }
-    });
     const renderedIndexById = new Map<string, number>();
     listData.forEach((item, renderedIndex) => {
         if (!renderedIndexById.has(item.id)) renderedIndexById.set(item.id, renderedIndex);
     });
-    const sourceItemById = new Map<string, TItem>();
-    for (const item of params.items) {
-        if (!sourceItemById.has(item.id)) sourceItemById.set(item.id, item);
-    }
-    const displayItemIds = new Set(displayItems.map((item) => item.id));
-    const outsideDataFallbackIndex = listData.length <= 0
-        ? null
-        : params.listOrientation === 'inverted'
-            ? 0
-            : listData.length - 1;
     const resolveRendererTargetForItemId = (itemId: string): TranscriptRendererDataTarget | null => {
-        const sourceItem = sourceItemById.get(itemId);
+        const sourceIndex = sourceIndexById.get(itemId);
         // Synthetic projection rows own geometry only. They are never eligible
         // as restore, anchor, or navigation targets.
-        if (!sourceItem) return null;
+        if (sourceIndex === undefined) return null;
+        const sourceItem = params.items[sourceIndex]!;
         const renderedIndex = renderedIndexById.get(itemId);
         if (renderedIndex !== undefined) {
             return { kind: 'data', index: renderedIndex, itemId };
@@ -142,7 +204,7 @@ export function resolveTranscriptRenderWindowProjection<TItem extends RenderWind
             kind: 'outside-data',
             fallbackIndex: outsideDataFallbackIndex,
             itemId,
-            reason: displayItemIds.has(itemId) ? 'renderer-edge' : 'projection-window',
+            reason: 'projection-window',
             targetSeq,
         };
     };
@@ -153,10 +215,10 @@ export function resolveTranscriptRenderWindowProjection<TItem extends RenderWind
         indexMap: {
             displayIndexToSourceIndex: (displayIndex) => readIndex(displaySourceIndices, displayIndex),
             renderedToDisplayIndex: (renderedIndex) => {
-                const sourceIndex = readIndex(renderedSourceIndices, renderedIndex);
+                const sourceIndex = readIndex(displaySourceIndices, renderedIndex);
                 return sourceIndex === null ? null : sourceToDisplayIndex.get(sourceIndex) ?? null;
             },
-            renderedToSourceIndex: (renderedIndex) => readIndex(renderedSourceIndices, renderedIndex),
+            renderedToSourceIndex: (renderedIndex) => readIndex(displaySourceIndices, renderedIndex),
             renderedToWindowContentIndex: (renderedIndex) => readIndex(renderedWindowContentIndices, renderedIndex),
             resolveRendererTargetForDisplayIndex: (displayIndex) => {
                 const normalized = Number.isInteger(displayIndex) ? displayIndex : -1;
@@ -165,7 +227,7 @@ export function resolveTranscriptRenderWindowProjection<TItem extends RenderWind
             },
             resolveRendererTargetForItemId,
             sourceIndexToDisplayIndex: (sourceIndex) => sourceToDisplayIndex.get(sourceIndex) ?? null,
-            sourceIndexToRenderedIndex: (sourceIndex) => sourceToRenderedIndex.get(sourceIndex) ?? null,
+            sourceIndexToRenderedIndex: (sourceIndex) => sourceToDisplayIndex.get(sourceIndex) ?? null,
             windowContentItemCount: targetWindow.items.length,
         },
         listData,

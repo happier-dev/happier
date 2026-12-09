@@ -623,17 +623,56 @@ export function resolveExternalShareableTranscriptTurnSettlementBlockedFromSeq(p
         return firstPageSeq;
     }
 
-    const isTerminalOwner = (row: SessionTurnStoredRow, seq: number): boolean => {
+    // Pre-index terminal turn anchors once in O(T) instead of re-parsing every turn per message (O(M * T)).
+    const terminalOwnedUserSeqs = new Set<number>();
+    const rawTerminalRanges: Array<{ start: number; end: number }> = [];
+    for (const row of params.turns) {
         const status = PrimaryTurnStatusV1Schema.safeParse(row.status);
-        if (!status.success || status.data === "in_progress" || status.data === "waiting") return false;
+        if (!status.success || status.data === "in_progress" || status.data === "waiting") continue;
         const anchors = parseStoredSessionTurnTranscriptAnchors(row.transcriptAnchorsJson);
-        if (!anchors) return false;
-        if (anchors.userMessageSeqs?.includes(seq)) return true;
+        if (!anchors) continue;
+        if (anchors.userMessageSeqs) {
+            for (const userSeq of anchors.userMessageSeqs) {
+                terminalOwnedUserSeqs.add(userSeq);
+            }
+        }
         const start = readServerSequence(anchors.startSeqInclusive);
         const end = readServerSequence(anchors.endSeqInclusive);
-        return start !== null && end !== null && seq >= start && seq <= end;
+        if (start !== null && end !== null && start <= end) {
+            rawTerminalRanges.push({ start, end });
+        }
+    }
+    const mergedTerminalRanges: Array<{ start: number; end: number }> = [];
+    if (rawTerminalRanges.length > 0) {
+        rawTerminalRanges.sort((left, right) => left.start - right.start || left.end - right.end);
+        for (const range of rawTerminalRanges) {
+            const last = mergedTerminalRanges[mergedTerminalRanges.length - 1];
+            if (!last || range.start > last.end + 1) {
+                mergedTerminalRanges.push({ start: range.start, end: range.end });
+            } else if (range.end > last.end) {
+                last.end = range.end;
+            }
+        }
+    }
+    const hasTerminalOwner = (seq: number): boolean => {
+        if (terminalOwnedUserSeqs.has(seq)) return true;
+        let low = 0;
+        let high = mergedTerminalRanges.length - 1;
+        while (low <= high) {
+            const mid = (low + high) >> 1;
+            const range = mergedTerminalRanges[mid]!;
+            if (seq < range.start) {
+                high = mid - 1;
+            } else if (seq > range.end) {
+                low = mid + 1;
+            } else {
+                return true;
+            }
+        }
+        return false;
     };
 
+    const storedAdmissionReceiptSchema = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema);
     for (const message of [...params.messages].sort((left, right) => {
         const leftSeq = readServerSequence(left.seq) ?? Number.MAX_SAFE_INTEGER;
         const rightSeq = readServerSequence(right.seq) ?? Number.MAX_SAFE_INTEGER;
@@ -641,9 +680,9 @@ export function resolveExternalShareableTranscriptTurnSettlementBlockedFromSeq(p
     })) {
         const seq = readServerSequence(message.seq);
         if (seq === null) continue;
-        if (!createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(message.inputAdmissionReceipt).success) continue;
+        if (!storedAdmissionReceiptSchema.safeParse(message.inputAdmissionReceipt).success) continue;
         if (readStoredSessionMessageDeliveryResolutionV1(message.deliveryResolution)?.kind === "manual_handled") continue;
-        if (params.turns.some((row) => isTerminalOwner(row, seq))) continue;
+        if (hasTerminalOwner(seq)) continue;
 
         // Even no current turn row is not proof of finality: this admission
         // can still be claimed by a future turn, so crossing it would

@@ -6,7 +6,15 @@ type OrderedListMarker = Readonly<{
 }>;
 
 const orderedListMarkerPattern = /^( {0,3})(\d+\.)(\s+)(.*)$/;
+const orderedListCandidatePattern = /(?:^|\n) {0,3}\d+\.[^\S\n]/;
 const openingCodeFencePattern = /^( {0,3})(`{3,}|~{3,})(.*)$/;
+const closingCodeFencePattern = /^( {0,3})(`{3,}|~{3,})[ \t]*$/;
+const leadingSpacesPattern = /^ */;
+const thematicBreakPattern = /^( {0,3})(?:-{3,}|\*{3,}|_{3,})\s*$/;
+const headingBoundaryPattern = /^( {0,3})#{1,6}\s+/;
+const fenceBoundaryPattern = /^( {0,3})(`{3,}|~{3,})/;
+const boldLineBoundaryPattern = /^(?:\*\*[^*\n].*\*\*|__[^_\n].*__)$/;
+const outlineBoldPattern = /^(?:\*\*[^*\n]+\*\*|__[^_\n]+__)$/;
 const MAX_OUTLINE_MARKER_CONTENT_LENGTH = 96;
 
 type CodeFenceMarker = Readonly<{
@@ -28,7 +36,7 @@ function parseOpeningCodeFence(line: string): CodeFenceMarker | null {
 }
 
 function isClosingCodeFence(line: string, openingFence: CodeFenceMarker): boolean {
-    const match = line.match(/^( {0,3})(`{3,}|~{3,})[ \t]*$/);
+    const match = line.match(closingCodeFencePattern);
     if (!match) return false;
 
     const fence = match[2] ?? '';
@@ -48,7 +56,7 @@ function parseOrderedListMarker(line: string): OrderedListMarker | null {
 }
 
 function readLeadingSpaceCount(line: string): number {
-    return line.match(/^ */)?.[0].length ?? 0;
+    return line.match(leadingSpacesPattern)?.[0].length ?? 0;
 }
 
 function isBlankLine(line: string): boolean {
@@ -56,18 +64,18 @@ function isBlankLine(line: string): boolean {
 }
 
 function isThematicBreak(line: string): boolean {
-    return /^( {0,3})(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line);
+    return thematicBreakPattern.test(line);
 }
 
 function isBlockBoundary(line: string): boolean {
     const trimmed = line.trim();
     if (!trimmed) return false;
-    if (/^( {0,3})#{1,6}\s+/.test(line)) return true;
-    if (/^( {0,3})(`{3,}|~{3,})/.test(line)) return true;
+    if (headingBoundaryPattern.test(line)) return true;
+    if (fenceBoundaryPattern.test(line)) return true;
     if (trimmed.startsWith('<options>')) return true;
     if (isThematicBreak(line)) return true;
 
-    return /^(?:\*\*[^*\n].*\*\*|__[^_\n].*__)$/.test(trimmed);
+    return boldLineBoundaryPattern.test(trimmed);
 }
 
 function isExpectedNextOrderedMarker(current: OrderedListMarker, next: OrderedListMarker): boolean {
@@ -117,7 +125,7 @@ function isOutlineStyleMarker(marker: OrderedListMarker): boolean {
     const content = marker.content.trim();
     if (!content) return true;
     if (content.endsWith(':')) return true;
-    if (/^(?:\*\*[^*\n]+\*\*|__[^_\n]+__)$/.test(content)) return true;
+    if (outlineBoldPattern.test(content)) return true;
 
     return content.length <= MAX_OUTLINE_MARKER_CONTENT_LENGTH;
 }
@@ -156,6 +164,9 @@ function indentLooseContinuationLine(line: string, continuationIndent: string): 
  * transcript renders the intended structure without changing unrelated prose.
  */
 export function normalizeLooseListContinuations(markdown: string): string {
+    if (markdown.length < 3 || !orderedListCandidatePattern.test(markdown)) {
+        return markdown;
+    }
     const lines = markdown.split('\n');
     let changed = false;
 
