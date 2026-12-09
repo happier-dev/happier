@@ -1057,12 +1057,11 @@ export function buildCurrentProcessSourceInvocation(
   args: string[],
   env: NodeJS.ProcessEnv = sessionProcessEnvironment(),
 ): HappyCliSubprocessInvocation | null {
-  if (typeof env.HAPPIER_CLI_SUBPROCESS_ENTRYPOINT === 'string' && env.HAPPIER_CLI_SUBPROCESS_ENTRYPOINT.trim().length > 0) {
-    return null;
-  }
-
   const sourceEntrypoint = resolveCurrentProcessSourceEntrypoint();
   if (!sourceEntrypoint) return null;
+
+  const explicitEntrypoint = readNonEmptyEnv('HAPPIER_CLI_SUBPROCESS_ENTRYPOINT', env);
+  if (explicitEntrypoint && resolve(explicitEntrypoint) !== resolve(sourceEntrypoint)) return null;
 
   const sourceTsconfigPath = resolveTsconfigPathForSourceEntrypoint(sourceEntrypoint);
 

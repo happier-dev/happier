@@ -47,7 +47,10 @@ function runSourceChild(params: Readonly<{
 }
 
 describe('spawnHappyCLI current-source subprocess invocation', () => {
-  it('resolves first-party source instead of an installed compiled copy without source exports', async () => {
+  it.each([
+    { source: 'implicit', selectEntrypoint: false },
+    { source: 'explicit', selectEntrypoint: true },
+  ])('resolves first-party imports when the running source entry is $source', async ({ selectEntrypoint }) => {
     await withTempDir('happier source dependency resolution ', async (root) => {
       const sourceEntrypoint = join(root, 'src', 'index.ts');
       const installedProtocol = join(root, 'node_modules', '@happier-dev', 'protocol');
@@ -67,7 +70,8 @@ describe('spawnHappyCLI current-source subprocess invocation', () => {
       writeFileSync(sourceEntrypoint,
         'import { parseOptionalBooleanEnv } from "@happier-dev/protocol/env/parseBooleanEnv"; process.stdout.write(String(parseOptionalBooleanEnv("1")));');
       envScope.patch({
-        HAPPIER_CLI_SUBPROCESS_ENTRYPOINT: undefined,
+        HAPPIER_CLI_SUBPROCESS_ENTRYPOINT: selectEntrypoint ? sourceEntrypoint : undefined,
+        HAPPIER_CLI_SUBPROCESS_PREFER_TSX: selectEntrypoint ? '1' : undefined,
         HAPPIER_CLI_SUBPROCESS_RUNTIME: 'node',
         HAPPIER_CLI_SUBPROCESS_RUNTIME_BACKED: undefined,
       });
