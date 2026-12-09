@@ -1,4 +1,7 @@
 import React from 'react';
+import { act } from 'react-test-renderer';
+import { AgentStateSchema } from '@happier-dev/session-core/state';
+import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import type {
   Message,
   ToolCall,
@@ -8,7 +11,9 @@ import { describe, expect, it } from 'vitest';
 
 import {
   createTestSessionTranscriptSource,
+  createSessionFixture,
   pressTestInstanceAsync,
+  renderScreen,
   renderWithSessionTranscriptSource,
 } from '@/dev/testkit';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
@@ -22,6 +27,11 @@ import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppR
 await initializeRealAppRuntimeForTests();
 const { ToolView } = await import('./ToolView');
 const { ToolTimelineRow } = await import('./ToolTimelineRow');
+const { PermissionPromptCard } = await import('../permissions/PermissionPromptCard');
+const { PermissionFooter } = await import('../permissions/PermissionFooter');
+const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+const { useSessionTranscriptSource } = await import('@/components/sessions/transcript/source/SessionTranscriptSourceContext');
+const { storage } = await import('@/sync/domains/state/storage');
 const { settingsDefaults } = await import('@/sync/domains/settings/settings');
 const { t } = await import('@/text');
 
@@ -83,7 +93,67 @@ async function renderCard(tool: ToolCall, messages: Message[]) {
   );
 }
 
+function ScriptPermissionRow({ sessionId, serverId }: { sessionId: string; serverId: string }) {
+  const source = useSessionTranscriptSource();
+  const messages = source.useMessagesById();
+  const message = Object.values(messages).find(message => message.kind === 'tool-call' && message.tool.name === 'Script');
+  if (message?.kind !== 'tool-call') return null;
+  return <ToolView tool={message.tool} metadata={null} messages={message.children}
+    sessionId={sessionId} serverId={serverId} messageId={message.id}
+    displaySettings={{ ...settingsDefaults, permissionPromptSurface: 'transcript', toolViewTapAction: 'expand' }} />;
+}
+
 describe('Script in the transcript shells', () => {
+  it('keeps one parent permission before hydration, after child arrival and while expanded', async () => {
+    const previous = storage.getState();
+    const serverId = 'script-permission-home';
+    const session = createSessionFixture({ id: 'script-permission-session', serverId, active: true,
+      agentState: AgentStateSchema.parse({ requests: {
+        'child-permission': { tool: 'Bash', arguments: { command: 'pwd' }, createdAt: 1, sidechainId: 'script-call' },
+        'unrelated-permission': { tool: 'Bash', arguments: { command: 'ls' }, createdAt: 2, sidechainId: 'another-call' },
+      } }),
+    });
+    const call: NormalizedMessage = {
+      id: 'script-message', localId: null, seq: 1, createdAt: 10, role: 'agent', isSidechain: false,
+      content: [{ type: 'tool-call', id: 'script-call', name: 'Script', input: { code: 'await tools.bash({ command: "pwd" });' },
+        description: null, uuid: 'script-message', parentUUID: null }],
+    };
+    storage.getState().applySessions([session]);
+    storage.getState().applyMessages(session.id, [call]);
+    storage.getState().applyMessagesLoaded(session.id);
+    const screen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId={session.id} serverId={serverId}>
+      <ScriptPermissionRow sessionId={session.id} serverId={serverId} />
+    </AppSessionTranscriptSourceProvider>);
+    const assertSingleParentPrompt = () => {
+      const prompts = screen.findAllByType(PermissionPromptCard);
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]!.props.request.id).toBe('child-permission');
+      expect(screen.findAllByType(PermissionFooter).map(node => node.props.permission.id)).toEqual(['child-permission']);
+      return prompts[0];
+    };
+    try {
+      const prompt = assertSingleParentPrompt();
+      expect(screen.findAllByTestId('script-view')).toHaveLength(0);
+      const child: NormalizedMessage = {
+        id: 'child-message', localId: null, seq: 2, createdAt: 11, role: 'agent', isSidechain: true, sidechainId: 'script-call',
+        content: [{ type: 'tool-call', id: 'child-permission', name: 'Bash', input: { command: 'pwd' },
+          description: null, uuid: 'child-message', parentUUID: null }],
+      };
+      await act(async () => { storage.getState().applyMessages(session.id, [child]); });
+      expect(assertSingleParentPrompt()).toBe(prompt);
+      expect(screen.getTextContent()).toContain(t('tools.script.toolCallsCount', { count: 1 }));
+      const header = screen.findAll(node => node.props.testID === 'tool-view-header-primary'
+        && typeof node.props.onPress === 'function')[0];
+      await pressTestInstanceAsync(header!);
+      expect(screen.findAllByTestId('script-view').length).toBeGreaterThan(0);
+      expect(screen.findByTestId('script-view-calls')).toBeTruthy();
+      expect(assertSingleParentPrompt()).toBe(prompt);
+    } finally {
+      await screen.unmount();
+      storage.setState(previous, true);
+    }
+  });
+
   it.each(['running', 'completed'] as const)(
     'counts native child calls in the collapsed header (%s)',
     async (state) => {
