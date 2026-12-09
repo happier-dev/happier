@@ -1,11 +1,15 @@
+import tweetnacl from 'tweetnacl';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, admitAgentStartV1,
+  DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1,
+  admitAgentStartV1, AutomationStoredWorkflowDefinitionV2Schema,
   AutomationTriggerIdSchema, AutomationSourceSelectorIdV1Schema, deriveAutomationOccurrenceKeyV1, PluginJsonValueV2Schema,
-  openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
+  openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
   type WorkflowDefinitionV1,
 } from '@happier-dev/protocol';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
@@ -34,6 +38,11 @@ import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/te
 import { resolvePreviewWorkflowForHost } from '@/deployments/previewWorkflowForHost';
 import { ScmHostingPullRequestLifecycleV1Schema } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
+import { automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { sealMachineSecretGrantBoxV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { getRandomBytes } from '@/api/encryption';
 
 const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
 const previousRunId = '1d4dd16c-d69b-4115-a3b0-e3c92f47f3bd';
@@ -119,6 +128,140 @@ function admissionHarness(prepareWorkspace: typeof prepareWorkflowAcceptedWorksp
 afterEach(() => vi.restoreAllMocks());
 
 describe('scoped workflow claim admission', () => {
+  it('starts the exact first Restricted Run with its scoped key and no Account key read', async () => {
+    const witness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'owner-currentness' };
+    const runDataKey = new Uint8Array(32).fill(5);
+    const scheduledFor = 1_800_000_000_000;
+    const triggerId = 'restricted-automation-schedule';
+    const scheduleEvidence = { v: 1 as const, kind: 'schedule' as const, scheduledFor };
+    const cause = AutomationRunCauseSchema.parse({
+      kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 1, occurredAt: scheduledFor,
+      evidence: { scheduledFor }, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: scheduleEvidence }),
+    });
+    const definition = AutomationStoredWorkflowDefinitionV2Schema.parse({
+      inlineDefinition: { version: 1, inputs: [{ name: 'scheduledFor', valueType: 'number', required: true }], defaults: {}, blocks: [
+        { kind: 'wait', id: 'approval', execution: {}, document: { text: 'Continue', references: [], attachments: [] } },
+      ] },
+      workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+    });
+    const scope = { homeId: 'home', accountId, machineId, installationId: 'installation',
+      managedId: 'allocation', runId, automationRunId: runId, automationId: 'automation-1',
+      templateVersion: 4, armingGrantId: 'f4961f70-6fb9-4eab-88dd-e69e934a9ed7' };
+    const seed = new Uint8Array(32).fill(13);
+    const recipient = await createXWingDraft11Recipient(seed);
+    const owner = tweetnacl.box.keyPair();
+    const recipientKeyEnvelopes = [{ recipientAccountId: accountId,
+      recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(owner.publicKey),
+      encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run',
+        suite: 'legacy', dataKey: runDataKey, recipientPublicKey: owner.publicKey, randomBytes: getRandomBytes })) }];
+    owner.secretKey.fill(0);
+    const sealedContent = await sealMachineSecretGrantBoxV1({ recipientXWingPublicKey: recipient.publicKey,
+      randomBytes: getRandomBytes, context: automationRunGrantXWingContextV1(scope),
+      plaintext: new TextEncoder().encode(JSON.stringify({ v: 1, accountId, runId, automationRunId: runId,
+        automationId: scope.automationId, templateVersion: scope.templateVersion, armingGrantId: scope.armingGrantId,
+        accountCurrentness: witness, definition, triggerEvidence: null, triggerDefinition: null,
+        resources: [], runDataKey: encodeBase64(runDataKey), recipientKeyEnvelopes,
+        launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3,
+          allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
+      })) });
+    recipient.secretKey.fill(0);
+    const grant = { v: 1 as const, ...scope, sealedContent, originProof: { v: 1, accountSignature: 'Home-verified' } };
+    const resolveAccountEncryption = vi.fn(async () => { throw new Error('restricted_account_key_read'); });
+    const summary = (state: 'claimed' | 'running', revision: number) => ({
+      sourceArtifactId: null, ownerAccountId: accountId, visibleTeamId: null, id: runId,
+      origin: { kind: 'automation', automationId: scope.automationId }, state,
+      attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null,
+      finishedAt: null, revision, machineId, workflowCustodyState: 'pending', originDeliveryAckRevision: null,
+      availability: { pause: true, resumeBoundary: false, restoreWorkspace: false, cancel: true,
+        inspectExecution: true, disabledReasons: [] }, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+    });
+    const execute = vi.fn(async (operation: Parameters<NonNullable<Parameters<typeof createProductionWorkflowRunCoordinator>[0]['storage']>['execute']>[0]) => {
+      if (operation.operation === 'initialize') {
+        expect(operation).toMatchObject({ runId, parentAttempt: 1, expectedRevision: 8,
+          accountCurrentness: witness, restrictedRunGrant: grant, rootLifecycle: 'running' });
+        const checkpoint = openWorkflowCheckpointStoredEnvelopeV1({ mode: 'e2ee', runDataKey,
+          binding: { v: 1, purpose: 'checkpoint', accountId, runId },
+          envelope: parseWorkflowStoredContentEnvelopeV1(operation.checkpointEnvelope) });
+        expect(checkpoint).toMatchObject({ kind: 'available', content: { nextSequence: '1' } });
+        return { initialization: 'created', run: summary('running', 9) };
+      }
+      if (operation.operation !== 'accepted-snapshot.resolve') throw new Error('unexpected_storage_operation');
+      expect(operation).toMatchObject({ runId, automationId: 'automation-1', expectedAttempt: 1,
+        expectedRevision: 7, definitionEnvelope: '{"t":"encrypted","c":"admitted-definition"}', restrictedRunGrant: grant });
+      const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'e2ee', runDataKey,
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+        envelope: parseWorkflowStoredContentEnvelopeV1(operation.acceptedEnvelope),
+      });
+      expect(opened).toMatchObject({ kind: 'available', content: {
+        definition: definition.inlineDefinition, source: { kind: 'automation', automationId: scope.automationId },
+        inputs: { scheduledFor },
+      } });
+      return { acceptedEnvelope: operation.acceptedEnvelope, disposition: 'created', run: summary('claimed', 8) };
+    });
+    const coordinate = createProductionWorkflowRunCoordinator({
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+      token: 'restricted-machine-token', accountId, machineId,
+      resolveAccountEncryption,
+      isAcceptedAuthorizationCurrent: async () => true,
+      execution: { ...execution(), credentials: { token: 'restricted-machine-token', encryption: null } },
+      resolveMaterializationHost: async ({ restrictedLaunchFacts }) => {
+        expect(restrictedLaunchFacts).toEqual({ policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+          workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 });
+        return {
+          effects: { resolveTargetAvailability: async () => true },
+          admitLeaf: async () => { throw new Error('test_has_no_agent_start_leaf'); },
+        };
+      },
+      prepareAcceptedWorkspaceTarget: async () => ({ ok: true,
+        workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+      }),
+      storage: { execute, observeChanges: () => ({ dispose: async () => {} }) },
+    });
+    const { createInstalledRestrictedWorkflowFirstStartWorker, runInstalledRestrictedWorkflowFirstStart } =
+      await import('./runInstalledRestrictedWorkflowFirstStart');
+    const loadInstallationXWingSeed = vi.fn(async () => seed.slice());
+    const readGrant = vi.fn(async () => grant);
+    const claimRun = vi.fn(async () => ({ protocol: 'v3' as const, accountCurrentness: witness,
+      run: { id: runId, automationId: scope.automationId, attempt: 1, revision: 7, recipeKind: 'workflow-v2' as const,
+        leaseExpiresAt: Date.now() + 30_000, triggerId, causeWorkDepth: 0, cause,
+        executionInputEnvelope: '{"t":"encrypted","c":"admitted-definition"}', resultDelivery: { kind: 'none' as const } },
+      automation: { id: scope.automationId, name: 'Restricted fixture', enabled: true },
+    }));
+    const start = { serverId: 'server-1', homeId: scope.homeId, accountId, machineId, installationId: scope.installationId,
+      managedEnrollment: { managedId: scope.managedId, requestId: runId },
+      leaseDurationMs: 30_000, readGrant, loadInstallationXWingSeed, claimRun, coordinate };
+    await expect(runInstalledRestrictedWorkflowFirstStart({ ...start,
+      readGrant: async () => ({ ...grant, runId: 'sibling-run' }),
+    })).resolves.toMatchObject({ state: 'failed', reason: 'content_unavailable' });
+    expect(claimRun).not.toHaveBeenCalled();
+    expect(loadInstallationXWingSeed).not.toHaveBeenCalled();
+    const result = vi.fn();
+    const error = vi.fn();
+    const worker = createInstalledRestrictedWorkflowFirstStartWorker({ ...start, canStart: () => true,
+      reportResult: result, reportError: error });
+    const queued = { id: 'dispatch', seq: 1, createdAt: 1,
+      body: { t: 'automation-run-updated' as const, runId, automationId: scope.automationId,
+        state: 'queued' as const, scheduledAt: 1, startedAt: null, finishedAt: null, updatedAt: 1,
+        machineId: null, attempt: 0, targetMachineId: machineId } };
+    await worker.catchUp();
+    worker.handleServerUpdate({ ...queued, body: { ...queued.body, runId: 'sibling-run' } });
+    worker.handleServerUpdate({ ...queued, body: { ...queued.body, targetMachineId: 'sibling-machine' } });
+    expect(claimRun).not.toHaveBeenCalled();
+    worker.handleServerUpdate(queued);
+    worker.handleServerUpdate(queued);
+    await vi.waitFor(() => expect(result).toHaveBeenCalledExactlyOnceWith({
+      state: 'restricted_started', run: expect.objectContaining({ id: runId, state: 'running', revision: 9 }),
+    }));
+    await worker.stop();
+    expect(error).not.toHaveBeenCalled();
+    expect(claimRun).toHaveBeenCalledExactlyOnceWith({ machineId, scope: 'workflow',
+      leaseDurationMs: 30_000, restrictedRunGrant: grant });
+    expect(readGrant).toHaveBeenCalledExactlyOnceWith({ serverId: 'server-1', homeId: scope.homeId,
+      accountId, machineId, installationId: scope.installationId, runId, automationRunId: runId });
+    expect(execute.mock.calls.map(([operation]) => operation.operation)).toEqual(['accepted-snapshot.resolve', 'initialize']);
+    expect(resolveAccountEncryption).not.toHaveBeenCalled();
+  });
+
   it.each(['before', 'after'] as const)('seals safe %s Action scalar values in the accepted snapshot', async phase => {
     const evidence = { actionId: 'scm.commit.create', requestId: 'original-action-request', phase,
       ...(phase === 'after' ? { status: 'failed' as const, errorCode: 'scm_commit_failed' } : {}) };

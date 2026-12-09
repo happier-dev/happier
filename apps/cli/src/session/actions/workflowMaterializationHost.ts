@@ -83,6 +83,27 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
   });
 }
 
+/** The first Restricted Run can derive host facts locally and use the controller's sealed policy. */
+export function createRestrictedWorkflowMaterializationHostV1(input: Readonly<{
+  serverId: string;
+  serverIdentityId?: string;
+  machineTransport: import('./cliActionDeps/types').MachineActionDirectTargetTransport;
+}>) {
+  const { machineTransport } = input;
+  return createPortableWorkflowMaterializationHostV1({
+    serverId: input.serverId, serverIdentityId: input.serverIdentityId,
+    isHomeEquivalent: id => id === input.serverId || id === input.serverIdentityId,
+    callMachineAction: ({ machineId, method, request, signal }) => {
+      if (machineId !== machineTransport.machineId) throw workflowMaterializationSourceUnavailable();
+      return machineTransport.invoke(method, request, signal ? { signal } : undefined);
+    },
+    readAuthorizedSession: async () => null,
+    readRoleSelection: async () => { throw workflowMaterializationSourceUnavailable(); },
+    readLaunchProfile: async () => null,
+    readWorkflowDefinition: async () => null,
+  });
+}
+
 type LaunchSettings = Pick<AccountSettings,
   'sessionAgentSpawnPolicyV1' | 'workDepthLimit' | 'sessionAgentStartAllowListsV1'>;
 

@@ -57,6 +57,7 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
 import { captureServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readInstallationIdentityIfExistsSync } from '../identity/store';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { projectDaemonRequesterWorkAttribution, type RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
 import { createWorkflowRunMachineTransport } from '../workflows/workflowMachineTransport';
@@ -351,6 +352,7 @@ export function createDaemonMachineBootstrapRuntime(
   const readMachineSkillHomeUrl = captureServerHttpBaseUrl();
   const automationAccountId = readAccountIdFromToken(params.credentials.token);
   const automationInstallationId = readInstallationIdentityIfExistsSync()?.installationId;
+  const restrictedMachineScope = readRestrictedMachineCredentialScope(params.credentials.token);
   const runnerBrokerReadinessApplication = createRunnerBrokerReadinessApplicationLifecycle({
     authorize: async (request, signal) => await params.api.authorizeRunnerBrokerReadiness(request, signal),
     checkLocalCurrentness: async (currentness, signal) => await providerBrokerApplication()
@@ -649,7 +651,7 @@ export function createDaemonMachineBootstrapRuntime(
       }
       const createWorkflowRecovery = params.createWorkflowRecoveryForMachine;
       let recoverWorkflowRuns: Promise<WorkflowRecovery> | undefined;
-      workflowRecovery = createWorkflowRecovery
+      workflowRecovery = createWorkflowRecovery && restrictedMachineScope === undefined
         ? async (trigger, signal, workflowRunId) => {
             if (params.isWorkflowFeatureEnabled?.() !== true) return;
             const recover = await (recoverWorkflowRuns ??= (async () => {
@@ -723,9 +725,68 @@ export function createDaemonMachineBootstrapRuntime(
       await params.transferRuntimeStatePublisher.attachApiMachine(connectedApiMachine);
     },
     startAutomationWorkerForMachine: async (runtimeMachineId) => {
-      const { startAutomationWorker } = await import('../automation/automationWorker');
       if (params.isShuttingDown()) return null;
       const automationApiMachine = connectedApiMachine;
+      if (restrictedMachineScope !== undefined) {
+        const scope = restrictedMachineScope;
+        const createCoordinator = params.createWorkflowRunCoordinatorForMachine;
+        const installation = readInstallationIdentityIfExistsSync();
+        if (!scope?.managedEnrollment || !automationApiMachine || !createCoordinator || !automationAccountId
+          || scope.machineId !== runtimeMachineId || installation?.installationId !== scope.installationId
+          || scope.homeId !== await params.resolveCurrentServerIdentityId?.()) return null;
+        const [
+          { createInstalledRestrictedWorkflowFirstStartWorker },
+          { readInstalledRestrictedRunGrant },
+          { readOrCreateInstallationXWingSeed },
+          { createAutomationClaimClient },
+          { resolveAutomationPollingConfig },
+        ] = await Promise.all([
+          import('../workflows/runInstalledRestrictedWorkflowFirstStart'),
+          import('../machineIdentity/machineRegistrationStore'),
+          import('../identity/store'),
+          import('../automation/automationClaimClient'),
+          import('../automation/automationScheduler'),
+        ]);
+        const isCurrent = () => !params.isShuttingDown() && connectedApiMachine === automationApiMachine
+          && configuration.activeServerId === automationHomeId;
+        const canStart = async () => {
+          if (!isCurrent()) return false;
+          if (params.getServerFeaturesSnapshot?.()?.status !== 'ready') await params.refreshServerFeaturesSnapshot?.();
+          return isCurrent() && params.isWorkflowFeatureEnabled?.() === true;
+        };
+        const worker = createInstalledRestrictedWorkflowFirstStartWorker({
+          serverId: automationHomeId, homeId: scope.homeId, accountId: automationAccountId,
+          machineId: scope.machineId, installationId: scope.installationId, managedEnrollment: scope.managedEnrollment,
+          leaseDurationMs: resolveAutomationPollingConfig(process.env).leaseDurationMs,
+          readGrant: readInstalledRestrictedRunGrant,
+          loadInstallationXWingSeed: () => readOrCreateInstallationXWingSeed(installation),
+          claimRun: createAutomationClaimClient({ token: params.credentials.token }).claimRun,
+          canStart,
+          coordinate: async claim => {
+            if (!await canStart()) throw new Error('restricted_run_placement_unavailable');
+            const coordinate = await createCoordinator({
+              machineId: runtimeMachineId,
+              machineAdmissionTransport: async () => { throw new Error('restricted_run_session_admission_unavailable'); },
+              machineActionDirectTargetTransport: {
+                machineId: runtimeMachineId,
+                invoke: (method, request, options) => automationApiMachine.invokeLocalMachineAction(method, request, options),
+              },
+            });
+            return await coordinate(claim);
+          },
+          reportResult: result => {
+            if (result.state !== 'restricted_started') logger.warnLocalFile('[Workflow] Restricted first Run did not initialize', {
+              runId: scope.managedEnrollment?.requestId, state: result.state,
+            });
+          },
+          reportError: () => logger.warnLocalFile('[Workflow] Restricted first Run transport failed', {
+            runId: scope.managedEnrollment?.requestId,
+          }),
+        });
+        params.onAutomationWorkerStarted?.(worker);
+        return worker;
+      }
+      const { startAutomationWorker } = await import('../automation/automationWorker');
       const requesterWorkAttributionV1 = automationApiMachine && automationAccountId && automationInstallationId
         ? Object.freeze({ serverId: automationHomeId, accountId: automationAccountId,
           machineId: runtimeMachineId, installationId: automationInstallationId }) : undefined;

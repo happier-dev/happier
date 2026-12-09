@@ -49,7 +49,7 @@ import { parseActionSurfaceKey } from '@happier-dev/protocol/actions/executor/ca
 import { isApiTokenGrantActionAllowedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { createWorkflowRequesterCustody } from './requesterCustody';
 import { createCredentialedTargetActionCurrentIntent } from '@/session/actions/approvals/credentialedTargetActionCurrentIntent';
-import { createCredentialedWorkflowMaterializationHostV1, projectWorkflowConversationRoleSelection } from '@/session/actions/workflowMaterializationHost';
+import { createCredentialedWorkflowMaterializationHostV1, createRestrictedWorkflowMaterializationHostV1, projectWorkflowConversationRoleSelection } from '@/session/actions/workflowMaterializationHost';
 import type { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
@@ -406,18 +406,27 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           return freezeWorkflowActionContractV1(contributed ? { ...spec, outputSchema: spec.outputSchema ?? {} } : spec);
         },
       });
+      const resolveRestrictedMaterializer = createRestrictedWorkflowMaterializationHostV1({
+        serverId, serverIdentityId: input.serverIdentityId,
+        machineTransport: input.machineActionDirectTargetTransport,
+      });
       const resolveMaterializationHost: NonNullable<Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveMaterializationHost']> = async (claim) => {
-        // The admitted origin supplies context. The claim's workspace still belongs to the executor.
-        const origin = claim.originSessionId ? await resolveWorkflowSessionConversation({
-          credentials: params.credentials, sessionId: claim.originSessionId,
-          ...(claim.signal ? { signal: claim.signal } : {}),
-        }) : null;
-        if (claim.originSessionId && !origin) {
-          throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
-        }
-        const materialization = await resolveMaterializer({ machineId: input.machineId, directory: claim.directory,
-          ...(origin ? { roleSelection: projectWorkflowConversationRoleSelection(origin, input.machineId) } : {}),
-          ...(claim.signal ? { signal: claim.signal } : {}) });
+        const target = { machineId: input.machineId, directory: claim.directory, signal: claim.signal };
+        const materialization = claim.restrictedLaunchFacts
+          ? { ...await resolveRestrictedMaterializer(target), agentStartPolicySnapshot: claim.restrictedLaunchFacts }
+          : await (async () => {
+            // The admitted origin supplies context. The claim's workspace still belongs to the executor.
+            const origin = claim.originSessionId ? await resolveWorkflowSessionConversation({
+              credentials: params.credentials, sessionId: claim.originSessionId,
+              ...(claim.signal ? { signal: claim.signal } : {}),
+            }) : null;
+            if (claim.originSessionId && !origin) {
+              throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
+            }
+            return resolveMaterializer({ ...target,
+              ...(origin ? { roleSelection: projectWorkflowConversationRoleSelection(origin, input.machineId) } : {}),
+            });
+          })();
         const current = materialization.agentStartPolicySnapshot;
         return { ...materialization, admitLeaf: async (leaf, facts) => admitAgentStartV1(current.policy,
           readWorkflowRunLeafStartRequestV1(leaf), {

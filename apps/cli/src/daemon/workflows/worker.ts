@@ -2,8 +2,9 @@ import type {
   AutomationAccountCurrentnessWitnessV1,
   AutomationRunCause,
 } from '@happier-dev/protocol';
-import type { AutomationV3WorkerWorkflowSnapshot } from '@happier-dev/protocol/automations/automationApiV3';
+import type { AutomationV3WorkerClaimRequest, AutomationV3WorkerWorkflowSnapshot } from '@happier-dev/protocol/automations/automationApiV3';
 import type { LiveWorkProducerV1 } from '../lifecycle/managedActivity';
+import type { RestrictedWorkflowFirstStart } from './restrictedWorkflowRunClaimPlaintext';
 
 /**
  * Origin-neutral claim seam shared by Automation and direct Workflow Runs.
@@ -23,6 +24,9 @@ export type WorkflowClaimForCoordination = Readonly<{
   /** Recorded boundary Resume, consumed atomically by this successful claim. */
   workflowResumeRequestedRevision?: number;
   accountCurrentness: AutomationAccountCurrentnessWitnessV1;
+  restrictedFirstStart?: RestrictedWorkflowFirstStart & Readonly<{
+    grant: NonNullable<AutomationV3WorkerClaimRequest['restrictedRunGrant']>;
+  }>;
   /** Automation origin carries sealed trigger context; direct origin carries an accepted snapshot. */
   definitionEnvelope?: string;
   /** Automation-owned live source and optional session scope, copied from the claim receipt. */

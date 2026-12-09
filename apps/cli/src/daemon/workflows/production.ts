@@ -20,6 +20,7 @@ import {
   type SessionOriginSourceKindV1,
 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
+import type { WorkflowMaterializationLaunchFacts } from '@/session/actions/workflowMaterializationHost';
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationRunPluginEventTriggerEvidenceV1Schema, matchesCauseEvidence } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
@@ -2047,6 +2048,7 @@ export type WorkflowTriggerAdmissionRefusal = Readonly<{
   admission: 'refused';
 }>;
 export type WorkflowClaimCoordinationResult = WorkflowCoordinatorResult | WorkflowTriggerAdmissionRefusal
+  | Readonly<{ state: 'restricted_started'; run: WorkflowRunSummaryV1 }>
   | Readonly<{ state: 'failed'; reason: 'waiting_for_keys'; preInitializationFailure: true }>;
 
 function refuseWorkflowTriggerAdmission(reason: string, blockId?: string): WorkflowTriggerAdmissionRefusal {
@@ -2097,6 +2099,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   execution: WorkflowProductionExecutionDeps;
   resolveMaterializationHost?: (input: Readonly<{
     runId: string; workDepth: number; directory: string; originSessionId?: string;
+    restrictedLaunchFacts?: WorkflowMaterializationLaunchFacts;
     machineDriveReach?: import('@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1').MachineReachV1;
     machineDriveReachCallerMachineId?: string;
     signal?: AbortSignal;
@@ -2145,16 +2148,81 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       ...(claim.storageSignal ? { signal: options.signal
         ? AbortSignal.any([claim.storageSignal, options.signal]) : claim.storageSignal } : {}),
     }) };
-    const accountEncryption = await params.resolveAccountEncryption(claim.signal);
+    const restricted = claim.restrictedFirstStart;
+    if (restricted && (claim.attempt !== 1 || restricted.runId !== claim.runId
+      || restricted.automationRunId !== claim.runId || restricted.automationId !== claim.automationId
+      || restricted.accountId !== params.accountId || !sameStrictJsonValue(restricted.accountCurrentness, claim.accountCurrentness)
+      || claim.scopeSessionId != null
+      || claim.definitionEnvelope === undefined || claim.workflowResumeRequestedRevision !== undefined
+      || claim.acceptedEnvelope !== undefined || claim.workflowSnapshot !== undefined)) {
+      return refuseWorkflowTriggerAdmission('content_unavailable');
+    }
+    const initializeFreshRoot = async ({ accepted, encryption, revision, destinations, startsRunning,
+      priorAlertConditionStates, grant }: Readonly<{
+        accepted: WorkflowAcceptedSnapshotV1;
+        encryption: WorkflowRunEncryptionV1;
+        revision: number;
+        destinations: ReturnType<typeof deriveWorkflowDestinationsV1>['leaves'];
+        startsRunning: boolean;
+        priorAlertConditionStates?: WorkflowProgressEnvelopeV1['alertConditionStates'];
+        grant?: NonNullable<WorkflowClaimForCoordination['restrictedFirstStart']>['grant'];
+      }>) => {
+      const rootRecordId = randomUUID();
+      const checkpoint = WorkflowCheckpointEnvelopeV1Schema.parse({
+        kind: 'happier.workflow-checkpoint.v1', rootRecordId, nextSequence: '1',
+        frontier: { nextBlockOrdinal: 0, paused: false },
+      });
+      const rootProgress = WorkflowProgressEnvelopeV1Schema.parse({
+        stepProgress: { completed: 0, skipped: 0, total: countWorkflowStepsV1(workflowDefinitionInvocationBlocksV1(accepted.authoredDefinition)), destinations },
+        kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
+        blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootRecordId,
+        ...(priorAlertConditionStates ? { alertConditionStates: priorAlertConditionStates } : {}),
+      });
+      const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+        ...sealMode(encryption), binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: claim.runId }, checkpoint,
+      }));
+      const publication = prepareWorkflowDestinationPublicationV1({
+        ...sealMode(encryption), accountId: params.accountId, runId: claim.runId, progress: rootProgress,
+      });
+      const rootEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        ...sealMode(encryption),
+        binding: { v: 1, purpose: 'invocation_progress', accountId: params.accountId, runId: claim.runId,
+          recordId: rootRecordId, sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+        progress: publication.progress,
+      }));
+      const initialized = asRecord(await storage.execute({ operation: 'initialize', runId: claim.runId,
+        parentAttempt: claim.attempt, accountCurrentness: encryption.witness,
+        expectedRevision: revision, checkpointEnvelope,
+        rootInvocation: { id: rootRecordId, contentEnvelope: rootEnvelope, destinationWrites: publication.destinationWrites },
+        ...(grant ? { restrictedRunGrant: grant } : {}),
+        ...(startsRunning ? { rootLifecycle: 'running' } : {}),
+      }, grant && claim.signal ? { signal: claim.signal } : undefined));
+      const run = WorkflowRunSummaryV1Schema.parse(initialized.run);
+      const root = initialized.initialization === 'created' && initialized.rootInvocation !== undefined
+        ? asRecord(initialized.rootInvocation) : undefined;
+      const createdRoot = root ? {
+        index: root.index,
+        progress: rootProgress.stepProgress?.destinations
+          ? { ...publication.progress, stepProgress: rootProgress.stepProgress }
+          : publication.progress,
+        parentRevision: run.revision,
+      } : undefined;
+      return { checkpoint, rootRecordId, run, createdRoot };
+    };
+    const accountEncryption = restricted ? undefined : await params.resolveAccountEncryption(claim.signal);
+    const accountWitness = restricted?.accountCurrentness ?? accountEncryption?.witness;
+    if (!accountWitness) return refuseWorkflowTriggerAdmission('content_unavailable');
+    const openAccountContent = (serialized: string, kind: Parameters<typeof openAutomationStoredContent>[0]['kind']) =>
+      accountEncryption ? openAutomationStoredContent({ serialized, kind, encryption: accountEncryption }) : null;
     // The claim owns this Run/attempt, not the Account-wide change cursor.
     // Unrelated publications can advance that cursor before we open content;
     // mode/key identity plus the storage and accepted-authority fences govern it.
-    if (!sameAutomationAccountContentIdentityV1(accountEncryption.witness, claim.accountCurrentness)) {
+    if (!sameAutomationAccountContentIdentityV1(accountWitness, claim.accountCurrentness)) {
       logger.debug('[WORKFLOW] Claim content identity unavailable before initialization', {
         runId: claim.runId, attempt: claim.attempt, stage: 'claim_content_identity', reason: 'content_unavailable',
-        claimVersion: claim.accountCurrentness.version, currentVersion: accountEncryption.witness.version,
-        modeMatches: accountEncryption.witness.mode === claim.accountCurrentness.mode,
-        contentKeyMatches: accountEncryption.witness.contentKeyFingerprint === claim.accountCurrentness.contentKeyFingerprint,
+        claimVersion: claim.accountCurrentness.version, currentVersion: accountWitness.version,
+        modeMatches: accountWitness.mode === claim.accountCurrentness.mode,
+        contentKeyMatches: accountWitness.contentKeyFingerprint === claim.accountCurrentness.contentKeyFingerprint,
       });
       return claim.definitionEnvelope === undefined
         ? { state: 'failed', reason: 'content_unavailable' }
@@ -2202,7 +2270,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       try { storedInput = JSON.parse(claim.definitionEnvelope); } catch { storedInput = null; }
       const frozen = createStoredReadSchema(AutomationRunExecutionInputV1Schema).safeParse(storedInput);
       let definitionContent: unknown;
-      if (frozen.success) {
+      if (restricted) {
+        definitionContent = restricted.definition;
+      } else if (frozen.success && accountEncryption) {
         if (!sameStrictJsonValue(frozen.data.origin, toAutomationRunExecutionInputV1Origin(claim.automationCause))) {
           return refuse('definition_payload', 'content_unavailable');
         }
@@ -2226,8 +2296,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         const { machineId: _machineId, ...workspace } = converted.project;
         definitionContent = { workspace, executionTarget: converted.executionTarget, inlineDefinition: converted.definition };
       } else {
-        definitionContent = openAutomationStoredContent({ serialized: claim.definitionEnvelope,
-          kind: 'automation_template_payload', encryption: accountEncryption });
+        definitionContent = openAccountContent(claim.definitionEnvelope, 'automation_template_payload');
       }
       // A frozen predecessor owns its exact source and has no mutable scope/ref.
       const scopeSessionId = frozen.success ? null : claim.scopeSessionId;
@@ -2235,6 +2304,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const sourceSessionId = claim.automationCause.kind === 'trigger' && claim.automationCause.triggerKind === 'sessionLifecycle'
         ? claim.automationCause.evidence.sourceSessionId : undefined;
       const originSessionId = sourceSessionId ?? scopeSessionId ?? undefined;
+      if (restricted && originSessionId) return refuse('claim', 'source_unavailable');
       const storedDefinition = AutomationStoredWorkflowDefinitionV2ReadSchema.safeParse(definitionContent);
       const target = readTriggerTargetV1({ workflowDefinitionId: frozen.success ? null : claim.workflowDefinitionId,
         scopeSessionId }, definitionContent);
@@ -2247,9 +2317,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ? { directory: '~' } : undefined
       );
       if (!claimWorkspace) return refuse('definition_payload', 'source_unavailable');
-      const evidenceContent = claim.automationEvidenceEnvelope == null ? null
-        : openAutomationStoredContent({ serialized: claim.automationEvidenceEnvelope,
-          kind: 'automation_trigger_evidence', encryption: accountEncryption });
+      const evidenceContent = restricted ? restricted.triggerEvidence
+        : claim.automationEvidenceEnvelope == null ? null
+          : openAccountContent(claim.automationEvidenceEnvelope, 'automation_trigger_evidence');
       const pluginEvent = claim.automationCause.kind === 'trigger' && claim.automationCause.triggerKind === 'pluginEvent'
         ? AutomationRunPluginEventTriggerEvidenceV1Schema.safeParse(evidenceContent) : undefined;
       const occurrence = pluginEvent?.success === false
@@ -2275,7 +2345,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }
       let source: WorkflowTriggerClaimSource | null;
       try {
-        if (storedDefinition.data.deploymentPreview) {
+        if (restricted) {
+          if (target.target.kind !== 'inline' || storedDefinition.data.deploymentPreview) return refuse('source', 'source_unavailable');
+          source = { kind: 'inline', definition: target.target.definition };
+        } else if (storedDefinition.data.deploymentPreview) {
           if (!params.resolveDeploymentPreviewWorkflow) return refuse('preview_source', 'source_unavailable');
           const payload = matchedOccurrence?.payload;
           const event = ScmHostingPullRequestLifecycleV1Schema.safeParse(isWorkflowJsonObject(payload) ? payload.pullRequest : undefined);
@@ -2295,11 +2368,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           }
           source = { kind: 'inline', definition: preview.definition };
         } else {
-          source = await resolveWorkflowTriggerClaimSource({
+          source = accountEncryption ? await resolveWorkflowTriggerClaimSource({
             target: target.target, credentials: params.execution.credentials, encryption: accountEncryption,
             ...(pluginEventOccurrence ? { event: pluginEventOccurrence.event } : {}),
             ...(claim.signal ? { signal: claim.signal } : {}),
-          });
+          }) : null;
         }
       } catch (error) {
         claim.signal?.throwIfAborted();
@@ -2315,9 +2388,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         evidence: evidenceContent, triggers: storedDefinition.data.deploymentTriggers });
       if (deploymentOccurrence.kind === 'refused') return refuse('deployment_occurrence', deploymentOccurrence.code);
       if (deploymentOccurrence.kind === 'skipped') return { state: 'skipped', reason: 'filtered', admission: 'refused' };
+      if (restricted && deploymentOccurrence.kind === 'available') return refuse('deployment_occurrence', 'source_unavailable');
       const prepareClaimWorkspace = async () => {
         let workspaceRefs: readonly import('@happier-dev/protocol').WorkspaceRefV1[] = [];
         if (claimWorkspace.workspaceRefId || claimWorkspace.sessionPlacement?.kind === 'in_place') {
+          if (restricted) return { ok: false, code: 'workspace_unavailable' } as const;
           try {
             workspaceRefs = await params.resolveCurrentWorkspaceRefs?.(claim.signal) ?? [];
           } catch {
@@ -2332,7 +2407,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           definition: source.definition,
           currentServerId: workspaceServerId,
           accountId: params.accountId,
-          restoreManagedWorkspaceSource: params.restoreManagedWorkspaceSource,
+          restoreManagedWorkspaceSource: restricted ? undefined : params.restoreManagedWorkspaceSource,
           signal: claim.signal,
           resolveWorkspaceRef: (workspaceRefId) => resolveWorkspaceRefById(workspaceRefs, workspaceRefId, workspaceServerId),
         });
@@ -2380,6 +2455,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         host = await params.resolveMaterializationHost({
           runId: claim.runId, workDepth: claim.causeWorkDepth,
           directory: workspace.workspaceTarget.project.directory,
+          ...(restricted ? { restrictedLaunchFacts: restricted.launchFacts } : {}),
           ...(originSessionId ? { originSessionId } : {}),
           ...(claim.signal ? { signal: claim.signal } : {}),
         });
@@ -2402,12 +2478,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ? projectWorkflowActionTriggerEventOccurrenceV1(actionEvidence)
         : pluginEventOccurrence;
       let triggerDefaultApprovalProfileId: string | null | undefined;
-      if (claim.triggerDefinitionEnvelope != null) {
-        const triggerDefContent = openAutomationStoredContent({
-          serialized: claim.triggerDefinitionEnvelope,
-          kind: 'automation_trigger_definition',
-          encryption: accountEncryption,
-        });
+      if (restricted?.triggerDefinition != null || claim.triggerDefinitionEnvelope != null) {
+        const triggerDefContent = restricted ? restricted.triggerDefinition
+          : claim.triggerDefinitionEnvelope == null ? null
+            : openAccountContent(claim.triggerDefinitionEnvelope, 'automation_trigger_definition');
         if (triggerDefContent && typeof triggerDefContent === 'object' && !Array.isArray(triggerDefContent)) {
           const rawProfileId = (triggerDefContent as Record<string, unknown>).defaultApprovalProfileId;
           if (rawProfileId === null) {
@@ -2500,7 +2574,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           || !leaf.sessionBindings?.targets.some((target) => target.address.sessionId === sourceSessionId);
       }) : undefined;
       if (selfTarget) return refuse('self_target', 'self_target', selfTarget.blockId);
-      if (diffFingerprint !== undefined && claim.lastSucceededRun) {
+      if (accountEncryption && diffFingerprint !== undefined && claim.lastSucceededRun) {
         // Use the previous Run's canonical key census. Checkpoints are bound to
         // their Run and cannot be opened with the new occurrence's key.
         let endFingerprint: string | undefined;
@@ -2524,23 +2598,28 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }
       const sourceArtifactId = 'definitionId' in created.snapshot.source ? created.snapshot.source.definitionId ?? null : null;
       const visibility = storedDefinition.data.visibleTeamId === undefined ? {} : { visibleTeamId: storedDefinition.data.visibleTeamId };
-      const census = accountEncryption.witness.mode === 'e2ee'
+      const census = accountEncryption?.witness.mode === 'e2ee'
         ? WorkflowRunRecipientCensusResponseV1Schema.parse(await storage.execute({ operation: 'run-key.census', runId: claim.runId, sourceArtifactId, ...visibility }, claim.signal ? { signal: claim.signal } : {}))
         : undefined;
-      const prepared = await prepareWorkflowRunDataKeyV1({ accountId: params.accountId, encryption: accountEncryption,
-        ...(census ? { census } : {}), randomBytes: getRandomBytes });
+      const prepared = restricted ? {
+        runCrypto: { mode: 'e2ee' as const, runDataKey: restricted.runDataKey },
+        recipientKeyEnvelopes: restricted.recipientKeyEnvelopes,
+      } : accountEncryption ? await prepareWorkflowRunDataKeyV1({ accountId: params.accountId, encryption: accountEncryption,
+        ...(census ? { census } : {}), randomBytes: getRandomBytes }) : null;
+      if (!prepared) return refuse('run_key', 'content_unavailable');
       const triggerCause = claim.automationCause;
       const approvedOperation = triggerCause.kind === 'trigger'
         ? readTriggerApprovedOperationForRun(storedDefinition.data.actionApprovals, triggerCause.triggerId, params.accountId)
         : undefined;
       if (approvedOperation) created = { ...created, snapshot: { ...created.snapshot, approvedOperation } };
       const { acceptedEnvelope: candidate, displayEnvelope, hasCleanup } = sealWorkflowRunAcceptedEnvelopesV1({
-        ...sealMode({ witness: accountEncryption.witness, runCrypto: prepared.runCrypto }),
+        ...sealMode({ witness: accountWitness, runCrypto: prepared.runCrypto }),
         accountId: params.accountId, runId: claim.runId, acceptedSnapshot: created.snapshot,
       });
       const resolution = asRecord(await storage.execute({
         operation: 'accepted-snapshot.resolve',
-        accountCurrentness: accountEncryption.witness,
+        ...(restricted ? { restrictedRunGrant: restricted.grant } : {}),
+        accountCurrentness: accountWitness,
         runId: claim.runId,
         automationId: claim.automationId,
         expectedAttempt: claim.attempt,
@@ -2556,6 +2635,28 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ...(census ? { visibleTeamId: census.visibleTeamId } : visibility),
       }, { ...(claim.signal ? { signal: claim.signal } : {}) }));
       if (typeof resolution.acceptedEnvelope !== 'string') throw new Error('workflow_storage_response_invalid');
+      if (restricted) {
+        if (resolution.acceptedEnvelope !== candidate
+          || (resolution.disposition !== 'created' && resolution.disposition !== 'existing')) {
+          return refuse('accepted_snapshot', 'content_unavailable');
+        }
+        const exact = WorkflowRunSummaryV1Schema.parse(resolution.run);
+        if (exact.id !== claim.runId || exact.ownerAccountId !== params.accountId || exact.machineId !== params.machineId
+          || exact.state !== 'claimed' || exact.revision !== claim.expectedRevision + 1) {
+          return refuse('accepted_snapshot', 'content_unavailable');
+        }
+        const accepted = created.snapshot;
+        const destinations = deriveWorkflowDestinationsV1({ definition: accepted.authoredDefinition, children: accepted.frozenChildren,
+          materializedLeaves: accepted.materializedLeaves, originSessionId: accepted.origin?.originSessionId }).leaves;
+        const initialized = await initializeFreshRoot({ accepted, revision: exact.revision, destinations, startsRunning: true,
+          encryption: { witness: accountWitness, runCrypto: prepared.runCrypto }, grant: restricted.grant });
+        const started = initialized.run;
+        if (started.id !== exact.id || started.ownerAccountId !== exact.ownerAccountId || started.machineId !== exact.machineId
+          || started.state !== 'running' || started.revision !== exact.revision + 1) {
+          return refuse('initialize', 'content_unavailable');
+        }
+        return { state: 'restricted_started', run: started };
+      }
       resolvedAcceptedEnvelope = resolution.acceptedEnvelope;
       if (resolution.disposition === 'created') {
         if (resolution.acceptedEnvelope === candidate) createdAcceptedSnapshot = created.snapshot;
@@ -2563,6 +2664,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           checkpointEnvelope: null, resultEnvelope: null, keyCensus: resolution.keyCensus });
       }
     }
+    if (!accountEncryption) return refuseWorkflowTriggerAdmission('content_unavailable');
     const claimedSnapshot = claim.workflowSnapshot && claim.acceptedEnvelope
       ? { ...claim.workflowSnapshot, acceptedEnvelope: claim.acceptedEnvelope }
       : undefined;
@@ -2709,45 +2811,12 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           cursor = page.nextCursor;
         }
       }
-      rootRecordId = randomUUID();
-      checkpoint = WorkflowCheckpointEnvelopeV1Schema.parse({
-        kind: 'happier.workflow-checkpoint.v1', rootRecordId, nextSequence: '1',
-        frontier: { nextBlockOrdinal: 0, paused: false },
-      });
-      const rootProgress = WorkflowProgressEnvelopeV1Schema.parse({
-        stepProgress: { completed: 0, skipped: 0, total: countWorkflowStepsV1(workflowDefinitionInvocationBlocksV1(accepted.authoredDefinition)), destinations },
-        kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
-        blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootRecordId,
-        ...(priorAlertConditionStates ? { alertConditionStates: priorAlertConditionStates } : {}),
-      });
-      const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
-        ...sealMode(encryption), binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: claim.runId }, checkpoint,
-      }));
-      const publication = prepareWorkflowDestinationPublicationV1({
-        ...sealMode(encryption), accountId: params.accountId, runId: claim.runId, progress: rootProgress,
-      });
-      const rootEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
-        ...sealMode(encryption),
-        binding: { v: 1, purpose: 'invocation_progress', accountId: params.accountId, runId: claim.runId,
-          recordId: rootRecordId, sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
-        progress: publication.progress,
-      }));
-      const initialized = asRecord(await storage.execute({ operation: 'initialize', runId: claim.runId,
-        parentAttempt: claim.attempt, accountCurrentness: encryption.witness,
-        expectedRevision: revision, checkpointEnvelope,
-        rootInvocation: { id: rootRecordId, contentEnvelope: rootEnvelope, destinationWrites: publication.destinationWrites },
-        ...(startsOnInitialize ? { rootLifecycle: 'running' } : {}) }));
-      const run = WorkflowRunSummaryV1Schema.parse(initialized.run);
-      revision = run.revision;
-      const root = initialized.initialization === 'created' && initialized.rootInvocation !== undefined
-        ? asRecord(initialized.rootInvocation) : undefined;
-      if (root) createdRoot = {
-        index: root.index,
-        progress: rootProgress.stepProgress?.destinations
-          ? { ...publication.progress, stepProgress: rootProgress.stepProgress }
-          : publication.progress,
-        parentRevision: revision,
-      };
+      const initialized = await initializeFreshRoot({ accepted, encryption, revision, destinations,
+        startsRunning: startsOnInitialize, priorAlertConditionStates });
+      checkpoint = initialized.checkpoint;
+      rootRecordId = initialized.rootRecordId;
+      revision = initialized.run.revision;
+      createdRoot = initialized.createdRoot;
     } else {
       const envelope = parseWorkflowStoredContentEnvelopeV1(initial.checkpointEnvelope);
       const opened = openWorkflowCheckpointStoredEnvelopeV1({
