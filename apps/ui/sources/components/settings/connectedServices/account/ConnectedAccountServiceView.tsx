@@ -328,8 +328,9 @@ const ConnectedAccountServiceController = React.memo(
     const profile = useProfile(profile => ({
         id: profile.id,
         connectedAccountsV4: profile.connectedAccountsV4,
+        connectedAccountGroupsV4: profile.connectedAccountGroupsV4,
         connectedServicesV2: profile.connectedServicesV2,
-    }), ['id', 'connectedAccountsV4', 'connectedServicesV2']);
+    }), ['id', 'connectedAccountsV4', 'connectedAccountGroupsV4', 'connectedServicesV2']);
     const activeServerId = asStringParam(activeServer.serverId);
     const activeServerGeneration = activeServer.generation;
     const nativeSetup = controllerProps.panel !== undefined;
@@ -636,7 +637,10 @@ const ConnectedAccountServiceController = React.memo(
     });
     const actionExecution = useMountedActionExecution('scope' in accountLifetime ? accountLifetime.scope : null);
     const executeAction = actionExecution.execute;
-    const labelsByKey = useConnectedMetadataCatalog('scope' in accountLifetime ? accountLifetime.scope : null, selectConnectedMetadataLabels);
+    const hasConnectedEntities = profile.connectedAccountsV4.length > 0
+        || profile.connectedAccountGroupsV4.length > 0
+        || profile.connectedServicesV2.some(serviceEntry => serviceEntry.profiles.length > 0);
+    const labelsByKey = useConnectedMetadataCatalog('scope' in accountLifetime ? accountLifetime.scope : null, selectConnectedMetadataLabels, { enabled: hasConnectedEntities });
     const renameAccount = React.useCallback(async (account: QualifiedConnectedAccountRef, label: string): Promise<boolean> => {
         if (!isAccountControllerCurrent() || !('scope' in accountLifetime)) return false;
         try {

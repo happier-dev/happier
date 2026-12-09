@@ -227,7 +227,8 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         connectedAccountGroupsV4: profile.connectedAccountGroupsV4,
     }), ['connectedAccountsV4', 'connectedAccountGroupsV4']);
     const { present } = useConnectedAccountIdentityPrivacy();
-    const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels);
+    const hasConnectedEntities = profile.connectedAccountsV4.length > 0 || profile.connectedAccountGroupsV4.length > 0;
+    const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels, { enabled: hasConnectedEntities });
     const connectedServicesRegistry = useProjectedConnectedServicesRegistry();
     const localizePluginText = useProjectedPluginLocalizedTextResolver();
     const connectedAccountUiNegotiation = resolveConnectedAccountUiNegotiation(
