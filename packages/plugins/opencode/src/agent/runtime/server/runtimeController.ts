@@ -2395,12 +2395,13 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           const userMessages = messages.map(classifyOpenCodeMessageForProjection)
             .filter(message => message.kind === 'user_transcript' && message.messageId);
           const selected = userMessages.findIndex(message => message.messageId === checkpoint.messageId);
-          if (selected === -1) {
-            throw Object.assign(new Error('OpenCode fork checkpoint is missing from the native timeline'), {
+          messageId = selected < 0 ? undefined : userMessages[selected + 1]?.messageId;
+          if (!messageId) {
+            // A whole-session fork could include input accepted after this timeline read.
+            throw Object.assign(new Error('OpenCode has no exact exclusive boundary for this historical fork'), {
               code: 'agent_session_fork_unavailable',
             });
           }
-          messageId = userMessages[selected + 1]?.messageId;
         }
         const forked = await client.sessionFork({
           sessionId: parentProviderSessionId,
