@@ -1,7 +1,10 @@
 import { useSessionArchivePending } from '@/hooks/session/useSessionArchivePending';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { confirmSessionDelete } from '@/components/sessions/actions/confirmSessionDelete';
 import { confirmSessionArchive } from '@/components/sessions/actions/confirmSessionArchive';
+import { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
+import { isReadableSessionSelectionCandidate } from '@/components/sessions/selection/sessionSelectionCandidates';
 import * as React from 'react';
 import type { View } from 'react-native';
 
