@@ -5,6 +5,7 @@ import { DEVCONTAINER_PLUGIN } from '@happier-dev/plugins-devcontainer/manifest'
 import { LANG_WEB_PLUGIN } from '@happier-dev/plugins-lang-web/manifest';
 import { projectManagedJavaScriptPackageInstallableDescriptor } from '@/plugins/projection/registry/managedDependencyExecutables';
 import { InstallableDependencyDescriptorSchema } from '@happier-dev/protocol/installables';
+import { PluginManagedDependencyContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/managedDependencies';
 import { getRuntimeInstallableAdapterForDescriptor } from '../registry';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
@@ -24,9 +25,10 @@ describe('managed JavaScript package executable', () => {
         vi.stubGlobal('fetch', registry);
         try {
             for (const { manifest } of [DEVCONTAINER_PLUGIN, LANG_WEB_PLUGIN]) {
-                const dependencies = manifest.contributes.managedDependencies.flatMap(definition =>
-                    definition.sources.flatMap(source => source.kind === 'managedJavaScriptPackage' ? [{ definition, source }] : []),
-                );
+                const dependencies = (manifest.contributes.managedDependencies ?? []).flatMap(rawDefinition => {
+                    const definition = PluginManagedDependencyContributionV2Schema.parse(rawDefinition);
+                    return definition.sources.flatMap(source => source.kind === 'managedJavaScriptPackage' ? [{ definition, source }] : []);
+                });
                 expect(dependencies).toHaveLength(manifest.id === DEVCONTAINER_PLUGIN.manifest.id ? 1 : 3);
                 for (const { definition, source } of dependencies) {
                     const projected = projectManagedJavaScriptPackageInstallableDescriptor({
