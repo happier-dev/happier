@@ -25,8 +25,9 @@ import {
 import { isAllHomesSelectionTargetId } from '@/sync/domains/server/selection/allHomesSelectionTarget';
 import { resolveActiveServerSelectionFromRawSettings } from '@/sync/domains/server/selection/serverSelectionResolution';
 import type { ServerSelectionGroup } from '@/sync/domains/server/selection/serverSelectionTypes';
+import { useShallow } from 'zustand/react/shallow';
 import { useAuth } from '@/auth/context/AuthContext';
-import { useMachineListStatusByServerId } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { useHomeViewSelectionSettingsMutable } from '@/hooks/server/useHomeViewSelectionSettings';
 import { parseServerSettingsRouteParams } from '@/components/settings/server/navigation/serverSettingsRouteParams';
 import { useServerAuthStatusByServerId } from '@/components/settings/server/hooks/useServerAuthStatusByServerId';
@@ -210,20 +211,30 @@ export function useServerSettingsScreenController(): ServerSettingsController {
 
     const authStatusByServerId = useServerAuthStatusByServerId(servers);
     const activeHomeConnectionHealth = useActiveHomeConnectionHealth();
-    const machineListStatusByServerId = useMachineListStatusByServerId();
+    const inactiveServerProjectionStatusByServerId = useStorage(useShallow((state) => {
+        const statusMap = state.machineListStatusByServerId;
+        const selected: Record<string, 'idle' | 'loading' | 'signedOut' | 'error' | undefined> = {};
+        if (!statusMap || typeof statusMap !== 'object') return selected;
+        for (const profile of servers) {
+            const id = resolveServerProfileScopeId(profile);
+            if (id === activeServerIdValue || profile.id === activeServerIdValue) continue;
+            selected[id] = statusMap[id] ?? statusMap[profile.id];
+        }
+        return selected;
+    }));
     const homeConnectionSummaryByServerId = React.useMemo(() => {
         const result: Record<string, HomeConnectionSummary> = {};
         for (const profile of servers) {
             const id = resolveServerProfileScopeId(profile);
             const authStatus = authStatusByServerId[id] ?? authStatusByServerId[profile.id] ?? 'unknown';
-            const projectionStatus = machineListStatusByServerId[id] ?? machineListStatusByServerId[profile.id];
             const isActive = id === activeServerIdValue || profile.id === activeServerIdValue;
+            const projectionStatus = isActive ? undefined : inactiveServerProjectionStatusByServerId[id];
             result[id] = isActive
                 ? resolveHomeConnectionSummary({ healthKind: activeHomeConnectionHealth.kind })
                 : resolveHomeTargetSummary({ authStatus, projectionStatus });
         }
         return result;
-    }, [activeHomeConnectionHealth.kind, activeServerIdValue, authStatusByServerId, machineListStatusByServerId, servers]);
+    }, [activeHomeConnectionHealth.kind, activeServerIdValue, authStatusByServerId, inactiveServerProjectionStatusByServerId, servers]);
     const activeServerUrl = React.useMemo(() => {
         return servers.find((profile) => profile.id === activeServerIdValue || resolveServerProfileScopeId(profile) === activeServerIdValue)?.serverUrl ?? '';
     }, [activeServerIdValue, servers]);

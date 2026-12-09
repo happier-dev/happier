@@ -9,8 +9,9 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { useShallow } from 'zustand/react/shallow';
 import {
-  useSession,
+  useSessionSelector,
 } from '@/sync/domains/state/storage';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import {
@@ -154,17 +155,27 @@ function ScopeSessionRow(
   props: Readonly<{ sessionId: string; serverId: string }>,
 ) {
   const { theme } = useUnistyles();
-  const session = useSession(props.sessionId, props.serverId);
   const isSessionVisible = useSessionRecordingVisibility();
   const visible = isSessionVisible(props);
   const navigateToSession = useNavigateToSession();
+  const sessionDisplay = useSessionSelector(
+    props.sessionId,
+    props.serverId,
+    useShallow((session) => {
+      if (!session) return null;
+      return {
+        title: visible ? getSessionName(session, props.serverId) : t('session.untitled'),
+        subtitle: visible ? getSessionSubtitle(session, props.serverId) : undefined,
+      };
+    }),
+  );
   // An unloaded session has no local name to show; the exact birth still supplies its scope.
-  if (!session) return null;
+  if (!sessionDisplay) return null;
   return (
     <Item
       testID="managed-machine.scope-session"
-      title={visible ? getSessionName(session, props.serverId) : t('session.untitled')}
-      subtitle={visible ? getSessionSubtitle(session, props.serverId) : undefined}
+      title={sessionDisplay.title}
+      subtitle={sessionDisplay.subtitle}
       icon={
         <Icon
           name="chat-circle-dots"

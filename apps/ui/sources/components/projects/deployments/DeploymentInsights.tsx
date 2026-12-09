@@ -30,13 +30,44 @@ const LazyDeploymentEnvironmentTelemetry = React.lazy(async () => ({
     default: (await import('./DeploymentEnvironmentTelemetry')).DeploymentEnvironmentTelemetry,
 }));
 
-function insightsLensTitles(text: ReturnType<typeof usePluginTranslation>): Record<typeof DEPLOYMENT_INSIGHTS_LENSES[number], string> {
-    const join = new Intl.ListFormat(getPreferredLanguage(), { style: 'short', type: 'conjunction' });
+const MAX_LIST_FORMAT_CACHE = 32;
+let cachedListFormatCtor: typeof Intl.ListFormat | null = null;
+const listFormatCache = new Map<string, Intl.ListFormat>();
+
+function formatShortConjunction(locale: string, parts: readonly string[]): string {
+    const Ctor = typeof Intl !== 'undefined' ? Intl.ListFormat : undefined;
+    if (typeof Ctor !== 'function') {
+        if (cachedListFormatCtor !== null) {
+            listFormatCache.clear();
+            cachedListFormatCtor = null;
+        }
+        return parts.join(', ');
+    }
+    if (cachedListFormatCtor !== Ctor) {
+        listFormatCache.clear();
+        cachedListFormatCtor = Ctor;
+    }
+    let formatter = listFormatCache.get(locale);
+    if (!formatter) {
+        if (listFormatCache.size >= MAX_LIST_FORMAT_CACHE) {
+            const oldestLocale = listFormatCache.keys().next().value;
+            if (oldestLocale !== undefined) listFormatCache.delete(oldestLocale);
+        }
+        formatter = new Ctor(locale, { style: 'short', type: 'conjunction' });
+        listFormatCache.set(locale, formatter);
+    } else {
+        listFormatCache.delete(locale);
+        listFormatCache.set(locale, formatter);
+    }
+    return formatter.format(parts);
+}
+
+function insightsLensTitles(errorsLabel: string, locale: string): Record<typeof DEPLOYMENT_INSIGHTS_LENSES[number], string> {
     return {
         product: t('deploymentTelemetry.product.tab'),
-        errors: text('plugins.telemetry.insights.errors', 'Errors'),
-        traces: join.format([t('deploymentTelemetry.tabs.traces'), t('deploymentTelemetry.tabs.endpoints')]),
-        metrics: join.format([t('deploymentTelemetry.tabs.metrics'), t('deploymentTelemetry.tabs.llmCalls')]),
+        errors: errorsLabel,
+        traces: formatShortConjunction(locale, [t('deploymentTelemetry.tabs.traces'), t('deploymentTelemetry.tabs.endpoints')]),
+        metrics: formatShortConjunction(locale, [t('deploymentTelemetry.tabs.metrics'), t('deploymentTelemetry.tabs.llmCalls')]),
     };
 }
 
@@ -56,7 +87,13 @@ function InsightsInventory({ lifetime, demand, location, picker, column, open }:
     const selected = location.kind === 'environment'
         ? rows.find(({ environment }) => environment.id === location.environmentId && environment.projectSourceId === location.projectSourceId)
         : undefined;
-    const labels = selected ? insightsLensTitles(text) : undefined;
+    const hasSelected = Boolean(selected);
+    const preferredLanguage = getPreferredLanguage();
+    const errorsLabel = hasSelected ? text('plugins.telemetry.insights.errors', 'Errors') : '';
+    const labels = React.useMemo(
+        () => (hasSelected ? insightsLensTitles(errorsLabel, preferredLanguage) : undefined),
+        [errorsLabel, hasSelected, preferredLanguage],
+    );
     const surface = column ? 'plane' : 'page';
     const renderEnvironment = React.useCallback(({ item }: { item: InventoryRow }) => <>
         <CollectionNavigationRow testID={`telemetry-insights.environment.${item.environment.id}`} title={item.title}

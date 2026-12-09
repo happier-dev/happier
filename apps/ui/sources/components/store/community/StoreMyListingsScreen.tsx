@@ -64,6 +64,23 @@ type MyListing = Extract<
 type ListingStatus = MyListing['status'];
 type NavigationHref = Parameters<ReturnType<typeof useRouter>['push']>[0];
 
+let cachedVersionDateFormatCtor: typeof Intl.DateTimeFormat | null = null;
+let cachedVersionDateFormat: Intl.DateTimeFormat | null = null;
+
+function formatListingVersionDate(createdAt: number): string {
+  const Ctor = typeof Intl !== 'undefined' ? Intl.DateTimeFormat : undefined;
+  if (typeof Ctor !== 'function') {
+    cachedVersionDateFormatCtor = null;
+    cachedVersionDateFormat = null;
+    return new Date(createdAt).toDateString();
+  }
+  if (cachedVersionDateFormatCtor !== Ctor || !cachedVersionDateFormat) {
+    cachedVersionDateFormatCtor = Ctor;
+    cachedVersionDateFormat = new Ctor(undefined, { dateStyle: 'medium' });
+  }
+  return cachedVersionDateFormat.format(createdAt);
+}
+
 const HEADER_MARK_PX = 40;
 const LIST_LAYOUT = {
   estimatedRowHeight: HAPPIER_COLLECTION_LIST_METRICS.catalogRow.minHeight,
@@ -770,9 +787,7 @@ function ListingDetail(
                   version: version.version,
                 })}
                 subtitle={version.changelog ?? undefined}
-                detail={new Intl.DateTimeFormat(undefined, {
-                  dateStyle: 'medium',
-                }).format(version.createdAt)}
+                detail={formatListingVersionDate(version.createdAt)}
                 titleAccessory={
                   version.version === current?.version ? (
                     <StatusPill

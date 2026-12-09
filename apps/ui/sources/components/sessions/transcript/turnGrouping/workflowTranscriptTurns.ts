@@ -97,6 +97,78 @@ function deriveStepInputLocalId(invocation: Readonly<{ runId: string; invocation
     }
 }
 
+function upperBoundNumber(sorted: readonly number[], value: number): number | undefined {
+    let low = 0;
+    let high = sorted.length;
+    while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (sorted[mid]! <= value) low = mid + 1;
+        else high = mid;
+    }
+    return low < sorted.length ? sorted[low] : undefined;
+}
+
+type WorkflowTurnRange = Readonly<{ runId: string; from: number; to: number; order: number }>;
+
+function findMatchingRange(
+    sortedRanges: readonly WorkflowTurnRange[],
+    disjoint: boolean,
+    seq: number,
+): WorkflowTurnRange | undefined {
+    const count = sortedRanges.length;
+    if (count === 0) return undefined;
+    // Upper bound for from <= seq: find first index with from > seq, then step back 1.
+    let low = 0;
+    let high = count;
+    while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (sortedRanges[mid]!.from <= seq) low = mid + 1;
+        else high = mid;
+    }
+    const candidateIndex = low - 1;
+    if (candidateIndex < 0) return undefined;
+    if (disjoint) {
+        const candidate = sortedRanges[candidateIndex]!;
+        return seq <= candidate.to ? candidate : undefined;
+    }
+    let best: WorkflowTurnRange | undefined;
+    for (let i = candidateIndex; i >= 0; i -= 1) {
+        const candidate = sortedRanges[i]!;
+        if (seq <= candidate.to && (!best || candidate.order < best.order)) {
+            best = candidate;
+        }
+    }
+    return best;
+}
+
+function mergeClosedIntervals(ranges: Iterable<Readonly<{ from: number; to: number }>>): Array<{ from: number; to: number }> {
+    const sorted = Array.from(ranges, (range) => ({ from: range.from, to: range.to }))
+        .sort((left, right) => left.from - right.from || left.to - right.to);
+    const merged: Array<{ from: number; to: number }> = [];
+    for (const range of sorted) {
+        const prev = merged[merged.length - 1];
+        if (!prev || range.from > prev.to) {
+            merged.push(range);
+        } else if (range.to > prev.to) {
+            prev.to = range.to;
+        }
+    }
+    return merged;
+}
+
+function isSeqInMergedIntervals(merged: readonly Readonly<{ from: number; to: number }>[], seq: number): boolean {
+    if (merged.length === 0) return false;
+    let low = 0;
+    let high = merged.length;
+    while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (merged[mid]!.from <= seq) low = mid + 1;
+        else high = mid;
+    }
+    const idx = low - 1;
+    return idx >= 0 && seq <= merged[idx]!.to;
+}
+
 export function readWorkflowOriginRunMembership(params: Readonly<{
     sessionId: string;
     sessionTurns: readonly SessionTurnV1[] | null | undefined;
@@ -115,69 +187,109 @@ export function readWorkflowOriginRunMembership(params: Readonly<{
     });
     if (!turns.some((turn) => turn.workflowInvocation) && firings.length === 0) return null;
     const starts = turns.flatMap((turn) => turn.transcriptAnchors?.startSeqInclusive ?? []).sort((left, right) => left - right);
-    const ranges: Array<Readonly<{ runId: string; from: number; to: number }>> = [];
+    const ranges: WorkflowTurnRange[] = [];
     const inputs = new Map<string, string>();
     const invocationsByRun = new Map<string, Set<string>>();
+    const turnById = firings.length > 0 ? new Map<string, SessionTurnV1>() : null;
     for (const turn of turns) {
+        if (turnById && !turnById.has(turn.turnId)) {
+            turnById.set(turn.turnId, turn);
+        }
         const invocation = turn.workflowInvocation;
         if (!invocation) continue;
         const localId = deriveStepInputLocalId(invocation);
         if (localId) inputs.set(localId, invocation.runId);
         const from = turn.transcriptAnchors?.startSeqInclusive;
         if (from === undefined) continue;
-        const next = starts.find((start) => start > from);
+        const next = upperBoundNumber(starts, from);
         const to = turn.transcriptAnchors?.endSeqInclusive ?? (next === undefined ? Number.POSITIVE_INFINITY : next - 1);
-        ranges.push({ runId: invocation.runId, from, to });
+        ranges.push({ runId: invocation.runId, from, to, order: ranges.length });
         const ids = invocationsByRun.get(invocation.runId) ?? new Set<string>();
         ids.add(invocation.invocationRecordId);
         invocationsByRun.set(invocation.runId, ids);
     }
-    const candidates = new Map<string, Readonly<{ runId: string; role: 'input' | 'turn' }>>();
-    const promptDelivered = new Set<Readonly<{ runId: string; from: number; to: number }>>();
+    const sortedRanges = ranges.length > 1
+        ? [...ranges].sort((left, right) => left.from - right.from || left.order - right.order)
+        : ranges;
+    let rangesDisjoint = true;
+    for (let i = 1; i < sortedRanges.length; i += 1) {
+        if (sortedRanges[i - 1]!.to >= sortedRanges[i]!.from) {
+            rangesDisjoint = false;
+            break;
+        }
+    }
+    const candidates = new Map<string, Readonly<{ runId: string; role: 'input' | 'turn'; seq: number | undefined }>>();
+    const promptDelivered = new Set<WorkflowTurnRange>();
+    const collectOwnSeqMessages = firings.length > 0;
+    const ownSeqMessages: Array<Readonly<{ id: string; seq: number }>> = [];
+    let ownSeqMonotonic = true;
+    let lastOwnSeq = Number.NEGATIVE_INFINITY;
     for (const id of params.messageIdsOldestFirst) {
         if (params.isOwnMessage && !params.isOwnMessage(id)) continue;
         const message = params.getMessageById(id);
         if (!message) continue;
+        const seq = message.seq;
+        if (collectOwnSeqMessages && seq !== undefined) {
+            if (seq < lastOwnSeq) ownSeqMonotonic = false;
+            lastOwnSeq = seq;
+            ownSeqMessages.push({ id, seq });
+        }
         const inputRunId = message.localId ? inputs.get(message.localId) : undefined;
         if (inputRunId && message.kind === 'agent-event') {
-            candidates.set(id, { runId: inputRunId, role: 'input' });
+            candidates.set(id, { runId: inputRunId, role: 'input', seq });
             continue;
         }
-        const seq = message.seq;
         if (seq === undefined) continue;
-        const range = ranges.find((candidate) => seq >= candidate.from && seq <= candidate.to);
+        const range = findMatchingRange(sortedRanges, rangesDisjoint, seq);
         if (!range) continue;
         // A turn that a user message began is a prompt-delivered (or person) turn, never origin input.
         if (message.kind === 'user-text') promptDelivered.add(range);
-        candidates.set(id, { runId: range.runId, role: 'turn' });
+        candidates.set(id, { runId: range.runId, role: 'turn', seq });
     }
+    const mergedPromptDelivered = promptDelivered.size > 0 ? mergeClosedIntervals(promptDelivered) : null;
     const byMessageId = new Map<string, Readonly<{ runId: string; role: 'input' | 'turn' }>>();
     for (const [id, member] of candidates) {
-        const seq = params.getMessageById(id)?.seq;
-        if (member.role === 'turn' && seq !== undefined
-            && [...promptDelivered].some((range) => seq >= range.from && seq <= range.to)) continue;
-        byMessageId.set(id, member);
+        if (mergedPromptDelivered && member.role === 'turn' && member.seq !== undefined
+            && isSeqInMergedIntervals(mergedPromptDelivered, member.seq)) continue;
+        byMessageId.set(id, { runId: member.runId, role: member.role });
     }
     const turnCountByRunId = new Map<string, number>();
     for (const [runId, ids] of invocationsByRun) turnCountByRunId.set(runId, ids.size);
     // A firing whose Run wrote no turn of its own is placed after the last message of the turn end that fired it.
     const zeroTurnRunIdsAfterMessageId = new Map<string, string[]>();
-    for (const firing of [...firings].sort((left, right) => left.createdAt.localeCompare(right.createdAt))) {
-        if (invocationsByRun.has(firing.runId)) continue;
-        const fired = turns.find((turn) => turn.turnId === firing.turnId);
-        const from = fired?.transcriptAnchors?.startSeqInclusive;
-        if (from === undefined) continue;
-        const next = starts.find((start) => start > from);
-        const to = fired?.transcriptAnchors?.endSeqInclusive ?? (next === undefined ? Number.POSITIVE_INFINITY : next - 1);
-        let anchor: string | undefined;
-        for (let index = params.messageIdsOldestFirst.length - 1; index >= 0 && anchor === undefined; index -= 1) {
-            const id = params.messageIdsOldestFirst[index]!;
-            const seq = params.getMessageById(id)?.seq;
-            if (seq !== undefined && seq >= from && seq <= to && (!params.isOwnMessage || params.isOwnMessage(id))) anchor = id;
+    if (firings.length > 0 && turnById) {
+        for (const firing of [...firings].sort((left, right) => left.createdAt.localeCompare(right.createdAt))) {
+            if (invocationsByRun.has(firing.runId)) continue;
+            const fired = turnById.get(firing.turnId);
+            const from = fired?.transcriptAnchors?.startSeqInclusive;
+            if (from === undefined) continue;
+            const next = upperBoundNumber(starts, from);
+            const to = fired?.transcriptAnchors?.endSeqInclusive ?? (next === undefined ? Number.POSITIVE_INFINITY : next - 1);
+            let anchor: string | undefined;
+            if (ownSeqMonotonic) {
+                let low = 0;
+                let high = ownSeqMessages.length;
+                while (low < high) {
+                    const mid = (low + high) >>> 1;
+                    if (ownSeqMessages[mid]!.seq <= to) low = mid + 1;
+                    else high = mid;
+                }
+                const idx = low - 1;
+                if (idx >= 0 && ownSeqMessages[idx]!.seq >= from) {
+                    anchor = ownSeqMessages[idx]!.id;
+                }
+            } else {
+                for (let index = ownSeqMessages.length - 1; index >= 0 && anchor === undefined; index -= 1) {
+                    const entry = ownSeqMessages[index]!;
+                    if (entry.seq >= from && entry.seq <= to) anchor = entry.id;
+                }
+            }
+            if (anchor === undefined) continue;
+            turnCountByRunId.set(firing.runId, 0);
+            const existing = zeroTurnRunIdsAfterMessageId.get(anchor);
+            if (existing) existing.push(firing.runId);
+            else zeroTurnRunIdsAfterMessageId.set(anchor, [firing.runId]);
         }
-        if (anchor === undefined) continue;
-        turnCountByRunId.set(firing.runId, 0);
-        zeroTurnRunIdsAfterMessageId.set(anchor, [...(zeroTurnRunIdsAfterMessageId.get(anchor) ?? []), firing.runId]);
     }
     if (byMessageId.size === 0 && zeroTurnRunIdsAfterMessageId.size === 0) return null;
     return { byMessageId, turnCountByRunId, zeroTurnRunIdsAfterMessageId };

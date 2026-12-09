@@ -22,6 +22,25 @@ export type CodeMirrorNextEditProjection = Readonly<{ status: 'requesting' }> | 
 type NextEdit = Readonly<{ id: string; status: 'ready' | 'preview'; ranges: readonly Readonly<{ from: number; to: number; oldText: string; newText: string }>[];
     hintAt: number; hint: NextEditHint }>;
 
+let cachedWordSegmenterCtor: typeof Intl.Segmenter | null = null;
+let cachedWordSegmenter: Intl.Segmenter | null = null;
+
+function readFirstWordSegment(remainder: string): string {
+    if (!remainder) return '';
+    const Ctor = typeof Intl !== 'undefined' ? Intl.Segmenter : undefined;
+    if (typeof Ctor !== 'function') {
+        cachedWordSegmenterCtor = null;
+        cachedWordSegmenter = null;
+        return remainder.match(/^(?:[\p{L}\p{N}_]+|\S)/u)?.[0] ?? remainder[0] ?? '';
+    }
+    if (cachedWordSegmenterCtor !== Ctor || !cachedWordSegmenter) {
+        cachedWordSegmenterCtor = Ctor;
+        cachedWordSegmenter = new Ctor(undefined, { granularity: 'word' });
+    }
+    const segment = cachedWordSegmenter.segment(remainder)[Symbol.iterator]().next().value;
+    return segment?.segment ?? '';
+}
+
 /** The canonical generator compiles this factory for both the embedded bundle and CDN fallback. */
 export function createCodeMirrorInlineSuggestions(api: Api, options: Readonly<{
     separator: () => NonNullable<CodeEditorInlineContext['eol']>;
@@ -213,9 +232,7 @@ export function createCodeMirrorInlineSuggestions(api: Api, options: Readonly<{
             // Segmenter preserves Unicode words and graphemes; leading indentation belongs to this acceptance.
             const whitespace = text.match(/^\s*/u)?.[0] ?? '';
             const remainder = text.slice(whitespace.length);
-            const segmenter = new Intl.Segmenter(undefined, { granularity: 'word' });
-            const segment = segmenter.segment(remainder)[Symbol.iterator]().next().value;
-            text = whitespace + (segment?.segment ?? '');
+            text = whitespace + readFirstWordSegment(remainder);
             if (text.endsWith('\r') && candidate.text[text.length] === '\n') text += '\n';
         }
         if (!text) return false;

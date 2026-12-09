@@ -41,11 +41,24 @@ const KIND_TITLE: Readonly<Record<StoreUpdateKind, () => string>> = {
 };
 const UPDATE_PAGE_LAYOUT = { estimatedRowHeight: HAPPIER_COLLECTION_LIST_METRICS.catalogRow.minHeight };
 
+let cachedTimeFormatCtor: typeof Intl.DateTimeFormat | null = null;
+let cachedTimeFormat: Intl.DateTimeFormat | null = null;
+
 function formatTime(ms: number): string {
-  return new Intl.DateTimeFormat(undefined, {
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(ms);
+  const Ctor = typeof Intl !== 'undefined' ? Intl.DateTimeFormat : undefined;
+  if (typeof Ctor !== 'function') {
+    cachedTimeFormatCtor = null;
+    cachedTimeFormat = null;
+    return new Date(ms).toTimeString().slice(0, 5);
+  }
+  if (cachedTimeFormatCtor !== Ctor || !cachedTimeFormat) {
+    cachedTimeFormatCtor = Ctor;
+    cachedTimeFormat = new Ctor(undefined, {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+  return cachedTimeFormat.format(ms);
 }
 
 /**

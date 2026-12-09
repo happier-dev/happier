@@ -328,8 +328,15 @@ export function buildMachineDestinationModel(
         && params.managedMachineProjection.state !== 'pending'
     );
 
+    const poolGroupByServerId = new Map<string, (typeof poolGroups)[number]>();
+    for (const candidate of poolGroups) {
+        if (!poolGroupByServerId.has(candidate.serverId)) {
+            poolGroupByServerId.set(candidate.serverId, candidate);
+        }
+    }
+
     for (const group of params.groups) {
-        const poolGroup = poolGroups.find((candidate) => candidate.serverId === group.serverId);
+        const poolGroup = poolGroupByServerId.get(group.serverId);
         poolRowCount += poolGroup?.pools.length ?? 0;
         if (
             group.loading
@@ -341,9 +348,12 @@ export function buildMachineDestinationModel(
         }
         if (group.loading || group.signedOut) continue;
 
+        const groupScope = params.scopesByServerId?.get(group.serverId)
+            ?? params.scopesByServerId?.get(resolveServerProfileScopeIdForIdentifier(group.serverId));
+
         const machineRows: ReadonlyArray<Machine> = useBuckets
             ? buildMachineSelectionBuckets({
-                scope: (params.scopesByServerId?.get(group.serverId) ?? params.scopesByServerId?.get(resolveServerProfileScopeIdForIdentifier(group.serverId))),
+                scope: groupScope,
                 machines: group.machines,
                 recentMachines: params.recentMachines,
                 favoriteMachines: params.favoriteMachines,
@@ -354,15 +364,22 @@ export function buildMachineDestinationModel(
             }).buckets.flatMap((bucket) => bucket.machines)
             : group.machines;
 
+        const ownedMachineById = new Map<string, Machine>();
+        for (const candidate of group.machines) {
+            if (!ownedMachineById.has(candidate.id)) {
+                ownedMachineById.set(candidate.id, candidate);
+            }
+        }
+
         machineRowCount += machineRows.length;
         for (const row of machineRows) {
-            const eligibility = resolveMachineDestinationPurposeEligibility(purpose, params.resolveMachinePlacementFacts?.(row, group.serverId), row, (params.scopesByServerId?.get(group.serverId) ?? params.scopesByServerId?.get(resolveServerProfileScopeIdForIdentifier(group.serverId))));
+            const eligibility = resolveMachineDestinationPurposeEligibility(purpose, params.resolveMachinePlacementFacts?.(row, group.serverId), row, groupScope);
             if (!eligibility.eligible) continue;
-            if (!eligibility.managedWake && !resolveMachinePickerPresence(row, undefined, (params.scopesByServerId?.get(group.serverId) ?? params.scopesByServerId?.get(resolveServerProfileScopeIdForIdentifier(group.serverId)))).selectable) continue;
+            if (!eligibility.managedWake && !resolveMachinePickerPresence(row, undefined, groupScope).selectable) continue;
             selectableMachineCount += 1;
             // Recent/favorite rows can be plain Machine records, so the Home-qualified candidate is
             // resolved from this group's own list instead of trusting the rendered row's shape.
-            const owned = group.machines.find((candidate) => candidate.id === row.id);
+            const owned = ownedMachineById.get(row.id);
             selectableDestination = owned ? { serverId: group.serverId, machine: owned } : null;
         }
     }

@@ -21,6 +21,8 @@ import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { useDestinationPaneScopeId, useDestinationPageTitle } from '@/components/appShell/workspace/DestinationInstanceHost';
 
+const NO_PANE_SUBSCRIPTION = () => null;
+
 export function FileScreen() {
     const router = useRouter();
     const params = useLocalSearchParams<{ id: string; serverId?: string; path: string }>();
@@ -53,7 +55,7 @@ export function FileScreen() {
         && shouldRedirectDetailsRouteToPanes({ containerWidthPx, deviceType, multiPaneEnabled, arrangement });
 
     const scopeId = useDestinationPaneScopeId(createSessionPaneScopeId(sessionId, routeScope.serverId));
-    const pane = useAppPaneScope(scopeId);
+    const { openDetailsTab } = useAppPaneScope(scopeId, NO_PANE_SUBSCRIPTION);
 
     const shouldUseDetailsScreen = Platform.OS !== 'web';
     const hasRedirectedToDetailsRef = React.useRef(false);
@@ -70,9 +72,9 @@ export function FileScreen() {
 
     React.useEffect(() => {
         if (!shouldRedirect) return;
-        pane.openDetailsTab(createWorkspaceFileDetailsTab(filePath, deepLinkAnchor?.anchor, deepLinkAnchor?.source, initialView), { intent: 'preview' });
+        openDetailsTab(createWorkspaceFileDetailsTab(filePath, deepLinkAnchor?.anchor, deepLinkAnchor?.source, initialView), { intent: 'preview' });
         router.replace({ pathname: '/session/[id]', params: routeScope.withParams({ id: sessionId }) } as any);
-    }, [deepLinkAnchor, filePath, initialView, pane, routeScope, router, sessionId, shouldRedirect]);
+    }, [deepLinkAnchor, filePath, initialView, openDetailsTab, routeScope, router, sessionId, shouldRedirect]);
 
     React.useEffect(() => {
         if (!shouldUseDetailsScreen) return;
@@ -83,7 +85,7 @@ export function FileScreen() {
         if (!sessionHydrated) return;
         if (shouldRedirect) return;
         hasRedirectedToDetailsRef.current = true;
-        pane.openDetailsTab(
+        openDetailsTab(
             createWorkspaceFileDetailsTab(filePath, deepLinkAnchor?.anchor, deepLinkAnchor?.source, initialView),
             { intent: 'preview' },
         );
@@ -94,7 +96,7 @@ export function FileScreen() {
                 ...serializeSessionPaneUrlState({ details: { kind: 'file', path: filePath, ...initialView } }),
             }),
         } as any);
-    }, [deepLinkAnchor, filePath, initialView, isUnsafeFilePath, pane, routeScope, router, sessionHydrated, sessionId, shouldRedirect, shouldUseDetailsScreen]);
+    }, [deepLinkAnchor, filePath, initialView, isUnsafeFilePath, openDetailsTab, routeScope, router, sessionHydrated, sessionId, shouldRedirect, shouldUseDetailsScreen]);
 
     if (!sessionId || isSessionRouteHydrationMissing(routeHydrationState) || (!filePath && !isUnsafeFilePath)) {
         return <SessionInvalidLinkFallback />;

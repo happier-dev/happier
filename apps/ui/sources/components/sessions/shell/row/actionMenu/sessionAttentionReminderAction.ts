@@ -48,12 +48,41 @@ export function resolveSessionAttentionReminderSelection(
     return null;
 }
 
+let cachedReminderDateTimeFormatCtor: typeof Intl.DateTimeFormat | null = null;
+let cachedSameYearReminderDateTimeFormat: Intl.DateTimeFormat | null = null;
+let cachedWithYearReminderDateTimeFormat: Intl.DateTimeFormat | null = null;
+
+function getReminderDateTimeFormatter(includeYear: boolean): Intl.DateTimeFormat | null {
+    const Ctor = typeof Intl !== 'undefined' ? Intl.DateTimeFormat : undefined;
+    if (typeof Ctor !== 'function') {
+        cachedReminderDateTimeFormatCtor = null;
+        cachedSameYearReminderDateTimeFormat = null;
+        cachedWithYearReminderDateTimeFormat = null;
+        return null;
+    }
+    if (cachedReminderDateTimeFormatCtor !== Ctor) {
+        cachedReminderDateTimeFormatCtor = Ctor;
+        cachedSameYearReminderDateTimeFormat = null;
+        cachedWithYearReminderDateTimeFormat = null;
+    }
+    if (includeYear) {
+        cachedWithYearReminderDateTimeFormat ??= new Ctor(undefined, {
+            weekday: 'short', month: 'short', day: 'numeric', year: 'numeric',
+            hour: 'numeric', minute: '2-digit',
+        });
+        return cachedWithYearReminderDateTimeFormat;
+    }
+    cachedSameYearReminderDateTimeFormat ??= new Ctor(undefined, {
+        weekday: 'short', month: 'short', day: 'numeric',
+        hour: 'numeric', minute: '2-digit',
+    });
+    return cachedSameYearReminderDateTimeFormat;
+}
+
 export function formatSessionAttentionReminderDateTime(remindAt: number, nowMs: number): string {
     const reminderDate = new Date(remindAt);
     const nowDate = new Date(nowMs);
-    return new Intl.DateTimeFormat(undefined, {
-        weekday: 'short', month: 'short', day: 'numeric',
-        ...(reminderDate.getFullYear() === nowDate.getFullYear() ? {} : { year: 'numeric' as const }),
-        hour: 'numeric', minute: '2-digit',
-    }).format(reminderDate);
+    const includeYear = reminderDate.getFullYear() !== nowDate.getFullYear();
+    const formatter = getReminderDateTimeFormatter(includeYear);
+    return formatter ? formatter.format(reminderDate) : reminderDate.toLocaleString();
 }

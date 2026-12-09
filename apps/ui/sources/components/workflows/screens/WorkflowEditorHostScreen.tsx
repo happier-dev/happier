@@ -1,6 +1,7 @@
 import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/workflowAuthoringActionIds';
-import { useSession } from '@/sync/domains/state/storage';
+import { useShallow } from 'zustand/react/shallow';
+import { useSessionSelector } from '@/sync/domains/state/storage';
 // Load the canonical read projection before a cold editor publishes a delete acknowledgement.
 import { affectsSelectedWorkflowDefinition, shouldCheckWorkflowDefinitionRevisionOnPush } from '../library/workflowLibraryReads';
 import * as React from 'react';
@@ -618,9 +619,16 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const [planEditingAccepted, setPlanEditingAccepted] = React.useState(false);
     const planReview = planEditingAccepted ? undefined : reviewedRunSeed?.planReview;
     const planOriginReadable = props.accountLifetime === undefined || accountLifetime?.isCurrent() === true;
-    const planOrigin = useSession(planOriginReadable ? planReview?.originSessionId ?? '' : '', props.accountLifetime?.scope.serverId);
-    const ownedPlanOriginId = planOrigin && isSessionAccessOwner(planOrigin.access, planOrigin.accessLevel) ? planOrigin.id : null;
-    const planOriginName = planOrigin?.metadata?.summary?.text ?? t('agentStart.reportToSession');
+    const planOriginFacts = useSessionSelector(
+        planOriginReadable ? planReview?.originSessionId ?? '' : '',
+        props.accountLifetime?.scope.serverId,
+        useShallow((session) => ({
+            ownedPlanOriginId: session && isSessionAccessOwner(session.access, session.accessLevel) ? session.id : null,
+            summaryText: session?.metadata?.summary?.text ?? null,
+        })),
+    );
+    const ownedPlanOriginId = planOriginFacts.ownedPlanOriginId;
+    const planOriginName = planOriginFacts.summaryText ?? t('agentStart.reportToSession');
     const [reportBack, setReportBack] = React.useState(true);
     const [planPending, setPlanPending] = React.useState(false);
     const planPendingRef = React.useRef(false);

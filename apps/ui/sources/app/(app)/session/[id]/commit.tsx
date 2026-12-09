@@ -25,6 +25,8 @@ function decodeSha(value: string): string {
     }
 }
 
+const NO_PANE_SUBSCRIPTION = () => null;
+
 export function CommitScreen() {
     const router = useRouter();
     const params = useLocalSearchParams<{ id: string; serverId?: string }>();
@@ -53,7 +55,10 @@ export function CommitScreen() {
         && sessionHydrated
         && shouldRedirectDetailsRouteToPanes({ containerWidthPx, deviceType, multiPaneEnabled, arrangement });
 
-    const pane = useAppPaneScope(useDestinationPaneScopeId(createSessionPaneScopeId(sessionId, routeScope.serverId)));
+    const { openDetailsTab } = useAppPaneScope(
+        useDestinationPaneScopeId(createSessionPaneScopeId(sessionId, routeScope.serverId)),
+        NO_PANE_SUBSCRIPTION,
+    );
     const shouldUseDetailsScreen = Platform.OS !== 'web';
     const hasRedirectedToDetailsRef = React.useRef(false);
 
@@ -63,14 +68,14 @@ export function CommitScreen() {
 
     React.useEffect(() => {
         if (!shouldRedirect) return;
-        pane.openDetailsTab({
+        openDetailsTab({
             key: `commit:${sha}`,
             kind: 'commit',
             title: sha.slice(0, 7),
             resource: { kind: 'commit', commitHash: sha },
         }, { intent: 'preview' });
         router.replace({ pathname: '/session/[id]', params: routeScope.withParams({ id: sessionId }) } as any);
-    }, [pane, routeScope, router, sessionId, sha, shouldRedirect]);
+    }, [openDetailsTab, routeScope, router, sessionId, sha, shouldRedirect]);
 
     React.useEffect(() => {
         if (shouldRedirect) return;
@@ -80,7 +85,7 @@ export function CommitScreen() {
         if (!sha) return;
         if (!sessionHydrated) return;
         hasRedirectedToDetailsRef.current = true;
-        pane.openDetailsTab(
+        openDetailsTab(
             {
                 key: `commit:${sha}`,
                 kind: 'commit',
@@ -96,7 +101,7 @@ export function CommitScreen() {
                 ...serializeSessionPaneUrlState({ details: { kind: 'commit', sha } }),
             }),
         } as any);
-    }, [pane, routeScope, router, sessionHydrated, sessionId, sha, shouldRedirect, shouldUseDetailsScreen]);
+    }, [openDetailsTab, routeScope, router, sessionHydrated, sessionId, sha, shouldRedirect, shouldUseDetailsScreen]);
 
     if (!sessionId || !sha || isSessionRouteHydrationMissing(routeHydrationState)) {
         return <SessionInvalidLinkFallback />;
