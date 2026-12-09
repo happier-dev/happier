@@ -7,6 +7,7 @@ import { activeScheduledAutomationOccurrenceWhere } from '@/app/automations/auto
 import { resolveConfiguredPublicServerUrl } from '@/app/serverUrls/effectiveServerUrls';
 import { decryptString, encryptString } from '@/modules/encrypt';
 import { db } from '@/storage/db';
+import { growthMediaGrantKey } from './growthMediaGrantKey';
 import {
     admittedGrowthMediaSchema,
     createGrowthMediaDelivery,
@@ -25,7 +26,6 @@ export type AdmittedJobMedia = Readonly<{
 }>;
 type HostedMedia = AdmittedGrowthMedia & { key: Uint8Array };
 
-const grantKey = (digest: string) => `growth-media-grant:v1:${digest}`;
 const grantKeyPath = (key: string) => ['storage', 'growth-media-grants', key];
 const storedGrantSchema = z.object({ sealed: z.string(), requests: z.int().positive() });
 const sealedMediaSchema = admittedGrowthMediaSchema.unwrap().extend({ key: z.string() });
@@ -45,7 +45,7 @@ function createHostedGrowthMediaDelivery(env: NodeJS.ProcessEnv) {
         origin: origin.origin,
         limits,
         async storeGrant({ digest, media, expiresAt, requests }) {
-            const key = grantKey(digest);
+            const key = growthMediaGrantKey(digest);
             const sealed = encodeBase64(encryptString(grantKeyPath(key), JSON.stringify({
                 ...media, key: encodeBase64(media.key),
             })));
@@ -55,7 +55,7 @@ function createHostedGrowthMediaDelivery(env: NodeJS.ProcessEnv) {
             return true;
         },
         async consume(digest, requestedAt) {
-            const key = grantKey(digest);
+            const key = growthMediaGrantKey(digest);
             for (;;) {
                 const row = await db.repeatKey.findUnique({ where: { key }, select: { expiresAt: true, value: true } });
                 if (!row) return { status: 404 };
@@ -116,7 +116,7 @@ function createHostedGrowthMediaDelivery(env: NodeJS.ProcessEnv) {
                 blobs.delete(identity);
                 return null;
             }
-            const storageKey = grantKey(grant.digest);
+            const storageKey = growthMediaGrantKey(grant.digest);
             if (lifetime.aborted) {
                 await revokeGrant(storageKey);
                 return null;

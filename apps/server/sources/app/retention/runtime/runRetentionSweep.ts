@@ -20,6 +20,7 @@ export async function runRetentionSweep(params: {
     policy: RetentionPolicy;
     env?: NodeJS.ProcessEnv;
     now?: Date;
+    scheduled?: true;
     readClockMs?: () => number;
 }): Promise<RetentionSweepResult> {
     const now = params.now ?? new Date();
@@ -72,6 +73,7 @@ export async function runRetentionSweep(params: {
                 policy: params.policy,
                 batchSize: batchLimit,
                 dryRun: params.policy.dryRun,
+                scheduled: params.scheduled,
                 maxDeletesPerRulePerRun: batchLimit,
                 maxCandidatesPerRulePerRun: Math.min(params.policy.batchSize, remainingCandidates),
                 shouldContinue: () => readClockMs() < deadline,

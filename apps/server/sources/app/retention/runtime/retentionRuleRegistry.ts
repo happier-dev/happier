@@ -42,6 +42,7 @@ export type RetentionRule = Readonly<{
         policy: RetentionPolicy;
         batchSize: number;
         dryRun: boolean;
+        scheduled?: true;
         maxDeletesPerRulePerRun: number;
         maxCandidatesPerRulePerRun?: number;
         shouldContinue?: () => boolean;

@@ -22,7 +22,10 @@ import { createHostedGrowthStore } from '@/app/growth/growthStore';
 import { mutateQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { growthMediaGrantKey } from '@/app/growth/growthMediaGrantKey';
 import { startHostedGrowthMediaDelivery } from '@/app/growth/hostedGrowthMediaDelivery';
+import { runRetentionDryRun } from '@/app/retention/runtime/runRetentionDryRun';
+import { startRetentionWorker } from '@/app/retention/runtime/startRetentionWorker';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { startGrowthWorker } from '@/app/workers/growthWorker';
 import { db } from '@/storage/db';
@@ -607,10 +610,35 @@ it('serves admitted encrypted media through the DB-backed ingress and refuses re
         const expiring = await service.issueGrowthMediaDeliveryGrant({ media, key, signal,
             occurrenceSignal: new AbortController().signal });
         expect(expiring).not.toBeNull();
-        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5 * 60_000);
-        try { expect((await get(new URL(expiring!.url))).statusCode).toBe(410); }
-        finally { clock.mockRestore(); }
-        await expiring!.revoke();
+        const token = new URL(expiring!.url).searchParams.get('capability')!;
+        const digest = createHash('sha256').update(token).digest('hex');
+        const where = { key: growthMediaGrantKey(digest) };
+        const stored = await db.repeatKey.findUniqueOrThrow({ where });
+        expect(stored.value).not.toBe('');
+        const unrelated = await db.repeatKey.create({
+            data: { key: randomUUID(), value: 'test repeat key', expiresAt: stored.expiresAt },
+        });
+        const env = { HAPPIER_SERVER_RETENTION__DRY_RUN: 'true' };
+        const expiresAt = new Date(stored.expiresAt.getTime() + 1);
+        const clock = vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            clock.setSystemTime(expiresAt);
+            expect((await get(new URL(expiring!.url))).statusCode).toBe(410);
+            expect((await runRetentionDryRun({ env, now: expiresAt })).status).toBe('ok');
+            expect(await db.repeatKey.count({ where })).toBe(1);
+
+            // Simulate process loss by leaving the issued grant behind without invoking its revocation callback.
+            const finished = Promise.withResolvers<void>();
+            const worker = startRetentionWorker({
+                readEnv: async () => env,
+                reclaimStorage: async () => finished.resolve(),
+            });
+            try {
+                await finished.promise;
+                expect(await db.repeatKey.count({ where })).toBe(0);
+                expect(await db.repeatKey.count({ where: { key: unrelated.key } })).toBe(1);
+            } finally { worker.stop(); }
+        } finally { clock.useRealTimers(); }
         expect((await separateApi.inject({
             url: GROWTH_MEDIA_DELIVERY_PATH + '?capability=' + randomBytes(32).toString('base64url'),
         })).statusCode).toBe(404);

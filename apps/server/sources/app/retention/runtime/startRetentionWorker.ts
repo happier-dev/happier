@@ -61,7 +61,7 @@ export function startRetentionWorker(params: Readonly<{
                     // Vault expiry follows its paid lapse window independently of the Home's retention policy.
                     await eraseExpiredBackupVaults(env);
                     if (!resolveEffectiveRetentionEnabled(policy) && !hasRetentionRulesThatRunWhenGlobalPolicyIsDisabled()) return;
-                    const result = await runRetentionSweep({ policy, env });
+                    const result = await runRetentionSweep({ policy, env, scheduled: true });
                     logRetentionSweepCompleted({
                         reason,
                         deleted: result.deleted,

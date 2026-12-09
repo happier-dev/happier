@@ -1,4 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+    createDbMocks,
+    createDbTransactionMock,
+    inTxPostgresControlStatementMock,
+    installDbModuleMock,
+} from '@/app/api/testkit/dbMocks';
 
 // The worker's first import loads the full storage and B2 runtime in this suite.
 vi.setConfig({ testTimeout: 60_000 });
@@ -13,6 +19,11 @@ const runRetentionSweep = vi.fn(async () => ({ deleted: 0, byRule: {}, details: 
 const logRetentionSweepCompleted = vi.fn();
 const logRetentionSweepFailed = vi.fn();
 const acquireRetentionSweepLock = vi.fn();
+
+const { db } = createDbMocks({ simpleCache: ['findMany'] } as const);
+db.simpleCache.findMany.mockResolvedValue([]);
+const transaction = createDbTransactionMock(() => ({ ...db, ...inTxPostgresControlStatementMock }));
+installDbModuleMock({ db: transaction.wrapDb(db) });
 
 vi.mock('@/app/monitoring/sentryMonitors', () => ({
     maybeCaptureSentryMonitorCheckIn,
@@ -160,7 +171,7 @@ describe('startRetentionWorker', () => {
 
         expect(worker).not.toBeNull();
         expect(acquireRetentionSweepLock).toHaveBeenCalledTimes(1);
-        expect(runRetentionSweep).toHaveBeenCalledWith({ policy });
+        expect(runRetentionSweep).toHaveBeenCalledWith({ policy, env: expect.any(Object), scheduled: true });
         worker?.stop();
     });
 });
