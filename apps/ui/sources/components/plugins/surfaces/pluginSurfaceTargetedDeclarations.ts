@@ -22,11 +22,38 @@ export function createPluginSurfaceTargetedDeclarationSource(input: Readonly<{
     let machine = input.machine;
     const bindMachineSubscriptions = new Set<() => void>();
     let machineSnapshot: TargetedContributionManifestSnapshot = { declarations: [] };
-    const readDeclarations = (): readonly TargetedContributionManifestDeclaration[] => mergeTargetedContributionManifestDeclarations({
-        targetPluginId: input.pluginId,
-        accountDeclarations: availability.readCurrentAccountTargetedDeclarations(input.pluginId),
-        machineDeclarations: machineSnapshot.declarations,
-    });
+    let cachedAccountDeclarations: readonly TargetedContributionManifestDeclaration[] | null = null;
+    let cachedMachineDeclarations: readonly TargetedContributionManifestDeclaration[] | null = null;
+    let cachedMergedDeclarations: readonly TargetedContributionManifestDeclaration[] | null = null;
+    const sameRefList = (
+        left: readonly TargetedContributionManifestDeclaration[] | null,
+        right: readonly TargetedContributionManifestDeclaration[],
+    ): boolean => {
+        if (left === right) return true;
+        if (!left || left.length !== right.length) return false;
+        for (let i = 0; i < left.length; i += 1) {
+            if (left[i] !== right[i]) return false;
+        }
+        return true;
+    };
+    const readDeclarations = (): readonly TargetedContributionManifestDeclaration[] => {
+        const accountDeclarations = availability.readCurrentAccountTargetedDeclarations(input.pluginId);
+        const machineDeclarations = machineSnapshot.declarations;
+        if (cachedMergedDeclarations
+            && sameRefList(cachedAccountDeclarations, accountDeclarations)
+            && sameRefList(cachedMachineDeclarations, machineDeclarations)) {
+            return cachedMergedDeclarations;
+        }
+        const merged = mergeTargetedContributionManifestDeclarations({
+            targetPluginId: input.pluginId,
+            accountDeclarations,
+            machineDeclarations,
+        });
+        cachedAccountDeclarations = accountDeclarations;
+        cachedMachineDeclarations = machineDeclarations;
+        cachedMergedDeclarations = merged;
+        return merged;
+    };
     const readSnapshot = (): TargetedContributionManifestSnapshot => ({ declarations: readDeclarations(),
         ...(machineSnapshot.unavailablePlugins === undefined ? {} : { unavailablePlugins: machineSnapshot.unavailablePlugins }) });
     return {

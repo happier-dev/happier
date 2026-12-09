@@ -3,7 +3,6 @@ import { createDeferredOnce } from '@/modal/async/createDeferredOnce';
 import type { ModalPortalTarget } from '@/modal/portal/ModalPortalTarget';
 import { t } from '@/text';
 
-import { TranscriptSendToSessionModal } from './TranscriptSendToSessionModal';
 import {
     SESSION_SELECTION_MODAL_DEFAULT_MAX_HEIGHT_RATIO,
     SESSION_SELECTION_MODAL_SIZE,
@@ -18,6 +17,7 @@ export async function openTranscriptSendToSessionModal(params: Readonly<{
     selectedCount?: number;
     webPortalTarget?: ModalPortalTarget | null;
 }>): Promise<SendTranscriptSelectionDestination | null> {
+    const { TranscriptSendToSessionModal } = await import('./TranscriptSendToSessionModal');
     const deferred = createDeferredOnce<SendTranscriptSelectionDestination | null>();
     Modal.show({
         webPortalTarget: params.webPortalTarget ?? null,

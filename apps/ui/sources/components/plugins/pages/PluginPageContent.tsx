@@ -6,7 +6,11 @@ import { PluginUiSetUnsavedChangesRequestV1Schema } from '@happier-dev/protocol/
 import { Platform, View } from 'react-native';
 import { Stack } from '@/components/appShell/workspace/destinationRoute';
 import { useIsAppDestinationRootPath } from '@/components/appShell/destinations/useCompactAppDestinations';
-import { PhoneMainTabLine } from '@/components/navigation/shell/PhoneMainTabLine';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+
+const LazyPhoneMainTabLine = retryableLazy(
+    () => import('@/components/navigation/shell/PhoneMainTabLine').then((module) => ({ default: module.PhoneMainTabLine })),
+);
 import { useDeviceType } from '@/utils/platform/responsive';
 import {
     type DestinationScreenOptions, useDestinationFocus, useDestinationInstanceKey, useDestinationPageTitle,
@@ -510,7 +514,11 @@ export function PluginPageContent(props: Readonly<{
         // A pinned footer inside it (a pushed detail's actions) then clears that chrome once, not again (D17).
         <RetainedPanelSurface isActive={isVisible}>
                 {/* The Home line stands on the screen's own edge, as on every main screen, not on the page's inset. */}
-                {mainScreenHead ? <PhoneMainTabLine /> : null}
+                {mainScreenHead ? (
+                    <React.Suspense fallback={null}>
+                        <LazyPhoneMainTabLine />
+                    </React.Suspense>
+                ) : null}
                 <FloatingChromeClearedFrame testID="plugin-app-page-host" style={pluginPageContentFrameStyle}>
                     <PluginPageColumnEdges>
                     <PluginPageBackStepProvider owner={locationOwner}>

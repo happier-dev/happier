@@ -7,7 +7,6 @@ import {
     captureSessionListRetirementFence,
     wasSessionRetiredSinceFence,
 } from '@/sync/store/domains/sessions';
-import { StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { isSessionEncryptionModeAllowedByClientRequirement, type ClientEncryptionRequirement } from '@happier-dev/protocol/encryption/clientEncryptionRequirement';
 import { admitReportedSessionMode } from '@happier-dev/sync-client';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
@@ -47,6 +46,7 @@ import type {
 } from '@/sync/domains/session/listing/sessionListRenderable';
 import {
     buildSessionListRenderableFromSession,
+    parseStoredSessionSharedMetadataCached,
     applySessionListRenderablePatch,
     preserveSessionListRenderableStaleFields,
     SESSION_LIST_DOCUMENT_ADMISSION,
@@ -1162,7 +1162,7 @@ async function decryptSessionRow(
                         row.metadataLayoutVersion,
                     );
                 const sharedMetadata = metadataLayoutVersion === 1
-                    ? StoredSessionSharedMetadataV1Schema.safeParse(metadata)
+                    ? parseStoredSessionSharedMetadataCached(metadata)
                     : null;
                 const ownerProjection = sharedMetadata?.success
                     ? projectSessionLayout1OwnerMetadata({
@@ -1884,6 +1884,14 @@ export async function fetchAndApplySessions(params: {
         admissionByRow.set(row, computed);
         return computed;
     };
+    const accessByRow = new WeakMap<SessionListRow, Readonly<{ value: ReturnType<typeof normalizeSessionAccessProjection> }>>();
+    const readRowAccess = (row: SessionListRow): ReturnType<typeof normalizeSessionAccessProjection> => {
+        const cached = accessByRow.get(row);
+        if (cached) return cached.value;
+        const computed = normalizeSessionAccessProjection(row, { allowLegacy: true });
+        accessByRow.set(row, { value: computed });
+        return computed;
+    };
     const observedSessions = sessions.flatMap(row => {
         const existing = params.getExistingSession?.(row.id);
         const previous = existing?.[SESSION_LIST_DOCUMENT_ADMISSION];
@@ -2045,7 +2053,7 @@ export async function fetchAndApplySessions(params: {
         if (!displayDemanded) {
             if (!owner?.ok) continue;
             if (openedOwner === previousOwner && openedOwner !== undefined) continue;
-            const access = normalizeSessionAccessProjection(row, { allowLegacy: true });
+            const access = readRowAccess(row);
             const source = { ...row, serverId: params.serverId ?? previous?.serverId,
                 metadata: null, ownerMetadataView: null, agentState: null, metadataUndecided: true,
                 metadataVersion: previous?.metadataVersion ?? 0, agentStateVersion: previous?.agentStateVersion ?? 0,
@@ -2073,7 +2081,7 @@ export async function fetchAndApplySessions(params: {
         const observed = mergeSessionListDocumentObservations(previous?.[SESSION_LIST_DOCUMENT_ADMISSION] ?? descriptor, descriptor);
         const admission = admitOpenedSessionListDisplayProjection(openedOwner === observed[SESSION_LIST_OPENED_OWNER_DISPLAY] ? observed
             : { ...observed, [SESSION_LIST_OPENED_OWNER_DISPLAY]: openedOwner }, row.metadataVersion);
-        const access = normalizeSessionAccessProjection(row, { allowLegacy: true });
+        const access = readRowAccess(row);
         const source = { ...row, serverId: params.serverId ?? previous?.serverId,
             metadata: null, ownerMetadataView: null, agentState: null, metadataUndecided: true,
             agentStateVersion: previous?.agentStateVersion ?? 0, access,

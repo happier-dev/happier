@@ -151,8 +151,18 @@ export type SessionListGuardState =
  * coming, or the guard stopped it. A configured ceiling says nothing here. One reader for the list row,
  * the composer status and the wake copy.
  */
+const guardStateParseCache = new WeakMap<object, SessionListGuardState | null>();
+
 export function readSessionListGuardState(raw: unknown): SessionListGuardState | null {
     if (raw === undefined || raw === null) return null;
+    if (typeof raw === 'object') {
+        const cached = guardStateParseCache.get(raw);
+        if (cached !== undefined) return cached;
+        const parsed = SessionGuardStateV1StoredSchema.safeParse(raw);
+        const projected = parsed.success ? projectSessionListGuardState(parsed.data) : null;
+        guardStateParseCache.set(raw, projected);
+        return projected;
+    }
     const parsed = SessionGuardStateV1StoredSchema.safeParse(raw);
     return parsed.success ? projectSessionListGuardState(parsed.data) : null;
 }
@@ -429,8 +439,8 @@ export function readSessionListRenderableSourceMetadata(
         return null;
     }
     if (isSessionAccessRecipient(session.access, session.accessLevel)) {
-        const sharedMetadata = StoredSessionSharedMetadataV1Schema.safeParse(session.metadata);
-        if (!sharedMetadata.success) return null;
+        const sharedMetadata = parseStoredSessionSharedMetadataCached(session.metadata);
+        if (!sharedMetadata?.success) return null;
         const presentationAgentId = sharedMetadata.data.agentPresentation?.agentId;
         return {
             ...sharedMetadata.data,
@@ -439,10 +449,10 @@ export function readSessionListRenderableSourceMetadata(
     }
     const ownerMetadata = readSessionOwnerMetadataView(session);
     if (!ownerMetadata) return null;
-    const sharedMetadata = StoredSessionSharedMetadataV1Schema.safeParse(session.metadata);
+    const sharedMetadata = parseStoredSessionSharedMetadataCached(session.metadata);
     // In layout 1 the compact row's Agent identity comes from the public presentation,
     // even when the owner's runtime configuration names a different Agent.
-    return { ...ownerMetadata, flavor: sharedMetadata.success ? sharedMetadata.data.agentPresentation?.agentId : undefined };
+    return { ...ownerMetadata, flavor: sharedMetadata?.success ? sharedMetadata.data.agentPresentation?.agentId : undefined };
 }
 
 export function deriveSessionListRenderableHasUnreadMessagesFromSession(
@@ -571,6 +581,19 @@ export type SessionListRenderableSource = Session & Readonly<{
 }>;
 
 const sharedMetadataParseCache = new WeakMap<object, ReturnType<typeof SessionSharedMetadataV1Schema.safeParse>>();
+const storedSharedMetadataParseCache = new WeakMap<object, ReturnType<typeof StoredSessionSharedMetadataV1Schema.safeParse>>();
+const workflowHeadlineParseCache = new WeakMap<object, ReturnType<typeof SessionWorkflowActivityHeadlineV1Schema.safeParse>>();
+
+export function parseStoredSessionSharedMetadataCached(
+    metadata: unknown,
+): ReturnType<typeof StoredSessionSharedMetadataV1Schema.safeParse> | null {
+    if (!metadata || typeof metadata !== 'object') return null;
+    const cached = storedSharedMetadataParseCache.get(metadata);
+    if (cached) return cached;
+    const parsed = StoredSessionSharedMetadataV1Schema.safeParse(metadata);
+    storedSharedMetadataParseCache.set(metadata, parsed);
+    return parsed;
+}
 
 function parseSessionSharedMetadataCached(metadata: unknown): ReturnType<typeof SessionSharedMetadataV1Schema.safeParse> | null {
     if (!metadata || typeof metadata !== 'object') return null;
@@ -578,6 +601,18 @@ function parseSessionSharedMetadataCached(metadata: unknown): ReturnType<typeof 
     if (cached) return cached;
     const parsed = SessionSharedMetadataV1Schema.safeParse(metadata);
     sharedMetadataParseCache.set(metadata, parsed);
+    return parsed;
+}
+
+function parseWorkflowHeadlineCached(
+    raw: unknown,
+): ReturnType<typeof SessionWorkflowActivityHeadlineV1Schema.safeParse> | null {
+    if (raw == null) return null;
+    if (typeof raw !== 'object') return SessionWorkflowActivityHeadlineV1Schema.safeParse(raw);
+    const cached = workflowHeadlineParseCache.get(raw);
+    if (cached) return cached;
+    const parsed = SessionWorkflowActivityHeadlineV1Schema.safeParse(raw);
+    workflowHeadlineParseCache.set(raw, parsed);
     return parsed;
 }
 
@@ -749,9 +784,7 @@ export function buildSessionListRenderableFromSession(
         : parseSessionAgentActivityHeadlineV1(rawAgentActivityHeadline);
     const rawWorkflowHeadline = display
         ? display.owner?.sessionWorkflowActivityHeadlineV1 : renderableSourceMetadata?.sessionWorkflowActivityHeadlineV1;
-    const parsedWorkflow = rawWorkflowHeadline == null
-        ? null
-        : SessionWorkflowActivityHeadlineV1Schema.safeParse(rawWorkflowHeadline);
+    const parsedWorkflow = parseWorkflowHeadlineCached(rawWorkflowHeadline);
     const workDisplay = display ? display.owner?.workDisplay ?? null : projectSessionWorkDisplayV1(renderableSourceMetadata
         ? session.workDisplay !== undefined ? session.workDisplay : readSessionWorkStateV1FromMetadata(renderableSourceMetadata)
         : null);

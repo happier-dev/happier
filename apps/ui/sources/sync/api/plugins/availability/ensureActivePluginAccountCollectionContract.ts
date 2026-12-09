@@ -1,7 +1,14 @@
 import type { PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityCollectionWritersClaimActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { readPrecomputedDeclarationField } from '@happier-dev/protocol/plugins/contributions/deferredDeclarationFields';
 import { normalizePluginAccountCollectionContractsV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/manifest/digest';
+import {
+    computePluginUiArtifactSha256DigestV1,
+    isPluginUiArtifactDigestV1,
+    type PluginUiArtifactDigestV1,
+} from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { captureServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { sync } from '@/sync/sync';
@@ -29,7 +36,7 @@ export type EnsureActivePluginAccountCollectionContractInput = Readonly<{
     | Readonly<{ ref?: never; collectionId: string }>);
 
 const normalizedContractsByManifest = new WeakMap<object, ReturnType<typeof normalizePluginAccountCollectionContractsV1>>();
-const digestClaimBodyByManifest = new WeakMap<object, string>();
+const digestClaimBodyByManifest = new WeakMap<object, Promise<string>>();
 
 function readNormalizedManifestContracts(
     pluginId: string,
@@ -45,12 +52,41 @@ function readNormalizedManifestContracts(
     return normalized;
 }
 
-function readDigestClaimBody(manifest: Parameters<typeof computePluginManifestDigestV2>[0]): string {
+async function computeManifestDigestAsync(
+    manifest: Parameters<typeof computePluginManifestDigestV2>[0],
+): Promise<PluginUiArtifactDigestV1> {
+    const precomputed = readPrecomputedDeclarationField(manifest, 'canonicalDeclarationDigest');
+    if (precomputed && typeof precomputed.value === 'string' && isPluginUiArtifactDigestV1(precomputed.value)) {
+        return precomputed.value;
+    }
+    const subtle = globalThis.crypto?.subtle;
+    if (typeof subtle?.digest === 'function') {
+        const { modelPacks, ...otherContributions } = manifest.contributes;
+        const preimage = modelPacks?.every(pack => pack.task === undefined)
+            ? { ...manifest, contributes: { ...otherContributions, voiceModelPacks: modelPacks } }
+            : manifest;
+        const bytes = new TextEncoder().encode(createCanonicalJsonSigningInput(preimage));
+        return await computePluginUiArtifactSha256DigestV1(bytes, async (input) => {
+            const buffer = input.byteOffset === 0 && input.byteLength === input.buffer.byteLength
+                ? input.buffer as ArrayBuffer
+                : input.buffer.slice(input.byteOffset, input.byteOffset + input.byteLength) as ArrayBuffer;
+            return new Uint8Array(await subtle.digest('SHA-256', buffer));
+        });
+    }
+    return computePluginManifestDigestV2(manifest);
+}
+
+function readDigestClaimBody(manifest: Parameters<typeof computePluginManifestDigestV2>[0]): Promise<string> {
     const cached = digestClaimBodyByManifest.get(manifest);
     if (cached !== undefined) return cached;
-    const serialized = JSON.stringify({ pluginId: manifest.id, manifestDigestSha256: computePluginManifestDigestV2(manifest) });
-    digestClaimBodyByManifest.set(manifest, serialized);
-    return serialized;
+    const pending = computeManifestDigestAsync(manifest)
+        .catch(() => computePluginManifestDigestV2(manifest))
+        .then((manifestDigestSha256) => JSON.stringify({ pluginId: manifest.id, manifestDigestSha256 }));
+    digestClaimBodyByManifest.set(manifest, pending);
+    void pending.catch(() => {
+        if (digestClaimBodyByManifest.get(manifest) === pending) digestClaimBodyByManifest.delete(manifest);
+    });
+    return pending;
 }
 
 export function createPluginAccountCollectionContractBootstrap(
@@ -93,7 +129,9 @@ export function createPluginAccountCollectionContractBootstrap(
                         method: 'POST', headers: { 'Content-Type': 'application/json' },
                         body, signal: controller.signal,
                     });
-                    let response = await sendClaim(readDigestClaimBody(selected.manifest));
+                    const claimBody = await readDigestClaimBody(selected.manifest);
+                    if (!input.accountLifetime.isCurrent()) return false;
+                    let response = await sendClaim(claimBody);
                     if (response.status === 404 && (await response.json())?.error === 'plugin_declaration_not_found') {
                         if (!input.accountLifetime.isCurrent()) return false;
                         response = await sendClaim(JSON.stringify({ manifest: selected.manifest }));

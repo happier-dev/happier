@@ -1,7 +1,13 @@
 import * as React from 'react';
 import { StyleSheet, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { createGlyphFrameSampler, type GlyphLayer } from '@happier-dev/brand/glyph-scene';
+import {
+    createGlyphFrameSampler,
+    glyphFieldDurationS,
+    glyphFieldRippleLifeS,
+    glyphFieldTrailLifeS,
+    type GlyphLayer,
+} from '@happier-dev/brand/glyph-scene';
 
 import { registerWebCanvasReplay, releaseCanvasBackingStore } from '@/components/ui/media/canvasBackingStore';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -66,6 +72,61 @@ function appendVisualSignature(parts: string[], value: unknown, depth: number): 
     return true;
 }
 
+let loadedWebGlyphBackend: Backend | null = null;
+function loadWebGlyphBackend(): Promise<Backend> {
+    if (loadedWebGlyphBackend) return Promise.resolve(loadedWebGlyphBackend);
+    return import('./glyphPainter.web').then((backend) => {
+        loadedWebGlyphBackend = backend;
+        return backend;
+    });
+}
+
+/**
+ * Canonicalizes layers whose transient motion has mathematically completed into their
+ * equivalent resting form so `field-calm` settle -> `motion=null` hits the exact same still cache key.
+ * Matches `packages/brand/glyph-field.mjs` (`phase = phaseS + glyphFieldPhase(elapsedS)`) and
+ * `packages/brand/glyph-scene.mjs` (`progress = smooth((time - startS) / durationS)`).
+ */
+function canonicalizeLayersForStillKey(layers: readonly GlyphLayer[], seconds: number): readonly GlyphLayer[] {
+    let changed = false;
+    const out: GlyphLayer[] = new Array(layers.length);
+    for (let i = 0; i < layers.length; i += 1) {
+        const layer = layers[i]!;
+        if (layer.kind === 'field' && layer.mode === 'animated'
+            && layer.elapsedS !== undefined && layer.elapsedS >= glyphFieldDurationS
+            && layer.stampTimeS !== undefined) {
+            const stampTime = layer.stampTimeS;
+            const hasActiveStir = layer.stirs?.some((s) => stampTime >= s.at && stampTime - s.at < glyphFieldTrailLifeS) ?? false;
+            const hasActiveRipple = layer.ripples?.some((r) => stampTime >= r.at && stampTime - r.at < glyphFieldRippleLifeS) ?? false;
+            if (!hasActiveStir && !hasActiveRipple) {
+                changed = true;
+                out[i] = {
+                    ...layer,
+                    mode: 'still',
+                    elapsedS: undefined,
+                    stampTimeS: undefined,
+                    stirs: undefined,
+                    ripples: undefined,
+                };
+                continue;
+            }
+        }
+        if (layer.kind === 'planet' && layer.settle !== undefined) {
+            const settleEnd = (layer.settle.startS ?? 0) + layer.settle.durationS;
+            if (seconds >= settleEnd) {
+                changed = true;
+                out[i] = {
+                    ...layer,
+                    settle: undefined,
+                };
+                continue;
+            }
+        }
+        out[i] = layer;
+    }
+    return changed ? out : layers;
+}
+
 function buildStaticLayersSignature(layers: readonly GlyphLayer[]): string | null {
     const parts: string[] = [];
     return appendVisualSignature(parts, layers, 0) ? parts.join('') : null;
@@ -74,7 +135,7 @@ function buildStaticLayersSignature(layers: readonly GlyphLayer[]): string | nul
 /**
  * Matches `createGlyphFrameSampler` in `@happier-dev/brand/glyph-scene`:
  * only layers whose sampling actually reads `motion.time` need `seconds` in the still cache key.
- * Static resting planets (explicit `digitTimeS`, no `assemble`/`fall`/`settle`) and `still` fields
+ * Static resting planets (explicit `digitTimeS`, no unfinished `assemble`/`fall`/`settle`) and settled `still` fields
  * produce bit-identical frames regardless of whether `motion` ended at `seconds=5` or `motion=null` (`seconds=0`).
  */
 function layersDependOnSampleTime(layers: readonly GlyphLayer[]): boolean {
@@ -98,7 +159,7 @@ function layersDependOnSampleTime(layers: readonly GlyphLayer[]): boolean {
 
 export function warmGlyphSurface(): WebGlyphSurfaceWarmup {
     const dpr = readPixelRatio();
-    const atlas = import('./glyphPainter.web').then(backend => backend.warmWebGlyphAtlas(atlasGrid(...defaultCell, dpr), dpr));
+    const atlas = loadWebGlyphBackend().then(backend => backend.warmWebGlyphAtlas(atlasGrid(...defaultCell, dpr), dpr));
     // The boot can settle to Still before any canvas consumes this preparation.
     void atlas.catch(() => {});
     return { dpr, atlas };
@@ -153,7 +214,7 @@ export const GlyphSurface = React.memo(function GlyphSurface({
         setReady(null);
         paintedStatus.current = null;
         lastPaintRef.current = null;
-        void import('./glyphPainter.web').then(async backend => {
+        void loadWebGlyphBackend().then(async backend => {
             if (disposed) return;
             painter = backend.createWebGlyphPainter(canvas, () => {
                 canvas.dataset.glyphContextLost = String(painter?.lost ?? 0);
@@ -230,10 +291,12 @@ export const GlyphSurface = React.memo(function GlyphSurface({
         }
         const start = performance.now();
         const layers = typeof scene === 'function' ? scene(seconds, readiness ?? undefined, digitSeconds) : scene;
-        const layersKey = state && (canReuseStaticFrame || !state.painter.ready)
-            ? buildStaticLayersSignature(layers)
+        const canKeyStillLayers = state !== null && (canReuseStaticFrame || !state.painter.ready);
+        const canonicalLayers = canKeyStillLayers ? canonicalizeLayersForStillKey(layers, seconds) : layers;
+        const layersKey = canKeyStillLayers
+            ? buildStaticLayersSignature(canonicalLayers)
             : null;
-        const needsSampleTime = layersKey !== null && layersDependOnSampleTime(layers);
+        const needsSampleTime = layersKey !== null && layersDependOnSampleTime(canonicalLayers);
         if (state && expectedTarget && canReuseStaticFrame && layersKey !== null && lastPaint
             && lastPaint.state === state
             && lastPaint.target === expectedTarget

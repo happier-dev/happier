@@ -1,12 +1,13 @@
 import { PluginError, type JsonValue, type PluginContributionRef } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext, AdmittedTargetedOperationExecutionHandle, AdmittedTargetedOperationExecutionOptions, ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
-import { createManifestTargetedContributionsService, requireAdmittedTargetedOperationExecutionBinding, resolveAdmittedTargetedOperationInput, validateTargetedOperationInput, validateTargetedOperationResult } from '@happier-dev/cli-common/plugins/registration';
+import { createTargetedContributionsService, projectAdmittedTargetedContributionSnapshot, requireAdmittedTargetedOperationExecutionBinding, resolveAdmittedTargetedOperationInput, validateTargetedOperationInput, validateTargetedOperationResult } from '@happier-dev/cli-common/plugins/registration';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { createPluginUiAccountStorageScope } from '@/sync/api/plugins/data/pluginUiDataClient';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { createUiAccountActionSettingsService } from '@/sync/domains/plugins/settings/accountActionSettings';
+import { resolveCachedManifestTargetedContributions } from './accountTargetedContributionSnapshot';
 import { createPluginSurfaceTargetedDeclarationSource } from './pluginSurfaceTargetedDeclarations';
 import { observePluginSurfaceActionRead } from './pluginSurfaceActionReadObservation';
 import type { DispatchPluginSurfaceActionInput } from './pluginSurfaceActionDispatch';
@@ -67,9 +68,34 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
     const declarationSource = createPluginSurfaceTargetedDeclarationSource({ ...input, signal: invocation.signal, isCurrent });
     const declarations = declarationSource.readDeclarations;
     const readCurrentDeclarations = declarationSource.readCurrentDeclarations;
-    const targetedContributions = createManifestTargetedContributionsService({
-        readCurrentDeclarations,
+    const targetedContributions = createTargetedContributionsService({
         subscribeToCatalogChanges: declarationSource.subscribe,
+        async readAdmittedSnapshot({ pluginId, point, signal }) {
+            const { declarations, unavailablePlugins } = await readCurrentDeclarations(signal);
+            const admitted = resolveCachedManifestTargetedContributions(declarations, unavailablePlugins).read({
+                targetPluginId: pluginId,
+                pointId: point.id,
+                protocol: point.protocol,
+            });
+            if (!admitted) {
+                throw new PluginError({
+                    code: 'plugin_targeted_contributions_unavailable',
+                    message: 'Targeted contribution snapshot is unavailable',
+                });
+            }
+            const rowsByKey = new Map<string, (typeof declarations)[number]>();
+            for (const row of declarations) {
+                const key = `${row.manifest.id}\u0000${row.occurrenceId}`;
+                if (!rowsByKey.has(key)) rowsByKey.set(key, row);
+            }
+            const targetRow = rowsByKey.get(`${admitted.target.pluginId}\u0000${admitted.target.occurrenceId}`);
+            return projectAdmittedTargetedContributionSnapshot(
+                point,
+                admitted,
+                (id, occurrenceId) => rowsByKey.get(`${id}\u0000${occurrenceId}`)?.sourceCustody ?? null,
+                targetRow?.targetSourceCustody,
+            );
+        },
     }).bind({ pluginId: input.pluginId, signal: invocation.signal, isCurrent });
 
     const execute: PluginAccountActionContext['services']['actions']['execute'] = (async (

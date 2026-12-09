@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { WidgetBindingResolutionInputV1 } from '@happier-dev/protocol/widgets';
 import { useCorePageWidgetAreaBinding } from '@/components/widgets/area/useCorePageWidgetAreaBinding';
-import { createUsageSessionWidgetPresets, createUsageWidgetPresets, USAGE_SESSION_WIDGET_AREA, type UsageWidgetPresetId } from './usageWidgetPresets';
+import { createUsageSessionWidgetPresets, createUsageWidgetPresets, USAGE_SESSION_WIDGET_AREA, USAGE_WIDGET_PRESET_IDS, type UsageWidgetPresetId } from './usageWidgetPresets';
 import { t } from '@/text';
 import { usageWidgetSurfaceContext, type UsageWidgetQueryOverrides } from './usageWidgetPageContext';
 
@@ -20,8 +20,18 @@ export function useUsageWidgetAreaBinding(input: Readonly<{
 }>) {
     // One Session has its own area and single view: the Account's named views say nothing about it.
     const session = input.sessionId !== undefined;
-    const presets = React.useMemo(() => session ? createUsageSessionWidgetPresets(t('usage.sessionUsage'))
-        : createUsageWidgetPresets(input.names), [session, input.names]);
+    const sessionPresetName = session ? t('usage.sessionUsage') : '';
+    const namesRef = React.useRef(input.names);
+    namesRef.current = input.names;
+    const namesSignature = session
+        ? ''
+        : USAGE_WIDGET_PRESET_IDS.map((id) => input.names[id]).join('\u0000');
+    const presets = React.useMemo(
+        () => (session
+            ? createUsageSessionWidgetPresets(sessionPresetName)
+            : createUsageWidgetPresets(namesRef.current)),
+        [session, sessionPresetName, namesSignature],
+    );
     const queryOverrides = input.queryOverrides ?? EMPTY_QUERY_OVERRIDES;
     const context = React.useMemo(() => ({
         ...usageWidgetSurfaceContext(input.providedContext, input.sessionId), queryOverrides,

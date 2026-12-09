@@ -296,12 +296,26 @@ function mixFloat(state: HashState, value: number): void {
 }
 
 function mixBytes(state: HashState, bytes: Uint8Array | Uint8ClampedArray): void {
-    mixHash32(state, bytes.length);
     const len = bytes.length;
+    mixHash32(state, len);
     let i = 0;
-    for (; i + 3 < len; i += 4) {
-        const word = (bytes[i]! | (bytes[i + 1]! << 8) | (bytes[i + 2]! << 16) | (bytes[i + 3]! << 24)) | 0;
-        mixHash32(state, word);
+    if ((bytes.byteOffset & 3) === 0 && len >= 4) {
+        const words = new Uint32Array(bytes.buffer, bytes.byteOffset, len >>> 2);
+        let h1 = state.h1;
+        let h2 = state.h2;
+        for (let w = 0; w < words.length; w++) {
+            const word = words[w]! | 0;
+            h1 = Math.imul(h1 ^ word, 0x01000193) >>> 0;
+            h2 = Math.imul(h2 ^ ((word + 0x9e3779b9) | 0), 0x85ebca6b) >>> 0;
+        }
+        state.h1 = h1;
+        state.h2 = h2;
+        i = words.length << 2;
+    } else {
+        for (; i + 3 < len; i += 4) {
+            const word = (bytes[i]! | (bytes[i + 1]! << 8) | (bytes[i + 2]! << 16) | (bytes[i + 3]! << 24)) | 0;
+            mixHash32(state, word);
+        }
     }
     for (; i < len; i++) mixHash32(state, bytes[i]!);
 }
@@ -476,7 +490,12 @@ export function paintWebStill(canvas: HTMLCanvasElement, frame: GlyphFrame, atla
     const { width, height } = frame;
     if (!target || width <= 0 || height <= 0) return;
     const doc = canvas.ownerDocument;
-    const cacheKey = stillFrameCacheKey(frame, atlas);
+    if (sceneKey && paintCachedWebStill(canvas, sceneKey, width, height)) {
+        return;
+    }
+    // When a deterministic sceneKey is supplied by GlyphSurface, key the cache directly by it
+    // instead of scanning megabytes of RGBA frame pixels byte-by-byte on cold paint.
+    const cacheKey = sceneKey ? `scene:${sceneKey}` : stillFrameCacheKey(frame, atlas);
     const cache = getStillDocumentCache(doc);
     const cached = cache.entries.get(cacheKey);
     if (cached && cached.canvas.width === width && cached.canvas.height === height) {
