@@ -41,10 +41,11 @@ async function waitForResult(
 }
 
 describe('createRemoteSshManageHostTaskKind', () => {
-  it.each([
-    { action: 'installOrUpdateCli', channel: 'alpha' },
-    { action: 'relayRuntime.installOrUpdate', relayRuntime: { channel: 'alpha' } },
-  ])('refuses alpha before accessing the remote host for $action', async (params) => {
+  const unsupportedAlphaRequests: SystemTaskJsonObject[] = [
+    { action: 'installOrUpdateCli', channel: 'alpha', ssh: { target: 'dev@example.test', auth: 'agent' } },
+    { action: 'relayRuntime.installOrUpdate', relayRuntime: { channel: 'alpha' }, ssh: { target: 'dev@example.test', auth: 'agent' } },
+  ];
+  it.each(unsupportedAlphaRequests)('refuses alpha before accessing the remote host for $action', async (params) => {
     const resolveHostTrust = vi.fn(async () => ({ status: 'trusted' as const }));
     const kind = createRemoteSshManageHostTaskKind({
       resolveHostTrust,
@@ -54,7 +55,7 @@ describe('createRemoteSshManageHostTaskKind', () => {
       runRelayRuntimeCommand: async () => {},
     });
     await expect(kind.run({
-      params: { ...params, ssh: { target: 'dev@example.test', auth: 'agent' } },
+      params,
       emit: () => {},
       prompt: async () => { throw new Error('unexpected prompt'); },
     })).rejects.toMatchObject({ code: 'unsupported' });

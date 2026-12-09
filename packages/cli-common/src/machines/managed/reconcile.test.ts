@@ -150,7 +150,7 @@ function boundary(initial: ManagedMachineFullV1 = machine) {
     let retained = initial;
     const events: string[] = [];
     const roles: string[] = [];
-    const input: ManagedMachineReconciliation = {
+    const input = {
         machine: initial, requestId: 'request', action: 'machines.managed.acquire', provisioner,
         home: {
             projectEnrollmentCorrelation: projectManagedEnrollmentCorrelationV1,
@@ -175,7 +175,7 @@ function boundary(initial: ManagedMachineFullV1 = machine) {
                 retained = { ...retained, allocation: 'bound', resource: result.resource }; return retained;
             },
         },
-        createNative: () => ({ prepareRoles: async () => { events.push('prepare-roles'); }, invoke: async (role): Promise<JsonValue | null> => {
+        createNative: (..._args: Parameters<ManagedMachineReconciliation['createNative']>): ReturnType<ManagedMachineReconciliation['createNative']> => ({ prepareRoles: async () => { events.push('prepare-roles'); }, invoke: async (role): Promise<JsonValue | null> => {
             roles.push(role);
             if (role === 'acquire') { expect(retained.allocation).toBe('may-exist'); return { kind: 'bound', resource }; }
             if (role === 'bootstrap') { expect(retained.resource).toEqual(resource); return { kind: 'native', transport: {
@@ -191,7 +191,7 @@ function boundary(initial: ManagedMachineFullV1 = machine) {
             enroll: async ({ machine: row }) => { events.push('enroll'); retained = { ...row, enrolledMachineId: 'guest' }; return retained; },
         },
         waitForObservation: async () => {},
-    };
+    } satisfies ManagedMachineReconciliation;
     return { input, events, roles, read: () => retained };
 }
 
@@ -212,7 +212,7 @@ describe('portable managed reconciliation', () => {
             } },
             createNative: (...args) => {
                 const native = run.input.createNative(...args);
-                return { ...native, invoke: async (role, body, io) => {
+                return { ...native, invoke: async (role, body, io): Promise<JsonValue | null> => {
                     publicOutput.push(body);
                     if (role === 'exec') {
                         expect(body).toMatchObject({ resource: resource.value, argv: ['sh', '-c', 'guest-bootstrap'] });

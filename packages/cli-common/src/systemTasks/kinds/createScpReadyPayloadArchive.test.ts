@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 
 import { expect, it, vi } from 'vitest';
@@ -38,7 +38,7 @@ it.skipIf(process.platform === 'win32')('reuses verified archive bytes and rebui
     const extracted = join(scratch, 'extracted');
     await mkdir(extracted);
     await execFileAsync('tar', ['-xf', join(repaired.archiveStageRoot, repaired.archiveFileName), '-C', extracted]);
-    expect(await readFile(join(extracted, repaired.extractedPayloadDirName, 'happier'), 'utf8')).toBe(bytes);
+    expect(await readFile(join(extracted, basename(payload), 'happier'), 'utf8')).toBe(bytes);
     await repaired.cleanup();
   } finally {
     vi.unstubAllEnvs();
@@ -65,7 +65,7 @@ it.skipIf(process.platform === 'win32')('delivers a read-only payload through pl
       await mkdir(extracted);
       const extraction = await execFileAsync('tar', ['-xf', join(archive.archiveStageRoot, archive.archiveFileName), '-C', extracted]);
       expect(extraction.stderr).toBe('');
-      const delivered = join(extracted, archive.extractedPayloadDirName);
+      const delivered = join(extracted, basename(payload));
       expect(await readFile(join(delivered, '.project', 'fixture'), 'utf8')).toBe('read-only payload data');
       expect(await readFile(join(delivered, '.project', longFileName), 'utf8')).toBe('long Unicode payload path');
       expect(await readFile(join(delivered, 'happier'), 'utf8')).toBe('#!/bin/sh\nexit 0\n');
