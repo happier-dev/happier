@@ -57,7 +57,8 @@ export type DeploymentReadDemandV1 = Readonly<{
     /** Collection presentations that narrow a page declare the rows whose live health they display. */
     healthEnvironmentIds?: readonly string[];
 }>;
-export type DeploymentReadFailureV1 = Readonly<{ code: string; retryable: boolean }>;
+export type DeploymentReadFailureV1 = Readonly<{ code: string; retryable: boolean }>
+    & Pick<ActionExecuteFailure, 'failureCause' | 'requestId' | 'effectAttempted'>;
 export type DeploymentReadResultV1<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; failure: DeploymentReadFailureV1 }>;
 export type DeploymentReadSnapshotV1<T> = Readonly<{
     status: 'idle' | 'loading' | 'ready' | 'unavailable';

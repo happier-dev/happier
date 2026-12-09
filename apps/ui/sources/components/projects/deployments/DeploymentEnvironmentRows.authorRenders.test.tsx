@@ -126,7 +126,7 @@ it('registers Requests only for the Apps viewport and releases them on scroll an
     const lifetime = useServerCredentialAccountScopeBindings([serverId]).get(serverId) ?? null;
     const fallback = declarations.useAppShellPluginUiProjection(value => value);
     return lifetime ? <declarations.AppShellPluginUiProjectionValueProvider
-      value={{ ...fallback, phase: 'ready', accountLifetime: lifetime, pluginUiProjection: projection }}>
+      value={{ ...fallback, phase: 'current', accountLifetime: lifetime, pluginUiProjection: projection }}>
       <PluginUiScrollActivityProvider tracker={tracker}>
         <AllDeploymentsGroups items={items} serverId={serverId} lifetime={lifetime} columns={columns} />
       </PluginUiScrollActivityProvider>
