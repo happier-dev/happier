@@ -155,6 +155,12 @@ it.each([
       { status: 'loaded', source: 'requested' },
     ]);
     expect(postCount).toBe(1);
+    if (cancelFromAnotherAccount) {
+      snapshot = { ...snapshot, scopeKey: 'account-b' };
+      await expect(services.probe({ machineId: request.machineId, connectionId: request.connectionId })).resolves.toMatchObject({ status: 'success' });
+      await expect(services.loadModel(request)).resolves.toEqual({ status: 'loaded', source: 'already_loaded' });
+      expect(postCount).toBe(1);
+    }
   } finally {
     releasePost();
     await pending;

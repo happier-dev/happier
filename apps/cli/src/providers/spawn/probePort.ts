@@ -89,15 +89,16 @@ export function createRuntimeProviderProbeAuthorizationPort(input: Readonly<{
   resolveManagedPurposeBindingIntent?: ResolveManagedProviderPurposeBindingIntent;
   openTeamDirect?: Parameters<typeof resolveRuntimeProviderCredential>[0]['openTeamDirect'];
 }>): Required<ProviderProbeAuthorizationPort<ProviderProbeHostAuthorizationTicket, ProviderProbeHostCredentialReference>> {
-  const getAccountSettingsSnapshot = createAccountBoundProviderSnapshotReader(
-    input.getAccountSettingsSnapshot,
-  );
+  const { getAccountSettingsSnapshot } = input;
+  const readLegacyAccount = createAccountBoundProviderSnapshotReader(getAccountSettingsSnapshot);
   const authorizeWithDestination = async (
     request: Parameters<ProviderProbeAuthorizationPort<ProviderProbeHostAuthorizationTicket, ProviderProbeHostCredentialReference>['authorize']>[0],
     scope?: ProviderProbeOperationScope,
   ): Promise<ProviderProbeHostAuthorizationResult> => {
     const operationScope = startProbeOperationScope(scope);
-    const readSnapshot = operationScope.getAccountSettingsSnapshot ?? getAccountSettingsSnapshot;
+    const readSnapshot = scope
+      ? createAccountBoundProviderSnapshotReader(scope.getAccountSettingsSnapshot ?? getAccountSettingsSnapshot)
+      : readLegacyAccount;
     const resolveBindingIntent = operationScope.getAccountSettingsSnapshot
       ? operationScope.resolveManagedPurposeBindingIntent
       : operationScope.resolveManagedPurposeBindingIntent ?? input.resolveManagedPurposeBindingIntent;
@@ -271,7 +272,9 @@ export function createRuntimeProviderProbeAuthorizationPort(input: Readonly<{
   const active = async (request: Readonly<{ connectionId: string; machineId: string }>, scope?: ProviderProbeOperationScope) => {
     const errorContext = { connectionId: request.connectionId, machineId: request.machineId };
     if (scope?.lifetime.signal?.aborted) throw new ProviderOperationAbandonedError('cancelled');
-    const current = (scope?.getAccountSettingsSnapshot ?? getAccountSettingsSnapshot)();
+    const accountCurrent = !scope?.isAccountCurrent || await scope.isAccountCurrent();
+    const current = accountCurrent
+      ? (scope?.getAccountSettingsSnapshot ?? (scope ? getAccountSettingsSnapshot : readLegacyAccount))() : null;
     return current && (!scope?.accountSettingsBasis || current.scopeKey === scope.accountSettingsBasis.scopeKey)
       ? { ok: true as const } : { ok: false as const,
         error: createProviderErrorV1('provider_authorization_changed', errorContext) };
@@ -311,7 +314,8 @@ export function createRuntimeProviderProbeAuthorizationPort(input: Readonly<{
         }),
       };
       return resolveRuntimeProviderCredential({ credentialRef,
-        getAccountSettingsSnapshot: scope?.getAccountSettingsSnapshot ?? getAccountSettingsSnapshot,
+        getAccountSettingsSnapshot: scope?.getAccountSettingsSnapshot
+          ?? (credentialRef.admittedSnapshot ? getAccountSettingsSnapshot : readLegacyAccount),
         operationContext: scope?.savedSecretOperationContext ?? undefined,
         signal: scope?.lifetime.signal,
         resolveSavedSecretMaterializer: scope?.resolveSavedSecretMaterializer,
@@ -331,9 +335,8 @@ export function createRuntimeProviderModelLoadAuthorizationPort(input: Readonly<
   resolveAddresses?: (hostname: string) => Promise<readonly string[]>;
   openTeamDirect?: Parameters<typeof resolveRuntimeProviderCredential>[0]['openTeamDirect'];
 }>): RuntimeProviderModelLoadAuthorizationPort {
-  const getAccountSettingsSnapshot = createAccountBoundProviderSnapshotReader(
-    input.getAccountSettingsSnapshot,
-  );
+  const { getAccountSettingsSnapshot } = input;
+  const readLegacyAccount = createAccountBoundProviderSnapshotReader(getAccountSettingsSnapshot);
   const authorizeWithDestination = async (
     request: ProviderModelLoadHostRequest,
     scope?: ProviderModelLoadOperationScope,
@@ -352,7 +355,8 @@ export function createRuntimeProviderModelLoadAuthorizationPort(input: Readonly<
         connectionId: request.connectionId, machineId: request.machineId,
       }) };
     }
-    const snapshot = getAccountSettingsSnapshot();
+    const readSnapshot = operationScope.isAccountCurrent ? getAccountSettingsSnapshot : readLegacyAccount;
+    const snapshot = readSnapshot();
     if (snapshot?.providerConnectionsCatalog?.status !== 'ready') {
       return {
         status: 'error',
@@ -371,7 +375,7 @@ export function createRuntimeProviderModelLoadAuthorizationPort(input: Readonly<
       ...(input.resolveAddresses ? { resolveAddresses: input.resolveAddresses } : {}),
       lifetime: operationScope.lifetime,
     });
-    const currentSnapshot = getAccountSettingsSnapshot();
+    const currentSnapshot = readSnapshot();
     if (currentSnapshot?.scopeKey !== snapshot.scopeKey) {
       return {
         status: 'error',
@@ -419,14 +423,14 @@ export function createRuntimeProviderModelLoadAuthorizationPort(input: Readonly<
         };
       }
       if (scope?.lifetime.signal?.aborted) throw new ProviderOperationAbandonedError('cancelled');
-      if (!(scope?.isAccountCurrent?.() ?? Boolean(getAccountSettingsSnapshot()))) return { ok: false,
+      if (!(scope?.isAccountCurrent?.() ?? Boolean(readLegacyAccount()))) return { ok: false,
         error: createProviderErrorV1('provider_authorization_changed', { connectionId: ticket.connectionId, machineId: ticket.machineId }) };
       return ticket.authorizeDestination?.(destination) ?? { ok: false,
         error: createProviderErrorV1('provider_probe_authorization_invalid', { connectionId: ticket.connectionId, machineId: ticket.machineId }) };
     },
     resolveCredential: async (credentialRef) => resolveRuntimeProviderCredential({
       credentialRef,
-      getAccountSettingsSnapshot,
+      getAccountSettingsSnapshot: credentialRef.admittedSnapshot ? getAccountSettingsSnapshot : readLegacyAccount,
       secretSources: input.secretSources,
       ...(input.openTeamDirect ? { openTeamDirect: input.openTeamDirect } : {}),
     }),

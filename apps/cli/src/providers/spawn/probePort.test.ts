@@ -125,7 +125,7 @@ const privateModelLoadDefinition = ProviderContributionV1Schema.parse({
   catalog: {
     source: 'probe',
     manualModelPolicy: 'allowed',
-    probes: [{ endpointTemplateId: 'chat', path: '/models', parser: 'lmstudio-native-models' }],
+    probes: [{ endpointTemplateId: 'chat', path: '/models', parser: 'lmstudio-native-models', reportsModelLoadState: true }],
   },
   modelLoad: {
     endpointTemplateId: 'chat',
