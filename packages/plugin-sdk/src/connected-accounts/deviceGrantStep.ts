@@ -1,5 +1,5 @@
 import type { HttpService } from '../services/io.js';
-import type { ConnectedAccountDevicePollResult } from './index.public.js';
+import type { PluginConnectedAccountDevicePollResult as ConnectedAccountDevicePollResult } from '../services/connectedAccounts.js';
 
 export type DeviceGrantStepInput<T> = Readonly<{
   http: Pick<HttpService, 'request'>;

@@ -1561,6 +1561,7 @@
 | `./agents/runtime` | `resolveAcpToolPermissionPolicy` | value | daemon |
 | `./agents/runtime` | `resolveOpenCodeStylePermissions` | value | any |
 | `./agents/runtime` | `resolvePromptCacheLastUseAtMs` | value | any |
+| `./agents/runtime` | `resolveProviderAttachStartingMode` | value | any |
 | `./agents/runtime` | `resolveRecoverableTurnFailureRetryDecision` | value | daemon |
 | `./agents/runtime` | `resolveRecoverableTurnFailureSecondFailure` | value | daemon |
 | `./agents/runtime` | `resolveTerminalPromptWriteTimeoutMs` | value | daemon |

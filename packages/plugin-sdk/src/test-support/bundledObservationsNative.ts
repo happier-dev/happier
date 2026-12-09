@@ -1,5 +1,6 @@
 import type { ConnectedAccountReadContext, ConnectedAccountRuntime, ConnectedAccountsService } from '../connected-accounts/index.js';
-import type { JsonValue, PluginInvocationContext } from '../index.js';
+import type { JsonValue } from '../identity.js';
+import type { PluginInvocationContext } from '../invocation.js';
 import { MachineProvisionerObservationV1Schema, type MachineProvisionerObservationV1 } from '../machine-provisioners/index.js';
 import { createPluginHttpFixture, createPluginTestkit } from '../testing/index.js';
 import { PLUGIN as flyPlugin } from '../../../plugins/machine-fly/src/manifest.js';

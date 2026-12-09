@@ -64,7 +64,8 @@ import type {
   ProviderAccountUsageSnapshotV1,
   RuntimeDescriptorV1,
 } from '@happier-dev/protocol';
-import type { JsonValue, PluginApi } from './index.js';
+import type { PluginApi } from './activation.js';
+import type { JsonValue } from './identity.js';
 import type {
   AgentAccountUsageRecordKey,
   AgentAccountUsageSnapshot,
