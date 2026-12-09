@@ -31,7 +31,9 @@ export function useWorkspaceFileDetailsLoading(input: Input) {
     const hydrated = React.useRef(false);
     const request = React.useRef<object | null>(null);
     const transferAbort = React.useRef<AbortController | null>(null);
-    const reusableFile = React.useRef<{ key: string; diffMode: Input['diffMode']; includeDiff: Input['includeDiff']; value: NonNullable<Input['reuseFile']> } | null>(null);
+    const reusableFile = React.useRef<{ key: string; diffMode: Input['diffMode']; includeDiff: Input['includeDiff']; diffFresh: boolean; value: NonNullable<Input['reuseFile']> } | null>(null);
+    const ackCounterRef = React.useRef(0);
+    const publishedAckTokenRef = React.useRef(0);
     const workspaceKey = scope ? tryBuildWorkspaceCacheKey(scope) : null;
     const resourceKey = JSON.stringify([workspaceKey, accountId, filePath, readAsText === true]);
     const activeResource = React.useRef(resourceKey);
@@ -66,7 +68,7 @@ export function useWorkspaceFileDetailsLoading(input: Input) {
         if (!isActive || !scope) return;
         if (options?.allowFileReuse && includeFile === true && reusableFile.current?.key === fileKey
             && reusableFile.current.diffMode === diffMode
-            && (includeDiff === false || reusableFile.current.includeDiff === includeDiff)) return;
+            && (includeDiff === false || (reusableFile.current.includeDiff === includeDiff && reusableFile.current.diffFresh))) return;
         if (!options?.allowFileReuse) reusableFile.current = null;
         transferAbort.current?.abort();
         const abort = new AbortController();
@@ -94,7 +96,7 @@ export function useWorkspaceFileDetailsLoading(input: Input) {
             });
             if (request.current !== current) return;
             if (!result.error && result.fileContent) {
-                reusableFile.current = { key: fileKey, diffMode, includeDiff, value: { fileContent: result.fileContent, fileWriteSupported: result.fileWriteSupported } };
+                reusableFile.current = { key: fileKey, diffMode, includeDiff, diffFresh: true, value: { fileContent: result.fileContent, fileWriteSupported: result.fileWriteSupported } };
             }
             if (result.error) reusableFile.current = null;
             const nextContent = result.fileContent ?? (includeFile === false && reusableFile.current?.key === fileKey
@@ -140,32 +142,47 @@ export function useWorkspaceFileDetailsLoading(input: Input) {
     }, [refreshAll, refreshFingerprint]);
     React.useEffect(() => {
         if (!scope || !accountId) return;
-        return subscribeAcknowledgedWorkspaceFileWrites({ ...scope, accountId }, filePath, write => {
+        let disposed = false;
+        const unsubscribe = subscribeAcknowledgedWorkspaceFileWrites({ ...scope, accountId }, filePath, write => {
             if (activeResource.current !== resourceKey) return;
             // Neither cached bytes nor a read begun before this acknowledgement may publish again.
             reusableFile.current = null;
             request.current = null;
             transferAbort.current?.abort();
+            const ackToken = ++ackCounterRef.current;
             publication.current = { ...publication.current, lastOwnWriteHash: write.hash };
             setLastOwnWriteHash(write.hash);
-            // A hidden page retains its useful display, but refreshAll performs no IO until activation.
-            void refreshAll();
+            // Defer the reread by one microtask so an in-tab editor save that immediately
+            // publishes its acknowledged bytes/hash does not launch a duplicate file read.
+            queueMicrotask(() => {
+                if (disposed || activeResource.current !== resourceKey) return;
+                if (publishedAckTokenRef.current === ackToken) return;
+                // A hidden page retains its useful display, but refreshAll performs no IO until activation.
+                void refreshAll();
+            });
         });
+        return () => {
+            disposed = true;
+            unsubscribe();
+        };
     }, [scope, accountId, filePath, resourceKey, refreshAll]);
     const publishSavedFile = React.useCallback((value: Readonly<{ text: string; hash: string }>) => {
         if (activeResource.current !== resourceKey) return;
         // A read started before this acknowledged write no longer owns publication.
         request.current = null;
         transferAbort.current?.abort();
-        reusableFile.current = null;
         const next = publishSavedWorkspaceFileDetails(publication.current, value);
         publication.current = next;
+        publishedAckTokenRef.current = ackCounterRef.current;
+        reusableFile.current = next.fileContent?.encoding
+            ? { key: fileKey, diffMode, includeDiff, diffFresh: false, value: { fileContent: next.fileContent, fileWriteSupported: true } }
+            : null;
         hydrated.current = true;
         setFileContent(next.fileContent); setFileWriteSupported(true); setStaleSince(null); setFailure(null);
         setLastOwnWriteHash(next.lastOwnWriteHash);
         setTooLarge(null);
         setIsLoading(false); setIsDiffLoading(false);
-    }, [resourceKey]);
+    }, [diffMode, fileKey, includeDiff, resourceKey]);
     return { fileContent, diffContent, setDiffContent, isLoading, isDiffLoading, error: failure?.message ?? null,
         errorCode: failure?.code ?? null, fileWriteSupported, setFileWriteSupported, staleSince, lastOwnWriteHash, tooLarge,
         refreshAll, readFileForSave, publishSavedFile };

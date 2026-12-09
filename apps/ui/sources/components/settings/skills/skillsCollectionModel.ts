@@ -159,16 +159,40 @@ export function buildSkillsReach(
   const reached = new Set<string>();
   const agents: string[] = [];
   let onlineReachedMachineCount = 0;
-  const rows = machines.map((machine): SkillsReachMachine => {
-    const skillIds: string[] = [];
-    const machineAgents = new Set<string>();
+  const machineBuckets = machines.map((machine) => {
+    const supportedAgentIds = machine.agentIds.filter(
+      (agentId) => skillPlanOnMachine(machine, agentId) !== 'none',
+    );
+    return {
+      supportedAgentIds,
+      supportedSet: new Set(supportedAgentIds),
+      skillIds: [] as string[],
+      machineAgents: new Set<string>(),
+    };
+  });
+  if (machines.length > 0) {
     for (const item of items) {
-      const row = projectReachOnMachines(item.rules, [machine], undefined, [], { skillId: item.skillId, isFeatureEnabled: () => true })[0];
-      const enabled = row?.agents.filter((agent) => agent.enabled && skillPlanOnMachine(machine, agent.agentId) !== 'none') ?? [];
-      if (enabled.length === 0) continue;
-      skillIds.push(item.skillId);
-      for (const agent of enabled) machineAgents.add(agent.agentId);
+      const projected = projectReachOnMachines(item.rules, machines, undefined, [], {
+        skillId: item.skillId,
+        isFeatureEnabled: () => true,
+      });
+      for (let index = 0; index < machines.length; index += 1) {
+        const row = projected[index];
+        if (!row) continue;
+        const bucket = machineBuckets[index]!;
+        let reachesMachine = false;
+        for (const agent of row.agents) {
+          if (agent.enabled && bucket.supportedSet.has(agent.agentId)) {
+            reachesMachine = true;
+            bucket.machineAgents.add(agent.agentId);
+          }
+        }
+        if (reachesMachine) bucket.skillIds.push(item.skillId);
+      }
     }
+  }
+  const rows = machines.map((machine, index): SkillsReachMachine => {
+    const { skillIds, machineAgents, supportedAgentIds } = machineBuckets[index]!;
     if (machine.online === true && skillIds.length > 0) {
       onlineReachedMachineCount += 1;
       for (const id of skillIds) reached.add(id);
@@ -179,9 +203,7 @@ export function buildSkillsReach(
       machine,
       skillIds,
       agentIds: [...machineAgents],
-      supportedAgentIds: machine.agentIds.filter(
-        (agentId) => skillPlanOnMachine(machine, agentId) !== 'none',
-      ),
+      supportedAgentIds,
     };
   });
   const supportedOnline = new Set<string>();

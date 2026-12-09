@@ -98,29 +98,32 @@ function collectionCopy(kind: PromptCollectionKind) {
     }
 }
 
+const EMPTY_ARTIFACT_KINDS: readonly string[] = Object.freeze([]);
+
 /** The items of one prompt collection, filtered by `query`, grouped by folder where that says something. */
 export function usePromptCollection(kind: PromptCollectionKind, query: string): PromptCollection & Readonly<{
     status: 'loading' | 'ready' | 'unavailable';
     stale: boolean;
     retry?: () => Promise<void>;
 }> {
-    const artifacts = useArtifacts('promptLibrary');
-    const artifactsLoaded = useArtifactsLoaded(PROMPT_LIBRARY_ARTIFACT_KINDS);
+    const isTemplate = kind === 'template';
+    const artifacts = useArtifacts(isTemplate ? 'none' : 'promptLibrary');
+    const artifactsLoaded = useArtifactsLoaded(isTemplate ? EMPTY_ARTIFACT_KINDS : PROMPT_LIBRARY_ARTIFACT_KINDS);
     const scope = useAccountSettingsScope();
-    const { value: folders } = usePromptLibraryCatalogValue('folders');
-    const invocations = usePromptLibraryCatalogValue('invocations');
+    const { value: folders } = usePromptLibraryCatalogValue('folders', isTemplate ? null : scope);
+    const invocations = usePromptLibraryCatalogValue('invocations', isTemplate ? scope : null);
     const untitled = kind === 'doc' ? t('promptLibrary.untitledPrompt') : t('promptLibrary.untitledSkill');
-    const collection = React.useMemo(() => (kind === 'template'
+    const collection = React.useMemo(() => (isTemplate
         ? buildPromptTemplateCollection({ invocations: invocations.value, query })
         : buildPromptLibraryCollection({ kind, artifacts, folders, query, untitledTitle: untitled })),
-    [artifacts, folders, invocations.value, kind, query, untitled]);
+    [artifacts, folders, invocations.value, isTemplate, kind, query, untitled]);
     const retry = React.useCallback(async () => {
         if (scope) await invalidatePromptLibraryCatalogProjection(scope);
     }, [scope]);
-    const status = kind === 'template' ? invocations.status : artifactsLoaded ? 'ready' : 'loading';
-    const stale = kind === 'template' ? invocations.stale : !artifactsLoaded;
-    return React.useMemo(() => ({ ...collection, status, stale, retry: kind === 'template' && scope ? retry : undefined }),
-        [collection, status, stale, kind, scope, retry]);
+    const status = isTemplate ? invocations.status : artifactsLoaded ? 'ready' : 'loading';
+    const stale = isTemplate ? invocations.stale : !artifactsLoaded;
+    return React.useMemo(() => ({ ...collection, status, stale, retry: isTemplate && scope ? retry : undefined }),
+        [collection, status, stale, isTemplate, scope, retry]);
 }
 
 /** Readiness comes from the catalog/artifact owner, never from an empty projected array. */

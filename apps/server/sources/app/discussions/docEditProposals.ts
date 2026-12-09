@@ -4,8 +4,8 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 import type { Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
-import { readDiscussionMessageInTx } from './queries';
-import { resolveDiscussionDocSourcesInTx, resolveDiscussionDocTargetInTx, type DiscussionArtifactSource, type DiscussionDocSource } from './docPassages';
+import { readDiscussionMessageWithContextInTx } from './queries';
+import { resolveDiscussionDocSourcesInTx, type DiscussionArtifactSource, type DiscussionDocSource } from './docPassages';
 import { markDiscussionReadersChangedInTx, scheduleDiscussionBadgeRefreshInTx } from './changes';
 import { discussionFailure, discussionSuccess, type DiscussionResult } from './serviceTypes';
 
@@ -45,16 +45,13 @@ export async function readArtifactEditProposalInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; authentication: SessionAccessAuthentication; proposalRef: DiscussionMessageRefV1;
 }>): Promise<DiscussionResult<StoredArtifactEditProposal>> {
     await lockProposalMessageInTx(tx, input.proposalRef);
-    const read = await readDiscussionMessageInTx(tx, { actorAccountId: input.actorAccountId, authentication: input.authentication,
+    const read = await readDiscussionMessageWithContextInTx(tx, { actorAccountId: input.actorAccountId, authentication: input.authentication,
         discussionId: input.proposalRef.discussion.discussionId, messageId: input.proposalRef.messageId });
     if (!read.ok) return read;
-    const source = await resolveDiscussionDocTargetInTx(tx, { discussionId: input.proposalRef.discussion.discussionId,
-        replyTarget: read.value.replyTarget });
-    if (!source.ok) return source;
     // The authenticated HTTP Home and exact admitted row/ancestry establish custody.
     // Client-local Home profile labels are not portable server identities.
-    if (!source.value) return discussionFailure('discussion_invalid_reply_target');
-    return discussionSuccess({ message: read.value, source: source.value });
+    if (!read.value.docSource) return discussionFailure('discussion_invalid_reply_target');
+    return discussionSuccess({ message: read.value.message, source: read.value.docSource });
 }
 
 export async function readDocEditProposalInTx(tx: Tx, input: Parameters<typeof readArtifactEditProposalInTx>[1]): Promise<DiscussionResult<StoredDocEditProposal>> {

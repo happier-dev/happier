@@ -5,7 +5,7 @@ import { readSkillFrontmatterV1 } from '@happier-dev/protocol/prompts/library/sk
 import { computePromptBundleDigestV1 } from '@happier-dev/protocol/prompts/library/promptLibraryDigests';
 import { lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
-import { buildPromptBundleBodyFromDirectory } from '@/prompts/assets/shared/promptBundleDirectory';
+import { buildPromptBundleBodyFromDirectoryAsync } from '@/prompts/assets/shared/promptBundleDirectory';
 import { canonicalAbsolutePathsEqual, expandHomeDirPath, isCanonicalAbsolutePathInsideRoot, resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
@@ -284,14 +284,37 @@ async function runNativeSkillScan(
         if (root.confinementRoot) await resolveContentRoot(path, root.confinementRoot);
         // Follow native links, rejecting special entries before the content read.
         if (!(await stat(path)).isFile()) throw new Error('Native skill entry is not a regular file');
-        const frontmatter = readSkillFrontmatterV1(await readFile(path, 'utf8'));
+        const skillMdBuffer = await readFile(path);
+        const frontmatter = readSkillFrontmatterV1(skillMdBuffer.toString('utf8'));
         // Native Agents may accept names outside the library's authoring pattern.
         const name = frontmatter.name ?? (child || basename(skillDirectory));
-        return { name, path, contentRoot, skillDirectory, frontmatter };
+        return { name, path, contentRoot, skillDirectory, frontmatter, skillMdBuffer };
       } catch (error) {
         return isAbsentSkillEntry(error) ? null : 'failed' as const;
       }
     }));
+    const digestPromises = input.purpose === 'found' && computeDigests
+      ? new Map<string, Promise<{ ok: true; digest: string } | { ok: false; error: unknown }>>()
+      : null;
+    if (digestPromises) {
+      for (const candidate of candidates) {
+        if (!candidate || candidate === 'failed') continue;
+        const key = JSON.stringify([candidate.contentRoot, root.scope === 'plugin' ? 'plugin' : 'native', root.pluginName]);
+        if (physicalItems.has(key) || digestPromises.has(candidate.contentRoot)) continue;
+        const preloaded = new Map<string, Buffer>([['SKILL.md', candidate.skillMdBuffer]]);
+        digestPromises.set(
+          candidate.contentRoot,
+          buildPromptBundleBodyFromDirectoryAsync({
+            rootDirectory: candidate.contentRoot,
+            preferredFirstPath: 'SKILL.md',
+            preloadedFiles: preloaded,
+          }).then(
+            body => ({ ok: true as const, digest: computePromptBundleDigestV1(body) }),
+            error => ({ ok: false as const, error }),
+          ),
+        );
+      }
+    }
     for (const candidate of candidates) {
       if (!candidate) continue;
       if (candidate === 'failed') {
@@ -308,10 +331,14 @@ async function runNativeSkillScan(
           if (existing) {
             for (const agent of root.agents) if (!existing.agents.includes(agent)) existing.agents.push(agent);
           } else {
+            let digest = '';
+            if (computeDigests) {
+              const computed = await digestPromises!.get(contentRoot)!;
+              if (!computed.ok) throw computed.error;
+              digest = computed.digest;
+            }
             const item = { name, description: frontmatter.description ?? null, path: skillDirectory, userInvocable: frontmatter.userInvocable,
-              digest: computeDigests
-                ? computePromptBundleDigestV1(buildPromptBundleBodyFromDirectory({ rootDirectory: contentRoot, preferredFirstPath: 'SKILL.md' }))
-                : '',
+              digest,
               agents: [...root.agents], scope: root.scope, pluginOwned: root.pluginName === null ? null : { pluginName: root.pluginName } };
             items.push(item); physicalItems.set(key, item);
           }

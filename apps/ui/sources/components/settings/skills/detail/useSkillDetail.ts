@@ -43,8 +43,14 @@ export type SkillChangeResult =
  * `registries.updates.check`. It re-reads when the library reports a newer revision, unless the page
  * holds an unsaved edit (the edit then meets the newer revision as a conflict).
  */
+const EMPTY_UPDATE_KEYS: readonly string[] = Object.freeze([]);
+
 export function useSkillDetail(skillId: string | null) {
-  const library = useSkillsLibrary();
+  const libraryDemand = React.useMemo(
+    () => (skillId ? { enabled: true, skillIds: [skillId] } : { enabled: false }),
+    [skillId],
+  );
+  const library = useSkillsLibrary(undefined, libraryDemand);
   const serverId = library.scope?.serverId ?? null;
   const { execute, ready, isCurrent } = useMountedActionExecution(serverId);
   const folders = usePromptLibraryCatalogValue('folders');
@@ -64,8 +70,9 @@ export function useSkillDetail(skillId: string | null) {
     }>
   >({ skillId, read: null, status: 'loading', errorCode: null });
   const [attempt, setAttempt] = React.useState(0);
+  const updateCheckKeys = React.useMemo(() => (skillId ? [skillId] : EMPTY_UPDATE_KEYS), [skillId]);
   const { check, checkNow } = useRegistryUpdateCheck({ scopeKey: JSON.stringify([library.scope, skillId]),
-    execute, isCurrent, kind: 'skill', keys: skillId ? [skillId] : [], retry: library.retry });
+    execute, isCurrent, kind: 'skill', keys: updateCheckKeys, retry: library.retry });
   /** The page holds an edit the library has not acknowledged: a newer revision must not replace it. */
   const holdRef = React.useRef(false);
   const readRef = React.useRef<SkillReadResultV1 | null>(null);

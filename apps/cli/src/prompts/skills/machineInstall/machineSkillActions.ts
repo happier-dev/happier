@@ -33,6 +33,19 @@ function errorCode(error: unknown): string {
 }
 function fail(code: string, reason?: string): never { throw Object.assign(new Error(code), { code, ...(reason ? { reason } : {}) }); }
 
+let cachedFirstPartySkillContents: readonly MachineSkillInstallContent[] | null = null;
+function getFirstPartySkillContents(): readonly MachineSkillInstallContent[] | null {
+  if (cachedFirstPartySkillContents !== null) return cachedFirstPartySkillContents;
+  const resolved: MachineSkillInstallContent[] = [];
+  for (const stub of FIRST_PARTY_SKILLS_V1) {
+    const bundled = readReadOnlySkillContentV1(stub.skillId, []);
+    if (!bundled) return null;
+    resolved.push({ skillId: stub.skillId, name: bundled.frontmatter.name, bundleBody: bundled.body, digest: bundled.digest });
+  }
+  cachedFirstPartySkillContents = resolved;
+  return cachedFirstPartySkillContents;
+}
+
 type ReceiptRead = Readonly<{ value: PromptExternalLinksV1; revision: number | 'absent'; sourceSettingsVersion?: number }>;
 
 /** Account read/currentness and receipt CAS compose with the one machine filesystem owner. */
@@ -147,27 +160,47 @@ export function createMachineSkillActions(input: MachineSkillActionsInput) {
       readAvailablePluginSkillItemsV1(() => input.readPluginSkills(signal), signal),
     ]);
     current(signal);
-    const openedArtifacts = await Promise.all(
-      inventory.map(async artifact => {
-        try { return await readContent(artifact.artifactId, signal, pluginSkills); }
-        catch (error) {
-          current(signal);
+    const contents: MachineSkillInstallContent[] = [];
+    const artifactIds = inventory.map(artifact => artifact.artifactId);
+    if (artifactIds.length > 1 && input.store.readMany) {
+      const settledBatch = await input.store.readMany(artifactIds, signal ? { signal } : undefined)
+        .catch(error => { current(signal); return fail('library_unavailable', errorCode(error)); });
+      current(signal);
+      for (let i = 0; i < artifactIds.length; i += 1) {
+        const settled = settledBatch[i];
+        if (!settled) continue;
+        if (settled.status === 'rejected') {
           // Found annotates native items from readable library content only.
           // An unreadable neighbour cannot withdraw the native inventory.
-          if (['not_found', 'skill_content_unavailable'].includes(errorCode(error))) return null;
-          throw error;
+          if (['not_found', 'skill_content_unavailable'].includes(errorCode(settled.reason))) continue;
+          return fail('library_unavailable', errorCode(settled.reason));
         }
-      }),
-    ).catch(error => { current(signal); return fail('library_unavailable', errorCode(error)); });
-    const contents: MachineSkillInstallContent[] = [];
-    for (const item of openedArtifacts) if (item !== null) contents.push(item);
-    for (const stub of FIRST_PARTY_SKILLS_V1) {
-      const bundled = readReadOnlySkillContentV1(stub.skillId, pluginSkills);
-      if (!bundled) return fail('library_unavailable', 'not_found');
-      contents.push({ skillId: stub.skillId, name: bundled.frontmatter.name, bundleBody: bundled.body, digest: bundled.digest });
+        const skillId = artifactIds[i]!;
+        const artifact = settled.value;
+        if (!artifact || artifact.id !== skillId) continue;
+        const content = readSkillBundleContentV1(artifact);
+        if (content) contents.push({ skillId, name: content.frontmatter.name, bundleBody: content.body, digest: content.digest });
+      }
+    } else if (artifactIds.length > 0) {
+      const openedArtifacts = await Promise.all(
+        artifactIds.map(async artifactId => {
+          try { return await readContent(artifactId, signal, pluginSkills); }
+          catch (error) {
+            current(signal);
+            // Found annotates native items from readable library content only.
+            // An unreadable neighbour cannot withdraw the native inventory.
+            if (['not_found', 'skill_content_unavailable'].includes(errorCode(error))) return null;
+            throw error;
+          }
+        }),
+      ).catch(error => { current(signal); return fail('library_unavailable', errorCode(error)); });
+      for (const item of openedArtifacts) if (item !== null) contents.push(item);
     }
+    const firstParty = getFirstPartySkillContents();
+    if (!firstParty) return fail('library_unavailable', 'not_found');
+    contents.push(...firstParty);
     for (const stub of pluginSkills) {
-      const bundled = readReadOnlySkillContentV1(stub.skillId, pluginSkills);
+      const bundled = readReadOnlySkillContentV1(stub.skillId, [stub]);
       if (!bundled) return fail('library_unavailable', 'not_found');
       contents.push({ skillId: stub.skillId, name: bundled.frontmatter.name, bundleBody: bundled.body, digest: bundled.digest });
     }

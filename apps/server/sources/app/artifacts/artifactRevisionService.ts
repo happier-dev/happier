@@ -10,7 +10,7 @@ import { viewerMayTrimArtifactRevisions } from './artifactClassification';
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import { openArtifactStoredContentBytes, openArtifactProvenanceBytes } from "./artifactStoredContent";
 import { updateArtifactTx, type UpdateArtifactResult } from "./artifactWriteService";
-import { cleanupArtifactOrphanBlobs, cleanupArtifactOrphanBlobsAfterCommit } from './artifactBlobService';
+import { captureArtifactOrphanBlobsInTx, cleanupArtifactOrphanBlobs, cleanupArtifactOrphanBlobsAfterCommit } from './artifactBlobService';
 import { markAccountsChanged } from '@/app/changes/markAccountChanged';
 import { ArtifactBodyEnvelopeV1Schema, ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -23,7 +23,7 @@ async function captureArtifactBodyRevisionsInTx(tx: Tx, input: Readonly<{
     artifactId: string;
     bodyVersion?: number;
 }>) {
-    const read = await readArtifactForCallerInTx(tx, input);
+    const read = await readArtifactForCallerInTx(tx, { ...input, projection: "headers" });
     if (!read.ok) return read;
     const revisions = await tx.artifactRevision.findMany({
         where: { artifactId: input.artifactId, bodyVersion: input.bodyVersion },
@@ -93,12 +93,14 @@ export async function trimArtifactRevisions(input: Readonly<{ actorAccountId: st
             ...(pinnedBodyVersions.length > 0 ? { bodyVersion: { notIn: pinnedBodyVersions } } : {}) } });
         if (removed.count > 0) await markAccountsChanged(tx, { accountIds: await resolveArtifactAudienceInTx(tx, artifactId),
             kind: 'artifact', entityId: artifactId });
-        return freedBytes;
+        const obsolete = await captureArtifactOrphanBlobsInTx(tx, artifactId);
+        const storageUsage = obsolete.length === 0 ? await readArtifactStorageUsageInTx(tx, actorAccountId) : null;
+        return { freedBytes, hasOrphanBlobs: obsolete.length > 0, storageUsage };
     }, { transactionClass: 'artifact-restore' });
     if (trimmed === null) return null;
-    const removedFiles = await cleanupArtifactOrphanBlobs(artifactId);
-    return { artifactId, freedBytes: storageSize(trimmed + storageSize(removedFiles)),
-        storageUsage: await inReadSnapshot(tx => readArtifactStorageUsageInTx(tx, actorAccountId)) };
+    const removedFiles = trimmed.hasOrphanBlobs ? await cleanupArtifactOrphanBlobs(artifactId) : 0n;
+    const storageUsage = trimmed.storageUsage ?? await inReadSnapshot(tx => readArtifactStorageUsageInTx(tx, actorAccountId));
+    return { artifactId, freedBytes: storageSize(trimmed.freedBytes + storageSize(removedFiles)), storageUsage };
 }
 
 /** Restore the selected body with caller-prepared provenance, atomically advancing both head versions. */
@@ -117,7 +119,7 @@ export async function restoreArtifactBodyRevision(input: Readonly<{
     try {
         const result = await inTx<UpdateArtifactResult>(async tx => {
             await acquireArtifactPublicationLocksInTx(tx, input.artifactId);
-            const read = await readArtifactForCallerInTx(tx, { actorAccountId: input.actorUserId, artifactId: input.artifactId });
+            const read = await readArtifactForCallerInTx(tx, { actorAccountId: input.actorUserId, artifactId: input.artifactId, projection: "headers" });
             if (!read.ok || !hasResourceAccessLevelV1(read.artifact.access, 'edit')) return { ok: false, error: "not-found" };
             if (artifactRestoreRequiresContentOwnerV1(read.artifact.kindHint)) {
                 return { ok: false, error: 'invalid-params' };

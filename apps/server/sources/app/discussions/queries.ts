@@ -261,7 +261,7 @@ function discussionMessageKeyContext(context: DiscussionContext): NonNullable<Di
 /** The same exact-row query and disclosure admission serve internal and public reads. */
 async function readSelectedDiscussionMessageInTx(tx: Tx, input: Reader & ExactDiscussionMessageSelection & Readonly<{
     discussionId: string; throughSeq?: number; context: DiscussionContext;
-}>): Promise<DiscussionResult<DiscussionMessageV1 | null>> {
+}>): Promise<DiscussionResult<Readonly<{ message: DiscussionMessageV1; docSource: DiscussionArtifactSource | null }> | null>> {
     const row = input.messageId !== undefined
         ? (await readExactDiscussionMessageRowsInTx(tx, [{ discussionId: input.discussionId, messageId: input.messageId }], input.throughSeq))[0]
         : await tx.discussionMessage.findFirst({ where: {
@@ -270,14 +270,16 @@ async function readSelectedDiscussionMessageInTx(tx: Tx, input: Reader & ExactDi
         }, select: DISCUSSION_MESSAGE_SELECT });
     if (!row) return discussionSuccess(null);
     const projected = await projectReadableMessagesInTx(tx, { ...input, rows: [row] });
-    return projected.ok ? discussionSuccess(projected.value.messages[0]!) : projected;
+    return projected.ok
+        ? discussionSuccess({ message: projected.value.messages[0]!, docSource: projected.value.docSources.get(row.id) ?? null })
+        : projected;
 }
 
 /** Exact message disclosure and its admitted resource facts share one context acquisition. */
 export async function readDiscussionMessageWithContextInTx(tx: Tx, input: Reader & Readonly<{
     discussionId: string; messageId: string; throughSeq?: number;
     lockMembershipAuthority?: boolean;
-}>): Promise<DiscussionResult<Readonly<{ message: DiscussionMessageV1; context: DiscussionContext }>>> {
+}>): Promise<DiscussionResult<Readonly<{ message: DiscussionMessageV1; context: DiscussionContext; docSource: DiscussionArtifactSource | null }>>> {
     const refusals = new Map<string, DiscussionFailureCode>();
     const context = await resolveDiscussionContextInTx(tx, { discussionId: input.discussionId,
         accountId: input.actorAccountId, authentication: input.authentication, includeActorAudience: true,
@@ -285,7 +287,9 @@ export async function readDiscussionMessageWithContextInTx(tx: Tx, input: Reader
     if (!context) return discussionFailure(refusals.get(input.discussionId) ?? 'discussion_not_found');
     const selected = await readSelectedDiscussionMessageInTx(tx, { ...input, context });
     if (!selected.ok) return selected;
-    return selected.value === null ? discussionFailure('discussion_not_found') : discussionSuccess({ message: selected.value, context });
+    return selected.value === null
+        ? discussionFailure('discussion_not_found')
+        : discussionSuccess({ message: selected.value.message, context, docSource: selected.value.docSource });
 }
 
 /** Internal exact read retains its typed absence result and supplied transaction. */
@@ -694,7 +698,7 @@ export async function readDiscussionMessages(input: Reader & Readonly<{
                 actorAccountId: input.actorAccountId, authentication: input.authentication, discussionId: discussion.id,
                 ...(input.throughSeq === undefined ? {} : { throughSeq: input.throughSeq }) });
             if (!selected.ok) return selected;
-            const messages = selected.value ? [selected.value] : [];
+            const messages = selected.value ? [selected.value.message] : [];
             return discussionSuccess({ messages: input.includeReactions ? await projectDiscussionPageReactionsInTx(tx, messages) : messages, hasMoreOlder: false,
                 messageSeq: input.throughSeq === undefined ? discussion.messageSeq : Math.min(discussion.messageSeq, input.throughSeq),
                 ...(input.includeKeyContext && input.messageId !== undefined && selected.value

@@ -34,7 +34,7 @@ type Input = Readonly<{
     fileWriteSupported: boolean; setFileWriteSupported(value: boolean): void;
     fileEditorFeatureEnabled: boolean; filesEditorWebMonacoEnabled: boolean; filesEditorNativeCodeMirrorEnabled: boolean;
     filesEditorAutoSave: boolean; filesEditorFormatOnSave?: boolean; filesEditorChangeDebounceMs: number; mountedRef: Readonly<{ current: boolean }>;
-    refreshAll(): Promise<void>; readFileForSave?(): Promise<WorkspaceFileDetailsFileContent | null>;
+    refreshAll(options?: Readonly<{ background?: boolean; allowFileReuse?: boolean }>): Promise<void>; readFileForSave?(): Promise<WorkspaceFileDetailsFileContent | null>;
     publishSavedFile?(value: { text: string; hash: string }): void;
     persistedDraft?: WorkspaceFileEditorDraft | null;
     persistDraft?(draft: WorkspaceFileEditorDraft | null, options?: Readonly<{ persist?: boolean }>): void;
@@ -420,7 +420,7 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
             // The receipt settles the write slot in finally. Display reads have
             // their own abort/request-identity owner and must not delay another Save.
             persist(); receipt = { hash: response.hash };
-            void target.refreshAll().catch(() => undefined);
+            void target.refreshAll(target.publishSavedFile ? { allowFileReuse: true } : undefined).catch(() => undefined);
             return receipt;
         } catch (error) {
             if (receipt) return receipt;
@@ -458,7 +458,7 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
             updateBase({ text: snapshot.text, hash: response.hash, encoding: snapshot.encoding }); reseed(snapshot.text);
             updateRefusal(null);
             target.publishSavedFile?.({ text: snapshot.text, hash: response.hash }); persist();
-            void target.refreshAll().catch(() => undefined);
+            void target.refreshAll(target.publishSavedFile ? { allowFileReuse: true } : undefined).catch(() => undefined);
         } catch (error) {
             if (isCurrentWrite()) {
                 const failure = classifyWorkspaceWriteFileFailure({ success: false,

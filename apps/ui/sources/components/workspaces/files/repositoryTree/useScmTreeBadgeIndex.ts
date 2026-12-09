@@ -6,18 +6,19 @@ import { buildScmTreeBadgeSignature, createScmTreeBadgeIndex, type ScmTreeBadgeI
 
 export function useScmTreeBadgeIndex(snapshot: ScmWorkingSnapshot | null | undefined): ScmTreeBadgeIndex | null {
     const [index, setIndex] = React.useState<ScmTreeBadgeIndex | null>(null);
-    const badgeSignature = buildScmTreeBadgeSignature(snapshot);
+    const hasSnapshot = snapshot != null;
+    const badgeSignature = React.useMemo(() => buildScmTreeBadgeSignature(snapshot), [snapshot]);
     const snapshotRef = React.useRef(snapshot);
     snapshotRef.current = snapshot;
 
     const nativeIndex = React.useMemo(() => {
-        if (!snapshot) return null;
-        return createScmTreeBadgeIndex(snapshot);
-    }, [badgeSignature, snapshot]);
+        if (Platform.OS === 'web' || !hasSnapshot) return null;
+        return createScmTreeBadgeIndex(snapshotRef.current);
+    }, [hasSnapshot, badgeSignature]);
 
     React.useEffect(() => {
         if (Platform.OS !== 'web') return;
-        if (!snapshot) {
+        if (!hasSnapshot) {
             setIndex(null);
             return;
         }
@@ -33,7 +34,7 @@ export function useScmTreeBadgeIndex(snapshot: ScmWorkingSnapshot | null | undef
             cancelled = true;
             clearTimeout(handle);
         };
-    }, [badgeSignature, snapshot]);
+    }, [hasSnapshot, badgeSignature]);
 
     return Platform.OS === 'web' ? index : nativeIndex;
 }
