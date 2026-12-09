@@ -14603,6 +14603,8 @@ const es: ReviewWalkthroughTranslations = {
         columnEmpty: "Aquí aparecen las revisiones que inicias y las que inician las automatizaciones.",
         add: "Añadir una revisión",
         importSavedReview: "Importar revisión guardada",
+        startReviewPurpose: "Los revisores comprueban una sesión, una rama o una pull request",
+        importSavedReviewPurpose: "Añade un resultado guardado con la herramienta propia de un revisor",
         noneOpenTitle: "Ninguna revisión abierta",
         noneOpenDescription: "Elige una de la lista o empieza una revisión.",
         noProject: "Sin proyecto",

@@ -14656,6 +14656,8 @@ const ja: ReviewWalkthroughTranslations = {
         columnEmpty: "あなたが開始したレビューと、オートメーションが開始したレビューがここに表示されます。",
         add: "レビューを追加",
         importSavedReview: "保存したレビューをインポート",
+        startReviewPurpose: "レビュアーがセッション、ブランチ、プルリクエストを確認します",
+        importSavedReviewPurpose: "レビュアー独自のツールで保存した結果を追加します",
         noneOpenTitle: "開いているレビューはありません",
         noneOpenDescription: "一覧から選ぶか、レビューを開始しましょう。",
         noProject: "プロジェクトなし",

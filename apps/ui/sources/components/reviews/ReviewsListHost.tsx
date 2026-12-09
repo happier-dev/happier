@@ -88,12 +88,16 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
     // Every "Start a review" opens the one Review start sheet with no Session (the palette's command opens the same).
     const openRunDraft = useOpenExecutionRunLauncherDraft();
     const startReview = React.useCallback(() => { if (scope) void openRunDraft(detachedReviewStartSeed(scope)); }, [openRunDraft, scope]);
-    usePublishPageCreateAction(scope && !overview ? { label: t('reviewWalkthrough.detail.startReview'), testID: 'reviews:start', onPress: startReview } : null);
+    // The phone bar's "+" (and New) is this page's "+": while the add menu's "+" is mounted it opens that same menu,
+    // otherwise (a wide page whose primary is Start a review) it starts one.
+    const addMenuOpener = React.useRef<(() => void) | null>(null);
+    usePublishPageCreateAction(scope && !overview ? { label: t('reviewWalkthrough.collection.add'), testID: 'reviews:create',
+        onPress: () => (addMenuOpener.current ?? startReview)() } : null);
     // A saved native review joins the collection through its catalog Action's own form; an admitted import opens it.
     const importReview = React.useCallback(() => {
         if (scope) void openSavedReviewImport({ serverId: scope.serverId, onImported: id => router.push(artifactViewRoute(id) as never) });
     }, [router, scope]);
-    const add = React.useMemo((): ReviewsAdd | undefined => scope ? { start: startReview, importSaved: importReview } : undefined,
+    const add = React.useMemo((): ReviewsAdd | undefined => scope ? { start: startReview, importSaved: importReview, opener: addMenuOpener } : undefined,
         [importReview, scope, startReview]);
     // A narrow row (the column, a phone) has one line under its name: the fact leads it, and the subject and state
     // say what it is only when nothing needs the person (lab list-home column and 390).
@@ -281,7 +285,7 @@ function ReviewsCollectionPage({ view, failure, homeNotice, children, startRevie
 }
 
 /** The collection's ways to add a Review: start one, or import a saved native result. */
-type ReviewsAdd = Readonly<{ start: () => void; importSaved: () => void }>;
+type ReviewsAdd = Readonly<{ start: () => void; importSaved: () => void; opener: React.MutableRefObject<(() => void) | null> }>;
 
 /**
  * The list's one set of controls; its draft narrows the page and the column alike. Wide, they make one line under the
@@ -301,8 +305,10 @@ function ReviewsControls({ view, layout, add }: Readonly<{
     const header = useReviewsSpaceHeader(view, 'reviews-space', layout === 'narrow' ? 'page' : 'section');
     const [searchOpen, setSearchOpen] = React.useState(false);
     const addItems = React.useMemo((): readonly DropdownMenuItem[] => [
-        { id: 'start', testID: 'reviews:start', title: t('reviewWalkthrough.detail.startReview') },
-        { id: 'import', testID: 'reviews:import', title: t('reviewWalkthrough.collection.importSavedReview') },
+        { id: 'start', testID: 'reviews:start', title: t('reviewWalkthrough.detail.startReview'),
+            subtitle: t('reviewWalkthrough.collection.startReviewPurpose') },
+        { id: 'import', testID: 'reviews:import', title: t('reviewWalkthrough.collection.importSavedReview'),
+            subtitle: t('reviewWalkthrough.collection.importSavedReviewPurpose') },
     ], []);
     const searching = searchOpen || view.searchQuery.length > 0;
     const closeSearch = React.useCallback(() => { setSearchOpen(false); view.setSearchQuery(''); }, [view]);
@@ -315,7 +321,7 @@ function ReviewsControls({ view, layout, add }: Readonly<{
             {header.filterButton}
             {searchToggle}
             {narrow && add ? <CollectionAddMenu testID="reviews:add-menu" triggerTestID="reviews:add" label={t('reviewWalkthrough.collection.add')}
-                items={addItems} showCategoryTitles={false}
+                items={addItems} showCategoryTitles={false} openerRef={add.opener}
                 onSelect={id => (id === 'import' ? add.importSaved : add.start)()} /> : null}
         </View>
         {narrow ? <View style={styles.stripLine}>{header.strip}</View> : null}

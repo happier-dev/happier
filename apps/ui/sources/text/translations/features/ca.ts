@@ -14704,6 +14704,8 @@ const ca: ReviewWalkthroughTranslations = {
         columnEmpty: "Aquí apareixen les revisions que inicies i les que inicien les automatitzacions.",
         add: "Afegeix una revisió",
         importSavedReview: "Importa una revisió desada",
+        startReviewPurpose: "Els revisors comproven una sessió, una branca o una pull request",
+        importSavedReviewPurpose: "Afegeix un resultat desat amb l’eina pròpia d’un revisor",
         noneOpenTitle: "Cap revisió oberta",
         noneOpenDescription: "Tria'n una de la llista o comença una revisió.",
         noProject: "Sense projecte",

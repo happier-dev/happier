@@ -62,9 +62,23 @@ export const CORE_COLLECTION_ADD_MENU_HOST: HappierCollectionAddMenuHost<Dropdow
 export const CollectionAddMenu = React.memo(function CollectionAddMenu(
   props: Omit<HappierCollectionAddMenuProps<DropdownMenuSelection>, 'host' | 'items'> & Readonly<{
     items: readonly DropdownMenuItem[];
+    /**
+     * Holds this menu's own opener while its "+" is mounted, so the page's create action (the phone bar's "+",
+     * `usePublishPageCreateAction`) opens this same menu rather than a different action.
+     */
+    openerRef?: React.MutableRefObject<(() => void) | null>;
   }>,
 ) {
-  return <HappierCollectionAddMenu {...props} host={CORE_COLLECTION_ADD_MENU_HOST} />;
+  const { openerRef, ...menu } = props;
+  const host = React.useMemo((): HappierCollectionAddMenuHost<DropdownMenuSelection> => openerRef ? {
+    ...CORE_COLLECTION_ADD_MENU_HOST,
+    renderTrigger(trigger) {
+      openerRef.current = trigger.onPress;
+      return CORE_COLLECTION_ADD_MENU_HOST.renderTrigger(trigger);
+    },
+  } : CORE_COLLECTION_ADD_MENU_HOST, [openerRef]);
+  React.useEffect(() => openerRef ? () => { openerRef.current = null; } : undefined, [openerRef]);
+  return <HappierCollectionAddMenu {...menu} host={host} />;
 });
 
 const styles = StyleSheet.create((theme) => ({

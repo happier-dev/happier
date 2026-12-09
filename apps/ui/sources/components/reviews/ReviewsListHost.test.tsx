@@ -43,6 +43,7 @@ import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/action
 import { reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { SideChatLauncherReserveContext } from '@/components/sessions/sideChat/sideChatLauncherReserve';
+import { readPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import type { ActionInputForm } from '@/components/plugins/actions/actionInputForm';
 
 const routerPush = vi.hoisted(() => vi.fn());
@@ -771,7 +772,17 @@ describe('/reviews live host', () => {
         const openForm = async () => {
             modalShow.mockClear();
             await waitForHomeGovernance(() => expect(screen.findByTestId(trigger)).not.toBeNull());
-            await screen.pressByTestIdAsync(trigger);
+            if (layout === 'phone') {
+                // The phone bar's "+" is this band's "+": it opens the same Start/Import menu, never a direct Start.
+                await act(async () => {
+                    readPageCreateAction()!.onPress();
+                    // DropdownMenu defers opening until the trigger interaction settles.
+                    await new Promise(resolve => setTimeout(resolve, 50));
+                });
+                expect(modalShow).not.toHaveBeenCalled();
+            } else {
+                await screen.pressByTestIdAsync(trigger);
+            }
             await waitForHomeGovernance(() => expect(screen.findByTestId('reviews:import')).not.toBeNull());
             await screen.pressByTestIdAsync('reviews:import');
             await waitForHomeGovernance(() => expect(modalShow).toHaveBeenCalledTimes(1));
@@ -793,7 +804,8 @@ describe('/reviews live host', () => {
             const { form, homeId } = await openForm();
             const draft = { machine: { serverId: homeId, machineId: 'machine-1' }, engineId: 'deepsec', document: '{"findings":[]}' };
             expect(form.getFields().map(field => [field.path, field.widget])).toEqual(expect.arrayContaining([
-                ['machine', 'select'], ['engineId', 'text'], ['document', 'secret'],
+                // Reviewer's widget is the spec's own choice (its inputHints), not this page's.
+                ['machine', 'select'], ['engineId', expect.any(String)], ['document', 'secret'],
             ]));
             // A typed refusal stays in the form, unchanged.
             answer = { ok: false, errorCode: 'review_import_unsupported', error: 'review_import_unsupported' };

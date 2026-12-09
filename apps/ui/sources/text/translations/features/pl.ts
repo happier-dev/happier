@@ -14736,6 +14736,8 @@ const pl: ReviewWalkthroughTranslations = {
         columnEmpty: "Tu pojawiają się recenzje, które uruchomisz, i te uruchomione przez automatyzacje.",
         add: "Dodaj recenzję",
         importSavedReview: "Importuj zapisaną recenzję",
+        startReviewPurpose: "Recenzenci sprawdzają sesję, gałąź lub pull request",
+        importSavedReviewPurpose: "Dodaj wynik zapisany we własnym narzędziu recenzenta",
         noneOpenTitle: "Brak otwartej recenzji",
         noneOpenDescription: "Wybierz jedną z listy lub rozpocznij recenzję.",
         noProject: "Bez projektu",

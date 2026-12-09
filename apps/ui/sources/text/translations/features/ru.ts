@@ -14746,6 +14746,8 @@ const ru: ReviewWalkthroughTranslations = {
         columnEmpty: "Здесь появляются проверки, которые запускаете вы и автоматизации.",
         add: "Добавить проверку",
         importSavedReview: "Импортировать сохранённую проверку",
+        startReviewPurpose: "Ревьюеры проверяют сессию, ветку или pull request",
+        importSavedReviewPurpose: "Добавить результат, сохранённый собственным инструментом ревьюера",
         noneOpenTitle: "Ревью не открыто",
         noneOpenDescription: "Выберите ревью в списке или начните новое.",
         noProject: "Без проекта",

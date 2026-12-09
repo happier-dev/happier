@@ -14707,6 +14707,8 @@ const de: ReviewWalkthroughTranslations = {
         columnEmpty: "Hier erscheinen Reviews, die du startest, und die, die Automationen starten.",
         add: "Review hinzufügen",
         importSavedReview: "Gespeichertes Review importieren",
+        startReviewPurpose: "Reviewer prüfen eine Sitzung, einen Branch oder einen Pull Request",
+        importSavedReviewPurpose: "Ein Ergebnis hinzufügen, das mit dem eigenen Tool eines Reviewers gespeichert wurde",
         noneOpenTitle: "Kein Review geöffnet",
         noneOpenDescription: "Wähle eines aus der Liste oder starte ein Review.",
         noProject: "Ohne Projekt",

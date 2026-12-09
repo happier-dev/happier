@@ -14711,6 +14711,8 @@ const it: ReviewWalkthroughTranslations = {
         columnEmpty: "Qui compaiono le revisioni che avvii e quelle avviate dalle automazioni.",
         add: "Aggiungi una revisione",
         importSavedReview: "Importa revisione salvata",
+        startReviewPurpose: "I revisori controllano una sessione, un branch o una pull request",
+        importSavedReviewPurpose: "Aggiungi un risultato salvato con lo strumento di un revisore",
         noneOpenTitle: "Nessuna revisione aperta",
         noneOpenDescription: "Scegline una dall'elenco o avvia una revisione.",
         noProject: "Senza progetto",

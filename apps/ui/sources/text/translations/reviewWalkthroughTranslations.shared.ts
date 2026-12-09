@@ -126,6 +126,9 @@ export type ReviewWalkthroughTranslations = {
         /** The collection's "+": its ways to add a Review. */
         add: string;
         importSavedReview: string;
+        /** The add menu's purpose lines under Start a review and Import saved review. */
+        startReviewPurpose: string;
+        importSavedReviewPurpose: string;
         noneOpenTitle: string;
         noneOpenDescription: string;
         noProject: string;
@@ -432,6 +435,8 @@ export const en: ReviewWalkthroughTranslations = {
         columnEmpty: "Reviews you start, and the ones automations start, show here.",
         add: 'Add a review',
         importSavedReview: 'Import saved review',
+        startReviewPurpose: 'Reviewers check a session, a branch or a pull request',
+        importSavedReviewPurpose: 'Add a result saved from a reviewer’s own tool',
         noneOpenTitle: 'No review open',
         noneOpenDescription: 'Choose one from the list, or start a review.',
         noProject: 'Without a project',
