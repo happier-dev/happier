@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
 import { bundledPluginManifestAssetRelativePath } from '../../apps/cli/scripts/build-owned/bundledPlugins/manifestAssetPath.mjs';
 import { readIndexedBundledDeclarationManifest } from '../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
+import { resolveCliProxyApiStableSdk } from '../pipeline/release/lib/cliproxyapi-managed-runtime-input.mjs';
 import { collectPublisherExternalActionUses } from './workflowSecurityTestkit.mjs';
 
 const repoRootPath = fileURLToPath(new URL('../../', import.meta.url));
@@ -28,6 +29,58 @@ const testsWorkflowPath = new URL('../../.github/workflows/tests.yml', import.me
 
 const cliProducts = ['happier', 'happier-memory-runtime', 'happier-voice-runtime', 'happier-difftastic'];
 const cliTargets = ['linux-x64', 'linux-arm64', 'darwin-x64', 'darwin-arm64', 'windows-x64'];
+
+test('CLI wrapper provenance accepts only the SDK selected before the native matrix', async () => {
+  const workflow = YAML.parse(await readFile(workflowPath, 'utf8'));
+  const step = workflow.jobs.build_native.steps.find(
+    ({ name }) => name === 'Record exact Go module graph and embedded build provenance',
+  );
+  const workspace = await mkdtemp(join(tmpdir(), 'cli-wrapper-sdk-'));
+  try {
+    await writeFile(join(workspace, 'go'), `#!/bin/sh
+if [ "$1" = version ]; then
+  printf 'wrapper: go1.27.4\n\tdep\tgithub.com/router-for-me/CLIProxyAPI/v8\t%s\tchecksum\n' "$BUILT_SDK"
+fi
+`, { mode: 0o755 });
+    const verify = (builtSdk) => spawnSync('bash', ['-c', step.run], {
+      cwd: workspace,
+      env: {
+        ...process.env,
+        PATH: `${workspace}:${process.env.PATH}`,
+        GITHUB_WORKSPACE: workspace,
+        WRAPPER_PATH: join(workspace, 'wrapper'),
+        PLATFORM_KEY: 'linux-x64',
+        CLIPROXYAPI_SDK_VERSION: 'v8.1.18',
+        BUILT_SDK: builtSdk,
+      },
+      encoding: 'utf8',
+    });
+    const accepted = verify('v8.1.18');
+    assert.equal(accepted.status, 0, accepted.stderr);
+    assert.notEqual(verify('v8.0.61').status, 0);
+    assert.notEqual(verify('v8.1.180').status, 0);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('CLI publisher resolves the stable SDK once and rejects a different release', async () => {
+  const versions = [];
+  const resolveRelease = (tag) => resolveCliProxyApiStableSdk({
+    repoRoot: repoRootPath,
+    fetchLatestRelease: async ({ githubRepo }) => {
+      assert.equal(githubRepo, 'router-for-me/CLIProxyAPI');
+      versions.push(tag);
+      return { tag_name: tag, draft: false, prerelease: false };
+    },
+  });
+  const goMod = await readFile(managedRuntimeGoModPath, 'utf8');
+  const current = goMod.match(/github[.]com\/router-for-me\/CLIProxyAPI\/v8 (v\d+\.\d+\.\d+)/)[1];
+  assert.equal(await resolveRelease(current), current);
+  assert.deepEqual(versions, [current]);
+  const different = `v8.999.${current.endsWith('.0') ? 1 : 0}`;
+  await assert.rejects(resolveRelease(different), /authorized source uses/);
+});
 
 test('CLI optional products survive native upload and attestation selection', async () => {
   const workflow = YAML.parse(await readFile(workflowPath, 'utf8'));
@@ -437,16 +490,13 @@ test('CLI binary publishing builds and validates each released target on its nat
   assert.match(buildRuns, /\bgo mod graph\b/);
   assert.match(buildRuns, /\bgo list -m -f\b/);
   assert.match(buildRuns, /\bgo version -m "\$\{WRAPPER_PATH\}"/);
-  assert.match(
-    buildRuns,
-    /grep -F \$'\\tdep\\tgithub\.com\/router-for-me\/CLIProxyAPI\/v8\\tv8\.0\.61'/,
-    'the pinned CLIProxyAPI module is a dependency record in go version -m output',
-  );
-  assert.doesNotMatch(
-    buildRuns,
-    /grep -F \$'\\tmod\\tgithub\.com\/router-for-me\/CLIProxyAPI\/v8/,
-    'the wrapper module is the sole mod record; CLIProxyAPI must be verified as a dep record',
-  );
+  const prepare = workflow.jobs.prepare;
+  assert.equal(prepare.outputs.cliproxyapi_sdk_version, '${{ steps.cliproxyapi_sdk.outputs.version }}');
+  const sdkSelections = prepare.steps.filter(({ id }) => id === 'cliproxyapi_sdk');
+  assert.equal(sdkSelections.length, 1);
+  assert.ok(build.if.includes(sdkSelections[0].if.slice(4, -3).trim()));
+  const provenance = build.steps.find(({ name }) => name === 'Record exact Go module graph and embedded build provenance');
+  assert.equal(provenance.env.CLIPROXYAPI_SDK_VERSION, '${{ needs.prepare.outputs.cliproxyapi_sdk_version }}');
   assert.match(buildRuns, /\bgo version -m "\$\{PACKAGED_WRAPPER_PATH\}"/);
   assert.doesNotMatch(
     buildRuns,

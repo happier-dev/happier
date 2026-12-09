@@ -1444,6 +1444,14 @@ module replacements. Machines run the staged native companion without a runtime
 Go installation. Updating this companion requires the ordinary daemon/runtime
 reload to load the new executable; source validation alone does not reload it.
 
+For a new CLI native build, release preparation resolves the upstream stable
+CLIProxyAPI release once before the platform jobs fan out. The selected version
+must match the authorized source's Go module, wrapper health identity and
+TypeScript catalog. Each platform verifies that its compiled wrapper contains
+that exact SDK dependency and checks the notices against the packaged binary.
+If upstream advances, update the source pin and regenerate the projections and
+notices together, then rerun conformance.
+
 Native server construction resolves `main.light.ts`, `main.ts`, and the packaged
 migration entry through that same source export owner. Bun bundles the authored
 graph directly, including the Iroh JavaScript loader; binary construction and

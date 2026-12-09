@@ -180,6 +180,7 @@ jobs:
       embedded_policy_env: ${{ steps.channel_meta.outputs.embedded_policy_env }}
       candidate_artifact_id: ${{ steps.candidate_provenance.outputs.artifact_id }}
       resume_version: ${{ steps.resume.outputs.version }}
+      cliproxyapi_sdk_version: ${{ steps.cliproxyapi_sdk.outputs.version }}
     steps:
       - name: Validate publisher inputs
         env:
@@ -414,6 +415,21 @@ jobs:
         with:
           args: --frozen-lockfile
         if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
+      - name: Select one stable CLIProxyAPI SDK for the native matrix
+        id: cliproxyapi_sdk
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_run_id == '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module -e '
+            import { appendFileSync } from "node:fs";
+            import { resolveCliProxyApiStableSdk } from "./scripts/pipeline/release/lib/cliproxyapi-managed-runtime-input.mjs";
+            const version = await resolveCliProxyApiStableSdk({
+              repoRoot: ".candidate-source",
+              githubToken: process.env.GH_TOKEN,
+            });
+            appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
+          '
       - name: Allocate one release version for the native matrix
         id: version
         env:
@@ -615,6 +631,7 @@ jobs:
         working-directory: packages/plugins/cliproxyapi/managed-runtime
         env:
           PLATFORM_KEY: ${{ matrix.platform_key }}
+          CLIPROXYAPI_SDK_VERSION: ${{ needs.prepare.outputs.cliproxyapi_sdk_version }}
         run: |
           set -euo pipefail
           PROVENANCE_DIR="${GITHUB_WORKSPACE}/dist/provenance"
@@ -623,7 +640,12 @@ jobs:
           go list -m -f '{{.Path}} {{.Version}}' all | LC_ALL=C sort > \
             "${PROVENANCE_DIR}/${PLATFORM_KEY}.module-list.txt"
           go version -m "${WRAPPER_PATH}" | tail -n +2 > "${PROVENANCE_DIR}/${PLATFORM_KEY}.binary-build-info.txt"
-          grep -F $'\tdep\tgithub.com/router-for-me/CLIProxyAPI/v8\tv8.0.61' \
+          awk -F '\t' -v version="$CLIPROXYAPI_SDK_VERSION" '
+            previous_is_sdk && $2 == "=>" { replaced = 1 }
+            { previous_is_sdk = ($2 == "dep" && $3 == "github.com/router-for-me/CLIProxyAPI/v8") }
+            previous_is_sdk && $4 == version { matches++ }
+            END { exit (matches != 1 || replaced) }
+          ' \
             "${PROVENANCE_DIR}/${PLATFORM_KEY}.binary-build-info.txt"
 
       - name: Compile x64 GUI service launcher with the installed MSVC toolchain
