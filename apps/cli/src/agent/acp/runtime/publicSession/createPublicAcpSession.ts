@@ -1,4 +1,5 @@
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import semver from 'semver';
 import { makeHappierAuthoredPromptTextInert } from '@/agent/runtime/prompt/happierAuthoredPromptText';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createAcpProviderJournalFollower, createAcpProviderJournalReader } from '@/plugins/runtime/context/transcripts/acpProviderJournal';
@@ -2117,9 +2118,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     ),
   };
   const history = options.definition?.history;
-  const providerRollback = history?.rewind
-    ? createAcpRewindControl(history.rewind, extensionSession)
-    : history?.createConversationRollback?.(extensionSession);
+  let conversationRollback: AgentSessionRuntime['conversationRollback'];
   const hookDefinition = options.definition?.managedHooks;
   const hookFiles = options.definition?.managedHookFiles;
   let managedSessionHooks: AgentSessionRuntime['managedSessionHooks'];
@@ -2136,7 +2135,6 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       });
     }
   }
-  const conversationRollback = resolveAgentSessionRollbackControl(providerRollback, true);
   const synchronizeDelegatedMode = async (
     sessionId: string,
     configuration: AgentSessionConfigurationSnapshot,
@@ -2378,7 +2376,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         return { kind: 'restart_required' as const, reason: 'launch_path_unsupported' as const };
       },
     } : {}),
-    ...(conversationRollback ? { conversationRollback } : {}),
+    get conversationRollback() {
+      return conversationRollback;
+    },
     ...(managedSessionHooks ? { managedSessionHooks } : {}),
     get runtimeCapabilities() {
       const capabilities = backend.getNegotiatedSessionCapabilities();
@@ -3026,6 +3026,13 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         : await openFork();
     assertComposerCurrent(dependencies);
     providerSessionId = opened.sessionId;
+    const rewind = history?.rewind;
+    const minimumVersion = rewind?.minimumAgentVersion;
+    const compatibleRewind = !minimumVersion || semver.satisfies(backend.getNegotiatedAgentVersion() ?? '', `>=${minimumVersion}`);
+    const providerRollback = rewind
+      ? compatibleRewind ? createAcpRewindControl(rewind, extensionSession) : undefined
+      : history?.createConversationRollback?.(extensionSession);
+    conversationRollback = resolveAgentSessionRollbackControl(providerRollback, true);
     inFlightSteerSupported = providerSteer !== undefined
       && (providerSteer.isSupported?.(backend.getAgentCapabilities(), backend.getAgentInitializationMetadata()) ?? true);
     await commitPendingExtensionNotifications();

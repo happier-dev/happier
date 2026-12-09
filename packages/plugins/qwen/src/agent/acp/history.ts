@@ -29,6 +29,8 @@ export const QWEN_ACP_HISTORY: History = {
   },
   rewind: {
     modes: ['conversation_only', 'conversation_and_workspace'],
+    // The ACP turn index started returning historyPromptId in 0.27.4.
+    minimumAgentVersion: '0.27.4',
     async prepare({ sessionId, mode, checkpoint, requestExtension }) {
       if (!isRecord(checkpoint) || typeof checkpoint.assistantRecordUuid !== 'string') return null;
       const { assistantRecordUuid } = checkpoint;

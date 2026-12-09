@@ -588,6 +588,10 @@ export class AcpBackend implements CatalogAcpBackend {
     return this.agentInitializationMetadata;
   }
 
+  getNegotiatedAgentVersion(): string | undefined {
+    return this.negotiatedAgentVersion;
+  }
+
   getNegotiatedSessionCapabilities(): AcpNegotiatedSessionCapabilities {
     return this.negotiatedSessionCapabilities;
   }

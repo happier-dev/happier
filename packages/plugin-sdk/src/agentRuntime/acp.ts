@@ -48,6 +48,8 @@ type AgentAcpHookOperation<Input, Result> = Readonly<{
 }>;
 
 export type AgentAcpRewindDefinition = Readonly<{
+  /** First Agent release with the exact native rewind contract when ACP has no capability bit. */
+  minimumAgentVersion?: string;
   modes: readonly SessionRollbackMode[];
   prepare(input: Readonly<{
     sessionId: string;

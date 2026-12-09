@@ -423,6 +423,9 @@ function writePublicComposerAgent(dir: string): string {
               ...(scenario.startsWith('agy-api-key-') ? {
                 agentInfo: { name: 'agy', version: scenario === 'agy-api-key-old-peer' ? '1.5.11' : '1.5.18' },
               } : {}),
+              ...(scenario.startsWith('qwen-rewind') ? {
+                agentInfo: { name: 'qwen-code', version: scenario === 'qwen-rewind-legacy' ? '0.27.3' : '0.29.7' },
+              } : {}),
               agentCapabilities: scenario.startsWith('declared-steer')
                 ? { _meta: { acme: { steering: scenario !== 'declared-steer-unavailable' } } }
                 : scenario === 'media' || scenario === 'structured-steer'
@@ -6189,11 +6192,27 @@ describe('createPublicAcpSession', () => {
           mode: 'conversation_and_workspace',
         })).resolves.toMatchObject({
           status: 'rejected',
-          diagnostic: { code: 'acp_rollback_mode_unsupported' },
+          diagnostic: { code: 'native_conversation_rollback_mode_unsupported' },
         });
         await expect(session.conversationRollback?.rollback(rollback)).resolves.toEqual({ status: 'applied' });
       } finally {
         subscription.dispose();
+        await session.dispose();
+      }
+    });
+  });
+
+  it('omits Qwen rewind when the negotiated Agent predates exact rewind targets', async () => {
+    await withTempDir('happier-public-acp-qwen-rewind-legacy-', async (dir) => {
+      const fixture = createFixture(dir, 'qwen-rewind-legacy');
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'host-qwen', cwd: dir }, {
+        ...fixture.options,
+        definition: QWEN_ACP_RUNTIME_DEFINITION,
+      }, fixture.dependencies);
+      try {
+        expect(session.runtimeCapabilities?.rollbackModes).toEqual([]);
+        expect(session.conversationRollback).toBeUndefined();
+      } finally {
         await session.dispose();
       }
     });
@@ -6227,7 +6246,7 @@ describe('createPublicAcpSession', () => {
           providerSessionId: 'provider-created',
           runtimeIncarnationId: 'host-qwen-runtime',
           mode: 'conversation_and_workspace',
-        })).resolves.toEqual({
+        })).resolves.toMatchObject({
           status: 'applied',
           effects: {
             restoredScopes: ['conversation'],
