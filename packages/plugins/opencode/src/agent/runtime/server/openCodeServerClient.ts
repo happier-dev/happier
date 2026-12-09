@@ -325,7 +325,7 @@ async function readOpenCodeServerHttpError(response: OpenCodeRuntimeFetchRespons
       const error = asRecord(JSON.parse(body) as unknown);
       const sessionId = readNonBlankOpaqueIdentifier(error?.sessionID);
       const messageId = readNonBlankOpaqueIdentifier(error?.messageID);
-      if (error?._tag === 'Session.MessageNotFoundError' && sessionId && messageId) {
+      if (error?._tag === 'MessageNotFoundError' && sessionId && messageId) {
         missingMessage = { sessionId, messageId };
       }
     } catch { /* Older OpenCode servers can return a plain-text 404. */ }

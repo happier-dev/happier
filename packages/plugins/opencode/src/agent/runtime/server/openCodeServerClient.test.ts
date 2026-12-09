@@ -2022,7 +2022,7 @@ describe('createOpenCodeServerClient (OpenCode V2 beta dialect)', () => {
   });
 
   it.each([
-    ['Session.MessageNotFoundError', 'applied'],
+    ['MessageNotFoundError', 'applied'],
     ['Session.NotFoundError', 'unavailable'],
   ] as const)('reconciles a lost V2 commit reply with %s', async (tag, status) => {
     const client = createClient({ dialect: 'v2', request: async request => {
