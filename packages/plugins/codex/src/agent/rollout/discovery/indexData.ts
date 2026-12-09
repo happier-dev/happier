@@ -11,6 +11,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { isCodexCompressedRolloutPath, readCodexCompressedRolloutPrefix } from './compressed.js';
 
 import {
+    mapCodexExternalSessionWorkWithConcurrency,
     throwIfCodexExternalSessionInvocationStopped,
     type CodexExternalSessionInvocationBounds,
 } from '../../surfaces/sessions/external/invocationBounds.js';
@@ -36,6 +37,7 @@ type ScanOptions = {
 };
 
 const CODEX_SESSION_META_CLOCK_SKEW_MS = 2_000;
+const CODEX_ROLLOUT_DISCOVERY_CONCURRENCY = 8;
 
 const CODEX_ROLLOUT_SUFFIX_PATTERN = /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(.+)\.jsonl(?:\.zst)?$/i;
 const CODEX_UUID_SOURCE = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
@@ -235,18 +237,24 @@ async function collectRolloutFiles(opts: ScanOptions): Promise<RolloutFileEntry[
     // Codex date-partitions rollouts under zero-padded YYYY/MM/DD directories and timestamped filenames.
     // Traverse those names newest-first and enforce scanLimit before statting. A full stat-and-sort of a
     // long-lived Codex home can otherwise delay terminal transcript attachment for minutes.
-    const withTime: Array<{ filePath: string; sortMs: number; mtimeMs: number }> = [];
-    for (const filePath of results) {
-        try {
-            const s = await stat(filePath);
-            const fromName = parseRolloutTimestampFromFilename(filePath);
-            const fromBirth = Number.isFinite(s.birthtimeMs) && s.birthtimeMs > 0 ? s.birthtimeMs : null;
-            const sortMs = Math.max(fromName ?? 0, fromBirth ?? 0, s.mtimeMs);
-            withTime.push({ filePath, sortMs, mtimeMs: s.mtimeMs });
-        } catch {
-            // ignore unreadable files
-        }
-    }
+    const statted = await mapCodexExternalSessionWorkWithConcurrency(
+        results,
+        CODEX_ROLLOUT_DISCOVERY_CONCURRENCY,
+        async (filePath) => {
+            try {
+                const s = await stat(filePath);
+                const fromName = parseRolloutTimestampFromFilename(filePath);
+                const fromBirth = Number.isFinite(s.birthtimeMs) && s.birthtimeMs > 0 ? s.birthtimeMs : null;
+                const sortMs = Math.max(fromName ?? 0, fromBirth ?? 0, s.mtimeMs);
+                return { filePath, sortMs, mtimeMs: s.mtimeMs };
+            } catch {
+                // ignore unreadable files
+                return null;
+            }
+        },
+        {},
+    );
+    const withTime = statted.filter((entry): entry is { filePath: string; sortMs: number; mtimeMs: number } => entry !== null);
     withTime.sort((a, b) => b.sortMs - a.sortMs || b.mtimeMs - a.mtimeMs);
     return withTime.map((x) => ({ filePath: x.filePath, mtimeMs: x.mtimeMs }));
 }
@@ -434,11 +442,13 @@ export async function readCodexSessionMetaWithStatsFromRollout(
         return { sessionMeta, metadata: null };
     }
     try {
-        const current = await stat(filePath);
-        throwIfCodexExternalSessionInvocationStopped(bounds);
-        const remembered = bounds.sessionMetaCache?.get(filePath);
-        if (remembered?.fileVersion === sessionMetaFileVersion(current)) {
-            return { sessionMeta: remembered.sessionMeta, metadata: current };
+        if (bounds.sessionMetaCache) {
+            const current = await stat(filePath);
+            throwIfCodexExternalSessionInvocationStopped(bounds);
+            const remembered = bounds.sessionMetaCache.get(filePath);
+            if (remembered?.fileVersion === sessionMetaFileVersion(current)) {
+                return { sessionMeta: remembered.sessionMeta, metadata: current };
+            }
         }
         const fh = await open(filePath, 'r');
         try {
@@ -520,10 +530,11 @@ export async function discoverCodexRolloutFileOnce(opts: {
     // Codex minted this id; it is matched against rollout files verbatim.
     const resumeId = readExactCodexProviderSessionId(opts.resumeId);
 
+    const files = await collectRolloutFiles({ sessionsRootDir: opts.sessionsRootDir, scanLimit: opts.scanLimit });
+
     // Fast-path: filename fragment match.
     if (resumeId) {
-        const all = await collectRolloutFiles({ sessionsRootDir: opts.sessionsRootDir, scanLimit: opts.scanLimit });
-        const matches = all.filter((p) => p.filePath.includes(resumeId));
+        const matches = files.filter((p) => p.filePath.includes(resumeId));
         if (matches.length > 0) {
             // collectRolloutFiles returns newest-first by a stable creation-ish timestamp.
             for (const entry of matches) {
@@ -544,26 +555,30 @@ export async function discoverCodexRolloutFileOnce(opts: {
         }
     }
 
-    const files = await collectRolloutFiles({ sessionsRootDir: opts.sessionsRootDir, scanLimit: opts.scanLimit });
-    const scored: Array<{ filePath: string; mtimeMs: number; sessionMeta: CodexSessionMetaPayload; score: number }> = [];
-    for (const entry of files) {
-        const sessionMeta = await readCodexSessionMetaFromRollout(entry.filePath);
-        if (!sessionMeta) {
-            continue;
-        }
-        const score = scoreCodexRolloutCandidate({
-            sessionMeta,
-            startedAtMs: opts.startedAtMs,
-            cwd: opts.cwd,
-        });
-        scored.push({ filePath: entry.filePath, mtimeMs: entry.mtimeMs, sessionMeta, score });
-    }
+    const inspected = await mapCodexExternalSessionWorkWithConcurrency(
+        files,
+        CODEX_ROLLOUT_DISCOVERY_CONCURRENCY,
+        async (entry) => {
+            const sessionMeta = await readCodexSessionMetaFromRollout(entry.filePath);
+            if (!sessionMeta) return null;
+            const score = scoreCodexRolloutCandidate({
+                sessionMeta,
+                startedAtMs: opts.startedAtMs,
+                cwd: opts.cwd,
+            });
+            return { filePath: entry.filePath, mtimeMs: entry.mtimeMs, sessionMeta, score };
+        },
+        {},
+    );
+    const scored = inspected.filter(
+        (entry): entry is { filePath: string; mtimeMs: number; sessionMeta: CodexSessionMetaPayload; score: number } =>
+            entry !== null,
+    );
     scored.sort((a, b) => b.score - a.score);
 
     // Fresh discovery has no provider session id, so ownership must come from the rollout's own metadata.
     // Timestamp and mtime are ordering signals only: concurrent Codex roots and subagents can be equally fresh.
     const expectedCwd = resumeId ? null : await resolveCwdForComparison(opts.cwd);
-    const candidates = [];
     for (const entry of scored) {
         if (
             resumeId
@@ -573,11 +588,9 @@ export async function discoverCodexRolloutFileOnce(opts: {
                 expectedCwd,
             })
         ) {
-            candidates.push(entry);
+            return { filePath: entry.filePath, sessionMeta: entry.sessionMeta };
         }
     }
 
-    const best = candidates[0];
-    if (!best) return null;
-    return { filePath: best.filePath, sessionMeta: best.sessionMeta };
+    return null;
 }

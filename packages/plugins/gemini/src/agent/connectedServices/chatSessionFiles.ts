@@ -6,6 +6,7 @@ import { writeAtomicJsonFile } from '@happier-dev/plugin-sdk/fs';
 
 const GEMINI_CHAT_SESSION_FILE_HEAD_BYTES = 16_384;
 const SCAN_CONCURRENCY_LIMIT = 16;
+const RESUME_PROBE_CONCURRENCY = 8;
 
 export type GeminiChatSessionFileMatch = Readonly<{
   filePath: string;
@@ -65,6 +66,34 @@ function isGeminiChatSessionFileName(fileName: string): boolean {
   return fileName.startsWith('session-') && /\.jsonl?$/i.test(fileName);
 }
 
+async function listGeminiChatSessionFilesForProject(
+  tmpDir: string,
+  projectSlug: string,
+  signal?: AbortSignal,
+): Promise<GeminiChatSessionFileMatch[]> {
+  signal?.throwIfAborted();
+  const chats = join(tmpDir, projectSlug, 'chats');
+  const entries = await readdir(chats, { withFileTypes: true }).catch((error: unknown) => {
+    if (error && typeof error === 'object' && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return [];
+    throw error;
+  });
+  const matched: string[] = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!;
+    if (!entry.isSymbolicLink() && entry.isFile() && isGeminiChatSessionFileName(entry.name)) {
+      matched.push(entry.name);
+    }
+  }
+  if (matched.length === 0) return [];
+  signal?.throwIfAborted();
+  const canonicalChats = await realpath(chats);
+  if (isOutsideRoot(tmpDir, canonicalChats)) {
+    throw new Error('Gemini session file is outside the native history root');
+  }
+  const files = matched.map(name => ({ filePath: join(canonicalChats, name), projectSlug }));
+  return files.sort((a, b) => a.filePath < b.filePath ? -1 : a.filePath > b.filePath ? 1 : 0);
+}
+
 /** Shared read-only inventory for resume import and External Sessions. Only the
  * native tmp/<project>/chats layout is traversed; symlink escapes are rejected. */
 export async function listGeminiChatSessionFiles(geminiDir: string, signal?: AbortSignal): Promise<readonly GeminiChatSessionFileMatch[]> {
@@ -82,28 +111,7 @@ export async function listGeminiChatSessionFiles(geminiDir: string, signal?: Abo
       signal?.throwIfAborted();
       const idx = nextIndex++;
       const project = projectDirs[idx]!;
-      const chats = join(tmpDir, project.name, 'chats');
-      const entries = await readdir(chats, { withFileTypes: true }).catch((error: unknown) => {
-        if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return [];
-        throw error;
-      });
-      const matched: string[] = [];
-      for (let i = 0; i < entries.length; i += 1) {
-        const entry = entries[i]!;
-        if (!entry.isSymbolicLink() && entry.isFile() && isGeminiChatSessionFileName(entry.name)) {
-          matched.push(entry.name);
-        }
-      }
-      if (matched.length === 0) {
-        perProject[idx] = [];
-        continue;
-      }
-      signal?.throwIfAborted();
-      const canonicalChats = await realpath(chats);
-      if (isOutsideRoot(tmpDir, canonicalChats)) {
-        throw new Error('Gemini session file is outside the native history root');
-      }
-      perProject[idx] = matched.map(name => ({ filePath: join(canonicalChats, name), projectSlug: project.name }));
+      perProject[idx] = await listGeminiChatSessionFilesForProject(tmpDir, project.name, signal);
     }
   }));
   const files: GeminiChatSessionFileMatch[] = [];
@@ -150,6 +158,20 @@ export async function readGeminiChatSessionFileSessionId(filePath: string): Prom
   return null;
 }
 
+async function findFirstMatchingSessionFile(
+  files: readonly GeminiChatSessionFileMatch[],
+  sessionId: string,
+): Promise<GeminiChatSessionFileMatch | null> {
+  for (let batchStart = 0; batchStart < files.length; batchStart += RESUME_PROBE_CONCURRENCY) {
+    const batch = files.slice(batchStart, batchStart + RESUME_PROBE_CONCURRENCY);
+    const ids = await Promise.all(batch.map(file => readGeminiChatSessionFileSessionId(file.filePath)));
+    for (let i = 0; i < ids.length; i += 1) {
+      if (ids[i] === sessionId) return batch[i]!;
+    }
+  }
+  return null;
+}
+
 export async function findGeminiChatSessionFile(params: Readonly<{
   geminiDir: string;
   sessionId: string;
@@ -157,13 +179,35 @@ export async function findGeminiChatSessionFile(params: Readonly<{
 }>): Promise<GeminiChatSessionFileMatch | null> {
   const cwd = asNonEmptyString(params.cwd);
   const cwdSlug = cwd ? (await readGeminiProjectsMap(params.geminiDir))[cwd] ?? null : null;
-  const files = await listGeminiChatSessionFiles(params.geminiDir).catch(() => []);
-  const ordered = [...files.filter(file => file.projectSlug === cwdSlug), ...files.filter(file => file.projectSlug !== cwdSlug)];
-  for (const file of ordered) {
-    if (!geminiChatSessionFileNameMatchesSessionId(basename(file.filePath), params.sessionId) && file.projectSlug !== cwdSlug) continue;
-    if (await readGeminiChatSessionFileSessionId(file.filePath) === params.sessionId) return file;
+
+  if (cwdSlug && cwdSlug !== '.' && cwdSlug !== '..' && !/[\\/\0]/.test(cwdSlug)) {
+    const tmpDir = await realpath(params.geminiDir).then(dir => join(dir, 'tmp')).catch(() => null);
+    if (tmpDir) {
+      const cwdFiles = await listGeminiChatSessionFilesForProject(tmpDir, cwdSlug).catch(() => null);
+      if (cwdFiles && cwdFiles.length > 0) {
+        const preferred: GeminiChatSessionFileMatch[] = [];
+        const fallback: GeminiChatSessionFileMatch[] = [];
+        for (const file of cwdFiles) {
+          if (geminiChatSessionFileNameMatchesSessionId(basename(file.filePath), params.sessionId)) {
+            preferred.push(file);
+          } else {
+            fallback.push(file);
+          }
+        }
+        const preferredMatch = await findFirstMatchingSessionFile(preferred, params.sessionId);
+        if (preferredMatch) return preferredMatch;
+        const fallbackMatch = await findFirstMatchingSessionFile(fallback, params.sessionId);
+        if (fallbackMatch) return fallbackMatch;
+      }
+    }
   }
-  return null;
+
+  const files = await listGeminiChatSessionFiles(params.geminiDir).catch(() => []);
+  const otherPreferred = files.filter(
+    file => file.projectSlug !== cwdSlug
+      && geminiChatSessionFileNameMatchesSessionId(basename(file.filePath), params.sessionId),
+  );
+  return await findFirstMatchingSessionFile(otherPreferred, params.sessionId);
 }
 
 async function upsertGeminiProjectMapping(params: Readonly<{

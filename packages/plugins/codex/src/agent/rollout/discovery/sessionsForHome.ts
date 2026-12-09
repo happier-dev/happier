@@ -128,6 +128,7 @@ function parseRemoteSessionTimestampMs(remoteSessionId: string): number | null {
 
 const ROOT_SESSION_FAMILY_CLOCK_SKEW_MS = 2_000;
 const ROOT_SESSION_FAMILY_FILENAME_TIMEZONE_WINDOW_MS = 24 * 60 * 60 * 1_000;
+const CODEX_ROLLOUT_MEMBERSHIP_CONCURRENCY = 8;
 
 function readTargetedDayScanLimitDays(env?: NodeJS.ProcessEnv): number {
   const raw = Number.parseInt(String(env?.HAPPIER_CODEX_EXTERNAL_SESSIONS_MAX_DAY_SCAN_DAYS ?? ''), 10);
@@ -195,40 +196,77 @@ async function collectRolloutMatchesFromFlatDir(params: Readonly<{
 
   const matchesBySessionId = new Map<string, CodexRolloutFile[]>();
   const rolloutNames = selectCodexRolloutDirectoryFiles(entries);
+  const candidatePaths: string[] = [];
   for (const entry of entries) {
-    throwIfCodexExternalSessionInvocationStopped(params);
     const name = typeof entry.name === 'string' ? entry.name : String(entry.name);
     if (!rolloutNames.has(name)) continue;
+    candidatePaths.push(join(params.dir, name));
+  }
 
-    const filePath = join(params.dir, name);
-    const sessionMeta = params.membership === 'physical_rollout' ? null : await readCodexSessionMetaFromRollout(filePath, params);
+  const inspectFile = async (filePath: string): Promise<Readonly<{ matchingSessionIds: readonly string[]; member: CodexRolloutFile }> | null> => {
     throwIfCodexExternalSessionInvocationStopped(params);
+    let sessionMeta: CodexSessionMetaPayload | null = null;
+    let knownMetadata: Stats | null = null;
+    if (params.membership !== 'physical_rollout') {
+      if (params.preparation) {
+        sessionMeta = await readCodexSessionMetaFromRollout(filePath, params);
+      } else {
+        const metaResult = await readCodexSessionMetaWithStatsFromRollout(filePath, params);
+        sessionMeta = metaResult.sessionMeta;
+        knownMetadata = metaResult.metadata;
+      }
+      throwIfCodexExternalSessionInvocationStopped(params);
+    }
     const sessionId = readNonEmptySessionId(sessionMeta?.id);
     const rootSessionId = readNonEmptySessionId(sessionMeta?.session_id);
     const matchingSessionIds = matchingRolloutSessionIds(filePath, sessionMeta, params.remoteSessionIds, params.membership);
-    if (matchingSessionIds.length === 0) continue;
+    if (matchingSessionIds.length === 0) return null;
 
-    const match = await describeRolloutFile({
-      codexHome: params.codexHome,
-      filePath,
-      signal: params.signal,
-      deadlineAtMs: params.deadlineAtMs,
-      onProgress: params.onProgress,
-      preparation: params.preparation,
-    });
+    const match = knownMetadata
+      ? buildCodexRolloutFileFromStats(params.codexHome, filePath, knownMetadata)
+      : await describeRolloutFile({
+        codexHome: params.codexHome,
+        filePath,
+        signal: params.signal,
+        deadlineAtMs: params.deadlineAtMs,
+        onProgress: params.onProgress,
+        preparation: params.preparation,
+      });
     throwIfCodexExternalSessionInvocationStopped(params);
-    if (!match) continue;
-    const member = {
-      ...match,
-      ...(sessionId ? { sessionId } : {}),
-      ...(rootSessionId ? { rootSessionId } : {}),
+    if (!match) return null;
+    return {
+      matchingSessionIds,
+      member: {
+        ...match,
+        ...(sessionId ? { sessionId } : {}),
+        ...(rootSessionId ? { rootSessionId } : {}),
+      },
     };
-    for (const remoteSessionId of matchingSessionIds) {
+  };
+
+  const inspected = params.preparation
+    ? await (async () => {
+      const results: Array<Awaited<ReturnType<typeof inspectFile>>> = [];
+      for (const filePath of candidatePaths) {
+        results.push(await inspectFile(filePath));
+      }
+      return results;
+    })()
+    : await mapCodexExternalSessionWorkWithConcurrency(
+      candidatePaths,
+      CODEX_ROLLOUT_MEMBERSHIP_CONCURRENCY,
+      inspectFile,
+      params,
+    );
+
+  for (const result of inspected) {
+    if (!result) continue;
+    for (const remoteSessionId of result.matchingSessionIds) {
       const matches = matchesBySessionId.get(remoteSessionId);
       if (matches) {
-        matches.push(member);
+        matches.push(result.member);
       } else {
-        matchesBySessionId.set(remoteSessionId, [member]);
+        matchesBySessionId.set(remoteSessionId, [result.member]);
       }
     }
   }
@@ -271,6 +309,23 @@ async function collectTargetedRolloutMatches(params: Readonly<{
   return matches;
 }
 
+function buildCodexRolloutFileFromStats(
+  codexHome: string,
+  filePath: string,
+  s: Readonly<{ birthtimeMs: number; mtimeMs: number }>,
+): CodexRolloutFile {
+  const fromName = parseRolloutTimestampFromFilename(filePath);
+  const fromBirth = Number.isFinite(s.birthtimeMs) && s.birthtimeMs > 0
+    ? s.birthtimeMs
+    : null;
+  return {
+    filePath,
+    fileRelPath: relative(codexHome, filePath),
+    sortMs: Math.max(fromName ?? 0, fromBirth ?? 0, s.mtimeMs),
+    mtimeMs: s.mtimeMs,
+  };
+}
+
 async function describeRolloutFile(params: Readonly<{
   codexHome: string;
   filePath: string;
@@ -279,16 +334,7 @@ async function describeRolloutFile(params: Readonly<{
   try {
     const s = params.preparation ? await params.preparation.readMetadata(params.filePath) : await stat(params.filePath);
     throwIfCodexExternalSessionInvocationStopped(params);
-    const fromName = parseRolloutTimestampFromFilename(params.filePath);
-    const fromBirth = Number.isFinite(s.birthtimeMs) && s.birthtimeMs > 0
-      ? s.birthtimeMs
-      : null;
-    return {
-      filePath: params.filePath,
-      fileRelPath: relative(params.codexHome, params.filePath),
-      sortMs: Math.max(fromName ?? 0, fromBirth ?? 0, s.mtimeMs),
-      mtimeMs: s.mtimeMs,
-    };
+    return buildCodexRolloutFileFromStats(params.codexHome, params.filePath, s);
   } catch {
     throwIfCodexExternalSessionInvocationStopped(params);
     return null;
@@ -309,8 +355,16 @@ async function resolveMatchingRolloutFile(params: Readonly<{
   }
   const filename = parseCodexRolloutFilename(params.filePath);
   const matchesByName = isMatchingCodexRolloutIdentity(filename?.threadId ?? filename?.sessionId, params.remoteSessionId);
+  let knownMetadata: Stats | null = null;
   if (!matchesByName) {
-    const sessionMeta = await readCodexSessionMetaFromRollout(params.filePath, params);
+    let sessionMeta: CodexSessionMetaPayload | null;
+    if (params.preparation) {
+      sessionMeta = await readCodexSessionMetaFromRollout(params.filePath, params);
+    } else {
+      const metaResult = await readCodexSessionMetaWithStatsFromRollout(params.filePath, params);
+      sessionMeta = metaResult.sessionMeta;
+      knownMetadata = metaResult.metadata;
+    }
     throwIfCodexExternalSessionInvocationStopped(params);
     if (
       !isMatchingCodexRolloutIdentity(sessionMeta?.id, params.remoteSessionId)
@@ -323,7 +377,9 @@ async function resolveMatchingRolloutFile(params: Readonly<{
     }
   }
 
-  return await describeRolloutFile(params);
+  return knownMetadata
+    ? buildCodexRolloutFileFromStats(params.codexHome, params.filePath, knownMetadata)
+    : await describeRolloutFile(params);
 }
 
 export async function describeCodexRolloutFileSetResourceIdentity(
@@ -369,47 +425,108 @@ async function collectCodexRolloutFilesByMembership(params: Readonly<{
   }
 
   const matches: CodexRolloutFile[] = [];
-  const walk = async (dir: string, depth: number): Promise<void> => {
-    throwIfCodexExternalSessionInvocationStopped(params);
-    if (depth > 10) return;
-    let entries: Pick<Dirent, 'name' | 'isDirectory' | 'isFile' | 'isSymbolicLink'>[];
-    try {
-      entries = params.preparation ? await params.preparation.readDirectory(dir) : await readdir(dir, { withFileTypes: true });
-    } catch {
+  if (params.preparation) {
+    const walk = async (dir: string, depth: number): Promise<void> => {
       throwIfCodexExternalSessionInvocationStopped(params);
-      return;
-    }
-    throwIfCodexExternalSessionInvocationStopped(params);
-    const rolloutNames = selectCodexRolloutDirectoryFiles(entries);
-    for (const entry of entries) {
-      throwIfCodexExternalSessionInvocationStopped(params);
-      if (entry.isSymbolicLink()) continue;
-      const name = typeof entry.name === 'string' ? entry.name : String(entry.name);
-      const full = join(dir, name);
-      if (entry.isDirectory()) {
-        await walk(full, depth + 1);
-        continue;
+      if (depth > 10) return;
+      let entries: Pick<Dirent, 'name' | 'isDirectory' | 'isFile' | 'isSymbolicLink'>[];
+      try {
+        entries = await params.preparation!.readDirectory(dir);
+      } catch {
+        throwIfCodexExternalSessionInvocationStopped(params);
+        return;
       }
-      if (!rolloutNames.has(name)) continue;
-      const match = await resolveMatchingRolloutFile({
+      throwIfCodexExternalSessionInvocationStopped(params);
+      const rolloutNames = selectCodexRolloutDirectoryFiles(entries);
+      for (const entry of entries) {
+        throwIfCodexExternalSessionInvocationStopped(params);
+        if (entry.isSymbolicLink()) continue;
+        const name = typeof entry.name === 'string' ? entry.name : String(entry.name);
+        const full = join(dir, name);
+        if (entry.isDirectory()) {
+          await walk(full, depth + 1);
+          continue;
+        }
+        if (!rolloutNames.has(name)) continue;
+        const match = await resolveMatchingRolloutFile({
+          codexHome: params.codexHome,
+          filePath: full,
+          remoteSessionId: params.remoteSessionId,
+          membership: params.membership,
+          signal: params.signal,
+          deadlineAtMs: params.deadlineAtMs,
+          onProgress: params.onProgress,
+          preparation: params.preparation,
+        });
+        throwIfCodexExternalSessionInvocationStopped(params);
+        if (match) {
+          matches.push(match);
+        }
+      }
+    };
+
+    await walk(join(params.codexHome, 'sessions'), 0);
+    await walk(join(params.codexHome, 'archived_sessions'), 0);
+  } else {
+    const candidateFiles: string[] = [];
+    let currentDirs: string[] = [
+      join(params.codexHome, 'sessions'),
+      join(params.codexHome, 'archived_sessions'),
+    ];
+    for (let depth = 0; depth <= 10 && currentDirs.length > 0; depth += 1) {
+      throwIfCodexExternalSessionInvocationStopped(params);
+      const dirResults = await mapCodexExternalSessionWorkWithConcurrency(
+        currentDirs,
+        CODEX_ROLLOUT_MEMBERSHIP_CONCURRENCY,
+        async (dir) => {
+          try {
+            const entries = await readdir(dir, { withFileTypes: true });
+            return { dir, entries };
+          } catch {
+            throwIfCodexExternalSessionInvocationStopped(params);
+            return null;
+          }
+        },
+        params,
+      );
+      const nextDirs: string[] = [];
+      for (const result of dirResults) {
+        if (!result) continue;
+        const rolloutNames = selectCodexRolloutDirectoryFiles(result.entries);
+        for (const entry of result.entries) {
+          if (entry.isSymbolicLink()) continue;
+          const name = typeof entry.name === 'string' ? entry.name : String(entry.name);
+          const full = join(result.dir, name);
+          if (entry.isDirectory()) {
+            if (depth < 10) nextDirs.push(full);
+            continue;
+          }
+          if (rolloutNames.has(name)) {
+            candidateFiles.push(full);
+          }
+        }
+      }
+      currentDirs = nextDirs;
+    }
+
+    const resolved = await mapCodexExternalSessionWorkWithConcurrency(
+      candidateFiles,
+      CODEX_ROLLOUT_MEMBERSHIP_CONCURRENCY,
+      async (filePath) => await resolveMatchingRolloutFile({
         codexHome: params.codexHome,
-        filePath: full,
+        filePath,
         remoteSessionId: params.remoteSessionId,
         membership: params.membership,
         signal: params.signal,
         deadlineAtMs: params.deadlineAtMs,
         onProgress: params.onProgress,
-        preparation: params.preparation,
-      });
-      throwIfCodexExternalSessionInvocationStopped(params);
-      if (match) {
-        matches.push(match);
-      }
+      }),
+      params,
+    );
+    for (const match of resolved) {
+      if (match) matches.push(match);
     }
-  };
-
-  await walk(join(params.codexHome, 'sessions'), 0);
-  await walk(join(params.codexHome, 'archived_sessions'), 0);
+  }
 
   matches.sort((a, b) => a.sortMs - b.sortMs || a.mtimeMs - b.mtimeMs);
   return matches;

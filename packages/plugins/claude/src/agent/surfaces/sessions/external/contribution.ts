@@ -28,7 +28,7 @@ import { lstat, open, readdir, realpath } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 import { discoverAgentAccountingJsonlSource } from '@happier-dev/plugin-sdk/sessions/file-stores';
-import { inspectClaudeProjectsRoot, isSafeClaudeJsonlPathSegment, lookupClaudeJsonlSessionFileWithStats, resolveClaudeJsonlSessionFile, resolveClaudeLogCompanionPath } from './files.js';
+import { inspectClaudeProjectsRoot, isSafeClaudeJsonlPathSegment, listAuthorizedClaudeProjectIds, lookupClaudeJsonlSessionFileWithStats, resolveClaudeJsonlSessionFile, resolveClaudeLogCompanionPath } from './files.js';
 import { resolveClaudeManagedConfigDir } from '../../../environment.js';
 import {
     projectClaudeExternalSessionSource,
@@ -307,11 +307,48 @@ function readProjectId(linkData: AgentExternalSessionLinkData | undefined): stri
     return projectId && isSafeClaudeJsonlPathSegment(projectId) ? projectId : null;
 }
 
+const CLAUDE_LOCAL_HISTORY_IO_CONCURRENCY = 8;
+
+async function mapBoundedLocalHistory<T, R>(
+    items: readonly T[],
+    concurrency: number,
+    worker: (item: T, index: number) => Promise<R>,
+    signal: AbortSignal,
+): Promise<R[]> {
+    if (items.length === 0) return [];
+    const results = new Array<R>(items.length);
+    let nextIndex = 0;
+    const workerCount = Math.min(Math.max(1, concurrency), items.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+        while (true) {
+            signal.throwIfAborted();
+            const index = nextIndex;
+            if (index >= items.length) return;
+            nextIndex += 1;
+            results[index] = await worker(items[index]!, index);
+        }
+    }));
+    return results;
+}
+
+function mapLocalHistoryLookupFailure(
+    code: string,
+): AgentExternalSessionsResult<null> {
+    if (code === 'transcript_missing') return ok(null);
+    if (code === 'invalid_session_id') return failed('invalid_request', 'local_history_invalid_session_id');
+    if (code === 'permission_denied') return failed('not_authorized', 'local_history_log_permission_denied');
+    return failed('source_invalid', 'local_history_log_unavailable');
+}
+
 async function lookupLocalHistoryLog(
     request: Readonly<{ remoteSessionId: string; linkData?: AgentExternalSessionLinkData }>,
     source: ClaudeExternalSessionSource,
     env: NodeJS.ProcessEnv,
     signal: AbortSignal,
+    shared?: Readonly<{
+        authorizedProjectsRoot?: Readonly<{ projectsRoot: string }>;
+        cachedProjectIds?: readonly string[];
+    }>,
 ) {
     const projectId = readProjectId(request.linkData);
     if ((request.linkData?.projectId !== undefined && !projectId) || (source.projectId && projectId && source.projectId !== projectId)) {
@@ -319,13 +356,14 @@ async function lookupLocalHistoryLog(
     }
     const log = await lookupClaudeJsonlSessionFileWithStats({
         source: projectId ? { ...source, projectId } : source,
-        env, signal, remoteSessionId: request.remoteSessionId,
+        env,
+        signal,
+        remoteSessionId: request.remoteSessionId,
+        ...(shared?.authorizedProjectsRoot ? { authorizedProjectsRoot: shared.authorizedProjectsRoot } : {}),
+        ...(shared?.cachedProjectIds ? { cachedProjectIds: shared.cachedProjectIds } : {}),
     });
     if ('filePath' in log) return ok(log);
-    if (log.code === 'transcript_missing') return ok(null);
-    if (log.code === 'invalid_session_id') return failed('invalid_request', 'local_history_invalid_session_id');
-    if (log.code === 'permission_denied') return failed('not_authorized', 'local_history_log_permission_denied');
-    return failed('source_invalid', 'local_history_log_unavailable');
+    return mapLocalHistoryLookupFailure(log.code);
 }
 
 function missingPath(error: unknown): boolean {
@@ -426,38 +464,64 @@ function createClaudeLocalHistory(readEnv: () => NodeJS.ProcessEnv): AgentLocalH
                 const root = await inspectClaudeProjectsRoot({ configDir: resolveClaudeConfigDir({ source, env }), signal: request.signal });
                 if ('code' in root) return root.code === 'transcript_missing' ? ok({ candidates: [] })
                     : failed('source_invalid', 'local_history_root_unavailable');
-                const candidates = new Map<string, AgentExternalSessionCandidate>();
-                for (const path of request.paths) {
-                    request.signal.throwIfAborted();
-                    if (!isCanonicalAbsolutePathInsideRoot(root.projectsRoot, path)) continue;
-                    const [projectId, leaf, ...descendant] = relative(root.projectsRoot, path).split(sep);
-                    if (!projectId || !leaf || !isSafeClaudeJsonlPathSegment(projectId) || !isSafeClaudeJsonlPathSegment(leaf)
-                        || (source.projectId && source.projectId !== projectId)) continue;
-                    const projectPath = join(root.projectsRoot, projectId);
-                    if (!(await readLocalHistoryPathStats(projectPath))?.isDirectory()) continue;
-                    const leafStats = await readLocalHistoryPathStats(join(projectPath, leaf));
-                    const primary = descendant.length === 0 && leaf.endsWith('.jsonl') && leafStats?.isFile();
-                    if (!primary && !leafStats?.isDirectory()) continue;
-                    const remoteSessionId = primary ? leaf.slice(0, -'.jsonl'.length) : leaf;
-                    if (!isSafeClaudeJsonlPathSegment(remoteSessionId)) continue;
-                    const key = `${projectId}\0${remoteSessionId}`;
-                    if (candidates.has(key)) continue;
-                    const log = await lookupLocalHistoryLog({ remoteSessionId, linkData: { projectId } }, source, env, request.signal);
-                    if (!log.ok) return log;
-                    if (!log.value) continue;
-                    const { filePath, stats } = log.value;
-                    const companion = resolveClaudeLogCompanionPath(filePath, remoteSessionId);
-                    if (!primary && descendant.length > 0) {
-                        const physicalPath = await realpath(path).catch(error => {
-                            if (missingPath(error)) return null;
-                            throw error;
-                        });
-                        if (!physicalPath || relative(path, physicalPath) !== ''
-                            || !isCanonicalAbsolutePathInsideRoot(companion, physicalPath)) continue;
+                const projectStatsCache = new Map<string, ReturnType<typeof readLocalHistoryPathStats>>();
+                const readCachedProjectStats = (projectPath: string) => {
+                    let pending = projectStatsCache.get(projectPath);
+                    if (!pending) {
+                        pending = readLocalHistoryPathStats(projectPath);
+                        projectStatsCache.set(projectPath, pending);
                     }
-                    candidates.set(key, { remoteSessionId, linkData: { projectId },
-                        resolvedSource: { ...validation.value.publicSource, projectId }, updatedAtMs: Math.trunc(stats.mtimeMs),
-                        logFacts: { primaryPath: filePath, sizeBytes: stats.size, relatedPaths: [companion] } });
+                    return pending;
+                };
+                const shared = { authorizedProjectsRoot: root };
+                const pathOutcomes = await mapBoundedLocalHistory(
+                    request.paths,
+                    CLAUDE_LOCAL_HISTORY_IO_CONCURRENCY,
+                    async (path): Promise<AgentExternalSessionsResult<Readonly<{ key: string; candidate: AgentExternalSessionCandidate }> | null>> => {
+                        request.signal.throwIfAborted();
+                        if (!isCanonicalAbsolutePathInsideRoot(root.projectsRoot, path)) return ok(null);
+                        const [projectId, leaf, ...descendant] = relative(root.projectsRoot, path).split(sep);
+                        if (!projectId || !leaf || !isSafeClaudeJsonlPathSegment(projectId) || !isSafeClaudeJsonlPathSegment(leaf)
+                            || (source.projectId && source.projectId !== projectId)) return ok(null);
+                        const projectPath = join(root.projectsRoot, projectId);
+                        if (!(await readCachedProjectStats(projectPath))?.isDirectory()) return ok(null);
+                        const leafStats = await readLocalHistoryPathStats(join(projectPath, leaf));
+                        const primary = descendant.length === 0 && leaf.endsWith('.jsonl') && leafStats?.isFile();
+                        if (!primary && !leafStats?.isDirectory()) return ok(null);
+                        const remoteSessionId = primary ? leaf.slice(0, -'.jsonl'.length) : leaf;
+                        if (!isSafeClaudeJsonlPathSegment(remoteSessionId)) return ok(null);
+                        const key = `${projectId}\0${remoteSessionId}`;
+                        const log = await lookupLocalHistoryLog({ remoteSessionId, linkData: { projectId } }, source, env, request.signal, shared);
+                        if (!log.ok) return log;
+                        if (!log.value) return ok(null);
+                        const { filePath, stats } = log.value;
+                        const companion = resolveClaudeLogCompanionPath(filePath, remoteSessionId);
+                        if (!primary && descendant.length > 0) {
+                            const physicalPath = await realpath(path).catch(error => {
+                                if (missingPath(error)) return null;
+                                throw error;
+                            });
+                            if (!physicalPath || relative(path, physicalPath) !== ''
+                                || !isCanonicalAbsolutePathInsideRoot(companion, physicalPath)) return ok(null);
+                        }
+                        return ok({
+                            key,
+                            candidate: {
+                                remoteSessionId,
+                                linkData: { projectId },
+                                resolvedSource: { ...validation.value.publicSource, projectId },
+                                updatedAtMs: Math.trunc(stats.mtimeMs),
+                                logFacts: { primaryPath: filePath, sizeBytes: stats.size, relatedPaths: [companion] },
+                            },
+                        });
+                    },
+                    request.signal,
+                );
+                const candidates = new Map<string, AgentExternalSessionCandidate>();
+                for (const outcome of pathOutcomes) {
+                    if (!outcome.ok) return outcome;
+                    if (!outcome.value || candidates.has(outcome.value.key)) continue;
+                    candidates.set(outcome.value.key, outcome.value.candidate);
                 }
                 return invocationFailure(request) ?? ok({ candidates: [...candidates.values()] });
             } catch {
@@ -471,20 +535,76 @@ function createClaudeLocalHistory(readEnv: () => NodeJS.ProcessEnv): AgentLocalH
             const source = validateSource({ source: request.source, env });
             if (!source.ok) return source;
             try {
-                const logs = [];
+                if (request.candidates.length === 0) {
+                    return invocationFailure(request) ?? ok({ logs: [] });
+                }
+                const legacySource = source.value.legacySource;
+                let needsProjectListing = false;
                 for (const candidate of request.candidates) {
-                    const log = await lookupLocalHistoryLog(candidate, source.value.legacySource, env, request.signal);
-                    if (!log.ok) return log;
-                    const { remoteSessionId } = candidate;
-                    if (!log.value) {
-                        logs.push({ remoteSessionId, exists: false, sizeBytes: null, subagentTranscripts: null, paths: null, mtimeMs: null });
-                        continue;
+                    const projectId = readProjectId(candidate.linkData);
+                    if ((candidate.linkData?.projectId !== undefined && !projectId)
+                        || (legacySource.projectId && projectId && legacySource.projectId !== projectId)) {
+                        return failed('invalid_request', 'local_history_invalid_project');
                     }
-                    const { filePath, stats } = log.value;
-                    const companions = request.includeCompanions === false
-                        ? { paths: [filePath], subagentTranscripts: null }
-                        : await readLocalHistoryCompanions(filePath, remoteSessionId);
-                    logs.push({ remoteSessionId, exists: true, sizeBytes: stats.size, mtimeMs: stats.mtimeMs, ...companions });
+                    if (!projectId && !legacySource.projectId) {
+                        needsProjectListing = true;
+                    }
+                }
+                const root = await inspectClaudeProjectsRoot({
+                    configDir: resolveClaudeConfigDir({ source: legacySource, env }),
+                    signal: request.signal,
+                });
+                if ('code' in root) {
+                    const rootFailure = mapLocalHistoryLookupFailure(root.code);
+                    if (!rootFailure.ok) return rootFailure;
+                    // Still validate session IDs for exact parity with per-candidate lookup
+                    for (const candidate of request.candidates) {
+                        const check = await lookupLocalHistoryLog(candidate, legacySource, env, request.signal);
+                        if (!check.ok) return check;
+                    }
+                    return invocationFailure(request) ?? ok({
+                        logs: request.candidates.map(({ remoteSessionId }) => ({
+                            remoteSessionId, exists: false, sizeBytes: null, subagentTranscripts: null, paths: null, mtimeMs: null,
+                        })),
+                    });
+                }
+                let cachedProjectIds: readonly string[] | undefined;
+                if (needsProjectListing) {
+                    const listed = await listAuthorizedClaudeProjectIds({
+                        projectsRoot: root.projectsRoot,
+                        signal: request.signal,
+                    });
+                    if ('code' in listed) {
+                        const listFailure = mapLocalHistoryLookupFailure(listed.code);
+                        if (!listFailure.ok) return listFailure;
+                        cachedProjectIds = [];
+                    } else {
+                        cachedProjectIds = listed;
+                    }
+                }
+                const shared = { authorizedProjectsRoot: root, ...(cachedProjectIds ? { cachedProjectIds } : {}) };
+                const outcomes = await mapBoundedLocalHistory(
+                    request.candidates,
+                    CLAUDE_LOCAL_HISTORY_IO_CONCURRENCY,
+                    async (candidate) => {
+                        const log = await lookupLocalHistoryLog(candidate, legacySource, env, request.signal, shared);
+                        if (!log.ok) return log;
+                        const { remoteSessionId } = candidate;
+                        if (!log.value) {
+                            return ok({ remoteSessionId, exists: false, sizeBytes: null, subagentTranscripts: null, paths: null, mtimeMs: null });
+                        }
+                        const { filePath, stats } = log.value;
+                        const companions = request.includeCompanions === false
+                            ? { paths: [filePath], subagentTranscripts: null }
+                            : await readLocalHistoryCompanions(filePath, remoteSessionId);
+                        return ok({ remoteSessionId, exists: true, sizeBytes: stats.size, mtimeMs: stats.mtimeMs, ...companions });
+                    },
+                    request.signal,
+                );
+                const logs = [];
+                for (const outcome of outcomes) {
+                    if (!outcome.ok) return outcome;
+                    logs.push(outcome.value);
                 }
                 return invocationFailure(request) ?? ok({ logs });
             } catch {

@@ -31,7 +31,7 @@ function missingSessionState(cause?: unknown): Error {
 }
 
 function readSessionIndexEntry(line: string, sessionId: string): Readonly<{ sessionDir: string; workDir: string }> | null | undefined {
-    if (!line.trim()) return;
+    if (!line.trim() || !line.includes(sessionId)) return;
     let entry: Record<string, unknown> | null;
     try { entry = record(JSON.parse(line)); }
     catch { return; }
@@ -46,6 +46,7 @@ function readSessionIndexEntry(line: string, sessionId: string): Readonly<{ sess
 /** Resolve only a usable active-session entry; corrupt unrelated index rows cannot own this session. */
 async function sessionWirePath(home: string, cwd: string, sessionId: string): Promise<string> {
     let directory: string | undefined;
+    let canonicalCwd: string | undefined;
     const input = createReadStream(join(home, 'session_index.jsonl'), { encoding: 'utf8' });
     const lines = createInterface({ input, crlfDelay: Infinity });
     try {
@@ -53,7 +54,8 @@ async function sessionWirePath(home: string, cwd: string, sessionId: string): Pr
             const entry = readSessionIndexEntry(line, sessionId);
             if (entry === undefined) continue;
             if (entry === null) { directory = undefined; continue; }
-            if (await realpath(entry.workDir) !== await realpath(cwd)) {
+            canonicalCwd ??= await realpath(cwd);
+            if (await realpath(entry.workDir) !== canonicalCwd) {
                 throw new Error('Kimi session index does not match the active workspace');
             }
             directory = resolveKimiSessionDirectory(home, entry.sessionDir, sessionId);
@@ -143,8 +145,18 @@ export function createKimiWireSource(): AcpProviderTurnSourceFactory {
         type DeliveryAction =
             | { kind: 'update'; update: SessionUpdate }
             | { kind: 'end'; outcome: AcpTurnOutcome };
-        type Delivery = { id: string; turnId: string; sink: AcpProviderTurnSink | null; actions: DeliveryAction[] };
+        type Delivery = { id: string; turnId: string; sink: AcpProviderTurnSink | null; actions: DeliveryAction[]; actionIndex: number };
         const deliveries: Delivery[] = [];
+        let deliveryHead = 0;
+        const compactDeliveries = () => {
+            if (deliveryHead >= deliveries.length) {
+                deliveries.length = 0;
+                deliveryHead = 0;
+            } else if (deliveryHead >= 64 && deliveryHead * 2 >= deliveries.length) {
+                deliveries.splice(0, deliveryHead);
+                deliveryHead = 0;
+            }
+        };
         let currentDelivery: Delivery | null = null;
         let deliveryTail = Promise.resolve();
         const tools = new Map<string, { turnId: string; toolCallId: string }>();
@@ -170,8 +182,15 @@ export function createKimiWireSource(): AcpProviderTurnSourceFactory {
         };
         /** Retain ended parent witnesses while buffered turn delivery or pending task admission can still need them. */
         const releaseEndedTools = () => {
-            const hasBufferedParent = (toolCallId: string) => deliveries.some(delivery =>
-                toolCallId.startsWith(`${delivery.turnId}:`));
+            const bufferedTurnIds = new Set<string>();
+            for (let i = deliveryHead; i < deliveries.length; i += 1) {
+                bufferedTurnIds.add(deliveries[i]!.turnId);
+            }
+            const hasBufferedParent = (toolCallId: string) => {
+                if (bufferedTurnIds.size === 0) return false;
+                const sepIndex = toolCallId.indexOf(':');
+                return sepIndex > 0 && bufferedTurnIds.has(toolCallId.slice(0, sepIndex));
+            };
             let pruned = 0;
             for (const [id, parentToolCallId] of pendingTasks) {
                 // A buffered parent can still deliver the tool witness for its child.
@@ -179,10 +198,16 @@ export function createKimiWireSource(): AcpProviderTurnSourceFactory {
                 pendingTasks.delete(id);
                 tasks.delete(id);
                 pruned++;
-                const index = deliveries.findIndex(delivery => delivery.id === id);
-                if (index >= 0) {
+                for (let index = deliveryHead; index < deliveries.length; index += 1) {
+                    if (deliveries[index]!.id !== id) continue;
                     if (currentDelivery === deliveries[index]) currentDelivery = null;
-                    deliveries.splice(index, 1);
+                    if (index === deliveryHead) {
+                        deliveryHead += 1;
+                        compactDeliveries();
+                    } else {
+                        deliveries.splice(index, 1);
+                    }
+                    break;
                 }
             }
             const pendingParents = new Set(pendingTasks.values());
@@ -200,8 +225,8 @@ export function createKimiWireSource(): AcpProviderTurnSourceFactory {
             deliveryTail = deliveryTail.then(async () => {
                 if (disposed || failure || host.signal.aborted) return;
                 registerTasks();
-                while (deliveries.length > 0) {
-                    const delivery = deliveries[0];
+                while (deliveryHead < deliveries.length) {
+                    const delivery = deliveries[deliveryHead]!;
                     if (!delivery.sink) {
                         delivery.sink = host.beginContinuation({ id: delivery.id, turnId: delivery.turnId });
                         if (delivery.sink) wake();
@@ -209,17 +234,28 @@ export function createKimiWireSource(): AcpProviderTurnSourceFactory {
                     // Native foreground completion can reach disk before the ACP response.
                     // Keep these exact task events until that foreground owner settles.
                     if (!delivery.sink) return;
-                    while (delivery.actions.length > 0) {
-                        const action = delivery.actions.shift()!;
+                    while (delivery.actionIndex < delivery.actions.length) {
+                        const action = delivery.actions[delivery.actionIndex]!;
+                        delivery.actionIndex += 1;
                         if (action.kind === 'update') {
                             await delivery.sink.update(action.update);
                             registerTasks();
                         } else {
                             await delivery.sink.finish(action.outcome);
-                            deliveries.shift();
+                            delivery.actions.length = 0;
+                            delivery.actionIndex = 0;
+                            if (deliveries[deliveryHead] === delivery) {
+                                deliveryHead += 1;
+                                compactDeliveries();
+                            }
+                            break;
                         }
                     }
-                    if (deliveries[0] === delivery) return;
+                    if (delivery.actionIndex >= delivery.actions.length && delivery.actions.length > 0) {
+                        delivery.actions.length = 0;
+                        delivery.actionIndex = 0;
+                    }
+                    if (deliveries[deliveryHead] === delivery) return;
                 }
             }).catch(fail);
             return deliveryTail;
@@ -249,7 +285,7 @@ export function createKimiWireSource(): AcpProviderTurnSourceFactory {
                         turnTools.clear();
                         tools.clear();
                         currentDelivery = event.taskId && tasks.delete(event.taskId)
-                            ? { id: event.taskId, turnId: event.turnId, sink: null, actions: [] } : null;
+                            ? { id: event.taskId, turnId: event.turnId, sink: null, actions: [], actionIndex: 0 } : null;
                         if (currentDelivery) deliveries.push(currentDelivery);
                     } else if (event.kind === 'task') {
                         if (currentTurn && turnTools.has(`${currentTurn}:${event.parentToolCallId}`)) {
@@ -296,10 +332,10 @@ export function createKimiWireSource(): AcpProviderTurnSourceFactory {
                 if (input?.foregroundActive === false) {
                     let progressed: boolean;
                     do {
-                        const queued = deliveries.length;
+                        const queued = deliveries.length - deliveryHead;
                         const pruned = releaseEndedTools();
                         await deliver();
-                        progressed = pruned > 0 || deliveries.length < queued;
+                        progressed = pruned > 0 || (deliveries.length - deliveryHead) < queued;
                     } while (progressed);
                 }
                 const requested = input?.permissionToolCallId?.match(/^(\d+):/u)?.[1];
@@ -331,6 +367,7 @@ export function createKimiWireSource(): AcpProviderTurnSourceFactory {
                 host.signal.removeEventListener('abort', wake);
                 await follower.close({ finalDrain: false });
                 deliveries.length = 0;
+                deliveryHead = 0;
                 tasks.clear();
                 pendingTasks.clear();
                 endedToolCalls.clear();

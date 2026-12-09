@@ -13,7 +13,11 @@ import {
 } from '../../../rollout/discovery/indexData.js';
 import { readExactCodexProviderSessionId } from '../../../../protocol/runtimeDescriptorV1.js';
 import { CodexExternalSessionCandidateSourceChangedError, decodeRolloutCandidateScanBoundary } from './candidates.js';
-import { throwIfCodexExternalSessionInvocationStopped, type CodexExternalSessionInvocationBounds } from './invocationBounds.js';
+import {
+  mapCodexExternalSessionWorkWithConcurrency,
+  throwIfCodexExternalSessionInvocationStopped,
+  type CodexExternalSessionInvocationBounds,
+} from './invocationBounds.js';
 import { projectCodexExternalSessionSourceToAgent, type CodexExternalSessionSource } from './models.js';
 
 type LocalHistorySource = Readonly<{
@@ -122,15 +126,32 @@ async function observeCodexLocalHistoryPath(
   return undefined;
 }
 
+const CODEX_LOCAL_HISTORY_IO_CONCURRENCY = 8;
+
 export async function findCodexLocalHistoryCandidates(params: LocalHistorySource & Readonly<{ paths: readonly string[] }>) {
   const roots = await codexHistoryRootMappings(params);
-  const logFactIds = new Set<string>();
+  const candidatePaths: Array<Readonly<{ path: string; id: string; key: string }>> = [];
   for (const path of new Set(params.paths)) {
-    throwIfCodexExternalSessionInvocationStopped(params);
     const filename = parseCodexRolloutFilename(path);
-    if (filename && await observeCodexLocalHistoryPath(path, roots, filename.threadId ?? filename.sessionId)) {
-      logFactIds.add(filename.threadId?.toLowerCase() ?? filename.sessionId);
-    }
+    if (!filename) continue;
+    candidatePaths.push({
+      path,
+      id: filename.threadId ?? filename.sessionId,
+      key: filename.threadId?.toLowerCase() ?? filename.sessionId,
+    });
+  }
+  const observed = await mapCodexExternalSessionWorkWithConcurrency(
+    candidatePaths,
+    CODEX_LOCAL_HISTORY_IO_CONCURRENCY,
+    async (entry) => ({
+      key: entry.key,
+      matched: Boolean(await observeCodexLocalHistoryPath(entry.path, roots, entry.id)),
+    }),
+    params,
+  );
+  const logFactIds = new Set<string>();
+  for (const entry of observed) {
+    if (entry.matched) logFactIds.add(entry.key);
   }
   if (logFactIds.size === 0) return [];
   // File names prove continuation ownership without reading any unrelated log.
@@ -144,28 +165,63 @@ export async function describeCodexLocalHistoryLogs(params: LocalHistorySource &
   Parameters<AgentLocalHistoryContribution['describeLogs']>[0], 'candidates'
 >): Promise<readonly LocalHistoryLog[] | null> {
   const roots = await codexHistoryRootMappings(params);
-  const logs: LocalHistoryLog[] = [];
+  const validated: Array<Readonly<{ id: string; locators: readonly string[] }>> = [];
   for (const candidate of params.candidates) {
     const id = readExactCodexProviderSessionId(candidate.remoteSessionId);
     if (!id || !candidate.paths?.length) return null;
-    const files = new Map<string, Readonly<{ size: number; mtimeMs: number }>>();
-    for (const locator of new Set(candidate.paths)) {
-      throwIfCodexExternalSessionInvocationStopped(params);
-      const file = await observeCodexLocalHistoryPath(locator, roots, id);
-      if (file === null) return null;
-      if (file) files.set(file.physical, file.metadata);
+    validated.push({ id, locators: [...new Set(candidate.paths)] });
+  }
+  const tasks: Array<Readonly<{ candidateIndex: number; id: string; locator: string }>> = [];
+  for (let candidateIndex = 0; candidateIndex < validated.length; candidateIndex += 1) {
+    const entry = validated[candidateIndex]!;
+    for (const locator of entry.locators) {
+      tasks.push({ candidateIndex, id: entry.id, locator });
     }
+  }
+  let invalidPath = false;
+  const observed = await mapCodexExternalSessionWorkWithConcurrency(
+    tasks,
+    CODEX_LOCAL_HISTORY_IO_CONCURRENCY,
+    async (task) => {
+      if (invalidPath) return undefined;
+      const file = await observeCodexLocalHistoryPath(task.locator, roots, task.id);
+      if (file === null) {
+        invalidPath = true;
+        return null;
+      }
+      return file;
+    },
+    params,
+  );
+  if (invalidPath) return null;
+  const filesByCandidate = Array.from(
+    { length: validated.length },
+    () => new Map<string, Readonly<{ size: number; mtimeMs: number }>>(),
+  );
+  for (let i = 0; i < tasks.length; i += 1) {
+    const file = observed[i];
+    if (file === null) return null;
+    if (file) {
+      filesByCandidate[tasks[i]!.candidateIndex]!.set(file.physical, file.metadata);
+    }
+  }
+  const logs: LocalHistoryLog[] = validated.map((entry, index) => {
+    const files = filesByCandidate[index]!;
     let sizeBytes = 0;
     let mtimeMs: number | null = null;
     for (const file of files.values()) {
       sizeBytes += file.size;
       mtimeMs = mtimeMs === null ? file.mtimeMs : Math.max(mtimeMs, file.mtimeMs);
     }
-    logs.push({
-      remoteSessionId: id, exists: files.size > 0, sizeBytes: files.size ? sizeBytes : null,
-      subagentTranscripts: null, paths: [...files.keys()], mtimeMs: mtimeMs === null ? null : Math.trunc(mtimeMs),
-    });
-  }
+    return {
+      remoteSessionId: entry.id,
+      exists: files.size > 0,
+      sizeBytes: files.size ? sizeBytes : null,
+      subagentTranscripts: null,
+      paths: [...files.keys()],
+      mtimeMs: mtimeMs === null ? null : Math.trunc(mtimeMs),
+    };
+  });
   throwIfCodexExternalSessionInvocationStopped(params);
   return logs;
 }
