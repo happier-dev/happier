@@ -341,6 +341,7 @@ const EXPECTED_EXPORTS = [
     'parseProviderResetAt',
     'parseProviderTimestampMs',
     'parseRetryAfterHeader',
+    'readConnectedAccountQuotaHttp',
     'requireOauthCredentialRecordWithExpiry',
     'requireTokenCredentialRecord',
     'resolveConnectedServiceQuotaMeterLabel',

@@ -1,7 +1,7 @@
 import {
   QuotaFetchError,
   parseProviderTimestampMs,
-  parseRetryAfterHeader,
+  readConnectedAccountQuotaHttp,
   type ConnectedAccountRuntime,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { XaiCredential } from './credential.js';
@@ -110,29 +110,14 @@ export async function requestXaiBilling(input: Readonly<{
 async function fetchBilling(input: Readonly<{
   http: Pick<Http, 'request'>; accessToken: string; url: string; nowMs: number; signal?: AbortSignal;
 }>): Promise<unknown> {
-  let response: Awaited<ReturnType<Http['request']>>;
-  try {
-    response = await requestXaiBilling(input);
-  } catch {
-    input.signal?.throwIfAborted();
-    throw new QuotaFetchError('xAI billing request failed', { quotaFetchErrorCode: 'network' });
-  }
-  input.signal?.throwIfAborted();
-  if (response.status < 200 || response.status >= 300) {
-    // A policy 403 does not establish invalid credentials. Keep its HTTP provenance.
-    const policyReason = response.status === 403 ? readXaiPolicyReason(response.body) : undefined;
-    const quotaFetchErrorCode = response.status === 401 ? 'auth_failure'
-      : response.status === 429 || response.status >= 500 ? 'provider_backoff' : 'network';
-    throw new QuotaFetchError(`xAI billing returned HTTP ${response.status}${policyReason ? `: ${policyReason}` : ''}`, {
-      status: response.status, quotaFetchErrorCode, providerCode: policyReason,
-      ...parseRetryAfterHeader(response.headers['retry-after'], { nowMs: input.nowMs }),
-    });
-  }
-  try {
-    return JSON.parse(new TextDecoder().decode(response.body)) as unknown;
-  } catch {
-    throw new QuotaFetchError('xAI billing response is malformed', { quotaFetchErrorCode: 'malformed' });
-  }
+  return readConnectedAccountQuotaHttp({
+    request: () => requestXaiBilling(input),
+    serviceName: 'xAI',
+    observedAtMs: input.nowMs,
+    signal: input.signal,
+    acceptsStatus: status => status >= 200 && status < 300,
+    readProviderCode: response => response.status === 403 ? readXaiPolicyReason(response.body) : undefined,
+  });
 }
 
 export async function fetchXaiQuota(input: Readonly<{

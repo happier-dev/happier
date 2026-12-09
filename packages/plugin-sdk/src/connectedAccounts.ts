@@ -92,6 +92,8 @@ export {
     parseRetryAfterValue,
     type ProviderResetTiming,
 } from './cloud/quotaTiming.js';
+/** @realm daemon */
+export { readConnectedAccountQuotaHttp } from './cloud/quotaHttp.js';
 export { parseProviderResetAt, type ProviderResetTextEvidenceParser } from './cloud/quotaReset.js';
 
 

@@ -424,7 +424,7 @@ export default {
           label: 'Keys and balances',
           icon: 'key',
           title: 'Live balances, end-to-end encrypted keys',
-          text: 'Check OpenRouter, Vercel, DeepSeek and Moonshot balances whenever you look. Keys stay end-to-end encrypted in Happier or in 1Password, and are never written into your agents’ own config files. <a class="ed-inline-link" href="/features/secrets">Explore Credentials &amp; Secrets →</a>',
+          text: 'Check OpenRouter, Vercel, DeepSeek and Moonshot balances, and see when your OpenCode Go allowances reset. Keys stay end-to-end encrypted in Happier or in 1Password, and are never written into your agents’ own config files. <a class="ed-inline-link" href="/features/secrets">Explore Credentials &amp; Secrets →</a>',
           pic: {
             ...SECRET_DETAIL,
             crop: [600, 0, 2280, 1500],

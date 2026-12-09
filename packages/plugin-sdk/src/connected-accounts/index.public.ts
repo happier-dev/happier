@@ -164,6 +164,7 @@ export { QualifiedConnectedAccountRefJsonSchema } from '../connectedAccounts.js'
 export { QualifiedConnectedAccountRefSchema } from '../connectedAccounts.js';
 export type { QualifiedConnectedAccountServiceRef } from '../connectedAccounts.js';
 export { QuotaFetchError } from '../connectedAccounts.js';
+export { readConnectedAccountQuotaHttp } from '../connectedAccounts.js';
 export {
     addSafeEpochMilliseconds,
     normalizeNonNegativeSafeMilliseconds,

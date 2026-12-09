@@ -41,6 +41,7 @@ import {
   resolveOpenCodeSystemToolId,
 } from './agent/systemTool.js';
 import { OPENCODE_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
+import { OPEN_CODE_GO_ACCOUNT_ID, OPEN_CODE_GO_ORIGIN, openCodeGoQuotaRuntime } from './agent/usage/goQuota.js';
 
 const {
   id: OPENCODE_AGENT_SETTINGS_CONTRIBUTION_ID,
@@ -80,8 +81,30 @@ export const OPENCODE_PLUGIN = definePlugin({
           'OPENCODE_SERVER_PASSWORD',
         ],
       },
+    }, {
+      id: 'opencode-go-usage',
+      capability: 'network',
+      reason: 'Read allowance for the selected OpenCode Go subscription.',
+      scope: { targets: [{ kind: 'fixedOrigin', origin: OPEN_CODE_GO_ORIGIN }], methods: ['GET'] },
     }],
     optional: [],
+  },
+  connectedAccountDescriptors: {
+    [OPEN_CODE_GO_ACCOUNT_ID]: {
+      declaration: {
+        title: 'OpenCode Go',
+        capabilities: ['usage'],
+        authentication: {
+          defaultModeId: 'token',
+          modes: [{
+            id: 'token', kind: 'manual', title: 'OpenCode Go API key', apiKey: true,
+            browserReachability: 'unreachable', outcomeReconciliation: 'none',
+            fields: [{ id: 'token', title: 'OpenCode Go API key', secret: true, schema: { type: 'string', minLength: 1 } }],
+          }],
+        },
+      },
+      runtime: openCodeGoQuotaRuntime,
+    },
   },
   agents: {
     opencode: {

@@ -1,4 +1,4 @@
-import { QuotaFetchError, parseRetryAfterHeader, type ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
+import { QuotaFetchError, readConnectedAccountQuotaHttp, type ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 
 type Snapshot = Awaited<ReturnType<NonNullable<ConnectedAccountRuntime['quota']>>>;
@@ -64,16 +64,13 @@ export async function fetchKimiQuota(input: Readonly<{
   http: Pick<HttpService, 'request'>; baseUrl: string; headers: Readonly<Record<string, string>>;
   observedAtMs: number; signal: AbortSignal; apiKind?: 'platform';
 }>): Promise<Snapshot> {
-  let response;
-  try { response = await input.http.request({ url: `${input.baseUrl.replace(/\/$/, '')}/${input.apiKind === 'platform' ? 'users/me/balance' : 'usages'}`, method: 'GET', headers: input.headers, redirect: 'error' }, { signal: input.signal }); }
-  catch { input.signal.throwIfAborted(); throw new QuotaFetchError('Kimi usage request failed', { quotaFetchErrorCode: 'network' }); }
-  input.signal.throwIfAborted();
-  if (response.status !== 200) throw new QuotaFetchError('Kimi usage request was unavailable', {
-    status: response.status, quotaFetchErrorCode: response.status === 401 ? 'auth_failure' : response.status === 429 || response.status >= 500 ? 'provider_backoff' : 'network',
-    ...parseRetryAfterHeader(response.headers['retry-after'], { nowMs: input.observedAtMs }),
+  const body = await readConnectedAccountQuotaHttp({
+    request: () => input.http.request({ url: `${input.baseUrl.replace(/\/$/, '')}/${input.apiKind === 'platform' ? 'users/me/balance' : 'usages'}`,
+      method: 'GET', headers: input.headers, redirect: 'error' }, { signal: input.signal }),
+    serviceName: 'Kimi',
+    observedAtMs: input.observedAtMs,
+    signal: input.signal,
   });
-  let body: unknown;
-  try { body = JSON.parse(new TextDecoder().decode(response.body)); } catch { return unavailable(); }
   if (input.apiKind === 'platform') {
     const envelope = record(body);
     const remaining = numeric(record(envelope.data).available_balance);

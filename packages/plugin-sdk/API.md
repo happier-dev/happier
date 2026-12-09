@@ -1847,6 +1847,7 @@
 | `./connected-accounts` | `parseRetryAfterHeader` | value | any |
 | `./connected-accounts` | `parseRetryAfterValue` | value | any |
 | `./connected-accounts` | `publicOAuthClientUnavailable` | value | any |
+| `./connected-accounts` | `readConnectedAccountQuotaHttp` | value | daemon |
 | `./connected-accounts` | `requestDeviceGrantStep` | value | any |
 | `./connected-accounts` | `requestOAuthEndpoint` | value | any |
 | `./connected-accounts` | `requireOauthCredentialRecordWithExpiry` | value | daemon |
