@@ -96,6 +96,7 @@ export async function readHostedPresetAutomationRunJobsInTx(tx: Tx, input: Reado
         },
         select: {
             id: true,
+            automationId: true,
             accountId: true,
             dueAt: true,
             revision: true,
@@ -107,8 +108,16 @@ export async function readHostedPresetAutomationRunJobsInTx(tx: Tx, input: Reado
     });
     const jobs = rows.flatMap(row => {
         const placement = readAutomationRunPresetPlacement(row);
-        if (!placement || placement.homeId !== input.homeId || placement.controllerMachineId !== undefined) return [];
-        return [{ runId: row.id, requesterAccountId: row.accountId, presetId: placement.presetId, revision: row.revision }];
+        if (row.automationId === null || !placement || placement.homeId !== input.homeId
+            || placement.controllerMachineId !== undefined) return [];
+        return [{
+            runId: row.id,
+            automationId: row.automationId,
+            templateVersion: placement.templateVersion,
+            requesterAccountId: row.accountId,
+            presetId: placement.presetId,
+            revision: row.revision,
+        }];
     });
     const last = rows.length === hostedPresetPageSize ? rows.at(-1) : undefined;
     return { jobs, next: last && { dueAt: last.dueAt, id: last.id } };

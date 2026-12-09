@@ -743,7 +743,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             triggerEvidenceEnvelope: request.triggerEvidenceEnvelope ?? null,
             executionInputEnvelope,
             admittedPresetPlacement: presetTarget
-                ? projectAdmittedAutomationPresetPlacement(presetTarget)
+                ? projectAdmittedAutomationPresetPlacement(presetTarget, automation.templateVersion)
                 : { kind: 'none' },
             executionDispatchState: null,
             assignments: {

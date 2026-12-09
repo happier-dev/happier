@@ -4,18 +4,19 @@ import type { AdmittedManagedPresetTarget } from '@/app/machines/managed/managed
 
 const hostedPlacement = z.object({ homeId: z.string(), presetId: z.string() });
 const storedPlacement = z.discriminatedUnion('kind', [
-    hostedPlacement.extend({ kind: z.literal('hosted') }),
+    hostedPlacement.extend({ kind: z.literal('hosted'), templateVersion: z.number().int().nonnegative().optional() }),
     hostedPlacement.extend({ kind: z.literal('controller'), controllerMachineId: z.string(), controllerInstallationId: z.string() }),
     z.object({ kind: z.literal('none') }),
 ]);
 type PresetPlacement = z.infer<typeof hostedPlacement> & {
+    templateVersion?: number;
     controllerMachineId?: string;
     controllerInstallationId?: string;
 };
 
-export function projectAdmittedAutomationPresetPlacement(target: AdmittedManagedPresetTarget) {
+export function projectAdmittedAutomationPresetPlacement(target: AdmittedManagedPresetTarget, templateVersion: number) {
     const placement = { homeId: target.homeId, presetId: target.presetId };
-    return 'hostedAccountId' in target ? { kind: 'hosted' as const, ...placement } : {
+    return 'hostedAccountId' in target ? { kind: 'hosted' as const, ...placement, templateVersion } : {
         kind: 'controller' as const, ...placement,
         controllerMachineId: target.controller.machineId,
         controllerInstallationId: target.controller.installationId,

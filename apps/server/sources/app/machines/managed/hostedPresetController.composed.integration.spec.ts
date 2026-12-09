@@ -39,10 +39,11 @@ function createHostedPresetWorkflowTemplate(params: Readonly<{
     homeId: string;
     presetId: string;
     controllerMachineId?: string;
+    templateVersion?: number;
 }>): string {
     const serialized = serializeAutomationStoredWorkflowDefinitionRecipeV2({
         v: 2,
-        templateVersion: 2,
+        templateVersion: params.templateVersion ?? 2,
         triggerEvidence: null,
         workflow: {
             t: 'plain',
@@ -347,11 +348,19 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
         expect(admitted.kind).toBe('admitted');
         if (admitted.kind !== 'admitted') throw new Error('Expected admitted run');
 
-        // 1. Stateless runtime_worker discovers the Home-owned job.
+        // A subsequent edit can arm a different revision while this Run is still queued.
+        await db.automation.update({ where: { id: automation.id }, data: {
+            templateVersion: 3,
+            templateCiphertext: createHostedPresetWorkflowTemplate({ homeId, presetId, templateVersion: 3 }),
+        } });
+
+        // 1. Stateless runtime_worker discovers the job admitted from revision 2.
         const { jobs } = await inTx(tx => readHostedPresetAutomationRunJobsInTx(tx, { homeId, legacy: false }));
         expect(jobs).toEqual([
             {
                 runId: admitted.run.id,
+                automationId: automation.id,
+                templateVersion: 2,
                 requesterAccountId: account.id,
                 presetId,
                 revision: admitted.run.revision,

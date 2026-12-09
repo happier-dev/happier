@@ -461,7 +461,7 @@ describe('managed preset acquisition for unattended automation runs (real storag
             scheduledAt: now, dueAt: now, ...encodeAutomationRunCause({ kind: 'manual', invokedAt: now.getTime() }),
             occurrenceKey: `delegated-bind-${randomUUID()}`,
             admittedPresetPlacement: projectAdmittedAutomationPresetPlacement({ homeId, presetId,
-                controller: { machineId: controller.id, installationId: controller.installationId!, custodianAccountId: custodian.id } }),
+                controller: { machineId: controller.id, installationId: controller.installationId!, custodianAccountId: custodian.id } }, automation.templateVersion),
         } });
         const wrongGuest = await createEnrolledSandbox({
             custodianAccountId: custodian.id, enrolledAccountId: custodian.id,
