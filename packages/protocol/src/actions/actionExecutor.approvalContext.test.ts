@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor } from './actionExecutor.js';
+import { createEmptyActionAutomationPortV1 } from './executor/actionAutomationAdmission.testkit.js';
 import { createActionExecuteFailureError } from './actionExecutionResult.js';
 import { getActionSpec } from './actionSpecs.js';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
@@ -10,8 +11,82 @@ import { createProviderActionExecuteV1 } from '../providers/executeProviderActio
 import { createAccountProviderActionExecuteV1 } from '../providers/connections/accountProviderActionV1.js';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '../providers/connections/connectionRowsV1.js';
 import { createPersonalSavedSecretActionExecuteV1 } from '../account/settings/personalSavedSecretActionsV1.js';
+import { ApiTokenGrantV1Schema } from '../auth/apiTokenGrant.js';
+import type { ActionExecutorContext } from './executor/types.js';
+import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from './externalActionExecutionAuthorization.js';
+import tweetnacl from 'tweetnacl';
 
 describe('approval captured canonical context', () => {
+  it.each([
+    ['providers.probe', { connectionId: 'provider', machineId: 'machine' }, { status: 'not_supported' }],
+    ['secrets.delete', { secretId: 'saved-secret', expectedUpdatedAt: 7 }, { deleted: true }],
+  ] as const)('settles a PAT-created %s from the signed Account CLI', async (actionId, input, output) => {
+    const accountId = 'account';
+    const machineId = 'machine';
+    const target = { kind: 'machine', machineId } as const;
+    const grant = ApiTokenGrantV1Schema.parse({
+      v: 1, actions: { families: [], ids: [actionId] }, targets: { sessions: [], machines: [machineId] },
+      approve: false, origins: [], models: null, permissionModes: null, create: null,
+    });
+    const credential = { accountId, principalId: accountId, credentialId: '00000000-0000-4000-8000-000000000001', grant };
+    const authorization = { v: 1, token: 'home-signed-request', binding: {
+      ...credential, serverIdentityId: 'home', machineId, custodianAccountId: accountId, installationId: 'installation',
+      actionId, requestId: 'pat-request', requestEnvelopeDigest: 'a'.repeat(43), target,
+    } } as const;
+    const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
+    let stored: ApprovalRequestV2 | null = null;
+    const effects: unknown[] = [];
+    const recordEffect = (input: unknown, context: ActionExecutorContext) => {
+      effects.push({ input, surface: context.surface, authority: context.authority,
+        credential: context.externalActionCredential, target: context.externalActionTarget });
+    };
+    const executor = createActionExecutor({
+      actionAutomations: createEmptyActionAutomationPortV1(accountId),
+      approvalsCreate: async ({ request }) => {
+        stored = ApprovalRequestV2Schema.parse(request);
+        return { artifactId: 'pat-approval' };
+      },
+      approvalsGet: async () => structuredClone(stored),
+      approvalsUpdate: async ({ request, expectedStatus }) => {
+        if (!stored) throw new Error('Missing approval');
+        const next = ApprovalRequestV2Schema.parse(request);
+        const transition = decideApprovalRequestTransition(stored, next, { expectedStatus });
+        if (!transition.ok) return transition;
+        stored = structuredClone(next);
+        return { ok: true };
+      },
+      isApprovalExecutionOriginCurrent: async ({ origin, request }) => Boolean(origin.target && verifyExternalActionApprovalInputV1({
+        authorizationToken: origin.externalActionExecutionAuthorization?.token ?? '', publicKey: key.publicKey,
+        signature: origin.externalActionInputSignature ?? '', actionId: request.actionId, target: origin.target, input: request.actionArgs,
+      })),
+      providerActionExecute: async (request, context) => {
+        recordEffect(request.input, context);
+        return { ok: true, result: output };
+      },
+      personalSavedSecretActionExecute: async request => {
+        recordEffect(request.input, request.context);
+        return output;
+      },
+    });
+    const account = { runtimeAccountId: accountId, serverId: 'home', serverIdentityId: 'home',
+      actionCaller: { kind: 'host' } } as const;
+    const pat: ActionExecutorContext = {
+      ...account, surface: 'api', authority: 'account_automation', actionRequestId: 'pat-request', machineId,
+      externalActionTarget: target, externalActionCredential: credential, externalActionExecutionAuthorization: authorization,
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['api'] } } }),
+      signExternalActionApprovalInput: ({ actionId, input, target, authorization }) => signExternalActionApprovalInputV1({
+        actionId, input, target, authorizationToken: authorization.token, privateKey: key.secretKey,
+      }),
+    };
+    const pending = await executor.execute(actionId, input, pat);
+    expect(pending, JSON.stringify(pending)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(effects).toEqual([]);
+    const decision = await executor.execute('approval.request.decide', { artifactId: 'pat-approval', decision: 'approve' },
+      { ...account, surface: 'cli', authority: 'present_user', actionRequestId: 'cli-decision' });
+    expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+    expect(effects).toEqual([{ input, surface: 'api', authority: 'account_automation', credential, target }]);
+  });
+
   it.each([
     ['secrets.delete', { secretId: 'saved-secret', expectedUpdatedAt: 7 }],
     ['secrets.delete', { secretId: 'saved-secret', expectedUpdatedAt: 8 }],

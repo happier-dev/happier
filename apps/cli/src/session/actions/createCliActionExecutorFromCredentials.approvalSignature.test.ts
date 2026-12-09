@@ -126,7 +126,13 @@ it.each(['same key', 'changed key'] as const)('replays a PAT Session-target appr
   });
 });
 
-it('lets the original Account owner CLI write consent and rejection for a PAT machines.access.grant.set approval without daemon signing keys while keeping creation and foreign-Account updates fail-closed', async () => {
+it.each([
+  ['machines.access.grant.set', (serverId: string, foreignAccountId: string) => ({
+    serverId, machineId: 'source-machine', principal: { kind: 'account', accountId: foreignAccountId }, level: 'view',
+  })],
+  ['providers.probe', () => ({ connectionId: 'provider', machineId: 'source-machine' })],
+  ['secrets.delete', () => ({ secretId: 'saved-secret', expectedUpdatedAt: 7 })],
+] as const)('records same-Account CLI consent for a PAT %s and refuses foreign Accounts', async (actionId, createInput) => {
   await withConfiguredDaemonTestHome({ prefix: 'happier-pat-machine-grant-cli-consent-' }, async () => {
     const app = Fastify();
     const home = 'http://pat-machine-grant.test';
@@ -136,8 +142,7 @@ it('lets the original Account owner CLI write consent and rejection for a PAT ma
     const serverId = configuration.activeServerId;
     const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
     const target = { kind: 'machine', machineId: 'source-machine' } as const;
-    const actionInput = { serverId, machineId: 'source-machine',
-      principal: { kind: 'account' as const, accountId: foreignAccountId }, level: 'view' as const };
+    const actionInput = createInput(serverId, foreignAccountId);
     const tokenFor = (sub: string) => `header.${Buffer.from(JSON.stringify({ sub, tokenEpoch: 1,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
     const ownerCredentials = { token: tokenFor(accountId), encryption: null, credentialProvenance: 'stored_session' as const };
@@ -160,7 +165,7 @@ it('lets the original Account owner CLI write consent and rejection for a PAT ma
       await runWithServerHttpBaseUrl(home, async () => {
         const store = createCliApprovalsArtifactStore({ credentials: ownerCredentials, serverId, serverHttpBaseUrl: home,
           getAccountEncryptionMode: async () => 'plain' });
-        const grant = ApiTokenGrantV1Schema.parse({ v: 1, actions: { families: [], ids: ['machines.access.grant.set'] },
+        const grant = ApiTokenGrantV1Schema.parse({ v: 1, actions: { families: [], ids: [actionId] },
           targets: { sessions: [], machines: ['source-machine'] }, approve: false, origins: [], models: null,
           permissionModes: null, create: null });
         const makeRequest = async (requestId: string) => {
@@ -168,7 +173,7 @@ it('lets the original Account owner CLI write consent and rejection for a PAT ma
             accountId, principalId: accountId, accountEncryptionMode: 'plain' as const,
             credentialId: '00000000-0000-4000-8000-000000000002',
             machineId: 'source-machine', custodianAccountId: accountId, installationId: 'source-installation',
-            actionId: 'machines.access.grant.set' as const, requestId, requestEnvelopeDigest: 'b'.repeat(43), target, grant } };
+            actionId, requestId, requestEnvelopeDigest: 'b'.repeat(43), target, grant } };
           const producer = createActionExecutor({ ...createAccountServerActionDeps({ token: ownerCredentials.token, serverId,
             serverHttpBaseUrl: home, isCredentialCurrent: async () => true }),
             actionAutomations: createActionAutomationHttpPortV1({ accountId, request: async (path, request) => {
@@ -178,8 +183,8 @@ it('lets the original Account owner CLI write consent and rejection for a PAT ma
               return response.json();
             } }),
             approvalsCreate: store.approvalsCreate, readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
-              actions: { ['machines.access.grant.set']: { approvalRequiredSurfaces: Object.keys(ActionSurfaceSchema.shape) } } }) });
-          const created = await producer.execute('machines.access.grant.set', actionInput, {
+              actions: { [actionId]: { approvalRequiredSurfaces: Object.keys(ActionSurfaceSchema.shape) } } }) });
+          const created = await producer.execute(actionId, actionInput, {
             surface: 'api', authority: 'account_automation', serverId, serverIdentityId: homeId,
             defaultSessionMachineId: 'source-machine', runtimeAccountId: accountId, actionCaller: { kind: 'host' },
             actionRequestId: requestId,
@@ -201,14 +206,14 @@ it('lets the original Account owner CLI write consent and rejection for a PAT ma
           actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }) });
 
         const approveArtifactId = await makeRequest('sdk-grant-approve');
-        await cliExecutor.execute('approval.request.decide', { artifactId: approveArtifactId, decision: 'approve' },
+        const decided = await cliExecutor.execute('approval.request.decide', { artifactId: approveArtifactId, decision: 'approve' },
           { surface: 'cli', authority: 'present_user' });
         const afterApprove = await store.approvalsGet({ artifactId: approveArtifactId, serverId });
         const approveUpdates = artifactUpdateHeaders.filter(entry => entry.url === `/v1/artifacts/${approveArtifactId}`);
-        expect(approveUpdates.length).toBeGreaterThanOrEqual(1);
+        expect(approveUpdates.length, JSON.stringify(decided)).toBeGreaterThanOrEqual(1);
         expect(approveUpdates[0]?.headers.authorization).toBe(`Bearer ${ownerCredentials.token}`);
         expect(approveUpdates[0]?.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBeUndefined();
-        expect(afterApprove).toMatchObject({ decision: { kind: 'approve' } });
+        expect(afterApprove, JSON.stringify(decided)).toMatchObject({ decision: { kind: 'approve' } });
         expect(afterApprove?.status).not.toBe('open');
 
         const rejectArtifactId = await makeRequest('http-grant-reject');
@@ -218,14 +223,15 @@ it('lets the original Account owner CLI write consent and rejection for a PAT ma
         expect(await store.approvalsGet({ artifactId: rejectArtifactId, serverId })).toMatchObject({ status: 'rejected' });
 
         // Foreign Account must still fail closed with typed credential_scope_denied.
-        const foreignArtifactId = await makeRequest('foreign-reject');
+        const foreignArtifactId = await makeRequest('foreign-approve');
         const foreignCli = createCliActionExecutorFromCredentials({ credentials: foreignCredentials, serverId, serverIdentityId: homeId,
           serverApiUrl: home, readCredentials: async () => foreignCredentials,
           resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated', features }),
           actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }) });
-        const foreignDecided = await foreignCli.execute('approval.request.decide', { artifactId: foreignArtifactId, decision: 'reject' },
+        const foreignDecided = await foreignCli.execute('approval.request.decide', { artifactId: foreignArtifactId, decision: 'approve' },
           { surface: 'cli', authority: 'present_user' });
         expect(foreignDecided, JSON.stringify(foreignDecided)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+        expect(await store.approvalsGet({ artifactId: foreignArtifactId, serverId })).toMatchObject({ status: 'open' });
       });
     } finally { restore(); await app.close(); }
   });
