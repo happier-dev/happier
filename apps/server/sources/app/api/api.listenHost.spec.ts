@@ -74,6 +74,28 @@ describe('API_CORS_EXPOSED_HEADERS', () => {
 });
 
 describe('createApiCorsOptions', () => {
+  it.each(['auth', 'connect'])('allows split-origin Team OAuth %s to send the invitation header', async (family) => {
+    const app = fastify();
+    app.register(import('@fastify/cors'), createApiCorsOptions({}));
+    try {
+      const preflight = await app.inject({
+        method: 'OPTIONS',
+        url: `/v1/${family}/external/github/params?purpose=team_admission`,
+        headers: {
+          origin: 'https://app.example.test',
+          'access-control-request-method': 'GET',
+          'access-control-request-headers': 'authorization,x-happier-team-invitation',
+        },
+      });
+      expect(preflight.statusCode).toBe(204);
+      expect(String(preflight.headers['access-control-allow-headers']).split(/,\s*/))
+        .toContain('x-happier-team-invitation');
+      expect(API_CORS_EXPOSED_HEADERS).not.toContain('x-happier-team-invitation');
+    } finally {
+      await app.close();
+    }
+  });
+
   it('lets browser clients preflight canonical request headers and read timing and retry metadata', async () => {
     const app = fastify();
     app.register(import('@fastify/cors'), createApiCorsOptions({}));

@@ -24,7 +24,7 @@ import type {
     TeamOAuthRequestContext,
     TeamOAuthStart,
 } from '@/auth/providers/types';
-import { ExternalOAuthFinalizeConnectSuccessResponseSchema, ExternalOAuthParamsResponseSchema } from '@happier-dev/protocol/auth/externalOAuth';
+import { ExternalOAuthFinalizeConnectSuccessResponseSchema, ExternalOAuthParamsResponseSchema, TEAM_OAUTH_INVITATION_HEADER_V1 } from '@happier-dev/protocol/auth/externalOAuth';
 import type { AuthProviderId } from '@happier-dev/protocol/auth/providers';
 
 const OAUTH_NOT_CONFIGURED_ERROR = 'oauth_not_configured';
@@ -127,7 +127,7 @@ export function createExternalOAuthProvider(params: {
         const response = await request(
             `/v1/auth/external/${encodeURIComponent(providerId)}/params?${query}${restrictedContextQuery ? `&${restrictedContextQuery}` : ''}${desktopCallbackQuery}`,
             teamContext?.invitationToken ? {
-                headers: { 'x-happier-team-invitation': teamContext.invitationToken },
+                headers: { [TEAM_OAUTH_INVITATION_HEADER_V1]: teamContext.invitationToken },
             } : undefined,
             context
                 ? { includeAuth: false, retry: 'none' }
@@ -225,7 +225,7 @@ export function createExternalOAuthProvider(params: {
                         Authorization: `Bearer ${credentials.token}`,
                         'Content-Type': 'application/json',
                         ...(context?.invitationToken
-                            ? { 'x-happier-team-invitation': context.invitationToken }
+                            ? { [TEAM_OAUTH_INVITATION_HEADER_V1]: context.invitationToken }
                             : {}),
                     },
                 },

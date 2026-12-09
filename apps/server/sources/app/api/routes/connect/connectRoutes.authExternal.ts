@@ -17,7 +17,7 @@ import { oauthAuthPendingSchema } from "./oauthExternal/oauthExternalSchemas";
 import { deleteOAuthPendingBestEffort, loadValidOAuthPending } from "./connectRoutes.oauthPending";
 import { AccountEncryptionMigrateExternalAuthBindingDigestV1Schema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { PasswordCredentialMutationDigestV1Schema } from '@happier-dev/protocol/auth/passwordMutationChallenge';
-import { ExternalOAuthErrorResponseSchema, ExternalOAuthParamsResponseSchema } from '@happier-dev/protocol/auth/externalOAuth';
+import { ExternalOAuthErrorResponseSchema, ExternalOAuthParamsResponseSchema, TEAM_OAUTH_INVITATION_HEADER_V1 } from '@happier-dev/protocol/auth/externalOAuth';
 import { readAuthOauthKeylessFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { resolveKeylessAccountsAvailability } from "@/app/features/e2ee/resolveKeylessAccountsEnabled";
 import {
@@ -141,14 +141,13 @@ export function connectAuthExternalRoutes(app: Fastify) {
         const { provider, reference } = resolved;
         let teamAdmissionBinding: TeamAdmissionStartBinding | null = null;
         if (teamAdmission) {
+            const invitationToken = request.headers[TEAM_OAUTH_INVITATION_HEADER_V1];
             teamAdmissionBinding = await resolveTeamAdmissionStartBinding({
                 teamId,
                 providerId,
                 origin: teamProviderOrigin!,
                 connectionId,
-                invitationToken: typeof request.headers["x-happier-team-invitation"] === "string"
-                    ? request.headers["x-happier-team-invitation"].trim()
-                    : "",
+                invitationToken: typeof invitationToken === "string" ? invitationToken.trim() : "",
             });
             if (!teamAdmissionBinding) {
                 return reply.code(403).send({ error: "invalid-team-admission" });

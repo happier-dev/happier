@@ -5,6 +5,8 @@ import { z } from '../zodRuntimePolicy.js';
 import { TeamInvitationPostAuthContinuationV1Schema } from '../teams/invitation.js';
 import { HostedTermsAcceptanceSchema } from './hostedTermsAcceptance.js';
 
+export const TEAM_OAUTH_INVITATION_HEADER_V1 = 'x-happier-team-invitation';
+
 const ExternalOAuthParamsBaseResponseSchema = z.strictObject({
   url: z.string().check(z.minLength(1)),
   /** Present only when the request opted in and the server bound a desktop app return. */

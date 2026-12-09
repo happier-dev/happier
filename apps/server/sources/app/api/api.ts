@@ -13,6 +13,7 @@ import {
     EXTERNAL_ACTION_REVIEWED_CHILD_HEADER,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import { TEAM_OAUTH_INVITATION_HEADER_V1 } from '@happier-dev/protocol/auth/externalOAuth';
 import { ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { log } from "@/utils/logging/log";
@@ -149,6 +150,7 @@ export const API_CORS_ALLOWED_HEADERS = [
     'if-none-match',
     V2_SESSION_LIST_SERVER_TIMING_REQUEST_HEADER,
     SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER,
+    TEAM_OAUTH_INVITATION_HEADER_V1,
     'mcp-protocol-version',
     'mcp-session-id',
 ];
