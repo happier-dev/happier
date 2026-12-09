@@ -1,4 +1,6 @@
 import { AccountPlanResponseV1Schema, readServerEnabledBit } from "@happier-dev/protocol";
+import { ACCOUNT_PLAN_GET_ACTION_ID } from "@happier-dev/protocol/actions/actionIds";
+import { evaluateApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { PlanResetRedeemByGrantInputV1Schema, PlanResetRedeemResultV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
 import { z } from "zod/mini";
 
@@ -19,14 +21,21 @@ import { redeemUsageResetTokenInTx } from './usageGrants';
 export function registerAccountPlanRoute(app: Fastify): void {
     app.get("/v1/account/plan", {
         preHandler: app.authenticate,
+        config: { allowApiToken: true, allowScopedApiToken: true },
         schema: {
             querystring: z.object({ includeQuota: z.optional(z.literal('1')) }),
             response: {
                 200: AccountPlanResponseV1Schema,
+                403: z.object({ error: z.string() }),
                 404: z.object({ error: z.literal("not_found") }),
             },
         },
     }, async (request, reply) => {
+        const pat = request.apiTokenPrincipal;
+        if (pat && (request.query.includeQuota === '1' || !evaluateApiTokenGrantV1({
+            grant: pat.grant,
+            actionId: ACCOUNT_PLAN_GET_ACTION_ID,
+        }).ok)) return reply.code(403).send({ error: 'credential_scope_denied' });
         const env = await readRequestHomeEnv(request);
         const features = resolveServerFeaturesForGating(env);
         const bits = {

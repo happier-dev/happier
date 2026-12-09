@@ -548,6 +548,7 @@ export const ACTION_SPEC_UI_PLACEMENT_IDS: Readonly<Record<string, readonly stri
 
 /** Named MCP bindings in catalog order, available without evaluating the Action families. */
 export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id: string])[] = [
+  ["account_plan_get", "account.plan.get"],
   ["billing_checkout_open", "billing.checkout.open"],
   ["billing_manage_open", "billing.manage.open"],
   ["billing_restore", "billing.restore"],

@@ -78,6 +78,7 @@ type HomeDomainActionRowInput<
    */
   agent?: boolean;
   mcp?: boolean;
+  mcpToolName?: string;
   voiceClientToolName?: string;
   inputHints?: PreNormalizedActionSpec['inputHints'];
   projectObservationInput?: PreNormalizedActionSpec['projectObservationInput'];
@@ -112,7 +113,8 @@ export function homeDomainActionRow<
 > {
   const isExternalMcpRead = spec.safety === 'safe' && spec.sideEffectClass === 'read'
     && HOME_GOVERNANCE_EXTERNAL_MCP_READ_ACTION_ID_SET_V1.has(spec.id);
-  const mcpToolName = isExternalMcpRead && spec.mcp !== false ? spec.id.replaceAll('.', '_') : undefined;
+  const mcpToolName = spec.mcp === false ? undefined
+    : spec.mcpToolName ?? (isExternalMcpRead ? spec.id.replaceAll('.', '_') : undefined);
   // Authored fields describe the domain's safe approval reading. Schema
   // completion is input grammar, not a demand to disclose bearers, versions,
   // pagination or retry keys in that reading.

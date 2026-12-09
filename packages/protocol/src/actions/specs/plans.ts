@@ -270,7 +270,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     safety: 'safe',
     sideEffectClass: 'read',
     approval: { result: 'required' },
-    mcp: true,
+    mcpToolName: 'account_plan_get',
     cliPath: ['plans', 'get'],
     method: 'GET',
     path: '/v1/account/plan',

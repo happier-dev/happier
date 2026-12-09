@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol";
+import { ACCOUNT_PLAN_GET_ACTION_ID } from "@happier-dev/protocol/actions/actionIds";
 import { APPROVAL_ARTIFACT_KINDS_V1 } from "@happier-dev/protocol/approvals/approvalArtifactKindV1";
 import { ApiTokenGrantV1Schema } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID, PluginAvailabilityActionHttpPathsV1 } from "@happier-dev/protocol/plugins/availability/actions";
@@ -24,6 +25,7 @@ import { registerSessionDeleteRoute } from "@/app/api/routes/session/registerSes
 import { registerSessionListingRoutes } from "@/app/api/routes/session/registerSessionListingRoutes";
 import { registerSessionOrganizationRoutes } from "@/app/api/routes/session/registerSessionOrganizationRoutes";
 import { auth } from "@/app/auth/auth";
+import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
 import { registerPluginAvailabilityRoutes } from "@/app/plugins/availability/routes";
 import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
@@ -89,6 +91,45 @@ describe("registerRemoteMcpRoutes (integration)", () => {
 
     afterAll(async () => {
         await harness.close();
+    });
+
+    it("serves the caller's Account plan over remote MCP with the same scope as HTTP", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain", supporterRing: true } });
+        const other = await db.account.create({ data: { encryptionMode: "plain" } });
+        const makeToken = async (actionId: string) => auth.createApiToken({
+            accountId: account.id, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Account plan parity"),
+            grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] } }),
+        });
+        const allowed = await makeToken(ACCOUNT_PLAN_GET_ACTION_ID);
+        const denied = await makeToken("projects.list");
+        const app = createTestApp();
+        registerAccountPlanRoute(app);
+        const previousSupporter = process.env.HAPPIER_FEATURE_SUPPORTER__ENABLED;
+        process.env.HAPPIER_FEATURE_SUPPORTER__ENABLED = "true";
+        const headers = (token: string) => ({ authorization: `Bearer ${token}`, "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 });
+        try {
+            const name = findMcpToolNameForActionId(ACCOUNT_PLAN_GET_ACTION_ID);
+            const callTool = (token: string, args: object) => app.inject({ method: "POST", url: "/mcp", headers: headers(token),
+                payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } } });
+            const direct = await app.inject({ method: "GET", url: "/v1/account/plan", headers: headers(allowed.token) });
+            expect(direct.statusCode, direct.body).toBe(200);
+            expect(direct.json()).toMatchObject({ supporterRing: true });
+            const remote = (await callTool(allowed.token, {})).json().result;
+            expect(remote.isError).not.toBe(true);
+            expect(JSON.parse(remote.content[0].text)).toEqual(direct.json());
+            expect((await callTool(allowed.token, { accountId: other.id })).json().result.isError).toBe(true);
+            expect((await callTool(denied.token, {})).json().result.isError).toBe(true);
+            const refused = await app.inject({ method: "GET", url: "/v1/account/plan", headers: headers(denied.token) });
+            expect(refused.statusCode, refused.body).toBe(403);
+            expect(refused.json()).toMatchObject({ error: "credential_scope_denied" });
+            const quota = await app.inject({ method: "GET", url: "/v1/account/plan?includeQuota=1", headers: headers(allowed.token) });
+            expect(quota.statusCode, quota.body).toBe(403);
+        } finally {
+            if (previousSupporter === undefined) delete process.env.HAPPIER_FEATURE_SUPPORTER__ENABLED;
+            else process.env.HAPPIER_FEATURE_SUPPORTER__ENABLED = previousSupporter;
+            await app.close();
+        }
     });
 
     it("returns the calling Account's exact writable Collection contract over HTTP and remote MCP", async () => {
