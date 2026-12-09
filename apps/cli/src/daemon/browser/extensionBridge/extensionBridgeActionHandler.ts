@@ -153,6 +153,7 @@ export function createExtensionBridgeActionHandler(
           const handle = await options.bridge.attachTab({
             ...scope,
             tabId: input.tabId,
+            browserSessionId: input.browserSessionId,
             ...(input.sessionLabel ? { sessionLabel: input.sessionLabel } : {}),
           });
           attachedTargetIds.add(handle.targetId);

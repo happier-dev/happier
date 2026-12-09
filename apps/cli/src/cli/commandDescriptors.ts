@@ -149,6 +149,7 @@ const ACTION_OWNED_STATIC_PATHS = new Set(['list', 'ls', 'send', 'stop', 'notify
  */
 const DEDICATED_STATIC_COMMAND_PATHS: readonly (readonly string[])[] = Object.freeze([
   Object.freeze(['browser', 'sandbox']),
+  Object.freeze(['browser', 'native-host']),
   Object.freeze(['actions', 'invoke']),
   Object.freeze(['agents', 'list']),
   Object.freeze(['agents', 'status']),

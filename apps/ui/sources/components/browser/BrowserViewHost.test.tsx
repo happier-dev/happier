@@ -1121,4 +1121,50 @@ describe('BrowserViewHost', () => {
         const props = simulatorTargetProps.at(-1);
         expect((props?.viewModel as { selectedSimulatorId?: unknown } | undefined)?.selectedSimulatorId).toBe('sim_android_1');
     });
+
+    it('renders userBrowserExtension views as streamed browser surfaces without falling through to unavailable', async () => {
+        const extensionView: BrowserControlViewState = {
+            browserSessionId: 'browser_session_ext_1',
+            viewId: 'view_ext_1',
+            target: {
+                kind: 'externalUrl',
+                targetId: 'ext_target_1',
+                url: 'https://example.test/dashboard',
+                display: { title: 'Dashboard' },
+            },
+            platform: 'web',
+            adapterKind: 'userBrowserExtension',
+            engineKind: 'streamedSurface',
+            adapterCapabilities: buildBrowserAdapterCapabilities({
+                adapterKind: 'userBrowserExtension',
+                supportedTargetKinds: ['externalUrl'],
+                supportedRenderEngines: ['streamedSurface'],
+            }),
+            currentUrl: 'https://example.test/dashboard',
+            currentUrlExpiresAt: null,
+            pendingUrl: null,
+            title: 'Dashboard',
+            faviconUrl: null,
+            loadingState: 'ready',
+            loadingProgress: 1,
+            navigationGeneration: 0,
+            canGoBack: false,
+            canGoForward: false,
+            securityOrigin: 'https://example.test',
+            lastError: null,
+            openerViewId: null,
+            adapterRefreshStatus: 'idle',
+            adapterRefreshError: null,
+        };
+
+        const screen = await renderScreen(
+            <BrowserViewHost
+                view={extensionView}
+                testID="browser-view-extension"
+            />,
+        );
+
+        expect(screen.findByTestId('browser-view-extension-streamed')).toBeTruthy();
+        expect(screen.findByTestId('browser-view-extension-unavailable')).toBeNull();
+    });
 });

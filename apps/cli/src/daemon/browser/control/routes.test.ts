@@ -10,6 +10,8 @@ import { createBrowserDaemonRuntimeActionExecutor } from '../actions/runtimeActi
 import { createBrowserDaemonFeatureGate } from '../featureGate';
 import { createBrowserDaemonControlBroker } from './broker';
 import { createBrowserDaemonControlRoutes } from './routes';
+import { createExtensionBridgeControlAdapter } from '../extensionBridge/extensionBridgeBrokerAdapter';
+import { createExtensionCdpControlTransport } from '../extensionBridge/extensionCdpControlTransport';
 
 describe('browser daemon control routes', () => {
   it('validates the external adapter result once across broker and route', async () => {
@@ -150,5 +152,106 @@ describe('browser daemon control routes', () => {
     expect(BrowserCommandDispatchResultV1Schema.parse(result)).toMatchObject({
       v: 1, commandId: expectedId, status: 'failed', error: { code: 'command_malformed' },
     });
+  });
+
+  it('allows custodian takeControl, handBack, and coordinated navigation on userBrowserExtension views while refusing non-custodians', async () => {
+    const custodianAccountId = 'acct-custodian-routes';
+    const guestAccountId = 'acct-guest-routes';
+    const view = { browserSessionId: 'browser_session_ext', viewId: 'view_ext' };
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId });
+    const detachWriter = bridge.attachBridgeWriter((frame) => {
+      if (typeof frame.requestId !== 'string') return;
+      if (frame.kind === 'open_tab') {
+        bridge.handleIncomingBridgeMessage({
+          kind: 'bridge_reply',
+          requestId: frame.requestId,
+          ok: true,
+          result: { targetId: 'ext-tab-1', sessionId: 'ext-cdp-1' },
+        });
+      } else if (frame.kind === 'cdp_command') {
+        bridge.handleIncomingBridgeMessage({
+          kind: 'bridge_reply',
+          requestId: frame.requestId,
+          ok: true,
+          result: {},
+        });
+      }
+    });
+    const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId });
+    const owners = createBrowserAutomationOwnerRegistry();
+    const automation = createBrowserAutomationDaemonService({
+      owners,
+      adapter: createBrowserAutomationCdpAdapter({
+        transport: createControlAdapterAutomationTransport({
+          adapter,
+          contextCapture: adapter.contextCapture,
+        }),
+      }),
+      subscribeViewLifecycle: adapter.subscribeViewLifecycle,
+    });
+    const broker = createBrowserDaemonControlBroker();
+    broker.registerAdapter(adapter);
+    const routes = createBrowserDaemonControlRoutes({ broker, automation: () => automation });
+
+    const custodianContext = {
+      authority: 'present_user' as const,
+      authorization: {
+        kind: 'session.browser' as const,
+        actorAccountId: custodianAccountId,
+        custodianAccountId,
+      },
+    };
+    const guestContext = {
+      authority: 'present_user' as const,
+      authorization: {
+        kind: 'session.browser' as const,
+        actorAccountId: guestAccountId,
+        custodianAccountId,
+      },
+    };
+
+    try {
+      expect(
+        await routes.dispatchCommand(
+          {
+            kind: 'openView',
+            commandId: 'open-ext-routes',
+            ...view,
+            platform: 'web',
+            engineOverride: 'userBrowser',
+            target: { kind: 'externalUrl', targetId: 'ext-url', url: 'https://example.test/' },
+          },
+          custodianContext,
+        ),
+      ).toMatchObject({ status: 'dispatched', adapterKind: 'userBrowserExtension' });
+
+      expect(
+        await routes.dispatchCommand({ kind: 'takeControl', commandId: 'take-1', ...view }, custodianContext),
+      ).toMatchObject({ status: 'dispatched', adapterKind: 'userBrowserExtension' });
+
+      expect(
+        await routes.dispatchCommand(
+          { kind: 'navigate', commandId: 'nav-1', ...view, url: 'https://example.test/next' },
+          custodianContext,
+        ),
+      ).toMatchObject({ status: 'dispatched', adapterKind: 'userBrowserExtension' });
+
+      expect(
+        await routes.dispatchCommand({ kind: 'handBack', commandId: 'hand-1', ...view }, custodianContext),
+      ).toMatchObject({ status: 'dispatched', adapterKind: 'userBrowserExtension' });
+
+      expect(
+        await routes.dispatchCommand({ kind: 'takeControl', commandId: 'take-guest', ...view }, guestContext),
+      ).toMatchObject({ status: 'failed', error: { code: 'permission_denied' } });
+
+      expect(
+        await routes.dispatchCommand({ kind: 'handBack', commandId: 'hand-guest', ...view }, guestContext),
+      ).toMatchObject({ status: 'failed', error: { code: 'permission_denied' } });
+    } finally {
+      detachWriter();
+      automation.dispose();
+      adapter.dispose();
+      bridge.dispose();
+    }
   });
 });

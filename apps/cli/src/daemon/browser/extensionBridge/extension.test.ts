@@ -672,4 +672,52 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(mock.chrome.storage.session.set).toHaveBeenCalledTimes(1);
     expect(mock.chrome.alarms.clear).toHaveBeenCalledTimes(1);
   });
+
+  it('keys Chrome tab groups by stable sessionId so two independent unlabeled sessions create distinct groups', async () => {
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const mock = createMockChrome();
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+
+    await controller.handleNativeMessage({
+      kind: 'open_tab',
+      requestId: 'req-s1-t1',
+      url: 'https://session-one.example.test/',
+      sessionId: 'sess-alpha',
+    });
+    await controller.handleNativeMessage({
+      kind: 'open_tab',
+      requestId: 'req-s2-t1',
+      url: 'https://session-two.example.test/',
+      sessionId: 'sess-beta',
+    });
+    await controller.handleNativeMessage({
+      kind: 'open_tab',
+      requestId: 'req-s1-t2',
+      url: 'https://session-one.example.test/page-2',
+      sessionId: 'sess-alpha',
+    });
+
+    const tabs = [...mock.tabs.values()];
+    expect(tabs).toHaveLength(3);
+    const [tabAlpha1, tabBeta1, tabAlpha2] = tabs;
+    expect(tabAlpha1!.groupId).not.toBe(tabBeta1!.groupId);
+    expect(tabAlpha2!.groupId).toBe(tabAlpha1!.groupId);
+    expect(mock.groups.get(tabAlpha1!.groupId)?.title).toBe('happier · session');
+    expect(mock.groups.get(tabBeta1!.groupId)?.title).toBe('happier · session');
+
+    // Even two completely unlabeled, un-sessioned opens must never collapse into a shared 'session' group
+    await controller.handleNativeMessage({
+      kind: 'open_tab',
+      requestId: 'req-anon-1',
+      url: 'https://anon-one.example.test/',
+    });
+    await controller.handleNativeMessage({
+      kind: 'open_tab',
+      requestId: 'req-anon-2',
+      url: 'https://anon-two.example.test/',
+    });
+    const allTabs = [...mock.tabs.values()];
+    expect(allTabs[3]!.groupId).not.toBe(allTabs[4]!.groupId);
+  });
 });

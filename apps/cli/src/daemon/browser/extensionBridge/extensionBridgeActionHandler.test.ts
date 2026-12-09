@@ -158,7 +158,8 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       });
       const writtenPath = (custodianInstall as { writtenPaths: string[] }).writtenPaths[0]!;
       const writtenManifest = JSON.parse(await readFile(writtenPath, 'utf8')) as { path: string; allowed_origins: string[] };
-      expect(writtenManifest.path).toBe('/usr/local/bin/happier');
+      expect(writtenManifest.path).toMatch(/dev\.happier\.browser-host\.sh$/);
+      expect(await readFile(writtenManifest.path, 'utf8')).toContain("'/usr/local/bin/happier' browser native-host");
       expect(writtenManifest.allowed_origins).toEqual(['chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/']);
 
       // Connect simulated extension over live controlServer HTTP routes
@@ -388,6 +389,105 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       });
       expect(statusResult).toEqual({ status: 'disconnected', attachedTabCount: 0 });
     } finally {
+      await publication.dispose();
+      extensionBridge.dispose();
+    }
+  });
+
+  it('opens engineOverride: userBrowser views even when browser.sidecar is disabled and managed Chromium provisioner fails', async () => {
+    const custodianAccountId = 'acct-custodian-no-sidecar';
+    const extensionBridge = createExtensionCdpControlTransport({ custodianAccountId });
+    const detachWriter = extensionBridge.attachBridgeWriter((frame) => {
+      if (frame.kind === 'open_tab' && typeof frame.requestId === 'string') {
+        extensionBridge.handleIncomingBridgeMessage({
+          kind: 'bridge_reply',
+          requestId: frame.requestId,
+          ok: true,
+          result: { targetId: 'ext-tab-99', sessionId: 'ext-cdp-99' },
+        });
+      }
+    });
+
+    const credentials = { token: 'fixture', encryption: null } as const;
+    const features = FeaturesResponseSchema.parse({
+      features: {
+        browser: {
+          enabled: true,
+          viewTargets: { enabled: true },
+          internal: { enabled: true },
+          sidecar: { enabled: false },
+          context: { enabled: true },
+        },
+      },
+    });
+    let publishedControl: BrowserDaemonControlRoutes | null = null;
+    const publication = createBrowserRoutePublication({
+      params: {
+        machineId: 'machine-no-sidecar-ext',
+        credentials,
+        serverBaseUrl: 'http://127.0.0.1:3030',
+        processEnv: {},
+        getApiMachineForSessions: () => null,
+        daemonSessionMutationCustody: createDaemonSessionMutationCustody({ credentials }),
+        extensionBridge,
+        extensionBridgeCustodianAccountId: custodianAccountId,
+      },
+      runtimeActionRouteProviderTarget: {
+        setBrowserDaemonControlRoutesProvider: (provider) => {
+          publishedControl = provider?.() ?? null;
+        },
+      },
+      readSessionAccountId: () => custodianAccountId,
+      setGuardBrowserResourceOwner: () => {},
+      shutdownSignal: new AbortController().signal,
+      resolveServerFeaturesSnapshot: () => ({ status: 'ready', features }),
+    });
+
+    let provisionCalls = 0;
+    try {
+      await publication.refreshBrowserRouteOwners();
+      expect(publishedControl).not.toBeNull();
+      const execute = createBrowserDaemonRuntimeActionExecutor({
+        resolveControl: () => publishedControl,
+        featureGate: { isEnabled: (id) => id !== 'browser.sidecar', refresh: async () => {} },
+        provisionAutomationRuntime: async () => {
+          provisionCalls += 1;
+          return 'failed';
+        },
+      });
+
+      const opened = await execute({
+        actionId: 'browser.view.open',
+        input: {
+          kind: 'openView',
+          commandId: 'open-ext-no-sidecar',
+          browserSessionId: 'sess-ext-only',
+          viewId: 'view-ext-only',
+          platform: 'web',
+          engineOverride: 'userBrowser',
+          target: {
+            kind: 'externalUrl',
+            targetId: 'target-ext-only',
+            url: 'https://example.test/ext-only',
+          },
+        },
+        context: {
+          defaultSessionId: 'sess-ext-only',
+          authorization: {
+            kind: 'session.browser',
+            actorAccountId: custodianAccountId,
+            custodianAccountId,
+          },
+        },
+      });
+
+      expect(provisionCalls).toBe(0);
+      expect(opened).toMatchObject({
+        status: 'dispatched',
+        adapterKind: 'userBrowserExtension',
+      });
+    } finally {
+      detachWriter();
       await publication.dispose();
       extensionBridge.dispose();
     }

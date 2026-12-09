@@ -1,6 +1,10 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 export const HAPPIER_NATIVE_HOST_NAME = 'dev.happier.browser';
 export const HAPPIER_NATIVE_HOST_DESCRIPTION = 'Happier Browser Extension Native Messaging Bridge';
@@ -162,6 +166,54 @@ export function buildNativeHostManifestPayload(input: Readonly<{
   };
 }
 
+export function resolveNativeHostWrapperPath(options?: Readonly<{
+  platform?: NativeHostPlatform;
+  homeDir?: string;
+  localAppDataDir?: string;
+}>): string {
+  const platform: NativeHostPlatform =
+    options?.platform ??
+    (process.platform === 'darwin' || process.platform === 'win32' ? process.platform : 'linux');
+  const home = options?.homeDir ?? homedir();
+  const localAppData = options?.localAppDataDir ?? process.env.LOCALAPPDATA ?? join(home, 'AppData', 'Local');
+
+  if (platform === 'win32') {
+    return join(localAppData, 'Happier', 'NativeMessagingHosts', `${HAPPIER_NATIVE_HOST_NAME}-host.cmd`);
+  }
+  return join(home, '.happier', 'native-messaging', `${HAPPIER_NATIVE_HOST_NAME}-host.sh`);
+}
+
+export function buildNativeHostWrapperContent(input: Readonly<{
+  hostExecutablePath: string;
+  platform: NativeHostPlatform;
+}>): string {
+  assertBinarySafeHostPath(input.hostExecutablePath);
+  const trimmed = input.hostExecutablePath.trim();
+  if (/[\r\n]/.test(trimmed)) {
+    throw new Error('Native host executable path must not contain newline characters.');
+  }
+  if (input.platform === 'win32') {
+    if (trimmed.includes('"')) {
+      throw new Error('Windows native host executable path must not contain double-quote characters.');
+    }
+    return `@echo off\r\n"${trimmed}" browser native-host %*\r\n`;
+  }
+  const singleQuoteEscaped = trimmed.replaceAll("'", "'\\''");
+  return `#!/bin/sh\nexec '${singleQuoteEscaped}' browser native-host "$@"\n`;
+}
+
+async function writeWindowsRegistryKeyDefault(registryKey: string, manifestPath: string): Promise<void> {
+  await execFileAsync('reg.exe', ['add', registryKey, '/ve', '/t', 'REG_SZ', '/d', manifestPath, '/f']);
+}
+
+async function deleteWindowsRegistryKeyDefault(registryKey: string): Promise<void> {
+  try {
+    await execFileAsync('reg.exe', ['delete', registryKey, '/f']);
+  } catch {
+    // Ignore missing key on uninstall.
+  }
+}
+
 export async function installNativeHostManifests(input: Readonly<{
   hostExecutablePath: string;
   extensionIds: readonly string[];
@@ -171,20 +223,49 @@ export async function installNativeHostManifests(input: Readonly<{
   browsers?: readonly SupportedChromiumBrowser[];
   onlyExistingBrowserDirs?: boolean;
   writeWindowsRegistryKey?: (registryKey: string, manifestPath: string) => Promise<void> | void;
-}>): Promise<Readonly<{ written: readonly NativeHostManifestTarget[] }>> {
-  const payload = buildNativeHostManifestPayload({
+}>): Promise<Readonly<{ written: readonly NativeHostManifestTarget[]; wrapperPath: string }>> {
+  const platform: NativeHostPlatform =
+    input.platform ??
+    (process.platform === 'darwin' || process.platform === 'win32' ? process.platform : 'linux');
+
+  const wrapperContent = buildNativeHostWrapperContent({
     hostExecutablePath: input.hostExecutablePath,
+    platform,
+  });
+
+  if (platform === 'win32' && !input.writeWindowsRegistryKey && process.platform !== 'win32') {
+    throw new Error(
+      'Windows native messaging host installation requires writing HKCU registry keys (reg.exe is unavailable on non-Windows hosts).',
+    );
+  }
+
+  const wrapperPath = resolveNativeHostWrapperPath({
+    platform,
+    homeDir: input.homeDir,
+    localAppDataDir: input.localAppDataDir,
+  });
+
+  const payload = buildNativeHostManifestPayload({
+    hostExecutablePath: wrapperPath,
     extensionIds: input.extensionIds,
   });
   const targets = resolveNativeHostManifestTargets({
-    platform: input.platform,
+    platform,
     homeDir: input.homeDir,
     localAppDataDir: input.localAppDataDir,
     browsers: input.browsers,
   });
 
+  mkdirSync(dirname(wrapperPath), { recursive: true });
+  writeFileSync(wrapperPath, wrapperContent, 'utf8');
+  if (platform !== 'win32') {
+    chmodSync(wrapperPath, 0o755);
+  }
+
   const serialized = `${JSON.stringify(payload, null, 2)}\n`;
   const written: NativeHostManifestTarget[] = [];
+  const writeRegistry =
+    input.writeWindowsRegistryKey ?? (platform === 'win32' ? writeWindowsRegistryKeyDefault : undefined);
 
   for (const target of targets) {
     const hostDir = dirname(target.manifestPath);
@@ -194,13 +275,16 @@ export async function installNativeHostManifests(input: Readonly<{
     }
     mkdirSync(hostDir, { recursive: true });
     writeFileSync(target.manifestPath, serialized, 'utf8');
-    if (target.registryKey && input.writeWindowsRegistryKey) {
-      await input.writeWindowsRegistryKey(target.registryKey, target.manifestPath);
+    if (target.registryKey) {
+      if (!writeRegistry) {
+        throw new Error(`Unable to register Windows native messaging host registry key: ${target.registryKey}`);
+      }
+      await writeRegistry(target.registryKey, target.manifestPath);
     }
     written.push(target);
   }
 
-  return { written };
+  return { written, wrapperPath };
 }
 
 export async function uninstallNativeHostManifests(input?: Readonly<{
@@ -210,12 +294,19 @@ export async function uninstallNativeHostManifests(input?: Readonly<{
   browsers?: readonly SupportedChromiumBrowser[];
   deleteWindowsRegistryKey?: (registryKey: string) => Promise<void> | void;
 }>): Promise<Readonly<{ removed: readonly NativeHostManifestTarget[] }>> {
+  const platform: NativeHostPlatform =
+    input?.platform ??
+    (process.platform === 'darwin' || process.platform === 'win32' ? process.platform : 'linux');
   const targets = resolveNativeHostManifestTargets({
-    platform: input?.platform,
+    platform,
     homeDir: input?.homeDir,
     localAppDataDir: input?.localAppDataDir,
     browsers: input?.browsers,
   });
+
+  const deleteRegistry =
+    input?.deleteWindowsRegistryKey ??
+    (platform === 'win32' && process.platform === 'win32' ? deleteWindowsRegistryKeyDefault : undefined);
 
   const removed: NativeHostManifestTarget[] = [];
   for (const target of targets) {
@@ -223,9 +314,17 @@ export async function uninstallNativeHostManifests(input?: Readonly<{
       rmSync(target.manifestPath, { force: true });
       removed.push(target);
     }
-    if (target.registryKey && input?.deleteWindowsRegistryKey) {
-      await input.deleteWindowsRegistryKey(target.registryKey);
+    if (target.registryKey && deleteRegistry) {
+      await deleteRegistry(target.registryKey);
     }
+  }
+  const wrapperPath = resolveNativeHostWrapperPath({
+    platform,
+    homeDir: input?.homeDir,
+    localAppDataDir: input?.localAppDataDir,
+  });
+  if (existsSync(wrapperPath)) {
+    rmSync(wrapperPath, { force: true });
   }
   return { removed };
 }

@@ -104,6 +104,7 @@ function defaultTargetKindForAdapter(adapterKind: BrowserSemanticAdapterKindV1):
             return 'hostedPluginWeb';
         case 'externalUrl':
         case 'chromiumSidecar':
+        case 'userBrowserExtension':
             return 'externalUrl';
         case 'streamedBrowserSurface':
             return 'streamedBrowser';
@@ -128,7 +129,9 @@ function resolveUnavailableCapabilitiesReason(
         return null;
     }
     if (input.supportedRenderEngines.includes('streamedSurface')
-        && (input.adapterKind === 'chromiumSidecar' || input.adapterKind === 'streamedBrowserSurface')) {
+        && (input.adapterKind === 'chromiumSidecar'
+            || input.adapterKind === 'streamedBrowserSurface'
+            || input.adapterKind === 'userBrowserExtension')) {
         return null;
     }
     // Web external URLs render best-effort in the sandboxed `webIframe` engine; non-framable sites
@@ -153,6 +156,7 @@ function resolveUnavailableCapabilitiesReason(
         input.adapterKind !== 'externalUrl'
         && input.adapterKind !== 'chromiumSidecar'
         && input.adapterKind !== 'streamedBrowserSurface'
+        && input.adapterKind !== 'userBrowserExtension'
     ) {
         return null;
     }

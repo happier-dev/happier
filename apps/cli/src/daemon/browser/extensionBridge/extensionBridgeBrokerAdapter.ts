@@ -214,6 +214,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
           ...scope,
           url,
           focus: command.focus,
+          browserSessionId: command.browserSessionId,
         });
         const bound: BoundExtensionView = {
           browserSessionId: command.browserSessionId,

@@ -71,6 +71,7 @@ export function resolveBrowserAdapterUnavailableReason(input: Readonly<{
                 blockedBy: ['BRW-5', 'BRW-6'],
             };
         case 'streamedBrowserSurface':
+        case 'userBrowserExtension':
             return {
                 reasonCode: 'streamed_browser_unavailable',
                 targetKind: input.targetKind,

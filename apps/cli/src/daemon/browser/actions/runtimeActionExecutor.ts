@@ -151,6 +151,23 @@ function parseRuntimeActionInput(args: RuntimeActionExecuteArgs): Readonly<
     : { ok: false, result: invalidParametersResult };
 }
 
+function isUserBrowserControlRequest(
+  args: RuntimeActionExecuteArgs,
+  control: BrowserDaemonControlRoutes | null | undefined,
+): boolean {
+  const record = args.input && typeof args.input === 'object' && !Array.isArray(args.input)
+    ? args.input as Record<string, unknown>
+    : null;
+  if (!record) return false;
+  if (record.engineOverride === 'userBrowser') return true;
+  if (typeof record.browserSessionId === 'string' && typeof record.viewId === 'string' && control) {
+    return control.listViews(record.browserSessionId, args.context).some(
+      (view) => view.viewId === record.viewId && view.adapterKind === 'userBrowserExtension',
+    );
+  }
+  return false;
+}
+
 async function executeBrowserControlAction(
   args: RuntimeActionExecuteArgs,
   input: CreateBrowserDaemonRuntimeActionExecutorInput,
@@ -196,7 +213,7 @@ async function executeBrowserControlAction(
   // A published control route does not prove its managed executable still exists:
   // the product adapter resolves that binary before publishing its Session launcher.
   // Recheck acquisition on explicit open so a removed install can refresh that owner.
-  if (command.data.kind === 'openView' && input.provisionAutomationRuntime) {
+  if (command.data.kind === 'openView' && command.data.engineOverride !== 'userBrowser' && input.provisionAutomationRuntime) {
     const open = command.data;
     const outcome = await input.provisionAutomationRuntime({ onProvisioning: () => {
       args.context.operationOwnerUpdate?.update({ state: 'running',
@@ -349,6 +366,7 @@ export function createBrowserDaemonRuntimeActionExecutor(
       }
       if ((!isBrowserProfileActionIdV1(args.actionId) || args.actionId === 'browser.profile.select')
         && !isBrowserBridgeActionIdV1(args.actionId)
+        && !isUserBrowserControlRequest(args, control)
         && !featureGate.isEnabled('browser.sidecar')) {
         return browserRuntimeActionDisabledResult('browser_sidecar_disabled');
       }

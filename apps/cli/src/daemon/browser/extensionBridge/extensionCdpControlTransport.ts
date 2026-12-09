@@ -105,8 +105,15 @@ type PendingBridgeRequest = Readonly<{
 export type ExtensionCdpControlTransport = BrowserSidecarCdpEventCapableTransport & Readonly<{
   isConnected(): boolean;
   waitForConnection(timeoutMs?: number): Promise<void>;
+  openPage(input: BrowserSidecarCdpCommandScope & Readonly<{
+    url: string;
+    focus: boolean;
+    browserSessionId?: string;
+    sessionLabel?: string;
+  }>): Promise<BrowserSidecarCdpPageHandle>;
   attachTab(input: BrowserSidecarCdpCommandScope & Readonly<{
     tabId: number;
+    browserSessionId?: string;
     sessionLabel?: string;
   }>): Promise<ExtensionBridgeAttachedTabHandle>;
   closeTab(input: BrowserSidecarCdpCommandScope & Readonly<{
@@ -376,6 +383,8 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
           kind: 'open_tab',
           url: input.url,
           focus: input.focus,
+          ...(input.browserSessionId ? { sessionId: input.browserSessionId } : {}),
+          ...(input.sessionLabel ? { sessionLabel: input.sessionLabel } : {}),
         },
         input,
       );
@@ -393,6 +402,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         {
           kind: 'attach_tab',
           tabId: input.tabId,
+          ...(input.browserSessionId ? { sessionId: input.browserSessionId } : {}),
           ...(input.sessionLabel ? { sessionLabel: input.sessionLabel } : {}),
         },
         input,

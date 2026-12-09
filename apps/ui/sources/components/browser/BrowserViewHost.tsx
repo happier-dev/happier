@@ -79,8 +79,9 @@ function resolveBrowserViewRenderKind(view: BrowserControlViewState): BrowserVie
             return view.target.kind === 'simulatorPreview' ? 'simulatorPreview' : 'unavailable';
         case 'chromiumSidecar':
         case 'streamedBrowserSurface':
-            // A browser that runs on a machine (the agent's managed Chromium): shown as its live
-            // stream, never as an embedded page.
+        case 'userBrowserExtension':
+            // A browser that runs on a machine (the agent's managed Chromium or user's bridged
+            // browser): shown as its live stream, never as an embedded page.
             return 'streamedBrowser';
     }
 }

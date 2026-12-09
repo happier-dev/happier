@@ -190,14 +190,23 @@ function base64ToUtf8(base64) {
 }
 
 export function createExtensionController(chromeApi) {
-  /** @type {Map<number, { tabId: number, targetId: string, sessionId: string, sessionLabel: string, groupId: number, mine: boolean }>} */
+  /** @type {Map<number, { tabId: number, targetId: string, sessionId: string, ownerSessionId: string, sessionLabel: string, groupId: number, mine: boolean }>} */
   const attachedTabs = new Map();
-  /** @type {Map<string, number>} */
+  /** @type {Map<string, { groupId: number, sessionLabel: string }>} */
   const sessionGroups = new Map();
   /** @type {Map<string, { total: number, parts: Array<string | undefined>, received: number }>} */
   const inboundChunks = new Map();
   /** @type {Map<number, Array<Record<string, unknown>>>} */
   const tabConsoleErrors = new Map();
+  let unscopedSessionSeq = 0;
+
+  function resolveOwnerSessionId(sessionId) {
+    if (typeof sessionId === 'string' && sessionId.trim()) {
+      return sessionId.trim();
+    }
+    unscopedSessionSeq += 1;
+    return `unscoped-session-${unscopedSessionSeq}`;
+  }
 
   function recordTabConsoleError(tabId, entry) {
     let list = tabConsoleErrors.get(tabId);
@@ -235,8 +244,15 @@ export function createExtensionController(chromeApi) {
     for (const entry of entries) {
       if (entry && typeof entry.tabId === 'number') {
         attachedTabs.set(entry.tabId, entry);
-        if (typeof entry.sessionLabel === 'string' && typeof entry.groupId === 'number') {
-          sessionGroups.set(entry.sessionLabel, entry.groupId);
+        const ownerKey =
+          (typeof entry.ownerSessionId === 'string' && entry.ownerSessionId.trim()) ||
+          (typeof entry.sessionId === 'string' && entry.sessionId.trim());
+        if (ownerKey && typeof entry.groupId === 'number') {
+          const displayLabel =
+            typeof entry.sessionLabel === 'string' && entry.sessionLabel.trim()
+              ? entry.sessionLabel.trim()
+              : 'session';
+          sessionGroups.set(ownerKey, { groupId: entry.groupId, sessionLabel: displayLabel });
         }
       }
     }
@@ -346,9 +362,10 @@ export function createExtensionController(chromeApi) {
     return undefined;
   }
 
-  async function ensureSessionTabGroup(tabId, sessionLabel) {
+  async function ensureSessionTabGroup(tabId, ownerSessionId, sessionLabel) {
     const label = typeof sessionLabel === 'string' && sessionLabel.trim() ? sessionLabel.trim() : 'session';
-    const existingGroupId = sessionGroups.get(label);
+    const existing = sessionGroups.get(ownerSessionId);
+    const existingGroupId = existing?.groupId;
     let groupId;
     if (typeof existingGroupId === 'number') {
       try {
@@ -359,7 +376,7 @@ export function createExtensionController(chromeApi) {
     } else {
       groupId = await chromeApi.tabs.group({ tabIds: [tabId] });
     }
-    sessionGroups.set(label, groupId);
+    sessionGroups.set(ownerSessionId, { groupId, sessionLabel: label });
     if (chromeApi.tabGroups?.update) {
       await chromeApi.tabGroups.update(groupId, {
         title: formatGroupTitle(label),
@@ -394,7 +411,7 @@ export function createExtensionController(chromeApi) {
     }
   }
 
-  async function attachDebuggerToTab({ tabId, sessionLabel, groupId, mine }) {
+  async function attachDebuggerToTab({ tabId, ownerSessionId, sessionLabel, groupId, mine }) {
     await chromeApi.debugger.attach({ tabId }, '1.3');
     const targetId = `tab-${tabId}`;
     const sessionId = `ext-tab-${tabId}`;
@@ -402,6 +419,7 @@ export function createExtensionController(chromeApi) {
       tabId,
       targetId,
       sessionId,
+      ownerSessionId,
       sessionLabel: sessionLabel || 'session',
       groupId,
       mine: Boolean(mine),
@@ -518,9 +536,11 @@ export function createExtensionController(chromeApi) {
           url: message.url,
           active: Boolean(message.focus),
         });
-        const groupId = await ensureSessionTabGroup(tab.id, message.sessionLabel);
+        const ownerSessionId = resolveOwnerSessionId(message.sessionId);
+        const groupId = await ensureSessionTabGroup(tab.id, ownerSessionId, message.sessionLabel);
         const record = await attachDebuggerToTab({
           tabId: tab.id,
+          ownerSessionId,
           sessionLabel: message.sessionLabel || 'session',
           groupId,
           mine: true,
@@ -540,9 +560,11 @@ export function createExtensionController(chromeApi) {
           return;
         }
         await chromeApi.tabs.get(tabId);
-        const groupId = await ensureSessionTabGroup(tabId, message.sessionLabel);
+        const ownerSessionId = resolveOwnerSessionId(message.sessionId);
+        const groupId = await ensureSessionTabGroup(tabId, ownerSessionId, message.sessionLabel);
         const record = await attachDebuggerToTab({
           tabId,
+          ownerSessionId,
           sessionLabel: message.sessionLabel || 'session',
           groupId,
           mine: false,
@@ -785,11 +807,12 @@ export function createExtensionController(chromeApi) {
 
         // Drag-in: user dragged an unattached tab into a tracked happier · <session> group
         if (!existing && typeof newGroupId === 'number' && newGroupId >= 0) {
-          for (const [sessionLabel, trackedGroupId] of sessionGroups.entries()) {
-            if (trackedGroupId === newGroupId) {
+          for (const [ownerSessionId, groupInfo] of sessionGroups.entries()) {
+            if (groupInfo.groupId === newGroupId) {
               void attachDebuggerToTab({
                 tabId,
-                sessionLabel,
+                ownerSessionId,
+                sessionLabel: groupInfo.sessionLabel,
                 groupId: newGroupId,
                 mine: false,
               })

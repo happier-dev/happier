@@ -289,4 +289,49 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
       }),
     ).rejects.toMatchObject({ code: 'permission_denied' });
   });
+
+  it('forwards browserSessionId as sessionId on open_tab and attach_tab frames', async () => {
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: 'acct-alice' });
+    cleanups.push(() => bridge.dispose());
+
+    const sentFrames: Array<Record<string, unknown>> = [];
+    const detach = bridge.attachBridgeWriter((frame) => {
+      sentFrames.push(frame);
+      if (typeof frame.requestId === 'string') {
+        bridge.handleIncomingBridgeMessage({
+          kind: 'bridge_reply',
+          requestId: frame.requestId,
+          ok: true,
+          result: { targetId: 'tab-10', sessionId: 'ext-tab-10' },
+        });
+      }
+    });
+    cleanups.push(detach);
+
+    const requester = { actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' };
+    await bridge.openPage({
+      url: 'https://example.test/',
+      focus: true,
+      browserSessionId: 'sess-stable-1',
+      requester,
+    });
+    await bridge.attachTab({
+      tabId: 10,
+      browserSessionId: 'sess-stable-2',
+      sessionLabel: 'Docs',
+      requester,
+    });
+
+    expect(sentFrames[0]).toMatchObject({
+      kind: 'open_tab',
+      url: 'https://example.test/',
+      sessionId: 'sess-stable-1',
+    });
+    expect(sentFrames[1]).toMatchObject({
+      kind: 'attach_tab',
+      tabId: 10,
+      sessionId: 'sess-stable-2',
+      sessionLabel: 'Docs',
+    });
+  });
 });

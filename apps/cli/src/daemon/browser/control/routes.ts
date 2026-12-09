@@ -93,14 +93,15 @@ export function createBrowserDaemonControlRoutes(input: Readonly<{
       }
       // Controller commands bypass native dispatch; admit profile custody before
       // either those effects or executeControlCommand changes input ownership.
-      const accessFailure = input.broker.getCommandAccessFailure?.(command.data, browserCommandScope(context));
+      const scope = browserCommandScope(context);
+      const accessFailure = input.broker.getCommandAccessFailure?.(command.data, scope);
       if (accessFailure) return accessFailure;
 
       if (command.data.kind === 'takeControl' || command.data.kind === 'handBack') {
         const fail = (code: 'permission_denied' | 'adapter_unavailable' | 'view_not_found', message: string) =>
           browserCommandDispatchFailure({ commandId: command.data.commandId, code, message });
         if (!context?.authority) return fail('permission_denied', 'Controller commands require authenticated authority.');
-        const view = input.broker.listViews?.(command.data.browserSessionId).find(candidate => candidate.viewId === command.data.viewId);
+        const view = input.broker.listViews?.(command.data.browserSessionId, scope).find(candidate => candidate.viewId === command.data.viewId);
         if (!view) return fail('view_not_found', 'No registered Browser daemon adapter owns this view.');
         const automation = input.automation?.();
         if (!automation) return fail('adapter_unavailable', 'Browser automation runtime is unavailable.');
@@ -127,7 +128,7 @@ export function createBrowserDaemonControlRoutes(input: Readonly<{
       ))) {
         const automation = input.automation?.();
         if (automation) {
-          const view = input.broker.listViews?.(command.data.browserSessionId).find(candidate => candidate.viewId === command.data.viewId);
+          const view = input.broker.listViews?.(command.data.browserSessionId, scope).find(candidate => candidate.viewId === command.data.viewId);
           if (!view) return browserCommandDispatchFailure({ commandId: command.data.commandId,
             code: 'view_not_found', message: 'No registered Browser daemon adapter owns this view.' });
           const events: BrowserEventV1[] = [];

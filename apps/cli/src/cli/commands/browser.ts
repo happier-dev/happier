@@ -3,6 +3,19 @@ import type { CommandContext } from '@/cli/commandRegistry';
 /** Explicit local OS prerequisite installation; delegates artifact acquisition to the managed owner. */
 export async function handleBrowserCliCommand(context: CommandContext): Promise<void> {
     const args = context.args.slice(1);
+    if (args[0] === 'native-host') {
+        if (args.includes('--help') || args.includes('-h')) {
+            const { printBrowserNativeHostHelp } = await import('./browserHelp');
+            printBrowserNativeHostHelp();
+            return;
+        }
+        const { runNativeMessagingHostFromDaemonState } = await import('@/daemon/browser/extensionBridge/nativeHost');
+        const session = await runNativeMessagingHostFromDaemonState();
+        if (session) {
+            await session.closed;
+        }
+        return;
+    }
     if (args[0] !== 'sandbox') {
         if (!args.length || args.includes('--help') || args.includes('-h')) {
             const { printBrowserHelp } = await import('./browserHelp');
