@@ -816,6 +816,12 @@ export async function runStandardAcpProvider(
           session,
           runtime,
           isStarted,
+          reportTerminalFailure: (failure) => {
+            const control = failure.kind === 'model' ? 'model' : `configuration option ${failure.configId}`;
+            const message = `Could not apply ${control} "${failure.requested}". ${config.formatPromptErrorMessage(failure.error)}`;
+            messageBuffer.addMessage(message, 'status');
+            session.sendSessionEvent({ type: 'message', message });
+          },
         });
         rebindOverrideSynchronizerSession = synchronizer.rebindSession;
         return synchronizer;

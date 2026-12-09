@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AgentBackend } from '@/agent/core/AgentBackend';
 import { withExecutionRunBackendModelOptions } from './applyExecutionRunBackendModelOptions';
 
-function createConfigurableBackend() {
+function createConfigurableBackend(advertisesModelSelector = false) {
   const setSessionModel = vi.fn(async () => undefined);
   const setSessionConfigOption = vi.fn(async () => undefined);
   const startSession = vi.fn(async () => ({ sessionId: 'session-123' as any }));
@@ -17,12 +17,13 @@ function createConfigurableBackend() {
     dispose: vi.fn(async () => undefined),
     setSessionModel,
     setSessionConfigOption,
-    getSessionConfigOptionsState: vi.fn(() => [{
+    getSessionConfigOptionsState: vi.fn(() => advertisesModelSelector ? [{
       id: 'model',
       name: 'Model',
       type: 'select',
       currentValue: 'provider-model-high',
-    }]),
+      options: [{ value: 'provider-model-high', name: 'High' }],
+    }] : []),
   } as unknown as AgentBackend;
   return { backend, setSessionModel, setSessionConfigOption, startSession, loadSession };
 }
@@ -96,7 +97,7 @@ describe('withExecutionRunBackendModelOptions', () => {
   });
 
   it('uses the configured ACP option instead of legacy session/set_model when required by the provider', async () => {
-    const { backend, setSessionModel, setSessionConfigOption } = createConfigurableBackend();
+    const { backend, setSessionModel, setSessionConfigOption } = createConfigurableBackend(true);
     const wrapped = withExecutionRunBackendModelOptions(backend, {
       modelId: 'claude-sonnet-4.6',
       modelApply: { method: 'config_option', configOptionId: 'model' },
@@ -123,7 +124,7 @@ describe('withExecutionRunBackendModelOptions', () => {
   });
 
   it('lets a provider reversibly compose execution-run model controls into native config values', async () => {
-    const { backend, setSessionModel, setSessionConfigOption } = createConfigurableBackend();
+    const { backend, setSessionModel, setSessionConfigOption } = createConfigurableBackend(true);
     const wrapped = withExecutionRunBackendModelOptions(backend, {
       modelId: 'projected-model',
       modelApply: { method: 'config_option', configOptionId: 'model' },

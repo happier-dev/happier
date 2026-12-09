@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 import { probeModelsFromAcpBackend } from '@/capabilities/probes/agentModelsProbe';
 
@@ -11,14 +13,16 @@ import { createSessionClientWithMetadata } from '@/testkit/backends/sessionFixtu
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createApprovedPermissionHandler } from '@/testkit/backends/permissionHandler';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
+import { withExecutionRunBackendModelOptions } from '@/agent/executionRuns/runtime/applyExecutionRunBackendModelOptions';
 
-function writeFakeAcpAgentScript(params: { dir: string; emptyModels?: boolean; emptyModelChoices?: boolean; confirmSecondModelRequest?: boolean; modelViaConfig?: boolean }): string {
+function writeFakeAcpAgentScript(params: { dir: string; emptyModels?: boolean; emptyModelChoices?: boolean; confirmSecondModelRequest?: boolean; modelViaConfig?: boolean; modernModelsOnly?: boolean; rejectModelSelection?: boolean; modelConfigId?: string }): string {
   const src = `
+    import { appendFileSync } from 'node:fs';
     const decoder = new TextDecoder();
     let buf = '';
     let modelRequests = 0;
     const modelConfig = currentValue => [{
-      id: 'model', name: 'Model', category: 'model', type: 'select', currentValue,
+      id: ${JSON.stringify(params.modelConfigId ?? 'model')}, name: 'Model', category: 'model', type: 'select', currentValue,
       options: [{ value: 'model-a', name: 'Model A' }, { value: 'model-b', name: 'Model B' }],
     }];
 
@@ -49,6 +53,7 @@ function writeFakeAcpAgentScript(params: { dir: string; emptyModels?: boolean; e
         const id = req.id;
         const method = req.method;
         if (id === undefined || id === null || typeof method !== 'string') continue;
+        appendFileSync(${JSON.stringify(join(params.dir, 'requests.jsonl'))}, JSON.stringify(req) + '\\n');
 
         if (method === 'initialize') {
           ok(id, { protocolVersion: 1, authMethods: [] });
@@ -100,6 +105,14 @@ function writeFakeAcpAgentScript(params: { dir: string; emptyModels?: boolean; e
         }
 
         if (method === 'session/set_config_option') {
+          if (${params.rejectModelSelection === true}) {
+            send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Model unavailable' } });
+            continue;
+          }
+          if (${params.modernModelsOnly === true}) {
+            ok(id, { configOptions: modelConfig(req.params.value) });
+            continue;
+          }
           if (++modelRequests === 2) send({
             jsonrpc: '2.0', method: 'session/update', params: {
               sessionId: 'test-session',
@@ -111,6 +124,10 @@ function writeFakeAcpAgentScript(params: { dir: string; emptyModels?: boolean; e
         }
 
         if (method === 'session/set_model') {
+          if (${params.modernModelsOnly === true}) {
+            send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } });
+            continue;
+          }
           modelRequests++;
           if (${params.confirmSecondModelRequest === true} && modelRequests === 2) send({
             jsonrpc: '2.0', method: 'session/update', params: {
@@ -135,6 +152,70 @@ function writeFakeAcpAgentScript(params: { dir: string; emptyModels?: boolean; e
 }
 
 describe('AcpBackend session models', () => {
+  it.each(['model', ' vendor/model '] as const)('uses the advertised %s selector for custom ACP startup and switches in both directions', async (modelConfigId) => {
+    await withTempDir('happier-acp-custom-model-', async (dir) => {
+      const scriptPath = writeFakeAcpAgentScript({ dir, modelViaConfig: true, modernModelsOnly: true, modelConfigId });
+      const backend = new AcpBackend({ agentName: 'custom', cwd: dir, command: process.execPath, args: [scriptPath] });
+      const { session, getMetadata } = createSessionClientWithMetadata({ initialMetadata: createTestMetadata({
+        modelOverrideV1: { v: 1, updatedAt: 1, modelId: 'model-b' },
+      }) });
+      const runtime = createTestAcpRuntime({
+        provider: 'acp:custom', directory: dir, session, messageBuffer: new MessageBuffer(),
+        mcpServers: {}, permissionHandler: createApprovedPermissionHandler(),
+        onThinkingChange: () => {}, ensureBackend: async () => backend,
+      });
+      try {
+        await runtime.startOrLoad({});
+        expect(getMetadata().sessionModelsV1?.currentModelId).toBe('model-b');
+        await runtime.setSessionModel('model-a');
+        expect(getMetadata().sessionModelsV1?.currentModelId).toBe('model-a');
+        await runtime.setSessionModel('model-b');
+        expect(getMetadata().sessionModelsV1?.currentModelId).toBe('model-b');
+        const requests: Array<{ method: string; params: { configId?: string; value?: string } }> = readFileSync(join(dir, 'requests.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+        expect(requests.filter((request) => request.method.startsWith('session/set_')).map((request) => [request.method, request.params.configId, request.params.value])).toEqual([
+          ['session/set_config_option', modelConfigId, 'model-b'],
+          ['session/set_config_option', modelConfigId, 'model-a'],
+          ['session/set_config_option', modelConfigId, 'model-b'],
+        ]);
+      } finally { await runtime.reset(); }
+    });
+  });
+
+  it('rejects custom ACP startup when the advertised model selection fails before pending input can drain', async () => {
+    await withTempDir('happier-acp-custom-model-rejected-', async (dir) => {
+      const scriptPath = writeFakeAcpAgentScript({ dir, modelViaConfig: true, modernModelsOnly: true, rejectModelSelection: true });
+      const backend = new AcpBackend({ agentName: 'custom', cwd: dir, command: process.execPath, args: [scriptPath] });
+      const { session, getMetadata } = createSessionClientWithMetadata({ initialMetadata: createTestMetadata({
+        modelOverrideV1: { v: 1, updatedAt: 1, modelId: 'model-b' },
+      }) });
+      let drained = false;
+      const runtime = createTestAcpRuntime({
+        provider: 'acp:custom', directory: dir, session, messageBuffer: new MessageBuffer(),
+        mcpServers: {}, permissionHandler: createApprovedPermissionHandler(),
+        onThinkingChange: () => {}, ensureBackend: async () => backend,
+        pendingQueue: { drainAfterStartOrLoad: true, inputConsumer: { drainPending: async () => {
+          drained = true;
+          return { materialized: 0, stoppedReason: 'no_pending' };
+        } } },
+      });
+      try {
+        await expect(runtime.startOrLoad({})).rejects.toThrow('Model unavailable');
+        expect(drained).toBe(false);
+        expect(getMetadata().sessionModelsV1?.currentModelId).toBe('model-a');
+      } finally { await runtime.reset(); }
+    });
+  });
+
+  it('applies execution-run models through advertised config options without a built-in provider policy', async () => {
+    await withTempDir('happier-acp-custom-run-model-', async (dir) => {
+      const scriptPath = writeFakeAcpAgentScript({ dir, modelViaConfig: true, modernModelsOnly: true });
+      const backend = new AcpBackend({ agentName: 'custom', cwd: dir, command: process.execPath, args: [scriptPath] });
+      try {
+        await withExecutionRunBackendModelOptions(backend, { modelId: 'model-b' }).startSession();
+        expect(backend.getSessionConfigOptionsState()?.find((option) => option.id === 'model')?.currentValue).toBe('model-b');
+      } finally { await backend.dispose(); }
+    });
+  });
   it('reports successful empty config model choices through preflight', async () => {
     await withTempDir('happier-acp-empty-config-probe-', async (dir) => {
       const scriptPath = writeFakeAcpAgentScript({ dir, emptyModelChoices: true });
