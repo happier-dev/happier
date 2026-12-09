@@ -213,7 +213,7 @@ test('projects both descriptor revisions without returning feature payloads or U
 
 // CDP is an external transport. Account readiness comes from the actual page
 // driver; the loaded profile is a response produced by that navigation.
-async function profileSignin({ profile = { id: 'account-owner-id' }, profileOrigin = canonicalServerUrl, internalServerUrl, status = 200, failed = false, cancelledFirst = false, bodyUnavailable = false, malformed = false, accountReady = true, accountPending = false, accountRedirectedHome = false, transientHomeUnavailable = false, restoreOutcome = 'home', foreignInCurrentDocument = false, browserDefaultOrigin, interruptedPath, navigationBeforeReply = false, childNavigation = false, cdpPath = '', profileAbsent = false, cancelWhileWaiting = false, replaceAfterLoad = false, restored = false, cancelDuringBody = false, signinResponses = [], background = false } = {}) {
+async function profileSignin({ profile = { id: 'account-owner-id' }, profileOrigin = canonicalServerUrl, internalServerUrl, status = 200, failed = false, cancelledFirst = false, bodyUnavailable = false, malformed = false, accountReady = true, homeReady = accountReady, accountPending = false, accountRedirectedHome = false, transientHomeUnavailable = false, restoreOutcome = 'home', foreignInCurrentDocument = false, browserDefaultOrigin, interruptedPath, navigationBeforeReply = false, childNavigation = false, cdpPath = '', profileAbsent = false, cancelWhileWaiting = false, replaceAfterLoad = false, restored = false, cancelDuringBody = false, signinResponses = [], background = false } = {}) {
   const controller = new AbortController();
   const uiUrl = 'http://qa-ui.localhost:19364';
   class BrowserSocket extends EventTarget {
@@ -279,7 +279,8 @@ async function profileSignin({ profile = { id: 'account-owner-id' }, profileOrig
           ? { frameId: 'main', loaderId }
           : method === 'Runtime.callFunctionOn'
             ? { result: { value: params.arguments[0].value === 'restore' ? restoreOutcome
-                : params.arguments[0].value === 'home-revisions' ? { expectedRevision: 27, actualRevision: 62 } : this.homeOrigin === canonicalServerUrl ? 'home' : 'welcome' } }
+                : params.arguments[0].value === 'home-revisions' ? { expectedRevision: 27, actualRevision: 62 }
+                  : homeReady && this.homeOrigin === canonicalServerUrl ? 'home' : 'home_unavailable' } }
             : method === 'Network.getResponseBody'
               ? { body: malformed ? '{' : JSON.stringify(params.requestId === 'profile' ? profile : { id: 'wrong-account' }) } : {} });
         if (method !== 'Page.navigate') return;
@@ -440,6 +441,12 @@ test('settles an unsuccessful profile response even when the Account identity ne
 
 test('waits for the successful profile despite a transient unreachable Account view', async () => {
   assert.deepEqual(await profileSignin({ transientHomeUnavailable: true }), {
+    ok: true, accountIdPrefix: 'account-', homeOrigin: canonicalServerUrl,
+  });
+});
+
+test('returns to Home when the verified Account settings view becomes unavailable', async () => {
+  assert.deepEqual(await profileSignin({ accountReady: false, homeReady: true }), {
     ok: true, accountIdPrefix: 'account-', homeOrigin: canonicalServerUrl,
   });
 });

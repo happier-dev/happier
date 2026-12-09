@@ -365,12 +365,16 @@ export async function runQaBrowserSigninPage({ urls, cdpHttpUrl, key, confirmHom
       if (typeof profile?.id !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(profile.id)) throw failure('account_unavailable', 'profile_id_invalid');
       // Account settings can return to Home during startup without mounting its identity header.
       const accountView = await step('account');
-      if (accountView !== 'account' && accountView !== 'home') throw failure('account_unavailable', 'account_page_unavailable');
       const accountIdPrefix = profile.id.slice(0, 8);
       observingAccount = false;
-      if (accountView === 'account') {
+      // The exact signed profile already established identity. If the Account
+      // view cannot settle, return to Home and require its normal readiness.
+      if (accountView !== 'home') {
         await navigate('/');
-        if (await step('home') !== 'home') throw failure('home_unavailable');
+        if (await step('home') !== 'home') {
+          if (accountView === 'account') throw failure('home_unavailable');
+          throw failure('account_unavailable', 'account_page_unavailable');
+        }
       }
       return { ok: true, accountIdPrefix, homeOrigin: profileRequest.origin };
     })();
