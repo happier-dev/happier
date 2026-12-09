@@ -411,10 +411,16 @@ async function settleSucceededAutomationRun(params: {
                 ],
                 leaseExpiresAt: workerLeaseActiveWhere(now),
             },
-            select: automationRunItemSelect,
+            select: {
+                ...automationRunItemSelect,
+                automation: { select: { maxConcurrentRuns: true } },
+            },
         });
         const preflight = preflightRow ? projectAutomationOriginRun(preflightRow) : null;
         if (!preflight) return null;
+        const automationMaxConcurrentRuns = preflightRow && 'automation' in preflightRow && preflightRow.automation !== undefined
+            ? (preflightRow.automation?.maxConcurrentRuns ?? null)
+            : undefined;
         // The candidate is loaded under the exact Run authority first, then the
         // witness is judged by the Run's state. A `running` success reports an
         // external effect that already happened: for a strict new-Session
@@ -579,6 +585,7 @@ async function settleSucceededAutomationRun(params: {
                 producedSessionId: producedSessionId ?? null,
             },
             prefetchedRun: run,
+            ...(automationMaxConcurrentRuns !== undefined ? { automationMaxConcurrentRuns } : {}),
         });
     }, { transactionClass: "automation-run-succeed" });
 }
@@ -859,7 +866,10 @@ export async function settleAutomationExecutionDispatch(params: Readonly<{
                 executionDispatchState: "dispatchPermitted",
                 workflowCustodyState: null,
             },
-            select: automationRunItemSelect,
+            select: {
+                ...automationRunItemSelect,
+                automation: { select: { maxConcurrentRuns: true } },
+            },
         });
         const candidate = candidateRow ? projectAutomationOriginRun(candidateRow) : null;
         if (!candidate) {
@@ -873,6 +883,9 @@ export async function settleAutomationExecutionDispatch(params: Readonly<{
                 now,
             });
         }
+        const automationMaxConcurrentRuns = candidateRow && 'automation' in candidateRow && candidateRow.automation !== undefined
+            ? (candidateRow.automation?.maxConcurrentRuns ?? null)
+            : undefined;
 
         const shouldRetry = params.outcome.kind === "noRunCreated";
         const startedSettlement = params.outcome.kind === "started"
@@ -978,6 +991,7 @@ export async function settleAutomationExecutionDispatch(params: Readonly<{
             state: terminalState, now,
             eventPayload: { machineId: params.machineId, executionAttempt: candidate.executionAttempt, outcome: params.outcome.kind },
             prefetchedRun: run,
+            ...(automationMaxConcurrentRuns !== undefined ? { automationMaxConcurrentRuns } : {}),
         });
         await appendRunEventTx({
             tx,

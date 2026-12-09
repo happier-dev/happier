@@ -18,6 +18,23 @@ import {
     resolveWorkflowRunAdmissionVisibilityInTx,
 } from "./workflowRunAccess";
 
+const preloadedWorkflowPublicationRunSelect = {
+    ...automationRunCauseSelect,
+    id: true,
+    accountId: true,
+    automationId: true,
+    state: true,
+    originSessionId: true,
+    producedSessionId: true,
+    workflowCustodyState: true,
+    sourceArtifactId: true,
+    visibleTeamId: true,
+} satisfies Prisma.AutomationRunSelect;
+
+export type PreloadedWorkflowPublicationRun = Prisma.AutomationRunGetPayload<{
+    select: typeof preloadedWorkflowPublicationRunSelect;
+}>;
+
 export interface WorkflowPublicationScope {
     accountId: string;
     /** Publication recipients of a composed owner outside the Workflow graph. */
@@ -25,6 +42,8 @@ export interface WorkflowPublicationScope {
     /** Composed list projection, admitted with the Workflow's complete publication cohort. */
     discussionId?: string;
     runIds?: readonly string[];
+    /** Scalar Run facts already discovered in this transaction before lock acquisition. */
+    preloadedRuns?: readonly PreloadedWorkflowPublicationRun[];
     /** Multiple filters are OR-equivalent portable query batches. */
     runWhere?: Prisma.AutomationRunWhereInput | Prisma.AutomationRunWhereInput[];
     automationIds?: readonly string[];
@@ -69,21 +88,36 @@ async function readAutomationPublicationAudienceInTx(tx: Tx, automationIds: read
     if (automationIds.length === 0 && !definitionWrite) return { accountIds: [], sessionIds: [], machineTargets: [] };
     const includeMachineTargets = options?.includeMachineTargets ?? true;
     const automations: { id: string; accountId: string; workflowDefinitionId: string | null;
-        scopeSessionId: string | null; assignments?: { machineId: string }[] }[] = [];
+        scopeSessionId: string | null; assignments?: { machineId: string;
+            machine?: { accountId: string; managedResource: { id: string } | null } | null }[] }[] = [];
     // The enabled-assignment predicate and portable Prisma offset share the ID budget.
     for (const ids of portableQueryChunks({ values: [...new Set(automationIds)], bindingsPerValue: 1, fixedBindings: 2 })) {
         const rows = await tx.automation.findMany({ where: { id: { in: [...ids] } }, select: {
             id: true, accountId: true, workflowDefinitionId: true, scopeSessionId: true,
-            ...(includeMachineTargets ? { assignments: { where: { enabled: true }, select: { machineId: true } } } : {}),
+            ...(includeMachineTargets ? { assignments: { where: { enabled: true }, select: {
+                machineId: true,
+                machine: { select: { accountId: true, managedResource: { select: { id: true } } } },
+            } } } : {}),
         } });
         automations.push(...rows);
     }
     const sessionIds = [...new Set(automations.flatMap(automation => automation.scopeSessionId ? [automation.scopeSessionId] : []))].sort();
-    const machineTargets = includeMachineTargets
-        ? automations.flatMap(automation => (automation.assignments ?? []).map(assignment => ({
-            accountId: automation.accountId, machineId: assignment.machineId,
-        })))
-        : [];
+    const machineAccountIds: string[] = [];
+    const machineTargets: { accountId: string; machineId: string }[] = [];
+    if (includeMachineTargets) {
+        for (const automation of automations) {
+            for (const assignment of automation.assignments ?? []) {
+                if (assignment.machine) {
+                    machineAccountIds.push(assignment.machine.accountId);
+                    if (assignment.machine.managedResource !== null) {
+                        machineTargets.push({ accountId: automation.accountId, machineId: assignment.machineId });
+                    }
+                } else {
+                    machineTargets.push({ accountId: automation.accountId, machineId: assignment.machineId });
+                }
+            }
+        }
+    }
     // Use the Action-index publisher's Artifact audience owner, not the narrower
     // selected-Team schedule audience. Replacements clear the old readers too.
     const workflowIds = [...new Set([...automations.flatMap(row => row.workflowDefinitionId ? [row.workflowDefinitionId] : []),
@@ -91,7 +125,7 @@ async function readAutomationPublicationAudienceInTx(tx: Tx, automationIds: read
     const artifactAccounts = workflowIds.length === 0
         ? []
         : [...(await resolveArtifactAudiencesInTx(tx, workflowIds)).values()].flat();
-    return { accountIds: [...new Set([...automations.map(automation => automation.accountId), ...artifactAccounts])].sort(),
+    return { accountIds: [...new Set([...automations.map(automation => automation.accountId), ...machineAccountIds, ...artifactAccounts])].sort(),
         sessionIds, machineTargets };
 }
 
@@ -154,23 +188,32 @@ export async function getWorkflowPublicationAudienceInTx(tx: Tx, scope: Workflow
     }, select: { sourceRunId: true, sourceRunMachineId: true, sourceSessionId: true } }) : [];
     const runIds = [...new Set([...(scope.runIds ?? []), ...sourceTriggers.flatMap(trigger =>
         trigger.sourceRunId && trigger.sourceRunMachineId === null ? [trigger.sourceRunId] : [])])];
-    const runFilters: Prisma.AutomationRunWhereInput[] = portableQueryChunks({
-        values: runIds, bindingsPerValue: 1, fixedBindings: 2,
-    }).map(ids => ({ id: { in: [...ids] } }));
-    if (scope.runWhere) runFilters.push(...(Array.isArray(scope.runWhere) ? scope.runWhere : [scope.runWhere]));
     const shouldIncludeLegacyPendingInputSessions = scope.includeLegacyPendingInputSessions ?? true;
     const shouldIncludeWorkflowRunRecipients = scope.includeWorkflowRunRecipients ?? true;
     const mayIncludeManagedWakes = scope.includeManagedWakes !== false;
-    const runSelect = { ...automationRunCauseSelect, id: true, accountId: true, automationId: true,
-        state: true,
-        originSessionId: true, producedSessionId: true,
+    const preloadedRunById = !shouldIncludeLegacyPendingInputSessions && !mayIncludeManagedWakes && scope.preloadedRuns?.length
+        ? new Map(scope.preloadedRuns
+            .filter(run => typeof run.id === 'string' && typeof run.accountId === 'string' && 'workflowCustodyState' in run)
+            .map(run => [run.id, run] as const))
+        : undefined;
+    const runIdsToQuery = preloadedRunById ? runIds.filter(id => !preloadedRunById.has(id)) : runIds;
+    const runFilters: Prisma.AutomationRunWhereInput[] = portableQueryChunks({
+        values: runIdsToQuery, bindingsPerValue: 1, fixedBindings: 2,
+    }).map(ids => ({ id: { in: [...ids] } }));
+    if (scope.runWhere) runFilters.push(...(Array.isArray(scope.runWhere) ? scope.runWhere : [scope.runWhere]));
+    const runSelect = { ...preloadedWorkflowPublicationRunSelect,
         ...(shouldIncludeLegacyPendingInputSessions ? { account: { select: { encryptionMode: true } } } : {}),
-        workflowCustodyState: true, sourceArtifactId: true, visibleTeamId: true,
         ...(mayIncludeManagedWakes ? { assignments: { select: { machineId: true } } } : {}) } satisfies Prisma.AutomationRunSelect;
     const readRunsChunk = (where: Prisma.AutomationRunWhereInput) => tx.automationRun.findMany({
         where, select: runSelect,
     });
-    const runsById = new Map<string, Awaited<ReturnType<typeof readRunsChunk>>[number]>();
+    const runsById = new Map<string, Awaited<ReturnType<typeof readRunsChunk>>[number] | PreloadedWorkflowPublicationRun>();
+    if (preloadedRunById) {
+        for (const id of runIds) {
+            const preloaded = preloadedRunById.get(id);
+            if (preloaded) runsById.set(id, preloaded);
+        }
+    }
     for (const where of runFilters) {
         for (const run of await readRunsChunk(where)) runsById.set(run.id, run);
     }

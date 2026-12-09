@@ -24,7 +24,7 @@ import { getSessionReviewProjectionIdForRun, invalidateSessionReviewProjectionFo
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { classifyMachinePresenceAtInstant } from "@/app/presence/machinePresenceAtInstant";
 import { resolveMachineAdmissionsInTx, type WorkflowMachineAdmission } from '@/app/machines/machineAccess';
-import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
+import { acquireAccountEncryptionTransitionFenceInTx, type ReadyAccountEncryptionTransitionFence } from "@/app/encryption/accountEncryptionTransition";
 import { publishWorkflowRunMachineWakeInTx } from '@/app/workflows/workflowRunMachineRouting';
 import { publishAdmittedAutomationWorkflowRunChangeTx, WorkflowRunServiceError } from "@/app/workflows/workflowRunService";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
@@ -895,6 +895,8 @@ export async function admitAutomationRunsTx(params: Readonly<{
     knownAbsentOccurrences?: boolean;
     /** Scoped triggers already row-locked in this transaction by the caller. */
     alreadyLockedScopedTriggerIds?: ReadonlySet<string>;
+    /** Already-acquired Account encryption transition fence for this transaction attempt. */
+    accountFence?: ReadyAccountEncryptionTransitionFence;
     /** Cooperative stop check before each new Run insert; stopped positions are omitted from results. */
     shouldStop?: () => boolean;
 }>): Promise<readonly AutomationRunAdmissionResult[]> {
@@ -1073,7 +1075,14 @@ export async function admitAutomationRunsTx(params: Readonly<{
     if (eligibleAdmissions.length === 0) return results;
 
     const automationIds = [...new Set(eligibleAdmissions.map(({ request }) => request.automationId))];
-    const recipeFeaturePolicy = params.recipeFeaturePolicy ?? await resolveAutomationRecipeFeaturePolicy({ tx: params.tx });
+    let initialHomeEffectiveEnv: NodeJS.ProcessEnv | undefined;
+    let recipeFeaturePolicy: AutomationRecipeFeaturePolicy;
+    if (params.recipeFeaturePolicy) {
+        recipeFeaturePolicy = params.recipeFeaturePolicy;
+    } else {
+        initialHomeEffectiveEnv = await readHomeEffectiveEnv({ tx: params.tx });
+        recipeFeaturePolicy = await resolveAutomationRecipeFeaturePolicy({ env: initialHomeEffectiveEnv });
+    }
     const automations = await collectTxChunks(
         automationPortableQueryChunks({
             values: automationIds,
@@ -1246,7 +1255,13 @@ export async function admitAutomationRunsTx(params: Readonly<{
         });
     });
 
-    const batchCache: AutomationRunBatchAdmissionCache = {};
+    if (params.accountFence) {
+        params.accountFence.assertOwner(params.tx, params.accountId);
+    }
+    const batchCache: AutomationRunBatchAdmissionCache = {
+        ...(params.accountFence ? { accountFence: params.accountFence } : {}),
+        ...(initialHomeEffectiveEnv ? { homeEffectiveEnv: initialHomeEffectiveEnv } : {}),
+    };
     for (const [index, result] of prepared.entries()) {
         if (params.shouldStop?.()) break;
         const { position } = placedAdmissions[index]!;
@@ -1286,6 +1301,7 @@ export async function admitAutomationRunTx(params: Readonly<{
     recipeFeaturePolicy?: AutomationRecipeFeaturePolicy;
     knownAbsentOccurrences?: boolean;
     presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
+    accountFence?: ReadyAccountEncryptionTransitionFence;
 }> & AutomationRunAdmissionRequest): Promise<AutomationRunAdmissionResult> {
     const [result] = await admitAutomationRunsTx({
         tx: params.tx,
@@ -1294,6 +1310,7 @@ export async function admitAutomationRunTx(params: Readonly<{
         ...(params.recipeFeaturePolicy ? { recipeFeaturePolicy: params.recipeFeaturePolicy } : {}),
         ...(params.knownAbsentOccurrences !== undefined ? { knownAbsentOccurrences: params.knownAbsentOccurrences } : {}),
         ...(params.presetPoolSelections ? { presetPoolSelections: params.presetPoolSelections } : {}),
+        ...(params.accountFence ? { accountFence: params.accountFence } : {}),
     });
     if (!result) throw new Error("Automation admission produced no result");
     return result;

@@ -23,11 +23,55 @@ function artifactAudienceFactsSelect(actorAccountId?: string | readonly string[]
 export type StoredArtifactAudienceFacts = Omit<StoredArtifactAccessFacts, 'account'> & Partial<Pick<StoredArtifactAccessFacts, 'account'>>;
 type OrdinaryArtifactAudience = Readonly<Pick<StoredArtifactAudienceFacts, 'accountId' | 'kind'>>;
 
-export async function readArtifactAudienceForPublicationInTx(tx: Tx, artifactId: string, admittingKindWrite = false): Promise<Readonly<{
+export type ArtifactPublicationAudience = Readonly<{
     accountIds: readonly string[];
     ownerAccountId?: string;
     ordinaryAudience?: OrdinaryArtifactAudience;
-}>> {
+}>;
+
+export async function readArtifactAudiencesForPublicationInTx(
+    tx: Tx,
+    artifactIds: readonly string[],
+    admittingKindWrite = false,
+): Promise<Map<string, ArtifactPublicationAudience>> {
+    const uniqueIds = [...new Set(artifactIds)];
+    const result = new Map<string, ArtifactPublicationAudience>();
+    if (uniqueIds.length === 0) return result;
+    const rows: StoredArtifactAudienceFacts[] = [];
+    for (const ids of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        rows.push(...await tx.artifact.findMany({
+            where: { id: { in: [...ids] }, ...artifactVisibleWhere },
+            select: artifactAudienceFactsSelect(),
+        }));
+    }
+    const enrichedRows: StoredArtifactAudienceFacts[] = [];
+    for (const row of rows) {
+        if (row.sharedFolderId === null && !isProjectSourceContentStoredKind(row.kind)) {
+            result.set(row.id, {
+                accountIds: row.grants.length === 0 ? [row.accountId]
+                    : resolveResourceGrantAudienceFromFacts(artifactGrantFacts({ ...row, sourceReaderAccounts: [] })),
+                ownerAccountId: row.accountId,
+                ordinaryAudience: { accountId: row.accountId, kind: row.kind },
+            });
+        } else {
+            enrichedRows.push(row);
+        }
+    }
+    if (enrichedRows.length > 0) {
+        for (const facts of await withArtifactAccessFactsInTx(tx, enrichedRows)) {
+            result.set(facts.id, {
+                accountIds: resolveResourceGrantAudienceFromFacts(artifactGrantFacts(facts, admittingKindWrite)),
+                ownerAccountId: facts.accountId,
+            });
+        }
+    }
+    for (const id of uniqueIds) {
+        if (!result.has(id)) result.set(id, { accountIds: [] });
+    }
+    return result;
+}
+
+export async function readArtifactAudienceForPublicationInTx(tx: Tx, artifactId: string, admittingKindWrite = false): Promise<ArtifactPublicationAudience> {
     const row = await tx.artifact.findUnique({ where: { id: artifactId, ...artifactVisibleWhere }, select: artifactAudienceFactsSelect() });
     if (!row) return { accountIds: [] };
     if (row.sharedFolderId === null && !isProjectSourceContentStoredKind(row.kind)) {

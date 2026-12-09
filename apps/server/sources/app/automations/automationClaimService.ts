@@ -494,7 +494,22 @@ type ClaimCandidateRow = Prisma.AutomationRunGetPayload<{
 }>;
 const CLAIM_CANDIDATE_PAGE_SIZE = 8;
 
-type ClaimCandidateDiscoveryRow = Readonly<{ id: string }>;
+const claimDiscoveryRunSelect = {
+    id: true,
+    accountId: true,
+    automationId: true,
+    state: true,
+    originSessionId: true,
+    producedSessionId: true,
+    workflowCustodyState: true,
+    sourceArtifactId: true,
+    visibleTeamId: true,
+    ...automationRunCauseSelect,
+} satisfies Prisma.AutomationRunSelect;
+
+type ClaimCandidateDiscoveryRow = Prisma.AutomationRunGetPayload<{
+    select: typeof claimDiscoveryRunSelect;
+}>;
 type FindClaimCandidatesParams = Readonly<{
     tx: Tx;
     accountId: string;
@@ -537,7 +552,7 @@ async function findClaimCandidates(params: FindClaimCandidatesParams & Readonly<
             where,
             orderBy,
             ...pagination,
-            select: { id: true },
+            select: claimDiscoveryRunSelect,
         });
     }
     return await params.tx.automationRun.findMany({
@@ -959,6 +974,7 @@ export async function claimAutomationRun(params: {
         // while continuing to subsequent pages if every candidate in a page is skipped/invalid.
         const singlePassDiscovery = getDbProviderFromEnv(process.env, "postgres") === "sqlite";
         let preloadedCandidates: ClaimCandidateRow[] | undefined;
+        let discoveredRuns: ClaimCandidateDiscoveryRow[] | undefined;
         let candidateRunIds: string[];
         let discoveredCount = 0;
         if (singlePassDiscovery) {
@@ -974,15 +990,15 @@ export async function claimAutomationRun(params: {
             // Discover the first bounded cohort before locking its publication audience.
             // If every candidate in the first page is skipped/invalid, subsequent pages
             // continue below so invalid candidates never impose a semantic ceiling.
-            const discovered = await findClaimCandidates({
+            discoveredRuns = await findClaimCandidates({
                 ...candidateSearch,
                 now: new Date(),
                 idsOnly: true,
                 skip: 0,
                 take: CLAIM_CANDIDATE_PAGE_SIZE,
             });
-            candidateRunIds = discovered.map(candidate => candidate.id);
-            discoveredCount = discovered.length;
+            candidateRunIds = discoveredRuns.map(candidate => candidate.id);
+            discoveredCount = discoveredRuns.length;
         }
         const claimRequestNonceDigest = params.claimRequest
             ? deriveClaimRequestNonceDigest({
@@ -1019,6 +1035,7 @@ export async function claimAutomationRun(params: {
         await acquireWorkflowPublicationLocksInTx(tx, {
             accountId: params.accountId,
             runIds: candidateRunIds,
+            ...(discoveredRuns?.length ? { preloadedRuns: discoveredRuns } : {}),
             includeWatchers: "if_schedule_cause",
             includeFollowDestinations: false,
             includeManagedWakes: false,
@@ -1424,9 +1441,8 @@ export async function claimAutomationRun(params: {
                 });
                 discoverySkip += nextDiscovered.length;
                 mayHaveMoreCandidates = nextDiscovered.length === CLAIM_CANDIDATE_PAGE_SIZE;
-                const nextIds = nextDiscovered
-                    .map((candidate) => candidate.id)
-                    .filter((id) => !seenCandidateIds.has(id));
+                const nextDiscoveredRows = nextDiscovered.filter((candidate) => !seenCandidateIds.has(candidate.id));
+                const nextIds = nextDiscoveredRows.map((candidate) => candidate.id);
                 for (const id of nextIds) seenCandidateIds.add(id);
                 if (nextIds.length === 0) {
                     candidates = [];
@@ -1435,6 +1451,7 @@ export async function claimAutomationRun(params: {
                 await acquireWorkflowPublicationLocksInTx(tx, {
                     accountId: params.accountId,
                     runIds: nextIds,
+                    preloadedRuns: nextDiscoveredRows,
                     includeWatchers: "if_schedule_cause",
                     includeFollowDestinations: false,
                     includeManagedWakes: false,

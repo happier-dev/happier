@@ -64,6 +64,8 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
     prepareWorkflowReplyHandoff?: boolean;
     transitionCause?: Parameters<typeof emitAutomationRunTransition>[0]["transitionCause"];
     prefetchedRun?: AutomationRunItem | null;
+    /** Known Automation concurrency cap from the caller's read; null proves no rule-cap wake can match. */
+    automationMaxConcurrentRuns?: number | null;
 }>): Promise<AutomationRunItem | null> {
     let run: AutomationRunItem | null;
     if (params.prefetchedRun !== undefined) {
@@ -166,7 +168,7 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
     if (previousState === null) throw new Error('Automation Run state is unavailable');
     // A prior pause request still had Workflow custody even when this terminal
     // write also settled it.
-    if (occupiesAutomationRuleSlot(params.previousState, 'pending')) {
+    if (occupiesAutomationRuleSlot(params.previousState, 'pending') && params.automationMaxConcurrentRuns !== null) {
         await publishQueuedAutomationRuleMachineWakesInTx(params.tx, { accountId: params.accountId, automationId: run.automationId, cursor });
     }
     afterTx(params.tx, () => {

@@ -195,7 +195,11 @@ async function validateAudienceInTx(tx: Tx, actorAccountId: string, audience: re
 /** One reader census, with a result for every input (including old/new versions of the same Source).
  * It equals read admission: active Accounts, non-guest Team members, members of granted Groups only.
  * Change notices and E2EE recipient wraps both consume it, so neither reaches someone reads refuse. */
-export async function resolveProjectSourceAudienceScopesInTx(tx: Tx, sources: readonly ProjectSourceV1[]) {
+export async function resolveProjectSourceAudienceScopesInTx(
+    tx: Tx,
+    sources: readonly ProjectSourceV1[],
+    options?: Readonly<{ knownActiveAccountIds?: readonly string[] }>,
+) {
     const accountIds = new Set<string>();
     const teamIds = new Set<string>();
     const groups = new Map<string, Extract<ProjectSourceGrantV1['principal'], { kind: 'group' }>>();
@@ -230,8 +234,14 @@ export async function resolveProjectSourceAudienceScopesInTx(tx: Tx, sources: re
             groupAccounts.set(key, accounts);
         }
     }
-    const activeAccountIds: string[] = [];
-    for (const ids of portableQueryChunks({ values: [...accountIds], bindingsPerValue: 1, fixedBindings: 2 /* status, offset */ })) {
+    const knownActive = options?.knownActiveAccountIds?.length ? new Set(options.knownActiveAccountIds) : undefined;
+    const unverifiedAccountIds = knownActive
+        ? [...accountIds].filter(id => !knownActive.has(id))
+        : [...accountIds];
+    const activeAccountIds: string[] = knownActive
+        ? [...accountIds].filter(id => knownActive.has(id))
+        : [];
+    for (const ids of portableQueryChunks({ values: unverifiedAccountIds, bindingsPerValue: 1, fixedBindings: 2 /* status, offset */ })) {
         const active = await tx.account.findMany({ where: { id: { in: [...ids] }, status: 'active' }, select: { id: true } });
         activeAccountIds.push(...active.map(account => account.id));
     }
@@ -253,13 +263,21 @@ export async function resolveProjectSourceAudienceScopesInTx(tx: Tx, sources: re
     });
 }
 
-export async function resolveProjectSourceAudiencesInTx(tx: Tx, sources: readonly ProjectSourceV1[]): Promise<string[][]> {
-    return (await resolveProjectSourceAudienceScopesInTx(tx, sources)).map(readers => readers.map(reader => reader.accountId));
+export async function resolveProjectSourceAudiencesInTx(
+    tx: Tx,
+    sources: readonly ProjectSourceV1[],
+    options?: Readonly<{ knownActiveAccountIds?: readonly string[] }>,
+): Promise<string[][]> {
+    return (await resolveProjectSourceAudienceScopesInTx(tx, sources, options)).map(readers => readers.map(reader => reader.accountId));
 }
 
 /** Source ownership and explicit grants share one current audience census for Source-owned records. */
-export async function resolveProjectSourceAudienceInTx(tx: Tx, sources: readonly ProjectSourceV1[]): Promise<string[]> {
-    return [...new Set((await resolveProjectSourceAudiencesInTx(tx, sources)).flat())];
+export async function resolveProjectSourceAudienceInTx(
+    tx: Tx,
+    sources: readonly ProjectSourceV1[],
+    options?: Readonly<{ knownActiveAccountIds?: readonly string[] }>,
+): Promise<string[]> {
+    return [...new Set((await resolveProjectSourceAudiencesInTx(tx, sources, options)).flat())];
 }
 
 /** Content-free AccountChange invalidation reuses the existing commit-boundary publisher. */

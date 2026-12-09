@@ -19,7 +19,7 @@ import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesIn
 import { deploymentInProgressStates } from './deploymentAcceptedExecution';
 import { readLatestDeploymentTeardownInTx, hasCurrentDeploymentTeardownProofInTx } from './deploymentTeardownProof';
 import { acquireArtifactPublicationLocksInTx } from '@/app/artifacts/artifactAccessService';
-import { readArtifactAudienceForPublicationInTx } from '@/app/artifacts/artifactGrantStorageAdapter';
+import { readArtifactAudiencesForPublicationInTx } from '@/app/artifacts/artifactGrantStorageAdapter';
 import { isDeploymentTargetLinkCustodyGrant, readReceiptLinkGranteesInTx } from '@/app/artifacts/artifactSourceReaders';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { markAccountsChanged } from '@/app/changes/markAccountChanged';
@@ -248,10 +248,9 @@ export async function migrateTargetLinkArtifactGrantsInTx(
     // plus any enclosing deployment/telemetry publication audiences BEFORE acquiring either
     // Artifact lock, so call 1 locks the full sorted Account cohort once (Account -> Artifact
     // order) and call 2 hits the held-cohort fast path even when toArtifactId < fromArtifactId.
-    const [fromAudience, toAudience] = await Promise.all([
-        readArtifactAudienceForPublicationInTx(tx, input.fromArtifactId),
-        readArtifactAudienceForPublicationInTx(tx, input.toArtifactId),
-    ]);
+    const audiences = await readArtifactAudiencesForPublicationInTx(tx, [input.fromArtifactId, input.toArtifactId]);
+    const fromAudience = audiences.get(input.fromArtifactId) ?? { accountIds: [] };
+    const toAudience = audiences.get(input.toArtifactId) ?? { accountIds: [] };
     const lockAccountIds = [...new Set([
         input.actorAccountId,
         ...fromAudience.accountIds,
@@ -326,16 +325,39 @@ export async function linkDeploymentTargetInTx(tx: Tx, actorAccountId: string, i
     const loaded = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
     if (!loaded.ok) return loaded;
     if (loaded.row.deletedAt || !loaded.admission.canManage) return deploymentFailure('deployment_access_denied');
-    const activeLinks = await tx.deploymentTargetLink.findMany({
-        where: { environmentId: loaded.row.id, deletedAt: null, detachedAt: null },
+    const needsUnlinkedRuntimePredecessor = input.role === 'runtime' && !input.replacesLinkId;
+    const loadedLinks = await tx.deploymentTargetLink.findMany({
+        where: needsUnlinkedRuntimePredecessor
+            ? { environmentId: loaded.row.id }
+            : { environmentId: loaded.row.id, deletedAt: null, detachedAt: null },
         include: { machines: { orderBy: { position: 'asc' } } },
     });
+    const activeLinks = needsUnlinkedRuntimePredecessor
+        ? loadedLinks.filter(row => row.deletedAt === null && row.detachedAt === null)
+        : loadedLinks;
+    const unlinkedRuntimePredecessor = needsUnlinkedRuntimePredecessor
+        ? (() => {
+            const runtimePredecessorIds = new Set(
+                loadedLinks
+                    .filter(row => row.role === 'runtime' && row.predecessorTargetLinkId !== null)
+                    .map(row => row.predecessorTargetLinkId!),
+            );
+            const head = loadedLinks
+                .filter(row => row.role === 'runtime' && (row.deletedAt !== null || row.detachedAt !== null) && !runtimePredecessorIds.has(row.id))
+                .sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime()
+                    || (left.id < right.id ? 1 : left.id > right.id ? -1 : 0))[0];
+            return head ? { id: head.id, contentArtifactId: head.contentArtifactId } : null;
+        })()
+        : undefined;
     const denied = loaded.row.controllerMachineId ? await admitDeploymentDefinitionMachinesInTx(tx, actorAccountId, loaded.admission.owner, [
         ...projectDeploymentDefinitionMachines(loaded.row, activeLinks),
         ...input.machines, ...(input.machineId ? [{ machineId: input.machineId, installationId: input.installationId }] : []),
     ]) : null;
     if (denied) return denied;
-    return linkDeploymentTargetForAdmittedEnvironmentInTx(tx, actorAccountId, input, loaded, authentication, { activeLinks });
+    return linkDeploymentTargetForAdmittedEnvironmentInTx(tx, actorAccountId, input, loaded, authentication, {
+        activeLinks,
+        ...(needsUnlinkedRuntimePredecessor ? { unlinkedRuntimePredecessor } : {}),
+    });
 }
 
 /** Trusted write continuation: the public writer (or coupled create) already admitted Source and requester placement. */
@@ -344,6 +366,7 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
     preparation?: Readonly<{
         creatingEnvironment?: true;
         activeLinks?: readonly Prisma.DeploymentTargetLinkGetPayload<{ include: { machines: true } }>[];
+        unlinkedRuntimePredecessor?: Readonly<{ id: string; contentArtifactId: string }> | null;
     }>,
 ) {
     const plugin = input.source?.kind === 'plugin' ? input.source : null;
@@ -432,18 +455,20 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
         }
     } else if (input.drainedDeploymentId !== undefined) return deploymentFailure('deployment_conflict');
     const unlinkedPredecessor = input.role === 'runtime' && previous === null && !preparation?.creatingEnvironment
-        ? await tx.deploymentTargetLink.findFirst({
-            where: {
-                environmentId: input.environmentId,
-                role: 'runtime',
-                OR: [{ deletedAt: { not: null } }, { detachedAt: { not: null } }],
-                // Restrict to true runtime chain heads so retiring an older superseded
-                // predecessor after Move + Unlink never eclipses the latest head.
-                successorTargetLinks: { none: { role: 'runtime' } },
-            },
-            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-            select: { id: true, contentArtifactId: true },
-        })
+        ? preparation && 'unlinkedRuntimePredecessor' in preparation
+            ? preparation.unlinkedRuntimePredecessor ?? null
+            : await tx.deploymentTargetLink.findFirst({
+                where: {
+                    environmentId: input.environmentId,
+                    role: 'runtime',
+                    OR: [{ deletedAt: { not: null } }, { detachedAt: { not: null } }],
+                    // Restrict to true runtime chain heads so retiring an older superseded
+                    // predecessor after Move + Unlink never eclipses the latest head.
+                    successorTargetLinks: { none: { role: 'runtime' } },
+                },
+                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                select: { id: true, contentArtifactId: true },
+            })
         : null;
     const predecessorForLineage = previous ?? unlinkedPredecessor;
     const content = 'hostedProvider' in input
@@ -470,7 +495,7 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
     const willPublishTelemetry = !preparation?.creatingEnvironment
         && input.role === 'runtime' && Boolean(loaded.row.telemetryMachineId) && loaded.row.telemetryPendingTokenHash !== null;
     const sourcePublicationAccountIds = !preparation?.creatingEnvironment
-        ? await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source])
+        ? await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source], { knownActiveAccountIds: [actorAccountId] })
         : undefined;
     const telemetryAudiences = willPublishTelemetry
         ? await readDeploymentTelemetryMachineAudiencesInTx(tx, [loaded.row.telemetryMachineId])

@@ -7199,6 +7199,7 @@ export async function runAutomationNow(params: {
             accountId: params.accountId,
             now,
             cause: { kind: "manual", invokedAt: now.getTime() },
+            accountFence,
             ...(idempotencyKey ? { manualIdempotencyKey: idempotencyKey } : {}),
             ...(presetPoolSelections ? { presetPoolSelections } : {}),
             ...(params.recipeFeaturePolicy ? { recipeFeaturePolicy: params.recipeFeaturePolicy } : {}),

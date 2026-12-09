@@ -142,7 +142,7 @@ export async function requestCancelDeploymentInTx(tx: Tx, actorAccountId: string
     const current = { ...row, state: 'outcome_unknown', revision: row.revision + 1, cancelRequestedAt: now };
     // Wake the existing pending/controller readers. Protected member evidence,
     // membership and the last uniform receipt stay untouched.
-    const accountIds = await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source]);
+    const accountIds = await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source], { knownActiveAccountIds: [actorAccountId] });
     await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision, undefined, false, accountIds);
     await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, current.revision, current.id,
         !isDeepStrictEqual(projectDeploymentReceiptActivityV1(previousState),
@@ -289,7 +289,25 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
         return deploymentFailure('deployment_conflict');
     }
     // Promotion checks the same key for source provenance under the destination lock.
-    const repeated = admitted ? admitted.repeatedReceipt : await readDeploymentReceiptByRequestKeyInTx(tx, input.environmentId, requestKey);
+    // Otherwise read exact repeat-key and in-progress receipt probes in one index-backed statement.
+    const inProgressStates = deploymentInProgressStates();
+    let repeated: Receipt | null;
+    let prefetchedBusy: { id: string } | null | undefined;
+    if (admitted) {
+        repeated = admitted.repeatedReceipt;
+    } else {
+        const existingReceipts = await tx.deployment.findMany({
+            where: {
+                environmentId: input.environmentId,
+                OR: [
+                    { requestKey },
+                    { state: { in: inProgressStates } },
+                ],
+            },
+        });
+        repeated = existingReceipts.find(row => row.requestKey === requestKey) ?? null;
+        prefetchedBusy = existingReceipts.find(row => inProgressStates.includes(row.state as (typeof inProgressStates)[number])) ?? null;
+    }
     if (repeated) {
         // Artifact identity pins the prepared intent. Its head versions may have
         // advanced through this same receipt's signed stage writer.
@@ -323,7 +341,9 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     }) : null;
     if (accepted && !accepted.ok) return accepted;
     if (accepted && requiresBuilder && !buildMachineId) return deploymentFailure('deployment_access_denied');
-    const busy = await tx.deployment.findFirst({ where: { environmentId: input.environmentId, state: { in: deploymentInProgressStates() } }, select: { id: true } });
+    const busy = prefetchedBusy !== undefined
+        ? prefetchedBusy
+        : await tx.deployment.findFirst({ where: { environmentId: input.environmentId, state: { in: inProgressStates } }, select: { id: true } });
     const pendingInput = operation === 'deploy' && 'whenBusy' in input && input.whenBusy === 'supersede' ? input : undefined;
     if (busy && !pendingInput) return { ok: false as const, error: 'deployment_in_progress' as const, deploymentId: busy.id,
         href: `/deployments/environments/${encodeURIComponent(input.environmentId)}/deployments/${encodeURIComponent(busy.id)}` };
@@ -405,7 +425,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
         if ('skipped' in pending) return receiptResult(pending.skipped, loaded.row.revision);
         takePending = pending.take;
     }
-    const accountIds = await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source]);
+    const accountIds = await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source], { knownActiveAccountIds: [actorAccountId] });
     let environmentRevision = loaded.row.revision;
     if (operation === 'promote') {
         if (!('destinationContent' in input)) return deploymentFailure('deployment_invalid');

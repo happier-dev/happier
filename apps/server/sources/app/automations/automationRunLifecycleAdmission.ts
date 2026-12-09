@@ -252,7 +252,22 @@ async function admitWorkflowRunLifecycleWatchersTx(
     const custodySources = loadedSources.filter(source => source.workflowCustodyState !== null);
     if (custodySources.length === 0) return;
 
-    const nonCancelledIds = custodySources.filter(source => source.state !== "cancelled").map(source => source.id);
+    const decodedByTriggerId = new Map<string, AutomationRunLifecycleTrigger>();
+    const sourcesNeedingAttention = new Set<string>();
+    for (const source of custodySources) {
+        if (source.state === "cancelled") continue;
+        for (const row of watchersByRunId.get(source.id) ?? []) {
+            let definition = decodedByTriggerId.get(row.id);
+            if (!definition) {
+                definition = decodeAutomationRunLifecycleConfiguration(row);
+                decodedByTriggerId.set(row.id, definition);
+            }
+            if (definition.condition !== "terminal") {
+                sourcesNeedingAttention.add(source.id);
+            }
+        }
+    }
+    const nonCancelledIds = [...sourcesNeedingAttention];
     const attentionRunIds = nonCancelledIds.length > 0
         ? await readWorkflowRunInvocationAttentionInTx(tx, nonCancelledIds)
         : new Set<string>();
@@ -299,7 +314,7 @@ async function admitWorkflowRunLifecycleWatchersTx(
             const accountId = row.automation.accountId;
             if (!readableAccounts.has(accountId)) continue;
             if (originTriggerIds.has(row.id)) continue;
-            const definition = decodeAutomationRunLifecycleConfiguration(row);
+            const definition = decodedByTriggerId.get(row.id) ?? decodeAutomationRunLifecycleConfiguration(row);
             const attention = invocationAttention || workflowRunFailureUnseen(source, accountId);
             if (definition.condition === "terminal" ? !terminal : !attention) continue;
             if (createCanonicalJsonSigningInput(definition.source) !== canonicalSource) continue;
