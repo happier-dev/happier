@@ -19,7 +19,8 @@ import { captureDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/pro
 import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { computeEnvironmentSecretLaunchAdmissionDigestV1, EnvironmentSecretLaunchAdmissionBodyV1Schema, EnvironmentSecretLaunchAdmissionResultV1Schema, type EnvironmentSecretLaunchAdmissionBodyV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
-import { machineSecretGrantSubjectKey, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { encodeEnvironmentMachineSecretGrantEnvelope, machineSecretGrantSubjectKey,
+    type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { db } from '@/storage/db';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
@@ -89,6 +90,9 @@ import * as neonEntry from '../../../../../packages/plugins/deployment-neon/src/
 
 describe('private installed Environment secret launch transport', () => {
     const serverId = `srv_${'c'.repeat(32)}`;
+    const storedSeal = (accountId: string, ciphertext: string) => encodeEnvironmentMachineSecretGrantEnvelope({
+        issuer: { homeId: serverId, accountId }, ciphertext,
+    });
     let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
     beforeAll(async () => {
         harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-secret-launch-',
@@ -207,7 +211,7 @@ describe('private installed Environment secret launch transport', () => {
         }
         const { resourceId, resourceRevision } = await createCredential();
         const grant: MachineSecretGrantV1 = { v: 1, kind: 'secret', environmentId: environment.environmentId,
-            machineId, installationId, resourceId, resourceRevision, sealedContent: 'launch-trims-installed-ciphertext' };
+            machineId, installationId, resourceId, resourceRevision, sealedContent: storedSeal(owner.id, 'launch-trims-installed-ciphertext') };
         const secretSource = { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision };
         const boundDefinition = DeploymentEnvironmentContentV1Schema.parse({ ...content, bindings: [roleService
             ? { purpose: 'dataRole', service: roleService, role: 'readOnlyPassword', source: secretSource }
@@ -584,7 +588,8 @@ describe('private installed Environment secret launch transport', () => {
         const runtime = await db.deploymentEnvironment.update({ where: { id: f.payload.environmentId },
             data: { dataEditorMode: 'managers' } });
         const grant = { ...f.grant, machineId: f.controller.machineId, installationId: f.controller.installationId };
-        await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: runtime.id, grants: [grant] }));
+        await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: runtime.id,
+            issuer: { homeId: serverId, accountId: f.owner.id }, grants: [grant] }));
         const action = { pluginId: 'acme.daemon-runtime', localId: 'query-read' };
         const dataContent = await f.artifact('deployment-target-link.v1');
         const data = await inTx(tx => linkDeploymentTargetInTx(tx, f.owner.id, { serverId,
@@ -734,7 +739,8 @@ describe('private installed Environment secret launch transport', () => {
                     targetLinkId: link.id, role: 'readOnlyPassword', source: { kind: 'secret',
                         ref: formatSharedSavedSecretRefV1(f.resourceId), resourceRevision: f.resourceRevision } }] });
                 const definitionContent = await f.artifact('deployment-environment.v1', definition);
-                const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: row.id,
+                const grant = await sealMachineSecretGrant({ issuer: { homeId: serverId, accountId: f.owner.id },
+                    subject: { v: 1, kind: 'secret', environmentId: row.id,
                     machineId: f.controller.machineId, installationId: installation.installationId,
                     resourceId: f.resourceId, resourceRevision: f.resourceRevision }, installationXWingPublicKey,
                     content: { kind: 'secret', value: managedQueryRolePassword } });
@@ -868,7 +874,8 @@ describe('private installed Environment secret launch transport', () => {
                         ref: formatSharedSavedSecretRefV1(fixture.resourceId), resourceRevision: fixture.resourceRevision },
                 }] });
                 const content = await fixture.artifact('deployment-environment.v1', definition);
-                const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId, machineId, installationId,
+                const grant = await sealMachineSecretGrant({ issuer: { homeId: serverId, accountId: fixture.owner.id },
+                    subject: { v: 1, kind: 'secret', environmentId, machineId, installationId,
                     resourceId: fixture.resourceId, resourceRevision: fixture.resourceRevision },
                     installationXWingPublicKey: await xWingPublicKeyFromSeed(await readOrCreateInstallationXWingSeed(installedIdentity)),
                     content: { kind: 'secret', value: managedQueryRolePassword } });
@@ -946,7 +953,7 @@ describe('private installed Environment secret launch transport', () => {
             service: 'postgres', role: 'readOnlyPassword', source: { kind: 'secret',
                 ref: formatSharedSavedSecretRefV1(f.resourceId), resourceRevision: f.resourceRevision } }] });
         const otherContent = await f.artifact('deployment-environment.v1', otherDefinition);
-        const otherGrant = { ...f.grant, environmentId: other.environmentId, sealedContent: 'other-environment-installed-ciphertext' };
+        const otherGrant = { ...f.grant, environmentId: other.environmentId, sealedContent: storedSeal(f.owner.id, 'other-environment-installed-ciphertext') };
         expect(await inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, f.owner.id, { serverId,
             environmentId: other.environmentId, expectedRevision: otherTarget.revision, ...otherContent, grants: [otherGrant],
             referencedSavedSecretRevisions: captureDeploymentBindingSavedSecretRevisionsV1(otherDefinition.bindings) }))).toMatchObject({ ok: true });
@@ -1684,7 +1691,7 @@ describe('private installed Environment secret launch transport', () => {
     it.each(['plain', 'e2ee'] as const)('removes an own-server data role from %s custody and preserves the other exact grants', async mode => {
         const kept = await admittedTeamDelivery(mode, false, 'db');
         const removed = await kept.createCredential();
-        const grants = [kept.grant, { ...kept.grant, ...removed, sealedContent: 'removed-write-ciphertext' }];
+        const grants = [kept.grant, { ...kept.grant, ...removed, sealedContent: storedSeal(kept.owner.id, 'removed-write-ciphertext') }];
         const readRole = { purpose: 'dataRole' as const, service: 'db', role: 'readOnlyPassword' as const,
             source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1(kept.resourceId), resourceRevision: kept.resourceRevision } };
         const writeRole = { ...readRole, role: 'write' as const,
@@ -1776,7 +1783,7 @@ describe('private installed Environment secret launch transport', () => {
             expect(prepared.body).not.toContain('launch-trims-private-sentinel');
         });
         const grant: MachineSecretGrantV1 = { ...f.grant, resourceRevision: withdrawn.value.revision,
-            sealedContent: 'owner-linked-without-team-resource-share' };
+            sealedContent: storedSeal(f.owner.id, 'owner-linked-without-team-resource-share') };
         const definition = DeploymentEnvironmentContentV1Schema.parse({ ...f.content, bindings: [{ purpose: 'variable',
             phase: 'runtime', name: 'OWNER_TOKEN', grantRef: crypto.randomUUID(), source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(f.resourceId),
                 resourceRevision: withdrawn.value.revision } }] });
@@ -1842,7 +1849,8 @@ describe('private installed Environment secret launch transport', () => {
         if (!resource.ok) throw new Error(resource.error);
         const bind = async (revision: number) => {
             const row = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.payload.environmentId } });
-            const grant: MachineSecretGrantV1 = { ...f.grant, resourceId, resourceRevision: revision, sealedContent: 'foreign-owner-consented-seal' };
+            const grant: MachineSecretGrantV1 = { ...f.grant, resourceId, resourceRevision: revision,
+                sealedContent: storedSeal(f.owner.id, 'foreign-owner-consented-seal') };
             const candidate = await f.artifact('deployment-environment.v1', { ...f.content, bindings: [
                 { purpose: 'variable', phase: 'runtime', name: 'OWNER_TOKEN', grantRef: crypto.randomUUID(), source: { kind: 'secret',
                     ref: formatSharedSavedSecretRefV1(f.resourceId), resourceRevision: f.resourceRevision } },
@@ -2082,7 +2090,7 @@ describe('private installed Environment secret launch transport', () => {
             installationXWingPublicKey: await xWingPublicKeyFor(controllerKeys.secretKey) } });
         const grant = { v: 1 as const, kind: 'connectorToken' as const, machineId, installationId,
             provider, connectorId: 'admitted-connector',
-            sealedContent: 'installed-ciphertext-without-token' };
+            sealedContent: storedSeal(owner.id, 'installed-ciphertext-without-token') };
         const { sealedContent: _sealed, ...subject } = grant;
         const common = { serverId, hostMachineId: machineId, hostInstallationId: installationId, subject };
         const signed = (body: typeof common & ({ operation: 'read' | 'remove' } | { operation: 'set'; grant: typeof grant }), signingKeys = keys) => ({ ...body,
@@ -2094,6 +2102,12 @@ describe('private installed Environment secret launch transport', () => {
             const send = (payload: object, accountId = owner.id) => app.inject({ method: 'POST', url,
                 headers: { 'x-test-user-id': accountId }, payload });
             const controller = { ...common, hostMachineId: controllerMachineId, hostInstallationId: controllerInstallationId };
+            for (const issuer of [{ homeId: 'foreign-home', accountId: owner.id }, { homeId: serverId, accountId: stranger.id }]) {
+                const foreign = { ...grant, sealedContent: encodeEnvironmentMachineSecretGrantEnvelope({ issuer, ciphertext: 'foreign-box' }) };
+                const refused = await send(signed({ ...controller, operation: 'set', grant: foreign }, controllerKeys));
+                expect(refused.json()).toMatchObject({ ok: false, error: 'secret_missing' });
+            }
+            expect(await db.machineSecretGrant.count({ where: { machineId } })).toBe(0);
             let response = await send(signed({ ...controller, operation: 'set', grant }, controllerKeys));
             expect(response.statusCode, response.body).toBe(200);
             expect(response.json()).toEqual({ ok: true, grant });
@@ -2108,7 +2122,7 @@ describe('private installed Environment secret launch transport', () => {
                 expect((await send(signed({ ...common, operation: 'read' }))).json()).toEqual({ ok: true, grant });
                 expect(writes).toEqual([]);
             } finally { stop(); }
-            const rotated = { ...grant, sealedContent: 'replacement-installed-ciphertext' };
+            const rotated = { ...grant, sealedContent: storedSeal(owner.id, 'replacement-installed-ciphertext') };
             expect((await send(signed({ ...controller, operation: 'set', grant: rotated }, controllerKeys))).json())
                 .toEqual({ ok: true, grant: rotated });
             expect((await send(signed({ ...common, operation: 'read' }))).json()).toEqual({ ok: true, grant: rotated });
@@ -2225,7 +2239,7 @@ describe('private installed Environment secret launch transport', () => {
             installationXWingPublicKey: await xWingPublicKeyFor(controllerKeys.secretKey) } });
         const grant = { v: 1 as const, kind: 'connectorToken' as const, machineId, installationId,
             provider: { kind: 'builtin' as const, id: 'tailscale' }, connectorId: 'admitted-shared-connector',
-            sealedContent: 'sealed-requester-connector-token' };
+            sealedContent: storedSeal(manager.id, 'sealed-requester-connector-token') };
         const { sealedContent: _sealed, ...subject } = grant;
         const common = { serverId, hostMachineId: machineId, hostInstallationId: installationId, subject };
         const signed = (body: typeof common & ({ operation: 'read' | 'remove' } | { operation: 'set'; grant: typeof grant }),
@@ -2388,9 +2402,10 @@ describe('private installed Environment secret launch transport', () => {
         }));
         if (!resource.ok) throw new Error(resource.error);
         const grant: MachineSecretGrantV1 = { v: 1, kind: 'secret', environmentId: environment.environmentId,
-            machineId, installationId, resourceId, resourceRevision: resource.value.revision, sealedContent: 'only-the-installed-box-ciphertext' };
+            machineId, installationId, resourceId, resourceRevision: resource.value.revision,
+            sealedContent: storedSeal(owner.id, 'only-the-installed-box-ciphertext') };
         const builderGrant: MachineSecretGrantV1 = { ...grant, machineId: builderMachineId, installationId: builderInstallationId,
-            sealedContent: 'only-the-build-installed-box-ciphertext' };
+            sealedContent: storedSeal(owner.id, 'only-the-build-installed-box-ciphertext') };
         const bindingSource = { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: resource.value.revision };
         const boundContent = await artifact('deployment-environment.v1', DeploymentEnvironmentContentV1Schema.parse({ ...emptyContent,
             bindings: [{ purpose: 'variable', phase: 'runtime', name: 'RUNTIME_TOKEN', grantRef: crypto.randomUUID(), source: bindingSource },
@@ -2499,7 +2514,7 @@ describe('private installed Environment secret launch transport', () => {
             const acceptedRows = await db.machineSecretGrant.findMany({ where: { environmentId: environment.environmentId },
                 orderBy: { subjectKey: 'asc' } });
             const futureBuilderGrant: MachineSecretGrantV1 = { ...builderGrant, machineId: futureBuilderMachineId,
-                installationId: futureBuilderInstallationId, sealedContent: 'future-build-installation-ciphertext' };
+                installationId: futureBuilderInstallationId, sealedContent: storedSeal(owner.id, 'future-build-installation-ciphertext') };
             const placement = { serverId, environmentId: environment.environmentId, expectedRevision: receipt.revision,
                 ...environmentContent, patch: { buildMachineId: futureBuilderMachineId },
                 preparedBindings: { grants: [grant, futureBuilderGrant], referencedSavedSecretRevisions: [{ resourceId, revision: resource.value.revision,

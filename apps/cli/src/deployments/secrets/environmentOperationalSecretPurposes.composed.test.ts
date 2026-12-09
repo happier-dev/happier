@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { expect, it } from 'vitest';
 import nacl from 'tweetnacl';
 import { existsSync, writeFileSync, unlinkSync } from 'node:fs';
@@ -33,7 +34,7 @@ it.each(['plain', 'e2ee'] as const)('seals Domain credentials only to captured d
             ...(encryptionMode === 'e2ee' ? { resourceDataKey } : {}) }] });
     const input = { environmentId: 'environment', bindings: [binding], previousBindings: [], runtimeInstallations: [],
         existingGrants: [], materializer, assertCurrent: async () => {} };
-    const prepared = await prepareEnvironmentSecretBindings({ ...input,
+    const prepared = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, ...input,
         domainDestinations: { status: 'complete', domains: [{ domainId: 'domain', installations: [installation] }] } });
     expect(prepared.requiredSecretUses).toEqual([{ resourceId: metadata.resourceId, resourceRevision: 1,
         machineId: installation.machineId, installationId: installation.installationId }]);
@@ -44,9 +45,9 @@ it.each(['plain', 'e2ee'] as const)('seals Domain credentials only to captured d
     opened.dispose();
     await expect(prepareEnvironmentSecretBindingsForLaunch({ ...launchInput, use: { ...binding, role: 'certificateChain' } }))
         .rejects.toMatchObject({ data: { code: 'secret_missing' } });
-    await expect(prepareEnvironmentSecretBindings({ ...input, domainDestinations: { status: 'incomplete', domains: [] } }))
+    await expect(prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, ...input, domainDestinations: { status: 'incomplete', domains: [] } }))
         .rejects.toMatchObject({ data: { code: 'secret_missing' } });
-    await expect(prepareEnvironmentSecretBindings({ ...input, domainDestinations: { status: 'complete', domains: [] } }))
+    await expect(prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, ...input, domainDestinations: { status: 'complete', domains: [] } }))
         .rejects.toMatchObject({ data: { code: 'secret_missing' } });
 });
 
@@ -74,7 +75,7 @@ it('opens only the admitted E2EE operational slot within the current native oper
     let current = true;
     const assertCurrent = async () => { if (!current) throw Object.assign(new Error('secret_missing'), { code: 'secret_missing' }); };
     const unrelatedBuilder = { ...installation, machineId: 'unrelated-builder', installationId: 'unrelated-installation' };
-    const prepared = await prepareEnvironmentSecretBindings({ environmentId: 'environment', bindings, previousBindings: [],
+    const prepared = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, environmentId: 'environment', bindings, previousBindings: [],
         runtimeInstallations: [installation], buildInstallation: unrelatedBuilder, existingGrants: [], materializer, assertCurrent,
         domainDestinations: { status: 'complete', domains: [{ domainId: 'domain', installations: [installation] }] },
         operationalDestinations: bindings.filter(binding => binding.purpose === 'dataRole').map(binding => ({ binding, installations: [installation] })) });
@@ -84,7 +85,7 @@ it('opens only the admitted E2EE operational slot within the current native oper
         machineId: installation.machineId, installationId: installation.installationId,
     }]);
     expect(JSON.stringify(prepared)).not.toContain(secret);
-    const retained = await prepareEnvironmentSecretBindings({ environmentId: 'environment', bindings, previousBindings: bindings,
+    const retained = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, environmentId: 'environment', bindings, previousBindings: bindings,
         runtimeInstallations: [installation], buildInstallation: unrelatedBuilder, existingGrants: prepared.grants, assertCurrent,
         domainDestinations: { status: 'complete', domains: [{ domainId: 'domain', installations: [installation] }] },
         operationalDestinations: bindings.filter(binding => binding.purpose === 'dataRole').map(binding => ({ binding, installations: [installation] })) });

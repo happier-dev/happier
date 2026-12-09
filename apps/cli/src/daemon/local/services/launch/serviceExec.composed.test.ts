@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { EventEmitter, once } from 'node:events';
 import { createHash } from 'node:crypto';
@@ -297,7 +298,7 @@ describe('admitted finite Compose command', () => {
             const uses = roles.map((role): Extract<EnvironmentSecretBindingV1, { purpose: 'backupDestination' }> => ({
                 purpose: 'backupDestination', configKey: 'destination', role, source: { kind: 'secret',
                     ref: formatSharedSavedSecretRefV1(role), resourceRevision: 1 } }));
-            const grants = await Promise.all(uses.map(async (_use, index) => sealMachineSecretGrant({
+            const grants = await Promise.all(uses.map(async (_use, index) => sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer,
                 subject: { v: 1, kind: 'secret', environmentId: source.environmentId, machineId: source.machineId,
                     installationId: source.installationId, resourceId: roles[index], resourceRevision: 1 },
                 installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey,

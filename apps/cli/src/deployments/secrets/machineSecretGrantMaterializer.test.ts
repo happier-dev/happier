@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { randomBytes } from 'node:crypto';
 import nacl from 'tweetnacl';
 import type { EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { machineSecretGrantXWingContextV1, sealMachineSecretGrantBoxV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { createSavedSecretMaterializerV1, type SavedSecretCatalogResourceInputV1 } from '@/settings/secrets/savedSecretCatalog';
 import { prepareEnvironmentSecretBindings } from './environmentSecretBindingService';
 import { prepareEnvironmentSecretBindingsForLaunch } from './prepareEnvironmentSecretBindingsForLaunch';
@@ -13,6 +15,7 @@ import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretG
 afterEach(() => vi.restoreAllMocks());
 
 const seed = new Uint8Array(32).fill(42);
+const issuer = { homeId: 'environment-home', accountId: 'issuing-member' };
 const installation = { machineId: 'runtime', installationId: 'installed', publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey };
 const assertCurrent = async () => {};
 const ref = formatSharedSavedSecretRefV1('credential');
@@ -38,13 +41,44 @@ function materializer(row: SavedSecretCatalogResourceInputV1) {
 }
 
 async function prepare(row: SavedSecretCatalogResourceInputV1, bindings = [binding]) {
-    return prepareEnvironmentSecretBindings({ environmentId: 'environment', bindings, previousBindings: [],
+    return prepareEnvironmentSecretBindings({ issuer, environmentId: 'environment', bindings, previousBindings: [],
         runtimeInstallations: [{ ...installation, xWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey }], existingGrants: [], materializer: materializer(row), assertCurrent });
 }
 
 describe('exact installation grant materialization through Saved Secrets', () => {
+    it('requires a new grant for subject-only seals and replaces one through an unchanged Environment save', async () => {
+        const keys = await machineSecretGrantTestKeys(seed);
+        const subject = { v: 1 as const, kind: 'secret' as const, environmentId: 'environment',
+            machineId: installation.machineId, installationId: installation.installationId, resourceId: 'credential', resourceRevision: 3 };
+        const content = { kind: 'secret', value: 'materializer-sentinel-83bf' };
+        const legacyGrant = { ...subject, sealedContent: await sealMachineSecretGrantBoxV1({
+            plaintext: new TextEncoder().encode(JSON.stringify({ subject, content })),
+            recipientXWingPublicKey: keys.xWingPublicKey, context: machineSecretGrantXWingContextV1(subject),
+            randomBytes: length => new Uint8Array(randomBytes(length)),
+        }) };
+        const launch = { environmentId: subject.environmentId, machineId: installation.machineId,
+            installationId: installation.installationId, installationXWingSeed: keys.xWingSeed, phase: 'runtime' as const,
+            bindings: [binding], assertCurrent };
+        const save = { environmentId: subject.environmentId, bindings: [binding], previousBindings: [binding],
+            runtimeInstallations: [{ ...installation, xWingPublicKey: keys.xWingPublicKey }], existingGrants: [legacyGrant],
+            materializer: materializer(resource('e2ee')), assertCurrent, issuer };
+
+        const oldLaunch = await prepareEnvironmentSecretBindingsForLaunch({ ...launch, grants: [legacyGrant] }).then(prepared => {
+            prepared.dispose();
+            return { opened: true };
+        }, error => error);
+        const { grants } = await prepareEnvironmentSecretBindings(save);
+        expect.soft(oldLaunch).toMatchObject({ data: { code: 'client_required' } });
+        expect(grants).toHaveLength(1);
+        expect(grants[0]).toMatchObject(subject);
+        expect(grants[0]?.sealedContent).not.toEqual(legacyGrant.sealedContent);
+        const prepared = await prepareEnvironmentSecretBindingsForLaunch({ ...launch, grants });
+        expect(prepared.env).toEqual({ PASSWORD: content.value });
+        prepared.dispose();
+    });
+
     it('names unavailable bound secrets without disclosing their references or values', async () => {
-        const emptyGrant = await custody.sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment',
+        const emptyGrant = await custody.sealMachineSecretGrant({ issuer, subject: { v: 1, kind: 'secret', environmentId: 'environment',
             machineId: installation.machineId, installationId: installation.installationId, resourceId: 'credential', resourceRevision: 3 },
             installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey, content: { kind: 'secret', value: '' } });
         for (const grants of [[], [emptyGrant]]) {
@@ -113,7 +147,7 @@ describe('exact installation grant materialization through Saved Secrets', () =>
             { purpose: 'variable', phase: 'runtime', name: 'PUBLIC_REGION', grantRef: '00000000-0000-4000-8000-000000000004',
                 source: { kind: 'value', value: 'eu-west-1' } },
         ];
-        const prepared = await prepareEnvironmentSecretBindings({ environmentId: 'environment', bindings, previousBindings: [],
+        const prepared = await prepareEnvironmentSecretBindings({ issuer, environmentId: 'environment', bindings, previousBindings: [],
             runtimeInstallations: [{ ...installation, xWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey }], existingGrants: [], assertCurrent });
 
         expect(JSON.stringify(prepared.grants)).not.toContain('PUBLIC_ENDPOINT');

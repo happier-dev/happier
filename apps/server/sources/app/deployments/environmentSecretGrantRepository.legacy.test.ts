@@ -23,7 +23,8 @@ describe('retained Machine grant storage', () => {
         expect(grants).toEqual([{ ...subject, sealedContent: row.contentEnvelope }]);
         expect(EnvironmentSecretLaunchAdmissionResultV1Schema.safeParse({ ok: true, grants }).success).toBe(true);
         expect(row).toEqual(snapshot);
-        await expect(syncEnvironmentSecretGrantsInTx(tx, { environmentId: 'environment', grants })).rejects.toMatchObject({ code: 'secret_missing' });
+        await expect(syncEnvironmentSecretGrantsInTx(tx, { environmentId: 'environment',
+            issuer: { homeId: 'home', accountId: 'account' }, grants })).rejects.toMatchObject({ code: 'secret_missing' });
         expect(create).not.toHaveBeenCalled();
         expect(update).not.toHaveBeenCalled();
         expect(remove).not.toHaveBeenCalled();

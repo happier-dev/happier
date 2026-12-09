@@ -21,7 +21,7 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import * as identityStore from '@/daemon/identity/store';
 import { sealMachineSecretGrant } from '@/deployments/secrets/machineSecretGrant';
-import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { machineSecretGrantTestIssuer, machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { createAuthoredAdmittedPluginRuntimeFixture, requireDaemonEntrypoint } from '@/plugins/testkit/admittedRuntime';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
@@ -198,6 +198,7 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
                     source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1(role), resourceRevision: 1 },
                 }));
                 const grants = await Promise.all(roles.map(async role => sealMachineSecretGrant({
+                    issuer: machineSecretGrantTestIssuer,
                     subject: {
                         v: 1,
                         kind: 'secret',
@@ -686,6 +687,7 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
                                 source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1('repositoryPassword'), resourceRevision: 1 },
                             };
                             const backupGrant = await sealMachineSecretGrant({
+                                issuer: machineSecretGrantTestIssuer,
                                 subject: {
                                     v: 1,
                                     kind: 'secret',
@@ -831,6 +833,7 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
                     source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1(role), resourceRevision: 1 },
                 }));
                 const grants = await Promise.all(roles.map(async role => sealMachineSecretGrant({
+                    issuer: machineSecretGrantTestIssuer,
                     subject: {
                         v: 1,
                         kind: 'secret',

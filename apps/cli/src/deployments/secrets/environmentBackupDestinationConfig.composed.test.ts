@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import nacl from 'tweetnacl';
 import { expect, it } from 'vitest';
@@ -35,7 +36,7 @@ it('opens only the selected local or SFTP role group and keeps the SSH identity 
             purpose: 'backupDestination', configKey: 'destination', role: 'sshPrivateKey',
             source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('sshPrivateKey'), resourceRevision: 2 },
         };
-        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment',
+        const grant = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret', environmentId: 'environment',
             machineId: 'runtime', installationId: 'installed', resourceId: 'sshPrivateKey', resourceRevision: 2 },
             installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey, content: { kind: 'secret', value: privateKey } });
         for (const uses of [[request.bindings[0]], [request.bindings[0], sshBinding]]) {
@@ -67,7 +68,7 @@ async function input(baseDir: string) {
         purpose: 'backupDestination', configKey: 'destination', role,
         source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(role), resourceRevision: 2 },
     }));
-    const grants = await Promise.all(uses.map(async (_use, index) => sealMachineSecretGrant({
+    const grants = await Promise.all(uses.map(async (_use, index) => sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer,
         subject: { v: 1, kind: 'secret', environmentId: 'environment', machineId: 'runtime', installationId: 'installed',
             resourceId: roles[index], resourceRevision: 2 },
         installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey,
@@ -238,7 +239,7 @@ it('refuses a NUL-bearing process credential without exposing its value in a spa
     await withTempDir('backup-destination-nul-', async root => {
         const request = await input(root);
         const credential = 'private-nul-prefix\0private-nul-suffix';
-        request.grants[2] = await sealMachineSecretGrant({
+        request.grants[2] = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer,
             subject: { v: 1, kind: 'secret', environmentId: 'environment', machineId: 'runtime', installationId: 'installed',
                 resourceId: 'secretAccessKey', resourceRevision: 2 },
             installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey,

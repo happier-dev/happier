@@ -5,7 +5,7 @@ import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentCreateStorageInputV1Schema,
     encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { DeploymentEnvironmentContentV1Schema, DeploymentTargetLinkContentV1Schema } from '@happier-dev/deployments/contracts/v1';
-import { MachineSecretGrantV1Schema } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { encodeEnvironmentMachineSecretGrantEnvelope, MachineSecretGrantV1Schema } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { db } from '@/storage/db';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { inTx } from '@/storage/inTx';
@@ -96,10 +96,11 @@ describe('Duplicate through the Environment create HTTP/storage boundary', () =>
         await db.deploymentTargetLink.update({ where: { id: target.id }, data: { activeDeploymentId: receipt.id } });
         await db.deploymentEnvironment.update({ where: { id: f.original.environmentId }, data: { runtimeTargetLinkId: target.id } });
         await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: f.original.environmentId,
-            grants: [MachineSecretGrantV1Schema.parse({ v: 1, kind: 'environmentValues', environmentId: f.original.environmentId,
+            issuer: { homeId: serverId, accountId: f.sourceOwner.id }, grants: [MachineSecretGrantV1Schema.parse({ v: 1, kind: 'environmentValues', environmentId: f.original.environmentId,
                 machineId: f.sourceMachine.id, installationId: f.sourceMachine.installationId!,
                 binding: { purpose: 'variable', phase: 'runtime', grantRef: crypto.randomUUID() },
-                sealedContent: privacyKit.encodeBase64(nacl.randomBytes(48)) })] }));
+                sealedContent: encodeEnvironmentMachineSecretGrantEnvelope({ issuer: { homeId: serverId, accountId: f.sourceOwner.id },
+                    ciphertext: privacyKit.encodeBase64(nacl.randomBytes(48)) }) })] }));
         expect(await db.machineSecretGrant.count({ where: { environmentId: f.original.environmentId } })).toBe(1);
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
             const post = (payload: unknown) => app.inject({ method: 'POST', url: '/v1/deployments/environments',

@@ -7,7 +7,7 @@ import { EnvironmentSecretBindingStoredReadV1Schema, environmentSecretBindingIde
 import { selectEnvironmentVariableBindingsForPhaseV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { machineSecretGrantSubjectKey, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { openMachineSecretGrant, type MachineSecretGrantReadContentV1 } from './machineSecretGrant';
+import { openMachineSecretGrant, type MachineSecretGrantContentV1 } from './machineSecretGrant';
 import { configuration } from '@/configuration';
 import { createEnvironmentRegistryConfigForHost } from './environmentRegistryConfig';
 import { createEnvironmentBackupDestinationConfigForHost } from './environmentBackupDestinationConfig';
@@ -121,7 +121,7 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
         selected = [...variables, ...registryUses];
     }
     const grants = new Map(input.grants.map(grant => [machineSecretGrantSubjectKey(grant), grant]));
-    const openedGrants = new Map<string, MachineSecretGrantReadContentV1>();
+    const openedGrants = new Map<string, MachineSecretGrantContentV1>();
     const definitions = new Map<string, Readonly<{ name: string; value: string }>>();
     const referenceAddresses: DeploymentReferenceAddressV1[] = [];
     const refs: { resourceId: string; resourceRevision: number }[] = [];

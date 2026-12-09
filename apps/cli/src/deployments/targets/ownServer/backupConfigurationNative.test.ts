@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { expect, it } from 'vitest';
 import { access, chmod, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -23,7 +24,7 @@ it('runs a repository operation with native custody before any Compose render or
             purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword',
             source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('password'), resourceRevision: 1 },
         };
-        const grants = [await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret',
+        const grants = [await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret',
             environmentId: source.environmentId, machineId: source.machineId, installationId: source.installationId,
             resourceId: 'password', resourceRevision: 1 }, installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey,
             content: { kind: 'secret', value: 'private-repository-password' } })];
@@ -78,7 +79,7 @@ it.each([
             purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword',
             source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('password'), resourceRevision: 1 },
         };
-        const grants = [await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret',
+        const grants = [await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret',
             environmentId: source.environmentId, machineId: source.machineId, installationId: source.installationId,
             resourceId: 'password', resourceRevision: 1 }, installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey,
             content: { kind: 'secret', value: 'private-repository-password' } })];
@@ -169,7 +170,7 @@ it('retains both password captures for an explicit repository re-key and retires
                 purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword',
                 source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: 1 },
             };
-            const grants = [await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret',
+            const grants = [await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret',
                 environmentId: source.environmentId, machineId: source.machineId, installationId: source.installationId,
                 resourceId, resourceRevision: 1 }, installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey,
                 content: { kind: 'secret', value: `private-${resourceId}` } })];

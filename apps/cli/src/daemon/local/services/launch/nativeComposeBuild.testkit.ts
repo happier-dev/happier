@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -216,7 +217,7 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
         const hasRegistry = options?.prebuiltIndex || options?.publication;
         const resources = hasRegistry ? [resource, runtimeResource, registryResource] : [resource, runtimeResource];
         if (hasRegistry) bindings.push(registryUse);
-        const prepared = await prepareEnvironmentSecretBindings({ environmentId: source.environmentId, bindings, previousBindings: [],
+        const prepared = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, environmentId: source.environmentId, bindings, previousBindings: [],
             runtimeInstallations, buildInstallation: { machineId: source.machineId, installationId: source.installationId,
                 publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey, xWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey }, existingGrants: [],
             operationalDestinations: hasRegistry ? [{ binding: registryUse, installations: [{ machineId: source.machineId,

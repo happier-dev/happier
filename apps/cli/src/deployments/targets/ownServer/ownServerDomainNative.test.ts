@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import axios from 'axios';
 import { createHash } from 'node:crypto';
 import { createDeploymentSourceMaterializationPort } from './exactCommitRelease';
@@ -592,7 +593,7 @@ it.each([
             expect(captureNativeSetup).not.toHaveBeenCalled();
             return;
         }
-        const sealed = await sealMachineSecretGrant({ subject: connectorSubject, installationXWingPublicKey: (await machineSecretGrantTestKeys(fixture.receiver.secretKey)).xWingPublicKey,
+        const sealed = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: connectorSubject, installationXWingPublicKey: (await machineSecretGrantTestKeys(fixture.receiver.secretKey)).xWingPublicKey,
             content: { kind: 'connectorToken', token } });
         vi.spyOn(axios, 'request').mockImplementation(async request => {
             if (connectorRetirement === 'none' || new URL(request.url!).pathname !== '/v1/deployments/machines/receiver/connector-secret-grant') {

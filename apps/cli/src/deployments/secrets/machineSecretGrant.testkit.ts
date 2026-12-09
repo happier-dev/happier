@@ -4,6 +4,8 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 
+export const machineSecretGrantTestIssuer = { homeId: 'home', accountId: 'account' };
+
 /** One installation's grant keys: its Ed25519 signer and its independent `machine-secret-grant` X-Wing recipient. */
 export type MachineSecretGrantTestInstallation = Readonly<{
     seed: Uint8Array;

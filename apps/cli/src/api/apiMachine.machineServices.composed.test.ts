@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -407,17 +408,17 @@ it.each(['current', 'full-key', 'missing-grant', 'keyless-basis', 'restoration',
         const binding = { purpose: 'variable' as const, phase: 'runtime' as const, name: 'SECRET',
             source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1('original-secret'), resourceRevision: 3 } };
         const sentinel = 'original-generation-secret-7210';
-        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId,
+        const grant = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret', environmentId,
             machineId: target.machineId, installationId, resourceId: 'original-secret', resourceRevision: 3 },
             installationXWingPublicKey: (await machineSecretGrantTestKeys(key.secretKey)).xWingPublicKey, content: { kind: 'secret', value: sentinel } });
         const newerBinding = { ...binding, source: { ...binding.source,
             ref: formatSharedSavedSecretRefV1('newer-secret'), resourceRevision: 4 } };
-        const newerGrant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId,
+        const newerGrant = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret', environmentId,
             machineId: target.machineId, installationId, resourceId: 'newer-secret', resourceRevision: 4 },
             installationXWingPublicKey: (await machineSecretGrantTestKeys(key.secretKey)).xWingPublicKey, content: { kind: 'secret', value: 'newer-generation-secret-9162' } });
         // The Home knows the installation public key and exact public subject.
         // It can return a valid first-read seal without knowing A's real value.
-        const substitutedGrant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId,
+        const substitutedGrant = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret', environmentId,
             machineId: target.machineId, installationId, resourceId: 'original-secret', resourceRevision: 3 },
             installationXWingPublicKey: (await machineSecretGrantTestKeys(key.secretKey)).xWingPublicKey, content: { kind: 'secret', value: 'home-authored-decoy-6841' } });
         const restoration = custody === 'restoration' || custody === 'restoration-activation-handoff';

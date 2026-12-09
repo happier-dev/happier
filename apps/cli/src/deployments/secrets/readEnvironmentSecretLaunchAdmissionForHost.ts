@@ -17,7 +17,8 @@ import { isAxiosError } from 'axios';
 import axios from '@/api/client/credentialAxios';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { computeEnvironmentSecretLaunchAdmissionDigestV1, EnvironmentSecretLaunchAdmissionBodyV1Schema, EnvironmentSecretLaunchAdmissionResultV1Schema, EnvironmentSecretClientBindingsInputV1Schema, MachineConnectorSecretGrantBodyV1Schema, MachineConnectorSecretGrantResultV1Schema, MachineConnectorSecretGrantInputV1Schema, type EnvironmentSecretLaunchAdmissionBodyV1, type EnvironmentSecretAdmissionRequestV1, type MachineConnectorSecretGrantBodyV1, type MachineConnectorSecretGrantInputV1, type EnvironmentDomainSecretLaunchAdmissionV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
-import { machineSecretGrantSubjectKey, parseMachineSecretGrantSubjectKey, type MachineConnectorSecretGrantSubjectV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { machineSecretGrantSubjectKey, parseMachineSecretGrantSubjectKey, readEnvironmentMachineSecretGrantEnvelope,
+    type MachineConnectorSecretGrantSubjectV1, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createExternalActionMachineRpcExecution, projectExternalActionRequesterHttpAuthorization,
@@ -181,7 +182,13 @@ function createInstalledSecretTransportForHost(input: InstalledSecretHostInput,
         await assertAuthority();
         return response;
     };
-    return { identity, request, prepareRequest, assertCurrent: assertAuthority, release() { released = true; } };
+    return { identity, accountId, request, prepareRequest, assertCurrent: assertAuthority, release() { released = true; } };
+}
+
+function isGrantFromHome(grant: MachineSecretGrantV1, homeId: string): boolean {
+    const sealed = readEnvironmentMachineSecretGrantEnvelope(grant.sealedContent);
+    // Let the installed open owner report a re-grant for pre-cutover seals.
+    return !sealed || sealed.issuer.homeId === homeId;
 }
 
 async function readEnvironmentSecretAdmissionForHost(input: HostSecretAdmissionRequest | BindingPreparationAdmissionRequest) {
@@ -234,6 +241,7 @@ async function readEnvironmentSecretAdmissionForHost(input: HostSecretAdmissionR
         });
         if (response.status !== 200) return refuse('invalid_action_output', deploymentOutputValidationFailure('environment_secret_launch_admission', response.status));
         const { grants, bindingPreparation, domainAdmission } = parsed.data;
+        if (grants.some(grant => !isGrantFromHome(grant, input.serverId))) return refuse('secret_missing');
         return { grants, ...(bindingPreparation ? { bindingPreparation } : {}), ...(domainAdmission ? { domainAdmission } : {}) };
     };
     const admitted = await read();
@@ -340,7 +348,8 @@ async function createConnectorSecretTransportForHost(input: MachineConnectorSecr
         });
         if (response.status !== 200) return refuse('invalid_action_output');
         const grant = parsed.data.grant;
-        if (grant && (grant.kind !== 'connectorToken' || machineSecretGrantSubjectKey(grant) !== machineSecretGrantSubjectKey(input.subject))) {
+        if (grant && (grant.kind !== 'connectorToken' || !isGrantFromHome(grant, input.serverId)
+            || machineSecretGrantSubjectKey(grant) !== machineSecretGrantSubjectKey(input.subject))) {
             return refuse('secret_missing');
         }
         return grant;
@@ -349,6 +358,9 @@ async function createConnectorSecretTransportForHost(input: MachineConnectorSecr
         hostInstallationId: input.hostInstallationId, subject: input.subject };
     const path = machineConnectorSecretGrantPathForHost(input.subject.machineId);
     const effectActionId = input.deploymentChild?.actionId ?? input.context.externalActionExecutionAuthorization?.binding.actionId;
+    const requester = input.context.externalActionExecutionAuthorization;
+    const issuer = { homeId: input.serverId, accountId: effectActionId && requester?.requesterHttpProjection
+        ? requester.binding.accountId : custody.accountId };
     const request = async (operation: MachineConnectorSecretGrantBodyV1) => projectResponse(await custody.request(
         path, MachineConnectorSecretGrantBodyV1Schema.parse(operation), effectActionId));
     const prepareRemoval = async () => {
@@ -359,7 +371,7 @@ async function createConnectorSecretTransportForHost(input: MachineConnectorSecr
         const signal = new AbortController().signal;
         return async () => projectResponse(await send(signal));
     };
-    return { ...custody, body, request, prepareRemoval };
+    return { ...custody, body, issuer, request, prepareRemoval };
 }
 
 /** P21 seals in its admitted controller invocation; only the canonical value-free ref leaves custody. */
@@ -371,7 +383,7 @@ export async function writeMachineConnectorSecretGrantForHost(input: MachineConn
     const bytes = input.token.slice();
     try {
         await custody.assertCurrent();
-        const grant = await sealMachineSecretGrant({ subject: input.subject, installationXWingPublicKey: input.installationXWingPublicKey,
+        const grant = await sealMachineSecretGrant({ issuer: custody.issuer, subject: input.subject, installationXWingPublicKey: input.installationXWingPublicKey,
             content: { kind: 'connectorToken', token: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) } });
         const stored = await custody.request({ ...custody.body, operation: 'set', grant });
         if (!stored || stored.sealedContent !== grant.sealedContent) return refuse('invalid_action_output');

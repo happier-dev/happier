@@ -5,15 +5,12 @@ import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { MachineSecretGrantV1Schema, machineSecretGrantXWingContextV1, sealMachineSecretGrantBoxV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { prepareEnvironmentSecretBindingsForLaunch } from './prepareEnvironmentSecretBindingsForLaunch';
-import { openMachineSecretGrant } from './machineSecretGrant';
 import { machineSecretGrantTestKeys } from './machineSecretGrant.testkit';
 
 describe('retained named installation grants', () => {
-    it('opens the pre-sealed-label Environment and authenticated old subject through real env injection without resaving', async () => {
+    it('retains the named Environment binding while requiring a fresh installation grant', async () => {
         const installation = await machineSecretGrantTestKeys();
-        // Exact pre-SECOND producer: the name lived in the subject; content had only definition. MachineSecretGrant
-        // never shipped, so its classical box is unreadable; this retained subject shape is resealed with X-Wing
-        // to keep the name-addressed subject reader exercised.
+        // The pre-cutover producer used the name in the subject and only the definition in the plaintext.
         const binding = { purpose: 'variable' as const, phase: 'runtime' as const, name: 'RETAINED_ENDPOINT',
             source: { kind: 'value' as const, value: 'https://retained.example.test' } };
         const subject = { v: 1 as const, kind: 'environmentValues' as const, machineId: 'machine', installationId: 'installation',
@@ -35,11 +32,8 @@ describe('retained named installation grants', () => {
         const input = { environmentId: 'environment', machineId: 'machine', installationId: 'installation',
             installationXWingSeed: installation.xWingSeed, phase: 'runtime' as const, bindings: read.content.bindings,
             grants: [grant], assertCurrent: async () => {} };
-        const launch = await prepareEnvironmentSecretBindingsForLaunch(input);
-        expect(launch.env).toEqual({ RETAINED_ENDPOINT: binding.source.value });
+        await expect(prepareEnvironmentSecretBindingsForLaunch(input)).rejects.toMatchObject({ data: { code: 'client_required' } });
         expect(read.content.bindings).toEqual([binding]);
-        launch.dispose();
-        expect(await openMachineSecretGrant({ ...input, grant: { ...grant, binding: { ...subject.binding, name: 'SUBSTITUTED' } } })).toBeNull();
         expect(MachineSecretGrantV1Schema.safeParse(grant).success).toBe(false);
         expect(DeploymentEnvironmentContentV1Schema.safeParse(content).success).toBe(false);
     });

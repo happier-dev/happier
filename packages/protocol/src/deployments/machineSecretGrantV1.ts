@@ -75,17 +75,35 @@ export function machineSecretGrantSubjectKey(subject: MachineSecretGrantSubjectS
     }
 }
 
-/** The Home and the Account that issued a Session grant; bound into its X-Wing context. */
-export type MachineSecretGrantIssuerV1 = Readonly<{ homeId: string; accountId: string }>;
+const environmentMachineSecretGrantIssuer = z.strictObject({ homeId: id, accountId: id });
+const environmentMachineSecretGrantEnvelope = z.strictObject({
+    v: z.literal(2), issuer: environmentMachineSecretGrantIssuer, ciphertext: z.string().check(z.minLength(1)),
+});
+export type MachineSecretGrantIssuerV1 = z.infer<typeof environmentMachineSecretGrantIssuer>;
+
+/** Issuer metadata becomes authoritative only when the Home admits it against the authenticated writer. */
+export function readEnvironmentMachineSecretGrantEnvelope(sealedContent: string) {
+    if (!sealedContent.startsWith('{')) return null;
+    try {
+        const parsed = environmentMachineSecretGrantEnvelope.safeParse(JSON.parse(sealedContent));
+        return parsed.success ? parsed.data : null;
+    } catch { return null; }
+}
+
+export function encodeEnvironmentMachineSecretGrantEnvelope(input: Readonly<{
+    issuer: MachineSecretGrantIssuerV1;
+    ciphertext: string;
+}>): string {
+    return JSON.stringify(environmentMachineSecretGrantEnvelope.parse({ v: 2, ...input }));
+}
 
 /**
  * The X-Wing `machine-secret-grant` context: the exact canonical subject, so a
- * sealed grant opens only under the subject it was sealed for. Session grants
- * also bind the Home and issuing Account, so one installation shared by several
- * Homes or Accounts cannot open a grant issued under another.
+ * sealed grant opens only under the subject, Home and issuing Account it was sealed for.
+ * Subject-only context is retained for predecessor fixtures.
  */
 export function machineSecretGrantXWingContextV1(subject: MachineSecretGrantSubjectStoredReadV1): Uint8Array;
-export function machineSecretGrantXWingContextV1(subject: MachineSessionSecretGrantSubjectV1, issuer: MachineSecretGrantIssuerV1): Uint8Array;
+export function machineSecretGrantXWingContextV1(subject: MachineSecretGrantSubjectStoredReadV1 | MachineSessionSecretGrantSubjectV1, issuer: MachineSecretGrantIssuerV1): Uint8Array;
 export function machineSecretGrantXWingContextV1(
     subject: MachineSecretGrantSubjectStoredReadV1 | MachineSessionSecretGrantSubjectV1,
     issuer?: MachineSecretGrantIssuerV1,

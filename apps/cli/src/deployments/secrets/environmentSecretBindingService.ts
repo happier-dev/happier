@@ -2,7 +2,7 @@ import { prepareEnvironmentSecretBindingsV1, type EnvironmentSecretInstallation 
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
-import { type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { readEnvironmentMachineSecretGrantEnvelope, type MachineSecretGrantIssuerV1, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import type { SavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
 import { LaunchSecretReferenceOverlayError, materializeSavedSecretReferenceBinding } from '@/settings/secrets/secretReferenceOverlay';
 import { sealMachineSecretGrant } from './machineSecretGrant';
@@ -26,6 +26,7 @@ type Destinations = Readonly<{
 }>;
 
 export async function prepareEnvironmentSecretBindings(input: Destinations & Readonly<{
+    issuer: Readonly<{ homeId: MachineSecretGrantIssuerV1['homeId']; accountId: MachineSecretGrantIssuerV1['accountId'] | null }>;
     environmentId: string;
     bindings: readonly EnvironmentSecretBindingV1[];
     previousBindings: readonly EnvironmentSecretBindingV1[];
@@ -40,7 +41,14 @@ export async function prepareEnvironmentSecretBindings(input: Destinations & Rea
     const materializerFactory = typeof input.materializer === 'function' ? input.materializer : undefined;
     let materializer = materializerFactory ? undefined : input.materializer;
     let materializerPromise: Promise<SavedSecretMaterializerV1> | undefined;
-    try { return await prepareEnvironmentSecretBindingsV1({ ...input, sealGrant: sealMachineSecretGrant,
+    try { return await prepareEnvironmentSecretBindingsV1({ ...input,
+        existingGrants: input.existingGrants.filter(grant =>
+            readEnvironmentMachineSecretGrantEnvelope(grant.sealedContent)?.issuer.homeId === input.issuer.homeId),
+        sealGrant: draft => {
+            const { homeId, accountId } = input.issuer;
+            if (!accountId) throw new PluginError({ code: 'client_required', message: 'Grant issuer custody is unavailable' });
+            return sealMachineSecretGrant({ ...draft, issuer: { homeId, accountId } });
+        },
         ...(input.materializer ? { resolveSecret: async (binding) => {
             const resolvedMaterializer = materializer ?? (materializerFactory
                 ? await (materializerPromise ??= Promise.resolve().then(() => materializerFactory()))

@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -159,7 +160,7 @@ async function withInvocation(run: (input: Readonly<{
             resources, resourceCatalogState: 'ready', isCurrent: () => true });
         const installation = { machineId: source.machineId, installationId: source.installationId,
             publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey, xWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey };
-        const prepared = await prepareEnvironmentSecretBindings({ environmentId: source.environmentId, bindings,
+        const prepared = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, environmentId: source.environmentId, bindings,
             previousBindings: [], runtimeInstallations: [installation],
             ...(connections === 'retainedBuilder' ? { buildInstallation: installation } : {}),
             existingGrants: [], materializer, assertCurrent });

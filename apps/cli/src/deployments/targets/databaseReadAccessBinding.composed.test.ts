@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { randomUUID } from 'node:crypto';
 import axios, { type AxiosRequestConfig } from 'axios';
 import nacl from 'tweetnacl';
@@ -263,7 +264,7 @@ async function openReadSetup(mode: ReadSetupMode, setup: ReadSetup, owner: 'acco
       return {
         ref: formatSharedSavedSecretRefV1(resourceId),
         resourceRevision: 1,
-        grant: await sealMachineSecretGrant({
+        grant: await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer,
           subject: {
             v: 1,
             kind: 'secret',

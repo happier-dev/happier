@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import type { EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
@@ -34,7 +35,7 @@ describe('prepareEnvironmentSecretBindings single-flight materializer', () => {
             } as never;
         });
         const assertCurrent = vi.fn(async () => {});
-        const promise = prepareEnvironmentSecretBindings({
+        const promise = prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer,
             environmentId: 'env-1',
             bindings: [
                 secretBinding('ONE', 'secret-1', '00000000-0000-4000-8000-000000000041'),

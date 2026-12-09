@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { deploymentTargetRoleWithNativeSelectorV1, DeploymentTargetGeneratedDomainAddInputV1ProtocolSchema }
@@ -6056,7 +6057,7 @@ describe('installed deployment storage and target composition', () => {
                 environment.environment.contentBodyVersion += 1;
                 put(environment.environment.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, environment.content);
                 documents.get(environment.environment.contentArtifactId)!.bodyVersion = environment.environment.contentBodyVersion;
-                const triggerBindings = await prepareEnvironmentSecretBindings({
+                const triggerBindings = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer,
                     environmentId: environment.environment.id,
                     bindings: environment.content.bindings,
                     previousBindings: [],

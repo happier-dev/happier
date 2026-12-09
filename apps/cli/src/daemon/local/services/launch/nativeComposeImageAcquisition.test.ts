@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -60,7 +61,7 @@ async function fixture(run: (fixture: {
         targetLinkId: 'link', registryOrigin: 'https://registry.example.test', access,
         source: { kind: 'secret', ref: 'happier:shared-secret:v1:registry', resourceRevision: 1 } };
     const seed = new Uint8Array(32).fill(17);
-    const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment',
+    const grant = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret', environmentId: 'environment',
         machineId: 'receiver', installationId: 'installation', resourceId: 'registry', resourceRevision: 1 },
         installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey,
         // Current runtime admission permits only pull; the seal authenticates

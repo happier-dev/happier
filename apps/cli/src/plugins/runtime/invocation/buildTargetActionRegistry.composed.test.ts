@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -1987,7 +1988,7 @@ describe('buildTargetActionInvocationRegistry', () => {
                     kind: 'secret', ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: 1,
                 } }] };
             const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(47));
-            const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: input.environmentId,
+            const grant = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret', environmentId: input.environmentId,
                 machineId: 'controller', installationId: 'installation-controller', resourceId, resourceRevision: 1 },
                 installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'secret', value: managedQueryRolePassword } });
             installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, createdAt: 1,
@@ -4296,7 +4297,7 @@ describe('buildTargetActionInvocationRegistry', () => {
         const resourceId = 'runtime-role-resource';
         stored.state.environment.content.bindings = [{ purpose: 'variable', phase: 'runtime', name: 'ROLE_SECRET',
             source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: 1 } }];
-        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: stored.input.environmentId,
+        const grant = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret', environmentId: stored.input.environmentId,
             machineId: host.machineId, installationId: host.installationId, resourceId, resourceRevision: 1 },
             installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'secret', value: secret } });
         // Installed identity, signed Home transport and executable resolution are

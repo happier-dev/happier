@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -141,7 +142,7 @@ it.skipIf(localPostgres ? !nativePostgresqlAvailable : shape === 'mysql' ? !nati
                 // Production opens with the installed identity's own X-Wing seed; seal to that recipient.
                 const installationXWingPublicKey = Buffer.from(await readInstallationXWingPublicKey(installation,
                     statsSetup ? join(homeDir, 'stats-fixture-identity.json') : undefined), 'base64url');
-                const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: detail.environment.id,
+                const grant = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret', environmentId: detail.environment.id,
                     machineId: 'machine-a', installationId: installation.installationId, resourceId: 'native-role', resourceRevision: 1 },
                     installationXWingPublicKey, content: { kind: 'secret', value: 'private-native-password' } });
                 const action = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1);

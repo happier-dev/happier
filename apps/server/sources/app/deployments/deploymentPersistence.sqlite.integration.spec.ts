@@ -15,7 +15,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, MACHI
     encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
-import { type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { encodeEnvironmentMachineSecretGrantEnvelope, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { ArtifactHeaderMetadataV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
@@ -127,7 +127,7 @@ describe('deployment storage real SQLite boundary', () => {
             const binding = { purpose: 'variable' as const, phase: 'runtime' as const, name: 'PASSWORD',
                 source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: 1 } };
             const grant: MachineSecretGrantV1 = { v: 1, kind: 'secret', environmentId, machineId, installationId,
-                resourceId, resourceRevision: 1, sealedContent: 'installation-boundary-ciphertext' };
+                resourceId, resourceRevision: 1, sealedContent: encodeEnvironmentMachineSecretGrantEnvelope({ issuer: { homeId: serverId, accountId: owner.id }, ciphertext: 'installation-boundary-ciphertext' }) };
             const bind = async (bindings: typeof binding[]) => {
                 const response = await app.inject({ method: 'POST', url: `${base}/bindings`, headers, payload: {
                     serverId, environmentId, expectedRevision: revision, ...await artifact('deployment-environment.v1', { ...content, bindings }),
@@ -1433,8 +1433,8 @@ describe('deployment storage real SQLite boundary', () => {
                 storedContent: { t: 'plain', v: { v: 1, name: 'S0 secret', kind: 'token', value: 'resource-boundary-sentinel' } },
             }))).toMatchObject({ ok: true });
             const grant: MachineSecretGrantV1 = { v: 1, kind: 'secret', machineId, installationId: 'installation',
-                environmentId, resourceId, resourceRevision: 1, sealedContent: 'installation-ciphertext' };
-            await inTx(tx => repository.syncEnvironmentSecretGrantsInTx(tx, { environmentId, grants: [grant] }));
+                environmentId, resourceId, resourceRevision: 1, sealedContent: encodeEnvironmentMachineSecretGrantEnvelope({ issuer: { homeId: serverId, accountId: owner.id }, ciphertext: 'installation-ciphertext' }) };
+            await inTx(tx => repository.syncEnvironmentSecretGrantsInTx(tx, { environmentId, issuer: { homeId: serverId, accountId: owner.id }, grants: [grant] }));
             let writes = 0;
             const stopObserving = observeSqliteRequests({ before: request => {
                 if (request.model === 'MachineSecretGrant' && !request.action.startsWith('find')) writes += 1;
@@ -1442,12 +1442,12 @@ describe('deployment storage real SQLite boundary', () => {
             try {
                 await inTx(async tx => {
                     await tx.deploymentEnvironment.update({ where: { id: environmentId }, data: { revision: { increment: 1 } } });
-                    await repository.syncEnvironmentSecretGrantsInTx(tx, { environmentId, grants: [grant] });
+                    await repository.syncEnvironmentSecretGrantsInTx(tx, { environmentId, issuer: { homeId: serverId, accountId: owner.id }, grants: [grant] });
                 });
                 expect(writes, 'unchanged exact grant subjects do not rewrite or reseal ciphertext').toBe(0);
             } finally { stopObserving(); }
             await expect(inTx(async tx => {
-                await repository.syncEnvironmentSecretGrantsInTx(tx, { environmentId, grants: [{ ...grant, sealedContent: 'replacement-ciphertext' }] });
+                await repository.syncEnvironmentSecretGrantsInTx(tx, { environmentId, issuer: { homeId: serverId, accountId: owner.id }, grants: [{ ...grant, sealedContent: encodeEnvironmentMachineSecretGrantEnvelope({ issuer: { homeId: serverId, accountId: owner.id }, ciphertext: 'replacement-ciphertext' }) }] });
                 throw new Error('owning CAS refused');
             })).rejects.toThrow('owning CAS refused');
             expect(await inTx(tx => repository.readEnvironmentMachineSecretGrantsInTx(tx, {
@@ -1572,13 +1572,13 @@ describe('deployment storage real SQLite boundary', () => {
                     environmentId, machineId, installationId: 'installation',
                 }))).toEqual([grant]);
                 const rejected = await app.inject({ method: 'POST', url: `${base}/bindings`, headers,
-                    payload: { ...input, grants: [{ ...grant, sealedContent: 'must-not-commit' }] } });
+                    payload: { ...input, grants: [{ ...grant, sealedContent: encodeEnvironmentMachineSecretGrantEnvelope({ issuer: { homeId: serverId, accountId: owner.id }, ciphertext: 'must-not-commit' }) }] } });
                 expect(rejected.statusCode, rejected.body).toBe(409);
                 expect(await inTx(tx => repository.readEnvironmentMachineSecretGrantsInTx(tx, {
                     environmentId, machineId, installationId: 'installation',
                 }))).toEqual([grant]);
             });
-            await inTx(tx => repository.syncEnvironmentSecretGrantsInTx(tx, { environmentId, grants: [] }));
+            await inTx(tx => repository.syncEnvironmentSecretGrantsInTx(tx, { environmentId, issuer: { homeId: serverId, accountId: owner.id }, grants: [] }));
             expect(await inTx(tx => repository.readEnvironmentMachineSecretGrantsInTx(tx, {
                 environmentId, machineId, installationId: 'installation',
             }))).toEqual([]);

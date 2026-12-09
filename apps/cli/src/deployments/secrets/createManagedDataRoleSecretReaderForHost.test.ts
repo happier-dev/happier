@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -39,7 +40,7 @@ describe('managed data-role secret reader', () => {
 
     it('lazily opens only the admitted managed-link binding through P42', async () => {
         install();
-        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment-staging',
+        const grant = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret', environmentId: 'environment-staging',
             machineId: 'machine-a', installationId: 'installation-a', resourceId: 'managed-read-role', resourceRevision: 1 },
         installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'secret', value: 'managed-read-role-password' } });
         const sent: unknown[] = [];
@@ -79,7 +80,7 @@ describe('managed data-role secret reader', () => {
         install();
         const write: EnvironmentSecretBindingV1 = { ...binding, role: 'write',
             source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('managed-write-role'), resourceRevision: 1 } };
-        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment-staging',
+        const grant = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret', environmentId: 'environment-staging',
             machineId: 'machine-a', installationId: 'installation-a', resourceId: 'managed-write-role', resourceRevision: 1 },
         installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'secret', value: 'postgresql://writer:private@selected/neondb' } });
         const sent: unknown[] = [];
@@ -105,7 +106,7 @@ describe('managed data-role secret reader', () => {
     ])('checks the reviewed write URL for $description', async ({ value, matches }) => {
         install();
         const write: EnvironmentSecretBindingV1 = { ...binding, role: 'write' };
-        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment-staging',
+        const grant = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret', environmentId: 'environment-staging',
             machineId: 'machine-a', installationId: 'installation-a', resourceId: 'managed-read-role', resourceRevision: 1 },
         installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'secret', value } });
         vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { ok: true, grants: [grant] } });

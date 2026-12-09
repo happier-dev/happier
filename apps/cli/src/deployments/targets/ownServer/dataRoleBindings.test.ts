@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { createHash } from 'node:crypto';
@@ -43,7 +44,7 @@ async function setup() {
         data: [{ engine: 'postgres', service: 'database', version: '16', variables: { database: 'DB_NAME' } }] };
     const request: Parameters<PrepareDataRoleBindingsForHost>[0] = { input, context: {}, environment,
         content: { ...detail.content, bindings: [use] }, previousContent: detail.content, existingGrants: [], runtimeInstallations: [installation] };
-    const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: input.environmentId,
+    const grant = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret', environmentId: input.environmentId,
         machineId: installation.machineId, installationId: installation.installationId, resourceId: 'role-secret', resourceRevision: 1 },
         installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'secret', value: 'fixture-private-role-password' } });
     const jobs: DeploymentChildRpcV1[] = [];
@@ -183,10 +184,10 @@ describe('read-role binding producer', () => {
         const rwUse = { purpose: 'dataRole' as const, service: 'database', role: 'write' as const,
             source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1('rw-secret'), resourceRevision: 1 } };
         const grants = (await Promise.all([instA, instB].map(async inst => [
-            await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: request.input.environmentId,
+            await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret', environmentId: request.input.environmentId,
                 machineId: inst.machineId, installationId: inst.installationId, resourceId: 'ro-secret', resourceRevision: 1 },
                 installationXWingPublicKey: inst.xWingPublicKey, content: { kind: 'secret', value: 'ro-pass' } }),
-            await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: request.input.environmentId,
+            await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret', environmentId: request.input.environmentId,
                 machineId: inst.machineId, installationId: inst.installationId, resourceId: 'rw-secret', resourceRevision: 1 },
                 installationXWingPublicKey: inst.xWingPublicKey, content: { kind: 'secret', value: 'rw-pass' } }),
         ]))).flat();

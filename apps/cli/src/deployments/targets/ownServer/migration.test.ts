@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { describe, expect, it } from 'vitest';
 import { access, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -49,7 +50,7 @@ describe('own-server migration native backup consumer', () => {
                 const bindings = roles.map((role): Extract<EnvironmentSecretBindingV1, { purpose: 'backupDestination' }> => ({
                     purpose: 'backupDestination', configKey: 'destination', role,
                     source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(role), resourceRevision: 1 } }));
-                const grants = await Promise.all(roles.map(async role => sealMachineSecretGrant({ subject: { v: 1, kind: 'secret',
+                const grants = await Promise.all(roles.map(async role => sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret',
                     environmentId: source.environmentId, machineId: source.machineId, installationId: source.installationId,
                     resourceId: role, resourceRevision: 1 }, installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey,
                     content: { kind: 'secret', value: `private-${role}` } })));

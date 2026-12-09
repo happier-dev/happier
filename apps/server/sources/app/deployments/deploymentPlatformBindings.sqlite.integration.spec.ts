@@ -16,6 +16,7 @@ import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
     encodePlainMachineStoredContent, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0,
     sealSavedSecretResourceStoredContentV1, formatSharedSavedSecretRefV1, captureDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol';
+import { encodeEnvironmentMachineSecretGrantEnvelope } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { createDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { linkDeploymentTargetInTx } from './deploymentTargetLinkService';
 import { syncEnvironmentSecretGrantsInTx, readEnvironmentMachineSecretGrantsInTx } from './environmentSecretGrantRepository';
@@ -111,10 +112,12 @@ it.each([
     const captures = captureDeploymentBindingSavedSecretRevisionsV1([registry]);
     await db.deploymentEnvironment.update({ where: { id: created.environmentId }, data: {
         ...currentMixed, buildMachineId: machine.id, referencedSavedSecretRevisions: captures } });
+    const issuer = { homeId: serverId, accountId: owner.id };
     const registryGrant = { v: 1 as const, kind: 'secret' as const, environmentId: created.environmentId,
         machineId: machine.id, installationId: machine.installationId!, resourceId, resourceRevision: 1,
-        sealedContent: 'fixture-existing-registry-seal' };
-    await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: created.environmentId, grants: [registryGrant] }));
+        sealedContent: encodeEnvironmentMachineSecretGrantEnvelope({ issuer, ciphertext: 'fixture-existing-registry-seal' }) };
+    await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: created.environmentId,
+        issuer, grants: [registryGrant] }));
     const content = await artifact('deployment-environment.v1', { ...initialMixed, bindings: [registry,
         { purpose: 'variable', phase: 'build', name: 'MODE', source: { kind: 'value', value: 'release' } } ] });
     const nextLink = { ...linkContent,
@@ -130,7 +133,7 @@ it.each([
         const save = (payload: unknown) => app.inject({ method: 'POST',
             url: `/v1/deployments/environments/${created.environmentId}/bindings`, headers: { 'x-test-user-id': owner.id }, payload });
         // A valid existing build recipient must not make an old seal replaceable.
-        for (const grants of [[{ ...registryGrant, sealedContent: 'changed-caller-seal' }],
+        for (const grants of [[{ ...registryGrant, sealedContent: encodeEnvironmentMachineSecretGrantEnvelope({ issuer, ciphertext: 'changed-caller-seal' }) }],
             [{ ...registryGrant, installationId: crypto.randomUUID() }], [registryGrant, registryGrant]]) {
             const refused = await save({ ...input, ...currentMixed, grants });
             expect(refused.statusCode, refused.body).toBe(409);

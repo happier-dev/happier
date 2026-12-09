@@ -219,7 +219,7 @@ export function createPrepareDeploymentBackupConfigurationDestinationForHost(hos
 }>): DeploymentBackupConfigurationNativeHost['prepareDestination'] {
     return async input => {
         input.signal.throwIfAborted();
-        const { operation } = host.authorCustody ?? resolveRequesterSavedSecretActionCustody({
+        const { operation, credentials } = host.authorCustody ?? resolveRequesterSavedSecretActionCustody({
             authorization: input.context.externalActionExecutionAuthorization,
             credentials: host.credentials, operationContext: host.savedSecretOperationContext,
         });
@@ -270,7 +270,10 @@ export function createPrepareDeploymentBackupConfigurationDestinationForHost(hos
                     : { status: 'unknown', path: captured.opened.local.path,
                         reason: input.environment.environment.runtimeTargetLinkId ? 'runtime_capacity_unavailable' : 'runtime_machine_not_linked' };
             }
-            const prepared = captured.backupVaultCredentials ? { grants: [] } : await prepareEnvironmentSecretBindings({ environmentId: input.environment.environment.id,
+            const authorization = input.context.externalActionExecutionAuthorization;
+            const accountId = authorization?.binding.accountId ?? readAccountIdFromToken(credentials.token);
+            const issuer = { homeId: authorization?.binding.serverIdentityId ?? host.serverId, accountId };
+            const prepared = captured.backupVaultCredentials ? { grants: [] } : await prepareEnvironmentSecretBindings({ issuer, environmentId: input.environment.environment.id,
                 bindings: captured.preparation.backupDestinationUses, previousBindings: [], existingGrants: [],
                 runtimeInstallations: [{ machineId: host.machineId, installationId: identity.installationId,
                     publicKey: decodeBase64(identity.publicKey, 'base64url'), xWingPublicKey: recipient.publicKey }], assertCurrent,

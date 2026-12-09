@@ -7,7 +7,10 @@ import { deriveBoxPublicKeyFromEd25519PublicKey, sealBoxBundle } from '@happier-
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { openXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { machineSecretGrantXWingContextV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { encodeEnvironmentMachineSecretGrantEnvelope, machineSecretGrantXWingContextV1,
+    readEnvironmentMachineSecretGrantEnvelope } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+
+const issuer = { homeId: 'home', accountId: 'account' };
 
 /** One installation: its Ed25519 identity and its independent X-Wing recipient seed. */
 async function createInstallationKeys() {
@@ -35,7 +38,7 @@ describe('installed Machine grant custody', () => {
             const content = { kind: 'environmentValues' as const,
                 binding: { purpose: binding.purpose, phase: binding.phase, name: binding.name, grantRef: binding.grantRef },
                 definition: binding.source };
-            const grant = await custody.sealMachineSecretGrant({
+            const grant = await custody.sealMachineSecretGrant({ issuer,
                 subject: { v: 1, kind: 'environmentValues', machineId: 'machine', installationId: 'installation',
                     environmentId: 'environment', binding: { purpose: binding.purpose, phase: binding.phase, grantRef: binding.grantRef } },
                 installationXWingPublicKey: installation.xWingPublicKey, content,
@@ -53,7 +56,7 @@ describe('installed Machine grant custody', () => {
         if (!custody) return;
         const installation = await createInstallationKeys();
         const content = { kind: 'secret' as const, value: 'grant-custody-sentinel' };
-        const grant = await custody.sealMachineSecretGrant({
+        const grant = await custody.sealMachineSecretGrant({ issuer,
             subject: { v: 1, kind: 'secret', machineId: 'machine', installationId: 'installation',
                 environmentId: 'environment', resourceId: 'resource', resourceRevision: 2 },
             installationXWingPublicKey: installation.xWingPublicKey, content,
@@ -77,17 +80,19 @@ describe('installed Machine grant custody', () => {
         const subject = { v: 1 as const, kind: 'secret' as const, machineId: 'machine', installationId: 'installation',
             environmentId: 'environment', resourceId: 'resource', resourceRevision: 2 };
         const content = { kind: 'secret' as const, value: 'xwing-grant-sentinel' };
-        const grant = await await custody.sealMachineSecretGrant({ subject,
+        const grant = await custody.sealMachineSecretGrant({ issuer, subject,
             installationXWingPublicKey: installation.xWingPublicKey, content });
-        const envelope = decodeBase64(grant.sealedContent);
+        const stored = readEnvironmentMachineSecretGrantEnvelope(grant.sealedContent);
+        if (!stored) throw new Error('Expected the issuer-bound grant envelope');
+        const envelope = decodeBase64(stored.ciphertext);
         expect(envelope[0]).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
         // The envelope is a plain X-Wing `machine-secret-grant` box over the exact subject context.
         const recipient = await createXWingDraft11Recipient(installation.xWingSeed);
         const kem = await loadXWingDraft11();
         expect(openXWingBoxV1({ envelope, recipient, kem, purpose: 'machine-secret-grant',
-            context: machineSecretGrantXWingContextV1(subject) })).not.toBeNull();
+            context: machineSecretGrantXWingContextV1(subject, issuer) })).not.toBeNull();
         expect(openXWingBoxV1({ envelope, recipient, kem, purpose: 'machine-secret-grant',
-            context: machineSecretGrantXWingContextV1({ ...subject, resourceRevision: 3 }) })).toBeNull();
+            context: machineSecretGrantXWingContextV1({ ...subject, resourceRevision: 3 }, issuer) })).toBeNull();
         const identity = { machineId: 'machine', installationId: 'installation', installationXWingSeed: installation.xWingSeed };
         expect(await custody.openMachineSecretGrant({ ...identity, grant })).toEqual(content);
         // The pre-X-Wing classical box to the installation Ed25519 key is neither written nor read.
@@ -103,7 +108,7 @@ describe('installed Machine grant custody', () => {
         expect(custody).not.toBeNull();
         if (!custody) return;
         const installation = await createInstallationKeys();
-        const values = await custody.sealMachineSecretGrant({
+        const values = await custody.sealMachineSecretGrant({ issuer,
             subject: { v: 1, kind: 'environmentValues', machineId: 'machine', installationId: 'installation',
                 environmentId: 'environment', binding: { purpose: 'variable', phase: 'runtime',
                     grantRef: '00000000-0000-4000-8000-000000000002' } },
@@ -119,7 +124,7 @@ describe('installed Machine grant custody', () => {
             definition: { kind: 'value', value: '3000' } });
         expect(await custody.openMachineSecretGrant({ ...identity, grant: { ...values,
             binding: { purpose: 'variable', phase: 'build', grantRef: '00000000-0000-4000-8000-000000000002' } } })).toBeNull();
-        const connector = await custody.sealMachineSecretGrant({
+        const connector = await custody.sealMachineSecretGrant({ issuer,
             subject: { v: 1, kind: 'connectorToken', machineId: 'machine', installationId: 'installation',
                 provider: { pluginId: 'example.tunnel', localId: 'tunnel' }, connectorId: 'connector' },
             installationXWingPublicKey: installation.xWingPublicKey, content: { kind: 'connectorToken', token: 'connector-token-sentinel' },
@@ -129,5 +134,32 @@ describe('installed Machine grant custody', () => {
         expect(await custody.openMachineSecretGrant({ ...identity, grant: { ...connector, connectorId: 'another' } })).toBeNull();
         expect(await custody.openMachineSecretGrant({ ...identity, grant: { ...connector,
             provider: { pluginId: 'another.tunnel', localId: 'tunnel' } } })).toBeNull();
+    });
+
+    it('authenticates the issuing Home and Account for environment and connector grants', async () => {
+        const { sealMachineSecretGrant, openMachineSecretGrant } = await import('./machineSecretGrant.js');
+        const installation = await createInstallationKeys();
+        const subject = { v: 1 as const, machineId: 'machine', installationId: 'installation' };
+        const environment = { issuer, installationXWingPublicKey: installation.xWingPublicKey,
+            subject: { ...subject, kind: 'secret' as const, environmentId: 'environment', resourceId: 'resource', resourceRevision: 1 },
+            content: { kind: 'secret' as const, value: 'environment-secret' } };
+        const connector = { issuer, installationXWingPublicKey: installation.xWingPublicKey,
+            subject: { ...subject, kind: 'connectorToken' as const, provider: { pluginId: 'example.tunnel', localId: 'tunnel' }, connectorId: 'connector' },
+            content: { kind: 'connectorToken' as const, token: 'connector-secret' } };
+        const grants = await Promise.all([sealMachineSecretGrant(environment), sealMachineSecretGrant(connector)]);
+        const recipient = { machineId: subject.machineId, installationId: subject.installationId,
+            installationXWingSeed: installation.xWingSeed };
+        for (const grant of grants) {
+            expect(await openMachineSecretGrant({ ...recipient, grant })).not.toBeNull();
+        }
+        for (const foreignIssuer of [{ ...issuer, homeId: 'another-home' }, { ...issuer, accountId: 'another-account' }]) {
+            const opened = await Promise.all(grants.map(grant => {
+                const sealed = readEnvironmentMachineSecretGrantEnvelope(grant.sealedContent);
+                if (!sealed) throw new Error('Expected issuer metadata');
+                return openMachineSecretGrant({ ...recipient, grant: { ...grant, sealedContent:
+                    encodeEnvironmentMachineSecretGrantEnvelope({ ...sealed, issuer: foreignIssuer }) } });
+            }));
+            expect(opened).toEqual([null, null]);
+        }
     });
 });

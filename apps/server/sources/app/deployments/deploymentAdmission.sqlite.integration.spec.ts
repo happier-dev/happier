@@ -18,7 +18,7 @@ import { createOwnServerEnvironmentConfigurationV1 } from '@happier-dev/deployme
 import { captureDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { computeEnvironmentSecretLaunchAdmissionDigestV1, type EnvironmentSecretLaunchAdmissionBodyV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { DeploymentEnvironmentUpdateStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
-import { MachineSecretGrantV1Schema, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { encodeEnvironmentMachineSecretGrantEnvelope, MachineSecretGrantV1Schema, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { readEnvironmentSecretLaunchAdmissionInTx } from './environmentSecretLaunchAdmission';
 import { createDeploymentEnvironmentInTx, loadDeploymentEnvironmentInTx, projectDeploymentEnvironmentHeader, updateDeploymentEnvironmentInTx, setDeploymentEnvironmentBindingsInTx,
@@ -432,12 +432,12 @@ describe('current Source deployment authority', () => {
             definition: { ...candidateContent.definition, document: 'services: [' } });
         const grant: MachineSecretGrantV1 = { v: 1, kind: 'secret', environmentId: created.environmentId,
             machineId: machine.id, installationId: machine.installationId!, resourceId,
-            resourceRevision: secret.value.revision, sealedContent: 'incumbent-admin-seal' };
+            resourceRevision: secret.value.revision, sealedContent: encodeEnvironmentMachineSecretGrantEnvelope({ issuer: { homeId: serverId, accountId: owner.id }, ciphertext: 'incumbent-admin-seal' }) };
         const incumbentContent = await artifact({ ...content, bindings: [{ ...binding, name: 'POSTGRES_PASSWORD' }] });
         const variableCaptures = captureDeploymentBindingSavedSecretRevisionsV1([binding]);
         const incumbent = await inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, owner.id, { serverId,
             environmentId: created.environmentId, expectedRevision: linked.revision,
-            ...incumbentContent, grants: [{ ...grant, sealedContent: 'incumbent-admin-seal' }], referencedSavedSecretRevisions: variableCaptures }));
+            ...incumbentContent, grants: [grant], referencedSavedSecretRevisions: variableCaptures }));
         if (!incumbent.ok) throw new Error(incumbent.error);
         const backup = { configRevision: 1, destinationRef: { pluginId: 'example.storage', localId: 'open' },
             occurrenceId: 'destination', config: { bucket: 'recovery' }, credentialBindings: [],
@@ -450,9 +450,9 @@ describe('current Source deployment authority', () => {
             installationId: crypto.randomUUID(), metadata: encodePlainMachineStoredContent({}),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
         const operationalGrant: MachineSecretGrantV1 = { ...grant, machineId: operationalRecipient.id,
-            installationId: operationalRecipient.installationId!, sealedContent: 'incumbent-operational-seal' };
+            installationId: operationalRecipient.installationId!, sealedContent: encodeEnvironmentMachineSecretGrantEnvelope({ issuer: { homeId: serverId, accountId: owner.id }, ciphertext: 'incumbent-operational-seal' }) };
         await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: created.environmentId,
-            grants: [grant, operationalGrant] }));
+            issuer: { homeId: serverId, accountId: owner.id }, grants: [grant, operationalGrant] }));
         const captures = captureDeploymentBindingSavedSecretRevisionsV1(candidateContent.bindings);
         await db.deploymentEnvironment.update({ where: { id: created.environmentId },
             data: { ...operationalContent, referencedSavedSecretRevisions: captures } });
@@ -486,7 +486,7 @@ describe('current Source deployment authority', () => {
                 expect(await snapshot()).toEqual(before);
             }
             expect((await update({ ...input, preparedBindings: { ...input.preparedBindings,
-                grants: [{ ...grant, sealedContent: 'unreviewed-operational-seal' }] } })).statusCode).toBe(409);
+                grants: [{ ...grant, sealedContent: encodeEnvironmentMachineSecretGrantEnvelope({ issuer: { homeId: serverId, accountId: owner.id }, ciphertext: 'unreviewed-operational-seal' }) }] } })).statusCode).toBe(409);
             expect(await snapshot()).toEqual(before);
         });
         const authored = DeploymentEnvironmentUpdateInputV1Schema.parse({ ...operationalContent, serverId,
@@ -754,7 +754,7 @@ describe('current Source deployment authority', () => {
             if (writer === 'bindingValues' || writer === 'grant') return setDeploymentEnvironmentBindingsInTx(tx, accountId, {
                 ...base, ...(writer === 'grant' ? initial : candidate), referencedSavedSecretRevisions: [], grants: [MachineSecretGrantV1Schema.parse({
                     v: 1, kind: 'environmentValues', environmentId: created.environmentId, machineId: target.id,
-                    installationId: target.installationId!, binding: { purpose: 'variable', phase: variable.phase, grantRef: variable.grantRef! }, sealedContent: 'sealed-new-values',
+                    installationId: target.installationId!, binding: { purpose: 'variable', phase: variable.phase, grantRef: variable.grantRef! }, sealedContent: encodeEnvironmentMachineSecretGrantEnvelope({ issuer: { homeId: serverId, accountId: accountId }, ciphertext: 'sealed-new-values' }),
                 })] });
             if (writer === 'template') return setDeploymentEnvironmentTemplateInTx(tx, accountId, { ...base, ...candidate });
             if (writer === 'backup') return setDeploymentEnvironmentBackupInTx(tx, accountId, { ...base, ...candidate });
@@ -1097,7 +1097,7 @@ describe('current Source deployment authority', () => {
                 bindings });
         const grant = (machine: typeof first) => ({ v: 1 as const, kind: 'secret' as const,
             environmentId: environment.environmentId, machineId: machine!.id, installationId: machine!.installationId!,
-            resourceId, resourceRevision: 1, sealedContent: 'opaque-client-sealed-material' });
+            resourceId, resourceRevision: 1, sealedContent: encodeEnvironmentMachineSecretGrantEnvelope({ issuer: { homeId: serverId, accountId: creator.id }, ciphertext: 'opaque-client-sealed-material' }) });
         // Both uses legitimately start with the same one installation grant:
         // A is both builder and sole runtime. Its encrypted binding intent differs.
         const bound = await inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, creator.id, {
@@ -1131,7 +1131,8 @@ describe('current Source deployment authority', () => {
             expect(prepared).toMatchObject({ ok: true });
         }
         // Build-only use stays valid without delivering its secret to B.
-        expect(await flip()).toMatchObject({ ok: true, source: { owner, revision: source.source.revision + 1 } });
+        const moved = await flip();
+        expect(moved, JSON.stringify(moved)).toMatchObject({ ok: true, source: { owner, revision: source.source.revision + 1 } });
     });
 
     it('keeps Source owner CAS separate from explicit CI root and child reapproval', async () => {
@@ -1373,12 +1374,13 @@ describe('current Source deployment authority', () => {
         if (!oldSecret.ok) throw new Error('Detached secret fixture unavailable');
         const currentGrants = [first!, second!, builder!].map(machine => ({ v: 1 as const,
             kind: 'secret' as const, environmentId: environment.id, machineId: machine.id, installationId: machine.installationId!,
-            resourceId, resourceRevision: 1, sealedContent: 'opaque-current-installation-envelope' })) satisfies readonly MachineSecretGrantV1[];
+            resourceId, resourceRevision: 1, sealedContent: encodeEnvironmentMachineSecretGrantEnvelope({ issuer: { homeId: serverId, accountId: creator.id }, ciphertext: 'opaque-current-installation-envelope' }) })) satisfies readonly MachineSecretGrantV1[];
         // A retained detached installation is no longer a current secret consumer.
         const grants = [...currentGrants, { v: 1 as const,
             kind: 'secret', environmentId: environment.id, machineId: detached!.id, installationId: detached!.installationId!,
-            resourceId: oldResourceId, resourceRevision: 1, sealedContent: 'opaque-retained-installation-envelope' }] satisfies readonly MachineSecretGrantV1[];
-        await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: environment.id, grants }));
+            resourceId: oldResourceId, resourceRevision: 1, sealedContent: encodeEnvironmentMachineSecretGrantEnvelope({ issuer: { homeId: serverId, accountId: creator.id }, ciphertext: 'opaque-retained-installation-envelope' }) }] satisfies readonly MachineSecretGrantV1[];
+        await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: environment.id,
+            issuer: { homeId: serverId, accountId: creator.id }, grants }));
         const tombstoneContent = await artifact('deployment-environment.v1');
         const tombstone = await db.deploymentEnvironment.create({ data: { projectSourceId: source.source.id,
             createdByAccountId: creator.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
@@ -1432,9 +1434,10 @@ describe('current Source deployment authority', () => {
         await unchanged();
         await db.machine.update({ where: { id: second!.id }, data: { installationId: second!.installationId } });
         await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: environment.id,
-            grants: grants.filter(grant => grant.resourceId !== resourceId) }));
+            issuer: { homeId: serverId, accountId: creator.id }, grants: grants.filter(grant => grant.resourceId !== resourceId) }));
         await unchanged();
-        await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: environment.id, grants }));
+        await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: environment.id,
+            issuer: { homeId: serverId, accountId: creator.id }, grants }));
         const moved = await flip();
         expect(moved).toMatchObject({ ok: true, source: { owner, revision: source.source.revision + 1,
             createdByAccountId: creator.id } });

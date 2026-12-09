@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { execFileSync, spawn } from 'node:child_process';
 import { AccountSettingsSchema } from '@happier-dev/protocol';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -358,7 +359,7 @@ describe('managed database attachment at the deployment owner', () => {
                 return { status: 200, data: { resourceId: savedReaderId, revision: 1 } };
             }
             return { status: 200, data: { ok: true, grants: [
-                await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: environment.environmentId,
+                await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret', environmentId: environment.environmentId,
                     machineId: stored.host.machineId, installationId: stored.host.installationId, resourceId, resourceRevision: 1 },
                     installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'secret', value: writeUrl } }),
             ] } };
@@ -697,7 +698,7 @@ describe('managed database attachment at the deployment owner', () => {
                 const role = materialization.role ?? 'readOnlyPassword';
                 grantedRoles.push(role);
                 const login = role === 'write' ? 'workbench_writer:fixture-writer' : 'workbench_reader:fixture-reader';
-                return { status: 200, data: { ok: true, grants: [await sealMachineSecretGrant({
+                return { status: 200, data: { ok: true, grants: [await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer,
                     subject: { v: 1, kind: 'secret', environmentId: environment.environmentId, machineId: stored.host.machineId,
                         installationId: stored.host.installationId, resourceId: role, resourceRevision: 1 },
                     installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey,

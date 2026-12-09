@@ -202,6 +202,7 @@ import { createDeploymentEnvironmentInTx, updateDeploymentEnvironmentInTx, loadD
     setDeploymentEnvironmentBindingsInTx } from './deploymentEnvironmentService';
 import { canDeployDeploymentEnvironment } from './deploymentAdmission';
 import { readDeploymentAcceptedExecution, hasAcceptedDeploymentReceiptInTx, readAcceptedDeploymentReceiptInTx } from './deploymentAcceptedExecution';
+import { encodeEnvironmentMachineSecretGrantEnvelope } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { syncEnvironmentSecretGrantsInTx } from './environmentSecretGrantRepository';
 import { readEnvironmentMachineSecretGrantsInTx } from './environmentSecretGrantRepository';
 import { linkDeploymentTargetInTx } from './deploymentTargetLinkService';
@@ -983,7 +984,8 @@ describe('deployment children retain their controller Action authority', () => {
             accountId: f.account.id, authentication: { kind: 'account', tokenEpoch: f.account.tokenEpoch },
             actionId: 'deployments.bindings.set', machineId: f.controller.id, target, requestId: envelope.requestId,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) }, { input });
-        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', machineId: f.member.id,
+        const grant = await sealMachineSecretGrant({ issuer: { homeId: serverId, accountId: f.account.id },
+            subject: { v: 1, kind: 'secret', machineId: f.member.id,
             installationId: f.member.installationId, environmentId: f.environment.id,
             resourceId: 'read-role-resource', resourceRevision: 1 }, installationXWingPublicKey: (await machineSecretGrantTestKeys(f.member.keys.secretKey)).xWingPublicKey,
             content: { kind: 'secret', value: 'private-read-password' } });
@@ -2437,11 +2439,13 @@ describe('deployment children retain their controller Action authority', () => {
             buildMachineId: f.controller.id, referencedSavedSecretRevisions: [], ...await f.content('deployment-environment.v1', consumer) } });
         await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { state: 'configured', ...await f.content('deployment-target-link.v1', {}),
             machines: { create: { machineId: f.controller.id, installationId: f.controller.installationId, position: 1, state: 'active' } } } });
-        const environmentValueGrants = await Promise.all([f.controller, f.member].map(async machine => sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues',
+        const environmentValueGrants = await Promise.all([f.controller, f.member].map(async machine => sealMachineSecretGrant({ issuer: { homeId: serverId, accountId: f.account.id },
+            subject: { v: 1, kind: 'environmentValues',
             environmentId: f.environment.id, machineId: machine.id, installationId: machine.installationId, binding: grantBinding },
             installationXWingPublicKey: (await machineSecretGrantTestKeys(machine.keys.secretKey)).xWingPublicKey, content: { kind: 'environmentValues',
                 binding: { ...grantBinding, name: 'ORIGIN_URL' }, definition: reference } })));
-        await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: f.environment.id, grants: environmentValueGrants }));
+        await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: f.environment.id,
+            issuer: { homeId: serverId, accountId: f.account.id }, grants: environmentValueGrants }));
         const actionId = 'deployments.deploy';
         const target = { kind: 'machine' as const, machineId: f.controller.id };
         const input = { serverId, environmentId: f.environment.id, targetLinkId: f.link.id };
@@ -2639,11 +2643,13 @@ describe('deployment children retain their controller Action authority', () => {
         await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { state: 'configured', ...await f.content('deployment-target-link.v1', {}),
             machines: { updateMany: { where: { machineId: f.member.id }, data: { position: 1, state: 'joining' } },
                 create: { machineId: f.controller.id, installationId: f.controller.installationId, position: 0, state: 'joining' } } } });
-        const environmentValueGrants = await Promise.all([f.controller, f.member].map(async machine => sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues',
+        const environmentValueGrants = await Promise.all([f.controller, f.member].map(async machine => sealMachineSecretGrant({ issuer: { homeId: serverId, accountId: f.account.id },
+            subject: { v: 1, kind: 'environmentValues',
             environmentId: f.environment.id, machineId: machine.id, installationId: machine.installationId, binding: grantBinding },
             installationXWingPublicKey: (await machineSecretGrantTestKeys(machine.keys.secretKey)).xWingPublicKey, content: { kind: 'environmentValues',
                 binding: { ...grantBinding, name: 'ORIGIN_URL' }, definition: reference } })));
-        await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: f.environment.id, grants: environmentValueGrants }));
+        await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: f.environment.id,
+            issuer: { homeId: serverId, accountId: f.account.id }, grants: environmentValueGrants }));
         const actionId = DEPLOYMENT_DEPLOY_ACTION_ID_V1;
         const target = { kind: 'machine' as const, machineId: f.controller.id };
         const input = { serverId, environmentId: f.environment.id, targetLinkId: f.link.id };
@@ -4685,8 +4691,9 @@ describe('deployment children retain their controller Action authority', () => {
         const grant = { v: 1 as const, kind: 'environmentValues' as const, environmentId: f.environment.id,
             machineId: f.member.id, installationId: f.member.installationId,
             binding: { purpose: 'variable' as const, phase: 'runtime' as const, grantRef: crypto.randomUUID() },
-            sealedContent: 'opaque-installation-encrypted-environment-values' };
-        await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: f.environment.id, grants: [grant] }));
+            sealedContent: encodeEnvironmentMachineSecretGrantEnvelope({ issuer: { homeId: serverId, accountId: f.account.id }, ciphertext: 'opaque-installation-encrypted-environment-values' }) };
+        await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: f.environment.id,
+            issuer: { homeId: serverId, accountId: f.account.id }, grants: [grant] }));
         for (const actionId of DEPLOYMENT_BACKUP_ACTION_IDS_V1) {
             const input = buildDeploymentBackupActionInputV1(actionId, { serverId, environmentId: f.environment.id,
                 deploymentId: f.receipt.id, targetLinkId: f.link.id, machineId: f.member.id,
@@ -4861,7 +4868,8 @@ describe('deployment children retain their controller Action authority', () => {
                 ? { resourceId, mode: contentMode, content: resourceContent }
                 : { resourceId, mode: contentMode, content: resourceContent,
                     resourceDataKey: nacl.randomBytes(32), randomBytes: nacl.randomBytes })) } });
-        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: f.environment.id,
+        const grant = await sealMachineSecretGrant({ issuer: { homeId: serverId, accountId: f.account.id },
+            subject: { v: 1, kind: 'secret', environmentId: f.environment.id,
             machineId: sourceMember.id, installationId: sourceMember.installationId,
             resourceId, resourceRevision: 1 }, installationXWingPublicKey: (await machineSecretGrantTestKeys(sourceMember.keys.secretKey)).xWingPublicKey,
             content: { kind: 'secret', value: 'private-copy-repository-password' } });
@@ -4885,16 +4893,20 @@ describe('deployment children retain their controller Action authority', () => {
             referencedSavedSecretRevisions: captureDeploymentBindingSavedSecretRevisionsV1(sourceContent.bindings),
         } });
         // This other SavedSecret is source-bound, but it is never a backup credential.
-        const unused = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: f.environment.id,
+        const unused = await sealMachineSecretGrant({ issuer: { homeId: serverId, accountId: f.account.id },
+            subject: { v: 1, kind: 'secret', environmentId: f.environment.id,
             machineId: sourceMember.id, installationId: sourceMember.installationId,
             resourceId: unusedResourceId, resourceRevision: 1 },
             installationXWingPublicKey: (await machineSecretGrantTestKeys(sourceMember.keys.secretKey)).xWingPublicKey,
             content: { kind: 'secret', value: unusedContent.value } });
-        const destinationGrant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: destination.id,
+        const destinationGrant = await sealMachineSecretGrant({ issuer: { homeId: serverId, accountId: f.account.id },
+            subject: { v: 1, kind: 'secret', environmentId: destination.id,
             machineId: sourceMember.id, installationId: sourceMember.installationId, resourceId, resourceRevision: 1 },
             installationXWingPublicKey: (await machineSecretGrantTestKeys(sourceMember.keys.secretKey)).xWingPublicKey, content: { kind: 'secret', value: 'destination-sentinel' } });
-        await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: f.environment.id, grants: [grant, unused] }));
-        await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: destination.id, grants: [destinationGrant] }));
+        await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: f.environment.id,
+            issuer: { homeId: serverId, accountId: f.account.id }, grants: [grant, unused] }));
+        await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: destination.id,
+            issuer: { homeId: serverId, accountId: f.account.id }, grants: [destinationGrant] }));
         const actionId = 'deployments.backups.restore' as const;
         const target = { kind: 'machine' as const, machineId: sourceMember.id };
         const input = { mode: 'prepare' as const, serverId, environmentId: destination.id,
@@ -5161,7 +5173,8 @@ describe('deployment children retain their controller Action authority', () => {
         const captures = captureDeploymentBindingSavedSecretRevisionsV1(sourceContent.bindings);
         await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: {
             ...await f.content('deployment-environment.v1', sourceContent), referencedSavedSecretRevisions: captures } });
-        const sealFor = async (machine: typeof f.outsider) => await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret',
+        const sealFor = async (machine: typeof f.outsider) => await sealMachineSecretGrant({ issuer: { homeId: serverId, accountId: f.account.id },
+            subject: { v: 1, kind: 'secret',
             environmentId: f.environment.id, machineId: machine.id, installationId: machine.installationId, resourceId, resourceRevision: 1 },
             installationXWingPublicKey: (await machineSecretGrantTestKeys(machine.keys.secretKey)).xWingPublicKey, content: { kind: 'secret', value: resourceContent.value } });
         const memberGrant = await sealFor(f.member);
@@ -5174,10 +5187,12 @@ describe('deployment children retain their controller Action authority', () => {
                 ? { resourceId: buildResourceId, mode: contentMode, content: buildContent }
                 : { resourceId: buildResourceId, mode: contentMode, content: buildContent,
                     resourceDataKey: nacl.randomBytes(32), randomBytes: nacl.randomBytes })) } });
-        const buildGrant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: f.environment.id,
+        const buildGrant = await sealMachineSecretGrant({ issuer: { homeId: serverId, accountId: f.account.id },
+            subject: { v: 1, kind: 'secret', environmentId: f.environment.id,
             machineId: f.builder.id, installationId: f.builder.installationId, resourceId: buildResourceId, resourceRevision: 1 },
             installationXWingPublicKey: (await machineSecretGrantTestKeys(f.builder.keys.secretKey)).xWingPublicKey, content: { kind: 'secret', value: buildContent.value } });
-        await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: f.environment.id, grants: [memberGrant, buildGrant] }));
+        await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: f.environment.id,
+            issuer: { homeId: serverId, accountId: f.account.id }, grants: [memberGrant, buildGrant] }));
         const source = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environment.id } });
         const seal = async (machine: typeof f.outsider, grants?: readonly Awaited<ReturnType<typeof sealFor>>[]) => {
             const sealed = grants ?? [await sealFor(machine)];
@@ -5287,7 +5302,8 @@ describe('deployment children retain their controller Action authority', () => {
         expect(await openMachineSecretGrant({ grant: delivered.grants[0]!, machineId: f.member.id, installationId: f.member.installationId,
             installationXWingSeed: (await machineSecretGrantTestKeys(f.member.keys.secretKey.slice(0, 32))).xWingSeed })).toBeNull();
         // The source's next credential write drops the copy seal; the copy no longer opens anything.
-        await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: f.environment.id, grants: [memberGrant] }));
+        await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: f.environment.id,
+            issuer: { homeId: serverId, accountId: f.account.id }, grants: [memberGrant] }));
         expect(await grantRows(f.outsider)).toBe(0);
         expect(await copyRead()).toEqual({ ok: false, error: 'secret_missing' });
     });
@@ -5315,8 +5331,9 @@ describe('deployment children retain their controller Action authority', () => {
         const grant = { v: 1 as const, kind: 'environmentValues' as const, environmentId: f.environment.id,
             machineId: f.member.id, installationId: f.member.installationId,
             binding: { purpose: 'variable' as const, phase: 'runtime' as const, grantRef: crypto.randomUUID() },
-            sealedContent: 'opaque-installation-encrypted-environment-values' };
-        await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: f.environment.id, grants: [grant] }));
+            sealedContent: encodeEnvironmentMachineSecretGrantEnvelope({ issuer: { homeId: serverId, accountId: f.account.id }, ciphertext: 'opaque-installation-encrypted-environment-values' }) };
+        await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: f.environment.id,
+            issuer: { homeId: serverId, accountId: f.account.id }, grants: [grant] }));
         const actionId = 'deployments.backups.restore' as const;
         const target = { kind: 'machine' as const, machineId: f.member.id };
         const input = { mode: 'prepare' as const, serverId, environmentId: f.environment.id,
@@ -7847,7 +7864,8 @@ describe('deployment children retain their controller Action authority', () => {
             accountId: f.account.id, authentication: { kind: 'account', tokenEpoch: f.account.tokenEpoch },
             actionId, machineId: f.controller.id, target, requestId,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input }) }, { input });
-        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: f.environment.id,
+        const grant = await sealMachineSecretGrant({ issuer: { homeId: serverId, accountId: f.account.id },
+            subject: { v: 1, kind: 'secret', environmentId: f.environment.id,
             machineId: f.controller.id, installationId: f.controller.installationId, resourceId, resourceRevision: 1 },
             installationXWingPublicKey: (await machineSecretGrantTestKeys(f.controller.keys.secretKey)).xWingPublicKey, content: { kind: 'secret', value: secret.value } });
         const content = { ...createDeploymentEnvironmentDetailV1().content, bindings: [selected] };
@@ -7910,7 +7928,8 @@ describe('deployment children retain their controller Action authority', () => {
             actionId, machineId: f.controller.id, target, requestId, workflowActionOrigin,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input }) }, { input });
         expect(root.binding).toMatchObject({ actionId, environmentId: f.environment.id, workflowActionOrigin });
-        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: f.environment.id,
+        const grant = await sealMachineSecretGrant({ issuer: { homeId: serverId, accountId: f.account.id },
+            subject: { v: 1, kind: 'secret', environmentId: f.environment.id,
             machineId: f.controller.id, installationId: f.controller.installationId, resourceId, resourceRevision: 1 },
             installationXWingPublicKey: (await machineSecretGrantTestKeys(f.controller.keys.secretKey)).xWingPublicKey, content: { kind: 'secret', value: secret.value } });
         const artifactId = createDeploymentEnvironmentContentArtifactIdV1({ ...root.binding, environmentId: f.environment.id });
@@ -8059,7 +8078,8 @@ describe('deployment children retain their controller Action authority', () => {
                     encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceDataKey,
                         recipientPublicKey: f.accountKeys.publicKey, randomBytes: nacl.randomBytes }) }] } : {}) })))
                 .toMatchObject({ ok: true });
-            return await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: f.environment.id,
+            return await sealMachineSecretGrant({ issuer: { homeId: serverId, accountId: f.account.id },
+            subject: { v: 1, kind: 'secret', environmentId: f.environment.id,
                 machineId: f.controller.id, installationId: f.controller.installationId, resourceId: id, resourceRevision: 1 },
                 installationXWingPublicKey: (await machineSecretGrantTestKeys(f.controller.keys.secretKey)).xWingPublicKey, content: { kind: 'secret', value } });
         };
@@ -8084,7 +8104,7 @@ describe('deployment children retain their controller Action authority', () => {
             ...await f.content('deployment-environment.v1', { ...base, bindings: incumbent }),
             referencedSavedSecretRevisions: captureDeploymentBindingSavedSecretRevisionsV1(incumbent) } });
         expect(await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: f.environment.id,
-            grants: writers.map(writer => writer.grant) }))).not.toBeNull();
+            issuer: { homeId: serverId, accountId: f.account.id }, grants: writers.map(writer => writer.grant) }))).not.toBeNull();
         const content = { ...base, bindings: [...incumbent, selectedBinding] };
         // The runtime provider Link retains its identity while the Environment owns database custody.
         const body = DeploymentBindingsSetStorageInputV1Schema.parse({ serverId, environmentId: f.environment.id, expectedRevision: f.environmentRevision,
@@ -10337,7 +10357,7 @@ describe('deployment children retain their controller Action authority', () => {
         const { f, input, target, authorization, job, child, created } = await admittedDomainChildFixture(mode);
         const grant = { v: 1 as const, kind: 'connectorToken' as const, machineId: f.member.id,
             installationId: f.member.installationId, provider: { kind: 'builtin' as const, id: 'cloudflareNamed' },
-            connectorId: crypto.randomUUID(), sealedContent: 'target-installation-ciphertext-not-a-plaintext-token' };
+            connectorId: crypto.randomUUID(), sealedContent: encodeEnvironmentMachineSecretGrantEnvelope({ issuer: { homeId: serverId, accountId: f.account.id }, ciphertext: 'target-installation-ciphertext-not-a-plaintext-token' }) };
         const { sealedContent: _sealedContent, ...subject } = grant;
         const signed = (destination = subject, signerAccountId = f.account.id, operation: 'set' | 'read' | 'remove' = 'set',
             signer = operation === 'read' ? f.member : f.controller) => {

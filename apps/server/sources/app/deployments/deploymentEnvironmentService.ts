@@ -925,6 +925,7 @@ async function setDeploymentEnvironmentCopyRestoreSealInTx(tx: Tx, actorAccountI
     const required = readEnvironmentCopySourceRequiredUses(row.referencedSavedSecretRevisions, recipient);
     if (!required?.length) return deploymentFailure('deployment_invalid', { phase: 'deployment.copy_restore.backup', causeKind: 'binding_missing' });
     if (!await setEnvironmentCopyRestoreSealInTx(tx, { environmentId: row.id, recipient, requiredSecretUses: required,
+        issuer: { homeId: input.serverId, accountId: actorAccountId },
         grants: input.grants })) return deploymentFailure('deployment_conflict');
     return { ok: true as const, environmentId: row.id, revision: row.revision };
 }
@@ -1334,6 +1335,7 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
             && capture.resourceId === referencedSavedSecretRevisions[index]!.resourceId
             && capture.revision === referencedSavedSecretRevisions[index]!.revision);
     const grantsChanged = await syncEnvironmentSecretGrantsInTx(tx, { environmentId: loaded.row.id, grants, existingGrants,
+        issuer: { homeId: input.serverId, accountId: actorAccountId },
         ...(!contentOrPlacementChanged ? { admitMutation } : {}),
         ...(retainAcceptedBuildCustody ? { retainAcceptedBuildCustody: true } : {}) });
     if (grantsChanged === null) return deploymentFailure('deployment_conflict');

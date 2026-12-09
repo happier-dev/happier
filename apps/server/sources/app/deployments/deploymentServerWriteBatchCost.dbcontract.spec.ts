@@ -8,7 +8,7 @@ import {
     MACHINE_PLAIN_DATA_KEY_MARKER,
 } from '@happier-dev/protocol';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { machineSecretGrantSubjectKey, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { encodeEnvironmentMachineSecretGrantEnvelope, machineSecretGrantSubjectKey, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -241,7 +241,9 @@ describe('Deployment server write batching query-cost contracts', () => {
             resourceIds.push(resource.id);
         }
 
-        const makeSecretGrant = (resourceId: string, sealedContent: string): MachineSecretGrantV1 => ({
+        const issuer = { homeId: serverId, accountId: owner.id };
+        const encodeSeal = (ciphertext: string) => encodeEnvironmentMachineSecretGrantEnvelope({ issuer, ciphertext });
+        const makeSecretGrant = (resourceId: string, ciphertext: string): MachineSecretGrantV1 => ({
             v: 1,
             kind: 'secret',
             environmentId: env.id,
@@ -249,12 +251,12 @@ describe('Deployment server write batching query-cost contracts', () => {
             installationId: machine.installationId!,
             resourceId,
             resourceRevision: 1,
-            sealedContent,
+            sealedContent: encodeSeal(ciphertext),
         });
 
         // Seed 4 grants (resources 0..3)
         const initialGrants = resourceIds.slice(0, 4).map((id, i) => makeSecretGrant(id, `sealed-v1-${i}`));
-        await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: env.id, grants: initialGrants }));
+        await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: env.id, issuer, grants: initialGrants }));
 
         // Update 3 grants (0..2), delete 1 (3), create 1 (4)
         const nextGrants = [
@@ -268,6 +270,7 @@ describe('Deployment server write batching query-cost contracts', () => {
         try {
             const changed = await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, {
                 environmentId: env.id,
+                issuer,
                 grants: nextGrants,
             }));
             expect(changed).toBe(true);
@@ -286,11 +289,11 @@ describe('Deployment server write batching query-cost contracts', () => {
                 .map(g => [g.resourceId, g.sealedContent]),
         );
         expect(sealedByResourceId.size).toBe(4);
-        expect(sealedByResourceId.get(resourceIds[0]!)).toBe('sealed-v2-0');
-        expect(sealedByResourceId.get(resourceIds[1]!)).toBe('sealed-v2-1');
-        expect(sealedByResourceId.get(resourceIds[2]!)).toBe('sealed-v2-2');
+        expect(sealedByResourceId.get(resourceIds[0]!)).toBe(encodeSeal('sealed-v2-0'));
+        expect(sealedByResourceId.get(resourceIds[1]!)).toBe(encodeSeal('sealed-v2-1'));
+        expect(sealedByResourceId.get(resourceIds[2]!)).toBe(encodeSeal('sealed-v2-2'));
         expect(sealedByResourceId.has(resourceIds[3]!)).toBe(false);
-        expect(sealedByResourceId.get(resourceIds[4]!)).toBe('sealed-v2-4');
+        expect(sealedByResourceId.get(resourceIds[4]!)).toBe(encodeSeal('sealed-v2-4'));
 
         // Now test setEnvironmentCopyRestoreSealInTx for a new recipient machine with 5 required uses (1 already present, 4 missing)
         const recipient = await createMachine(owner.id);
@@ -313,7 +316,7 @@ describe('Deployment server write batching query-cost contracts', () => {
                 installationId: recipient.installationId!,
                 resourceId: resourceIds[0]!,
                 resourceRevision: 1,
-                contentEnvelope: 'preexisting-recipient-seal',
+                contentEnvelope: encodeSeal('preexisting-recipient-seal'),
             },
         });
 
@@ -331,7 +334,7 @@ describe('Deployment server write batching query-cost contracts', () => {
             installationId: recipient.installationId!,
             resourceId,
             resourceRevision: 1,
-            sealedContent: `copy-seal-${i}`,
+            sealedContent: encodeSeal(`copy-seal-${i}`),
         }));
 
         const copyObs = createQueryObserver();
@@ -340,6 +343,7 @@ describe('Deployment server write batching query-cost contracts', () => {
                 environmentId: env.id,
                 recipient: { machineId: recipient.id, installationId: recipient.installationId! },
                 requiredSecretUses,
+                issuer,
                 grants: copyGrants,
             }));
             expect(ok).toBe(true);
@@ -362,11 +366,11 @@ describe('Deployment server write batching query-cost contracts', () => {
         );
         expect(recipientSealedByResource.size).toBe(5);
         // Existing seal must not be overwritten; missing 4 seals must be created
-        expect(recipientSealedByResource.get(resourceIds[0]!)).toBe('preexisting-recipient-seal');
-        expect(recipientSealedByResource.get(resourceIds[1]!)).toBe('copy-seal-1');
-        expect(recipientSealedByResource.get(resourceIds[2]!)).toBe('copy-seal-2');
-        expect(recipientSealedByResource.get(resourceIds[3]!)).toBe('copy-seal-3');
-        expect(recipientSealedByResource.get(resourceIds[4]!)).toBe('copy-seal-4');
+        expect(recipientSealedByResource.get(resourceIds[0]!)).toBe(encodeSeal('preexisting-recipient-seal'));
+        expect(recipientSealedByResource.get(resourceIds[1]!)).toBe(encodeSeal('copy-seal-1'));
+        expect(recipientSealedByResource.get(resourceIds[2]!)).toBe(encodeSeal('copy-seal-2'));
+        expect(recipientSealedByResource.get(resourceIds[3]!)).toBe(encodeSeal('copy-seal-3'));
+        expect(recipientSealedByResource.get(resourceIds[4]!)).toBe(encodeSeal('copy-seal-4'));
     });
 
     it('prepareDeploymentTeardownDomainsInTx batches D domain teardown updates (provider + native/tunnel) into 1 statement', async () => {

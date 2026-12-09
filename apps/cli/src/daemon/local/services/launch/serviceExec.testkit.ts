@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -109,7 +110,7 @@ export async function withFiniteComposeFixture(run: (fixture: Readonly<{
             return { ...resource, resourceId, displayName: name,
                 storedContent: { t: 'plain' as const, v: { ...resource.storedContent.v, name, value } } };
         })];
-        const prepared = await prepareEnvironmentSecretBindings({ environmentId: source.environmentId, bindings, previousBindings: [],
+        const prepared = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, environmentId: source.environmentId, bindings, previousBindings: [],
             runtimeInstallations: [{ machineId: source.machineId, installationId: source.installationId,
                 publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey, xWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey }], existingGrants: [],
             materializer: createSavedSecretMaterializerV1({ accountSettings: {}, settingsSecretsReadKeys: [], resources,

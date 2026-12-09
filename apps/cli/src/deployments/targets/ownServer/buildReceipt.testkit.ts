@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -389,7 +390,7 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
             xWingPublicKey: recipients.get(installation.machineId)! });
         // Cross-owner custody comes from the actual complete-destination producer,
         // not a hand-sealed C-only fixture that could hide first-Machine fan-out.
-        const prepared = await prepareEnvironmentSecretBindings({ environmentId: environment.environment.id,
+        const prepared = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, environmentId: environment.environment.id,
             bindings: environment.content.bindings, previousBindings: [], existingGrants: [],
             runtimeInstallations: installations.slice(0, -1).map(destination), buildInstallation: destination(installations.at(-1)!),
             operationalDestinations: options.registryAccess

@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { logger } from '@/ui/logger';
@@ -217,7 +218,7 @@ it.each([
     if (placementChange) bindings.push({ purpose: 'variable', phase: 'build', name: 'BUILD_SECRET',
         grantRef: bindingGrantRef(3), source: { kind: 'secret', ref, resourceRevision: 1 } });
     const content = { ...detail.content, bindings };
-    const incumbentOperationalGrants = atomicMove || preTargetWithBuilder ? await Promise.all((preTargetWithBuilder ? [installation] : [installation, builder]).map(async recipient => sealMachineSecretGrant({
+    const incumbentOperationalGrants = atomicMove || preTargetWithBuilder ? await Promise.all((preTargetWithBuilder ? [installation] : [installation, builder]).map(async recipient => sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer,
         subject: { v: 1, kind: 'secret', environmentId: environment.id, machineId: recipient.machineId,
             installationId: recipient.installationId, resourceId: 'credential', resourceRevision: 1 },
         installationXWingPublicKey: Buffer.from(recipient.xWingPublicKey, 'base64url'),

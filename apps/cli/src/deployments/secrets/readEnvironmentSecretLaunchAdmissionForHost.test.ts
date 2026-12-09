@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import axios, { AxiosError } from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -415,7 +416,7 @@ describe('installed Environment secret launch reader', () => {
             source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1('domain-password'), resourceRevision: 1 } };
         const materialization = { kind: 'domain' as const, domainId: 'domain', expectedDomainRevision: 2,
             actionOperationId: 'operation', capture, use };
-        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment', machineId: 'machine',
+        const grant = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret', environmentId: 'environment', machineId: 'machine',
             installationId: 'installation', resourceId: 'domain-password', resourceRevision: 1 }, installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey,
             content: { kind: 'secret', value: 'domain-custody-password' } });
         let available = true;
@@ -580,7 +581,9 @@ describe('installed Environment secret launch reader', () => {
             provider: { kind: 'builtin' as const, id: 'cloudflareNamed' }, connectorId: 'domain-connector' };
         const bytes = new TextEncoder().encode('private-domain-connector');
         let stored: Awaited<ReturnType<typeof sealMachineSecretGrant>> | undefined = operation === 'remove'
-            ? await sealMachineSecretGrant({ subject, installationXWingPublicKey: (await machineSecretGrantTestKeys(fixture.receiver.secretKey)).xWingPublicKey, content: { kind: 'connectorToken', token: 'private-domain-connector' } }) : undefined;
+            ? await sealMachineSecretGrant({ issuer: { homeId: fixture.homeIdentityId, accountId: 'bob' }, subject,
+                installationXWingPublicKey: (await machineSecretGrantTestKeys(fixture.receiver.secretKey)).xWingPublicKey,
+                content: { kind: 'connectorToken', token: 'private-domain-connector' } }) : undefined;
         const observed: { operation: string; accountProof: boolean; httpProof: boolean }[] = [];
         vi.spyOn(axios, 'request').mockImplementation(async config => {
             const { proof, ...body } = MachineConnectorSecretGrantInputV1Schema.parse(config.data);
@@ -718,7 +721,7 @@ describe('installed Environment secret launch reader', () => {
         expect(vi.mocked(installationStore.readInstallationIdentityIfExistsSync).mock.calls.length - beforeAcquisition.identities).toBe(1);
         expect(beforeAcquisition.admissions).toBe(1);
         await material.assertCurrent();
-        stored = await sealMachineSecretGrant({ subject, installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey,
+        stored = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject, installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey,
             content: { kind: 'connectorToken', token: 'rotated-connector-custody-sentinel' } });
         current = false;
         const beforeRetirement = boundary.mock.calls.length;
@@ -776,7 +779,7 @@ describe('installed Environment secret launch reader', () => {
         if (!reader) return;
         install();
         const secret = 'reader-keyless-custody-sentinel';
-        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment',
+        const grant = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret', environmentId: 'environment',
             resourceId: 'resource', resourceRevision: 1, machineId: 'machine', installationId: 'installation' },
             installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'secret', value: secret } });
         const admitted = EnvironmentSecretLaunchAdmissionResultV1Schema.parse({ ok: true, grants: [grant] });

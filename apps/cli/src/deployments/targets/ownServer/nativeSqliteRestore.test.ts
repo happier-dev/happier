@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { createHash, randomUUID } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { execFile, spawn } from 'node:child_process';
@@ -145,7 +146,7 @@ describe.skipIf(!artifactDirectory)('native SQLite on the retained original OCI'
             await mkdir(repository);
             const binding = { purpose: 'backupDestination' as const, configKey: 'destination' as const, role: 'repositoryPassword' as const,
                 source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1('native-sqlite-repository'), resourceRevision: 1 } };
-            const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: source.environmentId,
+            const grant = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret', environmentId: source.environmentId,
                 machineId: source.machineId, installationId: source.installationId, resourceId: 'native-sqlite-repository', resourceRevision: 1 },
                 installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey, content: { kind: 'secret', value: randomUUID() } });
             const configuration: DeploymentBackupConfigurationV1 = { configRevision: 1,

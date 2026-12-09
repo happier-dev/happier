@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { createHash, randomUUID } from 'node:crypto';
@@ -576,7 +577,7 @@ describe('own-server installed host acquisition', () => {
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const binding = EnvironmentVariableBindingV1Schema.parse({ purpose: 'variable', phase, name: 'PORT', grantRef: randomUUID(),
             source: { kind: 'value', value: '3000' } });
-        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues', environmentId: 'environment',
+        const grant = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'environmentValues', environmentId: 'environment',
             machineId: 'machine', installationId: 'installation', binding: { purpose: 'variable', phase, grantRef: binding.grantRef } },
             installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'environmentValues', binding: { purpose: binding.purpose,
                 phase: binding.phase, name: binding.name, grantRef: binding.grantRef }, definition: { kind: 'value', value: '3000' } } });
@@ -696,7 +697,7 @@ describe('own-server installed host acquisition', () => {
         ].map(binding => EnvironmentVariableBindingV1Schema.parse({ ...binding, grantRef: randomUUID() }));
         const grants = await Promise.all(bindings.map(async binding => {
             if (binding.source.kind === 'secret') throw new Error('Non-secret fixture required');
-            return await sealMachineSecretGrant({ subject: {
+            return await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: {
                 v: 1, kind: 'environmentValues', environmentId: 'environment', machineId: 'machine', installationId: 'installation',
                 binding: { purpose: 'variable', phase: binding.phase, grantRef: binding.grantRef },
             }, installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'environmentValues', binding: { purpose: binding.purpose,
@@ -839,7 +840,7 @@ describe('own-server installed host acquisition', () => {
         const binding = EnvironmentVariableBindingV1Schema.parse({ purpose: 'variable', phase: 'runtime', name: 'DATABASE_URL', grantRef: randomUUID(),
             source: { kind: 'reference', environmentId: 'data', export: 'database', via: 'privateNetwork' } });
         if (binding.source.kind === 'secret') throw new Error('Expected non-secret reference binding');
-        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues', environmentId: 'environment',
+        const grant = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'environmentValues', environmentId: 'environment',
             machineId: 'machine', installationId: 'installation', binding: { purpose: 'variable', phase: binding.phase, grantRef: binding.grantRef } },
             installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'environmentValues', binding: { purpose: binding.purpose,
                 phase: binding.phase, name: binding.name, grantRef: binding.grantRef }, definition: binding.source } });
@@ -982,7 +983,7 @@ describe('own-server installed host acquisition', () => {
         const admissions: unknown[] = [];
         const registryUse = { purpose: 'registry', targetLinkId: 'link', registryOrigin: 'https://registry.example.test', access: 'pull',
             source: { kind: 'secret', ref: 'happier:shared-secret:v1:registry', resourceRevision: 1 } } as const satisfies EnvironmentSecretBindingV1;
-        const registryGrant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment',
+        const registryGrant = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret', environmentId: 'environment',
             machineId: 'machine', installationId: 'installation', resourceId: 'registry', resourceRevision: 1 },
             installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey,
             content: { kind: 'secret', value: JSON.stringify({ username: 'deploy', password: 'current-registry-sentinel' }) } });
@@ -1197,7 +1198,7 @@ describe('own-server installed host acquisition', () => {
         const binding = EnvironmentVariableBindingV1Schema.parse({ purpose: 'variable', phase: 'runtime', name: 'COMMIT_SHA', grantRef: randomUUID(),
             source: { kind: 'deploymentFact', fact: 'commitSha' } });
         if (binding.source.kind !== 'deploymentFact') throw new Error('Deployment fact fixture required');
-        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues', environmentId: 'environment',
+        const grant = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'environmentValues', environmentId: 'environment',
             machineId: 'machine', installationId: 'installation',
             binding: { purpose: 'variable', phase: binding.phase, grantRef: binding.grantRef } }, installationXWingPublicKey: (await machineSecretGrantTestKeys(installationKeys.secretKey)).xWingPublicKey,
             content: { kind: 'environmentValues', binding: { purpose: binding.purpose,

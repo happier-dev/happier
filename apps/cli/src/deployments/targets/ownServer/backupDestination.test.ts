@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { readFile, realpath } from 'node:fs/promises';
@@ -333,10 +334,10 @@ it.each(['first-party', 'external'] as const)('prepares selected sources through
             const database = createDeploymentVariableBindingV1({ phase: 'runtime', name: 'DB_NAME', source: databaseDefinition });
             const uses = configuration.credentialBindings.map(binding => ({ ...binding,
                 source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1(binding.role), resourceRevision: 1 } }));
-            const grants = await Promise.all(uses.map(async binding => sealMachineSecretGrant({ subject: { ...subject, kind: 'secret',
+            const grants = await Promise.all(uses.map(async binding => sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { ...subject, kind: 'secret',
                 resourceId: binding.role, resourceRevision: 1 }, installationXWingPublicKey,
                 content: { kind: 'secret', value: `credential-${binding.role}` } })));
-            grants.push(await sealMachineSecretGrant({ subject: { ...subject, kind: 'environmentValues',
+            grants.push(await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { ...subject, kind: 'environmentValues',
                 binding: { purpose: 'variable', phase: 'runtime', grantRef: database.grantRef } }, installationXWingPublicKey,
                 content: { kind: 'environmentValues', binding: { purpose: 'variable', phase: 'runtime',
                     name: database.name, grantRef: database.grantRef }, definition: databaseDefinition } }));

@@ -6,7 +6,7 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { sealMachineSecretGrant } from './machineSecretGrant';
 import { consumeDeploymentExecEnvForHost, prepareDeploymentBackupEnvironmentForHost } from './deploymentExecEnvPort';
 import * as backupEnvironment from './deploymentExecEnvPort';
-import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { machineSecretGrantTestIssuer, machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 it.each(['POSTGRES_DB', 'AWS_ACCESS_KEY_ID', 'RESTIC_PASSWORD_FILE'])('resolves both selected database bindings with one retained destination loan when primary is %s', async databaseName => {
     await withTempDir('pre-migration-operands-', async root => {
@@ -29,9 +29,9 @@ it.each(['POSTGRES_DB', 'AWS_ACCESS_KEY_ID', 'RESTIC_PASSWORD_FILE'])('resolves 
             purpose: 'backupDestination', configKey: 'destination', role,
             source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(role), resourceRevision: 1 },
         }));
-        const grants = await Promise.all(roles.map(async role => sealMachineSecretGrant({ subject: { ...subject, kind: 'secret', resourceId: role,
+        const grants = await Promise.all(roles.map(async role => sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { ...subject, kind: 'secret', resourceId: role,
             resourceRevision: 1 }, installationXWingPublicKey, content: { kind: 'secret', value: `credential-${role}` } })));
-        for (const selected of databases) grants.push(await sealMachineSecretGrant({ subject: { ...subject, kind: 'environmentValues',
+        for (const selected of databases) grants.push(await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { ...subject, kind: 'environmentValues',
             binding: { purpose: 'variable', phase: 'runtime', name: selected.name } }, installationXWingPublicKey,
             content: { kind: 'environmentValues', definition: selected.source } }));
         const preparation = { ...subject, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, bindings: [...uses, ...databases, ...unselectedVariables], grants,

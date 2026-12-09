@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { beforeAll, describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
@@ -54,7 +55,7 @@ describe('S0 exact installation secret custody', () => {
             variable('S0_SECRET', 'build', { kind: 'secret', ref, resourceRevision: 1 }),
             variable('NEXT_PUBLIC_SITE', 'build', { kind: 'value', value: 'build-value' }),
         ];
-        const prepared = await prepareEnvironmentSecretBindings({ environmentId: 'staging', bindings: selected,
+        const prepared = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, environmentId: 'staging', bindings: selected,
             previousBindings: [], runtimeInstallations: [installation], buildInstallation: installation,
             existingGrants: [], materializer: materializer(), assertCurrent });
         const launch = { environmentId: 'staging', machineId: installation.machineId, installationId: installation.installationId,
@@ -83,7 +84,7 @@ describe('S0 exact installation secret custody', () => {
             variable('UNREQUESTED', 'build', { kind: 'value', value: 'unrequested' }),
             variable('PRIVATE', 'build', { kind: 'secret', ref, resourceRevision: 1 }),
         ];
-        const prepared = await prepareEnvironmentSecretBindings({ environmentId: 'staging', bindings: selected.slice(0, 2),
+        const prepared = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, environmentId: 'staging', bindings: selected.slice(0, 2),
             previousBindings: [], runtimeInstallations: [installation], buildInstallation: installation,
             existingGrants: [], assertCurrent });
         const launch = { environmentId: 'staging', machineId: installation.machineId, installationId: installation.installationId,
@@ -109,7 +110,7 @@ describe('S0 exact installation secret custody', () => {
         if (runtime.purpose !== 'variable' || runtime.source.kind !== 'secret') throw new Error('Expected runtime secret fixture');
         const build = { ...runtime, phase: 'build' as const };
         for (const binding of [runtime, build]) {
-            const prepared = await prepareEnvironmentSecretBindings({ environmentId: 'staging', bindings: [binding], previousBindings: [],
+            const prepared = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, environmentId: 'staging', bindings: [binding], previousBindings: [],
                 runtimeInstallations: [installation, second], buildInstallation: installation,
                 existingGrants: [], materializer: materializer(), assertCurrent });
             const destinations = binding.phase === 'runtime' ? [installation, second] : [installation];
@@ -122,13 +123,13 @@ describe('S0 exact installation secret custody', () => {
     });
 
     it('retains exact author-free grants and deploys unattended without Account keys', async () => {
-        const prepared = await prepareEnvironmentSecretBindings({
+        const prepared = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer,
             environmentId: 'staging', bindings, previousBindings: [], runtimeInstallations: [installation],
             existingGrants: [], materializer: materializer(), assertCurrent,
         });
         expect(prepared.referencedSavedSecretRevisions).toEqual(captureDeploymentBindingSavedSecretRevisionsV1(bindings));
         expect(JSON.stringify(prepared)).not.toContain(secret);
-        const unattended = await prepareEnvironmentSecretBindings({
+        const unattended = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer,
             environmentId: 'staging', bindings, previousBindings: bindings, runtimeInstallations: [installation],
             existingGrants: prepared.grants, assertCurrent,
         });
@@ -153,7 +154,7 @@ describe('S0 exact installation secret custody', () => {
     });
 
     it('refuses a stale exact revision, unavailable resource and substituted installation', async () => {
-        const prepared = await prepareEnvironmentSecretBindings({
+        const prepared = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer,
             environmentId: 'staging', bindings, previousBindings: [], runtimeInstallations: [installation],
             existingGrants: [], materializer: materializer(), assertCurrent,
         });
@@ -170,13 +171,13 @@ describe('S0 exact installation secret custody', () => {
     });
 
     it('retains the installation seal when an admitted binding changes its variable name without Account material', async () => {
-        const prepared = await prepareEnvironmentSecretBindings({
+        const prepared = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer,
             environmentId: 'staging', bindings, previousBindings: [], runtimeInstallations: [installation],
             existingGrants: [], materializer: materializer(), assertCurrent,
         });
         const renamed = bindings.map(binding => binding.purpose === 'variable' && binding.name === 'S0_SECRET'
             ? { ...binding, name: 'RENAMED_SECRET' } : binding);
-        const unattended = await prepareEnvironmentSecretBindings({
+        const unattended = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer,
             environmentId: 'staging', bindings: renamed, previousBindings: bindings, runtimeInstallations: [installation],
             existingGrants: prepared.grants, assertCurrent,
         });
@@ -206,7 +207,7 @@ describe('S0 exact installation secret custody', () => {
         const rows: EnvironmentSecretBindingV1[] = [runtime, build, registry,
             variable('BUILD_PUBLIC', 'build', { kind: 'value', value: 'public-value' })];
         const destinations = { runtimeInstallations: [a, b], buildInstallation: c };
-        const prepared = await prepareEnvironmentSecretBindings({ environmentId: 'staging', bindings: rows, previousBindings: [],
+        const prepared = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, environmentId: 'staging', bindings: rows, previousBindings: [],
             ...destinations, existingGrants: [], materializer: materializer(), assertCurrent });
         expect(prepared.grants).toHaveLength(4);
         expect(prepared.referencedSavedSecretRevisions).toEqual(captureDeploymentBindingSavedSecretRevisionsV1(rows));
@@ -222,18 +223,18 @@ describe('S0 exact installation secret custody', () => {
             expect(Object.keys(launch.env).sort()).toEqual(target === c ? ['BUILD_PUBLIC', 'BUILD_SECRET'] : ['RUNTIME_SECRET']);
             launch.dispose();
         }
-        const unchanged = await prepareEnvironmentSecretBindings({ environmentId: 'staging', bindings: rows, previousBindings: rows,
+        const unchanged = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, environmentId: 'staging', bindings: rows, previousBindings: rows,
             ...destinations, existingGrants: prepared.grants, assertCurrent });
         expect(unchanged.grants.every((grant, index) => grant === prepared.grants[index])).toBe(true);
         const pullRows = rows.map(row => row.purpose === 'registry' ? { ...row, access: 'pull' as const } : row);
-        const pullOnly = await prepareEnvironmentSecretBindings({ environmentId: 'staging', bindings: pullRows, previousBindings: rows,
+        const pullOnly = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, environmentId: 'staging', bindings: pullRows, previousBindings: rows,
             ...destinations, existingGrants: prepared.grants, materializer: materializer(), assertCurrent });
         const pullBuilderGrant = pullOnly.grants.find(grant => grant.machineId === 'C' && grant.kind === 'secret');
         if (!pullBuilderGrant) throw new Error('Missing exact pull grant');
         expect(pullBuilderGrant).toBe(secretGrant('C'));
         expect(pullOnly.grants.find(grant => grant.machineId === 'A')).toBe(secretGrant('A'));
         expect(pullOnly.grants.find(grant => grant.machineId === 'B')).toBe(secretGrant('B'));
-        const coincident = await prepareEnvironmentSecretBindings({ environmentId: 'staging', bindings: rows, previousBindings: rows,
+        const coincident = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, environmentId: 'staging', bindings: rows, previousBindings: rows,
             runtimeInstallations: [a, b], buildInstallation: a, previousDestinations: destinations,
             existingGrants: prepared.grants, materializer: materializer(), assertCurrent });
         expect(coincident.grants).toHaveLength(3);
@@ -249,12 +250,12 @@ describe('S0 exact installation secret custody', () => {
             launch.dispose();
         }
         let checks = 0;
-        await expect(prepareEnvironmentSecretBindings({ environmentId: 'staging', bindings: rows, previousBindings: [],
+        await expect(prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, environmentId: 'staging', bindings: rows, previousBindings: [],
             ...destinations, existingGrants: [], materializer: materializer(), async assertCurrent() {
                 if (++checks > 1) throw Object.assign(new Error('Stale B installation'), { code: 'secret_missing' });
             } })).rejects.toMatchObject({ code: 'secret_missing' });
         const cancelled = new AbortController();
-        await expect(prepareEnvironmentSecretBindings({ environmentId: 'staging', bindings: rows, previousBindings: [],
+        await expect(prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, environmentId: 'staging', bindings: rows, previousBindings: [],
             ...destinations, existingGrants: [], materializer: materializer(), async assertCurrent() {
                 if (!cancelled.signal.aborted) { cancelled.abort(); return; }
                 throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
@@ -284,9 +285,9 @@ describe('S0 exact installation secret custody', () => {
         const resolve = createSavedSecretMaterializerV1({ accountSettings: {}, settingsSecretsReadKeys: [], resources,
             resourceCatalogState: 'ready', isCurrent: () => true });
         const previousDestinations = { runtimeInstallations: [a], buildInstallation: a };
-        const initial = await prepareEnvironmentSecretBindings({ environmentId: 'staging', bindings: rows, previousBindings: [],
+        const initial = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, environmentId: 'staging', bindings: rows, previousBindings: [],
             ...previousDestinations, existingGrants: [], materializer: resolve, assertCurrent });
-        const moved = await prepareEnvironmentSecretBindings({ environmentId: 'staging', bindings: rows, previousBindings: rows,
+        const moved = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, environmentId: 'staging', bindings: rows, previousBindings: rows,
             runtimeInstallations: [a], buildInstallation: b, previousDestinations,
             existingGrants: initial.grants, materializer: resolve, assertCurrent });
         const oldShared = initial.grants.find(grant => grant.kind === 'secret' && grant.resourceId === 'shared');
@@ -298,7 +299,7 @@ describe('S0 exact installation secret custody', () => {
         expect(runtime.env).toEqual({ RUNTIME_ONLY: 'value-runtime-only', SHARED_RUNTIME: 'value-shared' });
         runtime.dispose();
         // Binding withdrawal changes current admission, not resource ciphertext.
-        const changed = await prepareEnvironmentSecretBindings({ environmentId: 'staging',
+        const changed = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, environmentId: 'staging',
             bindings: rows.filter(row => row.purpose !== 'variable' || row.name !== 'SHARED_BUILD'), previousBindings: rows,
             ...previousDestinations, previousDestinations, existingGrants: initial.grants, materializer: resolve, assertCurrent });
         expect(changed.grants.find(grant => grant.kind === 'secret' && grant.resourceId === 'shared')?.sealedContent)
@@ -319,17 +320,17 @@ describe('S0 exact installation secret custody', () => {
         const resolver = createSavedSecretMaterializerV1({ accountSettings: {}, settingsSecretsReadKeys: [], resources,
             resourceCatalogState: 'ready', isCurrent: () => true });
         const common = { environmentId: 'scale', runtimeInstallations: [installation, other], assertCurrent };
-        const prepared = await prepareEnvironmentSecretBindings({ ...common, bindings: rows, previousBindings: [],
+        const prepared = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, ...common, bindings: rows, previousBindings: [],
             existingGrants: [], materializer: resolver });
         expect(prepared.referencedSavedSecretRevisions).toHaveLength(100);
         expect(prepared.grants).toHaveLength(200);
         let materialReads = 0;
-        const retained = await prepareEnvironmentSecretBindings({ ...common, bindings: rows, previousBindings: rows,
+        const retained = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, ...common, bindings: rows, previousBindings: rows,
             existingGrants: prepared.grants, materializer: async () => { materialReads++; return resolver; } });
         expect(materialReads).toBe(0);
         expect(retained.grants.every((grant, index) => grant === prepared.grants[index])).toBe(true);
         const changed = rows.map((row, index) => index === 0 && row.purpose === 'variable' ? { ...row, name: 'RENAMED_SECRET' } : row);
-        const updated = await prepareEnvironmentSecretBindings({ ...common, bindings: changed, previousBindings: rows,
+        const updated = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, ...common, bindings: changed, previousBindings: rows,
             existingGrants: prepared.grants, materializer: resolver });
         expect(updated.grants.every((grant, index) => grant === prepared.grants[index])).toBe(true);
     });

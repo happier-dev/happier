@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { describe, expect, it, onTestFailed } from 'vitest';
 import { readFile, writeFile, access, mkdir } from 'node:fs/promises';
 import { watch } from 'node:fs';
@@ -84,7 +85,7 @@ describe('native restore adapter', () => {
                 const bindings = roles.map((role): Extract<EnvironmentSecretBindingV1, { purpose: 'backupDestination' }> => ({
                     purpose: 'backupDestination', configKey: 'destination', role,
                     source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(role), resourceRevision: 1 } }));
-                const grants = await Promise.all(roles.map(async role => sealMachineSecretGrant({ subject: { v: 1, kind: 'secret',
+                const grants = await Promise.all(roles.map(async role => sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret',
                     environmentId: source.environmentId, machineId: source.machineId, installationId: source.installationId,
                     resourceId: role, resourceRevision: 1 }, installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey,
                     content: { kind: 'secret', value: role === 'repositoryPassword' ? 'repository-private' : role === 'accessKeyId' ? 'access-private' : 'secret-private' } })));
@@ -95,10 +96,10 @@ describe('native restore adapter', () => {
                         ? { kind: 'secret', ref: formatSharedSavedSecretRefV1('logical-user'), resourceRevision: 1 }
                         : { kind: 'value', value: username } };
                 const usernameGrant = usernameBinding.source.kind === 'secret'
-                    ? await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: source.environmentId,
+                    ? await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret', environmentId: source.environmentId,
                         machineId: source.machineId, installationId: source.installationId, resourceId: 'logical-user', resourceRevision: 1 },
                         installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey, content: { kind: 'secret', value: username } })
-                    : await sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues',
+                    : await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'environmentValues',
                     environmentId: source.environmentId, machineId: source.machineId, installationId: source.installationId,
                     binding: { purpose: 'variable', phase: 'runtime', grantRef: usernameGrantRef } },
                     installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey,
@@ -401,7 +402,7 @@ describe('native restore adapter', () => {
                             expect(observed).toMatchObject({ databaseExists: true, hasMeaningfulData: true });
                             const destinationBindings = bindings.map(binding => ({ ...binding,
                                 source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1(`destination-${binding.role}`), resourceRevision: 1 } }));
-                            const destinationGrants = await Promise.all(roles.map(async role => sealMachineSecretGrant({ subject: { v: 1, kind: 'secret',
+                            const destinationGrants = await Promise.all(roles.map(async role => sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret',
                                 environmentId: destination.environmentId, machineId: source.machineId, installationId: source.installationId,
                                 resourceId: `destination-${role}`, resourceRevision: 1 }, installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey,
                                 content: { kind: 'secret', value: `destination-private-${role}` } })));
@@ -412,7 +413,7 @@ describe('native restore adapter', () => {
                                     grants: destinationGrants, backupConfigBaseDir: root, assertCurrent: source.assertCurrent } });
                             const destinationUsernameBinding = { purpose: 'variable' as const, phase: 'runtime' as const,
                                 name: 'LOGICAL_USER', grantRef: crypto.randomUUID(), source: { kind: 'value' as const, value: 'destination-database-user' } };
-                            const destinationUsernameGrant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues',
+                            const destinationUsernameGrant = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'environmentValues',
                                 environmentId: destination.environmentId, machineId: source.machineId, installationId: source.installationId,
                                 binding: { purpose: 'variable', phase: 'runtime', grantRef: destinationUsernameBinding.grantRef } },
                                 installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey,

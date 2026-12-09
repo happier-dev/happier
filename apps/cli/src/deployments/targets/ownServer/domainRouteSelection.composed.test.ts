@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { Resolver } from 'node:dns/promises';
 import * as nativeFs from 'node:fs/promises';
 import { mkdtemp, writeFile, readFile, mkdir, chmod, rm } from 'node:fs/promises';
@@ -842,7 +843,7 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
             seq: 1, createdAt: 1, updatedAt: 1 });
     }
     const identity = tweetnacl.sign.keyPair();
-    const connectorGrant = retainedSeed ? await sealMachineSecretGrant({ subject: retainedConnector.subject,
+    const connectorGrant = retainedSeed ? await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: retainedConnector.subject,
         installationXWingPublicKey: (await machineSecretGrantTestKeys(identity.secretKey)).xWingPublicKey, content: { kind: 'connectorToken', token: retainedConnector.token } }) : undefined;
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
         installationId: 'controller-installation', createdAt: 1, publicKey: Buffer.from(identity.publicKey).toString('base64url'),

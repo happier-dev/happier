@@ -75,8 +75,9 @@ export async function accessMachineConnectorSecretGrantInTx(tx: Tx, actorAccount
         return { ok: true, grant };
     }
     try {
-        const grant = await setMachineConnectorSecretGrantInTx(tx, { subject: input.subject,
-            grant: input.operation === 'set' ? input.grant : null });
+        const grant = await setMachineConnectorSecretGrantInTx(tx, input.operation === 'set'
+            ? { subject: input.subject, grant: input.grant, issuer: { homeId: input.serverId, accountId: actorAccountId } }
+            : { subject: input.subject, grant: null });
         if (!grant) return { ok: true };
         if (grant.kind !== 'connectorToken') return deploymentFailure('deployment_access_denied');
         return { ok: true, grant };

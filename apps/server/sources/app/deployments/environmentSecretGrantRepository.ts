@@ -1,19 +1,27 @@
 import { z } from 'zod/mini';
 import { createHash } from 'node:crypto';
 import { EnvironmentVariableBindingGrantReferenceV1Schema } from '@happier-dev/deployments/contracts/v1';
-import { MachineSecretGrantV1Schema, MachineSecretGrantStoredReadV1Schema, machineSecretGrantSubjectKey, type MachineSecretGrantV1, type MachineSecretGrantSubjectV1, type MachineSecretGrantSubjectStoredReadV1, type MachineConnectorSecretGrantSubjectV1, type MachineSessionSecretGrantSubjectV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { MachineSecretGrantV1Schema, MachineSecretGrantStoredReadV1Schema, machineSecretGrantSubjectKey,
+    readEnvironmentMachineSecretGrantEnvelope, type MachineSecretGrantIssuerV1, type MachineSecretGrantV1,
+    type MachineSecretGrantSubjectV1, type MachineSecretGrantSubjectStoredReadV1, type MachineConnectorSecretGrantSubjectV1,
+    type MachineSessionSecretGrantSubjectV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { projectEnvironmentSecretBindingRequiredUsesV1, selectEnvironmentSecretCapturePurposesV1,
     type EnvironmentSecretRequiredUseV1 } from '@happier-dev/deployments';
 import type { Tx } from '@/storage/inTx';
 import { deploymentInProgressStates, readDeploymentAcceptedExecution } from './deploymentAcceptedExecution';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import type { DeploymentFailure } from './deploymentAdmission';
+import { deploymentFailure, type DeploymentFailure } from './deploymentAdmission';
 
 type GrantRow = NonNullable<Awaited<ReturnType<Tx['machineSecretGrant']['findUnique']>>>;
 type MachineConnectorSecretGrant = Extract<MachineSecretGrantV1, { kind: 'connectorToken' }>;
 
 function invalidGrant(): never {
     throw Object.assign(new Error('An exact Environment installation grant is unavailable'), { code: 'secret_missing' });
+}
+
+function matchesGrantIssuer(grant: MachineSecretGrantV1, issuer: MachineSecretGrantIssuerV1): boolean {
+    const admitted = readEnvironmentMachineSecretGrantEnvelope(grant.sealedContent)?.issuer;
+    return admitted?.homeId === issuer.homeId && admitted.accountId === issuer.accountId;
 }
 
 /** Index encoding only; the public canonical subject remains the grant identity. */
@@ -41,8 +49,8 @@ export async function readEnvironmentSecretGrantCoverageInTx(tx: Tx, input: Read
 /** P21's admitted configure lifecycle is the Machine-scoped writer of the same installation table. */
 export async function setMachineConnectorSecretGrantInTx(tx: Tx, input: Readonly<{
     subject: MachineConnectorSecretGrantSubjectV1;
-    grant: MachineSecretGrantV1 | null;
-}>): Promise<MachineConnectorSecretGrant | null> {
+}> & (Readonly<{ grant: MachineSecretGrantV1; issuer: MachineSecretGrantIssuerV1 }> | Readonly<{ grant: null }>)):
+    Promise<MachineConnectorSecretGrant | null> {
     const subjectKey = machineSecretGrantStorageKey(input.subject);
     const previous = await tx.machineSecretGrant.findUnique({ where: { subjectKey } });
     if (!input.grant) {
@@ -50,7 +58,7 @@ export async function setMachineConnectorSecretGrantInTx(tx: Tx, input: Readonly
         return null;
     }
     const parsed = MachineSecretGrantV1Schema.safeParse(input.grant);
-    if (!parsed.success || parsed.data.kind !== 'connectorToken'
+    if (!parsed.success || parsed.data.kind !== 'connectorToken' || !matchesGrantIssuer(parsed.data, input.issuer)
         || machineSecretGrantSubjectKey(parsed.data) !== machineSecretGrantSubjectKey(input.subject)) return invalidGrant();
     if (!previous) await tx.machineSecretGrant.create({ data: grantRow(parsed.data) });
     else if (storedGrant(previous).sealedContent !== parsed.data.sealedContent) {
@@ -109,6 +117,7 @@ function grantRow(grant: z.infer<typeof MachineSecretGrantV1Schema>) {
 /** Called only inside the sole bindings/content CAS after current capture admission. */
 export async function syncEnvironmentSecretGrantsInTx(tx: Tx, input: Readonly<{
     environmentId: string;
+    issuer: MachineSecretGrantIssuerV1;
     grants: readonly MachineSecretGrantV1[];
     /** Already-read current grants from the same locked Environment transaction. */
     existingGrants?: readonly MachineSecretGrantV1[];
@@ -146,9 +155,13 @@ export async function syncEnvironmentSecretGrantsInTx(tx: Tx, input: Readonly<{
     // refuse every same-subject conflict before admission or any write.
     for (const [subjectKey, grant] of desired) {
         const previous = existing.get(subjectKey);
-        if (!previous) toCreate.push(grantRow(grant));
+        if (!previous) {
+            if (!matchesGrantIssuer(grant, input.issuer)) return deploymentFailure('deployment_conflict');
+            toCreate.push(grantRow(grant));
+        }
         else if (previous.sealedContent !== grant.sealedContent) {
-            if (retainedBuild(previous)) return null;
+            if (!matchesGrantIssuer(grant, input.issuer)) return deploymentFailure('deployment_conflict');
+            if (retainedBuild(previous) && readEnvironmentMachineSecretGrantEnvelope(previous.sealedContent)) return null;
             toDelete.push(subjectKey);
             toCreate.push(grantRow(grant));
         }
@@ -181,11 +194,11 @@ export function readEnvironmentCopySourceRequiredUses(referencedSavedSecretRevis
 }
 
 /** A cross-Machine copy restore's own seal of the source backup credential: the required uses for one admitted
- * recipient installation. It only creates subjects the installation lacks. It never deletes or rewrites an existing
- * seal: an installation that already holds a subject (a member, a builder, a controller) already opens it, and the
- * source's own writers keep their custody. */
+ * recipient installation. It creates missing subjects or replaces a pre-cutover seal. A current seal stays with its
+ * issuing owner so a copy into an installation already serving another role cannot displace its custody. */
 export async function setEnvironmentCopyRestoreSealInTx(tx: Tx, input: Readonly<{
     environmentId: string;
+    issuer: MachineSecretGrantIssuerV1;
     recipient: Readonly<{ machineId: string; installationId: string }>;
     requiredSecretUses: readonly EnvironmentSecretRequiredUseV1[];
     grants: readonly MachineSecretGrantV1[];
@@ -194,21 +207,26 @@ export async function setEnvironmentCopyRestoreSealInTx(tx: Tx, input: Readonly<
     const desired = new Map<string, Extract<MachineSecretGrantV1, { kind: 'secret' }>>();
     for (const grant of input.grants) {
         const parsed = MachineSecretGrantV1Schema.safeParse(grant);
-        if (!parsed.success || parsed.data.kind !== 'secret' || parsed.data.environmentId !== input.environmentId
+        if (!parsed.success || parsed.data.kind !== 'secret' || !matchesGrantIssuer(parsed.data, input.issuer)
+            || parsed.data.environmentId !== input.environmentId
             || parsed.data.machineId !== input.recipient.machineId || parsed.data.installationId !== input.recipient.installationId) return false;
         const key = machineSecretGrantStorageKey(parsed.data);
         if (!required.has(key) || desired.has(key)) return false;
         desired.set(key, parsed.data);
     }
     if (desired.size !== required.size) return false;
-    const present = new Set<string>();
+    const present = new Map<string, string>();
     for (const chunk of portableQueryChunks({ values: [...desired.keys()], bindingsPerValue: 1 })) {
-        (await tx.machineSecretGrant.findMany({ where: { subjectKey: { in: [...chunk] } }, select: { subjectKey: true } }))
-            .forEach(row => present.add(row.subjectKey));
+        (await tx.machineSecretGrant.findMany({ where: { subjectKey: { in: [...chunk] } }, select: { subjectKey: true, contentEnvelope: true } }))
+            .forEach(row => present.set(row.subjectKey, row.contentEnvelope));
     }
     const toCreate: ReturnType<typeof grantRow>[] = [];
     for (const [subjectKey, grant] of desired) {
-        if (!present.has(subjectKey)) toCreate.push(grantRow(grant));
+        const previous = present.get(subjectKey);
+        if (previous === undefined) toCreate.push(grantRow(grant));
+        else if (!readEnvironmentMachineSecretGrantEnvelope(previous)) {
+            await tx.machineSecretGrant.updateMany({ where: { subjectKey, contentEnvelope: previous }, data: { contentEnvelope: grant.sealedContent } });
+        }
     }
     for (const rows of portableQueryChunks({ values: toCreate, bindingsPerValue: Object.keys(toCreate[0] ?? {}).length || 1 })) {
         await tx.machineSecretGrant.createMany({ data: [...rows] });

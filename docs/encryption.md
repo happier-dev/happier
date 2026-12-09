@@ -2002,13 +2002,15 @@ projection, and an inconsistent label refuses the inventory rather than being
 omitted. The new inventory is an unreleased 0.3 contract; matching UI, Protocol
 and Home server source load together, without a stored-format change.
 
-Installation grants likewise retain the old authenticated name-addressed subject
-and its original sealed definition on reads. The stored Environment reader keeps
-bindings without an opaque reference intact, and the host can still inject them.
-The normal binding save assigns the opaque reference and re-seals that binding;
-new grant writes reject the historical name-addressed arm. `MachineSecretGrant`
-has no separate row id: its subject digest is the primary key, while one private
-binding reference is authored before sealing to each recipient installation.
+Environment and Machine connector grants in 0.3 development authenticate the
+issuing Home and Account alongside the exact installation subject. The Home
+matches new grant metadata to the authenticated writer. A Team Environment
+retains the issuing member's Account when another installation reads the grant.
+The installed reader returns `client_required` for a subject-only seal. Normal
+issuance from a trusted device replaces the seal without a bulk data change.
+The stored Environment reader keeps bindings without an opaque reference intact.
+The normal binding save assigns an opaque reference before re-sealing that
+binding. `MachineSecretGrant` uses the subject digest as its primary key.
 
 Session grants for Restricted Machines reserve a separate subject family on the
 same table in 0.3 development. Home leaves the Session grant and Account refresh

@@ -38,7 +38,7 @@ it.each([false, true])('retires a finite runtime Iroh attachment without an unha
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const binding = { purpose: 'variable', phase: 'runtime', name: 'DATABASE_URL',
             source: { kind: 'reference', environmentId: 'source-database', export: 'database', via: 'privateNetwork' } } as const;
-        const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues',
+        const grant = await sealMachineSecretGrant({ issuer: { homeId: host.serverId, accountId: 'account-owner' }, subject: { v: 1, kind: 'environmentValues',
             environmentId: environment.environment.id, machineId: host.machineId, installationId: 'installation-c',
             binding: { purpose: binding.purpose, phase: binding.phase, name: binding.name } },
             installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'environmentValues', definition: binding.source } });

@@ -3,7 +3,12 @@ import { z } from 'zod/mini';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { sealMachineSecretGrantEnvelopeV1 } from '@happier-dev/deployments';
 import { DeploymentNonSecretVariableBindingSourceV1Schema, EnvironmentVariableBindingV1Schema } from '@happier-dev/deployments/contracts/v1';
-import { MachineSecretGrantSubjectV1Schema, MachineSecretGrantStoredReadV1Schema, MachineSecretGrantSubjectStoredReadV1Schema, machineSecretGrantSubjectKey, machineSecretGrantXWingContextV1, openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1, type MachineConnectorSecretGrantSubjectV1, type MachineSecretGrantSubjectV1, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { MachineSecretGrantSubjectV1Schema, MachineSecretGrantStoredReadV1Schema, encodeEnvironmentMachineSecretGrantEnvelope,
+    machineSecretGrantXWingContextV1, machineSecretGrantSubjectKey, openMachineSecretGrantBoxV1,
+    readEnvironmentMachineSecretGrantEnvelope, sealMachineSecretGrantBoxV1, type MachineSecretGrantIssuerV1,
+    type MachineConnectorSecretGrantSubjectV1, type MachineSecretGrantSubjectV1, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 
 const contentSchema = z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('secret'), value: z.string() }),
@@ -14,24 +19,15 @@ const contentSchema = z.discriminatedUnion('kind', [
 ]);
 export type MachineSecretGrantContentV1 = z.infer<typeof contentSchema>;
 const envelopeSchema = z.strictObject({ subject: MachineSecretGrantSubjectV1Schema, content: contentSchema });
-const legacyEnvelopeSchema = z.strictObject({
-    subject: MachineSecretGrantSubjectStoredReadV1Schema,
-    content: z.strictObject({ kind: z.literal('environmentValues'), definition: DeploymentNonSecretVariableBindingSourceV1Schema }),
-}).check(z.refine(value => value.subject.kind === 'environmentValues' && 'name' in value.subject.binding));
-const storedEnvelopeSchema = z.union([envelopeSchema, legacyEnvelopeSchema]);
-export type MachineSecretGrantReadContentV1 = MachineSecretGrantContentV1
-    | Readonly<{ kind: 'environmentValues'; binding: Readonly<{ purpose: 'variable'; phase: 'runtime' | 'build'; name: string }>;
-        definition: z.infer<typeof DeploymentNonSecretVariableBindingSourceV1Schema> }>;
-
-
 type SealInput<Subject, Content> = Readonly<{
+    issuer: MachineSecretGrantIssuerV1;
     subject: Subject;
     /** The installation's independent X-Wing recipient key, as registered on its Machine. */
     installationXWingPublicKey: Uint8Array;
     content: Content;
 }>;
 
-/** Seals with X-Wing purpose `machine-secret-grant`, bound to the exact subject; the classical box is never written. */
+/** Seals with X-Wing purpose `machine-secret-grant`, bound to the exact subject and authenticated issuer. */
 export async function sealMachineSecretGrant(input: SealInput<MachineConnectorSecretGrantSubjectV1,
     Extract<MachineSecretGrantContentV1, { kind: 'connectorToken' }>>,
 ): Promise<Extract<Awaited<ReturnType<typeof sealMachineSecretGrantEnvelopeV1>>, { kind: 'connectorToken' }>>;
@@ -43,35 +39,42 @@ export async function sealMachineSecretGrant(input: SealInput<MachineSecretGrant
     if (!admitted.success || admitted.data.subject.kind !== admitted.data.content.kind) {
         throw new PluginError({ code: 'secret_missing', message: 'Installation grant subject is unavailable' });
     }
-    return await sealMachineSecretGrantEnvelopeV1({ ...admitted.data, seal: plaintext => sealMachineSecretGrantBoxV1({
-        plaintext, recipientXWingPublicKey: input.installationXWingPublicKey,
-        context: machineSecretGrantXWingContextV1(admitted.data.subject), randomBytes: length => new Uint8Array(randomBytes(length)),
+    return await sealMachineSecretGrantEnvelopeV1({ ...admitted.data, seal: async plaintext => encodeEnvironmentMachineSecretGrantEnvelope({
+        issuer: input.issuer, ciphertext: await sealMachineSecretGrantBoxV1({
+            plaintext, recipientXWingPublicKey: input.installationXWingPublicKey,
+            context: machineSecretGrantXWingContextV1(admitted.data.subject, input.issuer),
+            randomBytes: length => new Uint8Array(randomBytes(length)),
+        }),
     }) });
 }
 
-/** The exact subject is authenticated by the X-Wing context and again inside the sealed plaintext. */
+/** The issuer comes from the admitted grant metadata; the exact subject is also authenticated inside the ciphertext. */
 export async function openMachineSecretGrant(input: Readonly<{
     grant: MachineSecretGrantV1;
     machineId: string;
     installationId: string;
     /** The installation's durably held X-Wing seed; never the Ed25519 signing seed. */
     installationXWingSeed: Uint8Array;
-}>): Promise<MachineSecretGrantReadContentV1 | null> {
+}>): Promise<MachineSecretGrantContentV1 | null> {
+    const parsed = MachineSecretGrantStoredReadV1Schema.safeParse(input.grant);
+    if (!parsed.success || parsed.data.machineId !== input.machineId || parsed.data.installationId !== input.installationId) return null;
+    const envelope = readEnvironmentMachineSecretGrantEnvelope(parsed.data.sealedContent);
+    if (!envelope) {
+        if (isSubjectOnlyGrant(parsed.data.sealedContent)) throw new PluginError({
+            code: 'client_required', message: 'Save the grant again from a trusted device',
+            failureCause: { phase: 'deployment.secrets.regrant', errorClass: 'Error', errorCode: 'client_required', httpStatus: null },
+        });
+        return null;
+    }
     let plaintext: Uint8Array | null = null;
     try {
-        const parsed = MachineSecretGrantStoredReadV1Schema.safeParse(input.grant);
-        if (!parsed.success || parsed.data.machineId !== input.machineId || parsed.data.installationId !== input.installationId) return null;
-        plaintext = await openMachineSecretGrantBoxV1({ sealedContent: parsed.data.sealedContent,
-            recipientXWingSeed: input.installationXWingSeed, context: machineSecretGrantXWingContextV1(parsed.data) });
+        plaintext = await openMachineSecretGrantBoxV1({ sealedContent: envelope.ciphertext,
+            recipientXWingSeed: input.installationXWingSeed, context: machineSecretGrantXWingContextV1(parsed.data, envelope.issuer) });
         if (!plaintext) return null;
         const decoded: unknown = JSON.parse(new TextDecoder().decode(plaintext));
-        const opened = storedEnvelopeSchema.safeParse(decoded);
+        const opened = envelopeSchema.safeParse(decoded);
         if (!opened.success || machineSecretGrantSubjectKey(opened.data.subject) !== machineSecretGrantSubjectKey(parsed.data)
             || opened.data.subject.kind !== opened.data.content.kind) return null;
-        if (opened.data.content.kind === 'environmentValues' && !('binding' in opened.data.content)) {
-            if (opened.data.subject.kind !== 'environmentValues' || !('name' in opened.data.subject.binding)) return null;
-            return { ...opened.data.content, binding: opened.data.subject.binding };
-        }
         return opened.data.content;
     } catch {
         // Neither parser errors nor authenticated private plaintext are outward diagnostics.
@@ -79,4 +82,9 @@ export async function openMachineSecretGrant(input: Readonly<{
     } finally {
         plaintext?.fill(0);
     }
+}
+
+function isSubjectOnlyGrant(sealedContent: string): boolean {
+    try { return decodeBase64(sealedContent)[0] === ENCRYPTED_DATA_KEY_OTHER_TAG; }
+    catch { return false; }
 }

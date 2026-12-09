@@ -7,13 +7,12 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
     verifyAccountContentKeyBindingV1, computeContentPublicKeyFingerprint, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { captureDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
-import { type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { encodeEnvironmentMachineSecretGrantEnvelope, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { listUnreferencedPluginCreatedSecretResources } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { deriveBoxPublicKeyFromEd25519PublicKey, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
-import { sealMachineSecretGrantEnvelopeV1 } from '@happier-dev/deployments';
+import { machineSecretGrantTestKeys } from '@/testkit/machineSecretGrantKeys.testkit';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import type { Tx } from '@/storage/inTx';
@@ -42,6 +41,8 @@ const publishedMachine = { metadata: encodePlainMachineStoredContent({ host: 'Bi
 
 describe('Environment installation grants and complete resource captures', () => {
     const serverId = `srv_${'d'.repeat(32)}`;
+    const encodeSeal = (accountId: string, ciphertext: string) =>
+        encodeEnvironmentMachineSecretGrantEnvelope({ issuer: { homeId: serverId, accountId }, ciphertext });
     let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
     let previousServerId: string | undefined;
     beforeAll(async () => {
@@ -84,7 +85,7 @@ describe('Environment installation grants and complete resource captures', () =>
         const grants = Array.from({ length: 20 }, (_, index): MachineSecretGrantV1 => ({
             v: 1, kind: 'environmentValues', environmentId: created.environmentId, machineId,
             installationId, binding: { purpose: 'variable', phase: 'runtime', grantRef: crypto.randomUUID() },
-            sealedContent: `test-seal-${index}`,
+            sealedContent: encodeSeal(owner.id, `test-seal-${index}`),
         }));
         const writes: string[] = [];
         const sync = (next: readonly MachineSecretGrantV1[]) => inTx(tx => syncEnvironmentSecretGrantsInTx(new Proxy(tx, { get(target, property, receiver) {
@@ -98,7 +99,7 @@ describe('Environment installation grants and complete resource captures', () =>
                     return Reflect.apply(call, delegate, args);
                 };
             } });
-        } }), { environmentId: created.environmentId, grants: next }));
+        } }), { environmentId: created.environmentId, issuer: { homeId: serverId, accountId: owner.id }, grants: next }));
         expect(await sync(grants)).toBe(true);
         expect(await db.machineSecretGrant.count({ where: { environmentId: created.environmentId } })).toBe(20);
         expect(await sync([])).toBe(true);
@@ -174,7 +175,7 @@ describe('Environment installation grants and complete resource captures', () =>
         const reference = await artifact('deployment-environment.v1', { ...content, bindings: [binding,
             { ...binding, phase: 'build', name: 'BUILD_TOKEN', grantRef: crypto.randomUUID() }] });
         const grant: MachineSecretGrantV1 = { v: 1, kind: 'secret', environmentId: environment.environmentId,
-            ...a, resourceId, resourceRevision: 1, sealedContent: 'same-original-A-seal' };
+            ...a, resourceId, resourceRevision: 1, sealedContent: encodeSeal(owner.id, 'same-original-A-seal') };
         const bindings = { serverId, environmentId: environment.environmentId, expectedRevision: linked.revision,
             ...reference, grants: [grant], referencedSavedSecretRevisions: [{ resourceId, revision: 1,
                 requiredBindings: [{ purpose: 'variable' as const, phase: 'runtime' as const },
@@ -206,10 +207,10 @@ describe('Environment installation grants and complete resource captures', () =>
             account: await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } }),
         });
         const before = await snapshot();
-        const futureGrant: MachineSecretGrantV1 = { ...grant, ...b, sealedContent: 'new-B-seal' };
+        const futureGrant: MachineSecretGrantV1 = { ...grant, ...b, sealedContent: encodeSeal(owner.id, 'new-B-seal') };
         const placement = { serverId, environmentId: environment.environmentId, expectedRevision: bound.revision,
             ...reference, patch: { buildMachineId: b.machineId }, preparedBindings: {
-                grants: [futureGrant, { ...grant, sealedContent: 'must-not-overwrite-A' }],
+                grants: [futureGrant, { ...grant, sealedContent: encodeSeal(owner.id, 'must-not-overwrite-A') }],
                 referencedSavedSecretRevisions: bindings.referencedSavedSecretRevisions,
             } };
         expect(await inTx(tx => updateDeploymentEnvironmentInTx(tx, owner.id, placement)))
@@ -373,7 +374,7 @@ describe('Environment installation grants and complete resource captures', () =>
                 ...prepared, referencedSavedSecretRevisions: [{ resourceId, revision: 1 }], grants: [] };
             const builderGrant: MachineSecretGrantV1 = { v: 1, kind: 'secret', environmentId: environment.environmentId,
                 machineId: buildMachineId, installationId: buildInstallationId, resourceId, resourceRevision: 1,
-                sealedContent: 'builder-must-not-receive-backup-credentials' };
+                sealedContent: encodeSeal(owner.id, 'builder-must-not-receive-backup-credentials') };
             expect(await inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, owner.id, { ...input, grants: [builderGrant] })))
                 .toMatchObject({ ok: false, error: 'deployment_conflict' });
             expect(await db.machineSecretGrant.count({ where: { environmentId: environment.environmentId } })).toBe(0);
@@ -419,16 +420,16 @@ describe('Environment installation grants and complete resource captures', () =>
         );
         const preparedContent = await artifact('deployment-environment.v1', content);
         const grant: MachineSecretGrantV1 = { v: 1, kind: 'secret', environmentId: environment.environmentId,
-            machineId, installationId, resourceId, resourceRevision: 1, sealedContent: 'installation-sealed-ciphertext' };
+            machineId, installationId, resourceId, resourceRevision: 1, sealedContent: encodeSeal(owner.id, 'installation-sealed-ciphertext') };
         const grants: MachineSecretGrantV1[] = [grant,
-            { ...grant, machineId: secondMachineId, installationId: secondInstallationId, sealedContent: 'runtime-B-sealed-ciphertext' },
-            { ...grant, machineId: buildMachineId, installationId: buildInstallationId, sealedContent: 'builder-C-sealed-ciphertext' }];
+            { ...grant, machineId: secondMachineId, installationId: secondInstallationId, sealedContent: encodeSeal(owner.id, 'runtime-B-sealed-ciphertext') },
+            { ...grant, machineId: buildMachineId, installationId: buildInstallationId, sealedContent: encodeSeal(owner.id, 'builder-C-sealed-ciphertext') }];
         for (const row of content.bindings) {
             if (row.purpose !== 'variable' || row.source.kind === 'secret') continue;
             const destinations = row.phase === 'build' ? [{ machineId: buildMachineId, installationId: buildInstallationId }]
                 : [{ machineId, installationId }, { machineId: secondMachineId, installationId: secondInstallationId }];
             for (const destination of destinations) grants.push({ v: 1, kind: 'environmentValues', environmentId: environment.environmentId,
-                ...destination, binding: { purpose: 'variable', phase: row.phase, grantRef: row.grantRef }, sealedContent: `sealed-${row.grantRef}` });
+                ...destination, binding: { purpose: 'variable', phase: row.phase, grantRef: row.grantRef }, sealedContent: encodeSeal(owner.id, `sealed-${row.grantRef}`) });
         }
         const input = { serverId, environmentId: environment.environmentId, expectedRevision: linked.revision,
             ...preparedContent, referencedSavedSecretRevisions: captureDeploymentBindingSavedSecretRevisionsV1(content.bindings), grants };
@@ -466,7 +467,7 @@ describe('Environment installation grants and complete resource captures', () =>
                 await refuse({ ...input, grants: grants.filter(row => !(row.kind === 'secret' && row.machineId === secondMachineId)) });
                 await refuse({ ...input, grants: grants.filter(row => !(row.kind === 'environmentValues' && 'grantRef' in row.binding && row.binding.grantRef === portGrantRef)) });
                 await refuse({ ...input, grants: [...grants, { v: 1, kind: 'environmentValues', environmentId: environment.environmentId,
-                    machineId, installationId, binding: { purpose: 'variable', phase: 'runtime', grantRef: crypto.randomUUID() }, sealedContent: 'unbound' }] });
+                    machineId, installationId, binding: { purpose: 'variable', phase: 'runtime', grantRef: crypto.randomUUID() }, sealedContent: encodeSeal(owner.id, 'unbound') }] });
                 await refuse({ ...input, ...await artifact('deployment-environment.v1', { ...content,
                     bindings: content.bindings.filter(row => row.purpose !== 'registry'
                         && !(row.purpose === 'variable' && row.phase === 'build' && row.source.kind === 'secret')) }) });
@@ -580,7 +581,7 @@ describe('Environment installation grants and complete resource captures', () =>
             const editedContent = { ...content, bindings: content.bindings.map(row => row.purpose === 'variable' && row.name === 'PORT'
                 ? { ...row, source: { kind: 'value' as const, value: '4000' } } : row) };
             const editedGrants = grants.map(row => row.kind === 'environmentValues' && 'grantRef' in row.binding && row.binding.grantRef === portGrantRef
-                ? { ...row, sealedContent: 'changed-port-definition' } : row);
+                ? { ...row, sealedContent: encodeSeal(actorAccountId, 'changed-port-definition') } : row);
             await edit(editedContent, editedGrants);
             expect((await snapshot()).grants.filter(row => row.name !== portGrantRef), 'editing one row preserves sibling grants')
                 .toEqual(committed.grants.filter(row => row.name !== portGrantRef));
@@ -601,7 +602,7 @@ describe('Environment installation grants and complete resource captures', () =>
             const revoked = await snapshot();
             const refused = await app.inject({ method: 'POST', url, headers: team ? { 'x-test-user-id': donor.id } : headers,
                 payload: { ...currentInput,
-                    grants: currentInput.grants.map((row, index) => index === 0 ? { ...row, sealedContent: 'must-not-commit' } : row) } });
+                    grants: currentInput.grants.map((row, index) => index === 0 ? { ...row, sealedContent: encodeSeal(actorAccountId, 'must-not-commit') } : row) } });
             expect(refused.statusCode, refused.body).toBe(409);
             expect(await snapshot()).toEqual(revoked);
             const unboundContent = { ...content, bindings: [] };
@@ -648,6 +649,7 @@ describe('Environment installation grants and complete resource captures', () =>
             const machineKey = nacl.randomBytes(32);
             return { id: machine.machineId,
                 installationId: machine.installationId, installationPublicKey: new Uint8Array(installationKeys[index]!.publicKey),
+                installationXWingPublicKey: new Uint8Array((await machineSecretGrantTestKeys(installationKeys[index]!.secretKey)).xWingPublicKey),
                 accountId: owner.id, ...(mode === 'plain' ? publishedMachine : {
                     metadata: privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0({ host: 'Binding custody', platform: 'linux',
                         happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }, machineKey))),
@@ -702,11 +704,9 @@ describe('Environment installation grants and complete resource captures', () =>
         const secretSource = { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: resource.value.revision };
         const definition = DeploymentEnvironmentContentV1Schema.parse({ ...baseContent, bindings: [{ purpose: 'dataRole',
             targetLinkId: link.targetLinkId, role: 'readOnlyPassword', source: secretSource }] });
-        const controllerGrant = sealMachineSecretGrantEnvelopeV1({ subject: { v: 1, kind: 'secret', environmentId: environment.environmentId,
-            ...controller, resourceId, resourceRevision: resource.value.revision },
-            content: { kind: 'secret', value: secret.value }, seal: plaintext => privacyKit.encodeBase64(sealBoxBundle({
-                plaintext, recipientPublicKey: deriveBoxPublicKeyFromEd25519PublicKey(installationKeys[0]!.publicKey),
-                randomBytes: nacl.randomBytes })) });
+        const controllerGrant: MachineSecretGrantV1 = { v: 1, kind: 'secret', environmentId: environment.environmentId,
+            ...controller, resourceId, resourceRevision: resource.value.revision,
+            sealedContent: encodeSeal(owner.id, 'controller-installation-ciphertext') };
         const bindingReference = await artifact('deployment-environment.v1', definition);
         const bound = await inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, owner.id, { serverId,
             environmentId: environment.environmentId, expectedRevision: link.revision,
@@ -719,7 +719,7 @@ describe('Environment installation grants and complete resource captures', () =>
             contentEnvelope: controllerGrant.sealedContent }]);
         const preparation = await inTx(tx => readEnvironmentSecretLaunchAdmissionInTx(tx, owner.id, { kind: 'clientBindings', serverId,
             environmentId: environment.environmentId, expectedRevision: bound.revision, dataRoleTargetLinkIds: [link.targetLinkId] }));
-        expect(preparation).toMatchObject({ ok: true, bindingPreparation: { runtimeInstallations: [],
+        expect(preparation, JSON.stringify(preparation)).toMatchObject({ ok: true, bindingPreparation: { runtimeInstallations: [],
             controllerInstallation: expect.objectContaining(controller) } });
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
         expect(await inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, outsider.id, { serverId,

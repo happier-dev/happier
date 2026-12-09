@@ -1,3 +1,4 @@
+import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,7 +24,7 @@ const use = EnvironmentSecretBindingV1Schema.parse({ purpose: 'registry', target
 if (use.purpose !== 'registry') throw new Error('Registry fixture must use the canonical registry arm');
 
 async function launchInput(baseDir: string, assertCurrent = async () => {}, value = credential) {
-    const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: 'environment',
+    const grant = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret', environmentId: 'environment',
         machineId: 'runtime', installationId: 'installed', resourceId: 'registry-credential', resourceRevision: 2 },
     installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey,
     content: { kind: 'secret', value } });
@@ -40,7 +41,7 @@ async function buildLaunchInput(baseDir: string) {
         source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('runtime-token'), resourceRevision: 2 } };
     const registryUses = [{ ...use, access: 'pushPull' as const },
         { ...use, registryOrigin: 'https://base.example.test', access: 'pull' as const }];
-    const seal = async (resourceId: string, value: string) => await sealMachineSecretGrant({
+    const seal = async (resourceId: string, value: string) => await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer,
         subject: { v: 1, kind: 'secret', environmentId: base.environmentId, machineId: base.machineId,
             installationId: base.installationId, resourceId, resourceRevision: 2 },
         installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey, content: { kind: 'secret', value } });
@@ -63,7 +64,7 @@ describe('current registry grants through operation-private Docker config custod
             publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey,
             xWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey };
         try {
-            const prepared = await prepareEnvironmentSecretBindings({ ...input, bindings: [binding], previousBindings: [],
+            const prepared = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, ...input, bindings: [binding], previousBindings: [],
                 buildInstallation: installation, runtimeInstallations: [installation], existingGrants: input.grants });
             for (const selector of [
                 { use: { ...binding, access: 'pull' as const } },
@@ -92,13 +93,13 @@ describe('current registry grants through operation-private Docker config custod
         const write = { ...input, bindings: [binding], runtimeInstallations: [installation], existingGrants: input.grants };
         try {
             expect(EnvironmentSecretBindingStoredReadV1Schema.parse(binding)).toEqual(binding);
-            await expect(prepareEnvironmentSecretBindings({ ...write, previousBindings: [] }))
+            await expect(prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, ...write, previousBindings: [] }))
                 .rejects.toMatchObject({ errorCode: 'invalid_request' });
-            await expect(prepareEnvironmentSecretBindings({ ...write, previousBindings: [binding],
+            await expect(prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, ...write, previousBindings: [binding],
                 bindings: [{ ...binding, access: 'pushPull' }] })).rejects.toMatchObject({ errorCode: 'invalid_request' });
-            await expect(prepareEnvironmentSecretBindings({ ...write, previousBindings: [binding] }))
+            await expect(prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, ...write, previousBindings: [binding] }))
                 .resolves.toMatchObject({ grants: input.grants });
-            await expect(prepareEnvironmentSecretBindings({ ...write, previousBindings: [binding], bindings: [] }))
+            await expect(prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer, ...write, previousBindings: [binding], bindings: [] }))
                 .resolves.toMatchObject({ grants: [] });
             await expect(prepareEnvironmentSecretBindingsForLaunch({ ...input, bindings: [binding], use: binding }))
                 .rejects.toMatchObject({ data: { code: 'invalid_request' } });

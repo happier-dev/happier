@@ -2,6 +2,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { carryActionFailureDiagnostic, normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import axios from '@/api/client/credentialAxios';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { DeploymentBindingsSetInputV1Schema, DeploymentBindingsPreparedInputV1Schema, captureDeploymentBindingSavedSecretRevisionsV1, matchesDeploymentBindingSavedSecretCapturesV1, applyEnvironmentSecretBindingsPatchV1,
@@ -129,6 +130,8 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 return { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authorized };
             };
             const storageServerId = context.externalActionExecutionAuthorization?.binding.serverIdentityId ?? host.serverId;
+            const issuingAccountId = context.externalActionExecutionAuthorization?.binding.accountId ?? readAccountIdFromToken(credentials.token);
+            const issuer = { homeId: storageServerId, accountId: issuingAccountId };
             const readMetadata = async () => {
                 const transport = getActionSpec('deployments.environments.get').serverTransport;
                 if (!transport) return refuse('unsupported_action');
@@ -184,7 +187,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                     if (operation && !await operation.isCurrent(context.signal)) return refuse('action_forbidden');
                     await sealAdmission.assertCurrent();
                 };
-                const prepared = await prepareEnvironmentSecretBindings({ environmentId: input.environmentId,
+                const prepared = await prepareEnvironmentSecretBindings({ issuer, environmentId: input.environmentId,
                     bindings: backupBindings, previousBindings: backupBindings, existingGrants: [],
                     runtimeInstallations: [{ ...recipient, publicKey: decodeBase64(recipient.publicKey, 'base64url'),
                         xWingPublicKey: decodeBase64(recipient.xWingPublicKey, 'base64url') }],
@@ -355,7 +358,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
             // References can be authored before placement. The shared binding owner
             // decides which uses need a destination; no secret is acquired without one.
             if (!targetLinkId && !loaded.environment.buildMachineId && !request.buildMachineId && dataRoleTargetLinkIds.length === 0) {
-                const prepared = await prepareEnvironmentSecretBindings({ environmentId: input.environmentId,
+                const prepared = await prepareEnvironmentSecretBindings({ issuer, environmentId: input.environmentId,
                     bindings: candidate.content.bindings, previousBindings: current.content.bindings,
                     runtimeInstallations: [], existingGrants: [], assertCurrent });
                 return await complete(prepared.grants);
@@ -425,7 +428,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                     existingGrants: retainedAdmission.grants });
             }
             const operationalDestinations = [...(dataRolePreparation?.operationalDestinations ?? []), ...managedDataRoleDestinations];
-            const prepared = await prepareEnvironmentSecretBindings({ environmentId: input.environmentId,
+            const prepared = await prepareEnvironmentSecretBindings({ issuer, environmentId: input.environmentId,
                 bindings: preparedBindings, previousBindings,
                 runtimeInstallations: retainedAdmission.bindingPreparation.runtimeInstallations.map(decodeInstallation),
                 ...(buildInstallation ? { buildInstallation: decodeInstallation(buildInstallation) } : {}),
