@@ -240,6 +240,72 @@ describe('deployment actor display through the existing scoped owners', () => {
         }
     });
 
+    it.each([false, true])('joins a pending Run batch across draw revisions (overlap: %s)', async (overlap) => {
+        const scope = await createHome();
+        const route = '/v3/automations/runs/workflow-storage';
+        const ids = ['window-first', 'window-shared', 'window-other', 'window-return'];
+        const runs = ids.map(id => createWorkflowRunSummaryFixture({ id, ownerAccountId: scope.accountId }));
+        const firstTitle = 'First window Run';
+        const definition = createWorkflowDefinitionFixture({
+            blocks: [{ kind: 'wait', id: 'approve', document: { text: 'Approve deploy', references: [], attachments: [] } }],
+        });
+        // The Run lookup omits the expired first Run, whose Automation can still be named.
+        const first = await createWorkflowRunListStorageFixture({ runs: runs.slice(1, 2), definition, metadata: { title: firstTitle } });
+        const other = await createWorkflowRunListStorageFixture({ runs: runs.slice(2, 3), definition, metadata: { title: 'Other window Run' } });
+        const returning = await createWorkflowRunListStorageFixture({ runs: runs.slice(3), definition, metadata: { title: 'New Run on return' } });
+        const releaseFirst = createDeferred<void>();
+        homes.answer(scope.serverId, `POST ${route}`, { select: async input => {
+            const requested = (input as { request: { runIds: string[] } }).request.runIds;
+            if (requested.includes('window-return')) return { body: returning };
+            if (requested.includes('window-first')) {
+                await releaseFirst.promise;
+                return { body: first };
+            }
+            return { body: other };
+        } });
+        const definitionRoute = '/v3/automations/query';
+        homes.answer(scope.serverId, `POST ${definitionRoute}`, { body: { automations: [], nextCursor: null } });
+        const actors = ids.map((runId): ActionActorV1 => ({ actorKind: 'workflow', runId, automationId: `${runId}-fallback` }));
+        const windowA = actors.slice(0, 2);
+        const windowB = actors.slice(overlap ? 1 : 2, 3);
+        const returnWindow = [...windowA, ...actors.slice(3)];
+        const hook = await renderHook(({ visible, active }) => useActors(scope, visible, active),
+            { initialProps: { visible: windowA, active: true } });
+        try {
+            await vi.waitFor(() => expect(homes.requestsFor(route)).toHaveLength(1));
+            await hook.rerender({ visible: windowB, active: true });
+            await vi.waitFor(() => expect(hook.getCurrent().at(-1)?.displayName).toBe('Other window Run'));
+            await hook.rerender({ visible: returnWindow, active: true });
+            // A cold Run in the returning window makes that revision's exact input observable before A settles.
+            await vi.waitFor(() => expect(hook.getCurrent().at(-1)?.displayName).toBe('New Run on return'));
+            await hook.rerender({ visible: windowB, active: true });
+            expect.soft(homes.requestsFor(route).map(request => request.input)).toEqual([
+                expect.objectContaining({ request: expect.objectContaining({ runIds: ids.slice(0, 2) }) }),
+                expect.objectContaining({ request: expect.objectContaining({ runIds: ids.slice(2, 3) }) }),
+                expect.objectContaining({ request: expect.objectContaining({ runIds: ids.slice(3) }) }),
+            ]);
+            if (overlap) await hook.rerender({ visible: windowB, active: false });
+            releaseFirst.resolve();
+            await vi.waitFor(() => expect(storage.getState().workflowRunsById[workflowRunStoreKey('window-shared', scope)]?.summary).toBeDefined());
+            expect(homes.requestsFor(definitionRoute)).toHaveLength(0);
+            if (overlap) {
+                await hook.rerender({ visible: windowB, active: true });
+                expect(hook.getCurrent()[0]?.displayName).toBe(firstTitle);
+                expect(homes.requestsFor(definitionRoute)).toHaveLength(0);
+            }
+            await hook.rerender({ visible: windowA, active: true });
+            expect(hook.getCurrent().map(actor => actor.displayName)).toEqual([null, firstTitle]);
+            await vi.waitFor(() => expect(homes.requestsFor(definitionRoute).map(request => request.input)).toEqual([
+                expect.objectContaining({ automationIds: ['window-first-fallback'] }),
+            ]));
+            // Once an omitted Run settles outside the selection, returning may look it up afresh.
+            expect.soft(homes.requestsFor(route)).toHaveLength(4);
+        } finally {
+            releaseFirst.resolve();
+            await hook.unmount();
+        }
+    });
+
     it('opens only newly demanded or changed Automation displays across settled draw windows', async () => {
         const scope = await createHome();
         const definitionRoute = '/v3/automations/query';

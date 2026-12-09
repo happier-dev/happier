@@ -9,6 +9,9 @@ import {
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { reactNativeWebAppState } from '@/dev/testkit/mocks/reactNative';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
@@ -393,6 +396,134 @@ it.each([390, 860])('windows 330 real Activity receipts and opens a revealed rec
     formats.mockRestore();
   }
 }, 45_000);
+
+it.each([390, 860])('pauses actor display work and offers the exact failed page again at %i px', async (width) => {
+  await loadSyncSingletonForTests();
+  await act(async () => reactNativeWebAppState.emit('active'));
+  const accountId = 'r44-activity-owner';
+  const serverId = await homes.addHome({ name: 'Activity retry', serverUrl: 'https://activity-retry.test',
+    serverIdentityId: 'srv_activity_retry', accountId, currentAccount: true, accountEncryptionMode: 'plain' });
+  const scope = { serverId, accountId };
+  publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
+  storage.getState().activateProfileScope(scope);
+  await publishMachineInventoryForTest(scope, [createMachineFixture({ id: 'release-machine', active: true, activeAt: Date.now() })]);
+  machineRpc.mockRejectedValue(new Error('machine_rpc_unavailable'));
+  await homes.setActionPolicy(serverId, 'machines.activity.list', 'ui', 'allowed');
+
+  const automationId = 'paused-activity-automation';
+  const runId = 'paused-activity-run';
+  const title = 'Fallback label after return';
+  homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+  const runReply = { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} };
+  const releaseRun = createDeferred<void>();
+  const runRoute = '/v3/automations/runs/workflow-storage';
+  homes.answer(serverId, `POST ${runRoute}`, { select: async () => { await releaseRun.promise; return { body: runReply }; } });
+  const definitionRoute = '/v3/automations/query';
+  homes.answer(serverId, `POST ${definitionRoute}`, { body: { automations: [{
+    id: automationId, name: 'Automation', description: null, enabled: true,
+    targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null,
+    createdAt: 1, updatedAt: 1, assignments: [], triggers: [],
+    executionRecipe: { v: 1, templateVersion: 1, triggerEvidence: null,
+      template: { t: 'plain', v: { v: 1, prompt: '', actionInput: { kind: 'literal', value: {} },
+        display: { name: title, description: null } } },
+      target: { kind: 'contributedAction', action: { pluginId: 'com.example.deploy', localId: 'publish' } },
+    },
+  }], nextCursor: null } });
+
+  const environments = Array.from({ length: 31 }, (_, index) => createDeploymentEnvironmentHeaderV1({
+    serverId: 'srv_activity_retry', id: `retry-environment-${index}`, contentArtifactId: `retry-environment-header-${index}`,
+  }));
+  const receipt = createDeploymentReceiptDetailV1();
+  const now = Date.now();
+  const rows = environments.map((environment, index) => createDeploymentReceiptHeaderV1({
+    ...receipt.deployment, id: `retry-receipt-${index}`, environmentId: environment.id,
+    contentArtifactId: `retry-artifact-${index}`, requestKey: `retry-key-${index}`, actionOperationId: `retry-operation-${index}`,
+    requestedAtMs: now - index * 1000, startedAtMs: now - index * 1000 + 1, settledAtMs: now - index * 1000 + 2,
+  }));
+  const account = await captureLazyActionAccountContext(serverId);
+  try {
+    for (const environment of environments) await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
+      header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Retry target' }, body: '{}' });
+    for (const [index, row] of rows.entries()) await account.createArtifactDocument({ artifactId: row.contentArtifactId,
+      header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Retry release', steps: receipt.content.steps },
+      body: JSON.stringify({ ...receipt.content, actor: index === 0 ? { actorKind: 'workflow', runId, automationId } : undefined }) });
+  } finally { account.dispose(); }
+  homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: environments, nextCursor: null } });
+  const cutoffs: Array<number | undefined> = [];
+  const releasePage = createDeferred<void>();
+  homes.answer(serverId, `POST ${DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1}`, { select: async input => {
+    const { requestedAtToMs } = DeploymentReceiptReadBatchInputV1Schema.parse(input);
+    cutoffs.push(requestedAtToMs);
+    await releasePage.promise;
+    const remaining = rows.filter(row => requestedAtToMs === undefined || row.requestedAtMs < requestedAtToMs);
+    return { body: { ok: true, results: remaining.map(row => ({ environmentId: row.environmentId, items: [row], nextCursor: null })) } };
+  } });
+  const rect = () => ({ getBoundingClientRect: () => new DOMRect(0, 0, width, 2_000) });
+  const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active currentUiContextActive><MachineFleetActivityView /></PluginSurfaceFocusEligibilityProvider>,
+    { createNodeMock: element => String(element.type) === 'ScrollView' ? { getInnerViewNode: rect } : rect() });
+  try {
+    const older = 'machines.activity.older';
+    const first = 'machines.activity.receipt.retry-receipt-0';
+    const notice = 'machines.activity.pageFailure';
+    const details = `${notice}-details-toggle`;
+    const press = async (testID: string) => await act(async () => screen.pressByTestId(testID));
+    const expectRefusal = async (label: string) => {
+      await expect.soft(vi.waitFor(() => {
+        expect(screen.findHostByTestId(details)).not.toBeNull();
+      }), label).resolves.toBeUndefined();
+      if (screen.findHostByTestId(details)) {
+        await press(details);
+        expect(screen.findHostByTestId(`${notice}-details-code`)?.props.children).toBe('action_disabled');
+      }
+    };
+    const scroller = screen.findAll(node => String(node.type) === 'ScrollView' && typeof node.props.onScroll === 'function')[0]!;
+    await act(async () => scroller.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 640 } } }));
+    expect(screen.findHostByTestId('machines.activity.loading')).not.toBeNull();
+    await act(async () => releasePage.resolve());
+    await vi.waitFor(() => expect(homes.requestsFor(runRoute)).toHaveLength(1), { timeout: 10_000 });
+    await act(async () => reactNativeWebAppState.emit('background'));
+    await act(async () => releaseRun.resolve());
+    expect.soft(homes.requestsFor(definitionRoute), 'hidden Run settlement starts no Automation work').toHaveLength(0);
+    await act(async () => reactNativeWebAppState.emit('active'));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(title));
+    expect(homes.requestsFor(runRoute)).toHaveLength(1);
+    expect(homes.requestsFor(definitionRoute).map(request => request.input)).toEqual([expect.objectContaining({ automationIds: [automationId] })]);
+    expect(cutoffs).toEqual([undefined]);
+    const olderControl = screen.findHostByTestId(older);
+    expect(olderControl).not.toBeNull();
+    await homes.setActionPolicy(serverId, 'machines.activity.list', 'ui', 'off');
+    await press(older);
+    await expectRefusal('failed Older makes the scoped error available next to the retained history');
+    expect(screen.findHostByTestId(older)).toBe(olderControl);
+    expect(screen.findHostByTestId(first)).not.toBeNull();
+    expect(cutoffs).toEqual([undefined]);
+    await press(first);
+    expect(push).toHaveBeenLastCalledWith(expect.objectContaining({ params: expect.objectContaining({ deployment: rows[0]!.id }) }));
+    await homes.setActionPolicy(serverId, 'machines.activity.list', 'ui', 'allowed');
+    await press(older);
+    await vi.waitFor(() => expect(screen.findHostByTestId(older)).toBeNull());
+    expect(cutoffs).toEqual([undefined, rows[29]!.requestedAtMs + 1]);
+    expect(screen.findByTestId(notice)).toBeNull();
+
+    await homes.setActionPolicy(serverId, 'machines.activity.list', 'ui', 'off');
+    await press('machines.activity.partial-action');
+    await expectRefusal('failed head Retry makes the scoped error available over settled history');
+    expect(screen.findHostByTestId(first)).not.toBeNull();
+    expect(screen.findHostByTestId(older)).toBeNull();
+    await homes.setActionPolicy(serverId, 'machines.activity.list', 'ui', 'allowed');
+    const retry = 'machines.activity.retry';
+    expect.soft(screen.findHostByTestId(retry)).not.toBeNull();
+    await press(screen.findHostByTestId(retry) ? retry : 'machines.activity.partial-action');
+    await vi.waitFor(() => expect(screen.findHostByTestId(older)).not.toBeNull());
+    expect(cutoffs).toEqual([undefined, rows[29]!.requestedAtMs + 1, undefined]);
+    expect(screen.findByTestId(notice)).toBeNull();
+  } finally {
+    releasePage.resolve();
+    releaseRun.resolve();
+    await act(async () => reactNativeWebAppState.emit('active'));
+    await screen.unmount();
+  }
+}, 35_000);
 
 it('holds 400 Machine filter labels on a non-name receipt and offers current disambiguated choices', async () => {
   const serverId = await homes.addHome({

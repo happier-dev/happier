@@ -69,7 +69,7 @@ export function useDeploymentActorPresentations(input: Readonly<{
         return metadata?.kind === 'available' ? metadata.value.title : null;
     })), { workflowRunsById: runKeys });
     const namesByRunId = React.useMemo(() => new Map(runIds.map((runId, index) => [runId, runTitles[index] ?? null] as const)), [runIds, runTitles]);
-    const namesByAutomationId = useAutomationActorDisplayNames(active ? accountLifetime : null, runIds, automationReferences, namesByRunId);
+    const namesByAutomationId = useAutomationActorDisplayNames(isCurrent ? accountLifetime : null, active, runIds, automationReferences, namesByRunId);
 
     return React.useMemo(() => {
         const personName = (accountId: string): string | null => {
@@ -99,10 +99,11 @@ export function useDeploymentActorPresentations(input: Readonly<{
 
 
 type AutomationDisplay = { observation: string; name: string | null; status: 'pending' | 'admitted' | 'failed' };
-type RunDisplayRead = { settled: boolean; promise: Promise<void> };
 type ActorDisplaySelection = {
     abort: AbortController;
-    runReads: Map<string, RunDisplayRead>;
+    runReads: Map<string, 'pending' | 'settled'>;
+    requestedRuns: ReadonlySet<string>;
+    reconcile?: () => void;
     definitions: Map<string, AutomationDisplay>;
     selected: ReadonlySet<string>;
 };
@@ -111,6 +112,7 @@ const EMPTY_AUTOMATION_NAMES: ReadonlyMap<string, string> = new Map();
 
 function useAutomationActorDisplayNames(
     lifetime: ServerAccountScopeLifetime | null,
+    active: boolean,
     runIds: readonly string[],
     automationReferences: readonly (readonly [string, string])[],
     runTitles: ReadonlyMap<string, string | null>,
@@ -136,25 +138,34 @@ function useAutomationActorDisplayNames(
         if (!lifetime) return;
         const abort = new AbortController();
         const retirement = lifetime.onRetire(() => abort.abort());
-        selection.current = { abort, runReads: new Map(), definitions: new Map(), selected: new Set() };
+        selection.current = { abort, runReads: new Map(), requestedRuns: new Set(), definitions: new Map(), selected: new Set() };
         return () => { abort.abort(); retirement.dispose(); selection.current = null; };
     }, [lifetime]);
 
     React.useEffect(() => {
         const held = selection.current;
-        if (!lifetime || !held) return;
+        if (!lifetime || !held || !active) return;
         const { runReads, definitions, abort } = held;
         const requestedRuns = new Set(runIds);
-        for (const id of runReads.keys()) if (!requestedRuns.has(id)) runReads.delete(id);
+        for (const id of held.requestedRuns) if (!requestedRuns.has(id) && runReads.get(id) === 'settled') runReads.delete(id);
+        held.requestedRuns = requestedRuns;
         const state = getStorage().getState();
         const missing = runIds.filter(id => !runReads.has(id) && !state.workflowRunsById[workflowRunStoreKey(id, lifetime.scope)]?.summary);
         if (missing.length > 0) {
-            const promise = refreshWorkflowRunsByIds(missing, { accountLifetime: lifetime, fence: lifetime, signal: abort.signal }).catch(() => {});
-            const read: RunDisplayRead = { settled: false, promise };
-            void promise.then(() => { read.settled = true; });
-            for (const id of missing) runReads.set(id, read);
+            // A departing row can rejoin this exact read until it settles. Only the current demand can start a fallback.
+            for (const id of missing) runReads.set(id, 'pending');
+            void refreshWorkflowRunsByIds(missing, { accountLifetime: lifetime, fence: lifetime, signal: abort.signal }).catch(() => {}).then(() => {
+                if (abort.signal.aborted) return;
+                let affectsSelection = false;
+                for (const id of missing) {
+                    if (held.requestedRuns.has(id)) {
+                        runReads.set(id, 'settled');
+                        affectsSelection = true;
+                    } else runReads.delete(id);
+                }
+                if (affectsSelection) held.reconcile?.();
+            });
         }
-        let current = true;
         const checkedDefinitions = new Set<string>();
         const publish = () => {
             const names = new Map<string, string>();
@@ -167,7 +178,7 @@ function useAutomationActorDisplayNames(
                 && [...names].every(([id, name]) => previous.names.get(id) === name) ? previous : { lifetime, names });
         };
         const reconcile = async () => {
-            if (!current || abort.signal.aborted) return;
+            if (abort.signal.aborted) return;
             // A newly admitted Run title wins before any private Automation fallback is read.
             const runs = getStorage().getState().workflowRunsById;
             const selected = new Set<string>();
@@ -176,7 +187,7 @@ function useAutomationActorDisplayNames(
                 const run = runs[workflowRunStoreKey(runId, lifetime.scope)];
                 if (run?.metadata?.kind === 'available' && run.metadata.value.title) continue;
                 selected.add(id);
-                if (run?.summary || runReads.get(runId)?.settled !== false) readyDefinitions.add(id);
+                if (run?.summary || runReads.get(runId) !== 'pending') readyDefinitions.add(id);
             }
             held.selected = selected;
             const pending = new Map<string, AutomationDisplay>();
@@ -208,11 +219,9 @@ function useAutomationActorDisplayNames(
             }
             publish();
         };
-        void reconcile();
-        for (const read of new Set(runReads.values())) {
-            if (!read.settled) void read.promise.then(reconcile);
-        }
-        return () => { current = false; };
-    }, [lifetime, runIds, automationReferences, ids, signals]);
-    return lifetime && published?.lifetime === lifetime ? published.names : EMPTY_AUTOMATION_NAMES;
+        held.reconcile = () => { void reconcile(); };
+        held.reconcile();
+        return () => { held.reconcile = undefined; };
+    }, [lifetime, active, runIds, automationReferences, ids, signals]);
+    return active && lifetime && published?.lifetime === lifetime ? published.names : EMPTY_AUTOMATION_NAMES;
 }

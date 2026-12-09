@@ -21,6 +21,7 @@ export type FleetActivityState = Readonly<{
   coverage: DeploymentActivityPageV1['coverage'];
   unavailableSources: DeploymentActivityPageV1['unavailableSources'];
   failureCode: string | null;
+  failedPage: 'head' | 'older' | null;
   loadingMore: boolean;
 }>;
 
@@ -31,6 +32,7 @@ const INITIAL: FleetActivityState = {
   coverage: 'complete',
   unavailableSources: [],
   failureCode: null,
+  failedPage: null,
   loadingMore: false,
 };
 
@@ -112,6 +114,7 @@ export function useFleetActivityPage(
           coverage: cursor && previous.coverage === 'partial' ? 'partial' : page.coverage,
           unavailableSources: cursor ? [...previous.unavailableSources, ...page.unavailableSources] : page.unavailableSources,
           failureCode: null,
+          failedPage: null,
           loadingMore: false,
         }));
       })
@@ -123,6 +126,7 @@ export function useFleetActivityPage(
           ...previous,
           status: cursor || previous.items.length > 0 ? 'ready' : 'failed',
           failureCode: codeOf(error),
+          failedPage: cursor ? 'older' : 'head',
           loadingMore: false,
         }));
       });
@@ -147,5 +151,5 @@ export function useFleetActivityPage(
     () => setGeneration((value) => value + 1),
     [],
   );
-  return { state, loadMore, retry };
+  return { state, active, loadMore, retry, retryFailed: state.failedPage === 'older' ? loadMore : retry };
 }

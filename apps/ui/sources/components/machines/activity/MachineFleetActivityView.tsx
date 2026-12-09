@@ -136,7 +136,7 @@ export function MachineFleetActivityView() {
     }),
     [actorAccountId, kind, machineId, when],
   );
-  const { state, loadMore, retry } = useFleetActivityPage(
+  const { state, active: actorDemandActive, loadMore, retry, retryFailed } = useFleetActivityPage(
     lifetime,
     presented,
     filter,
@@ -261,6 +261,18 @@ export function MachineFleetActivityView() {
     [actorAccountId, allMachinesLabel, kind, machineId, machineChoices, machineChooserOpen, selectedMachineLabel, selectedWhoLabel, when.choice, language, whoChooserOpen, whoOptions],
   );
 
+  const firstLoadFailed = state.status === 'failed';
+  const readFailure = state.failureCode === null ? null : (
+    <SurfaceStateCard
+      testID={firstLoadFailed ? 'machines.activity.error' : 'machines.activity.pageFailure'}
+      kind="error"
+      size="line"
+      title={t('projects.deployments.unavailableTitle')}
+      diagnosticCode={state.failureCode}
+      accessibilitySemantics="alert"
+      action={firstLoadFailed ? { label: t('common.retry'), onPress: retryFailed } : undefined}
+    />
+  );
   return (
     // The fleet pages (Machines, Updates, Activity) share the wide page column (lab fAct beside fUpd).
     <ItemList pageColumn="wide" testID="machines.activity.scroller">
@@ -277,16 +289,9 @@ export function MachineFleetActivityView() {
         <ItemGroup surface="none" testID="machines.activity.loading">
           <SkeletonRows rows={5} />
         </ItemGroup>
-      ) : state.status === 'failed' ? (
+      ) : firstLoadFailed ? (
         <ItemGroup surface="none">
-          <SurfaceStateCard
-            testID="machines.activity.error"
-            kind="error"
-            size="line"
-            title={t('projects.deployments.unavailableTitle')}
-            diagnosticCode={state.failureCode}
-            action={{ label: t('common.retry'), onPress: retry }}
-          />
+          {readFailure}
         </ItemGroup>
       ) : state.items.length === 0 ? (
         // An incomplete read never claims nothing happened: it says what it could not read and offers to read again.
@@ -317,6 +322,7 @@ export function MachineFleetActivityView() {
               lifetime={lifetime}
               onOpenReceipt={openReceipt}
               active={presented}
+              actorDemandActive={actorDemandActive}
               language={language}
             />
           ) : null}
@@ -331,14 +337,15 @@ export function MachineFleetActivityView() {
           ) : null}
         </ItemGroup>
       )}
-      {state.status === 'ready' && state.nextCursor ? (
+      {state.status === 'ready' && (state.nextCursor || readFailure) ? (
         <ItemGroup surface="none" header="none">
+          {readFailure}
           <SectionActionButton
-            testID="machines.activity.older"
-            title={t('projects.deployments.pageOlder')}
-            destination
+            testID={state.nextCursor ? 'machines.activity.older' : 'machines.activity.retry'}
+            title={readFailure ? t('common.retry') : t('projects.deployments.pageOlder')}
+            destination={readFailure ? undefined : true}
             loading={state.loadingMore}
-            onPress={loadMore}
+            onPress={readFailure ? retryFailed : loadMore}
           />
         </ItemGroup>
       ) : null}
@@ -350,12 +357,13 @@ type ActivityDay = ReturnType<typeof buildSessionListDateGroups<DeploymentActivi
 
 /** Day headings and their rails share the existing physical page scroller. */
 const ActivityDays = React.memo(function ActivityDays({
-  days, lifetime, onOpenReceipt, active, language,
+  days, lifetime, onOpenReceipt, active, actorDemandActive, language,
 }: Readonly<{
   days: readonly ActivityDay[];
   lifetime: ServerAccountScopeLifetime;
   onOpenReceipt: RowProps['onOpenReceipt'];
   active: boolean;
+  actorDemandActive: boolean;
   language: ReturnType<typeof getPreferredLanguage>;
 }>) {
   const tracker = useOptionalPluginUiScrollActivityTracker();
@@ -372,7 +380,7 @@ const ActivityDays = React.memo(function ActivityDays({
   }, []);
   // The Who filter owns its loaded membership. The rows demand display names for their drawn actors only.
   const itemActors = React.useMemo(() => windowItems.map(activityItemActor), [windowItems]);
-  const actorPresentations = useDeploymentActorPresentations({ actors: itemActors, scope, accountLifetime: lifetime, active });
+  const actorPresentations = useDeploymentActorPresentations({ actors: itemActors, scope, accountLifetime: lifetime, active: actorDemandActive });
   const previousActors = React.useRef<ReadonlyMap<string, ActivityActorView>>(new Map());
   const actors = React.useMemo(() => new Map(windowItems.map((item, index) => [item.id, retainDeep(previousActors.current.get(item.id),
     activityActorView(itemActors[index] ?? null, actorPresentations[index], lifetime))] as const)),
