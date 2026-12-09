@@ -4314,12 +4314,20 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                         : null
             : null;
         if (lifecycleEvent !== null && !params.archiveWaitingTurn) {
+            const reason = lastRuntimeIssue?.failureCause?.failureReason;
+            const source = lastRuntimeIssue?.source;
+            const providerLimited = lifecycleEvent === "parentTurnFailed" && (
+                source === "usage_limit" || source === "auth_error" ||
+                reason === "usage_limit" || reason === "rate_limit" ||
+                reason === "auth_expired" || reason === "authentication_required"
+            );
             const lifecycleAdmissions = await admitSessionLifecycleAutomationRunsTx({
                 tx,
                 accountId: writeAuthority.accountId,
                 presetPoolSelections: params.presetPoolSelections,
                 sourceSession: { ...session, id: sessionId }, recipientAccountIds: access.recipientAccountIds,
                 sourceTurnFacts: parseStoredSessionTurnFacts(appliedTurn),
+                providerLimited,
                 occurrence: {
                     v: 1,
                     kind: "sessionLifecycle",
