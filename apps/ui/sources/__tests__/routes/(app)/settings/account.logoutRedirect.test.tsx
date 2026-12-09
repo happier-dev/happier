@@ -1,4 +1,3 @@
-import { readActionFailureDetails } from '@/dev/testkit/fixtures/actionFailureDetails';
 import * as React from 'react';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // The Account page is one virtualized page list (Devices can hold hundreds of sign-ins). This renderer has no
@@ -19,12 +18,14 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1, AccountSignInsRevokeInputSchema, type AccountSignIn, type LegacySignInsStatus } from '@happier-dev/protocol/auth/accountSignIns';
+import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, AccountErasurePreviewResponseV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 
 const confirm = vi.hoisted(() => vi.fn<IModal['confirm']>(async () => true));
 const prompt = vi.hoisted(() => vi.fn<IModal['prompt']>(async () => 'DELETE'));
 const replace = vi.hoisted(() => vi.fn<(path: unknown) => void>());
 const alertAsync = vi.hoisted(() => vi.fn<IModal['alertAsync']>(async () => undefined));
+const update = vi.hoisted(() => vi.fn<(id: string, props: Record<string, unknown>) => void>());
 const reviewAnswers = vi.hoisted(() => [] as boolean[]);
 const show = vi.hoisted(() => vi.fn<IModal['show']>(config => {
     const props = config.props as { onAnswer?: (confirmed: boolean) => void } | undefined;
@@ -37,7 +38,7 @@ const show = vi.hoisted(() => vi.fn<IModal['show']>(config => {
 }));
 installTokenStorageWebPlatformMocks();
 installApprovalCommonModuleMocks({
-    modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: { confirm, prompt, alertAsync, show } }).module,
+    modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: { confirm, prompt, alertAsync, show, update } }).module,
     router: async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { replace } }).module,
 });
 vi.mock('socket.io-client', async importOriginal =>
@@ -51,7 +52,9 @@ vi.mock('expo-camera', () => ({
 
 // Keep cold graph transformation out of per-case deadlines; these are the real
 // production owners and the canonical Metro call-time require bridge.
+const { readActionFailureDetails } = await import('@/dev/testkit/fixtures/actionFailureDetails');
 const restoreExecutor = await installRealActionExecutorModuleLoader();
+await import('@/components/approvals/ActionConfirmationReview');
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { default: AccountScreen } = await import('@/app/(app)/settings/account');
 afterAll(restoreExecutor);
@@ -72,6 +75,9 @@ async function mount(waiveDeletion = false, refuseDeletion = false,
             settings: { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
                 ...(waiveDeletion ? { approvalWaivedSurfaces: { 'account.delete': ['ui'] } } : {}) }) } },
     ], route: request => {
+        if (request.path === ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1) return Response.json(AccountErasurePreviewResponseV1Schema.parse({
+            sharedEnvironments: [], managedResources: [], erasureBlocked: false,
+        }));
         if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
         if (request.path === ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1) return Response.json({ signIns: remainingSignIns, legacySignIns });
         if (request.path === ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1) {
@@ -126,12 +132,14 @@ describe('Settings → Account logout redirect', () => {
         replace.mockReset();
         alertAsync.mockClear();
         show.mockClear();
+        update.mockReset();
         reviewAnswers.length = 0;
         const { Modal } = await import('@/modal');
         vi.mocked(Modal.confirm).mockImplementation(confirm);
         vi.mocked(Modal.prompt).mockImplementation(prompt);
         vi.mocked(Modal.alertAsync).mockImplementation(alertAsync);
         vi.mocked(Modal.show).mockImplementation(show);
+        vi.mocked(Modal.update).mockImplementation(update);
     });
     afterEach(async () => {
         await screen?.unmount(); screen = undefined;
@@ -196,10 +204,10 @@ describe('Settings → Account logout redirect', () => {
             await waitForHomeGovernance(() => expect(screen.findAllByTestId(button).length).toBeGreaterThan(0));
             reviewAnswers.push(false);
             await screen.pressByTestIdAsync(button);
-            expect(show).toHaveBeenCalledWith(expect.objectContaining({
+            await waitForHomeGovernance(() => expect(show).toHaveBeenCalledWith(expect.objectContaining({
                 props: expect.objectContaining({ actionId: 'account.signOut' }),
                 chrome: expect.objectContaining({ subtitle: 'settingsAccount.deviceSignIns.logoutConsequence' }),
-            }));
+            })));
             expect(homes.requests.filter(request => request.path === ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1)).toHaveLength(0);
             expect(await storedCredential('focused')).toEqual(credentials);
 
@@ -226,7 +234,7 @@ describe('Settings → Account logout redirect', () => {
             void storedCredential('focused').then(beforeRemoval.resolve);
         });
         await screen.pressByTestIdAsync('settings-account-logout');
-        expect(replace).toHaveBeenCalledWith('/');
+        await waitForHomeGovernance(() => expect(replace).toHaveBeenCalledWith('/'));
         expect(await beforeRemoval.promise).toEqual(credentials);
         await waitForHomeGovernance(async () => expect(await storedCredential('focused')).toBeNull());
         expect(await storedCredential('other')).not.toBeNull();
@@ -314,13 +322,16 @@ describe('Settings → Account logout redirect', () => {
     it('retries acknowledged local cleanup without deleting the Account twice', async () => {
         const { screen, homes } = await mount();
         replace.mockImplementationOnce(() => { throw new Error('Navigation unavailable'); });
-        alertAsync.mockImplementationOnce(async (_title, _message, buttons) => {
-            expect(await storedCredential('focused')).toEqual(credentials);
-            buttons?.find(button => button.text === 'common.retry')?.onPress?.();
+        update.mockImplementationOnce((_id, props) => {
+            const action = props.action as { label: string; onPress(): void };
+            expect(action.label).toBe('common.retry');
+            action.onPress();
         });
         await screen.pressByTestIdAsync('settings-account-delete');
-        await waitForHomeGovernance(() => expect(alertAsync).toHaveBeenCalledWith('settingsAccount.deleteAccountCleanupFailedTitle',
-            'settingsAccount.deleteAccountCleanupFailed', expect.arrayContaining([expect.objectContaining({ text: 'common.retry' })])));
+        await waitForHomeGovernance(() => expect(update).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+            kind: 'warning', reason: 'settingsAccount.deleteAccountCleanupFailed',
+            action: expect.objectContaining({ label: 'common.retry' }),
+        })));
         await waitForDeletionSettlement();
         expect(homes.requests.filter(request => request.path === '/v1/auth/account/delete')).toHaveLength(1);
         expect(await storedCredential('focused')).toBeNull();
@@ -358,11 +369,13 @@ describe('Settings → Account logout redirect', () => {
         await waitForDeletionSettlement();
         expect(await storedCredential('focused')).toEqual(credentials);
         expect(replace).not.toHaveBeenCalled();
+        // add8b2218d1 routes the owner's failure through the canonical presenter.
         expect(alert).toHaveBeenCalledWith('settingsAccount.deleteAccountFailedTitle',
-            'settingsAccount.deleteAccountFailed', expect.any(Array));
+            'fetch failed', expect.arrayContaining([expect.objectContaining({ text: 'approvals.technicalDetails' })]));
+        expect(update).not.toHaveBeenCalled();
     });
 
-    it('keeps deletion unconfirmed when remote revocation signs this device out before the reply is lost', async () => {
+    it('does not publish a deletion result to a retired Account after remote sign-out loses the reply', async () => {
         const { screen } = await mount(true, false, async () => {
             const auth = (await import('@/auth/context/currentAuth')).getCurrentAuth();
             if (!auth) throw new Error('Expected real authenticated Account');
@@ -375,8 +388,10 @@ describe('Settings → Account logout redirect', () => {
         await waitForDeletionSettlement();
         expect(await storedCredential('focused')).toBeNull();
         expect(await storedCredential('other')).not.toBeNull();
-        expect(alert).toHaveBeenCalledWith('settingsAccount.deleteAccountFailedTitle',
-            'settingsAccount.deleteAccountFailed', expect.any(Array));
+        // 052f77954b12 suppresses Account-scoped notices after this execution retires.
+        // A lost reply must never become a completion notice on the next Account.
+        expect(alert).not.toHaveBeenCalled();
+        expect(update).not.toHaveBeenCalled();
     });
 
     it('does not show a failure after confirmed deletion retires the Account route', async () => {
@@ -386,6 +401,10 @@ describe('Settings → Account logout redirect', () => {
         await screen.pressByTestIdAsync('settings-account-delete');
         await waitForHomeGovernance(async () => expect(await storedCredential('focused')).toBeNull());
         expect(replace).toHaveBeenCalledWith('/');
+        // add8b2218d1 added completion feedback, retained through Auth teardown.
+        await waitForHomeGovernance(() => expect(update).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+            kind: 'success', action: expect.objectContaining({ label: 'common.ok' }),
+        })));
         expect(alert).not.toHaveBeenCalled();
     });
 
@@ -394,26 +413,33 @@ describe('Settings → Account logout redirect', () => {
         const alert = vi.mocked((await import('@/modal')).Modal.alert);
         alert.mockClear();
         await screen.pressByTestIdAsync('settings-account-delete');
-        await waitForHomeGovernance(() => expect(alertAsync).toHaveBeenCalledWith('homeGovernance.deleteIncompleteTitle', 'settingsAccount.deleteAccountFinishing'));
+        await waitForHomeGovernance(() => expect(update).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+            kind: 'warning', reason: 'settingsAccount.deleteAccountFinishing', action: expect.objectContaining({ label: 'common.ok' }),
+        })));
         expect(await storedCredential('focused')).toBeNull();
         expect(await storedCredential('other')).not.toBeNull();
         expect(replace).toHaveBeenCalledWith('/');
-        expect(alertAsync).toHaveBeenCalledWith('homeGovernance.deleteIncompleteTitle', 'settingsAccount.deleteAccountFinishing');
+        expect(alertAsync).not.toHaveBeenCalled();
         expect(alert).not.toHaveBeenCalled();
     });
 
     it('keeps pending deletion distinct while retrying only this device’s sign-out', async () => {
         const { screen, homes } = await mount(true, false, async () => Response.json({ status: 'disabled_pending_completion' }));
         replace.mockImplementationOnce(() => { throw new Error('Navigation unavailable'); });
-        alertAsync.mockImplementationOnce(async (_title, _message, buttons) => {
-            expect(await storedCredential('focused')).toEqual(credentials);
-            buttons?.find(button => button.text === 'common.retry')?.onPress?.();
+        update.mockImplementationOnce((_id, props) => {
+            const action = props.action as { label: string; onPress(): void };
+            expect(action.label).toBe('common.retry');
+            action.onPress();
         });
         await screen.pressByTestIdAsync('settings-account-delete');
         await waitForDeletionSettlement();
-        expect(alertAsync).toHaveBeenCalledWith('homeGovernance.deleteIncompleteTitle',
-            'settingsAccount.deleteAccountFinishingCleanupFailed', expect.arrayContaining([expect.objectContaining({ text: 'common.retry' })]));
-        expect(alertAsync).toHaveBeenCalledWith('homeGovernance.deleteIncompleteTitle', 'settingsAccount.deleteAccountFinishing');
+        expect(update).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+            kind: 'warning', reason: 'settingsAccount.deleteAccountFinishingCleanupFailed',
+            action: expect.objectContaining({ label: 'common.retry' }),
+        }));
+        expect(update).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+            kind: 'warning', reason: 'settingsAccount.deleteAccountFinishing', action: expect.objectContaining({ label: 'common.ok' }),
+        }));
         expect(homes.requests.filter(request => request.path === '/v1/auth/account/delete')).toHaveLength(1);
         expect(await storedCredential('focused')).toBeNull();
         expect(await storedCredential('other')).not.toBeNull();

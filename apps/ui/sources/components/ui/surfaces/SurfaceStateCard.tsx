@@ -2,7 +2,7 @@ import { HAPPIER_SURFACE_FAILURE_SCENE, HAPPIER_ICON_BUTTON_WELL_SIZE, HAPPIER_S
 import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
 import * as React from 'react';
 import { useReportSurfaceStateContent } from '@happier-dev/plugin-ui/advanced';
-import { Platform } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
@@ -454,15 +454,23 @@ function SurfaceStateStillWaiting(props: Readonly<{
     testID?: string;
     size: HappierStateSize;
     bindings: HappierSurfaceStateBindings;
-}>): React.ReactElement | null {
+}>): React.ReactElement {
     const elapsedSeconds = useSurfaceStateElapsedSeconds();
-    if (elapsedSeconds < STILL_WAITING_AFTER_MS / 1_000) return null;
+    const noticeable = elapsedSeconds >= STILL_WAITING_AFTER_MS / 1_000;
     return (
-        <HappierSurfaceStateLiveLine
-            testID={props.testID}
-            live={{ text: t('surfaceState.stillWaiting', { seconds: elapsedSeconds }) }}
-            metrics={resolveHappierSurfaceStateQuiet(props.size).metrics}
-            bindings={props.bindings}
-        />
+        <View
+            testID={props.testID ? `${props.testID}-live-slot` : undefined}
+            accessibilityElementsHidden={!noticeable}
+            importantForAccessibility={noticeable ? 'auto' : 'no-hide-descendants'}
+            aria-hidden={!noticeable}
+        >
+            <HappierSurfaceStateLiveLine
+                testID={props.testID}
+                // Keep the shared text line's height from first paint without announcing a wait early.
+                live={{ text: noticeable ? t('surfaceState.stillWaiting', { seconds: elapsedSeconds }) : '\u00a0' }}
+                metrics={resolveHappierSurfaceStateQuiet(props.size).metrics}
+                bindings={props.bindings}
+            />
+        </View>
     );
 }

@@ -16,6 +16,7 @@ import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries,
     waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { initializeTerminalRouteRuntimeForTests } from '../terminal/terminalRouteTestHelpers';
@@ -31,6 +32,10 @@ vi.mock('expo-camera', () => ({
 }));
 const browser = await installBrowserRuntimeForTests({ url: 'https://origin.example.test' });
 await initializeTerminalRouteRuntimeForTests();
+// Resolve the real Action and review graphs before per-case interaction deadlines.
+const restoreExecutor = await installRealActionExecutorModuleLoader();
+await import('@/components/approvals/ActionConfirmationReview');
+afterAll(restoreExecutor);
 afterAll(() => browser.restore());
 
 beforeEach(async () => {
@@ -103,6 +108,7 @@ describe('Account erasure original confirmation target', () => {
         await connection.switchConnectionToActiveServer();
         const { storage } = await import('@/sync/domains/state/storage');
         storage.getState().activateProfileScope({ serverId: profiles.resolveServerProfileScopeIdForIdentifier(homeA.id), accountId: 'account-a' });
+        await storage.getState().activateSettingsScope({ serverId: profiles.resolveServerProfileScopeIdForIdentifier(homeA.id), accountId: 'account-a' });
         const { AuthProvider, getCurrentAuth } = await import('@/auth/context/AuthContext');
         const { default: AccountScreen } = await import('@/app/(app)/settings/account');
         const screen = await renderScreen(<AuthProvider initialCredentials={original}>
@@ -205,6 +211,7 @@ async function mountErasureRefusal(blocker: AccountErasureDeploymentBlockerV1 | 
     await connection.switchConnectionToActiveServer();
     const { storage } = await import('@/sync/domains/state/storage');
     storage.getState().activateProfileScope({ serverId: profiles.resolveServerProfileScopeIdForIdentifier(homeId), accountId });
+    await storage.getState().activateSettingsScope({ serverId: profiles.resolveServerProfileScopeIdForIdentifier(homeId), accountId });
     const installed = blocker?.reason === 'provider_resource' ? await (async () => {
         const { manifest, activateAccount } = await import('../../../../../../../packages/plugins/deploy-cloudflare/src/index');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -275,7 +282,13 @@ describe('Delete account deployment recovery dialog', () => {
                 expect(content).toContain('Shared Production');
                 expect(content).toContain('3 other members will lose access');
             } else {
-                expect(content).not.toContain('other member');
+                // 4ef02769a87 added the required Team-owner warning even with no shared Environments.
+                const { t } = await import('@/text');
+                expect(content).toContain(t('homeGovernance.erasureTeamOwnershipConsequence'));
+                for (const environment of sharedEnvironments) {
+                    expect(content).not.toContain(environment.name);
+                    expect(content).not.toContain(t('homeGovernance.erasureSharedEnvironment', environment));
+                }
             }
             expect(preflights()).toMatchObject([{ method: 'GET' }]);
             expect(preflights()).toHaveLength(1);

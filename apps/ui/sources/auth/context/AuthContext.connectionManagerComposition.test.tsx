@@ -511,6 +511,7 @@ describe('AuthContext with the production connection manager', () => {
         type Presentation = Parameters<Parameters<typeof Modal.registerProvider>[0]['showModal']>[0];
         const presentations: { id: string; config: Presentation }[] = [];
         const visiblePresentations = new Set<string>();
+        const presentationUpdates: { id: string; props: Record<string, unknown> }[] = [];
         // Only dialog presentation and human input are external. The real manager owns pending dialog resolution.
         const releasePresentation = entrypoint.startsWith('delete') ? Modal.registerProvider({
             showModal: config => {
@@ -519,7 +520,9 @@ describe('AuthContext with the production connection manager', () => {
                 visiblePresentations.add(id);
                 return id;
             },
-            hideModal: id => { visiblePresentations.delete(id); }, hideAllModals: () => { visiblePresentations.clear(); }, updateCustomModalProps: () => {},
+            hideModal: id => { visiblePresentations.delete(id); }, hideAllModals: () => { visiblePresentations.clear(); }, updateCustomModalProps: (id, props) => {
+                presentationUpdates.push({ id, props });
+            },
         }) : undefined;
         let request: import('@happier-dev/protocol/approvals/approvalRequestV1').ApprovalRequestV2 | null = null;
         const confirmations: { resolve: (confirmed: boolean) => void }[] = [];
@@ -686,15 +689,19 @@ describe('AuthContext with the production connection manager', () => {
                     expect(presentations.filter(p => p.config.type === 'custom' && visiblePresentations.has(p.id))).toHaveLength(1);
                     expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual(credentials);
                     erasureResponse.resolve(Response.json({ status: entrypoint === 'delete-finishing' ? 'disabled_pending_completion' : 'deleted' }));
-                    const { t } = await import('@/text');
-                    await vi.waitFor(() => expect(presentations.some(p => p.config.type === 'alert')).toBe(true));
-                    const outcome = presentations.find(p => p.config.type === 'alert')!;
-                    expect(outcome.config).toMatchObject({ title: t(entrypoint === 'delete-finishing'
-                        ? 'homeGovernance.deleteIncompleteTitle' : 'settingsAccount.deleteAccountCleanupFailedTitle') });
-                    expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toBeNull();
-                    Modal.resolveAlert(outcome.id);
+                    await vi.waitFor(() => expect(presentationUpdates).toHaveLength(1));
                     await expect(pendingOwnAction).resolves.toMatchObject({ ok: true, result: { status: entrypoint === 'delete-finishing' ? 'disabled_pending_completion' : 'deleted' } });
-                    expect(presentations.filter(p => p.config.type === 'custom' && visiblePresentations.has(p.id))).toEqual([]);
+                    // The admitted wait remains the same presentation through Auth retirement.
+                    const progress = presentations.find(p => p.config.type === 'custom')!;
+                    expect(visiblePresentations).toEqual(new Set([progress.id]));
+                    expect(presentations.filter(p => p.config.type === 'alert')).toEqual([]);
+                    expect(presentationUpdates).toEqual([expect.objectContaining({ id: progress.id,
+                        props: expect.objectContaining({ kind: entrypoint === 'delete-finishing' ? 'warning' : 'success' }) })]);
+                    expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toBeNull();
+                    const outcome = presentationUpdates[0]!.props;
+                    const action = outcome.action as { onPress(): void };
+                    action.onPress();
+                    expect(visiblePresentations.size).toBe(0);
                     expect(await TokenStorage.getCredentialsForServerUrl(otherHome.serverUrl, { serverId: otherHome.id })).toEqual(other);
                     return;
                 }

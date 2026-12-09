@@ -52,6 +52,7 @@ describe('completeAccountDeletion', () => {
   it('continues erasure and reports manual revocation when upstream OAuth revoke is unavailable', async () => {
     const order: string[] = [];
     const result = await completeAccountDeletion({ target,
+      readManagedResourcePreview: async () => ({ resources: [], erasureBlocked: false }),
       revokeOauthConnectedAccounts: async () => { order.push('revoke'); throw new Error('daemon offline'); },
       deleteCurrentAccount: async () => { order.push('erase'); return { status: 'deleted' }; },
       replace: vi.fn(),

@@ -4,18 +4,29 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { t } from '@/text';
 
-function AccountDeletionProgress(_props: CustomModalInjectedProps): React.ReactElement {
-    return <SurfaceStateCard kind="loading" size="card"
-        title={t('settingsAccount.deleteAccountPendingTitle')}
-        reason={t('settingsAccount.deleteAccountPendingBody')} />;
+type DeletionPresentation = Pick<React.ComponentProps<typeof SurfaceStateCard>,
+    'kind' | 'title' | 'reason' | 'action' | 'secondaryAction'>;
+
+function AccountDeletionProgress({ setChrome, ...presentation }: CustomModalInjectedProps & DeletionPresentation): React.ReactElement {
+    React.useEffect(() => {
+        setChrome?.({ kind: 'card', header: 'none', title: presentation.title, phonePresentation: 'sheet' });
+    }, [presentation.title, setChrome]);
+    return <SurfaceStateCard {...presentation} size="card" accessibilitySemantics="status" />;
 }
 
-/** The admitted Auth mutation owns this wait, including its failure and local teardown. */
-export function openAccountDeletionProgress(): () => void {
+/** Auth owns the mutation; one modal projects its pending and terminal outcomes. */
+export function openAccountDeletionProgress() {
+    const pending: DeletionPresentation = { kind: 'loading',
+        title: t('settingsAccount.deleteAccountPendingTitle'), reason: t('settingsAccount.deleteAccountPendingBody'),
+        action: undefined, secondaryAction: undefined };
     const id = Modal.show({
         component: AccountDeletionProgress,
-        chrome: { kind: 'card', header: 'none', title: t('settingsAccount.deleteAccountPendingTitle'), phonePresentation: 'sheet' },
+        props: pending,
+        chrome: { kind: 'card', header: 'none', title: pending.title, phonePresentation: 'sheet' },
+        dismissible: false,
         closeOnBackdrop: false,
     });
-    return () => Modal.hide(id);
+    const close = () => Modal.hide(id);
+    const update = (presentation: DeletionPresentation) => Modal.update(id, presentation);
+    return { close, update, pending: () => update(pending) };
 }

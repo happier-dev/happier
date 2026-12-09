@@ -524,22 +524,34 @@ describe('SurfaceStateCard pane-state composition', () => {
         vi.useRealTimers();
     });
 
-    it('tells how long a sized loading state has been waiting once the wait is noticeable', async () => {
+    it.each(['card', 'sheet', 'pane'] as const)('reserves the %s live row before revealing how long it has been waiting', async (size) => {
         vi.useFakeTimers();
         const { SurfaceStateCard } = await import('./SurfaceStateCard');
         const { SurfaceStateSizeProvider } = await import('./surfaceStateSize');
         const screen = await renderScreen(
-            <SurfaceStateSizeProvider size="pane">
+            <SurfaceStateSizeProvider size={size}>
                 <SurfaceStateCard testID="state-card" kind="loading" title="Opening SettingsModal.tsx" />
             </SurfaceStateSizeProvider>,
         );
         expect(screen.getTextContent()).not.toContain('Still waiting');
+        const liveRow = screen.findByTestId('state-card-live');
+        expect(liveRow, 'the loading message must occupy its row from the first paint').toBeTruthy();
+        expect(screen.findByTestId('state-card-live-slot')?.props).toMatchObject({
+            accessibilityElementsHidden: true,
+            importantForAccessibility: 'no-hide-descendants',
+            'aria-hidden': true,
+        });
 
         await act(async () => {
             vi.advanceTimersByTime(6_000);
         });
 
-        expect(screen.findByTestId('state-card-live')).toBeTruthy();
+        expect(screen.findByTestId('state-card-live')).toBe(liveRow);
+        expect(screen.findByTestId('state-card-live-slot')?.props).toMatchObject({
+            accessibilityElementsHidden: false,
+            importantForAccessibility: 'auto',
+            'aria-hidden': false,
+        });
         expect(screen.getTextContent()).toContain('Still waiting · 6 s');
     });
 
