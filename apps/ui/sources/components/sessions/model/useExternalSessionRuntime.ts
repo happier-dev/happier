@@ -17,6 +17,7 @@ import {
     machineExternalSessionStatusGet,
 } from '@/sync/ops/machineExternalSessions';
 import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
 import {
     replaceExternalSessionStatusDemandViewport,
@@ -36,6 +37,7 @@ type UseExternalSessionRuntimeParams = Readonly<{
     /** Exact Home owning the Session when the caller already has a qualified address. */
     serverId?: string | null;
     enabled?: boolean;
+    loadTakeoverStatus?: boolean;
     /**
      * The host surface's own demand (its focus), followed by subscription together with layout
      * presentation and the app being in the foreground: while it is off the runtime holds no lease and
@@ -297,6 +299,13 @@ export function useExternalSessionRuntime(params: UseExternalSessionRuntimeParam
         inFlightRefreshRef.current = refreshPromise;
         return refreshPromise;
     }, [activity, externalSessionTarget, normalizedSessionId, sessionServerId]);
+
+    React.useEffect(() => {
+        if (!params.loadTakeoverStatus || !runtimeEnabled || !externalSessionTarget) return;
+        return followSignal(activity, (active) => {
+            if (active) fireAndForget(refreshNow(), { tag: 'externalSession.takeoverStatus', logError: false });
+        });
+    }, [activity, externalSessionTarget, params.loadTakeoverStatus, refreshNow, runtimeEnabled]);
 
     React.useEffect(() => {
         if (!externalSessionTarget || !runtimeEnabled) {

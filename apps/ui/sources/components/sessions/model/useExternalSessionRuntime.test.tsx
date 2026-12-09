@@ -178,13 +178,14 @@ async function settleMountedRuntime(enabled: boolean) {
   await flushHookEffects();
 }
 
-async function renderHarness(options?: { preserveClock?: boolean; onRender?: () => void }): Promise<{ getCurrent: () => HookValue; rerender: () => Promise<HookValue>; unmount: () => Promise<void> }> {
+async function renderHarness(options?: { preserveClock?: boolean; onRender?: () => void; loadTakeoverStatus?: boolean }): Promise<{ getCurrent: () => HookValue; rerender: () => Promise<HookValue>; unmount: () => Promise<void> }> {
   const { useExternalSessionRuntime } = await import('./useExternalSessionRuntime');
   if (acceptedTailCursorState.current) await publishAcceptedCursor();
   const hook = await renderHook(() => {
     options?.onRender?.();
     return useExternalSessionRuntime({
       sessionId: 'session-1',
+      loadTakeoverStatus: options?.loadTakeoverStatus,
       metadata: {
         externalSessionV1: {
           v: 1,
@@ -877,6 +878,34 @@ describe('useExternalSessionRuntime', () => {
       { serverId: 'srv_server-owned' },
     );
     await harness.unmount();
+  });
+
+  it('loads persisted takeover eligibility for the focused control surface without polling', async () => {
+    vi.useFakeTimers();
+    machineExternalSessionStatusGetSpy.mockResolvedValue({
+      ok: true,
+      machineOnline: true,
+      activity: 'idle',
+      runnerActive: false,
+      canTakeOverPersist: true,
+    });
+
+    try {
+      const harness = await renderHarness({ preserveClock: true, loadTakeoverStatus: true });
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+
+      expect(harness.getCurrent().status).toMatchObject({
+        runnerActive: false,
+        canTakeOverPersist: true,
+        canTakeOverDirect: false,
+      });
+      expect(machineExternalSessionStatusGetSpy).toHaveBeenCalledTimes(1);
+      await harness.rerender();
+      expect(machineExternalSessionStatusGetSpy).toHaveBeenCalledTimes(1);
+      await harness.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('attaches a direct-session view lease while mounted and detaches it on unmount', async () => {

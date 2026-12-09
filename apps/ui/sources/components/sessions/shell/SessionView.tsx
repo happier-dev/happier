@@ -1320,6 +1320,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         sessionId: acceptedSessionId,
         metadata: ownerMetadata,
         enabled: sessionId.length > 0 && session != null,
+        loadTakeoverStatus: true,
         active: surfaceFocusedSignal,
     });
     const externalSessionRuntimePresentation = useSessionExternalRuntimePresentation(
