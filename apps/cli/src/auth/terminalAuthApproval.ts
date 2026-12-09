@@ -14,7 +14,7 @@ import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { buildTerminalConnectLinks } from '@happier-dev/cli-common/links';
 import { isPresentUserApprovalRefusal, PresentUserApprovalRequiredError } from '@happier-dev/cli-common/homeEnrollment';
 
-import { fetchAccountEncryptionCurrentnessFromServer } from '@/api/client/connectedServiceCredentialApi';
+import { AccountEncryptionCurrentnessUnavailableError, fetchAccountEncryptionCurrentnessFromServer } from '@/api/client/connectedServiceCredentialApi';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readStoredCredentials, readStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
@@ -311,6 +311,10 @@ export async function approveTerminalAuthRequest(params: Readonly<{
   const runtimeOrigin = acquired?.ok
     ? acquired.runtime.runtimeOrigin
     : params.target?.applicationUrl ?? resolveServerHttpBaseUrl();
+  const observeApprovalHome = () => observeServerFeaturesSnapshot({
+    serverUrl: runtimeOrigin, token: creds.token, signal: params.signal,
+    readPresentUserApprovalRefusal: true, timeoutMs: pairing.expiresAtMs - Date.now(),
+  });
   try {
     if (acquired?.ok && params.target) {
       const selectedDestination = acquired.runtime.authenticatedCredentialDestination;
@@ -318,11 +322,13 @@ export async function approveTerminalAuthRequest(params: Readonly<{
         || !isHomeCredentialDestinationAllowedV1(targetCredentials.credentialDestination, selectedDestination)) {
         throw new Error('The selected Home carrier is not authorized by the saved Home descriptor. No approval was sent.');
       }
-      const snapshot = await observeServerFeaturesSnapshot({ serverUrl: runtimeOrigin, token: creds.token, ...(params.signal ? { signal: params.signal } : {}) });
+      const snapshot = await observeApprovalHome();
+      if (snapshot.status === 'error' && snapshot.presentUserApprovalRequired) throw new PresentUserApprovalRequiredError();
       verifyTerminalAuthEnrollmentRuntime({ target: params.target, runtime: acquired.runtime, snapshot, phase: 'controller_approval' });
     }
     if (params.target?.authority === 'manual_url' && targetCredentials?.observedHomeServerIdentityId) {
-      const authenticatedSnapshot = await observeServerFeaturesSnapshot({ serverUrl: runtimeOrigin, token: creds.token, ...(params.signal ? { signal: params.signal } : {}) });
+      const authenticatedSnapshot = await observeApprovalHome();
+      if (authenticatedSnapshot.status === 'error' && authenticatedSnapshot.presentUserApprovalRequired) throw new PresentUserApprovalRequiredError();
       const authenticatedIdentity = readTerminalAuthHomeIdentity(authenticatedSnapshot);
       if (authenticatedIdentity !== targetCredentials.observedHomeServerIdentityId) {
         throw new Error('The explicit remote Home route changed identity before approval. No approval was sent.');
@@ -366,44 +372,48 @@ export async function approveTerminalAuthRequest(params: Readonly<{
       if (readServerRefusalCode(responseBody) === 'credential_authentication_evidence_unavailable') {
         throw new TerminalAuthenticationEvidenceUnavailableError();
       }
-      if (!isPresentUserApprovalRefusal(readHttpStatus(error), responseBody)) throw error;
-      if (!params.presentPhoneApproval) throw new PresentUserApprovalRequiredError();
-      params.signal?.throwIfAborted();
-
-      const currentProfile = params.target ? null : await readSavedCliHomeProfile(configuration.activeServerId);
-      const descriptor = params.target?.descriptor ?? targetCredentials?.descriptor
-        ?? (currentProfile?.homeConnectionDescriptorAuthority === 'exact' ? currentProfile.homeConnectionDescriptor : null);
-      const identity = params.target?.descriptor?.homeServerIdentityId ?? targetCredentials?.observedHomeServerIdentityId
-        ?? readTerminalAuthHomeIdentity(await observeServerFeaturesSnapshot({ serverUrl: runtimeOrigin, signal: params.signal }));
-      if (!identity || (descriptor && descriptor.homeServerIdentityId !== identity)) throw new PresentUserApprovalRequiredError();
-      const webappUrl = params.target?.webappUrl ?? configuration.webappUrl;
-      const linkInput = {
-        webappUrl,
-        publicKeyB64Url: Buffer.from(recipientPk).toString('base64url'),
-        supportsTokenOnly: params.supportsTokenOnly,
-        pairing: {
-          secretB64Url: Buffer.from(pairing.secret).toString('base64url'),
-          createdAtMs: pairing.createdAtMs,
-          expiresAtMs: pairing.expiresAtMs,
-        },
-      };
-      let link: string;
-      if (descriptor) {
-        link = buildTerminalConnectLinks({ ...linkInput, homeConnectionDescriptor: descriptor }).mobileUrl;
-      } else {
-        link = buildTerminalConnectLinks({ ...linkInput, serverIdentityId: identity,
-          serverUrl: params.target?.canonicalAuthUrl ?? configuration.publicServerUrl }).mobileUrl;
-      }
-      params.signal?.throwIfAborted();
-      if (Date.now() >= pairing.expiresAtMs) throw new TerminalPairingContextExpiredError();
-      params.presentPhoneApproval(link);
-      await waitForTerminalPhoneApproval({
-        runtime: acquired?.ok ? acquired.runtime : { runtimeOrigin, carrier: 'https', authenticatedCredentialDestination: null },
-        publicKey: encodePublicKeyBase64(recipientPk),
-        expiresAtMs: pairing.expiresAtMs,
-        signal: params.signal,
-      });
+      if (isPresentUserApprovalRefusal(readHttpStatus(error), responseBody)) throw new PresentUserApprovalRequiredError();
+      throw error;
     }
+  } catch (error) {
+    if (!(error instanceof PresentUserApprovalRequiredError)
+      && !(error instanceof AccountEncryptionCurrentnessUnavailableError && error.presentUserApprovalRequired)) throw error;
+    if (!params.presentPhoneApproval) throw new PresentUserApprovalRequiredError();
+    params.signal?.throwIfAborted();
+
+    const currentProfile = params.target ? null : await readSavedCliHomeProfile(configuration.activeServerId);
+    const descriptor = params.target?.descriptor ?? targetCredentials?.descriptor
+      ?? (currentProfile?.homeConnectionDescriptorAuthority === 'exact' ? currentProfile.homeConnectionDescriptor : null);
+    const identity = params.target?.descriptor?.homeServerIdentityId ?? targetCredentials?.observedHomeServerIdentityId
+      ?? readTerminalAuthHomeIdentity(await observeServerFeaturesSnapshot({ serverUrl: runtimeOrigin, signal: params.signal }));
+    if (!identity || (descriptor && descriptor.homeServerIdentityId !== identity)) throw new PresentUserApprovalRequiredError();
+    const webappUrl = params.target?.webappUrl ?? configuration.webappUrl;
+    const linkInput = {
+      webappUrl,
+      publicKeyB64Url: Buffer.from(recipientPk).toString('base64url'),
+      supportsTokenOnly: params.supportsTokenOnly,
+      pairing: {
+        secretB64Url: Buffer.from(pairing.secret).toString('base64url'),
+        createdAtMs: pairing.createdAtMs,
+        expiresAtMs: pairing.expiresAtMs,
+      },
+    };
+    let link: string;
+    if (descriptor) {
+      link = buildTerminalConnectLinks({ ...linkInput, homeConnectionDescriptor: descriptor }).mobileUrl;
+    } else {
+      link = buildTerminalConnectLinks({ ...linkInput, serverIdentityId: identity,
+        serverUrl: params.target?.canonicalAuthUrl ?? configuration.publicServerUrl }).mobileUrl;
+    }
+    params.signal?.throwIfAborted();
+    if (Date.now() >= pairing.expiresAtMs) throw new TerminalPairingContextExpiredError();
+    params.presentPhoneApproval(link);
+    await waitForTerminalPhoneApproval({
+      runtime: acquired?.ok ? acquired.runtime : { runtimeOrigin, carrier: 'https', authenticatedCredentialDestination: null },
+      publicKey: encodePublicKeyBase64(recipientPk),
+      expiresAtMs: pairing.expiresAtMs,
+      signal: params.signal,
+    });
   } finally {
     if (acquired?.ok) await acquired.close();
   }

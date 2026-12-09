@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { decodeTerminalConnectLinkV4Payload } from '@happier-dev/protocol/auth/terminalConnectLinkV4';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCliPayloadFixture } from '../../../../../../packages/cli-common/src/systemTasks/testkit/createCliPayloadFixture';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -12,6 +13,7 @@ import { findAvailableLoopbackPort } from '@/cloud/loopbackPort';
 import { createLiveRemoteSshBootstrapTaskKind } from './liveRemoteSshBootstrap';
 import { handleAuthPairRemote } from '@/cli/commands/auth/pairRemote';
 import { resolveCliHomeTarget } from '@/server/homeTarget';
+import { adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
 
 const boundary = vi.hoisted(() => ({
   get: vi.fn(), post: vi.fn(), enrolled: new Set<string>(), relayRuntimeUrl: null as string | null,
@@ -124,9 +126,10 @@ async function withFixture(run: (home: string) => Promise<void>) {
 
 describe('SSH bootstrap approval invocation scope', () => {
   it.each([
-    ['pair-remote', 'Full'], ['pair-remote', 'Restricted'],
-    ['bootstrap', 'Full'], ['bootstrap', 'Restricted'],
-  ] as const)('%s uses the Home approval decision for a %s Machine sign-in', async (entry, access) => {
+    ['pair-remote', 'Full', null], ['pair-remote', 'Restricted', 'currentness'],
+    ['bootstrap', 'Full', null], ['bootstrap', 'Restricted', 'currentness'],
+    ['bootstrap', 'Restricted', 'response'], ['pair-remote', 'Restricted', 'discovery'],
+  ] as const)('%s uses the Home decision for a %s Machine (refusal at %s)', async (entry, access, refusalAt) => {
     await withFixture(async () => {
       const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
       const stdout = vi.spyOn(process.stdout, 'write').mockImplementation((_chunk, encoding, callback) => {
@@ -140,7 +143,22 @@ describe('SSH bootstrap approval invocation scope', () => {
           createdAt: 1, updatedAt: 1, lastUsedAt: 1 },
       } }));
       try {
-        if (access === 'Restricted') {
+        if (refusalAt === 'discovery') {
+          await adoptServerProfileHomeConnectionDescriptor({
+            expectedProfileId: profileId, observation: 'exact',
+            descriptor: { v: 1, revision: 1, homeServerIdentityId: 'srv_scope_home',
+              canonicalServerUrl: homeUrl, endpoints: [{ kind: 'https', url: homeUrl }] },
+          });
+          const fetchHome = globalThis.fetch;
+          vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+            if (new URL(input).pathname === '/v1/features/authenticated') {
+              expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer current-fixture-bearer');
+              return Response.json({ error: 'present_user_required' }, { status: 403 });
+            }
+            return fetchHome(input, init);
+          });
+        }
+        if (refusalAt === 'response') {
           boundary.post.mockRejectedValueOnce({ response: { status: 403, data: { error: 'present_user_required' } } });
         }
         let statusReads = 0;
@@ -149,6 +167,9 @@ describe('SSH bootstrap approval invocation scope', () => {
             expect(stderr.mock.calls.flat().join('\n')).toContain('happier://terminal?');
             return { status: 200, data: { status: statusReads++ === 0 ? 'pending' : 'authorized', supportsV2: true } };
           }
+          expect(refusalAt).not.toBe('discovery');
+          expect(new URL(url).pathname).toBe('/v1/account/encryption/currentness');
+          if (refusalAt === 'currentness') return { status: 403, data: { error: 'present_user_required' } };
           return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
         });
 
@@ -160,15 +181,24 @@ describe('SSH bootstrap approval invocation scope', () => {
           });
         }
 
-        expect(boundary.post).toHaveBeenCalledTimes(1);
+        expect(boundary.post).toHaveBeenCalledTimes(refusalAt === 'currentness' || refusalAt === 'discovery' ? 0 : 1);
         const statusRead = boundary.get.mock.calls.find(([url]) => url.endsWith('/v1/auth/request/status'));
         if (access === 'Restricted') {
           const output = stderr.mock.calls.flat().join('\n');
           expect(output).toContain('Restricted');
           const link = new URL(output.split('\n').find(line => line.startsWith('happier://terminal?'))!);
-          expect(link.searchParams.get('key')).toBe(Buffer.alloc(32, 3).toString('base64url'));
-          expect(link.searchParams.get('pairingSecret')).toBe(Buffer.alloc(32, 4).toString('base64url'));
-          expect(link.searchParams.get('serverIdentityId')).toBe('srv_scope_home');
+          const publicKeyB64Url = Buffer.alloc(32, 3).toString('base64url');
+          const secretB64Url = Buffer.alloc(32, 4).toString('base64url');
+          if (refusalAt === 'discovery') {
+            expect(decodeTerminalConnectLinkV4Payload(link.searchParams.get('v4')!)).toMatchObject({
+              publicKeyB64Url, pairing: { homeServerIdentityId: 'srv_scope_home', secretB64Url },
+              homeConnectionDescriptor: { homeServerIdentityId: 'srv_scope_home', canonicalServerUrl: homeUrl },
+            });
+          } else {
+            expect(link.searchParams.get('key')).toBe(publicKeyB64Url);
+            expect(link.searchParams.get('pairingSecret')).toBe(secretB64Url);
+            expect(link.searchParams.get('serverIdentityId')).toBe('srv_scope_home');
+          }
           expect(statusReads).toBe(2);
           expect(statusRead?.[1]?.headers).toBeUndefined();
           expect(statusRead?.[1]?.params).toEqual({ publicKey: Buffer.alloc(32, 3).toString('base64') });

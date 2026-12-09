@@ -1,5 +1,6 @@
 import axios from '@/api/client/credentialAxios';
 import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
+import { isPresentUserApprovalRefusal } from '@happier-dev/cli-common/homeEnrollment';
 import { AccountEncryptionCurrentnessResponseSchema, AccountEncryptionCurrentnessErrorResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import type { AccountEncryptionCurrentnessResponse, AccountEncryptionCurrentnessErrorResponse } from '@happier-dev/protocol/account/encryptionMode';
 
@@ -23,16 +24,18 @@ const CURRENTNESS_ORIGIN = {
 
 export class AccountEncryptionCurrentnessUnavailableError extends Error {
   readonly code = 'account_encryption_currentness_unavailable' as const;
+  readonly presentUserApprovalRequired?: true;
 
   constructor(
     message = 'Account encryption currentness is unavailable',
     readonly recipientEnvelopeReadiness?: AccountEncryptionCurrentnessErrorResponse['recipientEnvelopeReadiness'],
-    options?: ErrorOptions,
+    options?: ErrorOptions & Readonly<{ presentUserApprovalRequired?: true }>,
   ) {
     // Keep the observation phase and original transport cause together.
     // A failed read does not establish that the Home is offline.
     super(message, options);
     this.name = 'AccountEncryptionCurrentnessUnavailableError';
+    if (options?.presentUserApprovalRequired) this.presentUserApprovalRequired = true;
   }
 }
 
@@ -229,7 +232,8 @@ async function fetchAccountEncryptionCurrentnessFromServerUncoalesced(
       parsedError?.success ? parsedError.data.recipientEnvelopeReadiness : undefined,
       // `validateStatus` suppresses Axios' own rejection, so carry the status
       // on the canonical minimal Axios-like error the status policies read.
-      { cause: createHttpStatusError(response.status, message) },
+      { cause: createHttpStatusError(response.status, message),
+        ...(isPresentUserApprovalRefusal(response.status, response.data) ? { presentUserApprovalRequired: true as const } : {}) },
     );
   }
   const parsed = AccountEncryptionCurrentnessResponseSchema.safeParse(

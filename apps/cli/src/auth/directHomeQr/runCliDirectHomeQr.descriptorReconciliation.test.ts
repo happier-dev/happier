@@ -24,9 +24,11 @@ const carrierBoundary = vi.hoisted(() => ({
   close: vi.fn(async () => undefined),
 }));
 
-vi.mock('@/features/serverFeaturesClient', () => ({
-  observeServerFeaturesSnapshot: featureBoundary.read,
-}));
+vi.mock('@/features/serverFeaturesClient', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/features/serverFeaturesClient')>();
+  return { ...actual, observeServerFeaturesSnapshot: (params: Parameters<typeof actual.observeServerFeaturesSnapshot>[0]) =>
+    featureBoundary.read.getMockImplementation() ? featureBoundary.read(params) : actual.observeServerFeaturesSnapshot(params) };
+});
 
 vi.mock('@/auth/terminalAuthEnrollmentRuntime', () => ({
   acquireTerminalAuthEnrollmentRuntime: carrierBoundary.acquire,
@@ -78,6 +80,8 @@ describe('CLI direct Home QR descriptor reconciliation', () => {
       /** Let the requester claim the invite and drive the pairing through completion. */
       completePairing?: boolean;
       refuseApprovalAt?: string;
+      refusalCode?: string;
+      inviteHome?: HomeConnectionDescriptorV1;
       transientModeFailure?: boolean;
       redirectPath?: string;
       requests?: string[];
@@ -154,19 +158,27 @@ describe('CLI direct Home QR descriptor reconciliation', () => {
         });
       }
 
+      if (options.refuseApprovalAt === '/v1/features/authenticated') featureBoundary.read.mockReset();
       const expiresAt = new Date(Date.now() + 60_000).toISOString();
       let resolveEmittedInvite!: (invite: HomeQrInviteV2) => void;
       const emittedInvite = new Promise<HomeQrInviteV2>((resolve) => { resolveEmittedInvite = resolve; });
       const accountResponseBodies: unknown[] = [];
       const reverse = options.refuseApprovalAt ? await createHomeQrReverseInviteV2({
-        home: stored, nowMs: Date.now(), recipientProfile: 'xwing-other',
+        home: options.inviteHome ?? stored, nowMs: Date.now(), recipientProfile: 'xwing-other',
       }) : null;
       const requesterPublicKey = reverse?.requesterPublicKey ?? new Uint8Array(32).fill(8);
       let modeFailurePending = options.transientModeFailure === true;
       vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
         const path = new URL(String(url)).pathname;
         options.requests?.push(path);
-        if (path === options.refuseApprovalAt) return Response.json({ error: 'present_user_required' }, { status: 403 });
+        if (path === options.refuseApprovalAt) {
+          expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer home-token');
+          return Response.json({ error: options.refusalCode ?? 'present_user_required' }, { status: 403 });
+        }
+        if (path === '/v1/features') {
+          expect(new Headers(init?.headers).has('Authorization')).toBe(false);
+          return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: observed.homeServerIdentityId } } });
+        }
         if (path === '/v1/account/profile') return Response.json({ id: 'fixture-account' });
         const redirected = new URL(String(url)).origin === 'https://other.example.test';
         if (path === options.redirectPath && !redirected) {
@@ -262,7 +274,10 @@ describe('CLI direct Home QR descriptor reconciliation', () => {
     });
   }
 
-  it.each(['/v1/auth/pairing/start', '/v1/auth/pairing/status', '/v1/auth/account/response'])('hands the exact device code to the phone after a refusal from %s', async refuseApprovalAt => {
+  it.each([
+    '/v1/features/authenticated', '/v1/account/profile', '/v1/account/encryption/currentness',
+    '/v1/auth/pairing/start', '/v1/auth/pairing/status', '/v1/auth/account/response',
+  ])('hands the exact device code to the phone after a refusal from %s', async refuseApprovalAt => {
     const stored = descriptor({ revision: 2 });
     const requests: string[] = [];
     const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -273,7 +288,30 @@ describe('CLI direct Home QR descriptor reconciliation', () => {
     const link = new URL(output.split('\n').find(line => line.startsWith('happier:///pair?'))!);
     expect(parseHomeQrInviteV2Payload(link.searchParams.get('payload')!, { nowMs: Date.now() })).toEqual(outcome.reverseInvite);
     expect(requests).toContain(refuseApprovalAt);
+    if (refuseApprovalAt === '/v1/features/authenticated') {
+      expect(requests.filter(path => path !== '/v1/features')).toEqual(['/v1/features/authenticated']);
+    }
     expect(requests).not.toContain('/v1/auth/pairing/consume');
+  });
+
+  it('refuses phone handoff when the device code belongs to a different Home', async () => {
+    const stored = descriptor({ revision: 2 });
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(runCase(stored, stored, true, {
+      refuseApprovalAt: '/v1/features/authenticated',
+      inviteHome: descriptor({ revision: 2, identity: 'srv_other_home' }),
+    })).rejects.toMatchObject({ code: 'HOME_AUTHORITY_MISMATCH' });
+    expect(stderr).not.toHaveBeenCalled();
+    expect(carrierBoundary.close).toHaveBeenCalledOnce();
+  });
+
+  it('keeps an unrelated HTTP 403 on authenticated discovery as a Home failure', async () => {
+    const stored = descriptor({ revision: 2 });
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(runCase(stored, stored, true, {
+      refuseApprovalAt: '/v1/features/authenticated', refusalCode: 'not-eligible',
+    })).rejects.toMatchObject({ code: 'HOME_QR_APPROVAL_HOME_UNAVAILABLE' });
+    expect(stderr).not.toHaveBeenCalled();
   });
 
   it('uses the authenticated newer descriptor generation in the emitted invite', async () => {

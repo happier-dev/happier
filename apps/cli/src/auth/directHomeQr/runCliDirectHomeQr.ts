@@ -146,7 +146,11 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-async function acquireCliHomeQrTarget(profile: ServerProfile | null, signal?: AbortSignal) {
+async function acquireCliHomeQrTarget(
+  profile: ServerProfile | null,
+  signal?: AbortSignal,
+  approval?: Pick<HomeQrInviteV2, 'home' | 'expiresAtMs'>,
+) {
   if (signal?.aborted) return { kind: 'cancelled' as const };
   const storedDescriptor = profile?.homeConnectionDescriptor;
   if (storedDescriptor && profile?.homeConnectionDescriptorAuthority !== 'exact') return { kind: 'failed' as const, status: 412 };
@@ -168,7 +172,10 @@ async function acquireCliHomeQrTarget(profile: ServerProfile | null, signal?: Ab
   const origin = normalizeOrigin(acquired.runtime.runtimeOrigin);
   let observed: Awaited<ReturnType<typeof observeServerFeaturesSnapshot>>;
   try {
-    observed = await observeServerFeaturesSnapshot({ serverUrl: origin, token: credentials.token, signal });
+    observed = await observeServerFeaturesSnapshot({
+      serverUrl: origin, token: credentials.token, signal,
+      ...(approval ? { readPresentUserApprovalRefusal: true as const, timeoutMs: approval.expiresAtMs - Date.now() } : {}),
+    });
   } catch (error) {
     await acquired.close().catch(() => undefined);
     if (signal?.aborted) return { kind: 'cancelled' as const };
@@ -179,8 +186,24 @@ async function acquireCliHomeQrTarget(profile: ServerProfile | null, signal?: Ab
     return { kind: 'update_required' as const };
   }
   if (observed.status === 'error') {
-    await acquired.close().catch(() => undefined);
-    return { kind: 'failed' as const, status: 503 };
+    try {
+      if (!observed.presentUserApprovalRequired || !approval) {
+        return { kind: 'failed' as const, status: 503 };
+      }
+      // The acquired carrier already verified an exact saved descriptor. A
+      // URL-only profile can verify Home identity for the phone handoff only.
+      const homeServerIdentityId = storedDescriptor?.homeServerIdentityId ?? verifyTerminalAuthEnrollmentRuntime({
+        target, runtime: acquired.runtime, snapshot: await observeServerFeaturesSnapshot({
+          serverUrl: origin, signal, timeoutMs: approval.expiresAtMs - Date.now(),
+        }),
+      }).homeServerIdentityId;
+      if (homeServerIdentityId !== approval.home.homeServerIdentityId) {
+        throw new CliHomeQrApprovalError('HOME_AUTHORITY_MISMATCH', 'The device code belongs to a different Home.');
+      }
+      return { kind: 'approval_refused' as const };
+    } finally {
+      await acquired.close().catch(() => undefined);
+    }
   }
   let exactObservation;
   try {
@@ -244,6 +267,9 @@ async function readCliHomeQrMaterial(
   } catch (error) {
     if (error instanceof CredentialRequestRedirectError) throw error;
     signal?.throwIfAborted();
+    if (error instanceof AccountEncryptionCurrentnessUnavailableError && error.presentUserApprovalRequired) {
+      throw new PresentUserApprovalRequiredError();
+    }
     const status = readHttpStatus(error) ?? (error instanceof AccountEncryptionCurrentnessUnavailableError ? readHttpStatus(error.cause) : null);
     const retryable = status !== null ? status === 408 || status === 429 || status >= 500
       : error instanceof AccountEncryptionCurrentnessUnavailableError && error.cause !== undefined;
@@ -364,8 +390,14 @@ export async function approveCliDirectHomeQr(input: Readonly<{
   signal?: AbortSignal;
 }>): Promise<Readonly<{ kind: 'completed' | 'handed_off' }>> {
   const { invite, signal } = input;
+  const handOffToPhone = () => {
+    signal?.throwIfAborted();
+    presentPhoneApprovalInTerminal(buildCliHomeQrPairLink(invite));
+    return { kind: 'handed_off' as const };
+  };
   const profile = await readSavedCliHomeProfile(configuration.activeServerId);
-  const runtime = await acquireCliHomeQrTarget(profile, signal);
+  const runtime = await acquireCliHomeQrTarget(profile, signal, invite);
+  if (runtime.kind === 'approval_refused') return handOffToPhone();
   if (runtime.kind !== 'ready') {
     signal?.throwIfAborted();
     switch (runtime.kind) {
@@ -382,6 +414,7 @@ export async function approveCliDirectHomeQr(input: Readonly<{
       token: runtime.credentials.token, baseUrl: runtime.origin, signal,
     });
     if (account.state !== 'valid') {
+      if (account.reasonCode === 'present_user_required') throw new PresentUserApprovalRequiredError();
       throw new CliHomeQrApprovalError('HOME_QR_APPROVAL_ACCOUNT_UNAVAILABLE', 'Unable to verify the selected Account.');
     }
     const confirmed = await input.confirm({
@@ -427,11 +460,7 @@ export async function approveCliDirectHomeQr(input: Readonly<{
     }
     return { kind: 'completed' };
   } catch (error) {
-    if (error instanceof PresentUserApprovalRequiredError) {
-      signal?.throwIfAborted();
-      presentPhoneApprovalInTerminal(buildCliHomeQrPairLink(invite));
-      return { kind: 'handed_off' };
-    }
+    if (error instanceof PresentUserApprovalRequiredError) return handOffToPhone();
     if (error instanceof PairingContentRelinkRequiredError) {
       throw new CliHomeQrApprovalError(PAIRING_CONTENT_RELINK_REQUIRED,
         "This CLI hasn't finished the security upgrade. Open the Happier app to complete it, or sign this CLI in with the recovery key.");
@@ -456,6 +485,7 @@ export async function runCliDirectHomeQr(input: Readonly<{
     return { kind: 'failed', status: 404 };
   }
   const runtime = await acquireCliHomeQrTarget(profile, input.signal);
+  if (runtime.kind === 'approval_refused') return { kind: 'failed', status: 403 };
   if (runtime.kind !== 'ready') return runtime;
   const { acquired, features, observedDescriptor } = runtime;
   let descriptor: typeof observedDescriptor;

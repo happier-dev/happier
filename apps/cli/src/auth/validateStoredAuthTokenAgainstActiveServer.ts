@@ -1,6 +1,7 @@
 import { isAuthenticationStatus } from '@/api/client/httpStatusError';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
+import { isPresentUserApprovalRefusal } from '@happier-dev/cli-common/homeEnrollment';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { withAbortTimeout } from '@/diagnostics/httpClient';
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -25,6 +26,7 @@ export type StoredTokenValidationReason =
   | 'missing-token'
   | 'missing-server-url'
   | 'invalid-profile-response'
+  | 'present_user_required'
   | 'not_authenticated'
   | 'http_error'
   | 'timeout'
@@ -117,7 +119,8 @@ export async function validateStoredAuthTokenAgainstServer(
     }
 
     if (isAuthenticationStatus(response.status)) {
-      return { state: 'invalid', httpStatus: response.status, reasonCode: 'not_authenticated' };
+      return { state: 'invalid', httpStatus: response.status,
+        reasonCode: isPresentUserApprovalRefusal(response.status, body) ? 'present_user_required' : 'not_authenticated' };
     }
 
     return { state: 'unknown', httpStatus: response.status, reasonCode: 'http_error' };

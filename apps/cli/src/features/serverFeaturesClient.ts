@@ -1,13 +1,15 @@
 import { readSessionHostHomeFeatures } from './sessionHostHomeFeatures';
 import { readRetryLaterHints, type RetryLaterHints } from '@happier-dev/connection-supervisor';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
+import { isPresentUserApprovalRefusal } from '@happier-dev/cli-common/homeEnrollment';
 import type { FeaturesResponse as ServerFeatures } from '@happier-dev/protocol';
 import { AsyncTtlCache } from '@happier-dev/protocol/common/asyncTtlCache';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
+import { FEATURES_RESPONSE_MAX_UTF8_BYTES_V1 } from '@happier-dev/protocol/features/payload/responseLimits';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 
 import { normalizeBaseUrl, withAbortTimeout } from '../diagnostics/httpClient';
-import { decodeServerFeaturesResponseBody } from './serverFeaturesParse';
+import { decodeBoundedJsonResponseBody, decodeServerFeaturesResponseBody } from './serverFeaturesParse';
 import { isNativeTlsErrorCode } from '@/api/client/tlsError';
 
 export type CliServerFeaturesSnapshot =
@@ -22,6 +24,7 @@ export type CliServerFeaturesSnapshot =
       status: 'error';
       reason: 'network' | 'timeout' | 'response_status';
       httpStatus?: number;
+      presentUserApprovalRequired?: true;
       transportCategory?: 'tls_error';
       /** When the server said how long it will be unavailable (Retry-After on a non-OK response). */
       retryLater?: RetryLaterHints;
@@ -43,6 +46,8 @@ export type FetchServerFeaturesSnapshotParams = Readonly<{
   token?: string;
   /** Defaults to authenticated when a token is present, otherwise public. */
   projection?: 'authenticated' | 'public';
+  /** Approval callers can consume the named 403 refusal within their pairing deadline. */
+  readPresentUserApprovalRefusal?: true;
   /** Caller wait budget for shared public reads; request deadline for fresh authenticated observations. */
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -134,12 +139,17 @@ async function requestServerFeaturesSnapshot(
       }
 
       if (!response.ok) {
+        const refusal = params.readPresentUserApprovalRefusal && provenance === 'authenticated' && response.status === 403
+          ? await decodeBoundedJsonResponseBody(response.body, response.headers.get('content-length'), FEATURES_RESPONSE_MAX_UTF8_BYTES_V1)
+          : null;
+        signal.throwIfAborted();
         return isEndpointMissing(response.status)
           ? { status: 'unsupported', reason: 'endpoint_missing' }
           : {
             status: 'error',
             reason: 'response_status',
             httpStatus: response.status,
+            ...(isPresentUserApprovalRefusal(response.status, refusal) ? { presentUserApprovalRequired: true as const } : {}),
             ...withRetryLater(readRetryLaterHints(response.headers)),
           };
       }
