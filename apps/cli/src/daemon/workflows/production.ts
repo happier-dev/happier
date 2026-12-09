@@ -30,7 +30,7 @@ import { AutomationPluginEventOccurrenceEvidenceV1Schema } from '@happier-dev/pr
 import { ScmHostingPullRequestLifecycleV1Schema, type ScmHostingPullRequestLifecycleV1 } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
 import { openAutomationTemplateStoredV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
 import { convertLegacyAutomationRecipeToInlineWorkflowV1 } from '@happier-dev/protocol/automations/automationLegacyWorkflowV1';
-import { WorkflowAcceptedSnapshotV1Schema, WorkflowResolvedInputsV1Schema, type WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { WorkflowAcceptedSnapshotV1Schema, WorkflowResolvedInputsV1Schema, type WorkflowAcceptedSnapshotV1, type WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { materializeWorkflowAcceptedSnapshotV1, workflowRequiresMachineStartCapacityV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { projectWorkflowActionTriggerEventOccurrenceV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import type { WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
@@ -3209,7 +3209,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }
     }
     const bypassObservationDedupe = claim.automationCause?.kind === 'manual';
-    const runCoordinator = async () => {
+    const runCoordinator = async (): Promise<WorkflowCoordinatorResult> => {
       logger.infoFile('[WORKFLOW] Run phase', { event: 'workflow_run_phase', runId: claim.runId,
         phase: 'coordinator_dispatch', timestamp: new Date().toISOString() });
       const releaseActivity = claim.registerLiveWorkProducer?.(coordinator.liveWorkProducer);
@@ -3241,7 +3241,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         if (claim.signal?.aborted) throw error;
         if (runCancelCleanup) {
           const snapshot = parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }));
-          if (snapshot.run.state === 'cancelled') return { state: 'cancelled', reason: snapshot.run.errorCode };
+          if (snapshot.run.state === 'cancelled') {
+            return { state: 'cancelled', ...(snapshot.run.errorCode ? { reason: snapshot.run.errorCode } : {}) };
+          }
           throw error;
         }
         const publicationUnavailable = error instanceof WorkflowDiscussionPublicationUnavailable;
@@ -3362,7 +3364,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     async function settleCoordinatorResult(
       result: WorkflowCoordinatorResult,
       conflictSnapshot?: RunStorageSnapshot,
-    ): Promise<WorkflowCoordinatorResult> {
+    ): Promise<WorkflowClaimCoordinationResult> {
       const reason = cancellation?.originalReason ?? recoveryFailure ?? (runCancelCleanup ? result.reason : undefined);
       const cancelledResult: WorkflowCoordinatorResult = { state: 'cancelled',
         ...(reason === undefined ? {} : { reason }) };

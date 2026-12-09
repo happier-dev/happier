@@ -112,7 +112,9 @@ function admissionHarness(prepareWorkspace: typeof prepareWorkflowAcceptedWorksp
     storage: { observeChanges: () => ({ dispose: async () => {} }), execute: async (operation) => {
       if (operation.operation === 'run-key.census') return createPlainWorkflowRunKeyCensusFixture({ runId: previousRunId, accountId });
       effects.push(operation.operation);
-      if (operation.operation !== 'accepted-snapshot.resolve') throw new Error('Unexpected storage effect');
+      if (operation.operation !== 'accepted-snapshot.resolve' || typeof operation.acceptedEnvelope !== 'string') {
+        throw new Error('Expected accepted snapshot storage effect');
+      }
       const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
         binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
         envelope: parseWorkflowStoredContentEnvelopeV1(operation.acceptedEnvelope) });
@@ -132,7 +134,7 @@ describe('scoped workflow claim admission', () => {
     const witness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'owner-currentness' };
     const runDataKey = new Uint8Array(32).fill(5);
     const scheduledFor = 1_800_000_000_000;
-    const triggerId = 'restricted-automation-schedule';
+    const triggerId = AutomationTriggerIdSchema.parse('restricted-automation-schedule');
     const scheduleEvidence = { v: 1 as const, kind: 'schedule' as const, scheduledFor };
     const cause = AutomationRunCauseSchema.parse({
       kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 1, occurredAt: scheduledFor,
