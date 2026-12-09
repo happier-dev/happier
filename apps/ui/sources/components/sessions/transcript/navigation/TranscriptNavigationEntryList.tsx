@@ -8,8 +8,7 @@ import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import {
-    useSessionListRuntimeNowMs,
-    useSessionListRuntimeWake,
+    useSessionListRuntimeDeadlineNowMs,
 } from '@/hooks/session/sessionListRuntimeClock';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { t } from '@/text';
@@ -55,8 +54,12 @@ const KeyboardView = View as React.ComponentType<KeyboardViewProps>;
 const TIMELINE_STAGGER_ROW_LIMIT = 6;
 /** Local rhythm between sibling row entrances — a cadence, not a duration token. */
 const TIMELINE_STAGGER_STEP_MS = 28;
-/** Day names ("Today") change at midnight; a minute is the useful wake horizon. */
-const DAY_LABEL_REFRESH_INTERVAL_MS = 60_000;
+/** Day names ("Today") change at local midnight, not every minute. */
+function startOfNextLocalDayMs(nowMs: number): number {
+    const next = new Date(nowMs);
+    next.setHours(24, 0, 0, 0);
+    return next.getTime();
+}
 const EMPTY_IDS: readonly string[] = Object.freeze([]);
 
 export type TranscriptNavigationNewestTurnState = 'working' | 'waiting' | null;
@@ -735,17 +738,13 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
     const onRequestClose = props.onRequestClose;
     const testIDPrefix = props.testIDPrefix;
 
-    // Day names ride the app's shared runtime clock rather than a private timer, so "Today"
-    // turns into "Yesterday" in the same commit as every other surface.
+    // Day names ride the app's shared runtime clock at their exact midnight boundary,
+    // so "Today" turns into "Yesterday" without 60s idle wakes or unrelated clock ticks.
     const hasTimestampedEntry = React.useMemo(
         () => entries.some((entry) => entry.createdAtMs !== null),
         [entries],
     );
-    const nowMs = useSessionListRuntimeNowMs(hasTimestampedEntry);
-    useSessionListRuntimeWake(
-        hasTimestampedEntry ? nowMs + DAY_LABEL_REFRESH_INTERVAL_MS : null,
-        hasTimestampedEntry,
-    );
+    const nowMs = useSessionListRuntimeDeadlineNowMs(startOfNextLocalDayMs, hasTimestampedEntry);
 
     const rows = React.useMemo(
         () => buildTranscriptNavigationTimelineRows(entries, { sessionStart: sessionStart !== null }),
@@ -884,6 +883,7 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
         const above = rows[index - 1];
         const below = rows[index + 1];
         const inView = visibleSet.has(item.entry.id);
+        const isNewestEntry = item.entry.id === newestEntryId;
         return (
             <TimelineEntryRow
                 entry={item.entry}
@@ -892,11 +892,11 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
                 isFocused={item.entryIndex === focusedIndex}
                 isFirstRow={isFirstRow}
                 isLastRow={isLastRow}
-                isNewestEntry={item.entry.id === newestEntryId}
+                isNewestEntry={isNewestEntry}
                 inView={inView}
                 inViewAbove={inView && above?.kind === 'entry' && visibleSet.has(above.entry.id)}
                 inViewBelow={inView && below?.kind === 'entry' && visibleSet.has(below.entry.id)}
-                newestTurn={newestTurn}
+                newestTurn={isNewestEntry ? newestTurn : null}
                 onFocusIndex={setFocusedIndex}
                 onPress={handleEntryPress}
                 pressState={pressStates.get(item.entry.id) ?? null}

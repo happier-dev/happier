@@ -39,28 +39,42 @@ function normalizeTitle(input: string | undefined): string | null {
     return normalized.slice(0, 200);
 }
 
-function readMetaContent(html: string, attrName: string, attrValue: string): string | null {
-    const tagPattern = /<meta\b[^>]*>/gi;
-    let match: RegExpExecArray | null = null;
-    while ((match = tagPattern.exec(html))) {
-        const tag = match[0] ?? '';
-        const hasName = new RegExp(`\\b${attrName}\\s*=\\s*["']${attrValue}["']`, 'i').test(tag);
-        if (!hasName) continue;
-        const content = /\bcontent\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1];
-        const normalized = normalizeTitle(content);
-        if (normalized) return normalized;
-    }
-    return null;
-}
+const UTF8_DECODER = new TextDecoder();
+const META_TAG_PATTERN = /<meta\b[^>]*>/gi;
+const META_NAME_ATTR_PATTERN = /\bname\s*=\s*["']([^"']+)["']/i;
+const META_PROPERTY_ATTR_PATTERN = /\bproperty\s*=\s*["']([^"']+)["']/i;
+const META_CONTENT_ATTR_PATTERN = /\bcontent\s*=\s*["']([^"']+)["']/i;
+const HTML_TITLE_PATTERN = /<title\b[^>]*>([\s\S]*?)<\/title>/i;
 
 export function extractLocalPageTitle(html: string): LocalPageTitleResult | null {
-    const applicationName = readMetaContent(html, 'name', 'application-name');
-    if (applicationName) return { title: applicationName, source: 'application_name' };
-    const ogTitle = readMetaContent(html, 'property', 'og:title');
+    let ogTitle: string | null = null;
+    let twitterTitle: string | null = null;
+    META_TAG_PATTERN.lastIndex = 0;
+    let match: RegExpExecArray | null = null;
+    while ((match = META_TAG_PATTERN.exec(html))) {
+        const tag = match[0] ?? '';
+        const nameAttr = META_NAME_ATTR_PATTERN.exec(tag)?.[1]?.toLowerCase();
+        if (nameAttr === 'application-name') {
+            const normalized = normalizeTitle(META_CONTENT_ATTR_PATTERN.exec(tag)?.[1]);
+            if (normalized) return { title: normalized, source: 'application_name' };
+            continue;
+        }
+        if (ogTitle === null) {
+            const propAttr = META_PROPERTY_ATTR_PATTERN.exec(tag)?.[1]?.toLowerCase();
+            if (propAttr === 'og:title') {
+                const normalized = normalizeTitle(META_CONTENT_ATTR_PATTERN.exec(tag)?.[1]);
+                if (normalized) ogTitle = normalized;
+                continue;
+            }
+        }
+        if (twitterTitle === null && nameAttr === 'twitter:title') {
+            const normalized = normalizeTitle(META_CONTENT_ATTR_PATTERN.exec(tag)?.[1]);
+            if (normalized) twitterTitle = normalized;
+        }
+    }
     if (ogTitle) return { title: ogTitle, source: 'og_title' };
-    const twitterTitle = readMetaContent(html, 'name', 'twitter:title');
     if (twitterTitle) return { title: twitterTitle, source: 'twitter_title' };
-    const htmlTitle = normalizeTitle(/<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1]);
+    const htmlTitle = normalizeTitle(HTML_TITLE_PATTERN.exec(html)?.[1]);
     if (htmlTitle) return { title: htmlTitle, source: 'html_title' };
     return null;
 }
@@ -124,13 +138,15 @@ async function readResponsePrefix(response: Response, maxBodyBytes: number): Pro
     } finally {
         await reader.cancel().catch(() => {});
     }
+    if (chunks.length === 0) return '';
+    if (chunks.length === 1) return UTF8_DECODER.decode(chunks[0]!);
     const merged = new Uint8Array(readBytes);
     let offset = 0;
     for (const chunk of chunks) {
         merged.set(chunk, offset);
         offset += chunk.byteLength;
     }
-    return new TextDecoder().decode(merged);
+    return UTF8_DECODER.decode(merged);
 }
 
 function isHtmlResponse(response: Response): boolean {
@@ -140,6 +156,7 @@ function isHtmlResponse(response: Response): boolean {
 
 export function createLocalPageTitleEnricher(params: LocalPageTitleEnricherParams): LocalPageTitleEnricher {
     const cache = new Map<string, Readonly<{ expiresAt: number; value: LocalPageTitleResult | null }>>();
+    const inFlight = new Map<string, Promise<LocalPageTitleResult | null>>();
     const active = { count: 0 };
     const waiters: Array<() => void> = [];
 
@@ -192,16 +209,26 @@ export function createLocalPageTitleEnricher(params: LocalPageTitleEnricherParam
             const cached = cache.get(url);
             const now = Date.now();
             if (cached && cached.expiresAt > now) return cached.value;
-            await acquire();
+            const pending = inFlight.get(url);
+            if (pending) return await pending;
+            const flight = (async () => {
+                await acquire();
+                try {
+                    const value = await fetchOnce(url, 3);
+                    cache.set(url, {
+                        value,
+                        expiresAt: Date.now() + (value ? params.successTtlMs : params.failureTtlMs),
+                    });
+                    return value;
+                } finally {
+                    release();
+                }
+            })();
+            inFlight.set(url, flight);
             try {
-                const value = await fetchOnce(url, 3);
-                cache.set(url, {
-                    value,
-                    expiresAt: now + (value ? params.successTtlMs : params.failureTtlMs),
-                });
-                return value;
+                return await flight;
             } finally {
-                release();
+                if (inFlight.get(url) === flight) inFlight.delete(url);
             }
         },
     };

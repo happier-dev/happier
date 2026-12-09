@@ -410,13 +410,19 @@ function useProjectServiceBindings(input: LocalServiceLiveFeedsInput, sourceStat
         ...(projection.pending && sourceState.refreshStatus !== 'error' ? { refreshStatus: 'refreshing' as const } : {}),
     }, [projection, sourceState]);
     const refresh = React.useCallback(async (sourceRefreshed: boolean) => {
-        let refreshed = sourceRefreshed;
+        if (!binding?.isCurrent()) return;
+        const keys: LocalServiceLauncherStoreKeyInput[] = [];
         for (const { key } of subscriptions.values()) {
-            if (!key.serverId || !binding?.isCurrent()) return;
+            if (!key.serverId) return;
+            keys.push(key);
+        }
+        const results = await Promise.all(keys.map(async (key) => {
+            if (!binding.isCurrent()) return false;
             invalidateLocalServiceLauncherStore(key);
             await readLocalServiceLauncherStore(key);
-            refreshed = refreshed || getLocalServiceLauncherState(key).refreshStatus !== 'error';
-        }
+            return getLocalServiceLauncherState(key).refreshStatus !== 'error';
+        }));
+        const refreshed = sourceRefreshed || results.some(Boolean);
         // Retry renews the existing native bindings and Project census even when
         // the source scan is unchanged or unavailable to this requester.
         if (binding?.isCurrent() && refreshed) renewCensus();

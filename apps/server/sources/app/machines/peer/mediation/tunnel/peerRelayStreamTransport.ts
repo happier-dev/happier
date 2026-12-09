@@ -97,9 +97,15 @@ export type PeerTcpTunnelRelayByteStream = Readonly<{
     abort(reasonCode: string): Promise<void>;
 }>;
 
+export type DecodedPeerTcpTunnelBinaryFrameV2 = Readonly<Pick<
+    Extract<ReturnType<typeof decodePeerTcpTunnelBinaryFrameV2>, { ok: true }>,
+    "header" | "payload"
+>>;
+
 export type PeerTcpTunnelRelayStream = Readonly<{
     stream: PeerTcpTunnelRelayByteStream;
     open(): void;
+    acceptDecodedFrame(decoded: DecodedPeerTcpTunnelBinaryFrameV2): void;
     acceptEnvelope(envelope: PeerTcpTunnelRelayEnvelope): void;
     closeFromTunnel(reasonCode?: string): void;
     readTerminalReasonCode(): string | undefined;
@@ -170,6 +176,25 @@ export function createPeerTcpTunnelRelayStream(input: Readonly<{
         },
     };
 
+    function acceptDecodedFrame(decoded: DecodedPeerTcpTunnelBinaryFrameV2): void {
+        if (closed || decoded.header.tunnelId !== input.tunnelId || decoded.header.substreamId !== input.substreamId) {
+            return;
+        }
+        const frame = decodePeerTcpTunnelBinaryFrameForSubstreamSession({
+            header: decoded.header,
+            payload: decoded.payload,
+        });
+        if (!frame) return;
+        if (frame.kind === "abort") {
+            terminalError ??= Object.assign(new Error(frame.reasonCode), { reasonCode: frame.reasonCode });
+            queue.close(terminalError);
+        }
+        void frameSession.acceptFrame(frame).catch((error) => {
+            queue.close(error instanceof Error ? error : new Error(String(error)));
+            release();
+        });
+    }
+
     return {
         stream,
         readTerminalReasonCode: () => terminalError?.message,
@@ -186,6 +211,7 @@ export function createPeerTcpTunnelRelayStream(input: Readonly<{
                 },
             }));
         },
+        acceptDecodedFrame,
         acceptEnvelope(envelope) {
             if (closed || envelope.v !== 2 || envelope.encoding !== PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2) return;
             const decoded = decodePeerTcpTunnelBinaryFrameV2({
@@ -193,22 +219,10 @@ export function createPeerTcpTunnelRelayStream(input: Readonly<{
                 maxHeaderBytes: input.maxFrameBytes,
                 maxPayloadBytes: input.maxDecodedPayloadBytes,
             });
-            if (!decoded.ok || decoded.header.tunnelId !== input.tunnelId || decoded.header.substreamId !== input.substreamId) {
+            if (!decoded.ok) {
                 return;
             }
-            const frame = decodePeerTcpTunnelBinaryFrameForSubstreamSession({
-                header: decoded.header,
-                payload: decoded.payload,
-            });
-            if (!frame) return;
-            if (frame.kind === "abort") {
-                terminalError ??= Object.assign(new Error(frame.reasonCode), { reasonCode: frame.reasonCode });
-                queue.close(terminalError);
-            }
-            void frameSession.acceptFrame(frame).catch((error) => {
-                queue.close(error instanceof Error ? error : new Error(String(error)));
-                release();
-            });
+            acceptDecodedFrame(decoded);
         },
         closeFromTunnel(reasonCode = "tunnel_closed") {
             terminalError ??= Object.assign(new Error(reasonCode), { reasonCode });

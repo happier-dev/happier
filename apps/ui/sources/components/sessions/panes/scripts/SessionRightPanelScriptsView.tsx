@@ -1,11 +1,11 @@
 import * as React from 'react';
-import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { WorkspaceAddressV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { ProjectScriptsBody } from '@/components/projects/projectSetup/ProjectScriptsBody';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { findWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
-import { useWorkspaceRefs } from '@/sync/store/hooks';
+import { useWorkspaceRefsSelector } from '@/sync/store/hooks';
 
 type SessionLike = Parameters<typeof readSessionOwnerMetadataView>[0];
 
@@ -17,29 +17,35 @@ export function useSessionProjectCheckout(
   session: SessionLike | null | undefined,
   serverId: string | null | undefined,
 ): WorkspaceAddressV1 | null {
-  const workspaceRefs = useWorkspaceRefs();
   const metadata = session ? readSessionOwnerMetadataView(session) : null;
   const machineId = metadata?.machineId ?? null;
   const rootPath = metadata?.path ?? null;
   const scopeServerId = serverId
     ? resolveServerProfileScopeIdForIdentifier(serverId)
     : null;
-  return React.useMemo(() => {
-    if (!scopeServerId || !machineId || !rootPath) return null;
-    const ref = findWorkspaceRefByScope(workspaceRefs, {
-      serverId: scopeServerId,
-      machineId,
-      rootPath,
-    });
-    return ref
+  const selectRef = React.useCallback(
+    (workspaceRefs: readonly WorkspaceRefV1[]) => {
+      if (!scopeServerId || !machineId || !rootPath) return null;
+      return findWorkspaceRefByScope(workspaceRefs, {
+        serverId: scopeServerId,
+        machineId,
+        rootPath,
+      });
+    },
+    [machineId, rootPath, scopeServerId],
+  );
+  const ref = useWorkspaceRefsSelector(selectRef);
+  return React.useMemo(
+    () => (ref && scopeServerId
       ? {
           serverId: scopeServerId,
           workspaceId: ref.id,
           machineId: ref.machineId,
           rootPath: ref.rootPath,
         }
-      : null;
-  }, [machineId, rootPath, scopeServerId, workspaceRefs]);
+      : null),
+    [ref, scopeServerId],
+  );
 }
 
 /**

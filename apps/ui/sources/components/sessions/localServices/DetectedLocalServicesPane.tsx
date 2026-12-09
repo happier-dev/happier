@@ -74,7 +74,7 @@ import {
 import type { LocalServiceOpenApp } from './LocalServiceCaptureView';
 
 /** Each occurrence reads its actual Machine through the existing qualified owners. */
-function TargetServiceRow(props: React.ComponentProps<typeof ServiceRowView> & Readonly<{
+const TargetServiceRow = React.memo(function TargetServiceRow(props: React.ComponentProps<typeof ServiceRowView> & Readonly<{
     sourceMachineId?: string | null;
     serverId?: string | null;
     sourceMachine?: MachinePresenceSummary | null;
@@ -82,9 +82,28 @@ function TargetServiceRow(props: React.ComponentProps<typeof ServiceRowView> & R
     publicPreviewStatusClient?: LocalServicePublicPreviewStatusClient;
     /** A host that already holds the preview-access snapshot supplies it; rows otherwise read the shared store. */
     previewState?: LocalServicePreviewState;
+    renderServicePlacement?: (row: ServiceRow) => React.ReactNode;
+    onRegisterFocusTarget?: (rowId: string, target: FocusReturnTarget | null) => void;
+    onToggleExpanded?: (rowId: string, expanded: boolean) => void;
+    onOpenRowDetail?: (rowId: string) => void;
+    preferredLanguage?: string;
 }>): React.ReactElement {
-    const { sourceMachineId, serverId, sourceMachine, publicPreviewEnabled, publicPreviewStatusClient, previewState, ...rowProps } = props;
+    const {
+        sourceMachineId,
+        serverId,
+        sourceMachine,
+        publicPreviewEnabled,
+        publicPreviewStatusClient,
+        previewState,
+        renderServicePlacement,
+        onRegisterFocusTarget,
+        onToggleExpanded,
+        onOpenRowDetail,
+        preferredLanguage: _preferredLanguage,
+        ...rowProps
+    } = props;
     const target = props.row.target;
+    const rowId = props.row.id;
     const sourceRow = !sourceMachineId || target.machineId === sourceMachineId;
     const observedMachine = useMachinePresenceSummary(serverId, sourceRow ? null : target.machineId);
     const machine = sourceRow ? sourceMachine : observedMachine;
@@ -106,11 +125,26 @@ function TargetServiceRow(props: React.ComponentProps<typeof ServiceRowView> & R
     const livePreviews = useLocalServicePreviewState({ machineId: target.machineId, serverId,
         enabled: opensPreview && previewState === undefined });
     const previews = previewState ?? livePreviews;
-    return <ServiceRowView {...rowProps} previews={previews} machineName={machine?.name ?? null}
+    const pressableRef = React.useCallback((focusTarget: FocusReturnTarget) => {
+        onRegisterFocusTarget?.(rowId, focusTarget);
+    }, [onRegisterFocusTarget, rowId]);
+    const handleExpandedChange = React.useCallback((next: boolean) => {
+        onToggleExpanded?.(rowId, next);
+    }, [onToggleExpanded, rowId]);
+    const handleOpenDetail = React.useCallback(() => {
+        onOpenRowDetail?.(rowId);
+    }, [onOpenRowDetail, rowId]);
+    const placement = rowProps.placement ?? renderServicePlacement?.(props.row);
+    return <ServiceRowView {...rowProps}
+        placement={placement}
+        pressableRef={rowProps.pressableRef ?? (onRegisterFocusTarget ? pressableRef : undefined)}
+        onExpandedChange={rowProps.onExpandedChange ?? (onToggleExpanded ? handleExpandedChange : undefined)}
+        onOpenDetail={rowProps.onOpenDetail ?? (onOpenRowDetail ? handleOpenDetail : undefined)}
+        previews={previews} machineName={machine?.name ?? null}
         unavailableMachineName={unavailableMachine.name}
         offline={machine?.reachability === 'unreachable'}
         publicPreviewState={hasSuppliedState ? suppliedState : publicPreviewEnabled ? preview.state : null} />;
-}
+});
 
 /**
  * Which services the surface is asking for. Owned here because the pane is the only component that
@@ -630,6 +664,17 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
 
     // The ports owner's answer for this checkout: its services take their ports when they start.
     const portsAssignedAtStart = launcherState.worktreePorts?.result.kind === 'ready';
+    const registerRowFocusTarget = React.useCallback((rowId: string, target: FocusReturnTarget | null) => {
+        if (target) rowFocusTargets.current.set(rowId, target);
+        else rowFocusTargets.current.delete(rowId);
+    }, []);
+    const toggleRowExpanded = React.useCallback((rowId: string, next: boolean) => {
+        setExpandedRowId(next ? rowId : null);
+    }, []);
+    const openRowDetail = React.useCallback((rowId: string) => {
+        returnFocusTarget.current = rowFocusTargets.current.get(rowId) ?? null;
+        setExpandedRowId(rowId);
+    }, []);
     const renderRow = React.useCallback((row: ServiceRow) => (
         <TargetServiceRow
             key={row.id}
@@ -652,22 +697,17 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
             sourceMachine={props.machine}
             publicPreviewEnabled={props.publicPreviewEnabled}
             publicPreviewStatusClient={props.publicPreviewStatusClient}
-            pressableRef={(target) => {
-                if (target) rowFocusTargets.current.set(row.id, target);
-                else rowFocusTargets.current.delete(row.id);
-            }}
+            onRegisterFocusTarget={registerRowFocusTarget}
             startedByName={row.target.startedByAccountId ? starterNames[row.target.startedByAccountId] ?? null : null}
-            placement={props.renderServicePlacement?.(row)}
+            renderServicePlacement={props.renderServicePlacement}
             publicPreviewState={props.publicPreviewState}
             previewState={props.previewState}
             publicPreviewActions={props.publicPreviewActions}
             publicPreviewCapabilityDisabledReasons={props.publicPreviewCapabilityDisabledReasons}
             expanded={!phone && expandedId === row.id}
-            onExpandedChange={(next) => setExpandedRowId(next ? row.id : null)}
-            onOpenDetail={phone ? () => {
-                returnFocusTarget.current = rowFocusTargets.current.get(row.id) ?? null;
-                setExpandedRowId(row.id);
-            } : undefined}
+            onToggleExpanded={toggleRowExpanded}
+            onOpenRowDetail={phone ? openRowDetail : undefined}
+            preferredLanguage={preferredLanguage}
             animationEnabled={animationEnabled}
             testID={`${testID}-row:${row.id}`}
         />
@@ -675,13 +715,16 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
         animationEnabled,
         expandedId,
         findRunningOpenTarget,
+        openRowDetail,
         portsAssignedAtStart,
+        preferredLanguage,
         props.sourceMachineId,
         props.serverId,
         props.machine,
         props.publicPreviewEnabled,
         props.publicPreviewStatusClient,
         phone,
+        registerRowFocusTarget,
         starterNames,
         props.onCopyServiceUrl,
         props.onShowServiceTerminal,
@@ -698,6 +741,7 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
         props.publicPreviewState,
         props.previewState,
         testID,
+        toggleRowExpanded,
     ]);
 
     // The inventory still publishes its scan cursor. Its material row projection is stable,

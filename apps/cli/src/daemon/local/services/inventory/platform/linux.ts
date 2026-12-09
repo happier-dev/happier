@@ -46,10 +46,9 @@ function parseHexPort(value: string): number | null {
 }
 
 function parseIpv4Hex(value: string): string | null {
-    if (!/^[0-9a-f]{8}$/iu.test(value)) return null;
-    const bytes = value.match(/../gu);
-    if (!bytes || bytes.length !== 4) return null;
-    return bytes.reverse().map((byte) => Number.parseInt(byte, 16)).join('.');
+    if (value.length !== 8 || !/^[0-9a-f]{8}$/iu.test(value)) return null;
+    const raw = Number.parseInt(value, 16);
+    return `${raw & 0xff}.${(raw >>> 8) & 0xff}.${(raw >>> 16) & 0xff}.${(raw >>> 24) & 0xff}`;
 }
 
 function parseIpv6Hex(value: string): string | null {
@@ -104,10 +103,11 @@ function parseProcNetTcpRows(content: string, family: 'ipv4' | 'ipv6'): LinuxLis
     for (const rawLine of lines) {
         const columns = rawLine.trim().split(/\s+/u);
         if (columns.length < 10) continue;
-        const localAddress = columns[1];
         const state = columns[3];
+        if (state !== '0A' && state !== '01') continue;
+        const localAddress = columns[1];
         const inode = columns[9];
-        if (!localAddress || !state || !inode) continue;
+        if (!localAddress || !inode) continue;
 
         const [addressHex, portHex] = localAddress.split(':');
         if (!addressHex || !portHex) continue;

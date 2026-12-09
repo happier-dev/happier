@@ -25,6 +25,9 @@ export async function readAndroidSimulatorInventory(input: Readonly<{
     devices: readonly AndroidSimulatorDiscoveredDevice[];
     diagnostics: readonly Record<string, unknown>[];
 }>> {
+    const avdsPromise = input.emulatorCommand
+        ? input.run({ command: input.emulatorCommand, args: ['-list-avds'], signal: input.signal })
+        : null;
     const adb = await input.run({ command: input.adbCommand, args: ['devices', '-l'], signal: input.signal });
     const diagnostics: Record<string, unknown>[] = [];
     const parsed = adb.exitCode === 0 ? parseAdbDevicesLongOutput(adb.stdout.toString('utf8'))
@@ -47,8 +50,8 @@ export async function readAndroidSimulatorInventory(input: Readonly<{
             ...(avdName ? { avdName } : {}),
         };
     }));
-    if (input.emulatorCommand) {
-        const avds = await input.run({ command: input.emulatorCommand, args: ['-list-avds'], signal: input.signal });
+    if (avdsPromise) {
+        const avds = await avdsPromise;
         if (avds.exitCode === 0) {
             const runningNames = new Set(devices.flatMap((device) => device.avdName ? [device.avdName] : []));
             for (const name of new Set(avds.stdout.toString('utf8').split(/\r?\n/).map((line) => line.trim()).filter(Boolean))) {

@@ -5,7 +5,7 @@ import type { DaemonTerminalStreamEventUrl } from '@happier-dev/protocol/daemon/
 import type { EmbeddedTerminalRendererHandle } from '@/components/terminal/embedded/embeddedTerminalRendererHandle';
 import type { TerminalOutputRetention } from '@/sync/domains/terminal/stream/model';
 import {
-    appendTerminalPreviewText,
+    appendTerminalSurfacePreviewOutput,
     createEmptyTerminalSurfaceState,
     readTerminalSurfaceState,
     replaceTerminalSurfaceState,
@@ -98,13 +98,14 @@ export function useTerminalSurfaceState(params: Readonly<{
 
     const recordTerminalPreviewOutput = React.useCallback((data: string) => {
         if (!data) return;
-        const state = updateSurfaceState((current) => ({
-            ...appendTerminalPreviewText(current, data),
+        const state = appendTerminalSurfacePreviewOutput(params.terminalKey, {
+            data,
             terminalId: params.terminalIdRef.current,
             cursor: params.cursorRef.current,
-        }));
+            materialize: Boolean(params.onPreviewOutput),
+        });
         params.onPreviewOutput?.(state);
-    }, [params.cursorRef, params.onPreviewOutput, params.terminalIdRef, updateSurfaceState]);
+    }, [params.cursorRef, params.onPreviewOutput, params.terminalIdRef, params.terminalKey]);
 
     const writeTerminalOutput = React.useCallback((data: string) => {
         if (!data) {

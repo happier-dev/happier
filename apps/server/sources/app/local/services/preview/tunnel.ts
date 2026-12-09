@@ -114,14 +114,17 @@ export function createLocalServicePreviewTunnelOpener(
         sessions.delete(key);
     }
 
-    function getOrCreateSession(accountId: string, preview: LocalServicePreviewResourceV1): PreviewTunnelSession {
+    function getOrCreateSession(
+        accountId: string,
+        preview: LocalServicePreviewResourceV1,
+        featureEnv: ReturnType<typeof readMachineTunnelFeatureEnv>,
+    ): PreviewTunnelSession {
         const key = sessionKey(accountId, preview);
         const existing = sessions.get(key);
         if (existing && !existing.closed) {
             return existing;
         }
 
-        const featureEnv = readMachineTunnelFeatureEnv(input.env);
         const signing = resolvePeerMediationGrantSigningConfig(input.env, nowMs());
         if (!signing.ok) {
             throw createTunnelUnavailableError("grant_signing_unavailable");
@@ -190,6 +193,7 @@ export function createLocalServicePreviewTunnelOpener(
                 }
                 return;
             }
+            if (envelope.v !== 2 || envelope.encoding !== PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2) return;
             const decoded = decodePeerTcpTunnelBinaryFrameV2({
                 frame: envelope.frame,
                 maxHeaderBytes: featureEnv.serverRoutedMaxBinaryHeaderBytes,
@@ -203,7 +207,7 @@ export function createLocalServicePreviewTunnelOpener(
                 }
                 return;
             }
-            session.streams.get(substreamId)?.relaySubstream.acceptEnvelope(envelope);
+            session.streams.get(substreamId)?.relaySubstream.acceptDecodedFrame(decoded);
         });
 
         sendEnvelope(session, {
@@ -241,9 +245,9 @@ export function createLocalServicePreviewTunnelOpener(
             throw createTunnelUnavailableError("preview_account_missing");
         }
 
-        const key = sessionKey(accountId, preview);
-        const session = getOrCreateSession(accountId, preview);
         const featureEnv = readMachineTunnelFeatureEnv(input.env);
+        const key = sessionKey(accountId, preview);
+        const session = getOrCreateSession(accountId, preview, featureEnv);
         const substreamId = `preview_substream_${generateId()}`;
         let closed = false;
 

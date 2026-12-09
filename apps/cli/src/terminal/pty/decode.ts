@@ -20,9 +20,12 @@ export function createUtf8StreamDecoder(): TerminalUtf8StreamDecoder {
   const decoder = new TextDecoder('utf-8', { fatal: false });
   return {
     decode: (chunk) => {
-      const bytes = toPtyBytes(chunk);
-      if (!bytes.length) return '';
-      return decoder.decode(bytes, { stream: true });
+      if (typeof chunk === 'string') {
+        if (!chunk.length) return '';
+        return decoder.decode(Buffer.from(chunk, 'utf8'), { stream: true });
+      }
+      if (!chunk.byteLength) return '';
+      return decoder.decode(chunk, { stream: true });
     },
     flush: () => decoder.decode(),
   };

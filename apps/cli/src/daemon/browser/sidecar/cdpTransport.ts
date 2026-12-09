@@ -373,11 +373,12 @@ export async function connectBrowserSidecarCdpTransport(input: Readonly<{
     const closedPromise = new Promise<void>((_resolve, reject) => { rejectClosed = reject; });
     // Buffer only the current frame. Decode after the NUL so split UTF-8 stays intact;
     // append fragments rather than recopying the growing screenshot on every chunk.
-    let fragments: Buffer[] = [];
+    const fragments: Buffer[] = [];
+    const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
     function close(error: Error = privateError('cdp_transport_closed')): void {
         if (closed) return;
         closed = true;
-        fragments = [];
+        fragments.length = 0;
         readable.off('data', onData);
         readable.off('end', onClose);
         readable.off('close', onClose);
@@ -396,15 +397,22 @@ export async function connectBrowserSidecarCdpTransport(input: Readonly<{
                 if (offset < chunk.length) fragments.push(chunk.subarray(offset));
                 return;
             }
-            fragments.push(chunk.subarray(offset, end));
+            const slice = chunk.subarray(offset, end);
+            let frameBytes: Uint8Array;
+            if (fragments.length === 0) {
+                frameBytes = slice;
+            } else {
+                fragments.push(slice);
+                frameBytes = Buffer.concat(fragments);
+                fragments.length = 0;
+            }
             let message: unknown;
             try {
-                message = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(fragments)));
+                message = JSON.parse(utf8Decoder.decode(frameBytes));
             } catch {
                 close(privateError('cdp_malformed_response'));
                 return;
             }
-            fragments = [];
             for (const listener of listeners) listener(message);
             offset = end + 1;
         }

@@ -36,7 +36,32 @@ type TerminalSurfaceStateInput = Omit<TerminalSurfaceState, 'cursorMode'> & Read
 const TERMINAL_SURFACE_CACHE_MAX_ENTRIES = 12;
 const TERMINAL_SURFACE_CACHE_MAX_OUTPUT_CHARS = TERMINAL_PREVIEW_MAX_OUTPUT_CHARS;
 
-const terminalSurfaceStateCache = new Map<string, TerminalSurfaceState>();
+type CachedTerminalSurfaceEntry = {
+    state: TerminalSurfaceState;
+    pendingChunks: string[];
+    pendingChars: number;
+};
+
+const terminalSurfaceStateCache = new Map<string, CachedTerminalSurfaceEntry>();
+
+function materializeCachedEntry(entry: CachedTerminalSurfaceEntry): TerminalSurfaceState {
+    if (entry.pendingChunks.length === 0) {
+        return entry.state;
+    }
+    const appended = entry.pendingChunks.length === 1
+        ? entry.pendingChunks[0]!
+        : entry.pendingChunks.join('');
+    entry.pendingChunks.length = 0;
+    entry.pendingChars = 0;
+    const output = appended.length >= TERMINAL_SURFACE_CACHE_MAX_OUTPUT_CHARS
+        ? trimTerminalSurfaceOutput(appended)
+        : trimTerminalSurfaceOutput(entry.state.output + appended);
+    entry.state = {
+        ...entry.state,
+        output,
+    };
+    return entry.state;
+}
 
 export function createEmptyTerminalSurfaceState(): TerminalSurfaceState {
     return createEmptyTerminalPreviewState();
@@ -50,13 +75,13 @@ export function readTerminalSurfaceState(terminalKey: string): TerminalSurfaceSt
     terminalSurfaceStateCache.delete(terminalKey);
     terminalSurfaceStateCache.set(terminalKey, cached);
     evictOverflowTerminalSurfaceStates();
-    return cached;
+    return materializeCachedEntry(cached);
 }
 
 export function replaceTerminalSurfaceState(terminalKey: string, state: TerminalSurfaceStateInput): TerminalSurfaceState {
     const previous = terminalSurfaceStateCache.get(terminalKey);
-    if (previous?.rendererResource && previous.rendererResource !== state.rendererResource) {
-        previous.rendererResource.dispose();
+    if (previous?.state.rendererResource && previous.state.rendererResource !== state.rendererResource) {
+        previous.state.rendererResource.dispose();
     }
     const nextState = {
         ...state,
@@ -65,9 +90,67 @@ export function replaceTerminalSurfaceState(terminalKey: string, state: Terminal
     } satisfies TerminalSurfaceState;
 
     terminalSurfaceStateCache.delete(terminalKey);
-    terminalSurfaceStateCache.set(terminalKey, nextState);
+    terminalSurfaceStateCache.set(terminalKey, {
+        state: nextState,
+        pendingChunks: [],
+        pendingChars: 0,
+    });
     evictOverflowTerminalSurfaceStates();
     return nextState;
+}
+
+export function appendTerminalSurfacePreviewOutput(
+    terminalKey: string,
+    input: Readonly<{
+        data: string;
+        terminalId: string | null;
+        cursor: number;
+        materialize?: boolean;
+    }>,
+): TerminalSurfaceState {
+    let entry = terminalSurfaceStateCache.get(terminalKey);
+    if (!entry) {
+        entry = {
+            state: createEmptyTerminalSurfaceState(),
+            pendingChunks: [],
+            pendingChars: 0,
+        };
+        terminalSurfaceStateCache.set(terminalKey, entry);
+        evictOverflowTerminalSurfaceStates();
+    }
+    if (entry.state.terminalId !== input.terminalId || entry.state.cursor !== input.cursor) {
+        entry.state = {
+            ...entry.state,
+            terminalId: input.terminalId,
+            cursor: input.cursor,
+        };
+    }
+    if (input.data.length > 0) {
+        if (input.data.length >= TERMINAL_SURFACE_CACHE_MAX_OUTPUT_CHARS) {
+            entry.pendingChunks.length = 0;
+            entry.pendingChunks.push(input.data);
+            entry.pendingChars = input.data.length;
+            entry.state = { ...entry.state, output: '' };
+        } else {
+            entry.pendingChunks.push(input.data);
+            entry.pendingChars += input.data.length;
+            // Drop superseded leading chunks in amortized O(1) once pending tail exceeds 2x window.
+            if (entry.pendingChars > TERMINAL_SURFACE_CACHE_MAX_OUTPUT_CHARS * 2) {
+                let keptChars = 0;
+                let keepFrom = entry.pendingChunks.length;
+                while (keepFrom > 0 && keptChars < TERMINAL_SURFACE_CACHE_MAX_OUTPUT_CHARS) {
+                    keepFrom -= 1;
+                    keptChars += entry.pendingChunks[keepFrom]!.length;
+                }
+                if (keepFrom > 0) {
+                    entry.pendingChunks = entry.pendingChunks.slice(keepFrom);
+                    entry.pendingChars = keptChars;
+                    entry.state = { ...entry.state, output: '' };
+                }
+            }
+        }
+    }
+    return input.materialize ? materializeCachedEntry(entry) : entry.state;
 }
 
 export function updateTerminalSurfaceState(
@@ -82,11 +165,11 @@ function evictOverflowTerminalSurfaceStates(): void {
     while (terminalSurfaceStateCache.size > TERMINAL_SURFACE_CACHE_MAX_ENTRIES) {
         // An attached renderer contains visible history that may no longer exist in
         // the daemon ring. Reclaim dormant entries before releasing a live host.
-        const oldestKey = [...terminalSurfaceStateCache].find(([, state]) => state.rendererResource?.attached !== true)?.[0];
+        const oldestKey = [...terminalSurfaceStateCache].find(([, entry]) => entry.state.rendererResource?.attached !== true)?.[0];
         if (typeof oldestKey !== 'string') {
             return;
         }
-        terminalSurfaceStateCache.get(oldestKey)?.rendererResource?.dispose();
+        terminalSurfaceStateCache.get(oldestKey)?.state.rendererResource?.dispose();
         terminalSurfaceStateCache.delete(oldestKey);
     }
 }
