@@ -44,6 +44,8 @@ const runKeyCensusProjectionSchema = lazyZodSchema(() => z.pick(WorkflowRunRecip
   ownerAccountId: true, ownerAccountCurrentness: true, ownerWriteRecipient: true,
 }));
 
+const dataKeySchema = z.string().check(z.refine(value => readCanonicalPaddedBase64DecodedLength(value) === 32));
+
 /** Private material sealed for the arm executor. The Run key is generated at start. */
 export const ArmedWorkflowRunMaterialV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
@@ -53,6 +55,7 @@ export const ArmedWorkflowRunMaterialV1Schema = lazyZodSchema(() => z.strictObje
   runKeyCensus: runKeyCensusProjectionSchema,
   scopedPreset: z.optional(z.extend(ManagedMachinePresetRevisionV1Schema, {
     content: ManagedMachinePresetContentV1Schema,
+    copyDataKey: z.optional(dataKeySchema),
   })),
 }).check(z.refine(({ scope, runKeyCensus, scopedPreset }) => {
   const { ownerAccountId, ownerAccountCurrentness, ownerWriteRecipient } = runKeyCensus;
@@ -111,7 +114,7 @@ const scopedClaimPlaintextSchema = lazyZodSchema(() => z.strictObject({
   triggerDefinition: z.nullable(StrictJsonValueSchema),
   resources: z.array(selectedResourceSchema),
   launchFacts: WorkflowMaterializationLaunchFactsSchema,
-  runDataKey: z.string().check(z.refine(value => readCanonicalPaddedBase64DecodedLength(value) === 32)),
+  runDataKey: dataKeySchema,
   recipientKeyEnvelopes: WorkflowRunRecipientKeyEnvelopesV1Schema,
 }));
 

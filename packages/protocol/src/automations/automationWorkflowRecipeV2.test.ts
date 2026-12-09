@@ -68,10 +68,17 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
         ownerAccountCurrentness: { mode: 'e2ee' as const, version: 2, contentKeyFingerprint: 'account-content-root' },
         ownerWriteRecipient },
       scopedPreset: { homeId: scope.homeId, id: scope.presetId, revision: 3, setupRevision: 1,
+        copyDataKey: encodeBase64(new Uint8Array(32).fill(5)),
         content: { v: 1 as const, name: 'Hosted job preset', setup: { scripts: [{ body: 'echo setup', affects: 'none' as const }] } } },
     };
     const bytes = serializeArmedWorkflowRunMaterialV1(material);
     expect(readArmedWorkflowRunMaterialV1(bytes, scope)).toEqual(material);
+    expect(() => serializeArmedWorkflowRunMaterialV1({ ...material,
+      scopedPreset: { ...material.scopedPreset, copyDataKey: encodeBase64(new Uint8Array(31)) },
+    })).toThrow();
+    const { copyDataKey: _copyDataKey, ...previousPreset } = material.scopedPreset;
+    const previousMaterial = { ...material, scopedPreset: previousPreset };
+    expect(readArmedWorkflowRunMaterialV1(serializeArmedWorkflowRunMaterialV1(previousMaterial), scope)).toEqual(previousMaterial);
     expect(readArmedWorkflowRunMaterialV1(bytes, { ...scope, presetId: 'other-preset' })).toBeNull();
     expect(readArmedWorkflowRunMaterialV1(bytes, { ...scope, templateVersion: 5 })).toBeNull();
     expect(() => serializeArmedWorkflowRunMaterialV1({
