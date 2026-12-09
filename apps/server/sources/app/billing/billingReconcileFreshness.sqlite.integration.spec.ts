@@ -9,6 +9,7 @@ import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { deleteAccountForErasure } from "@/app/plugins/data/accountDataErase";
 
+import { readBillingQueueFactsInTx } from "./billingQueueFacts";
 import type { PolarClient } from "./polarClient";
 import { readDueAccountBillingIds } from "./providerPlanCandidates";
 import { reconcileBillingForRef, reconcileLocalBillingInTx } from "./reconcileBilling";
@@ -28,6 +29,35 @@ describe("Billing & entitlement follow-ups (grace vs Team precedence, cross-repl
 
     afterAll(async () => {
         await harness?.close();
+    });
+
+    it("records when each provider verified its own Queue facts", async () => {
+        const startedAt = new Date("2026-12-04T20:00:00Z");
+        const polarVerifiedAt = new Date("2026-12-04T20:00:01Z");
+        const storeVerifiedAt = new Date("2026-12-04T20:00:02Z");
+        const env = { HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
+        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+        let clock = startedAt;
+        const polar: PolarClient = {
+            listSubscriptionsForRef: async () => [],
+            listOrdersForRef: async () => {
+                clock = polarVerifiedAt;
+                return [];
+            },
+        };
+        await reconcileBillingForRef(account.id, { env, polar, now: () => clock, revenueCat: {
+            readSubscriber: async () => {
+                await new Promise<void>(resolve => setImmediate(resolve));
+                clock = storeVerifiedAt;
+                return null;
+            },
+        } });
+        const [row] = await inTx(tx => readBillingQueueFactsInTx(tx, { accountIds: [account.id] }));
+        expect(row.provider).toMatchObject({
+            state: "verified",
+            polar: { lastVerifiedAt: polarVerifiedAt.toISOString() },
+            revenueCat: { lastVerifiedAt: storeVerifiedAt.toISOString() },
+        });
     });
 
     it("projects a grant from persisted payer facts without provider HTTP and restores the paid floor on expiry", async () => {
