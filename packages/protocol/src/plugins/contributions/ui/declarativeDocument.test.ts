@@ -71,17 +71,20 @@ describe('declarative document normalizer v1', () => {
   it('compares declaration content independently of runtime stamps while preserving authored payloads', () => {
     const identity = { pluginId: 'com.acme.dashboard', localId: 'refresh' };
     const reference = { identity, qualifiedId: 'com.acme.dashboard/refresh' };
+    const anotherReference = { identity: { ...identity, localId: 'archive' }, qualifiedId: 'com.acme.dashboard/archive' };
     const payload = { occurrenceId: 'authored', enabled: true };
     const neutral = PluginDeclarativeProjectedModelV1Schema.parse({
       identity: { pluginId: identity.pluginId, localId: 'dashboard', qualifiedId: 'com.acme.dashboard/dashboard' },
       visible: true, requiredHostMethods: [],
-      declarativeInventory: { actions: [{ ...reference, enabled: false }], destinations: [], settings: [], uiQueries: [] },
+      declarativeInventory: { actions: [{ ...reference, enabled: false }, { ...anotherReference, enabled: false }],
+        destinations: [], settings: [], uiQueries: [] },
       root: { kind: 'action', action: reference, label: 'Refresh', input: payload, path: 'root', order: 0, enabled: false },
     });
     const live = PluginDeclarativeProjectedModelV1Schema.parse({
       ...neutral,
       identity: { ...neutral.identity, occurrenceId: 'live' },
-      declarativeInventory: { ...neutral.declarativeInventory, actions: [{ ...reference, occurrenceId: 'live', enabled: true }] },
+      declarativeInventory: { ...neutral.declarativeInventory,
+        actions: [anotherReference, reference].map(action => ({ ...action, occurrenceId: 'live', enabled: true })) },
       root: { ...neutral.root, action: { ...reference, occurrenceId: 'live' }, enabled: true },
     });
     expect(projectPluginDeclarativeModelComparisonV1(live)).toEqual(projectPluginDeclarativeModelComparisonV1(neutral));

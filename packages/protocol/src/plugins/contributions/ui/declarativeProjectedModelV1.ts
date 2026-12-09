@@ -553,7 +553,10 @@ export function projectPluginDeclarativeModelComparisonV1(
     identity: withoutOccurrence(model.identity),
     declarativeInventory: {
       ...model.declarativeInventory,
-      actions: model.declarativeInventory.actions.map((action) => ({ ...withoutOccurrence(action), enabled: false })),
+      // An Action inventory is keyed by identity. Portable and daemon projections may enumerate it differently.
+      actions: model.declarativeInventory.actions
+        .map((action) => ({ ...withoutOccurrence(action), enabled: false }))
+        .sort((left, right) => left.qualifiedId < right.qualifiedId ? -1 : left.qualifiedId > right.qualifiedId ? 1 : 0),
       destinations: model.declarativeInventory.destinations.map(withoutOccurrence),
       ...(model.declarativeInventory.dragSources ? { dragSources: model.declarativeInventory.dragSources.map(withoutOccurrence) } : {}),
       ...(model.declarativeInventory.dropTargets ? { dropTargets: model.declarativeInventory.dropTargets.map(withoutOccurrence) } : {}),
