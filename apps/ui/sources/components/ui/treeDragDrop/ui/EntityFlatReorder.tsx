@@ -186,19 +186,27 @@ export function EntityFlatReorderList(props: Readonly<{
         ?? latest.current.scrollOffsetY ?? 0, []);
     const readViewportBounds = React.useCallback(() => readWindowBounds(webScrollNode(scrollRef?.current))
         ?? viewportBounds.current, [scrollRef]);
-    const measure = React.useCallback(async () => {
-        nativeBounds.current = await measureWindowBounds(node.current);
-        const scroll = scrollRef?.current;
-        const dom = webScrollNode(scroll);
-        const viewport = await measureWindowBounds(dom ?? scroll ?? null);
-        if (viewport) { viewportBounds.current = viewport; viewportTopY.value = viewport.y; viewportHeight.value = viewport.height; }
-        if (typeof dom?.scrollTop === 'number') scrollOffsetY.value = dom.scrollTop;
-        else if (latest.current.scrollMetrics) scrollOffsetY.value = latest.current.scrollMetrics.offsetY.value;
-        else if (typeof latest.current.scrollOffsetY === 'number') scrollOffsetY.value = latest.current.scrollOffsetY;
-        if (typeof dom?.scrollHeight === 'number') contentHeight.value = dom.scrollHeight;
-        else if (latest.current.scrollMetrics) contentHeight.value = latest.current.scrollMetrics.contentHeight.value;
-        else if (typeof latest.current.contentHeightPx === 'number') contentHeight.value = latest.current.contentHeightPx;
-        runtime.refresh();
+    const pendingMeasure = React.useRef<Promise<void> | null>(null);
+    const measure = React.useCallback(() => {
+        if (pendingMeasure.current) return pendingMeasure.current;
+        const task = (async () => {
+            nativeBounds.current = await measureWindowBounds(node.current);
+            const scroll = scrollRef?.current;
+            const dom = webScrollNode(scroll);
+            const viewport = await measureWindowBounds(dom ?? scroll ?? null);
+            if (viewport) { viewportBounds.current = viewport; viewportTopY.value = viewport.y; viewportHeight.value = viewport.height; }
+            if (typeof dom?.scrollTop === 'number') scrollOffsetY.value = dom.scrollTop;
+            else if (latest.current.scrollMetrics) scrollOffsetY.value = latest.current.scrollMetrics.offsetY.value;
+            else if (typeof latest.current.scrollOffsetY === 'number') scrollOffsetY.value = latest.current.scrollOffsetY;
+            if (typeof dom?.scrollHeight === 'number') contentHeight.value = dom.scrollHeight;
+            else if (latest.current.scrollMetrics) contentHeight.value = latest.current.scrollMetrics.contentHeight.value;
+            else if (typeof latest.current.contentHeightPx === 'number') contentHeight.value = latest.current.contentHeightPx;
+            runtime.refresh();
+        })().finally(() => {
+            if (pendingMeasure.current === task) pendingMeasure.current = null;
+        });
+        pendingMeasure.current = task;
+        return task;
     }, [runtime, scrollRef, viewportTopY, viewportHeight, scrollOffsetY, contentHeight]);
     const getBounds = React.useCallback(() => readWindowBounds(node.current) ?? nativeBounds.current, []);
     React.useEffect(() => { void measure(); }, [measure, props.scrollOffsetY, props.viewportHeightPx, props.contentHeightPx]);
@@ -224,6 +232,12 @@ export function EntityFlatReorderList(props: Readonly<{
         void measure();
     }, [measure, scrollRef]);
     useTreeDropAutoscroll({ isActive, pointerY, viewportTopY, viewportHeight, scrollOffsetY, contentHeight, scrollToOffset });
+    const rowTargetIds = React.useMemo(
+        () => new Set(props.binding.items.map(item => rowTargetId({ id }, item.id))),
+        [id, props.binding.items],
+    );
+    const rowTargetIdsRef = React.useRef<ReadonlySet<string>>(rowTargetIds);
+    rowTargetIdsRef.current = rowTargetIds;
     React.useEffect(() => {
         // An admitted place in this list engages the edge zones. They stay engaged over the scroller's own trailing
         // space (padding, a row after the list, a header), which is no drop place, until the carry ends, leaves the
@@ -232,8 +246,7 @@ export function EntityFlatReorderList(props: Readonly<{
         const update = () => {
             const snapshot = runtime.getSnapshot();
             isCarrying.value = snapshot.phase === 'carrying';
-            const inList = snapshot.targetId !== null
-                && latest.current.binding.items.some(item => rowTargetId({ id }, item.id) === snapshot.targetId);
+            const inList = snapshot.targetId !== null && rowTargetIdsRef.current.has(snapshot.targetId);
             if (snapshot.phase !== 'carrying') engaged = false;
             else if (inList) engaged = snapshot.admission?.status === 'allowed';
             else if (snapshot.targetId !== null) engaged = false;
@@ -404,8 +417,13 @@ function FlatSemanticItem(props: Readonly<{ id: string; context: FlatContext; sc
             const source = latest.current.binding.getSourceId(item);
             if (!source || !entityDragScopesEqualV1(item.scope, scope)) return entityReorderRefused('reorder_scope_mismatch');
             const bounds = getBounds();
-            const parsed = AnchoredListPositionV1Schema.safeParse(destination);
-            const position = pointer && bounds ? resolveEntityFlatRowPosition(id, bounds, pointer, latest.current.axis, I18nManager.isRTL) : parsed.success ? parsed.data : null;
+            let position: AnchoredListPositionV1 | null;
+            if (pointer && bounds) {
+                position = resolveEntityFlatRowPosition(id, bounds, pointer, latest.current.axis, I18nManager.isRTL);
+            } else {
+                const parsed = AnchoredListPositionV1Schema.safeParse(destination);
+                position = parsed.success ? parsed.data : null;
+            }
             if (!position) return entityReorderRefused('reorder_target_gone');
             const admission = latest.current.binding.resolve(source, position);
             if (admission.status === 'allowed') {
@@ -417,7 +435,7 @@ function FlatSemanticItem(props: Readonly<{ id: string; context: FlatContext; sc
         getDestinationKey: (_context, admission) => {
             const move = latest.current.admittedMoves.get(admission.effect);
             // Two neighboring row edges can describe the same resulting gap.
-            return move ? JSON.stringify([context.id, move.index]) : null;
+            return move ? `${context.id}\0${move.index}` : null;
         },
         execute: effect => latest.current.binding.execute(effect), autoscroll: context.autoscroll });
     return null;
@@ -477,7 +495,15 @@ function MountedFlatRow(props: React.ComponentProps<typeof EntityFlatReorderRow>
         .onUpdate(event => {
             const activeAdapter = adapter.current;
             if (!activeAdapter) return;
-            void latest.current.measure().then(() => { activeAdapter.update({ x: event.absoluteX, y: event.absoluteY }); runtime.autoscroll(); });
+            const point = { x: event.absoluteX, y: event.absoluteY };
+            // Bounds are measured on drag start, container layout, and scroll changes;
+            // avoid issuing two async native measureInWindow bridge calls on every 60-120Hz pan frame.
+            if (latest.current.getBounds() !== null) {
+                activeAdapter.update(point);
+                runtime.autoscroll();
+                return;
+            }
+            void latest.current.measure().then(() => { activeAdapter.update(point); runtime.autoscroll(); });
         })
         .onEnd((event, success) => {
             endStarted.current = true;

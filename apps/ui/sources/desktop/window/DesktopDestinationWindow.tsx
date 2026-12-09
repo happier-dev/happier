@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { WorkspaceShell } from '@/components/appShell/workspace/WorkspaceShell';
-import { useOptionalWorkspaceNavigation, useWorkspaceRouterFacts } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { useWorkspaceRouterFacts } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { useWorkspaceFocusedDestinationTitle } from '@/components/appShell/workspace/WorkspaceWindowTitle';
 import { DesktopShellWindowControlsHost } from '@/components/navigation/shell/desktopChrome/DesktopShellWindowControlsHost';
 import { useResolvedDesktopWindowControls } from '@/components/navigation/shell/desktopChrome/useResolvedDesktopWindowControls';
@@ -38,7 +38,7 @@ export function DesktopDestinationWindow(props: Readonly<{ full?: boolean; child
 
 function NativeAppWindowLifecycle(props: Readonly<{ full?: boolean; children?: React.ReactNode }>) {
     const record = useDesktopAppWindowRecord();
-    const workspace = useOptionalWorkspaceNavigation();
+    const workspace = useWorkspaceRouterFacts();
     const [prepared, setPrepared] = React.useState<AppWindowRecord | null>(null);
     const [released, setReleased] = React.useState(false);
     const [failed, setFailed] = React.useState(false);
@@ -69,7 +69,7 @@ function NativeAppWindowLifecycle(props: Readonly<{ full?: boolean; children?: R
             draftRelease.current = stopDraft;
             stopReturn = registerDesktopAppWindowReturnHandler(async intent => {
                 const { record: currentRecord, workspace: currentWorkspace } = latest.current;
-                const state = currentWorkspace?.state;
+                const state = currentWorkspace?.read().state;
                 const tabId = state?.groups[state.focusedGroupId].activeTabId;
                 const target = tabId ? state?.tabs[tabId]?.target : undefined;
                 if (currentRecord?.selectedAddress.kind === 'paneTab') {
@@ -145,7 +145,11 @@ function DestinationWindowChrome(props: Readonly<{ children: React.ReactNode }>)
     const session = React.useMemo(() => record && record.chrome !== 'full' && record.selectedAddress.kind === 'session'
         ? { windowId: record.windowId, homeId: record.homeId, accountId: record.accountId, sessionId: record.selectedAddress.sessionId }
         : null, [record]);
-    const titleText = <Text numberOfLines={1} style={styles.title}>{title ?? t('common.loading')}</Text>;
+    const resolvedTitle = title ?? t('common.loading');
+    const titleText = React.useMemo(
+        () => <Text numberOfLines={1} style={styles.title}>{resolvedTitle}</Text>,
+        [resolvedTitle],
+    );
     return <View style={styles.window}>
         <View {...drag} style={styles.titleBar}>
             <DesktopShellWindowControlsHost>{controls}</DesktopShellWindowControlsHost>

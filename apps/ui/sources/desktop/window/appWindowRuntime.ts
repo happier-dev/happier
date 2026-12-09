@@ -72,12 +72,22 @@ let focusedDestinationWindowId: string | null = null;
 
 type SourceLayout = Readonly<{ key: string; serverId: string; accountId: string; layoutId: string; state: WorkspaceState }>;
 
+const parsedWorkspaceLayoutsByRaw = new WeakMap<object, WorkspaceState | null>();
+
+function parseCachedWorkspaceLayout(raw: unknown): WorkspaceState | null {
+    if (raw === null || typeof raw !== 'object') return parseWorkspaceLayout(raw);
+    if (parsedWorkspaceLayoutsByRaw.has(raw)) return parsedWorkspaceLayoutsByRaw.get(raw) ?? null;
+    const parsed = parseWorkspaceLayout(raw);
+    parsedWorkspaceLayoutsByRaw.set(raw, parsed);
+    return parsed;
+}
+
 function readSourceLayout(serverId: string, accountId: string, layoutId: string): SourceLayout | null {
     const key = workspaceLayoutScopeKey({ serverId, accountId, windowId: layoutId });
     const owner = workspace;
     const current = owner?.scope.serverId === serverId && owner.scope.accountId === accountId
         && (owner.layoutId ?? owner.windowId) === layoutId;
-    const state = current ? owner.getState() : parseWorkspaceLayout(workspaceLayoutsState.readStrict(key, value => value));
+    const state = current ? owner.getState() : parseCachedWorkspaceLayout(workspaceLayoutsState.readStrict(key, value => value));
     return state ? { key, serverId, accountId, layoutId, state } : null;
 }
 
@@ -294,7 +304,7 @@ export function getDesktopAppWindowWorkspaceLayouts(scope?: Readonly<{ serverId:
         const key = workspaceLayoutScopeKey({ serverId: record.homeId, accountId: record.accountId, windowId: record.layoutId });
         const owner = workspace;
         const state = owner?.windowId === record.windowId ? owner.getState()
-            : parseWorkspaceLayout(workspaceLayoutsState.readStrict(key, value => value));
+            : parseCachedWorkspaceLayout(workspaceLayoutsState.readStrict(key, value => value));
         if (!state) return [];
         const layout = projectWorkspaceTabsList(state, [], { serverId: record.homeId, accountId: record.accountId, layoutId: record.layoutId });
         return [{ windowId: record.windowId, layout: { ...layout, tabs: layout.tabs.flatMap(tab => 'target' in tab ? [{ ...tab,
@@ -471,7 +481,7 @@ export async function moveDesktopAppWindowTab(address: WorkspaceTabAddress, targ
     if (owner && owner.scope.serverId === address.serverId && owner.scope.accountId === address.accountId
         && (owner.layoutId ?? owner.windowId) === address.layoutId) owner.dispatch(action);
     else {
-        const current = parseWorkspaceLayout(workspaceLayoutsState.readStrict(source.key, value => value));
+        const current = parseCachedWorkspaceLayout(workspaceLayoutsState.readStrict(source.key, value => value));
         if (!current) return false;
         workspaceLayoutsState.set(source.key, serializeWorkspaceLayout(reduceWorkspaceState(current, action)));
     }

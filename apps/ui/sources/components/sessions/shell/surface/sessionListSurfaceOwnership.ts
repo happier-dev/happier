@@ -73,12 +73,12 @@ export function resolveSessionListSurfaceOwnership(input: Readonly<{
     const visible = input.visible;
     const dataActive = visible && input.dataActive !== false;
     const ownsInteraction = !input.interactiveOwnerKey || input.interactiveOwnerKey === input.ownerKey;
-    return {
+    return normalizeSessionListSurfaceOwnership({
         ownerKey: input.ownerKey,
         visible,
         interactive: visible && dataActive && ownsInteraction && input.interactive !== false,
         dataActive,
-    };
+    });
 }
 
 export function resolveFocusedSessionListSurfaceOwnership(isFocused: boolean): SessionListSurfaceOwnership {

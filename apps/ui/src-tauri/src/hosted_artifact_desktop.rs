@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use tauri::{AppHandle, Manager, Runtime, State, Window};
 
 #[cfg(target_os = "macos")]
@@ -336,14 +336,14 @@ struct CacheAccessOrderState {
 }
 
 pub struct DesktopHostedArtifactState {
-    inner: Arc<Mutex<HostedArtifactInner>>,
+    inner: Arc<RwLock<HostedArtifactInner>>,
     cache_write_lock: Arc<Mutex<CacheAccessOrderState>>,
 }
 
 impl Default for DesktopHostedArtifactState {
     fn default() -> Self {
         Self {
-            inner: Arc::new(Mutex::new(HostedArtifactInner::default())),
+            inner: Arc::new(RwLock::new(HostedArtifactInner::default())),
             cache_write_lock: Arc::new(Mutex::new(CacheAccessOrderState::default())),
         }
     }
@@ -925,25 +925,64 @@ fn prepare_artifact_parent_for_write(
     Ok(directory)
 }
 
-fn resolve_confined_cache_file(directory: &Path, file_name: &str) -> Result<PathBuf, String> {
+fn resolve_confined_cache_file_in_canonical_dir(
+    canonical_directory: &Path,
+    file_name: &str,
+) -> Result<PathBuf, String> {
     if file_name.is_empty()
+        || file_name == "."
+        || file_name == ".."
         || file_name.contains('/')
         || file_name.contains('\\')
         || file_name.contains('\0')
     {
         return Err("invalid hosted Artifact cache file name".to_string());
     }
-    let candidate = directory.join(file_name);
+    let candidate = canonical_directory.join(file_name);
     let metadata = fs::symlink_metadata(&candidate).map_err(|error| error.to_string())?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err("hosted Artifact cache file is not a direct file".to_string());
     }
-    let canonical_directory = fs::canonicalize(directory).map_err(|error| error.to_string())?;
     let canonical_file = fs::canonicalize(&candidate).map_err(|error| error.to_string())?;
-    if canonical_file.parent() != Some(canonical_directory.as_path()) {
+    if canonical_file.parent() != Some(canonical_directory) {
         return Err("hosted Artifact cache file escapes its directory".to_string());
     }
     Ok(canonical_file)
+}
+
+fn resolve_confined_cache_file(directory: &Path, file_name: &str) -> Result<PathBuf, String> {
+    let canonical_directory = fs::canonicalize(directory).map_err(|error| error.to_string())?;
+    resolve_confined_cache_file_in_canonical_dir(&canonical_directory, file_name)
+}
+
+/// Verifies confinement, direct-file type (with `O_NOFOLLOW` on unix), and exact byte size
+/// using file metadata (`fstat`) without reading or allocating file bytes.
+fn verify_confined_cache_file_in_canonical_dir(
+    canonical_directory: &Path,
+    file_name: &str,
+    expected_byte_size: usize,
+) -> Result<(), String> {
+    let path = resolve_confined_cache_file_in_canonical_dir(canonical_directory, file_name)?;
+    #[cfg(unix)]
+    let metadata = {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+            .map_err(|error| error.to_string())?;
+        file.metadata().map_err(|error| error.to_string())?
+    };
+    #[cfg(not(unix))]
+    let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
+    if !metadata.is_file() {
+        return Err("hosted Artifact cache file is not a direct file".to_string());
+    }
+    if metadata.len() != expected_byte_size as u64 {
+        return Err("hosted Artifact cache file integrity mismatch".to_string());
+    }
+    Ok(())
 }
 
 fn read_confined_cache_file(directory: &Path, file_name: &str) -> Result<Vec<u8>, String> {
@@ -960,14 +999,11 @@ fn read_confined_cache_file(directory: &Path, file_name: &str) -> Result<Vec<u8>
             .custom_flags(libc::O_NOFOLLOW)
             .open(path)
             .map_err(|error| error.to_string())?;
-        if !file
-            .metadata()
-            .map_err(|error| error.to_string())?
-            .is_file()
-        {
+        let metadata = file.metadata().map_err(|error| error.to_string())?;
+        if !metadata.is_file() {
             return Err("hosted Artifact cache file is not a direct file".to_string());
         }
-        let mut bytes = Vec::new();
+        let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
         file.read_to_end(&mut bytes)
             .map_err(|error| error.to_string())?;
         Ok(bytes)
@@ -1675,6 +1711,13 @@ fn describe_cache_resource_with_access(
         .iter()
         .map(|file| (file.relative_path.as_str(), file))
         .collect::<HashMap<_, _>>();
+    let canonical_directory = match fs::canonicalize(&directory) {
+        Ok(path) => path,
+        Err(_) => {
+            remove_cache_directory_if_present_within(root, &directory)?;
+            return Ok(None);
+        }
+    };
     let mut declared_paths = HashSet::new();
     let mut resources = Vec::with_capacity(input.files.len());
     for expected in &input.files {
@@ -1690,7 +1733,12 @@ fn describe_cache_resource_with_access(
         };
         if file.digest != expected.digest
             || file.byte_size != expected.byte_size
-            || read_file_bytes(&directory, file).is_err()
+            || verify_confined_cache_file_in_canonical_dir(
+                &canonical_directory,
+                &file.stored_file_name,
+                file.byte_size,
+            )
+            .is_err()
         {
             remove_cache_directory_if_present_within(root, &directory)?;
             return Ok(None);
@@ -1752,7 +1800,7 @@ pub async fn desktop_hosted_artifact_cache_write(
             .map_err(|_| "hosted Artifact cache write lock poisoned".to_string())?;
         let access_order = next_cache_access_order_in_state(&mut order_state, &root)?;
         let protected_locators = inner
-            .lock()
+            .read()
             .map_err(|_| "hosted Artifact registry lock poisoned".to_string())?
             .registrations
             .values()
@@ -1938,67 +1986,101 @@ pub fn desktop_hosted_artifact_get_frame_capability() -> HostedArtifactFrameCapa
     hosted_artifact_frame_capability_for(resolve_current_desktop_browser_platform())
 }
 
+fn verify_persistent_artifact_resources(
+    locator: &StorageLocator,
+    resources: &HashMap<String, HostedArtifactResource>,
+    cache_root: &Path,
+) -> bool {
+    let Ok(directory) = resolve_existing_artifact_directory(cache_root, locator) else {
+        return false;
+    };
+    let Ok(canonical_directory) = fs::canonicalize(&directory) else {
+        return false;
+    };
+    resources.values().all(|resource| {
+        verify_confined_cache_file_in_canonical_dir(
+            &canonical_directory,
+            &resource.stored_file_name,
+            resource.byte_size,
+        )
+        .is_ok()
+    })
+}
+
 #[tauri::command]
-pub fn desktop_hosted_artifact_register(
+pub async fn desktop_hosted_artifact_register(
     app: AppHandle,
     state: State<'_, DesktopHostedArtifactState>,
     input: HostedArtifactRegistrationInput,
-) -> HostedArtifactRegistrationResult {
+) -> Result<HostedArtifactRegistrationResult, String> {
     let Some(transport) = current_hosted_artifact_desktop_transport() else {
         let _ = (state, input);
-        return HostedArtifactRegistrationResult::Unavailable {
+        return Ok(HostedArtifactRegistrationResult::Unavailable {
             code: "hosted_web_profile_isolation_unavailable",
             capability: Some("MULTI_PROFILE"),
-        };
+        });
     };
-    let Ok((token, registration)) = registered_artifact_from_input(input) else {
-        return HostedArtifactRegistrationResult::Unavailable {
-            code: "native_artifact_resource_registration_failed",
-            capability: None,
-        };
-    };
-    let frame_origin = transport.registration_frame_origin(&registration.storage_partition_id);
-    let _write_guard = match state.cache_write_lock.lock() {
-        Ok(guard) => guard,
-        Err(_) => {
+    let cache_root_result = cache_root(&app);
+    let cache_write_lock = Arc::clone(&state.cache_write_lock);
+    let inner_state = Arc::clone(&state.inner);
+    let result = match tauri::async_runtime::spawn_blocking(move || {
+        let Ok((token, registration)) = registered_artifact_from_input(input) else {
             return HostedArtifactRegistrationResult::Unavailable {
                 code: "native_artifact_resource_registration_failed",
                 capability: None,
+            };
+        };
+        let frame_origin = transport.registration_frame_origin(&registration.storage_partition_id);
+        let _write_guard = match cache_write_lock.lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                return HostedArtifactRegistrationResult::Unavailable {
+                    code: "native_artifact_resource_registration_failed",
+                    capability: None,
+                }
+            }
+        };
+        if let RegisteredArtifactStorage::Persistent { locator, resources } = &registration.storage
+        {
+            let Ok(root) = cache_root_result else {
+                return HostedArtifactRegistrationResult::Unavailable {
+                    code: "native_artifact_resource_registration_failed",
+                    capability: None,
+                };
+            };
+            if !verify_persistent_artifact_resources(locator, resources, &root) {
+                return HostedArtifactRegistrationResult::Unavailable {
+                    code: "native_artifact_resource_registration_failed",
+                    capability: None,
+                };
             }
         }
-    };
-    if let RegisteredArtifactStorage::Persistent { resources, .. } = &registration.storage {
-        let Ok(root) = cache_root(&app) else {
-            return HostedArtifactRegistrationResult::Unavailable {
-                code: "native_artifact_resource_registration_failed",
-                capability: None,
-            };
+        let mut inner = match inner_state.write() {
+            Ok(inner) => inner,
+            Err(_) => {
+                return HostedArtifactRegistrationResult::Unavailable {
+                    code: "native_artifact_resource_registration_failed",
+                    capability: None,
+                };
+            }
         };
-        if resources.keys().any(|resource_id| {
-            read_registered_artifact_resource(&registration, &root, resource_id).is_none()
-        }) {
+        if !insert_hosted_artifact_registration(&mut inner, token, registration) {
             return HostedArtifactRegistrationResult::Unavailable {
                 code: "native_artifact_resource_registration_failed",
                 capability: None,
             };
         }
-    }
-    let mut inner = match state.inner.lock() {
-        Ok(inner) => inner,
-        Err(_) => {
-            return HostedArtifactRegistrationResult::Unavailable {
-                code: "native_artifact_resource_registration_failed",
-                capability: None,
-            };
-        }
-    };
-    if !insert_hosted_artifact_registration(&mut inner, token, registration) {
-        return HostedArtifactRegistrationResult::Unavailable {
+        HostedArtifactRegistrationResult::Registered { frame_origin }
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => HostedArtifactRegistrationResult::Unavailable {
             code: "native_artifact_resource_registration_failed",
             capability: None,
-        };
-    }
-    HostedArtifactRegistrationResult::Registered { frame_origin }
+        },
+    };
+    Ok(result)
 }
 
 #[tauri::command]
@@ -2007,7 +2089,7 @@ pub fn desktop_hosted_artifact_unregister(
     token: String,
 ) -> bool {
     let view_ids = {
-        let mut inner = match state.inner.lock() {
+        let mut inner = match state.inner.write() {
             Ok(inner) => inner,
             Err(_) => return false,
         };
@@ -2161,7 +2243,7 @@ fn read_registered_artifact_resource(
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn serve_artifact_protocol_request(
-    inner: &Arc<Mutex<HostedArtifactInner>>,
+    inner: &Arc<RwLock<HostedArtifactInner>>,
     cache_root: &Path,
     token: &str,
     partition_id: &str,
@@ -2177,12 +2259,12 @@ fn serve_artifact_protocol_request(
     if !is_allowed_artifact_protocol_request(&request_url, partition_id) {
         return protocol_response(404, None, None, Vec::new());
     }
-    // Keep the incumbent registration mutex through the byte copy. Native
-    // unregistration and cache eviction can then observe one linear order:
-    // an already-admitted request finishes, or token denial completes before
-    // the physical LRU may regard these bytes as unmounted.
+    // Keep a shared read lock through the byte copy: concurrent protocol reads
+    // and GUI-thread view commands run without blocking each other, while
+    // unregistration takes a write lock so in-flight reads finish before
+    // token denial completes and the physical LRU may regard bytes as unmounted.
     let (content, bytes) = {
-        let registry = match inner.lock() {
+        let registry = match inner.read() {
             Ok(registry) => registry,
             Err(_) => return protocol_response(404, None, None, Vec::new()),
         };
@@ -2553,7 +2635,7 @@ impl WryHostedArtifactView {
         request: &HostedArtifactOpenViewRequest,
         transport: HostedArtifactDesktopTransport,
         partition_id: &str,
-        inner: Arc<Mutex<HostedArtifactInner>>,
+        inner: Arc<RwLock<HostedArtifactInner>>,
         cache_root: PathBuf,
     ) -> Result<Self, String> {
         #[cfg(target_os = "macos")]
@@ -2801,7 +2883,7 @@ pub fn desktop_hosted_artifact_open_view<R: Runtime>(
             };
         };
         let partition_id = {
-            let inner = match state.inner.lock() {
+            let inner = match state.inner.read() {
                 Ok(inner) => inner,
                 Err(_) => {
                     return HostedArtifactViewResult::Unavailable {
@@ -2844,7 +2926,7 @@ pub fn desktop_hosted_artifact_open_view<R: Runtime>(
                 };
             }
         };
-        let mut inner = match state.inner.lock() {
+        let mut inner = match state.inner.write() {
             Ok(inner) => inner,
             Err(_) => {
                 return HostedArtifactViewResult::Unavailable {
@@ -2899,7 +2981,7 @@ pub fn desktop_hosted_artifact_set_bounds(
         // child is reached, allowing a stale bounds update to affect it.
         let applied = state
             .inner
-            .lock()
+            .read()
             .map(|inner| {
                 view_is_active(&inner, &request.view_id, &request.token)
                     && with_native_view(&request.view_id, |view| {
@@ -2941,7 +3023,7 @@ pub fn desktop_hosted_artifact_post_message(
         // observes a retired token must never reach the child view.
         let delivered = state
             .inner
-            .lock()
+            .read()
             .map(|inner| {
                 view_is_active(&inner, &request.view_id, &request.token)
                     && with_native_view(&request.view_id, |view| {
@@ -2982,7 +3064,7 @@ pub fn desktop_hosted_artifact_go_back(
         // Hold the registration lock through the native operation, just as
         // bounds and host-message delivery do. A retired token must not send
         // a Back command to a reused child view.
-        let handled = state.inner.lock().ok().and_then(|inner| {
+        let handled = state.inner.read().ok().and_then(|inner| {
             if !view_is_active(&inner, &request.view_id, &request.token) {
                 return None;
             }
@@ -3019,7 +3101,7 @@ pub fn desktop_hosted_artifact_close_view(
         }
         let removed = state
             .inner
-            .lock()
+            .write()
             .map(|mut inner| {
                 if !view_is_active(&inner, &request.view_id, &request.token) {
                     return false;
@@ -4028,7 +4110,7 @@ mod tests {
             digest,
         ))
         .expect("verified current-load registration should be admitted");
-        let inner = Arc::new(Mutex::new(HostedArtifactInner {
+        let inner = Arc::new(RwLock::new(HostedArtifactInner {
             registrations: HashMap::from([(token.clone(), registration)]),
             views: HashMap::new(),
         }));
@@ -4055,14 +4137,14 @@ mod tests {
         assert!(!root.exists());
 
         let in_flight = inner
-            .lock()
+            .read()
             .expect("registration lock should be available")
             .registrations
             .get(&token)
             .expect("registration should exist")
             .clone();
         retire_hosted_artifact_registration(
-            &mut inner.lock().expect("registration lock should be available"),
+            &mut inner.write().expect("registration lock should be available"),
             &token,
         );
         let retired =
@@ -4217,7 +4299,7 @@ mod tests {
                 path_fallback: None,
             },
         };
-        let inner = Arc::new(Mutex::new(HostedArtifactInner {
+        let inner = Arc::new(RwLock::new(HostedArtifactInner {
             registrations: HashMap::from([(token.clone(), registration)]),
             views: HashMap::new(),
         }));
@@ -4375,7 +4457,7 @@ mod tests {
                 path_fallback: None,
             },
         };
-        let inner = Arc::new(Mutex::new(HostedArtifactInner {
+        let inner = Arc::new(RwLock::new(HostedArtifactInner {
             registrations: HashMap::from([(token.clone(), registration)]),
             views: HashMap::new(),
         }));
@@ -4407,7 +4489,7 @@ mod tests {
         // same cache bytes are no longer addressable after the canonical
         // registration has been removed.
         inner
-            .lock()
+            .write()
             .expect("registration lock should be available")
             .registrations
             .remove(&token);
@@ -4541,7 +4623,7 @@ mod tests {
                 path_fallback: None,
             },
         };
-        let inner = Arc::new(Mutex::new(HostedArtifactInner {
+        let inner = Arc::new(RwLock::new(HostedArtifactInner {
             registrations: HashMap::from([(token.clone(), registration)]),
             views: HashMap::new(),
         }));
@@ -4624,7 +4706,7 @@ mod tests {
                 path_fallback: None,
             },
         };
-        let inner = Arc::new(Mutex::new(HostedArtifactInner {
+        let inner = Arc::new(RwLock::new(HostedArtifactInner {
             registrations: HashMap::from([(token.clone(), registration)]),
             views: HashMap::new(),
         }));
@@ -4671,5 +4753,78 @@ mod tests {
         .unwrap();
         assert_eq!(other, 51);
         assert_eq!(scans, 2, "a different cache root must rescan once");
+    }
+
+    #[test]
+    fn w54d_metadata_verification_checks_confinement_and_size_without_reading_bodies() {
+        let root = tempfile::tempdir().unwrap();
+        let locator = StorageLocator {
+            namespace: CACHE_NAMESPACE.to_string(),
+            account_key_hash: "a".repeat(64),
+            artifact_key_hash: "b".repeat(64),
+        };
+        let directory = prepare_artifact_parent_for_write(root.path(), &locator).unwrap();
+        fs::create_dir_all(&directory).unwrap();
+        let canonical = fs::canonicalize(&directory).unwrap();
+
+        let payload = vec![0x5Au8; 256 * 1024];
+        let digest = format!("sha256:{}", sha256_hex(&payload));
+        let stored_name = file_name_for("bundle.js", &digest);
+        fs::write(directory.join(&stored_name), &payload).unwrap();
+
+        assert!(verify_confined_cache_file_in_canonical_dir(
+            &canonical,
+            &stored_name,
+            payload.len()
+        )
+        .is_ok());
+        // Size mismatch must fail closed.
+        assert!(verify_confined_cache_file_in_canonical_dir(
+            &canonical,
+            &stored_name,
+            payload.len() - 1
+        )
+        .is_err());
+        // Traversal names must fail closed.
+        assert!(
+            verify_confined_cache_file_in_canonical_dir(&canonical, "../escape", 1).is_err()
+        );
+        #[cfg(unix)]
+        {
+            let outside = root.path().join("outside.bin");
+            fs::write(&outside, &payload).unwrap();
+            let link_name = file_name_for("link.js", &digest);
+            std::os::unix::fs::symlink(&outside, directory.join(&link_name)).unwrap();
+            assert!(verify_confined_cache_file_in_canonical_dir(
+                &canonical,
+                &link_name,
+                payload.len()
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn w54d_rwlock_allows_concurrent_protocol_reads_and_view_checks_while_retire_linearizes() {
+        let inner = Arc::new(RwLock::new(HostedArtifactInner::default()));
+        {
+            let mut guard = inner.write().unwrap();
+            guard.views.insert(
+                "v1".to_string(),
+                HostedArtifactView {
+                    token: "hpat_rw".to_string(),
+                },
+            );
+        }
+        // Multiple shared readers (protocol asset reads + GUI view checks) do not block each other.
+        let r1 = inner.read().unwrap();
+        let r2 = inner.try_read().expect("second concurrent reader must not block");
+        assert!(r1.views.contains_key("v1"));
+        assert!(r2.views.contains_key("v1"));
+        // Exclusive writer (unregister/close) cannot proceed while readers hold locks.
+        assert!(inner.try_write().is_err());
+        drop(r1);
+        drop(r2);
+        assert!(inner.try_write().is_ok());
     }
 }

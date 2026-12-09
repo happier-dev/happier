@@ -366,6 +366,15 @@ fn desktop_glass_state_event(label: &str) -> String {
 
 #[cfg(desktop)]
 fn refresh_desktop_glass(window: &WebviewWindow, announce: bool) -> Result<DesktopGlassStateView, String> {
+    refresh_desktop_glass_with_accessibility(window, announce, None)
+}
+
+#[cfg(desktop)]
+fn refresh_desktop_glass_with_accessibility(
+    window: &WebviewWindow,
+    announce: bool,
+    shared_accessibility: Option<&Result<(bool, bool), String>>,
+) -> Result<DesktopGlassStateView, String> {
     let label = window.label().to_string();
     let panel = is_glass_panel_window(&label);
     let state = window.app_handle().state::<DesktopGlassRuntime>();
@@ -373,12 +382,22 @@ fn refresh_desktop_glass(window: &WebviewWindow, announce: bool) -> Result<Deskt
     let inner = &mut *guard;
     let entry = inner.windows.entry(label.clone()).or_default();
     let previous = entry.payload;
-    let accessibility = read_glass_accessibility();
+    let owned_accessibility;
+    let accessibility = match shared_accessibility {
+        Some(cached) => cached,
+        None => {
+            owned_accessibility = read_glass_accessibility();
+            &owned_accessibility
+        }
+    };
     let supported = accessibility.is_ok() && glass_platform_supported(window, panel);
-    let (reduce_transparency, high_contrast) = accessibility.unwrap_or_else(|error| {
-        log::warn!("failed to read desktop glass accessibility: {error}");
-        (previous.reduce_transparency, previous.high_contrast)
-    });
+    let (reduce_transparency, high_contrast) = match accessibility {
+        Ok(flags) => *flags,
+        Err(error) => {
+            log::warn!("failed to read desktop glass accessibility: {error}");
+            (previous.reduce_transparency, previous.high_contrast)
+        }
+    };
     // A floating panel has no inactive appearance; it shows material only while its card fills it.
     let window_active = panel || window.is_focused().unwrap_or(false);
     let shaped = !panel || entry.panel_radius.is_some();
@@ -446,16 +465,87 @@ fn refresh_desktop_glass(window: &WebviewWindow, announce: bool) -> Result<Deskt
     Ok(view)
 }
 
+/// Updates a single non-panel window's `window_active` payload on focus/blur without
+/// re-querying OS accessibility/DWM across all sibling windows. Returns `Some(view)`
+/// only when the entry already existed and its payload changed, or `None` if unchanged.
+/// Returns `Err(())` when the window has not yet been initialized in `inner.windows`.
+#[cfg(desktop)]
+fn update_desktop_glass_focus_entry(
+    inner: &mut DesktopGlassRuntimeInner,
+    label: &str,
+    focused: bool,
+) -> Result<Option<DesktopGlassStateView>, ()> {
+    let Some(entry) = inner.windows.get_mut(label) else {
+        return Err(());
+    };
+    let previous = entry.payload;
+    if previous.window_active == focused {
+        return Ok(None);
+    }
+    entry.payload.window_active = focused;
+    Ok(Some(DesktopGlassStateView {
+        state: entry.payload,
+        settings: None,
+    }))
+}
+
+#[cfg(desktop)]
+fn refresh_desktop_glass_focus(window: &WebviewWindow, focused: bool) {
+    let label = window.label();
+    if is_glass_panel_window(label) {
+        return;
+    }
+    let state = window.app_handle().state::<DesktopGlassRuntime>();
+    let update = {
+        let Ok(mut guard) = state.0.lock() else {
+            return;
+        };
+        update_desktop_glass_focus_entry(&mut guard, label, focused)
+    };
+    match update {
+        Ok(Some(view)) => {
+            let _ = window.emit(&desktop_glass_state_event(label), view);
+        }
+        Ok(None) => {}
+        Err(()) => {
+            if let Err(error) = refresh_desktop_glass(window, false) {
+                log::warn!("failed to refresh desktop glass on focus: {error}");
+            }
+        }
+    }
+}
+
+#[cfg(desktop)]
+fn request_refresh_desktop_glass_focus(window: &WebviewWindow, focused: bool) {
+    let retained = window.clone();
+    let _ = window
+        .app_handle()
+        .run_on_main_thread(move || refresh_desktop_glass_focus(&retained, focused));
+}
+
 /// Re-applies every glass window: the main window and the panels that follow it.
 #[cfg(desktop)]
 fn refresh_all_desktop_glass(app: &tauri::AppHandle, announce_panels: bool) {
-    for (label, window) in app.webview_windows() {
-        if label == MAIN_WINDOW_LABEL || crate::desktop_window::is_app_window(&label)
-            || (is_glass_panel_window(&label) && window.is_visible().unwrap_or(false)) {
-            let announce = announce_panels && is_glass_panel_window(&label);
-            if let Err(error) = refresh_desktop_glass(&window, announce) {
-                log::warn!("failed to refresh desktop glass: {error}");
-            }
+    let windows: Vec<(String, WebviewWindow)> = app
+        .webview_windows()
+        .into_iter()
+        .filter(|(label, window)| {
+            label == MAIN_WINDOW_LABEL
+                || crate::desktop_window::is_app_window(label)
+                || (is_glass_panel_window(label) && window.is_visible().unwrap_or(false))
+        })
+        .collect();
+    if windows.is_empty() {
+        return;
+    }
+    // Query OS accessibility once per broadcast instead of once per open window.
+    let shared_accessibility = read_glass_accessibility();
+    for (label, window) in windows {
+        let announce = announce_panels && is_glass_panel_window(&label);
+        if let Err(error) =
+            refresh_desktop_glass_with_accessibility(&window, announce, Some(&shared_accessibility))
+        {
+            log::warn!("failed to refresh desktop glass: {error}");
         }
     }
 }
@@ -966,7 +1056,10 @@ fn resolve_window_chrome_policy<R: Runtime>(
         .lock()
         .expect("window chrome preference lock poisoned");
     resolve_desktop_window_chrome_runtime_policy(
-        chrome_policy_label(label, crate::app_window::uses_full_chrome(app, label)),
+        chrome_policy_label(
+            label,
+            label == MAIN_WINDOW_LABEL || crate::app_window::uses_full_chrome(app, label),
+        ),
         resolve_current_desktop_window_platform(),
         preferences.use_native_title_bar,
     )
@@ -1088,6 +1181,50 @@ fn apply_desktop_window_chrome_runtime_policy<R: Runtime>(
     Ok(())
 }
 
+/// Reads only the OS window flags actually consumed by window-controls state events
+/// (never `is_minimized`, and skipping `is_maximized` on platforms like macOS whose
+/// chrome policy does not track maximized state).
+#[cfg(desktop)]
+fn read_native_window_controls_state<R: Runtime>(
+    window: &Window<R>,
+    policy: DesktopWindowChromeRuntimePolicy,
+) -> Result<DesktopWindowStatePayload, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let presentation = read_native_window_presentation(window)?;
+        Ok(resolve_desktop_window_state_payload_for_policy(
+            policy,
+            presentation.maximized,
+            presentation.fullscreen,
+        ))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let maximized = if desktop_window_chrome_policy_tracks_maximized_state(policy) {
+            window.is_maximized().map_err(|error| error.to_string())?
+        } else {
+            false
+        };
+        let fullscreen = window.is_fullscreen().map_err(|error| error.to_string())?;
+        Ok(resolve_desktop_window_state_payload_for_policy(
+            policy,
+            maximized,
+            fullscreen,
+        ))
+    }
+}
+
+/// Pure event filter shared by main and secondary windows: `WindowEvent::Moved` never
+/// toggles maximized/fullscreen on its own (dragging out of maximized emits `Resized`),
+/// so drag frames perform zero GUI-thread OS window queries.
+#[cfg(desktop)]
+fn window_event_can_change_window_state(event: &WindowEvent) -> bool {
+    matches!(
+        event,
+        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
+    )
+}
+
 #[cfg(desktop)]
 fn emit_desktop_window_state<R: Runtime>(
     window: &WebviewWindow<R>,
@@ -1098,18 +1235,13 @@ fn emit_desktop_window_state<R: Runtime>(
         return;
     }
 
-    let presentation = match read_native_window_presentation(&window.as_ref().window()) {
-        Ok(presentation) => presentation,
+    let next = match read_native_window_controls_state(&window.as_ref().window(), policy) {
+        Ok(next) => next,
         Err(error) => {
             log::warn!("could not read native window presentation for state event: {error}");
             return;
         }
     };
-    let next = resolve_desktop_window_state_payload_for_policy(
-        policy,
-        presentation.maximized,
-        presentation.fullscreen,
-    );
     let changed = match last_emitted.lock() {
         Ok(mut last) => record_desktop_window_state_change(&mut last, next),
         Err(_) => true,
@@ -1565,18 +1697,20 @@ fn configure_main_window(app: &tauri::AppHandle, window: &WebviewWindow) {
     }
     request_refresh_desktop_glass(app);
     let glass_handle = app.clone();
+    let glass_window = window.clone();
     window.on_window_event(move |event| {
-        if let WindowEvent::Focused(focused) = event {
-            crate::app_window::note_window_focus(&glass_handle, MAIN_WINDOW_LABEL, *focused);
-        }
-        if matches!(event, WindowEvent::Destroyed) {
-            crate::app_window::retire_live_window(&glass_handle, MAIN_WINDOW_LABEL);
-        }
-        if matches!(
-            event,
-            WindowEvent::Focused(_) | WindowEvent::ThemeChanged(_)
-        ) {
-            request_refresh_desktop_glass(&glass_handle);
+        match event {
+            WindowEvent::Focused(focused) => {
+                crate::app_window::note_window_focus(&glass_handle, MAIN_WINDOW_LABEL, *focused);
+                request_refresh_desktop_glass_focus(&glass_window, *focused);
+            }
+            WindowEvent::Destroyed => {
+                crate::app_window::retire_live_window(&glass_handle, MAIN_WINDOW_LABEL);
+            }
+            WindowEvent::ThemeChanged(_) => {
+                request_refresh_desktop_glass(&glass_handle);
+            }
+            _ => {}
         }
     });
     let policy = resolve_window_chrome_policy(window.app_handle(), window.label());
@@ -1591,12 +1725,7 @@ fn configure_main_window(app: &tauri::AppHandle, window: &WebviewWindow) {
 
         let window_for_events = window.clone();
         window.on_window_event(move |event| {
-            if matches!(
-                event,
-                WindowEvent::Moved(_)
-                    | WindowEvent::Resized(_)
-                    | WindowEvent::ScaleFactorChanged { .. }
-            ) {
+            if window_event_can_change_window_state(event) {
                 emit_desktop_window_state(&window_for_events, &last_emitted);
             }
         });
@@ -1635,7 +1764,8 @@ pub(crate) fn configure_app_window(window: &WebviewWindow) {
                     inner.windows.remove(retained.label());
                 }
             }
-            WindowEvent::Focused(_) | WindowEvent::ThemeChanged(_) => request_refresh_desktop_glass(retained.app_handle()),
+            WindowEvent::Focused(focused) => request_refresh_desktop_glass_focus(&retained, *focused),
+            WindowEvent::ThemeChanged(_) => request_refresh_desktop_glass(retained.app_handle()),
             WindowEvent::CloseRequested { api, .. } => {
                 if matches!(resolve_desktop_window_close_strategy(retained.label()), DesktopWindowCloseStrategy::Return) {
                     api.prevent_close();
@@ -1644,7 +1774,7 @@ pub(crate) fn configure_app_window(window: &WebviewWindow) {
                     }
                 }
             }
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => emit_desktop_window_state(&retained, &last_emitted),
+            event if window_event_can_change_window_state(event) => emit_desktop_window_state(&retained, &last_emitted),
             _ => {}
         }
     });
@@ -1665,6 +1795,73 @@ mod tests {
         assert!(record_desktop_window_state_change(&mut last, maximized));
         assert!(!record_desktop_window_state_change(&mut last, maximized));
         assert!(record_desktop_window_state_change(&mut last, normal));
+    }
+
+    #[test]
+    fn w54d_drag_moved_events_trigger_zero_window_state_queries() {
+        let moved_queries = (0..200)
+            .filter(|i| {
+                window_event_can_change_window_state(&WindowEvent::Moved(
+                    tauri::PhysicalPosition::new(*i, *i),
+                ))
+            })
+            .count();
+        assert_eq!(moved_queries, 0);
+        assert!(window_event_can_change_window_state(&WindowEvent::Resized(
+            tauri::PhysicalSize::new(1280, 800),
+        )));
+    }
+
+    #[test]
+    fn w54d_focus_event_updates_only_target_window_without_touching_siblings() {
+        let mut inner = DesktopGlassRuntimeInner {
+            request: DesktopGlassMaterialRequest {
+                enabled: true,
+                blur: DesktopGlassBlur::Regular,
+                theme: None,
+            },
+            settings: None,
+            windows: std::collections::HashMap::new(),
+        };
+        for label in ["main", "app-win-1", "app-win-2", "activity-overlay"] {
+            inner.windows.insert(
+                label.to_string(),
+                DesktopGlassWindow {
+                    panel_radius: None,
+                    panel_frame: None,
+                    applied: None,
+                    payload: DesktopGlassStatePayload {
+                        supported: true,
+                        material_live: true,
+                        reduce_transparency: false,
+                        high_contrast: false,
+                        window_active: label == "main" || label == "activity-overlay",
+                    },
+                },
+            );
+        }
+
+        // Focus switch: main blurs, app-win-1 focuses. Only each target's window_active flips.
+        let main_blur = update_desktop_glass_focus_entry(&mut inner, "main", false)
+            .expect("initialized window should update without full refresh");
+        assert!(main_blur.is_some());
+        assert!(!inner.windows["main"].payload.window_active);
+        assert!(!inner.windows["app-win-2"].payload.window_active);
+        assert!(inner.windows["activity-overlay"].payload.window_active);
+
+        // Duplicate blur is a zero-emit no-op.
+        assert_eq!(
+            update_desktop_glass_focus_entry(&mut inner, "main", false).unwrap(),
+            None
+        );
+
+        let win1_focus = update_desktop_glass_focus_entry(&mut inner, "app-win-1", true)
+            .expect("initialized app window should update without full refresh");
+        assert_eq!(win1_focus.unwrap().state.window_active, true);
+        assert!(inner.windows["app-win-1"].payload.window_active);
+
+        // Uninitialized window returns Err(()) so caller falls back to full refresh_desktop_glass.
+        assert!(update_desktop_glass_focus_entry(&mut inner, "unseen-win", true).is_err());
     }
 
     #[test]

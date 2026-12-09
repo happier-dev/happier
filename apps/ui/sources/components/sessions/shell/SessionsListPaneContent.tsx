@@ -337,7 +337,9 @@ export const SessionsListPaneContent = React.memo((props: SessionsListPaneConten
         <LeavingSessionsProvider enabled={storageKind === 'persisted' && sessionListSurfaceDataActive}>
         <SessionListAttentionInteractionContext.Provider value={attentionInteraction}>
             <SessionsListPaneContentView
-                {...props}
+                fallbackGuidanceVariant={props.fallbackGuidanceVariant}
+                pathname={props.pathname}
+                leading={props.leading}
                 storageKind={storageKind}
                 sessionListPaneState={sessionListSurfaceDataActive
                     ? sessionListPaneState : retainedPaneState?.paneState ?? EMPTY_SESSIONS_LIST_PANE_STATE}

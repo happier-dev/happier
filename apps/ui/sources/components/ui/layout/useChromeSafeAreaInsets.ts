@@ -1,6 +1,5 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
-import { usePresentationWindowDimensions } from '@/utils/platform/responsive';
+import { Dimensions, Platform } from 'react-native';
 import * as safeAreaContext from 'react-native-safe-area-context';
 import type { EdgeInsets } from 'react-native-safe-area-context';
 
@@ -196,8 +195,16 @@ function useWebChromeSafeAreaInsets(): EdgeInsets {
     );
 }
 
+function readCurrentNativeViewportKey(): string {
+    try {
+        const windowSize = Dimensions.get('window');
+        return createViewportKey(windowSize.width, windowSize.height);
+    } catch {
+        return UNKNOWN_VIEWPORT_KEY;
+    }
+}
+
 function useNativeChromeSafeAreaInsets(): EdgeInsets {
-    const dimensions = usePresentationWindowDimensions();
     const insets = safeAreaContext.useSafeAreaInsets();
     const nativeFallback = React.useMemo<EdgeInsets>(() => {
         const moduleShape = safeAreaContext as unknown as {
@@ -232,7 +239,7 @@ function useNativeChromeSafeAreaInsets(): EdgeInsets {
     const resolved = resolveNativeSafeAreaInsets(
         insets,
         nativeFallback,
-        createViewportKey(dimensions.width, dimensions.height),
+        readCurrentNativeViewportKey(),
     );
     return React.useMemo<EdgeInsets>(
         () => (

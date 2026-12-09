@@ -5,7 +5,57 @@ enum HappierCryptoWorkerBase64 {
     guard let value else {
       return nil
     }
+    if isCanonicalBase64(value) {
+      return Data(base64Encoded: value)
+    }
     return Data(base64Encoded: normalize(value))
+  }
+
+  private static func isCanonicalBase64(_ value: String) -> Bool {
+    let utf8 = value.utf8
+    let count = utf8.count
+    if count == 0 {
+      return true
+    }
+    if (count & 3) != 0 {
+      return false
+    }
+    if let result = utf8.withContiguousStorageIfAvailable({ buffer -> Bool in
+      let bodyEnd = count - 2
+      for idx in 0..<bodyEnd {
+        if !isBase64Byte(buffer[idx]) {
+          return false
+        }
+      }
+      let secondLast = buffer[count - 2]
+      let last = buffer[count - 1]
+      if last == 61 {
+        return secondLast == 61 || isBase64Byte(secondLast)
+      }
+      return isBase64Byte(secondLast) && isBase64Byte(last)
+    }) {
+      return result
+    }
+    var idx = 0
+    let bodyEnd = count - 2
+    var secondLast: UInt8 = 0
+    var last: UInt8 = 0
+    for byte in utf8 {
+      if idx < bodyEnd {
+        if !isBase64Byte(byte) {
+          return false
+        }
+      } else if idx == bodyEnd {
+        secondLast = byte
+      } else {
+        last = byte
+      }
+      idx += 1
+    }
+    if last == 61 {
+      return secondLast == 61 || isBase64Byte(secondLast)
+    }
+    return isBase64Byte(secondLast) && isBase64Byte(last)
   }
 
   private static func normalize(_ value: String) -> String {

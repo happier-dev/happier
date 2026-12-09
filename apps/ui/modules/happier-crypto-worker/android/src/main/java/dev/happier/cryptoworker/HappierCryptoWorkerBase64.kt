@@ -6,10 +6,27 @@ internal object HappierCryptoWorkerBase64 {
   fun decode(value: String?): ByteArray? {
     if (value == null) return null
     return try {
-      Base64.decode(normalize(value), Base64.NO_WRAP)
+      val input = if (isCanonicalBase64(value)) value else normalize(value)
+      Base64.decode(input, Base64.NO_WRAP)
     } catch (_: IllegalArgumentException) {
       null
     }
+  }
+
+  private fun isCanonicalBase64(value: String): Boolean {
+    val length = value.length
+    if (length == 0) return true
+    if ((length and 3) != 0) return false
+    val bodyEnd = length - 2
+    for (index in 0 until bodyEnd) {
+      if (!isBase64Char(value[index])) return false
+    }
+    val secondLast = value[length - 2]
+    val last = value[length - 1]
+    if (last == '=') {
+      return secondLast == '=' || isBase64Char(secondLast)
+    }
+    return isBase64Char(secondLast) && isBase64Char(last)
   }
 
   private fun normalize(value: String): String {

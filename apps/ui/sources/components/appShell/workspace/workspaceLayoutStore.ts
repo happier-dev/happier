@@ -141,6 +141,7 @@ export function createWorkspaceLayoutStore() {
     const values = new Map<string, unknown>();
     const loaded = new Set<string>();
     const mirrors = new Map<string, Mirror>();
+    const storedSnapshots = new Map<string, Readonly<{ head: string | undefined; value: unknown }>>();
     let snapshot: Readonly<Record<string, unknown>> | undefined;
     let allLoaded = false;
     const listeners = new Set<() => void>();
@@ -150,6 +151,7 @@ export function createWorkspaceLayoutStore() {
         values.clear();
         loaded.clear();
         mirrors.clear();
+        storedSnapshots.clear();
         snapshot = undefined;
         allLoaded = false;
         for (const listener of listeners) listener();
@@ -162,9 +164,19 @@ export function createWorkspaceLayoutStore() {
     };
     const readStrict = (key: string, admission?: (value: unknown) => unknown): unknown => {
         try {
-            // Admission inspects the stored layout itself, never this realm's cached copy.
+            // Admission inspects the stored layout itself, never this realm's cached copy;
+            // reuse the last loaded snapshot while the persisted head revision is unchanged.
             if (admission) {
-                const { value } = load(getPersistenceStorage(), key);
+                const storage = getPersistenceStorage();
+                const head = storage.getString(HEAD + key);
+                const cached = storedSnapshots.get(key);
+                let value: unknown;
+                if (cached && cached.head === head) {
+                    value = cached.value;
+                } else {
+                    value = load(storage, key).value;
+                    storedSnapshots.set(key, { head, value });
+                }
                 return value === undefined ? undefined : admission(value);
             }
             if (!loaded.has(key)) {
@@ -280,6 +292,7 @@ export function createWorkspaceLayoutStore() {
             for (const entry of stored) storage.delete(entry);
         } catch (error) { throw new UiStatePersistenceError(error); }
         mirrors.delete(key);
+        storedSnapshots.delete(key);
         values.delete(key);
         publish(key);
     };

@@ -2,6 +2,52 @@ import { t } from '@/text';
 
 const DAY_MS = 86_400_000;
 
+let cachedClockTimeFormatter: Intl.DateTimeFormat | null | undefined;
+let cachedDayFormatterShort: Intl.DateTimeFormat | null | undefined;
+let cachedDayFormatterWithYear: Intl.DateTimeFormat | null | undefined;
+
+function getClockTimeFormatter(): Intl.DateTimeFormat | null {
+    if (cachedClockTimeFormatter !== undefined) return cachedClockTimeFormatter;
+    try {
+        cachedClockTimeFormatter = new Intl.DateTimeFormat(undefined, {
+            hour: '2-digit',
+            minute: '2-digit',
+            hourCycle: 'h23',
+        });
+    } catch {
+        cachedClockTimeFormatter = null;
+    }
+    return cachedClockTimeFormatter;
+}
+
+function getDayFormatter(includeYear: boolean): Intl.DateTimeFormat | null {
+    if (includeYear) {
+        if (cachedDayFormatterWithYear !== undefined) return cachedDayFormatterWithYear;
+        try {
+            cachedDayFormatterWithYear = new Intl.DateTimeFormat(undefined, {
+                weekday: 'short',
+                day: 'numeric',
+                month: 'short',
+                year: 'numeric',
+            });
+        } catch {
+            cachedDayFormatterWithYear = null;
+        }
+        return cachedDayFormatterWithYear;
+    }
+    if (cachedDayFormatterShort !== undefined) return cachedDayFormatterShort;
+    try {
+        cachedDayFormatterShort = new Intl.DateTimeFormat(undefined, {
+            weekday: 'short',
+            day: 'numeric',
+            month: 'short',
+        });
+    } catch {
+        cachedDayFormatterShort = null;
+    }
+    return cachedDayFormatterShort;
+}
+
 function resolveDayStartMs(atMs: number): number {
     const date = new Date(atMs);
     date.setHours(0, 0, 0, 0);
@@ -10,6 +56,8 @@ function resolveDayStartMs(atMs: number): number {
 
 /** "10:18" in the reader's locale: the turn stamp, the "Back to" target. */
 export function formatTranscriptNavigationClockTime(atMs: number): string {
+    const formatter = getClockTimeFormatter();
+    if (formatter) return formatter.format(atMs);
     return new Date(atMs).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 }
 
@@ -24,12 +72,16 @@ export function formatTranscriptNavigationDay(dayStartMs: number, nowMs: number)
         : dayStartMs === todayStartMs - DAY_MS
             ? t('sessionHistory.yesterday')
             : null;
-    const date = new Date(dayStartMs).toLocaleDateString(undefined, {
-        weekday: 'short',
-        day: 'numeric',
-        month: 'short',
-        year: todayStartMs - dayStartMs > 300 * DAY_MS ? 'numeric' : undefined,
-    });
+    const includeYear = todayStartMs - dayStartMs > 300 * DAY_MS;
+    const formatter = getDayFormatter(includeYear);
+    const date = formatter
+        ? formatter.format(dayStartMs)
+        : new Date(dayStartMs).toLocaleDateString(undefined, {
+            weekday: 'short',
+            day: 'numeric',
+            month: 'short',
+            year: includeYear ? 'numeric' : undefined,
+        });
     return { name, date };
 }
 
