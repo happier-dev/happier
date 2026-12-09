@@ -128,9 +128,13 @@ export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
   finalAssistantMessageId?: string;
   usage?: SessionInputUsageV1;
 }>> {
-  const readCommittedTurnText = params.turn?.status === 'completed'
-    && typeof params.turn.transcriptAnchors?.finalAssistantMessageSeq !== 'number';
-  let afterSeq = Math.max(0, Math.trunc(params.materializedSeq) - 1,
+  const finalAssistantSeq = params.turn?.transcriptAnchors?.finalAssistantMessageSeq;
+  const readCommittedTurnText = params.turn?.status === 'completed' && typeof finalAssistantSeq !== 'number';
+  // The host can materialize a steer receipt after its incumbent turn closes.
+  const firstSeq = typeof finalAssistantSeq === 'number'
+    ? Math.min(Math.trunc(params.materializedSeq), finalAssistantSeq)
+    : Math.trunc(params.materializedSeq);
+  let afterSeq = Math.max(0, firstSeq - 1,
     readCommittedTurnText ? 0 : params.precedingTurnEndSeq ?? 0);
   let currentUserSeq = Math.max(0, Math.trunc(params.materializedSeq));
   let observedAgentProgress = false;
@@ -171,7 +175,7 @@ export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
     }
 
     for (const row of orderedRows) {
-      if (row.seq <= currentUserSeq) {
+      if (row.seq <= currentUserSeq && row.seq !== finalAssistantSeq) {
         continue;
       }
       if (params.resultMessageId && row.id !== params.resultMessageId) continue;
@@ -209,7 +213,7 @@ export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
       const committedTurnText = readCommittedTurnText && (meta?.runtimeEventKind === 'transcript-message-committed'
         || segment?.segmentKind === 'assistant' && segment.segmentState === 'complete');
       if (decoded?.semanticRole === 'assistant' && (params.resultMessageId || decoded.sidechainId === undefined) && decoded.text
-        && (!params.turn || row.seq === params.turn.transcriptAnchors?.finalAssistantMessageSeq || committedTurnText)) {
+        && (!params.turn || row.seq === finalAssistantSeq || committedTurnText)) {
         finalAssistantText = decoded.text;
         finalAssistantMessageId = row.id || undefined;
         if (params.turn || params.resultMessageId) sawCompletion = true;
