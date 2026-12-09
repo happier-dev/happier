@@ -35,6 +35,15 @@ export function registerAcpClientHandlers(params: Readonly<{
     const writeTextFile = params.handlers.writeTextFile;
     params.app.onRequest(methods.client.fs.writeTextFile, (context) => writeTextFile(context.params));
   }
+  const terminal = params.handlers.terminal;
+  if (terminal) {
+    params.app
+      .onRequest(methods.client.terminal.create, ({ params, signal }) => terminal.create(params, signal))
+      .onRequest(methods.client.terminal.output, ({ params }) => terminal.output(params))
+      .onRequest(methods.client.terminal.waitForExit, ({ params }) => terminal.waitForExit(params))
+      .onRequest(methods.client.terminal.kill, ({ params }) => terminal.kill(params))
+      .onRequest(methods.client.terminal.release, ({ params }) => terminal.release(params));
+  }
   if (params.handlers.createElicitation) {
     const createElicitation = params.handlers.createElicitation;
     params.app.onRequest(methods.client.elicitation.create, (context) => (

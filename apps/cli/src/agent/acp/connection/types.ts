@@ -1,23 +1,39 @@
-import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
-import type { AgentAcpTerminalEvidence } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   RequestError,
   type AgentApp,
   type ClientApp,
   type CreateElicitationRequest,
   type CreateElicitationResponse,
+  type CreateTerminalRequest,
+  type CreateTerminalResponse,
+  type KillTerminalRequest,
+  type KillTerminalResponse,
   type ParamsParser,
   type ReadTextFileRequest,
   type ReadTextFileResponse,
   type RequestPermissionRequest,
   type RequestPermissionResponse,
+  type ReleaseTerminalRequest,
+  type ReleaseTerminalResponse,
   type SessionNotification,
   type Stream,
+  type TerminalOutputRequest,
+  type TerminalOutputResponse,
+  type WaitForTerminalExitRequest,
+  type WaitForTerminalExitResponse,
   type WriteTextFileRequest,
   type WriteTextFileResponse,
 } from '@agentclientprotocol/sdk';
 
 export type AcpClientTransport = Stream | AgentApp;
+
+export type AcpClientTerminalHandlers = Readonly<{
+  create(params: CreateTerminalRequest, signal: AbortSignal): Promise<CreateTerminalResponse>;
+  output(params: TerminalOutputRequest): TerminalOutputResponse;
+  waitForExit(params: WaitForTerminalExitRequest): Promise<WaitForTerminalExitResponse>;
+  kill(params: KillTerminalRequest): Promise<KillTerminalResponse>;
+  release(params: ReleaseTerminalRequest): Promise<ReleaseTerminalResponse>;
+}>;
 
 export type AcpClientConnectionHandlers = Readonly<{
   requestPermission: (
@@ -30,6 +46,7 @@ export type AcpClientConnectionHandlers = Readonly<{
   writeTextFile?: (
     params: WriteTextFileRequest,
   ) => WriteTextFileResponse | Promise<WriteTextFileResponse>;
+  terminal?: AcpClientTerminalHandlers;
   createElicitation?: (
     params: CreateElicitationRequest,
     context?: Readonly<{ signal: AbortSignal }>,

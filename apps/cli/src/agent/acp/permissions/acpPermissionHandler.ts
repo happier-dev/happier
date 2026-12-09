@@ -38,7 +38,7 @@ export type AcpPermissionCallContext = Readonly<{
     readContext: () => import('@/mcp/runtime/resolveMcpToolIdentity').McpToolPolicyContext | null;
     selectedTool?: import('@/mcp/runtime/resolveMcpToolIdentity').SelectedMcpToolPolicyInput;
   }>;
-  origin?: 'host_acp_fs_write' | 'host_occurrence_question';
+  origin?: 'host_acp_fs_write' | 'host_acp_terminal' | 'host_occurrence_question';
   /** Request lifetime is independent of the causal turn's permission authority. */
   lifetime?: 'turn' | 'occurrence';
   /** Authenticated Home requester for a person-initiated MCP App tool call. */

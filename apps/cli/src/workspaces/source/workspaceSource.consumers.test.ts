@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, relative, resolve, sep } from 'node:path';
+import { join, posix, relative, resolve, sep } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -29,6 +29,11 @@ import { replaceUnboundWorkspaceSource, runWithWorkspaceSource, type WorkspaceCh
 import { listDirectoryEntries } from '@/rpc/handlers/fileSystem/directoryListing/listDirectoryEntries';
 import { run as runDifftastic } from '@/integrations/difftastic/index';
 import { executeWorkspaceShell, WORKSPACE_SHELL_OUTPUT_TAIL_BYTES } from './executeWorkspaceShell';
+import { createAcpClientFsMethods } from '@/agent/acp/fs/acpClientFsMethods';
+import { agent, methods, RequestError } from '@agentclientprotocol/sdk';
+import { createAcpClientConnection } from '@/agent/acp/connection/createAcpClientConnection';
+import { createAcpWorkspaceTerminal } from '@/agent/acp/connection/acpWorkspaceTerminal';
+import { bindHostedSessionId, readHostedSessionScope, runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 /** Guard: a consumer reached outside a captured source must fail, never read this Machine's disk. */
 const unboundSource = new Proxy({ kind: 'target', id: 'unbound' } as WorkspaceSource, {
@@ -42,17 +47,20 @@ const unboundSource = new Proxy({ kind: 'target', id: 'unbound' } as WorkspaceSo
  * way a Session's execution target does. Every operation is confined to the
  * target root with the target's own link facts through the path policy owner.
  */
-function createFakeTargetSource(visibleRoot: string, backingRoot: string) {
+function createFakeTargetSource(visibleRoot: string, backingRoot: string, platform = process.platform) {
   const calls: string[] = [];
   const disposed: string[] = [];
+  const visiblePath = platform === 'win32' ? { join, relative, sep } : posix;
   const toBacking = (path: string) => {
-    const rest = relative(visibleRoot, path);
-    if (rest === '..' || rest.startsWith(`..${sep}`)) throw Object.assign(new Error('outside target'), { code: 'EACCES' });
+    const rest = visiblePath.relative(visibleRoot, path);
+    if (rest === '..' || rest.startsWith(`..${visiblePath.sep}`)) throw Object.assign(new Error('outside target'), { code: 'EACCES' });
     return join(backingRoot, rest);
   };
   const fromBacking = (path: string) => {
     const rest = relative(backingRoot, path);
-    return rest === '..' || rest.startsWith(`..${sep}`) ? resolve('/__outside_target__', path) : join(visibleRoot, rest);
+    return rest === '..' || rest.startsWith(`..${sep}`)
+      ? visiblePath.join('/__outside_target__', path)
+      : visiblePath.join(visibleRoot, ...rest.split(sep));
   };
   const facts = {
     realpath: async (path: string) => fromBacking(await fs.realpath(toBacking(path))),
@@ -62,16 +70,21 @@ function createFakeTargetSource(visibleRoot: string, backingRoot: string) {
     },
   };
   const confined = async (path: string) => {
-    const result = await confineWorkspaceTargetPath({ targetPath: path, rootPath: visibleRoot, facts, platform: process.platform });
+    const result = await confineWorkspaceTargetPath({ targetPath: path, rootPath: visibleRoot, facts, platform });
     if (!result.valid) throw Object.assign(new Error(result.error), { code: 'access_denied' });
     return toBacking(result.resolvedPath);
   };
-  const fakeChild = (stdout: string, exitCode = 0): WorkspaceChildProcess => {
+  const fakeChild = (stdout: string, exitCode = 0, keepRunning = false): WorkspaceChildProcess => {
     const child = new EventEmitter() as unknown as WorkspaceChildProcess & EventEmitter;
     const out = new PassThrough();
     const err = new PassThrough();
-    Object.assign(child, { stdin: new PassThrough(), stdout: out, stderr: err, terminateTree: async () => undefined });
-    setImmediate(() => { out.end(stdout); err.end(); setImmediate(() => child.emit('close', exitCode, null)); });
+    const finish = (code: number | null, signal: NodeJS.Signals | null) => {
+      out.end(stdout);
+      err.end();
+      setImmediate(() => child.emit('close', code, signal));
+    };
+    Object.assign(child, { stdin: new PassThrough(), stdout: out, stderr: err, terminateTree: async () => finish(null, 'SIGTERM') });
+    if (!keepRunning) setImmediate(() => finish(exitCode, null));
     return child;
   };
   const source: WorkspaceSource = {
@@ -84,6 +97,7 @@ function createFakeTargetSource(visibleRoot: string, backingRoot: string) {
     realpath: async path => facts.realpath(path),
     readlink: async path => facts.readlink(path),
     readFile: async path => { calls.push('readFile'); return await fs.readFile(await confined(path)); },
+    hashFile: async path => createHash('sha256').update(await fs.readFile(await confined(path))).digest('hex'),
     open: async path => { calls.push('open'); return await fs.open(await confined(path), 'r'); },
     writeFile: async (path, bytes) => { await fs.writeFile(await confined(path), bytes); },
     mkdir: async (path, options) => { calls.push('mkdir'); await fs.mkdir(await confined(path), options); },
@@ -103,6 +117,8 @@ function createFakeTargetSource(visibleRoot: string, backingRoot: string) {
     resolveExecutable: async command => `/target/bin/${command}`,
     spawn: request => {
       calls.push(`spawn:${request.command}:${request.cwd}`);
+      if (request.command === 'fixture-terminal') return fakeChild('target-output-éB', 7);
+      if (request.command === 'fixture-blocked') return fakeChild('', 0, true);
       if (request.command === '/target/bin/bash') {
         return fakeChild('b'.repeat(WORKSPACE_SHELL_OUTPUT_TAIL_BYTES) + 'target-workspace-tail', 7);
       }
@@ -178,6 +194,113 @@ describe('workspace source consumers', () => {
       action(input, () => executeFilesystemMutationAction({ ...deps, actionId, input }));
     return { call, write, mutate, action, dispose: () => filesystem.dispose() };
   }
+
+  it('serves ACP text operations from the captured Session workspace after leaving its scope', async () => {
+    const root = process.platform === 'win32' ? '/session-workspace' : visibleRoot;
+    const { source } = createFakeTargetSource(root, backingRoot, 'linux');
+    let approveWrite = false;
+    let updateDuringApproval = false;
+    const requesters: Array<string | undefined> = [];
+    const fsMethods = runInHostedSessionScope({ environment: {} }, () => {
+      bindHostedSessionId('workspace-session');
+      return runWithWorkspaceSource(source, () => createAcpClientFsMethods({
+        cwd: root,
+        permissionHandler: {
+          async handleToolCall() {
+            requesters.push(readHostedSessionScope()?.sessionId);
+            if (updateDuringApproval) await fs.writeFile(join(backingRoot, 'same.txt'), 'CONCURRENT');
+            return { decision: approveWrite ? 'approved' : 'denied' };
+          },
+        },
+      }));
+    });
+    const read = { sessionId: 'session', path: 'same.txt' };
+    const write = { ...read, content: 'UPDATED' };
+    await expect(fsMethods.readTextFile(read)).resolves.toEqual({ content: 'TARGET' });
+    await expect(runInHostedSessionScope({ environment: {} }, () => {
+      bindHostedSessionId('transport-session');
+      return fsMethods.writeTextFile(write);
+    })).rejects.toMatchObject({ code: 403 });
+    await expect(fs.readFile(join(backingRoot, 'same.txt'), 'utf8')).resolves.toBe('TARGET');
+    approveWrite = true;
+    await fsMethods.writeTextFile(write);
+    await expect(fs.readFile(join(backingRoot, 'same.txt'), 'utf8')).resolves.toBe('UPDATED');
+    updateDuringApproval = true;
+    await expect(fsMethods.writeTextFile(write)).rejects.toMatchObject({ data: { errno: 'hash_mismatch' } });
+    await expect(fs.readFile(join(backingRoot, 'same.txt'), 'utf8')).resolves.toBe('CONCURRENT');
+    await expect(fs.readFile(join(visibleRoot, 'same.txt'), 'utf8')).resolves.toBe('LOCAL');
+    expect(new Set(requesters)).toEqual(new Set(['workspace-session']));
+  });
+
+  it('serves approved ACP terminal traffic through the holder and stops it with the Session', async () => {
+    const root = process.platform === 'win32' ? '/session-workspace' : visibleRoot;
+    const { source, calls } = createFakeTargetSource(root, backingRoot, 'linux');
+    let approve = false;
+    const requesters: Array<string | undefined> = [];
+    const terminal = runInHostedSessionScope({ environment: {} }, () => {
+      bindHostedSessionId('workspace-session');
+      return createAcpWorkspaceTerminal({
+        source, rootPath: root,
+        permissionHandler: {
+          async handleToolCall(_id, _name, input) {
+            expect(input).not.toHaveProperty('env');
+            requesters.push(readHostedSessionScope()?.sessionId);
+            return { decision: approve ? 'approved' : 'denied' };
+          },
+        },
+        async beforeRequest(sessionId) { if (sessionId !== 'provider-session') throw RequestError.invalidParams(); },
+        onCleanupFailure(error) { throw error; },
+      });
+    });
+    const acpAgent = agent({ name: 'workspace-terminal-fixture' })
+      .onRequest('test/terminal', () => ({}), async ({ client }) => {
+        const request = {
+          sessionId: 'provider-session', command: 'fixture-terminal', outputByteLimit: 2,
+          env: [{ name: 'TERM', value: 'dumb' }],
+        };
+        const created = await client.request(methods.client.terminal.create, request);
+        if (!created || typeof created !== 'object' || !('terminalId' in created) || typeof created.terminalId !== 'string') {
+          throw new Error('ACP terminal creation returned no terminal ID');
+        }
+        const { terminalId } = created;
+        const target = { sessionId: request.sessionId, terminalId };
+        const status = await client.request(methods.client.terminal.waitForExit, target);
+        const output = await client.request(methods.client.terminal.output, target);
+        await expect(client.request(methods.client.terminal.output, { ...target, sessionId: 'other' })).rejects.toThrow();
+        await client.request(methods.client.terminal.release, target);
+        await expect(client.request(methods.client.terminal.output, target)).rejects.toThrow();
+        return { status, output };
+      })
+      .onRequest('test/blocked', () => ({}), async ({ client }) => client.request(methods.client.terminal.create, {
+        sessionId: 'provider-session', command: 'fixture-blocked',
+      }))
+      .onRequest('test/wait-blocked', (value) => value as { terminalId: string }, async ({ client, params }) => (
+        client.request(methods.client.terminal.waitForExit, { sessionId: 'provider-session', terminalId: params.terminalId })
+      ));
+    const connection = createAcpClientConnection({
+      name: 'workspace-terminal-test', transport: acpAgent,
+      handlers: { terminal: terminal.handlers, sessionUpdate() {}, requestPermission: () => ({ outcome: { outcome: 'cancelled' } }) },
+    });
+    try {
+      await expect(connection.peer.requestExtension('test/terminal', {})).rejects.toMatchObject({ code: 403 });
+      expect(calls).not.toContain(`spawn:fixture-terminal:${root}`);
+      approve = true;
+      await expect(connection.peer.requestExtension('test/terminal', {})).resolves.toEqual({
+        status: { exitCode: 7, signal: null },
+        output: { output: 'B', truncated: true, exitStatus: { exitCode: 7, signal: null } },
+      });
+      expect(calls).toContain(`spawn:fixture-terminal:${root}`);
+      const blocked = await connection.peer.requestExtension('test/blocked', {});
+      const exit = connection.peer.requestExtension('test/wait-blocked', blocked);
+      await terminal.stopWhile(async () => {});
+      await expect(exit).resolves.toEqual({ exitCode: null, signal: 'SIGTERM' });
+      expect(new Set(requesters)).toEqual(new Set(['workspace-session']));
+    } finally {
+      connection.close();
+      await connection.closed;
+      await terminal.dispose();
+    }
+  });
 
   it('searches, previews, replaces and restores the explicitly addressed managed filesystem at the same controller path', async () => {
     await fs.writeFile(join(visibleRoot, 'target-only.txt'), 'LOCAL');

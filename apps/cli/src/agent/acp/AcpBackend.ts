@@ -48,6 +48,8 @@ import {
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { AGENT_STARTUP_FAILURE_PREVIEWS } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { randomUUID } from 'node:crypto';
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
+import { createAcpWorkspaceTerminal } from './connection/acpWorkspaceTerminal';
 import { createWriteStream } from 'node:fs';
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { dirname, join, resolve } from 'node:path';
@@ -496,6 +498,7 @@ export class AcpBackend implements CatalogAcpBackend {
   private readonly summarizeStderrForLogs = createAcpStderrLogSummarizer();
   private readonly sessionUpdateShapeLogger = createEventShapeLoggerForLog({ logger, scope: 'acp-backend' });
   private connection: AcpClientConnection | null = null;
+  private workspaceTerminal: ReturnType<typeof createAcpWorkspaceTerminal> | undefined;
   private closeNetworkTransport: (() => void) | null = null;
   private acpSessionId: string | null = null;
   private acceptsImageInput = false;
@@ -1383,44 +1386,60 @@ export class AcpBackend implements CatalogAcpBackend {
     };
 
     const fsEnabled = this.options.fsEnabled ?? isAcpFsEnabled();
+    const beforeWorkspaceRequest = async (sessionId: string) => {
+      if (sessionId !== this.acpSessionId) throw new Error('ACP workspace session mismatch');
+      await this.providerTurns?.catchUp();
+      if (this.options.providerTurnSource) {
+        const generation = this.turnGeneration;
+        const assertCurrent = () => {
+          if (sessionId !== this.acpSessionId || this.disposed || this.providerCancellation
+            || generation !== this.turnGeneration || !this.waitingForResponse || this.isCurrentTurnGenerationClosed()) {
+            throw new Error('ACP workspace request has no active provider turn');
+          }
+        };
+        assertCurrent();
+        return { assertCurrent, ...(this.requiresExplicitApprovalForUnattributedWork()
+          ? { requireExplicitApproval: true as const } : {}) };
+      }
+      return undefined;
+    };
     if (fsEnabled) {
       Object.assign(
         clientHandlers,
         createAcpClientFsMethods({
           cwd: this.options.cwd,
           permissionHandler: this.options.permissionHandler,
-          beforeRequest: async sessionId => {
-            if (sessionId !== this.acpSessionId) throw new Error("ACP filesystem session mismatch");
-            await this.providerTurns?.catchUp();
-            if (this.options.providerTurnSource) {
-              const generation = this.turnGeneration;
-              const assertCurrent = () => {
-                if (sessionId !== this.acpSessionId || this.disposed || this.providerCancellation
-                  || generation !== this.turnGeneration || !this.waitingForResponse || this.isCurrentTurnGenerationClosed()) {
-                  throw new Error('ACP filesystem request has no active provider turn');
-                }
-              };
-              assertCurrent();
-              return { assertCurrent, ...(this.requiresExplicitApprovalForUnattributedWork()
-                ? { requireExplicitApproval: true as const } : {}) };
-            }
-            return undefined;
-          },
+          beforeRequest: beforeWorkspaceRequest,
         })
       );
     }
 
+    const workspaceSource = currentWorkspaceSource();
+    const workspaceTerminal = workspaceSource.kind === 'target' && workspaceSource.rootPath && this.options.permissionHandler
+      ? createAcpWorkspaceTerminal({
+          source: workspaceSource, rootPath: workspaceSource.rootPath, permissionHandler: this.options.permissionHandler,
+          beforeRequest: beforeWorkspaceRequest,
+          onCleanupFailure: error => logger.warnLocalFile('[AcpBackend] Failed to stop workspace terminal', error),
+        })
+      : undefined;
+    this.workspaceTerminal = workspaceTerminal;
     this.connection = createAcpClientConnection({
       name: 'happier-cli',
       isAuthenticationSetupFailure: this.options.isAuthenticationSetupFailure,
       ...(this.options.projectTerminalEvidence ? { projectTerminalEvidence: this.options.projectTerminalEvidence } : {}),
       transport: stream,
-      handlers: clientHandlers,
+      handlers: workspaceTerminal ? { ...clientHandlers, terminal: workspaceTerminal.handlers } : clientHandlers,
       ...(this.options.extensions ? { extensions: this.options.extensions } : {}),
       createExtensionContext: (method, signal, requestId) => {
         return this.options.createExtensionContext?.(method, signal, requestId) ?? { method, signal };
       },
     });
+    if (workspaceTerminal) {
+      void this.connection.closed.then(async () => {
+        if (this.workspaceTerminal === workspaceTerminal) this.workspaceTerminal = undefined;
+        await workspaceTerminal.dispose();
+      });
+    }
     if (waitForHolderOutput) {
       void this.connection.closed.then(async () => {
         await Promise.allSettled(pendingHolderDispatch);
@@ -1444,6 +1463,7 @@ export class AcpBackend implements CatalogAcpBackend {
       clientName: 'happier-cli',
       clientVersion: packageJson.version,
       fsEnabled,
+      terminalEnabled: workspaceTerminal !== undefined,
       elicitationEnabled: typeof this.options.permissionHandler?.handleElicitation === 'function',
       ...(typeof this.options.parameterizedModelPicker === 'boolean'
         ? { parameterizedModelPicker: this.options.parameterizedModelPicker }
@@ -3875,6 +3895,14 @@ export class AcpBackend implements CatalogAcpBackend {
 
   /** Serialize whole-session cancellation for provider continuations; ordinary prompt cancellation retains its existing settlement path. */
   async cancel(sessionId: SessionId): Promise<void> {
+    if (this.acpSessionId === sessionId && this.workspaceTerminal) {
+      await this.workspaceTerminal.stopWhile(() => this.cancelAcpSession(sessionId));
+    } else {
+      await this.cancelAcpSession(sessionId);
+    }
+  }
+
+  private async cancelAcpSession(sessionId: SessionId): Promise<void> {
     if (this.acpSessionId === sessionId) {
       if (this.providerCancellation) { await this.providerCancellation; return; }
       if (this.providerTurns?.isOpen()) {

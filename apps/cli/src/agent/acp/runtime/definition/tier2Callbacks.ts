@@ -384,7 +384,7 @@ export function composeAcpTier2PermissionHandler(params: Readonly<{
       return null;
     },
     getImmediateDecision(toolCallId, toolName, input, context) {
-      if (context?.origin === 'host_acp_fs_write') {
+      if (context?.origin === 'host_acp_fs_write' || context?.origin === 'host_acp_terminal') {
         return fallbackHandler?.getImmediateDecision?.(toolCallId, toolName, input, context) ?? null;
       }
       const decision = evaluateDecision(toolCallId, toolName, input);
@@ -398,12 +398,12 @@ export function composeAcpTier2PermissionHandler(params: Readonly<{
       return fallbackHandler?.getImmediateDecision?.(toolCallId, toolName, input, context) ?? null;
     },
     async handleToolCall(toolCallId, toolName, input, context) {
-      if (context?.origin === 'host_acp_fs_write') {
+      if (context?.origin === 'host_acp_fs_write' || context?.origin === 'host_acp_terminal') {
         return fallbackHandler
           ? await fallbackHandler.handleToolCall(toolCallId, toolName, input, context)
           : {
               decision: 'denied',
-              rationale: 'host ACP filesystem writes require a fallback permission handler',
+              rationale: 'Host-mediated ACP tools require a Session permission handler',
             };
       }
       try {

@@ -1,12 +1,12 @@
-import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { bindToHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { randomUUID } from 'node:crypto';
-import { promises as fs } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, posix, resolve } from 'node:path';
 
-import type { InitializeRequest } from '@agentclientprotocol/sdk';
+import { RequestError, type InitializeRequest, type ReadTextFileRequest, type WriteTextFileRequest } from '@agentclientprotocol/sdk';
 
-import { authorizeFilesystemPath } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
+import { authorizeFilesystemPath, resolveFilesystemTargetPath } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 
 import type { AcpPermissionHandler } from '../permissions/acpPermissionHandler';
 import type { AcpClientConnectionHandlers } from '../connection/types';
@@ -34,6 +34,7 @@ export function buildInitializeRequest(params: {
   clientName: string;
   clientVersion: string;
   fsEnabled?: boolean;
+  terminalEnabled?: boolean;
   elicitationEnabled?: boolean;
   parameterizedModelPicker?: boolean;
 }): InitializeRequest {
@@ -45,6 +46,7 @@ export function buildInitializeRequest(params: {
         readTextFile: fsEnabled,
         writeTextFile: fsEnabled,
       },
+      ...(params.terminalEnabled ? { terminal: true } : {}),
       ...(params.elicitationEnabled ? { elicitation: { form: {} } } : {}),
       ...(typeof params.parameterizedModelPicker === 'boolean'
         ? { _meta: { parameterizedModelPicker: params.parameterizedModelPicker } }
@@ -57,14 +59,35 @@ export function buildInitializeRequest(params: {
   };
 }
 
-/** Apply workspace and permission policy to client filesystem calls, rechecking captured turn authority after I/O. */
+/**
+ * ACP has no permission-denied code; implementation-specific codes must sit outside the
+ * JSON-RPC/ACP reserved ranges, so a denied write uses this one with a readable message.
+ */
+const ACP_FS_WRITE_DENIED_ERROR_CODE = 403;
+
+function toAcpFsError(error: unknown, path: string): unknown {
+  if (error instanceof RequestError) return error;
+  const errno = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (errno === 'ENOENT') return RequestError.resourceNotFound(path);
+  const message = error instanceof Error ? error.message : String(error);
+  return RequestError.internalError({ path, ...(errno ? { errno } : {}) }, message);
+}
+
+/**
+ * Serve ACP filesystem calls through the admitted Session source, including when a
+ * transport invokes a handler outside the registering scope. The Session permission
+ * owner still decides writes. Failures carry the path and cause in the JSON-RPC message.
+ */
 export function createAcpClientFsMethods(params: {
   cwd: string;
   permissionHandler?: AcpPermissionHandler;
   beforeRequest?: (sessionId: string) => Promise<void | Readonly<{ assertCurrent(): void; requireExplicitApproval?: true }>>;
-}): Pick<AcpClientConnectionHandlers, 'readTextFile' | 'writeTextFile'> {
-  const rootResolved = resolve(params.cwd);
-  const rootRealPromise = fs.realpath(rootResolved).catch(() => rootResolved);
+}): Required<Pick<AcpClientConnectionHandlers, 'readTextFile' | 'writeTextFile'>> {
+  const source = currentWorkspaceSource();
+  const target = source.kind === 'target';
+  const parentDirectory = target ? posix.dirname : dirname;
+  const rootResolved = target ? source.rootPath ?? params.cwd : resolve(params.cwd);
+  const rootRealPromise = target ? Promise.resolve(rootResolved) : source.realpath(rootResolved).catch(() => rootResolved);
 
   const isWithinAnyRoot = (roots: string[], target: string): boolean => {
     for (const root of roots) {
@@ -77,6 +100,11 @@ export function createAcpClientFsMethods(params: {
     targetPath: string,
     opts: { kind: 'read' | 'write' },
   ): Promise<string> => {
+    if (target) {
+      const resolved = resolveFilesystemTargetPath({ targetPath, defaultDirectory: rootResolved, platform: 'linux' });
+      if (!resolved.valid) throw RequestError.invalidParams({ path: targetPath }, resolved.error);
+      return resolved.resolvedPath;
+    }
     const authorization = authorizeFilesystemPath({
       targetPath,
       defaultDirectory: rootResolved,
@@ -94,7 +122,7 @@ export function createAcpClientFsMethods(params: {
     const resolveExistingAncestorRealPath = async (startPath: string): Promise<string> => {
       let candidate = startPath;
       while (true) {
-        const candidateReal = await fs.realpath(candidate).catch((error) => {
+        const candidateReal = await source.realpath(candidate).catch((error) => {
           const errno = (error as NodeJS.ErrnoException | undefined)?.code;
           if (errno === 'ENOENT') return null;
           throw new Error(`Permission denied for ${opts.kind}TextFile (cannot resolve path)`);
@@ -109,7 +137,7 @@ export function createAcpClientFsMethods(params: {
     };
 
     if (opts.kind === 'read') {
-      const targetReal = await fs.realpath(targetResolved).catch((error) => {
+      const targetReal = await source.realpath(targetResolved).catch((error) => {
         const errno = (error as NodeJS.ErrnoException | undefined)?.code;
         if (errno === 'ENOENT') return null;
         throw new Error(`Permission denied for ${opts.kind}TextFile (cannot resolve path)`);
@@ -122,7 +150,7 @@ export function createAcpClientFsMethods(params: {
       return targetResolved;
     }
 
-    const targetReal = await fs.realpath(targetResolved).catch((error) => {
+    const targetReal = await source.realpath(targetResolved).catch((error) => {
       const errno = (error as NodeJS.ErrnoException | undefined)?.code;
       if (errno === 'ENOENT') return null;
       throw new Error(`Permission denied for ${opts.kind}TextFile (cannot resolve path)`);
@@ -138,12 +166,15 @@ export function createAcpClientFsMethods(params: {
     return targetResolved;
   };
 
-  const readTextFile: NonNullable<AcpClientConnectionHandlers['readTextFile']> = async (req) => {
+  const readTextFile = bindToHostedSessionScope(async (req: ReadTextFileRequest) => {
     const owner = await params.beforeRequest?.(req.sessionId);
     const targetPath = await assertWithinCwd(req.path, { kind: 'read' });
     owner?.assertCurrent();
-    const full = await fs.readFile(targetPath, 'utf8');
+    const bytes = await source.readFile(targetPath).catch((error: unknown) => {
+      throw target ? toAcpFsError(error, targetPath) : error;
+    });
     owner?.assertCurrent();
+    const full = bytes.toString('utf8');
     const line = typeof req.line === 'number' ? req.line : null;
     const limit = typeof req.limit === 'number' ? req.limit : null;
 
@@ -158,9 +189,9 @@ export function createAcpClientFsMethods(params: {
     // Preserve behavior similar to "read lines": remove trailing empty line if caused by final newline.
     if (slice.length > 0 && slice[slice.length - 1] === '') slice.pop();
     return { content: slice.join('\n') };
-  };
+  });
 
-  const writeTextFile: NonNullable<AcpClientConnectionHandlers['writeTextFile']> = async (req) => {
+  const writeTextFile = bindToHostedSessionScope(async (req: WriteTextFileRequest) => {
     const owner = await params.beforeRequest?.(req.sessionId);
     const targetPath = await assertWithinCwd(req.path, { kind: 'write' });
     owner?.assertCurrent();
@@ -177,12 +208,26 @@ export function createAcpClientFsMethods(params: {
     };
     const isApproved = (decision: string): boolean => (
       decision === 'approved'
-      || (!owner?.requireExplicitApproval
-        && (decision === 'approved_for_session' || decision === 'approved_execpolicy_amendment'))
+      || (!owner?.requireExplicitApproval && (decision === 'approved_for_session' || decision === 'approved_execpolicy_amendment'))
     );
+    const denied = (): Error => target ? new RequestError(
+      ACP_FS_WRITE_DENIED_ERROR_CODE,
+      `Permission denied: writing ${targetPath} was not approved`,
+      { path: targetPath, toolCallId },
+    ) : new Error(`Permission denied for writeTextFile (${toolCallId})`);
+    const rethrowAsAcpFsError = (error: unknown): never => {
+      throw target ? toAcpFsError(error, targetPath) : error;
+    };
 
-    if (owner?.requireExplicitApproval && !params.permissionHandler) {
-      throw new Error(`Permission denied for writeTextFile (${toolCallId})`);
+    if ((target || owner?.requireExplicitApproval) && !params.permissionHandler) throw denied();
+    let expectation: string | null | undefined;
+    if (target) {
+      if (!source.hashFile) throw RequestError.internalError({ path: targetPath, errno: 'workspace_source_operation_unavailable' });
+      expectation = await source.hashFile(targetPath).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw toAcpFsError(error, targetPath);
+      });
+      owner?.assertCurrent();
     }
     if (params.permissionHandler) {
       const result = await params.permissionHandler.handleToolCall(
@@ -191,13 +236,11 @@ export function createAcpClientFsMethods(params: {
         permissionInput,
         permissionContext,
       );
-      if (!isApproved(result.decision)) {
-        throw new Error(`Permission denied for writeTextFile (${toolCallId})`);
-      }
+      if (!isApproved(result.decision)) throw denied();
     }
 
     owner?.assertCurrent();
-    await fs.mkdir(dirname(targetPath), { recursive: true });
+    await source.mkdir(parentDirectory(targetPath), { recursive: true }).catch(rethrowAsAcpFsError);
     owner?.assertCurrent();
     const finalDecision = params.permissionHandler?.getImmediateDecision?.(
       toolCallId,
@@ -205,14 +248,18 @@ export function createAcpClientFsMethods(params: {
       permissionInput,
       permissionContext,
     );
-    if (finalDecision && !isApproved(finalDecision.decision)) {
-      throw new Error(`Permission denied for writeTextFile (${toolCallId})`);
-    }
-    await assertWithinCwd(targetPath, { kind: 'write' });
+    if (finalDecision && !isApproved(finalDecision.decision)) throw denied();
+    if (!target) await assertWithinCwd(targetPath, { kind: 'write' });
     owner?.assertCurrent();
-    await fs.writeFile(targetPath, req.content, 'utf8');
+    const bytes = Buffer.from(req.content, 'utf8');
+    if (expectation !== undefined) {
+      const result = await source.replaceFile({ destPath: targetPath, expectation, source: { kind: 'bytes', bytes } });
+      if (!result.success) throw RequestError.internalError({ path: targetPath, errno: result.errorCode }, result.error);
+    } else {
+      await source.writeFile(targetPath, bytes).catch(rethrowAsAcpFsError);
+    }
     return {};
-  };
+  });
 
   return { readTextFile, writeTextFile };
 }

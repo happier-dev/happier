@@ -13,6 +13,8 @@ import { accountSettingsParse } from '@happier-dev/protocol';
 import { clearActiveAccountSettingsSnapshot, commitActivePromptLibraryCatalog, getActiveAccountSettingsSnapshotLifetimeToken,
   setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
+import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 
 const envScope = createEnvKeyScope(['HAPPIER_ACP_FS']);
 
@@ -51,6 +53,12 @@ describe('AcpBackend ACP FS capability experiment', () => {
     const req = buildInitializeRequest({ clientName: 'test', clientVersion: '0.0.0' });
     expect(req.clientCapabilities?.fs?.readTextFile).toBe(true);
     expect(req.clientCapabilities?.fs?.writeTextFile).toBe(true);
+  });
+
+  it('advertises ACP terminals only when the connection can serve them', () => {
+    const client = { clientName: 'test', clientVersion: '0.0.0' };
+    expect(buildInitializeRequest(client).clientCapabilities?.terminal).toBeUndefined();
+    expect(buildInitializeRequest({ ...client, terminalEnabled: true }).clientCapabilities?.terminal).toBe(true);
   });
 
   it('lets runtime definitions disable ACP fs per backend without mutating global env', () => {
@@ -133,12 +141,6 @@ describe('AcpBackend ACP FS capability experiment', () => {
       const mkdirReleased = new Promise<void>((resolve) => {
         releaseMkdir = resolve;
       });
-      vi.spyOn(fsPromises, 'mkdir').mockImplementation(async () => {
-        observeMkdir();
-        await mkdirReleased;
-        return undefined;
-      });
-
       const targetPath = join(workspace, 'mode-transition-must-not-exist.txt');
       const { session } = createPermissionSession();
       const permissionHandler = new ProviderEnforcedPermissionHandler(
@@ -146,10 +148,15 @@ describe('AcpBackend ACP FS capability experiment', () => {
         { logPrefix: '[AcpFsModeTransitionTest]' },
       );
       permissionHandler.setPermissionMode('yolo');
-      const clientFs = createAcpClientFsMethods({
-        cwd: workspace,
-        permissionHandler,
-      });
+      const source = {
+        ...localWorkspaceSource,
+        async mkdir(...args: Parameters<typeof localWorkspaceSource.mkdir>) {
+          observeMkdir();
+          await mkdirReleased;
+          await localWorkspaceSource.mkdir(...args);
+        },
+      };
+      const clientFs = await runWithWorkspaceSource(source, async () => createAcpClientFsMethods({ cwd: workspace, permissionHandler }));
 
       const write = clientFs.writeTextFile!({
         sessionId: 's',

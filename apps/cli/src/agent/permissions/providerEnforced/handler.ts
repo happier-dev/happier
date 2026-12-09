@@ -281,7 +281,7 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
       return denyWithReasonCode('session_title_updates_disabled');
     }
     if (
-      context?.origin === 'host_acp_fs_write'
+      (context?.origin === 'host_acp_fs_write' || context?.origin === 'host_acp_terminal')
       && deniesHostMediatedFsWrites(permissionMode)
     ) {
       return denyWithReasonCode('permission_exceeds_ceiling');
