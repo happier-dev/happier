@@ -326,14 +326,8 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           reviewers: [{ kind: 'engine', engineId: importInput.engineId }], cwd: importInput.cwd, permissionMode: 'read_only',
         }) : data as ReviewStartInput;
         let reviewEngineInventory: unknown = inv.reviewEngineAdmission?.inventory;
-        let importedEngine: ReturnType<typeof selectReviewEngineItemV1>;
-        if (importInput) {
-          reviewEngineInventory = await deps.reviewEnginesList?.({ sessionId: null, includeDisabled: true,
-            machineId: opts?.targetMachineId ?? undefined, engineIds: [importInput.engineId], includeNarrationCapabilities: false }, ctx);
-          importedEngine = selectReviewEngineItemV1(importInput.engineId, undefined, readReviewNarratorOptions(reviewEngineInventory), []);
-          if (importedEngine?.capabilities.savedReviewImport !== true) {
-            return { ok: false, errorCode: 'review_import_unsupported', error: 'review_import_unsupported' };
-          }
+        if (importInput && !inv.reviewEngineAdmission) {
+          return { ok: false, errorCode: 'review_import_unsupported', error: 'review_import_unsupported' };
         }
         const requestedBy = deriveActionRequestActorV1(ctx, actionId);
         // Workflow reviewers execute detached, but the admitted Session still owns the reviewed changes.
@@ -657,7 +651,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const explicitProfileOptions = readReviewNarratorOptions({ items: readRecord(reviewEngineInventory).selectionItems });
         const selectedReviewEngineItems = inv.reviewEngineAdmission?.selectedItems
           ?? new Map(admittedEngineSelections.map(({ reviewerId, selection, engineInput }) => [reviewerId,
-            importedEngine ?? selectReviewEngineItemV1(selection.engineId, engineInput.profileId, narratorOptions, explicitProfileOptions)] as const));
+            selectReviewEngineItemV1(selection.engineId, engineInput.profileId, narratorOptions, explicitProfileOptions)] as const));
         const narrationRequested = reviewInput.outputs?.includes('walkthrough') === true;
         const narrationPolicy = resolveReviewNarratorPolicy({
           selectedEngineIds: engineSelections.map(entry => entry.reviewerId),

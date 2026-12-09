@@ -22,6 +22,22 @@ it('refuses a saved Review import before starting a Run if the selected reviewer
   expect(launch).not.toHaveBeenCalled();
 });
 
+it('preserves the selected reviewer refusal before creating a saved Review round', async () => {
+  const records = createInMemoryReviewRecordPortV1();
+  const executor = createActionExecutor({
+    reviewRecords: () => records,
+    executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'review-machine' }),
+    reviewEnginesList: async () => ({ items: [{ value: 'deepsec', label: 'DeepSec', disabled: true,
+      unavailableCode: 'plugin_disabled', capabilities: { structuredNarration: false, savedReviewImport: true } }] }),
+    executionRunStart: async () => { throw new Error('Unavailable reviewers cannot start a Run'); },
+  });
+  const result = await executor.execute(REVIEW_IMPORT_ACTION_ID_V1, { engineId: 'deepsec', document: '{"findings":[]}' }, {
+    surface: 'cli', authority: 'present_user', executionRunTargetMachineId: 'review-machine',
+  });
+  expect(result).toMatchObject({ ok: false, errorCode: 'plugin_disabled' });
+  expect(records.readTransportCounts()).toMatchObject({ creates: 0 });
+});
+
 it('opens an ordinary requester-owned Review round for the imported result', async () => {
   const records = createInMemoryReviewRecordPortV1();
   const document = '{"findings":[],"private_marker":"An unpublished repository review"}';

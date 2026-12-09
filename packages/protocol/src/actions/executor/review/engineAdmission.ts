@@ -1,4 +1,5 @@
-import { REVIEW_START_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
+import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
+import type { AdmittedActionInputById } from '../../actionSpecs.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 import { resolveSessionIdFromInput } from '../sessionScope.js';
 import { normalizeExecutionBackendOptionValue } from '../executionRuns.js';
@@ -60,13 +61,30 @@ export async function readReviewStartEngineInventoryV1(deps: ActionExecutorDeps,
 export async function prepareReviewEngineAdmissionV1(actionId: ActionId, input: unknown,
   deps: ActionExecutorDeps, context: ActionExecutorContext): Promise<Readonly<{ ok: true; admission: ReviewEngineAdmissionV1 }>
     | Readonly<{ ok: false; result: ActionExecuteResult }> | undefined> {
-  if (actionId !== REVIEW_START_ACTION_ID_V1 || !deps.reviewEnginesList) return undefined;
+  if (actionId !== REVIEW_START_ACTION_ID_V1 && actionId !== REVIEW_IMPORT_ACTION_ID_V1) return undefined;
+  const machineId = context.externalActionTarget?.kind === 'machine'
+    ? context.externalActionTarget.machineId : context.executionRunTargetMachineId;
+  if (actionId === REVIEW_IMPORT_ACTION_ID_V1) {
+    const { engineId } = input as AdmittedActionInputById[typeof REVIEW_IMPORT_ACTION_ID_V1];
+    const inventory = await deps.reviewEnginesList?.({
+      sessionId: null, includeDisabled: true, machineId: machineId ?? undefined,
+      engineIds: [engineId], includeNarrationCapabilities: false,
+    }, context);
+    const item = selectReviewEngineItemV1(engineId, undefined, readReviewNarratorOptions(inventory), []);
+    if (item?.capabilities.savedReviewImport !== true || item.disabled === true) {
+      const errorCode = item?.disabled === true
+        ? item.unavailableCode ?? 'review_engine_unavailable'
+        : 'review_import_unsupported';
+      return { ok: false, result: { ok: false, errorCode, error: errorCode } };
+    }
+    return { ok: true, admission: { inventory, costConsentRequired: false,
+      selectedItems: new Map([[reviewReviewerIdForSelectionV1(0), item]]) } };
+  }
+  if (!deps.reviewEnginesList) return undefined;
   const review = input as ReviewStartInput;
   // Composition starts its native reviewers as ordinary Review Actions. Each leaf
   // admits its selected profile before that paid effect, rather than asking twice.
   if (requiresReviewWorkflowCompositionV1(review) || !review.reviewers.some(selection => selection.kind === 'engine')) return undefined;
-  const machineId = context.externalActionTarget?.kind === 'machine'
-    ? context.externalActionTarget.machineId : context.executionRunTargetMachineId;
   const read = await readReviewStartEngineInventoryV1(deps, review, context, machineId);
   if (!read.ok) return read;
   const inventory = read.inventory;
