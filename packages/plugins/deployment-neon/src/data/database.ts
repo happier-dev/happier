@@ -11,6 +11,23 @@ import { openNeonReadOnlyTransport } from './transport.js';
 const unsupported = (): DatabaseFailureV1 => ({ ok: false, status: 'unavailable', code: 'database_operation_unavailable',
   reason: 'The selected Neon transport supports read-only operations' });
 
+const HEX_BYTES: readonly string[] = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, '0'));
+type BufferStaticLike = Readonly<{ from(buffer: ArrayBufferLike, byteOffset: number, byteLength: number): Readonly<{ toString(encoding: 'hex'): string }> }>;
+
+function encodeByteaHex(bytes: Uint8Array): string {
+  if (bytes.byteLength === 0) return '\\x';
+  const bufferCtor = (globalThis as Readonly<{ Buffer?: BufferStaticLike }>).Buffer;
+  if (bufferCtor) {
+    return `\\x${bufferCtor.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('hex')}`;
+  }
+  const parts = new Array<string>(bytes.byteLength + 1);
+  parts[0] = '\\x';
+  for (let i = 0; i < bytes.byteLength; i += 1) {
+    parts[i + 1] = HEX_BYTES[bytes[i]!]!;
+  }
+  return parts.join('');
+}
+
 function descriptor(target: DatabaseDescriptorV1['target'], placement: DatabaseDescriptorV1['placement']): DatabaseDescriptorV1 {
   return { target, placement, label: 'database' in target ? target.database : 'Neon', engine: 'postgresql', origin: { label: 'Neon' },
     capabilities: [
@@ -26,20 +43,28 @@ function descriptor(target: DatabaseDescriptorV1['target'], placement: DatabaseD
 /** Validate the external driver's native frame; PostgreSQL types are decoded only by the shared dialect. */
 function nativeResult(value: Record<string, unknown>): PostgresqlNativeResult {
   const invalid = (): never => { throw new PluginError({ code: 'provider_response_invalid' }); };
-  const fields = Array.isArray(value.fields) ? value.fields.map(value => {
-    const field = record(value);
+  if (!Array.isArray(value.fields) || !Array.isArray(value.rows)) return invalid();
+  const fieldCount = value.fields.length;
+  const fields: Array<{ name: string; dataTypeID: number }> = new Array(fieldCount);
+  for (let i = 0; i < fieldCount; i += 1) {
+    const field = record(value.fields[i]);
     if (typeof field.name !== 'string' || typeof field.dataTypeID !== 'number'
       || !Number.isSafeInteger(field.dataTypeID) || field.dataTypeID < 0) return invalid();
-    return { name: field.name, dataTypeID: field.dataTypeID };
-  }) : invalid();
-  const rows = Array.isArray(value.rows) ? value.rows.map(value => {
-    if (!Array.isArray(value) || value.length !== fields.length) return invalid();
-    return value.map(cell => typeof cell === 'string' || cell === null ? cell : invalid());
-  }) : invalid();
+    fields[i] = { name: field.name, dataTypeID: field.dataTypeID };
+  }
+  const rawRows = value.rows;
+  for (let r = 0; r < rawRows.length; r += 1) {
+    const row = rawRows[r];
+    if (!Array.isArray(row) || row.length !== fieldCount) return invalid();
+    for (let c = 0; c < fieldCount; c += 1) {
+      const cell = row[c];
+      if (typeof cell !== 'string' && cell !== null) return invalid();
+    }
+  }
   if (typeof value.command !== 'string' || value.rowCount !== null
     && (typeof value.rowCount !== 'number' || !Number.isSafeInteger(value.rowCount) || value.rowCount < 0)
-    || value.command === 'SELECT' && value.rowCount !== rows.length) return invalid();
-  return { fields, rows, command: value.command, rowCount: value.rowCount };
+    || value.command === 'SELECT' && value.rowCount !== rawRows.length) return invalid();
+  return { fields, rows: rawRows as Array<Array<string | null>>, command: value.command, rowCount: value.rowCount };
 }
 
 export const neonDatabaseRuntime: DeploymentTargetDatabaseRuntimeV1 = {
@@ -77,7 +102,7 @@ export const neonDatabaseRuntime: DeploymentTargetDatabaseRuntimeV1 = {
       if (!selected.ok) throw new PostgresqlOperationError(selected);
       const response = await selected.execute({ sql: statement.text,
         parameters: statement.values.map(value => value instanceof Uint8Array
-          ? `\\x${Array.from(value, byte => byte.toString(16).padStart(2, '0')).join('')}` : value) }, signal);
+          ? encodeByteaHex(value) : value) }, signal);
       if (!response.ok) throw new PostgresqlOperationError(response);
       return nativeResult(response.native);
     };

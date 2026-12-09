@@ -34,6 +34,7 @@ const DEFAULT_CPU = 4;
 const DEFAULT_MEMORY_BYTES = 8 * GIB;
 const defaults = { scopes: ['machine'], surfaces: ['cli', 'plugin'], hostAccess: [processAccess, networkAccess] } as const;
 const origin = 'http://localhost:7777';
+const UTF8_ENCODER = new TextEncoder();
 
 function errorCode(error: unknown) {
   if (error !== null && typeof error === 'object' && 'code' in error
@@ -44,13 +45,16 @@ function errorCode(error: unknown) {
 }
 
 async function runtime(context: PluginInvocationContext) {
+  const modulesPromise = Promise.all([
+    import('./machine/nativeClient.js'),
+    import('./machine/provider.js'),
+  ]);
+  modulesPromise.catch(() => {});
   const status = await readManagedDependencyExecutable(context.services.managedServices.dependencies, LUME_DEPENDENCY_ID, context.signal);
   if (status.state !== 'ready') {
     throw Object.assign(new Error('Declared native Lume executable unavailable'), { code: 'provider_unavailable', notInstalled: status.state === 'missing' });
   }
-  const [{ createLumeNativeClient }, { createLumeProvider }] = await Promise.all([
-    import('./machine/nativeClient.js'), import('./machine/provider.js'),
-  ]);
+  const [{ createLumeNativeClient }, { createLumeProvider }] = await modulesPromise;
   const native = createLumeNativeClient({ baseUrl: origin, command: { exec: context.services.exec, executable: status.executable }, fetch: async (rawUrl, init) => {
     const method = init?.method ?? 'GET';
     if (!(['GET', 'POST', 'PATCH', 'DELETE'] as readonly string[]).includes(method)) {
@@ -61,7 +65,7 @@ async function runtime(context: PluginInvocationContext) {
     if (url.origin !== origin && (url.origin !== 'https://ghcr.io' || method !== 'GET')) throw new Error('Undeclared Lume origin');
     const response = await context.services.http.request({ url: requestedUrl, method: method as HttpMethod,
       headers: Object.fromEntries(new Headers(init?.headers ?? { 'content-type': 'application/json' }).entries()), redirect: 'error',
-      ...(init?.body === undefined ? {} : { body: new TextEncoder().encode(String(init.body)) }),
+      ...(init?.body === undefined ? {} : { body: UTF8_ENCODER.encode(String(init.body)) }),
     }, { signal: init?.signal ?? context.signal });
     if (response.finalUrl !== requestedUrl) throw new Error('Native Lume origin changed');
     return new Response(new Uint8Array(response.body), { status: response.status, headers: response.headers });
@@ -185,8 +189,11 @@ export const LUME_PLUGIN = definePlugin({
       inputSchema: LUME_ROLE_SCHEMAS.checkInput, resultSchema: MachineProvisionerCheckResultV1Schema,
       async run(_input, context) {
         try {
-          await context.services.exec.systemTools.resolve({ toolId: 'ssh-keyscan', purpose: 'Observe the native SSH host key', signal: context.signal });
-          return machineCheckPresentation(await (await runtime(context)).provider.check());
+          const keyscanPromise = context.services.exec.systemTools.resolve({ toolId: 'ssh-keyscan', purpose: 'Observe the native SSH host key', signal: context.signal });
+          const runtimePromise = runtime(context);
+          runtimePromise.catch(() => {});
+          await keyscanPromise;
+          return machineCheckPresentation(await (await runtimePromise).provider.check());
         } catch (error) {
           // A missing `lume` is its own state, so its card can say how to get it; the server's own refusals stay typed below.
           const notInstalled = error !== null && typeof error === 'object' && 'notInstalled' in error && error.notInstalled === true;
@@ -274,8 +281,10 @@ export const LUME_PLUGIN = definePlugin({
       confirmation: { title: 'Prepare this Lume guest for Happier?', body: 'This installs the controller-held public SSH key in the exact managed guest.', confirmLabel: 'Prepare guest' },
       inputSchema: LUME_ROLE_SCHEMAS.bootstrapInput, resultSchema: MachineProvisionerBootstrapCarrierV1Schema,
       async run(input, context) {
-        const current = await runtime(context);
-        const { resolveLumeBootstrap } = await import('./machine/bootstrap.js');
+        const [current, { resolveLumeBootstrap }] = await Promise.all([
+          runtime(context),
+          import('./machine/bootstrap.js'),
+        ]);
         return resolveLumeBootstrap({ native: current.native,
           credentials: context.services.machineProvisioners,
           exec: context.services.exec, resource: input.resource, credentialRef: input.credentialRef,

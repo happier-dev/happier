@@ -50,6 +50,11 @@ const RegistryDiskSchema = z.object({ annotations: z.object({
 const LumePrivateConnectionSchema = z.object({ ipAddress: z.optional(z.nullable(z.string())), sshAvailable: z.optional(z.nullable(z.boolean())) });
 // Settings includes private registry configuration. Project only this native fact.
 const LumeCacheSettingsSchema = z.object({ cachingEnabled: z.boolean() });
+const LumeCatalogRepositorySchema = z.enum(['macos', 'macos-tahoe-cua']);
+
+function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
 
 export function createLumeNativeClient(options: { baseUrl: string; fetch?: typeof fetch;
   command: Readonly<{ exec: Pick<ExecService, 'run'>; executable: ManagedExecutableRef }>;
@@ -181,7 +186,7 @@ export function createLumeNativeClient(options: { baseUrl: string; fetch?: typeo
     // 2026-10-08. No user credential, refresh token, blob download or catalog
     // cache: the registry is the native authority for full tagged references.
     async catalog(repository: 'macos' | 'macos-tahoe-cua', signal?: AbortSignal): Promise<LumeNativeCatalog> {
-      const selected = z.enum(['macos', 'macos-tahoe-cua']).parse(repository);
+      const selected = LumeCatalogRepositorySchema.parse(repository);
       const name = `trycua/${selected}`;
       const registry = 'https://ghcr.io';
       const path = `/v2/${name}/tags/list`;
@@ -292,8 +297,10 @@ export function createLumeNativeClient(options: { baseUrl: string; fetch?: typeo
       });
       if (!(response instanceof Response)) return mutationFailure(resource, response);
       try {
-        const result = z.object({ source: z.literal(source.vmName), destination: z.literal(resource.vmName) }).safeParse(await response.json());
-        if (result.success) return { kind: 'clone-accepted', resource };
+        const body: unknown = await response.json();
+        if (isPlainRecord(body) && body.source === source.vmName && body.destination === resource.vmName) {
+          return { kind: 'clone-accepted', resource };
+        }
       } catch { /* A lost clone response leaves the retained destination uncertain. */ }
       return { kind: 'unknown', resource, reason: 'response' };
     },
@@ -305,8 +312,10 @@ export function createLumeNativeClient(options: { baseUrl: string; fetch?: typeo
         // Lume 0.6.1 VMError.notFound includes the exact requested name.
         // Invalid storage, authorization and failed/in-flight pulls are not absence.
         try {
-          const missing = z.object({ message: z.literal(`Virtual machine not found: ${resource.vmName}`) }).safeParse(await response.json());
-          if (missing.success) return { kind: 'absent', resource };
+          const body: unknown = await response.json();
+          if (isPlainRecord(body) && body.message === `Virtual machine not found: ${resource.vmName}`) {
+            return { kind: 'absent', resource };
+          }
         } catch { /* An unreadable native error remains uncertain. */ }
         return { kind: 'unknown', resource, reason: 'http', httpStatus: 400, nativeCause: { httpStatusClass: '4xx' } };
       }
@@ -377,19 +386,20 @@ export function createLumeNativeClient(options: { baseUrl: string; fetch?: typeo
       try {
         const body: unknown = await response.json();
         const details = LumeNativeDetailsSchema.safeParse(body);
-        const connection = LumePrivateConnectionSchema.safeParse(body);
-        if (details.success && details.data.name === resource.vmName && details.data.locationName === resource.storage
-          && connection.success) {
+        if (details.success && details.data.name === resource.vmName && details.data.locationName === resource.storage) {
           if (details.data.status === 'provisioning') return { kind: 'pending' as const, resource };
           if (details.data.status !== 'running') {
             const inventory = details.data.status === 'stopped' && isLumeMacos(details.data.os) ? await client.inventory(signal) : undefined;
             return { kind: 'unavailable' as const, resource,
               nativeCause: inventory?.kind === 'inventory' ? inventory.macosStartRefusal?.nativeCause : undefined };
           }
-          // VMDetails' optional DHCP/SSH facts can lag the accepted native run.
-          // The host readiness owner waits; malformed or mismatched facts do not.
-          if (!connection.data.ipAddress || connection.data.sshAvailable !== true) return { kind: 'pending' as const, resource };
-          return { kind: 'connection' as const, resource, address: connection.data.ipAddress, guestOs: details.data.os };
+          const connection = LumePrivateConnectionSchema.safeParse(body);
+          if (connection.success) {
+            // VMDetails' optional DHCP/SSH facts can lag the accepted native run.
+            // The host readiness owner waits; malformed or mismatched facts do not.
+            if (!connection.data.ipAddress || connection.data.sshAvailable !== true) return { kind: 'pending' as const, resource };
+            return { kind: 'connection' as const, resource, address: connection.data.ipAddress, guestOs: details.data.os };
+          }
         }
       } catch { /* Invalid private connection facts never escape. */ }
       return { kind: 'unknown' as const, resource, reason: 'response' as const };

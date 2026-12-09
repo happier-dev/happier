@@ -8,6 +8,8 @@ import type { ConnectionResource, ConnectionResult, Correlation, CreateBranchInp
 export const origin = 'https://console.neon.tech';
 export const api = `${origin}/api/v2`;
 export const purpose = 'deploy-manage';
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_DECODER = new TextDecoder();
 export type Context = Readonly<{ signal: AbortSignal; services: Readonly<{ http: HttpService; secrets?: SecretsService }> }>;
 function secrets(context: Context) {
   if (!context.services.secrets) throw new PluginError({ code: 'secret_save_client_required' });
@@ -63,7 +65,7 @@ export async function request(context: Context, path: string, method: HttpMethod
   try {
     response = await context.services.http.request({ url: `${api}${path}`, method, redirect: 'error',
       credentialBinding: { kind: 'connectedAccountPurpose', purpose, origin, method, headerNames: ['authorization'] },
-      ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: new TextEncoder().encode(JSON.stringify(body)) }) },
+      ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: UTF8_ENCODER.encode(JSON.stringify(body)) }) },
     { signal: context.signal });
   } catch (error) {
     if (isDeploymentCredentialRefusalV1(error)) throw error;
@@ -81,7 +83,7 @@ export async function request(context: Context, path: string, method: HttpMethod
       : method !== 'GET' && response.status >= 500 && response.status !== 503 ? 'outcome_unknown' : 'provider_request_failed',
     details: { httpStatus: response.status }, failureCause: projectActionFailureCauseV1({ response: { status: response.status } }, 'deployment.neon.provider') });
   if (!response.body.byteLength && method === 'DELETE') return {};
-  try { return record(JSON.parse(new TextDecoder().decode(response.body))); }
+  try { return record(JSON.parse(UTF8_DECODER.decode(response.body))); }
   catch { throw new PluginError({ code: method === 'GET' ? 'provider_response_invalid' : 'outcome_unknown' }); }
 }
 function projectIdentity(item: RecordValue, organizationId: string) {
@@ -197,12 +199,19 @@ function annotation(input: Input, correlation: Correlation) {
     'happier.scm.deployment': correlation.repository.deployment, 'happier.scm.repository': correlation.repository.repository,
     'happier.pullRequest': correlation.pullRequestId };
 }
-function matches(value: unknown, id: string, expected: Readonly<Record<string, string>>) {
+function matchesEntries(value: unknown, id: string, entries: ReadonlyArray<readonly [string, string]>) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const item = value as RecordValue;
   if (!item.object || typeof item.object !== 'object' || record(item.object).id !== id || !item.value || typeof item.value !== 'object') return false;
   const values = record(item.value);
-  return Object.entries(expected).every(([key, value]) => values[key] === value);
+  for (let i = 0; i < entries.length; i += 1) {
+    const [key, expectedValue] = entries[i]!;
+    if (values[key] !== expectedValue) return false;
+  }
+  return true;
+}
+function matches(value: unknown, id: string, expected: Readonly<Record<string, string>>) {
+  return matchesEntries(value, id, Object.entries(expected));
 }
 function savedResult(resource: ConnectionResource, intent: SaveIntent, refs: ConnectionResult['connections'], code?: string): ConnectionResult {
   const incomplete = (['DATABASE_URL', 'DIRECT_URL'] as const).filter(name => !refs[name]);
@@ -229,7 +238,7 @@ export async function saveConnections(input: Input & SaveIntent & { endpointId: 
     const query = new URLSearchParams({ branch_id: resource.branchId, endpoint_id: resource.endpointId,
       database_name: resource.database, role_name: resource.role, pooled: String(name === 'DATABASE_URL') });
     const body = await request(context, `${projectPath(resource.providerProjectId)}/connection_uri?${query}`);
-    const bytes = new TextEncoder().encode(uri(body.uri));
+    const bytes = UTF8_ENCODER.encode(uri(body.uri));
     try {
       context.signal.throwIfAborted();
       return await secrets(context).saveShared(input.id, { label: input.labels[name], bytes, audience: sharedAudience(input.audience) }, { signal: context.signal });
@@ -292,7 +301,7 @@ async function captureCreated(body: RecordValue, projectId: string, branchId: st
     const password = roles.length ? text(roles[0]!.password) : undefined;
     if (returned.length && !selected.length && password === undefined) throw new PluginError({ code: 'provider_response_invalid' });
     const save = async (value: string, label: string) => {
-      const bytes = new TextEncoder().encode(value);
+      const bytes = UTF8_ENCODER.encode(value);
       try {
         context.signal.throwIfAborted();
         return await secrets(context).saveShared(input.id, { label, bytes, audience: sharedAudience(input.audience) }, { signal: context.signal });
@@ -348,6 +357,10 @@ async function recoverBranch(input: Input & CreateBranchInput, context: Context)
   if (input.cursor) query.set('cursor', input.cursor);
   const body = await request(context, `${projectPath(selected.providerProjectId)}/branches?${query}`);
   const expected = annotation(input, input.correlation);
+  const expectedEntries = Object.entries(expected);
+  const schemaExpectedEntries = input.initialization === 'parent-schema'
+    ? [...expectedEntries, ['happier.sourceBranch', selected.branchId] as const]
+    : null;
   const annotations = record(body.annotations ?? {});
   const candidates = list(body.branches).map(record).filter(item => {
     if (item.project_id !== selected.providerProjectId
@@ -355,9 +368,9 @@ async function recoverBranch(input: Input & CreateBranchInput, context: Context)
     const id = text(item.id);
     // Neon can omit parent_id from a schema copy. Its atomic create annotation
     // keeps the admitted source exact without accepting a contradictory native parent.
-    return (item.parent_id === selected.branchId && matches(annotations[id], id, expected))
-      || (item.parent_id === undefined && input.initialization === 'parent-schema'
-        && matches(annotations[id], id, { ...expected, 'happier.sourceBranch': selected.branchId }));
+    return (item.parent_id === selected.branchId && matchesEntries(annotations[id], id, expectedEntries))
+      || (item.parent_id === undefined && schemaExpectedEntries !== null
+        && matchesEntries(annotations[id], id, schemaExpectedEntries));
   });
   const page = next(body, 'branches');
   if (input.cursor || candidates.length !== 1 || page.nextCursor) return { status: 'outcome_unknown' as const, code: 'outcome_unknown', ...page };
@@ -459,15 +472,20 @@ async function recoverProject(input: Input & { name: string; requestKey: string;
   context.signal.throwIfAborted();
   const matchesFound: { projectId: string; branch: RecordValue }[] = [];
   let incomplete = Boolean(input.cursor || page.nextCursor);
+  const expectedProjectEntries: ReadonlyArray<readonly [string, string]> = [
+    ['happier.environment', lifecycleEnvironmentId(input)],
+    ['happier.operation', input.requestKey],
+  ];
   for (let index = 0; index < page.projects.length; index += 1) {
     const candidate = page.projects[index]!;
     const body = branchBodies[index]!;
     incomplete ||= Boolean(next(body, 'branches').nextCursor);
     const annotations = record(body.annotations ?? {});
     for (const item of list(body.branches).map(record)) {
-      if (item.project_id === candidate.providerProjectId && matches(annotations[text(item.id)], text(item.id), {
-        'happier.environment': lifecycleEnvironmentId(input), 'happier.operation': input.requestKey,
-      })) matchesFound.push({ projectId: candidate.providerProjectId, branch: item });
+      const id = text(item.id);
+      if (item.project_id === candidate.providerProjectId && matchesEntries(annotations[id], id, expectedProjectEntries)) {
+        matchesFound.push({ projectId: candidate.providerProjectId, branch: item });
+      }
     }
   }
   if (matchesFound.length !== 1 || incomplete) return { status: 'outcome_unknown' as const, code: 'outcome_unknown', ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };

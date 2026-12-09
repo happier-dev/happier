@@ -9,20 +9,25 @@ import type { ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-servi
 import type { MachineProvisionerNativeExecResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import type { CoderResource, ROLE_SCHEMAS } from './schemas.js';
 
+const REDACTED_BYTES = Buffer.from('[redacted]');
+
 /** Only the control-plane token is redacted. All other output remains bytes,
  * including non-UTF8 data and a nonzero remote exit. No output is streamed
  * before this projection; native enrollment accepts buffered IO. */
-function redact(bytes: Uint8Array, token: string) {
-  const source = Buffer.from(bytes); const secret = Buffer.from(token);
-  const parts: Buffer[] = []; let offset = 0; let match = source.indexOf(secret);
+function redact(bytes: Uint8Array, secret: Buffer) {
+  const source = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (secret.length === 0) return source;
+  let match = source.indexOf(secret);
   if (match < 0) return source;
-  while (match >= 0) { parts.push(source.subarray(offset, match), Buffer.from('[redacted]')); offset = match + secret.length; match = source.indexOf(secret, offset); }
+  const parts: Buffer[] = []; let offset = 0;
+  while (match >= 0) { parts.push(source.subarray(offset, match), REDACTED_BYTES); offset = match + secret.length; match = source.indexOf(secret, offset); }
   parts.push(source.subarray(offset)); return Buffer.concat(parts);
 }
 
 /** Finite native Coder SSH only. Shared enrollment owns pairing and daemon
  * lifecycle. Finite `exec` binds guest process-group lifetime to stdin EOF. */
 export function createCoderTransport(input: { exec: Pick<ExecService, 'run'> & Partial<Pick<ExecService, 'spawn'>>; executable: ManagedExecutableRef; signal: AbortSignal; endpoint: string; token: string }) {
+  const secretBytes = Buffer.from(input.token);
   function ssh(resource: CoderResource, argv: readonly string[], allowWake?: false, privateEnvironment?: Readonly<Record<string, string>>) {
     // Coder v2.39.0 cli/ssh.go joins [command] with spaces before sending it to
     // the guest shell. Quote each argv, rather than passing lossy raw strings.
@@ -73,7 +78,7 @@ export function createCoderTransport(input: { exec: Pick<ExecService, 'run'> & P
         return { kind: 'process-configured' };
       }
       return { termination: result.termination,
-        stdoutBase64: redact(result.stdout, input.token).toString('base64'), stderrBase64: redact(result.stderr, input.token).toString('base64'),
+        stdoutBase64: redact(result.stdout, secretBytes).toString('base64'), stderrBase64: redact(result.stderr, secretBytes).toString('base64'),
         stdoutTruncated: result.stdoutTruncated, stderrTruncated: result.stderrTruncated };
     },
     async putFile(value: ReturnType<typeof ROLE_SCHEMAS.putFileInput.parse>) {

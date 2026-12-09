@@ -25,26 +25,65 @@ const reference = <T>(value: T) => ({ contributionRef: { pluginId: LIMA_PLUGIN_I
 const nativeError = (code: string) => Object.assign(new Error(code), { code });
 const stageDirectoryFailureExitCode = 2;
 
+const CANONICAL_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
+const STAGE_BATCH_ARG_LIMIT = 256;
+
+function canonicalizeBase64Payload(value: string): string {
+  // Canonical standard base64 uses only [A-Za-z0-9+/=] with no line breaks, so
+  // it cannot introduce a here-document terminator and needs no decode/re-encode.
+  return CANONICAL_BASE64_RE.test(value) ? value : Buffer.from(value, 'base64').toString('base64');
+}
+
+function hasFileAncestorConflict(directory: string, parent: string, createdFiles: ReadonlySet<string>): boolean {
+  let cursor = parent;
+  while (cursor !== directory && cursor.startsWith(directory + '/')) {
+    if (createdFiles.has(cursor)) return true;
+    cursor = posix.dirname(cursor);
+  }
+  return false;
+}
+
 function buildLimaPreparationStageScript(directory: string, files: BuildInput['cli']['files']): string {
   const directoryFailure = ` || exit ${stageDirectoryFailureExitCode}`;
   // The clean guest gets a fresh, private staging tree. Refuse a preexisting
   // root so that its contents (including symlinks) cannot redirect writes.
-  const lines = ['{', 'umask 077', 'mkdir -- ' + quote(directory) + directoryFailure];
+  const entries: Array<{ target: string; payload: string; deferredParent?: string }> = [];
+  const createdFiles = new Set<string>();
+  const upfrontDirs = new Set<string>();
   for (const file of files) {
     const path = posix.join(directory, file.path);
     if (posix.isAbsolute(file.path) || !path.startsWith(directory + '/') || /[\0\r\n]/.test(file.path)) {
       throw nativeError('LIMA_INVALID_PATH');
     }
-    const target = quote(path);
+    const parent = posix.dirname(path);
+    let deferredParent: string | undefined;
+    if (parent !== directory) {
+      if (hasFileAncestorConflict(directory, parent, createdFiles)) {
+        deferredParent = parent;
+      } else {
+        upfrontDirs.add(parent);
+      }
+    }
+    createdFiles.add(path);
+    entries.push({ target: quote(path), payload: canonicalizeBase64Payload(file.contentsBase64), ...(deferredParent ? { deferredParent } : {}) });
+  }
+  const lines = ['{', 'umask 077', 'mkdir -- ' + quote(directory) + directoryFailure];
+  const dirs = [...upfrontDirs];
+  for (let i = 0; i < dirs.length; i += STAGE_BATCH_ARG_LIMIT) {
+    lines.push('mkdir -p -- ' + dirs.slice(i, i + STAGE_BATCH_ARG_LIMIT).map(quote).join(' ') + directoryFailure);
+  }
+  for (const entry of entries) {
+    if (entry.deferredParent) {
+      lines.push('mkdir -p -- ' + quote(entry.deferredParent) + directoryFailure);
+    }
     lines.push(
-      'mkdir -p -- ' + quote(posix.dirname(path)) + directoryFailure,
-      "base64 --decode > " + target + " <<'HAPPIER_PAYLOAD' || exit 1",
-      // Re-encode exactly the bytes the supplier previously uploaded. The
-      // resulting alphabet cannot introduce a here-document terminator.
-      Buffer.from(file.contentsBase64, 'base64').toString('base64'),
+      'base64 --decode > ' + entry.target + " <<'HAPPIER_PAYLOAD' || exit 1",
+      entry.payload,
       'HAPPIER_PAYLOAD',
-      'chmod 0600 -- ' + target + ' || exit 1',
     );
+  }
+  for (let i = 0; i < entries.length; i += STAGE_BATCH_ARG_LIMIT) {
+    lines.push('chmod 0600 -- ' + entries.slice(i, i + STAGE_BATCH_ARG_LIMIT).map((entry) => entry.target).join(' ') + ' || exit 1');
   }
   return [...lines, '}', ''].join('\n');
 }

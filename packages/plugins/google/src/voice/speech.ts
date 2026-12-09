@@ -19,6 +19,8 @@ import {
 
 const MAX_JSON_BYTES = 4 * 1024 * 1024;
 const GOOGLE_GEMINI_INLINE_REQUEST_MAX_BYTES = 20_000_000;
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
 const GOOGLE_GEMINI_STT_LIMITS = GOOGLE_GEMINI_STT_VOICE_PROVIDER_DECLARATION.limits.transcribe;
 const GOOGLE_CLOUD_TTS_LIMITS = GOOGLE_CLOUD_TTS_VOICE_PROVIDER_DECLARATION.limits.synthesize;
 if (!GOOGLE_GEMINI_STT_LIMITS || !GOOGLE_CLOUD_TTS_LIMITS) {
@@ -84,11 +86,23 @@ function readResponseHeader(
 }
 
 function encodeJson(value: unknown): Uint8Array {
-  return new TextEncoder().encode(JSON.stringify(value));
+  return UTF8_ENCODER.encode(JSON.stringify(value));
 }
 
 function utf8ByteLength(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
+  return Buffer.byteLength(value, 'utf8');
+}
+
+function textContainsSensitiveValues(text: string, values: readonly string[]): boolean {
+  let requiresEncodedScan = false;
+  for (const value of values) {
+    if (value.length === 0) continue;
+    if (text.includes(value)) return true;
+    if (encodeURIComponent(value) !== value) {
+      requiresEncodedScan = true;
+    }
+  }
+  return requiresEncodedScan && containsProviderRegisteredSensitiveValue(text, values);
 }
 
 function base64EncodedLength(value: number): number {
@@ -119,11 +133,11 @@ function readJson(response: HttpResponse, registeredSensitiveValues: readonly st
   if (response.body.byteLength > MAX_JSON_BYTES) throw providerError('provider_response_invalid');
   let text: string;
   try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(response.body);
+    text = UTF8_FATAL_DECODER.decode(response.body);
   } catch {
     throw providerError('provider_response_invalid');
   }
-  if (containsProviderRegisteredSensitiveValue(text, registeredSensitiveValues)) {
+  if (textContainsSensitiveValues(text, registeredSensitiveValues)) {
     throw providerError('provider_response_invalid');
   }
   let value: unknown;
@@ -178,21 +192,20 @@ function readNextPageToken(value: unknown): string | null {
   return raw.trim();
 }
 
-function parseGeminiModels(value: unknown): readonly VoiceProviderCatalogItem[] {
-  const models = readCatalogEntries(value, 'models');
-  const rows = models.flatMap((raw) => {
-    if (!raw || typeof raw !== 'object') return [];
+function collectGeminiModels(
+  entries: readonly unknown[],
+  unique: Map<string, VoiceProviderCatalogItem>,
+): void {
+  for (const raw of entries) {
+    if (!raw || typeof raw !== 'object') continue;
     const record = raw as Record<string, unknown>;
     const name = clean(record.name, 256);
     const supported = Array.isArray(record.supportedGenerationMethods) ? record.supportedGenerationMethods : [];
-    if (!name || !supported.includes('generateContent')) return [];
+    if (!name || !supported.includes('generateContent')) continue;
     const id = clean(name.startsWith('models/') ? name.slice('models/'.length) : name, 256);
-    if (!id || !GEMINI_AUDIO_INPUT_MODEL_IDS.has(id)) return [];
-    return [{ id, name: clean(record.displayName, 256) ?? id, metadata: { description: clean(record.description) ?? '' } }];
-  });
-  const unique = new Map<string, VoiceProviderCatalogItem>();
-  for (const row of rows) if (!unique.has(row.id)) unique.set(row.id, row);
-  return [...unique.values()].sort((left, right) => left.name.localeCompare(right.name));
+    if (!id || !GEMINI_AUDIO_INPUT_MODEL_IDS.has(id) || unique.has(id)) continue;
+    unique.set(id, { id, name: clean(record.displayName, 256) ?? id, metadata: { description: clean(record.description) ?? '' } });
+  }
 }
 
 function parseGoogleVoices(value: unknown): readonly VoiceProviderCatalogItem[] {
@@ -240,7 +253,7 @@ async function transcribe(
   const disableThinking = /^gemini-2\.5-flash(?:-lite)?(?:-preview-\d{2}-\d{2,4})?$/u.test(model);
   const body = encodeJson({ contents: [{ role: 'user', parts: [
     { text: instruction },
-    { inline_data: { mime_type: request.mimeType === 'audio/mp4' ? 'audio/m4a' : request.mimeType, data: Buffer.from(request.bytes).toString('base64') } },
+    { inline_data: { mime_type: request.mimeType === 'audio/mp4' ? 'audio/m4a' : request.mimeType, data: Buffer.from(request.bytes.buffer, request.bytes.byteOffset, request.bytes.byteLength).toString('base64') } },
   ] }], ...(disableThinking ? { generationConfig: { thinkingConfig: { thinkingBudget: 0 } } } : {}) });
   if (body.byteLength > GOOGLE_GEMINI_INLINE_REQUEST_MAX_BYTES) {
     throw providerError('invalid_parameters');
@@ -290,7 +303,8 @@ async function synthesize(
   if (!encoded || readPaddedBase64DecodedLength(encoded) === null) {
     throw providerError('provider_response_invalid');
   }
-  const bytes = new Uint8Array(Buffer.from(encoded, 'base64'));
+  const decoded = Buffer.from(encoded, 'base64');
+  const bytes = new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength);
   if (!bytes.byteLength || bytes.byteLength > GOOGLE_CLOUD_TTS_MAX_OUTPUT_BYTES) throw providerError('provider_response_invalid');
   return { requestId: request.requestId, bytes, mimeType: request.format === 'wav' ? 'audio/wav' as const : 'audio/mpeg' as const };
 }
@@ -305,7 +319,7 @@ export function createGoogleGeminiSttRuntime(): SpeechProviderRuntime {
       ) {
         if (request.catalog !== 'models') throw providerError('invalid_parameters');
         const secret = await materializeApiKey(context.credentials, GEMINI_ORIGIN, context.signal);
-        const models: unknown[] = [];
+        const unique = new Map<string, VoiceProviderCatalogItem>();
         const seenPageTokens = new Set<string>();
         let pageToken: string | null = null;
         do {
@@ -317,8 +331,10 @@ export function createGoogleGeminiSttRuntime(): SpeechProviderRuntime {
             headers: { [GOOGLE_API_KEY_HEADER]: secret },
             redirect: 'error',
           }, { signal: context.signal }), [secret]);
-          models.push(...readCatalogEntries(page, 'models'));
+          collectGeminiModels(readCatalogEntries(page, 'models'), unique);
           const nextPageToken = readNextPageToken(page);
+          // Every audio-input model in the allowlist has been observed; later pages cannot add or replace entries.
+          if (unique.size === GEMINI_AUDIO_INPUT_MODEL_IDS.size) break;
           if (!nextPageToken) {
             pageToken = null;
           } else {
@@ -327,7 +343,7 @@ export function createGoogleGeminiSttRuntime(): SpeechProviderRuntime {
             pageToken = nextPageToken;
           }
         } while (pageToken);
-        return parseGeminiModels({ models });
+        return [...unique.values()].sort((left, right) => left.name.localeCompare(right.name));
       },
     }),
     async transcribe(request: VoiceSpeechTranscribeRequest, context: VoiceSpeechOperationContext) {

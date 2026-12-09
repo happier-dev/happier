@@ -20,6 +20,8 @@ export async function observeLumeSshGuest(input: Readonly<{
   native: LumeNativeClient; exec: ExecService; resource: unknown; signal?: AbortSignal;
 }>) {
   const resource = LumeResourceV1Schema.parse(input.resource);
+  const sshModulePromise = import('@happier-dev/plugin-sdk/machine-provisioners/ssh');
+  sshModulePromise.catch(() => {});
   const connection = await input.native.connection({ storage: resource.storage, vmName: resource.vmName }, input.signal);
   if (connection.kind === 'pending') throw new PluginError({ code: 'native_not_ready' });
   if (connection.kind !== 'connection') throw new PluginError({
@@ -30,7 +32,7 @@ export async function observeLumeSshGuest(input: Readonly<{
   if (isIP(connection.address) === 0 || guestOs !== (resource.privateCarrier?.guestOs ?? 'macos')) {
     throw new PluginError({ code: 'provider_unavailable' });
   }
-  const { observeMachineProvisionerSshHost } = await import('@happier-dev/plugin-sdk/machine-provisioners/ssh');
+  const { observeMachineProvisionerSshHost } = await sshModulePromise;
   const carrier = await observeMachineProvisionerSshHost({ exec: input.exec, signal: input.signal,
     connection: { address: connection.address, user: resource.privateCarrier?.user ?? LUME_DEFAULT_LOGIN.user, port: 22 } });
   return { carrier, guestOs };
@@ -50,13 +52,15 @@ export async function withLumeSshGuest<T>(input: Readonly<{
   input.signal?.throwIfAborted();
   await input.establishSshHostTrust(input.carrier);
   input.signal?.throwIfAborted();
+  const sshPromise = input.exec.systemTools.resolve({ toolId: 'ssh', purpose: 'Access the approved managed Lume guest', signal: input.signal });
+  sshPromise.catch(() => {});
   const directory = await createHappierTempDir({ purpose: 'happier-lume-ssh' });
   try {
     const askpass = join(directory, 'askpass.sh');
     const knownHosts = join(directory, 'known_hosts');
     const [, ssh] = await Promise.all([
       writeFile(knownHosts, `${input.carrier.hostKeyEvidence.hostKey}\n`, { mode: 0o600 }),
-      input.exec.systemTools.resolve({ toolId: 'ssh', purpose: 'Access the approved managed Lume guest', signal: input.signal }),
+      sshPromise,
     ]);
     let askpassReady: Promise<void> | undefined;
     const ensureAskpass = () => askpassReady ??= writeFile(askpass, '#!/bin/sh\nprintf \'%s\\n\' "$HAPPIER_LUME_GUEST_PASSWORD"\n', { mode: 0o700 })

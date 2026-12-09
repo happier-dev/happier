@@ -21,6 +21,75 @@ import {
 
 const MAX_AUDIO_INPUT_BYTES = 8 * 1024 * 1024;
 const MAX_TRANSCRIPT_CHARACTERS = 1_000_000;
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+const UTF8_DECODER = new TextDecoder();
+const ASCII_ONLY_RE = /^[\x00-\x7F]+$/u;
+const KELVIN_SIGN_UTF8 = new Uint8Array([0xe2, 0x84, 0xaa]);
+const LATIN_CAPITAL_I_DOT_UTF8 = new Uint8Array([0xc4, 0xb0]);
+
+function textContainsSensitiveValue(text: string, secret: string): boolean {
+  if (secret.length === 0) return false;
+  if (encodeURIComponent(secret) === secret) return text.includes(secret);
+  return containsProviderRegisteredSensitiveValue(text, [secret]);
+}
+
+function containsBytes(haystack: Uint8Array, needle: Uint8Array): boolean {
+  const needleLen = needle.byteLength;
+  if (needleLen === 0 || haystack.byteLength < needleLen) return false;
+  const first = needle[0]!;
+  const limit = haystack.byteLength - needleLen;
+  outer: for (let i = 0; i <= limit; i += 1) {
+    if (haystack[i] !== first) continue;
+    for (let j = 1; j < needleLen; j += 1) {
+      if (haystack[i + j] !== needle[j]) continue outer;
+    }
+    return true;
+  }
+  return false;
+}
+
+function containsAsciiCaseInsensitive(haystack: Uint8Array, lowerNeedleAscii: string): boolean {
+  const needleLen = lowerNeedleAscii.length;
+  if (needleLen === 0 || haystack.byteLength < needleLen) return false;
+  const first = lowerNeedleAscii.charCodeAt(0);
+  const firstUpper = first >= 97 && first <= 122 ? first - 32 : first;
+  const limit = haystack.byteLength - needleLen;
+  outer: for (let i = 0; i <= limit; i += 1) {
+    const b0 = haystack[i]!;
+    if (b0 !== first && b0 !== firstUpper) continue;
+    for (let j = 1; j < needleLen; j += 1) {
+      let b = haystack[i + j]!;
+      if (b >= 65 && b <= 90) b += 32;
+      if (b !== lowerNeedleAscii.charCodeAt(j)) continue outer;
+    }
+    return true;
+  }
+  return false;
+}
+
+function binaryBodyContainsSensitiveValue(body: Uint8Array, secret: string): boolean {
+  if (secret.length === 0 || body.byteLength === 0) return false;
+  if (!ASCII_ONLY_RE.test(secret)) {
+    return containsProviderRegisteredSensitiveValue(UTF8_DECODER.decode(body), [secret]);
+  }
+  if (containsBytes(body, UTF8_ENCODER.encode(secret))) return true;
+  const encoded = encodeURIComponent(secret);
+  if (encoded !== secret) {
+    const encodedLower = encoded.toLowerCase();
+    if (containsAsciiCaseInsensitive(body, encodedLower)) return true;
+    const formEncoded = encoded.replaceAll('%20', '+');
+    if (formEncoded !== encoded && containsAsciiCaseInsensitive(body, formEncoded.toLowerCase())) return true;
+    // Preserve exact JS toLowerCase() equivalence if exotic Unicode-to-ASCII code points appear.
+    if (
+      (encodedLower.includes('k') && containsBytes(body, KELVIN_SIGN_UTF8))
+      || (encodedLower.endsWith('i') && containsBytes(body, LATIN_CAPITAL_I_DOT_UTF8))
+    ) {
+      return containsProviderRegisteredSensitiveValue(UTF8_DECODER.decode(body), [secret]);
+    }
+  }
+  return false;
+}
 
 type ProviderErrorCode =
   | 'invalid_parameters'
@@ -120,9 +189,8 @@ function encodeMultipart(params: Readonly<{
   bytes: Uint8Array;
 }>): Readonly<{ contentType: string; body: Uint8Array }> {
   const boundary = `happier-${params.requestId.replace(/[^A-Za-z0-9]/gu, '').slice(0, 48)}-${globalThis.crypto.randomUUID()}`;
-  const encoder = new TextEncoder();
   const chunks: Uint8Array[] = [];
-  const appendText = (value: string) => chunks.push(encoder.encode(value));
+  const appendText = (value: string) => chunks.push(UTF8_ENCODER.encode(value));
   const appendField = (name: string, value: string) => {
     appendText(`--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`);
   };
@@ -205,11 +273,11 @@ async function transcribe(
   // had produced it, so the decode itself is a validation step.
   let text: string;
   try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(response.body);
+    text = UTF8_FATAL_DECODER.decode(response.body);
   } catch {
     throw providerError('provider_response_invalid');
   }
-  if (bearerToken && containsProviderRegisteredSensitiveValue(text, [bearerToken])) {
+  if (bearerToken && textContainsSensitiveValue(text, bearerToken)) {
     throw providerError('provider_response_invalid');
   }
   let parsed: unknown;
@@ -256,7 +324,7 @@ async function synthesize(
       ...(bearerToken ? { authorization: `Bearer ${bearerToken}` } : {}),
       'content-type': 'application/json',
     },
-    body: new TextEncoder().encode(JSON.stringify({
+    body: UTF8_ENCODER.encode(JSON.stringify({
       model,
       voice: voiceName,
       input: request.input,
@@ -272,10 +340,7 @@ async function synthesize(
     contentType !== expectedMimeType
     || !response.body.byteLength
     || response.body.byteLength > VOICE_SPEECH_OUTPUT_MAX_BYTES
-    || (bearerToken && containsProviderRegisteredSensitiveValue(
-      new TextDecoder().decode(response.body),
-      [bearerToken],
-    ))
+    || (bearerToken && binaryBodyContainsSensitiveValue(response.body, bearerToken))
   ) {
     throw providerError('provider_response_invalid');
   }
