@@ -5919,6 +5919,15 @@ matching plugin definition. Use matching 0.3 daemon, Home and recipient readers
 for custom Direct material. The inspected 0.2 frontier `fefcd09158e` has no
 Team Direct material schema.
 
+The 0.3 development preparation response can carry a signed X-Wing
+recipient and the independently admitted Account locator for an encrypted
+recipient. After PQC writer activation, the Home admits `encrypted-other`
+Team Direct writes only for the recipient's current signed binding. The
+requester opens the box with its current Account content root. Matching
+0.3 Home and requester builds read the new arm. Classical tuples for an
+Account whose binding is still current remain readable, and recovery
+rotation retires the classical binding for new requests.
+
 The unreleased 0.3 Direct material endpoint returns `team_context_required`
 and `team_visibility_required` in its existing operation-error envelope after
 the requester passes Direct entitlement. Use matching 0.3 Home and recipient

@@ -1,12 +1,18 @@
 import tweetnacl from 'tweetnacl';
 import { describe, expect, it, vi } from 'vitest';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createTeamCredentialDirectMaterialOtherV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import {
   computeTeamCredentialSourceMemberKeyV1,
   createTeamCredentialDirectMaterialStoredV1,
 } from '@happier-dev/protocol/teams';
 
-import { createTeamCredentialDirectMaterialClient } from './teamCredentialDirectMaterialClient';
-import { createHttpTeamCredentialDirectMaterialClient } from './teamCredentialDirectMaterialClient';
+import {
+  createHttpTeamCredentialDirectMaterialClient,
+  createRequesterTeamCredentialDirectMaterialClient,
+  createTeamCredentialDirectMaterialClient,
+} from './teamCredentialDirectMaterialClient';
 import {
   fetchTeamCredentialDirectMaterial,
   TeamCredentialDirectMaterialHttpContractError,
@@ -135,6 +141,29 @@ describe('TeamCredentialDirectMaterialClient', () => {
     await expect(client.open({ resourceId: 'resource-1', ...use })).resolves.toEqual({
       ok: true, payload, admittedResource: { displayName: 'Acme service', teamId: payload.teamId },
     });
+  });
+
+  it('opens the current Team Direct tuple with rotated-only requester custody', async () => {
+    const contentRoot = new Uint8Array(32).fill(27);
+    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+    const stored = createTeamCredentialDirectMaterialOtherV1({
+      payload, recipientPublicKey: recipient.publicKey, kem: await loadXWingDraft11(), randomBytes: tweetnacl.randomBytes,
+    });
+    const read = {
+      status: 'ready' as const, recipientMode: 'e2ee' as const, stored,
+      expected: { ...payload, sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(payload.sourceMember) },
+    };
+    vi.mocked(fetchTeamCredentialDirectMaterial).mockResolvedValueOnce(read).mockResolvedValueOnce(read);
+    const makeClient = (root: Uint8Array) => createRequesterTeamCredentialDirectMaterialClient({
+      credentials: { token: 'token', encryption: {
+        type: 'rotatedContent', contentRoot: root, recoveryLocator: new Uint8Array(32).fill(28),
+      } },
+      serverHttpBaseUrl: 'https://home.test',
+      readAccountEncryptionMode: async () => 'e2ee',
+    });
+    const input = { ...use, resourceId: payload.resourceId, teamId: payload.teamId };
+    await expect(makeClient(contentRoot).open(input)).resolves.toEqual({ ok: true, payload });
+    await expect(makeClient(new Uint8Array(32).fill(29)).open(input)).resolves.toEqual({ ok: false, reason: 'invalid_material' });
   });
 
   it('fails closed before disclosure when currentness changes or E2EE material is unavailable', async () => {

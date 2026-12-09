@@ -2,9 +2,13 @@ import { TEAM_CREDENTIAL_RECIPIENT_MATERIAL_SEALED_MIGRATION } from "./recipient
 import { runSqliteMigrationDeploy } from "../../../../scripts/migrate.sqlite.deploy";
 import { createTeamDirectActionMaterialFixture } from './directActionMaterial.testkit';
 import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
+import { createTeamCredentialDirectMaterialOtherV1 } from "@happier-dev/protocol/teams/credentials/directMaterialV1";
+import { resolveVerifiedResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint";
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
     TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1,
     computeTeamCredentialConnectedAccountSourceVersionV1,
@@ -63,6 +67,11 @@ import { readTeamCredentialActivityInTx } from "./resourceActivity";
 import { projectTeamCredentialResourceDisplayNameForRecipient } from "./privateLabels";
 import { readTeamCredentialCatalogInTx } from './resourceRead';
 import { updateTeamCredentialResourceInTx } from './resourceUpdate';
+
+const writerActivation = vi.hoisted(() => ({ enabled: false }));
+vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({
+    get pqcWriterActivationEnabled() { return writerActivation.enabled; },
+}));
 
 function createE2eeAccountMaterial(
     signing = tweetnacl.sign.keyPair(),
@@ -751,7 +760,7 @@ describe("Team credential recipient material", () => {
         });
     });
 
-    it("delivers Direct material to an upgraded recipient until recovery rotation", async () => {
+    it("retains upgraded Direct delivery before activation", async () => {
         // Round-4 ruling 4: after the recipient rotates, no Direct material may target its retired key.
         const custodian = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
         const rotated = await createRotatedE2eeAccount({ seed: 61 });
@@ -804,7 +813,7 @@ describe("Team credential recipient material", () => {
             actorAccountId: custodian.id, teamId: team.id, resourceId: resource.id, sourceMemberKey, cursor: null,
         }));
         expect(census).toMatchObject({ ok: true });
-        if (!census.ok) return;
+        if (!census.ok) throw new Error("Expected Direct preparation");
         expect(census.recipients.map(recipient => recipient.recipientAccountId)).toEqual([upgraded.id]);
         await expect(inTx(tx => readTeamCredentialDirectMaterialCensusInTx(tx, {
             actorAccountId: custodian.id, teamId: team.id, resourceId: resource.id, cursor: null,
@@ -835,6 +844,75 @@ describe("Team credential recipient material", () => {
             expectedStoredSourceVersion: null, expectedPublishedSourceVersion: null,
         }))).resolves.toMatchObject({ ok: false, reason: "recipient_binding_changed" });
         expect(await db.teamCredentialRecipientMaterial.count({ where: { resourceId: resource.id } })).toBe(0);
+    });
+
+    it("prepares Team Direct for the current signed recipient after activation", async () => {
+        const homeId = await getOrCreateServerIdentityId();
+        const fixture = await createTeamDirectActionMaterialFixture({ homeServerIdentityId: homeId });
+        const { custodian, team, resource, sourceMemberKey, sourceVersion, payload } = fixture;
+        const rotated = await createRotatedE2eeAccount({ seed: 62, existingAccountId: fixture.recipient.id });
+        const input = {
+            actorAccountId: custodian.id, teamId: team.id, resourceId: resource.id, sourceMemberKey, cursor: null,
+        };
+        writerActivation.enabled = true;
+        try {
+            const preparation = await inTx(tx => prepareTeamCredentialRecipientMaterialInTx(tx, input));
+            expect(preparation).toMatchObject({ ok: true, recipients: [{
+                recipientAccountId: rotated.accountId, recipientMode: "e2ee", recipientContentPublicKey: null,
+                storedTupleCurrent: false, signedXWingRecipient: { binding: { v: 2 } }, recipientEd25519Pk: expect.any(String),
+            }] });
+            if (!preparation.ok || !preparation.recipients[0]) throw new Error("Expected current Team Direct recipient");
+            const prepared = preparation.recipients[0];
+            const verified = await resolveVerifiedResourceRecipientV1({ ...prepared, homeId, accountId: rotated.accountId });
+            expect(verified?.publicKey).toEqual(rotated.currentRecipient.publicKey);
+            expect(verified?.bindingFingerprint).toBe(prepared.recipientContentPublicKeyFingerprint);
+            if (!verified) throw new Error("Expected independently verified Team Direct binding");
+            await expect(inTx(tx => readTeamCredentialDirectMaterialCensusInTx(tx, input))).resolves.toMatchObject({
+                ok: true, recipients: [{ recipientAccountId: rotated.accountId, readiness: "preparing" }],
+            });
+
+            const kem = await loadXWingDraft11();
+            const stored = createTeamCredentialDirectMaterialOtherV1({
+                payload, recipientPublicKey: verified.publicKey, kem, randomBytes: tweetnacl.randomBytes,
+            });
+            const publication = {
+                ...input, recipientAccountId: rotated.accountId, sourceVersion, recipientMode: "e2ee" as const,
+                recipientContentPublicKeyFingerprint: prepared.recipientContentPublicKeyFingerprint,
+                expectedResourceRevision: resource.revision, expectedStoredSourceVersion: prepared.expectedStoredSourceVersion,
+                expectedPublishedSourceVersion: preparation.publishedSourceVersion,
+            };
+            const predecessor = createTeamCredentialDirectMaterialStoredV1({
+                payload, recipientMode: "e2ee", recipientContentPublicKey: rotated.retiredContent.publicKey,
+                randomBytes: tweetnacl.randomBytes,
+            });
+            await expect(inTx(tx => upsertTeamCredentialRecipientMaterialInTx(tx, {
+                ...publication, stored: predecessor,
+            }))).resolves.toMatchObject({ ok: false, reason: "invalid_material" });
+            await expect(inTx(tx => upsertTeamCredentialRecipientMaterialInTx(tx, {
+                ...publication, recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(rotated.retiredContent.publicKey),
+                stored,
+            }))).resolves.toMatchObject({ ok: false, reason: "recipient_binding_changed" });
+            await expect(inTx(tx => upsertTeamCredentialRecipientMaterialInTx(tx, {
+                ...publication, stored,
+            }))).resolves.toMatchObject({ ok: true, changed: true });
+            await expect(inTx(tx => readTeamCredentialDirectMaterialCensusInTx(tx, input))).resolves.toMatchObject({
+                ok: true, recipients: [{ recipientAccountId: rotated.accountId, readiness: "ready" }],
+            });
+            const read = await fixture.readCurrent();
+            expect(read).toMatchObject({ ok: true, stored });
+            if (!read.ok) throw new Error("Expected admitted Team Direct material");
+            const expected = { ...payload, sourceMemberKey };
+            expect(materializeTeamCredentialDirectMaterialV1({
+                stored: read.stored, recipientMode: read.recipientMode, expected,
+                other: { recipient: rotated.currentRecipient, kem },
+            })).toEqual(payload);
+            expect(materializeTeamCredentialDirectMaterialV1({
+                stored: read.stored, recipientMode: read.recipientMode, expected: { ...expected, resourceId: "foreign-resource" },
+                other: { recipient: rotated.currentRecipient, kem },
+            })).toBe(null);
+        } finally {
+            writerActivation.enabled = false;
+        }
     });
 
     it("does not let an older preparation overwrite a newer material tuple", async () => {

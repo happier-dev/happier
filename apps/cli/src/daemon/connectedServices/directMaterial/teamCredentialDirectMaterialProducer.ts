@@ -1,5 +1,9 @@
 import { randomBytes } from 'node:crypto';
-import { computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialStoredV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialOtherV1,
+  createTeamCredentialDirectMaterialStoredV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import type { ResourceCurrentAccountRecipientV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import type { TeamCredentialDirectMaterialPayloadV1, TeamCredentialDirectMaterialUpsertRequestV1, TeamCredentialSourceMemberV1 } from '@happier-dev/protocol/teams';
 import type { TeamCredentialSourceSnapshot } from '@/providers/broker/teamCredentialSourceSnapshot';
 
@@ -14,7 +18,7 @@ type DirectMaterialPreparation = Readonly<{
   recipientMode: RecipientMode;
   recipientContentPublicKeyFingerprint: string | null;
   recipientContentPublicKey?: Uint8Array;
-}>;
+} & Partial<ResourceCurrentAccountRecipientV1>>;
 
 export type TeamCredentialDirectMaterialProducerInput = Readonly<{
   /**
@@ -43,9 +47,9 @@ export type TeamCredentialDirectMaterialProducerResult =
     }>;
 
 /** Seals one recipient's material with the Home-provided write preconditions. */
-export function prepareTeamCredentialDirectMaterial(
+export async function prepareTeamCredentialDirectMaterial(
   input: TeamCredentialDirectMaterialProducerInput,
-): TeamCredentialDirectMaterialProducerResult {
+): Promise<TeamCredentialDirectMaterialProducerResult> {
   if (input.signal?.aborted) return { ok: false, reason: 'cancelled' };
   const expected = input.expected;
   const snapshot = input.sourceSnapshot;
@@ -70,15 +74,33 @@ export function prepareTeamCredentialDirectMaterial(
   };
   let stored;
   try {
-    stored = createTeamCredentialDirectMaterialStoredV1({
-      payload,
-      recipientMode: expected.recipientMode,
-      ...(expected.recipientContentPublicKey ? { recipientContentPublicKey: expected.recipientContentPublicKey } : {}),
-      randomBytes: input.randomBytes ?? randomBytes,
-    });
+    if (expected.recipientMode === 'e2ee' && (expected.signedXWingRecipient || expected.recipientEd25519Pk)) {
+      const recipient = await resolveVerifiedResourceRecipientV1({
+        ...expected, homeId: input.homeServerIdentityId, accountId: input.recipientAccountId,
+      });
+      if (!recipient || recipient.bindingFingerprint !== expected.recipientContentPublicKeyFingerprint) {
+        return { ok: false, reason: 'recipient_unavailable' };
+      }
+      const { loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+      stored = createTeamCredentialDirectMaterialOtherV1({
+        payload, recipientPublicKey: recipient.publicKey, kem: await loadXWingDraft11(),
+        randomBytes: input.randomBytes ?? randomBytes,
+      });
+    } else {
+      if (expected.recipientMode === 'e2ee' && pqcWriterActivationEnabled) {
+        return { ok: false, reason: 'recipient_unavailable' };
+      }
+      stored = createTeamCredentialDirectMaterialStoredV1({
+        payload,
+        recipientMode: expected.recipientMode,
+        ...(expected.recipientContentPublicKey ? { recipientContentPublicKey: expected.recipientContentPublicKey } : {}),
+        randomBytes: input.randomBytes ?? randomBytes,
+      });
+    }
   } catch {
     return { ok: false, reason: 'recipient_unavailable' };
   }
+  if (input.signal?.aborted) return { ok: false, reason: 'cancelled' };
   return { ok: true, item: {
     recipientAccountId: input.recipientAccountId,
     sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(expected.sourceMember),

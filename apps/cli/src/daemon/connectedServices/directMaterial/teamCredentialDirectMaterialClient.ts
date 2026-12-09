@@ -1,6 +1,10 @@
 import type { StoredCredentials } from '@/persistence';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import type { XWingDraft11Kem, XWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { withResourceContentRoot } from '@/api/encryption/resourceDataKey';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { ConnectedServiceAccountEncryptionMode } from '@/api/client/connectedServiceCredentialApi';
 import { computeTeamCredentialSourceMemberKeyV1, materializeTeamCredentialDirectMaterialV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import type { TeamCredentialDirectMaterialExpected, TeamCredentialDirectMaterialPayloadV1, TeamCredentialDirectMaterialStoredV1, TeamCredentialDirectMaterialOpenRequestV1, TeamCredentialDirectMaterialMineResponseV1, TeamCredentialErrorCodeV1 } from '@happier-dev/protocol/teams';
@@ -42,6 +46,7 @@ export class TeamCredentialDirectMaterialOperationError extends Error {
 type RecipientEncryptionMaterial =
   | Readonly<{ mode: 'plain' }>
   | Readonly<{ mode: 'e2ee'; secretKeyOrSeed: Uint8Array }>
+  | Readonly<{ mode: 'e2ee'; other: Readonly<{ recipient: XWingDraft11Recipient; kem: XWingDraft11Kem }> }>
   | Readonly<{ mode: 'e2ee_unavailable' }>;
 
 type AdmittedResource = NonNullable<Extract<TeamCredentialDirectMaterialMineResponseV1, { status: 'ready' }>['admittedResource']>;
@@ -80,7 +85,7 @@ export function createTeamCredentialDirectMaterialClient(dependencies: Readonly<
     signal?: AbortSignal;
     resolvePlatformOperationRequestHeaders?: TeamCredentialOperationRequestHeaders;
   }>): Promise<CurrentMaterialRead>;
-  readRecipientEncryptionMaterial(signal?: AbortSignal): Promise<RecipientEncryptionMaterial>;
+  readRecipientEncryptionMaterial(signal?: AbortSignal, format?: TeamCredentialDirectMaterialStoredV1['t']): Promise<RecipientEncryptionMaterial>;
 }>): TeamCredentialDirectMaterialClient {
   return Object.freeze({
     async open(input) {
@@ -94,20 +99,24 @@ export function createTeamCredentialDirectMaterialClient(dependencies: Readonly<
       ) {
         return { ok: false, reason: 'source_changed' };
       }
-      const recipient = await dependencies.readRecipientEncryptionMaterial(input.signal);
-      input.signal?.throwIfAborted();
-      if (recipient.mode === 'e2ee_unavailable') {
-        return { ok: false, reason: 'recipient_binding_changed' };
+      const recipient = await dependencies.readRecipientEncryptionMaterial(input.signal, current.stored.t);
+      const other = 'other' in recipient ? recipient.other : undefined;
+      let payload;
+      try {
+        input.signal?.throwIfAborted();
+        if (recipient.mode === 'e2ee_unavailable' || recipient.mode !== current.recipientMode) {
+          return { ok: false, reason: 'recipient_binding_changed' };
+        }
+        payload = materializeTeamCredentialDirectMaterialV1({
+          stored: current.stored,
+          recipientMode: recipient.mode,
+          expected: current.expected,
+          ...('secretKeyOrSeed' in recipient ? { recipientSecretKeyOrSeed: recipient.secretKeyOrSeed } : {}),
+          ...(other ? { other } : {}),
+        });
+      } finally {
+        other?.recipient.secretKey.fill(0);
       }
-      if (recipient.mode !== current.recipientMode) {
-        return { ok: false, reason: 'recipient_binding_changed' };
-      }
-      const payload = materializeTeamCredentialDirectMaterialV1({
-        stored: current.stored,
-        recipientMode: recipient.mode,
-        expected: current.expected,
-        ...(recipient.mode === 'e2ee' ? { recipientSecretKeyOrSeed: recipient.secretKeyOrSeed } : {}),
-      });
       if (!payload) return { ok: false, reason: 'invalid_material' };
       if (computeTeamCredentialSourceMemberKeyV1(payload.sourceMember) !== current.expected.sourceMemberKey) {
         return { ok: false, reason: 'invalid_material' };
@@ -130,7 +139,7 @@ export function createHttpTeamCredentialDirectMaterialClient(params: Readonly<{
   teamId?: string;
   serverUrl?: string;
   resolvePlatformOperationRequestHeaders?: Parameters<typeof fetchTeamCredentialDirectMaterial>[0]['resolvePlatformOperationRequestHeaders'];
-  readRecipientEncryptionMaterial(signal?: AbortSignal): Promise<RecipientEncryptionMaterial>;
+  readRecipientEncryptionMaterial(signal?: AbortSignal, format?: TeamCredentialDirectMaterialStoredV1['t']): Promise<RecipientEncryptionMaterial>;
 }>): TeamCredentialDirectMaterialClient {
   return createTeamCredentialDirectMaterialClient({
     readRecipientEncryptionMaterial: params.readRecipientEncryptionMaterial,
@@ -187,12 +196,28 @@ export function createRequesterTeamCredentialDirectMaterialClient(input: Readonl
   return createHttpTeamCredentialDirectMaterialClient({ token: input.credentials.token,
     get serverUrl() { return input.serverHttpBaseUrl; },
     resolvePlatformOperationRequestHeaders: input.resolvePlatformOperationRequestHeaders,
-    readRecipientEncryptionMaterial: async signal => {
+    readRecipientEncryptionMaterial: async (signal, format) => {
       const mode = await input.readAccountEncryptionMode(signal);
       if (mode === 'plain') return { mode: 'plain' };
       if (mode !== 'e2ee') return { mode: 'e2ee_unavailable' };
       const encryption = input.credentials.encryption;
       if (!encryption) return { mode: 'e2ee_unavailable' };
+      if (format === 'encrypted-other') {
+        let seed: Uint8Array;
+        try {
+          seed = withResourceContentRoot(encryption, deriveAccountXWingSeedV1);
+        } catch (error) {
+          if (error instanceof PairingContentRelinkRequiredError) return { mode: 'e2ee_unavailable' };
+          throw error;
+        }
+        try {
+          const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+          const kem = await loadXWingDraft11();
+          return { mode: 'e2ee', other: { recipient: await createXWingDraft11Recipient(seed), kem } };
+        } finally {
+          seed.fill(0);
+        }
+      }
       return { mode: 'e2ee', secretKeyOrSeed: resolveAccountContentSecretKey(encryption) };
     },
   });

@@ -184,7 +184,7 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
         if (recipient.storedTupleCurrent && page.publishedSourceVersion === sourceSnapshot.currentness.sourceVersion) {
           continue;
         }
-        const result = prepareTeamCredentialDirectMaterial({
+        const result = await prepareTeamCredentialDirectMaterial({
           sourceSnapshot,
           expected: {
             sourceMember: page.sourceMember,
@@ -193,6 +193,8 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
             expectedStoredSourceVersion: recipient.expectedStoredSourceVersion,
             recipientMode: recipient.recipientMode,
             recipientContentPublicKeyFingerprint: recipient.recipientContentPublicKeyFingerprint,
+            ...(recipient.signedXWingRecipient ? { signedXWingRecipient: recipient.signedXWingRecipient } : {}),
+            ...(recipient.recipientEd25519Pk ? { recipientEd25519Pk: recipient.recipientEd25519Pk } : {}),
             ...(recipient.recipientContentPublicKey
               ? { recipientContentPublicKey: Buffer.from(recipient.recipientContentPublicKey, 'base64') }
               : {}),

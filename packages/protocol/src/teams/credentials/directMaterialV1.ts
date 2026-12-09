@@ -6,6 +6,9 @@ import {
   computeCanonicalDomainSeparatedDigest,
 } from '../../crypto/canonicalDigest.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import { openXWingBoxV1, sealXWingBoxV1, type XWingDraft11Kem, type XWingDraft11Recipient } from '../../crypto/xWingBoxV1.js';
+import { ResourceCurrentAccountRecipientV1Schema } from '../resourceGrantAccessV1.js';
 import {
   BOX_BUNDLE_MIN_BYTES,
   openBoxBundle,
@@ -210,6 +213,20 @@ export const TeamCredentialDirectMaterialStoredV1Schema = lazyZodSchema(() => z.
       }
     }, 'Expected canonical padded base64 box bundle')),
   }),
+  z.strictObject({
+    t: z.literal('encrypted-other'),
+    c: z.string().check(z.minLength(1), z.maxLength(5_500_000), z.refine((value) => {
+      try {
+        const bytes = decodeBase64(value, 'base64');
+        return bytes[0] === ENCRYPTED_DATA_KEY_OTHER_TAG
+          && bytes.byteLength > XWING_BOX_V1_OVERHEAD_BYTES
+          && bytes.byteLength <= MAX_DIRECT_MATERIAL_PLAINTEXT_BYTES + XWING_BOX_V1_OVERHEAD_BYTES
+          && encodeBase64(bytes, 'base64') === value;
+      } catch {
+        return false;
+      }
+    }, 'Expected a canonical X-Wing box')),
+  }),
 ]));
 export type TeamCredentialDirectMaterialStoredV1 = z.infer<typeof TeamCredentialDirectMaterialStoredV1Schema>;
 
@@ -298,6 +315,8 @@ export const TeamCredentialDirectMaterialPreparationRecipientV1Schema = lazyZodS
   recipientMode: z.enum(['plain', 'e2ee']),
   recipientContentPublicKeyFingerprint: z.nullable(SourceVersionSchema),
   recipientContentPublicKey: z.nullable(RecipientContentPublicKeySchema),
+  signedXWingRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema.shape.signedXWingRecipient),
+  recipientEd25519Pk: z.optional(ResourceCurrentAccountRecipientV1Schema.shape.recipientEd25519Pk),
   expectedStoredSourceVersion: z.nullable(SourceVersionSchema),
   /**
    * The Home's census answer for the stored tuple: bound to the published
@@ -572,10 +591,14 @@ export function openTeamCredentialDirectMaterialV1(params: Readonly<{
     return null;
   }
   const opened = openBoxBundle({ bundle, recipientSecretKeyOrSeed: params.recipientSecretKeyOrSeed });
+  return parseOpenedDirectMaterial(opened, params.expected);
+}
+
+function parseOpenedDirectMaterial(opened: Uint8Array | null, expected: TeamCredentialDirectMaterialExpected) {
   if (!opened || opened.byteLength > MAX_DIRECT_MATERIAL_PLAINTEXT_BYTES) return null;
   try {
     const parsed = createStoredReadSchema(TeamCredentialDirectMaterialPayloadV1Schema).parse(JSON.parse(new TextDecoder().decode(opened)));
-    return expectedMatches(parsed, params.expected) ? parsed : null;
+    return expectedMatches(parsed, expected) ? parsed : null;
   } catch {
     return null;
   }
@@ -585,10 +608,35 @@ export function parseTeamCredentialDirectMaterialStoredV1(input: unknown): TeamC
   return createStoredReadSchema(TeamCredentialDirectMaterialStoredV1Schema).parse(input);
 }
 
+function directMaterialOtherContext(expected: Omit<TeamCredentialDirectMaterialExpected, 'resourceRevision'>): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify([
+    expected.homeServerIdentityId, expected.teamId, expected.resourceId, expected.recipientAccountId,
+    expected.sourceMemberKey, expected.sourceVersion,
+  ]));
+}
+
+export function createTeamCredentialDirectMaterialOtherV1(params: Readonly<{
+  payload: TeamCredentialDirectMaterialPayloadV1;
+  recipientPublicKey: Uint8Array;
+  kem: XWingDraft11Kem;
+  randomBytes: (length: number) => Uint8Array;
+}>): Extract<TeamCredentialDirectMaterialStoredV1, { t: 'encrypted-other' }> {
+  return {
+    t: 'encrypted-other',
+    c: encodeBase64(sealXWingBoxV1({
+      ...params, plaintext: encodePayload(params.payload), purpose: 'team-credential',
+      context: directMaterialOtherContext({
+        ...params.payload, sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(params.payload.sourceMember),
+      }),
+    })),
+  };
+}
+
 export function materializeTeamCredentialDirectMaterialV1(params: Readonly<{
   stored: unknown;
   recipientMode: 'plain' | 'e2ee';
   recipientSecretKeyOrSeed?: Uint8Array;
+  other?: Readonly<{ recipient: XWingDraft11Recipient; kem: XWingDraft11Kem }>;
   expected: TeamCredentialDirectMaterialExpected;
 }>): TeamCredentialDirectMaterialPayloadV1 | null {
   let stored: TeamCredentialDirectMaterialStoredV1;
@@ -600,6 +648,18 @@ export function materializeTeamCredentialDirectMaterialV1(params: Readonly<{
   if (params.recipientMode === 'plain') {
     if (stored.t !== 'plain' || !expectedMatches(stored.v, params.expected)) return null;
     return stored.v;
+  }
+  if (stored.t === 'encrypted-other') {
+    if (!params.other) return null;
+    const opened = openXWingBoxV1({
+      ...params.other, envelope: decodeBase64(stored.c, 'base64'),
+      purpose: 'team-credential', context: directMaterialOtherContext(params.expected),
+    });
+    try {
+      return parseOpenedDirectMaterial(opened, params.expected);
+    } finally {
+      opened?.fill(0);
+    }
   }
   if (stored.t !== 'encrypted' || params.recipientSecretKeyOrSeed === undefined) return null;
   return openTeamCredentialDirectMaterialV1({

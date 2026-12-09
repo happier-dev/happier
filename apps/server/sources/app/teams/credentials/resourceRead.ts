@@ -24,7 +24,6 @@ import {
 } from "../actorContext";
 import { resolveTeamCredentialCapabilities } from "../capabilities";
 import { readTeamCredentialBrokerPlacement } from "./brokerPlacementResolver";
-import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import {
     projectTeamCredentialEntitlement,
     isTeamCredentialEntitlementCatalogVisible,
@@ -44,7 +43,11 @@ import {
     type TeamCredentialResourceSourceResolution,
 } from "./resourceSourceResolver";
 import { projectSourceAuthenticationReadiness, sourceRequiresReconnect } from './sourceReadiness';
-import { matchesTeamCredentialRecipientBinding } from "./recipientMaterialCurrentness";
+import {
+    matchesTeamCredentialRecipientBinding,
+    readTeamCredentialRecipientBindingsInTx,
+    type TeamDirectRecipientBindings,
+} from "./recipientMaterialCurrentness";
 import { hasTeamCredentialDirectDeliveryActivityInTx } from "./resourceActivity";
 import { resolveCurrentTeamCredentialUsageCapabilitiesForResource } from './usageCapabilities';
 import { classifyTeamCredentialBrokerMachineEligibility } from './brokerMachineEligibility';
@@ -632,14 +635,16 @@ async function readCurrentDirectMaterialReferencesInTx(
         }),
         tx.account.findUnique({
             where: { id: actorAccountId },
-            select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
+            select: { id: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
+                pqRecoveryRotationProofV1: true },
         }),
         source === null ? Promise.resolve(null) : listTeamCredentialDirectSourceMembersInTx(tx, {
             custodianAccountId: row.custodianAccountId,
             source,
         }),
     ]);
-    const recipientBinding = recipient === null ? null : deriveAccountEncryptionCurrentnessFromRow(recipient);
+    const recipientBinding = recipient === null ? undefined
+        : (await readTeamCredentialRecipientBindingsInTx(tx, [recipient])).get(recipient.id);
     const published = parsePublishedTeamCredentialSourceVersions(row.directSourceVersionsJson);
     const currentMembersByKey = new Map((sourceMembers ?? []).map((member) => [
         computeTeamCredentialSourceMemberKeyV1(member),
@@ -663,10 +668,9 @@ async function readCurrentDirectMaterialReferencesInTx(
     // delivery is configured, so a published set with no envelope for this
     // recipient yet is "preparing", not "never delivered".
     const publishedForDirect = published !== null && Object.keys(published).length > 0;
-    if (recipientBinding?.status !== 'ready' || published === null) {
+    if (!recipientBinding || published === null) {
         return { current: [], materialCount: materials.length, publishedForDirect };
     }
-    const recipientCurrentness = recipientBinding.currentness;
     const current = materials.filter((material) => (
         currentMembersByKey.has(material.sourceMemberKey)
         && published[material.sourceMemberKey] === material.sourceVersion
@@ -674,7 +678,7 @@ async function readCurrentDirectMaterialReferencesInTx(
         && (currentSourceVersions.get(material.sourceMemberKey) === null
             || matchesTeamCredentialSourceVersionBasisV1(material.sourceVersion,
                 currentSourceVersions.get(material.sourceMemberKey)!))
-        && matchesTeamCredentialRecipientBinding(material, recipientCurrentness)
+        && recipientBinding.read.some(binding => matchesTeamCredentialRecipientBinding(material, binding))
     )).flatMap(({ sourceMemberKey, sourceVersion }) => {
         const member = currentMembersByKey.get(sourceMemberKey);
         return member?.kind === "connected_account"
@@ -698,12 +702,12 @@ function projectCurrentDirectMaterialReferences(input: Readonly<{
     source: ReturnType<typeof TeamCredentialSourceBindingV1Schema.parse> | null;
     sourceResolution: TeamCredentialResourceSourceResolution | null;
     materials: readonly Readonly<{ sourceMemberKey: string; sourceVersion: string; recipientMode: string; recipientContentPublicKeyFingerprint: string | null }>[];
-    recipientBinding: ReturnType<typeof deriveAccountEncryptionCurrentnessFromRow> | null;
+    recipientBinding: TeamDirectRecipientBindings | undefined;
 }>) {
     const published = parsePublishedTeamCredentialSourceVersions(input.row.directSourceVersionsJson);
     const publishedForDirect = published !== null && Object.keys(published).length > 0;
     const recipientBinding = input.recipientBinding;
-    if (recipientBinding?.status !== 'ready' || published === null || input.source === null) {
+    if (!recipientBinding || published === null || input.source === null) {
         return { current: [], materialCount: input.materials.length, publishedForDirect };
     }
     const currentByKey = new Map(projectTeamCredentialDirectSourceCurrentnesses(input.source, input.sourceResolution).map(current => [
@@ -714,7 +718,7 @@ function projectCurrentDirectMaterialReferences(input: Readonly<{
             const current = currentByKey.get(material.sourceMemberKey);
             if (!current || published[material.sourceMemberKey] !== material.sourceVersion
                 || (current.sourceVersion !== null && !matchesTeamCredentialSourceVersionBasisV1(material.sourceVersion, current.sourceVersion))
-                || !matchesTeamCredentialRecipientBinding(material, recipientBinding.currentness)) return [];
+                || !recipientBinding.read.some(binding => matchesTeamCredentialRecipientBinding(material, binding))) return [];
             return [{ sourceMemberKey: material.sourceMemberKey, sourceVersion: material.sourceVersion,
                 ...(current.sourceMember.kind === 'connected_account' ? { disclosedMember: {
                     service: current.sourceMember.service, accountId: current.sourceMember.connectedAccountId,
@@ -1122,7 +1126,8 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
             select: { resourceId: true, sourceMemberKey: true, sourceVersion: true, recipientMode: true, recipientContentPublicKeyFingerprint: true },
         }), tx.account.findUnique({
             where: { id: input.actorAccountId },
-            select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
+            select: { id: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
+                pqRecoveryRotationProofV1: true },
         }), tx.teamCredentialActivityEvent.findMany({
             where: { resourceId: { in: candidates.map(row => row.id) }, actorAccountId: input.actorAccountId, kind: 'direct_delivered' },
             select: { resourceId: true },
@@ -1132,7 +1137,8 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
         })]);
         const teamPlans = new Map(teams.map(team => [team.id, team]));
         const membershipByTeamAndAccount = new Map(membershipRows.map(row => [JSON.stringify([row.teamId, row.accountId]), row]));
-        const recipientBinding = recipientRow === null ? null : deriveAccountEncryptionCurrentnessFromRow(recipientRow);
+        const recipientBinding = recipientRow === null ? undefined
+            : (await readTeamCredentialRecipientBindingsInTx(tx, [recipientRow])).get(recipientRow.id);
         const deliveredResourceIds = new Set(deliveryActivityRows.map(row => row.resourceId));
         const materialsByResource = new Map<string, typeof materialRows>();
         for (const material of materialRows) {

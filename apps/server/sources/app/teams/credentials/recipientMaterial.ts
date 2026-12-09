@@ -6,8 +6,6 @@ import { computeTeamCredentialSourceMemberKeyV1, matchesTeamCredentialSourceVers
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 import { type TeamCredentialPreparationOutputV1 } from '@happier-dev/protocol/teams/credentials/actionsV1';
 
-import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
-import { isAccountClassicalSealRetired } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { acquireAccountChangePublicationLocksInTx } from "@/app/changes/markAccountChanged";
@@ -29,7 +27,11 @@ import {
     resolveTeamCredentialSourceMembersCurrentnessInTx,
     resolveTeamCredentialResourceSourceInTx,
 } from "./resourceSourceResolver";
-import { matchesTeamCredentialRecipientBinding } from "./recipientMaterialCurrentness";
+import {
+    matchesTeamCredentialRecipientBinding,
+    readTeamCredentialRecipientBindingsInTx,
+    type TeamDirectRecipientBindings,
+} from "./recipientMaterialCurrentness";
 import { recordTeamCredentialDirectDeliveryActivityInTx } from "./resourceActivity";
 import { readTeamCredentialResourceDisplayNameStored } from './privateLabels';
 import { admitTeamCredentialOperationBindingInTx, type ExecutionRunCredentialContext } from "./sessionBinding";
@@ -38,7 +40,8 @@ import type { SessionAccessAuthentication } from "@/app/session/access/sessionAc
 type RecipientMode = "plain" | "e2ee";
 
 export type TeamCredentialRecipientMaterialReadResult =
-    | Readonly<{ ok: true; resourceId: string; sourceMemberKey: string; sourceVersion: string; recipientMode: RecipientMode; stored: TeamCredentialDirectMaterialStoredV1 }>
+    | Readonly<{ ok: true; resourceId: string; sourceMemberKey: string; sourceVersion: string; recipientMode: RecipientMode;
+        recipientContentPublicKeyFingerprint: string | null; stored: TeamCredentialDirectMaterialStoredV1 }>
     | Readonly<{ ok: false; reason: "access_removed" | "disabled" | "preparing" | "source_changed" | "recipient_mode_mismatch" | "resource_corrupt" }>;
 
 export type TeamCredentialRecipientMaterialUpsertResult =
@@ -152,7 +155,7 @@ async function readTeamCredentialCensusPageInTx(
         select: {
             id: true,
             accountId: true,
-            account: { select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
+            account: { select: { id: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
                 pqRecoveryRotationProofV1: true } },
         },
     });
@@ -176,12 +179,15 @@ async function readTeamCredentialCensusPageInTx(
     const entitlements = await resolveTeamCredentialEntitlementsForResourceInTx(tx, {
         resource, accountIds: page.map(membership => membership.accountId),
     });
+    const entitled = page.filter(membership => {
+        const entitlement = entitlements.get(membership.accountId);
+        return entitlement?.ok === true && entitlement.mayReceiveDirect;
+    });
+    const bindings = await readTeamCredentialRecipientBindingsInTx(tx, entitled.map(membership => membership.account));
     const recipients = [];
-    for (const membership of page) {
-        const entitlement = entitlements.get(membership.accountId)!;
-        if (!entitlement.ok || !entitlement.mayReceiveDirect) continue;
-        const encryption = deriveAccountEncryptionCurrentnessFromRow(membership.account);
-        if (encryption.status !== "ready" || isAccountClassicalSealRetired(membership.account)) {
+    for (const membership of entitled) {
+        const binding = bindings.get(membership.accountId)?.write;
+        if (!binding) {
             recipients.push({ recipientAccountId: membership.accountId, readiness: "recipient_binding_changed" as const });
             continue;
         }
@@ -190,7 +196,7 @@ async function readTeamCredentialCensusPageInTx(
             return row !== undefined && isStoredTeamCredentialRecipientTupleCurrent(row, {
                 publishedSourceVersion: published[memberKey],
                 homeSourceVersion: sourceVersions.get(memberKey),
-                recipient: encryption.currentness,
+                recipient: binding,
             });
         });
         recipients.push({
@@ -284,9 +290,6 @@ export async function retainEntitledTeamCredentialRecipientMaterialInTx(
     }
 }
 
-function isModeCompatible(mode: RecipientMode, stored: TeamCredentialDirectMaterialStoredV1): boolean {
-    return mode === "plain" ? stored.t === "plain" : stored.t === "encrypted";
-}
 
 function parseResourceSource(sourceBindingJson: string) {
     const parsed = readTeamCredentialSourceBinding(sourceBindingJson);
@@ -354,7 +357,7 @@ export async function prepareTeamCredentialRecipientMaterialInTx(
             id: true,
             accountId: true,
             account: {
-                select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
+                select: { id: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
                     pqRecoveryRotationProofV1: true },
             },
         },
@@ -377,24 +380,29 @@ export async function prepareTeamCredentialRecipientMaterialInTx(
     const entitlements = await resolveTeamCredentialEntitlementsInTx(tx, {
         resourceId: resource.id, accountIds: page.map(row => row.accountId),
     });
+    const entitled = page.filter(row => {
+        const entitlement = entitlements.get(row.accountId);
+        return entitlement?.ok === true && entitlement.mayReceiveDirect;
+    });
+    const bindings = await readTeamCredentialRecipientBindingsInTx(tx, entitled.map(row => row.account));
     const recipients = [];
-    for (const row of page) {
-        const entitlement = entitlements.get(row.accountId)!;
-        if (!entitlement.ok || !entitlement.mayReceiveDirect) continue;
-        const encryption = deriveAccountEncryptionCurrentnessFromRow(row.account);
-        if (encryption.status !== "ready" || isAccountClassicalSealRetired(row.account)) continue;
+    for (const row of entitled) {
+        const binding = bindings.get(row.accountId)?.write;
+        if (!binding) continue;
         recipients.push({
             recipientAccountId: row.accountId,
-            recipientMode: encryption.currentness.encryptionMode,
-            recipientContentPublicKeyFingerprint: encryption.currentness.contentPublicKeyFingerprint,
-            recipientContentPublicKey: encryption.currentness.contentPublicKey === null
-                ? null
-                : Buffer.from(encryption.currentness.contentPublicKey).toString("base64"),
+            recipientMode: binding.mode,
+            recipientContentPublicKeyFingerprint: binding.fingerprint,
+            recipientContentPublicKey: binding.format === "encrypted" ? Buffer.from(binding.publicKey).toString("base64") : null,
+            ...(binding.format === "encrypted-other" ? {
+                signedXWingRecipient: binding.current.signedXWingRecipient,
+                recipientEd25519Pk: binding.current.recipientEd25519Pk,
+            } : {}),
             expectedStoredSourceVersion: existingByRecipient.get(row.accountId)?.sourceVersion ?? null,
             // The missing/stale census half (child 06 L10D-R13): the source
             // daemon skips a recipient whose tuple is already current for the
             // version it would produce, instead of re-sealing the audience.
-            storedTupleCurrent: storedTupleCurrent(existingByRecipient.get(row.accountId), encryption.currentness),
+            storedTupleCurrent: storedTupleCurrent(existingByRecipient.get(row.accountId), binding),
         });
     }
     return {
@@ -456,8 +464,7 @@ async function readAdmittedTeamCredentialRecipientTupleInTx(
         recipientAccountId: string;
         sourceMemberKey: string;
         expectedSourceVersion: string | null;
-        recipientMode: RecipientMode;
-        expectedRecipientContentPublicKeyFingerprint: string | null;
+        bindings: TeamDirectRecipientBindings;
     }>,
 ): Promise<TeamCredentialRecipientMaterialReadResult> {
     const row = await tx.teamCredentialRecipientMaterial.findUnique({
@@ -481,18 +488,17 @@ async function readAdmittedTeamCredentialRecipientTupleInTx(
     if (row.sourceVersion !== input.expectedSourceVersion) {
         return { ok: false, reason: "source_changed" };
     }
-    if (row.recipientMode !== input.recipientMode) return { ok: false, reason: "recipient_mode_mismatch" };
-    if (row.recipientContentPublicKeyFingerprint !== input.expectedRecipientContentPublicKeyFingerprint) {
-        return { ok: false, reason: "recipient_mode_mismatch" };
-    }
-    const stored = decodeTeamCredentialRecipientMaterial(input, row.storedMaterial);
-    if (!stored || !isModeCompatible(input.recipientMode, stored)) return { ok: false, reason: "resource_corrupt" };
+    const binding = input.bindings.read.find(candidate => matchesTeamCredentialRecipientBinding(row, candidate));
+    if (!binding) return { ok: false, reason: "recipient_mode_mismatch" };
+    const stored = decodeTeamCredentialRecipientMaterial({ ...input, recipientMode: binding.mode }, row.storedMaterial);
+    if (!stored || stored.t !== binding.format) return { ok: false, reason: "resource_corrupt" };
     return {
         ok: true,
         resourceId: row.resourceId,
         sourceMemberKey: row.sourceMemberKey,
         sourceVersion: row.sourceVersion,
-        recipientMode: input.recipientMode,
+        recipientMode: binding.mode,
+        recipientContentPublicKeyFingerprint: binding.fingerprint,
         stored,
     };
 }
@@ -632,18 +638,18 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
     }
     const recipient = await tx.account.findUnique({
         where: { id: input.recipientAccountId },
-        select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
+        select: { id: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
+            pqRecoveryRotationProofV1: true },
     });
     if (!recipient) return { ok: false as const, outcome: "unavailable" as const, reason: "resource_corrupt" as const };
-    const currentness = deriveAccountEncryptionCurrentnessFromRow(recipient);
-    if (currentness.status !== "ready") return { ok: false as const, outcome: "unavailable" as const, reason: "recipient_binding_changed" as const };
+    const bindings = (await readTeamCredentialRecipientBindingsInTx(tx, [recipient])).get(recipient.id);
+    if (!bindings?.read.length) return { ok: false as const, outcome: "unavailable" as const, reason: "recipient_binding_changed" as const };
     const material = await readAdmittedTeamCredentialRecipientTupleInTx(tx, {
         resourceId: input.resourceId,
         recipientAccountId: input.recipientAccountId,
         sourceMemberKey,
         expectedSourceVersion: publishedSourceVersion,
-        recipientMode: currentness.currentness.encryptionMode,
-        expectedRecipientContentPublicKeyFingerprint: currentness.currentness.contentPublicKeyFingerprint,
+        bindings,
     });
     if (!material.ok) {
         // Stored recipient binding mismatches share this boundary's vocabulary.
@@ -670,7 +676,7 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
         sourceVersion: material.sourceVersion,
         recipientMode: material.recipientMode,
         stored: material.stored,
-        recipientContentPublicKeyFingerprint: currentness.currentness.contentPublicKeyFingerprint,
+        recipientContentPublicKeyFingerprint: material.recipientContentPublicKeyFingerprint,
     };
 }
 
@@ -797,6 +803,7 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
         for (const account of accounts) recipientAccountsById.set(account.id, account);
     }
 
+    const recipientBindings = await readTeamCredentialRecipientBindingsInTx(tx, [...recipientAccountsById.values()]);
     const source = parseResourceSource(resource.sourceBindingJson);
     const parsedPublishedSourceVersions = parsePublishedTeamCredentialSourceVersions(resource.directSourceVersionsJson);
     const currentPublishedSourceVersions = parsedPublishedSourceVersions ? { ...parsedPublishedSourceVersions } : null;
@@ -892,10 +899,12 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
             results.push({ ok: false, reason: "resource_corrupt" });
             continue;
         }
-        const recipientCurrentness = deriveAccountEncryptionCurrentnessFromRow(recipient);
-        if (recipientCurrentness.status !== "ready"
-            || recipientCurrentness.currentness.encryptionMode !== item.recipientMode
-            || isAccountClassicalSealRetired(recipient)) {
+        if (item.recipientMode === "plain" && item.recipientContentPublicKeyFingerprint !== null) {
+            results.push({ ok: false, reason: "invalid_material" });
+            continue;
+        }
+        const recipientBinding = recipientBindings.get(item.recipientAccountId)?.write;
+        if (!recipientBinding || !matchesTeamCredentialRecipientBinding(item, recipientBinding)) {
             results.push({ ok: false, reason: "recipient_binding_changed" });
             continue;
         }
@@ -907,7 +916,7 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
             results.push({ ok: false, reason: "invalid_material" });
             continue;
         }
-        if (!isModeCompatible(item.recipientMode, stored)) {
+        if (stored.t !== recipientBinding.format) {
             results.push({ ok: false, reason: "invalid_material" });
             continue;
         }
@@ -936,17 +945,6 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
         const advancesPublication = publishedSourceVersion !== item.sourceVersion;
         if (advancesPublication && publishedSourceVersion !== item.expectedPublishedSourceVersion) {
             results.push({ ok: false, reason: "source_changed" });
-            continue;
-        }
-        if (item.recipientMode === "plain" && item.recipientContentPublicKeyFingerprint !== null) {
-            results.push({ ok: false, reason: "invalid_material" });
-            continue;
-        }
-        if (item.recipientMode === "e2ee" && (
-            !item.recipientContentPublicKeyFingerprint
-            || item.recipientContentPublicKeyFingerprint !== recipientCurrentness.currentness.contentPublicKeyFingerprint
-        )) {
-            results.push({ ok: false, reason: "recipient_binding_changed" });
             continue;
         }
         if (stored.t === "plain" && (

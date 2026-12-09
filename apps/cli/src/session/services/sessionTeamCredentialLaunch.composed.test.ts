@@ -805,7 +805,7 @@ describe('Direct Team purpose selection through Agent preflight', () => {
     const preparation = { sourceMember: sourceSnapshot.currentness.sourceMember, publishedSourceVersion: null,
       expectedResourceRevision: resource.resourceRevision, expectedStoredSourceVersion: null,
       recipientMode: 'e2ee' as const, recipientContentPublicKeyFingerprint: 'recipient-content-key', recipientContentPublicKey };
-    const publication = prepareTeamCredentialDirectMaterial({ sourceSnapshot, expected: preparation,
+    const publication = await prepareTeamCredentialDirectMaterial({ sourceSnapshot, expected: preparation,
       homeServerIdentityId: 'home', teamId: resource.teamId,
       resourceId: directResource.id, recipientAccountId: 'recipient' });
     if (!publication.ok) throw new Error('Producer publication required');
