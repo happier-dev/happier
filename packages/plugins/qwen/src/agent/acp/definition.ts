@@ -4,6 +4,7 @@ import { isRecord } from '@happier-dev/plugin-sdk';
 
 import { QWEN_APPROVAL_MODE_BY_PERMISSION_INTENT } from './approvalMode.js';
 import { QWEN_ACP_HISTORY } from './history.js';
+import { QWEN_ACP_MANAGED_HOOKS } from './managedHooks.js';
 
 // Qwen Code 0.29.7 SubAgentTracker and ToolCallEmitter publish this linkage in ACP _meta.
 function readQwenUpdateMetadata(update: unknown): Record<string, unknown> | null {
@@ -11,6 +12,7 @@ function readQwenUpdateMetadata(update: unknown): Record<string, unknown> | null
 }
 
 export const QWEN_ACP_RUNTIME_DEFINITION = Object.freeze({
+  managedHooks: QWEN_ACP_MANAGED_HOOKS,
   history: {
     ...QWEN_ACP_HISTORY,
     fork: {
