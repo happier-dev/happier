@@ -204,6 +204,7 @@ function createProjectContextActionSpecs() {
     id: 'projects.services.pin', approval: {result: 'required'}, title: 'Pin or unpin a service',
     description: 'Pin an Environment to the top of the person\'s Services column on a Home, or unpin it. Personal and private to the Account; the Environment, its deploys and other people\'s pins are unchanged. Returns the Home\'s pinned Environment ids, newest first.',
     sideEffectClass: 'write', safety: 'safe', executionPlacement: 'account', placements: [],
+    requesterAccountContentDemandForInput: (_input, context) => context.externalActionTarget?.kind === 'machine',
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     bindings: { mcpToolName: 'projects_services_pin', voiceClientToolName: 'projects_services_pin' },
     cli: { acceptsServerId: true, requiresServerId: true, commands: [{ path: ['projects', 'services', 'pin'], visibility: 'canonical' }] },

@@ -16,6 +16,7 @@ function createMachineServiceAdoptionActionSpecs() {
   safety: 'danger', sideEffectClass: 'write', approval: { result: 'required' }, approvalScope: 'machine',
   approvalPolicy: { uiConfirmation: 'direct' }, executionPlacement: 'machine', placements: [],
   originalExecution: { terminalRoot: 'host', daemonIngressSurfaces: ['cli', 'ui'] },
+  requesterAccountContentDemandForInput: (_input, context) => context.externalActionTarget?.kind === 'machine',
   operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'activity' } },
   operationReentry: snapshot => MachineServiceAdoptResultV1Schema.safeParse(snapshot.result).data?.kind === 'partial' ? 'reinvoke' : 'replay',
   toolExposure: { agent: 'discoverable_only' },
