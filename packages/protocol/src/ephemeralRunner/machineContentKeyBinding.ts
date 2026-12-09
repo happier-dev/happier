@@ -5,7 +5,8 @@ import tweetnacl from 'tweetnacl';
 import {
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
-  type AccountScopedCryptoMaterial,
+  type AccountScopedContentCryptoMaterial,
+  type AccountScopedWriteRule,
 } from '../crypto/accountScopedCipher.js';
 import { encodeBase64 } from '../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
@@ -50,11 +51,12 @@ const RUNNER_MACHINE_CONTENT_KEY_VERIFIER_BLOB_KIND = 'runner_machine_content_ke
  */
 export function sealRunnerMachineContentKeyVerifierFactV1(params: Readonly<{
   payload: RunnerMachineContentKeyVerifierFactPayloadV1;
-  material: AccountScopedCryptoMaterial;
+  material: AccountScopedContentCryptoMaterial;
+  writeRule?: AccountScopedWriteRule;
   randomBytes: (length: number) => Uint8Array;
 }>): string {
   return sealAccountScopedBlobCiphertext({
-    writeRule: 'predecessor',
+    writeRule: params.writeRule ?? 'predecessor',
     kind: RUNNER_MACHINE_CONTENT_KEY_VERIFIER_BLOB_KIND,
     material: params.material,
     payload: RunnerMachineContentKeyVerifierFactPayloadV1Schema.parse(params.payload),
@@ -68,7 +70,7 @@ export function sealRunnerMachineContentKeyVerifierFactV1(params: Readonly<{
  */
 export function openRunnerMachineContentKeyVerifierFactV1(params: Readonly<{
   ciphertext: string | null | undefined;
-  material: AccountScopedCryptoMaterial;
+  material: AccountScopedContentCryptoMaterial;
   expectedActivationId: string;
   expectedMachineId: string;
 }>): string | null {
@@ -78,7 +80,7 @@ export function openRunnerMachineContentKeyVerifierFactV1(params: Readonly<{
     material: params.material,
     ciphertext: params.ciphertext,
   });
-  if (!opened || opened.format !== 'account_scoped_v1') return null;
+  if (!opened || opened.format === 'legacy_secretbox') return null;
   const fact = createStoredReadSchema(RunnerMachineContentKeyVerifierFactPayloadV1Schema).safeParse(opened.value);
   if (!fact.success
     || fact.data.activationId !== params.expectedActivationId

@@ -6,6 +6,7 @@ import {
     type RunnerActivationBindingV1,
     type RunnerActivationCreateRequestV1,
 } from '@happier-dev/protocol/ephemeralRunner/activation';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { RunnerActivationProjectionV1Schema, type RunnerActivationProjectionV1 } from '@happier-dev/protocol/ephemeralRunner/projection';
 import { AuthTokenAuthenticationEvidenceSnapshotV1Schema } from '@happier-dev/protocol/auth/authToken';
 import { isStoredJsonContentEnvelopeModeCompatible } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
@@ -18,7 +19,7 @@ import { inTx, type Tx } from '@/storage/inTx';
 import { isPrismaErrorCode } from '@/storage/prisma';
 import { acquireRunnerActivationLockInTx } from './activationLock';
 import { closeEphemeralRunnerActivationInTx, PREMATERIALIZED_RUNNER_ACTIVATION_STATES } from './activationLifecycle';
-import { readRunnerCreatorCurrentnessInTx, reconcileRunnerActivationCurrentnessInTx, type RunnerCreatorCurrentness } from './activationCurrentness';
+import { isRunnerActivationRecipientCurrent, readRunnerCreatorCurrentnessInTx, reconcileRunnerActivationCurrentnessInTx, type RunnerCreatorCurrentness } from './activationCurrentness';
 import {
     resolveRunnerArtifactAvailability,
     type RunnerArtifactSourceOptions,
@@ -53,7 +54,7 @@ export function projectRunnerActivation(row: ActivationRow, current: RunnerCreat
     if (row.endpointFacts !== null) {
         if (current.status !== 'ready') {
             endpointFacts = { status: 'unavailable', reason: current.status };
-        } else if (!pluginJsonValuesEqual(current.endpointFactsRecipient, row.endpointFactsRecipient)) {
+        } else if (!isRunnerActivationRecipientCurrent(row.endpointFactsRecipient, current.endpointFactsRecipient)) {
             endpointFacts = { status: 'unavailable', reason: 'recipient_mismatch' };
         } else {
             const facts = verifyRunnerEndpointFactsV1({ endpointFacts: row.endpointFacts, claim: row.claim, expectedBinding: runnerActivationBinding(row) });
@@ -115,7 +116,6 @@ export async function createEphemeralRunnerActivation(
         const current = await readRunnerCreatorCurrentnessInTx(tx, params.creatorAccountId);
         if (current.status !== 'ready') return current;
         const recipient = request.endpointFactsRecipient;
-        if (!pluginJsonValuesEqual(current.endpointFactsRecipient, recipient)) return { status: 'recipient_mismatch' };
         await acquireRunnerActivationLockInTx(tx, request.activationId);
         let existing = await tx.ephemeralRunnerActivation.findUnique({ where: { id: request.activationId } });
         if (!existing) {
@@ -132,6 +132,7 @@ export async function createEphemeralRunnerActivation(
                 ? { status: 'created', activation: projectRunnerActivation(await reconcileRunnerActivationCurrentnessInTx(tx, existing, current), current) }
                 : { status: 'conflict' };
         }
+        if (!pluginJsonValuesEqual(current.endpointFactsRecipient, recipient)) return { status: 'recipient_mismatch' };
         if (request.activationExpiresAt !== null && request.activationExpiresAt <= Date.now()) return { status: 'invalid_request' };
         const authenticationEvidence = request.authorizeUnattendedTeamAccess === true
             && params.authentication.authority === 'present_user'
@@ -209,7 +210,14 @@ async function readCreatorActivation(creatorAccountId: string, identity: { id: s
         } });
         if (!row) return null;
         const current = await readRunnerCreatorCurrentnessInTx(tx, creatorAccountId);
-        return projectRunnerActivation(await reconcileRunnerActivationCurrentnessInTx(tx, row, current), current);
+        const reconciled = await reconcileRunnerActivationCurrentnessInTx(tx, row, current);
+        const projection = projectRunnerActivation(reconciled, current);
+        if (!pqcWriterActivationEnabled || projection.state !== 'consented' || projection.readiness === null
+            || current.status !== 'ready' || current.endpointFactsRecipient.mode !== 'e2ee') return projection;
+        const accountRecipient = current.endpointFactsRecipient.accountRecipient;
+        if (accountRecipient?.signedXWingRecipient.binding.homeId !== projection.homeServerIdentityId
+            || (projection.endpointFactsRecipient.mode === 'e2ee' && projection.endpointFactsRecipient.accountRecipient)) return projection;
+        return { ...projection, accountRecipient };
     });
 }
 

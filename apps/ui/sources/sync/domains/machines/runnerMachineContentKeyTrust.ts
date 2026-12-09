@@ -1,10 +1,9 @@
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { isLegacyAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { parseToken } from '@/utils/auth/parseToken';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { loadRunnerCreatorMachineContentKeyTrust } from '@/sync/domains/ephemeralRunner/runnerCreatorMachineContentKeyTrust';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
-import type {
-    AccountScopedCryptoMaterial} from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedContentCryptoMaterial, AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type {
     ExpectedRunnerMachineContentKeyBindingV1,
 } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -79,13 +78,27 @@ export async function resolveRunnerMachineContentKeyTrustV1(params: Readonly<{
         };
     }
 
-    let accountScopedMaterial: AccountScopedCryptoMaterial;
-    try {
-        accountScopedMaterial = resolveAccountScopedCryptoMaterialFromCredentials(params.credentials);
-    } catch {
-        return null;
+    const currentOnly = isLegacyAuthCredentials(params.credentials) && !!params.credentials.recoveryLocator
+        && !params.credentials.legacyContentKey;
+    let predecessor: AccountScopedCryptoMaterial | undefined;
+    if (!currentOnly) {
+        try {
+            predecessor = resolveAccountScopedCryptoMaterialFromCredentials(params.credentials);
+        } catch {
+            return null;
+        }
     }
     return {
-        expectedRunnerBinding: { homeServerIdentityId, creatorAccountId, machineId, accountScopedMaterial },
+        expectedRunnerBinding: {
+            homeServerIdentityId, creatorAccountId, machineId,
+            // Ordinary rows check creator custody without opening an Account verifier fact.
+            get accountScopedMaterial(): AccountScopedContentCryptoMaterial | undefined {
+                try {
+                    return resolveAccountScopedCryptoMaterialFromCredentials(params.credentials, true, true);
+                } catch {
+                    return predecessor;
+                }
+            },
+        },
     };
 }

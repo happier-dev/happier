@@ -1,4 +1,4 @@
-import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import type { StoredCredentials } from '@/persistence';
 
 import { isPlainMachineDataKeyMarker, resolvePublishedMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -82,7 +82,8 @@ export async function resolvePublishedMachineEncryptionContext(
     throw new MachineContentKeyUnavailableError(params.machineId);
   }
   const encryption = params.credentials.encryption;
-  const accountScopedMaterial = resolveCliAccountScopedPredecessorMaterial(params.credentials);
+  const accountScopedMaterial = params.expectedRunnerMachineContentKeyBinding
+    ? resolveCliAccountScopedCryptoMaterial(params.credentials) : null;
   const openedDataEncryptionKey =
     typeof published === 'string'
     && !isPlainMachineDataKeyMarker(published)

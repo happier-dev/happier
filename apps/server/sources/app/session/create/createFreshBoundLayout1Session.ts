@@ -1,3 +1,4 @@
+import type { RunnerBirthRecipientAdmission } from '@/app/ephemeralRunner/materializeEphemeralRunner';
 import type { Tx } from "@/storage/inTx";
 
 import { ensureLayout1SessionCreateInvariantsInTx } from "./layout1SessionCreateInvariants";
@@ -73,6 +74,7 @@ export async function createFreshBoundLayout1SessionInTx(
         sessionId: string;
         authentication: SessionAccessAuthentication;
         presetPoolSelections?: SessionLifecyclePoolSelections;
+        runnerBirthAdmission?: RunnerBirthRecipientAdmission;
     }>,
 ): Promise<Exclude<Layout1SessionCreateOutcome<FreshBoundLayout1SessionCreateRejection>, { kind: "rejoined" }>> {
     const { prepared, sessionId } = params;
@@ -112,6 +114,7 @@ export async function createFreshBoundLayout1SessionInTx(
         sessionId,
         validatedInitialAccessAudience,
         presetPoolSelections: params.presetPoolSelections,
+        runnerBirthAdmission: params.runnerBirthAdmission,
     });
     return {
         kind: "created",

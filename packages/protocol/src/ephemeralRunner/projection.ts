@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { ResourceCurrentAccountRecipientV1Schema } from '../teams/resourceGrantAccessV1.js';
 import {
   RunnerActivationBindingV1Schema,
   RunnerActivationCloseReasonV1Schema,
@@ -29,6 +30,7 @@ export const RunnerActivationProjectionV1Schema = lazyZodSchema(() => (<T extend
   review: z._default(z.nullable(RunnerActivationReviewV1Schema), null),
   consent: z._default(z.nullable(RunnerConsentV1Schema), null),
   readiness: z._default(z.nullable(RunnerReadinessV1Schema), null),
+  accountRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema),
   materialization: z._default(z.nullable(z.strictObject({
     sessionId: RunnerResourceIdSchema,
     machineId: RunnerResourceIdSchema,
@@ -40,6 +42,6 @@ export type RunnerActivationProjectionV1 = z.infer<typeof RunnerActivationProjec
 export function runnerActivationProjectionBindingV1(value: RunnerActivationProjectionV1): RunnerActivationBindingV1 {
   const { draftId: _draftId, state: _state, closeReason: _closeReason, progressPhase: _progressPhase, claim: _claim,
     endpointFacts: _endpointFacts, review: _review, consent: _consent, readiness: _readiness,
-    materialization: _materialization, ...binding } = RunnerActivationProjectionV1Schema.parse(value);
+    materialization: _materialization, accountRecipient: _accountRecipient, ...binding } = RunnerActivationProjectionV1Schema.parse(value);
   return binding;
 }

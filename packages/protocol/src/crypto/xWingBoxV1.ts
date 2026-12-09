@@ -14,7 +14,7 @@ import type { EncryptedDataKeyPurpose } from './keyDerivation.js';
 
 export type XWingBoxPurpose = EncryptedDataKeyPurpose
   | 'daemon-root' | 'requester-bootstrap' | 'machine-secret-grant' | 'workspace-sync'
-  | 'runner-launch' | 'runner-reply' | 'team-credential' | 'quota-broker-material'
+  | 'runner-launch' | 'runner-reply' | 'runner-endpoint-facts' | 'team-credential' | 'quota-broker-material'
   | 'webhook-delivery' | 'connected-service-oauth' | 'connected-service-device-auth'
   | 'home-directory-approval' | 'embed-options' | 'qr-token';
 

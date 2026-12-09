@@ -1,4 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { ContentPublicKeyFingerprintSchema } from '../machines/identity/contentPublicKeyFingerprint.js';
+import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
 
 import { RunnerResourceIdSchema, RunnerSha256CommitmentSchema } from './activation.js';
 import { RunnerConsentV1Schema } from './consent.js';
@@ -42,6 +45,27 @@ export const RunnerMachineMaterializationInputV1Schema = z.strictObject({
   }
 }));
 
+const RunnerAccountRecipientAdmissionV1Schema = z.strictObject({
+    bindingFingerprint: ContentPublicKeyFingerprintSchema,
+    activationSignature: z.string().check(z.refine(value => decodeCanonicalBase64UrlFixedLength(value, 64) !== null)),
+});
+
+/** Bind the Account recipient and both exact owner envelopes to one activating creator. */
+export function createRunnerAccountRecipientBirthSigningInputV1(input: Readonly<{
+    activationId: string;
+    homeId: string;
+    accountId: string;
+    sessionId: string;
+    machineId: string;
+    bindingFingerprint: string;
+    sessionDataKey: string;
+    machineDataKey: string;
+}>): Uint8Array {
+    return new TextEncoder().encode(createCanonicalJsonSigningInput({
+        domain: 'happier.ephemeral-runner.account-recipient-birth.v1', ...input,
+    }));
+}
+
 export const RunnerMaterializationRequestV1Schema = z.strictObject({
   v: z.literal(1),
   activationId: z.string().check(z.uuid()),
@@ -52,6 +76,7 @@ export const RunnerMaterializationRequestV1Schema = z.strictObject({
   session: RunnerSessionMaterializationInputV1Schema,
   machine: RunnerMachineMaterializationInputV1Schema,
   accessKeyData: BoundedStoredStringSchema,
+  accountRecipientAdmission: z.optional(RunnerAccountRecipientAdmissionV1Schema),
 }).check(z.superRefine((value, context) => {
   const machineIsPlain = isPlainMachineDataKeyMarker(value.machine.dataEncryptionKey);
   if (machineIsPlain !== (value.session.requestedEncryptionMode === 'plain')) {

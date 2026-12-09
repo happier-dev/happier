@@ -5,6 +5,7 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { encodeBase64 } from '../crypto/base64.js';
 import { signEd25519Message, verifyEd25519Signature } from '../crypto/ed25519.js';
 import { BOX_BUNDLE_MIN_BYTES, BOX_BUNDLE_PUBLIC_KEY_BYTES } from '../crypto/boxBundleFormat.js';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { isValidBoxBundlePublicKey } from '../crypto/boxPublicKeyValidation.js';
 import { StoredJsonContentEnvelopeSchema } from '../storage/storedJsonContentEnvelope.js';
 import { ABSOLUTE_WORKSPACE_PATH_MAX_LENGTH, AbsoluteWorkspacePathSchema } from '../workspaces/locationSchema.js';
@@ -13,6 +14,7 @@ import { MachineInstallationProofV1Schema, verifyMachineInstallationProof } from
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
 import {
   RunnerActivationBindingV1Schema,
+  type RunnerActivationBindingV1,
   RunnerBoxPublicKeySchema,
   RunnerPublicKeySchema,
   RunnerResourceIdSchema,
@@ -119,16 +121,34 @@ const ENDPOINT_FACTS_MAX_JSON_BYTES = JSON.stringify({
   + RUNNER_ENDPOINT_HOST_MAX_LENGTH
   + RUNNER_ENDPOINT_CLI_VERSION_MAX_LENGTH
 ) * 6;
-const ENDPOINT_FACTS_MAX_CIPHER_CHARACTERS = Math.ceil((ENDPOINT_FACTS_MAX_JSON_BYTES + BOX_BUNDLE_MIN_BYTES) * 8 / 6);
+const ENDPOINT_FACTS_MAX_CIPHER_CHARACTERS = Math.ceil((ENDPOINT_FACTS_MAX_JSON_BYTES
+  + Math.max(BOX_BUNDLE_MIN_BYTES, XWING_BOX_V1_OVERHEAD_BYTES)) * 8 / 6);
+
+export function createRunnerEndpointFactsBoxContextV1(binding: RunnerActivationBindingV1): Uint8Array {
+  return new TextEncoder().encode(createCanonicalJsonSigningInput(binding));
+}
+
+function readRunnerEndpointFactsBox(value: string) {
+  return decodeCanonicalBase64UrlFixedLength(value, Math.floor(value.length * 6 / 8));
+}
+
+function isClassicalRunnerEndpointFactsBox(bytes: Uint8Array): boolean {
+  return bytes.length > BOX_BUNDLE_MIN_BYTES && bytes.length <= ENDPOINT_FACTS_MAX_JSON_BYTES + BOX_BUNDLE_MIN_BYTES
+    && isValidBoxBundlePublicKey(bytes.subarray(0, BOX_BUNDLE_PUBLIC_KEY_BYTES));
+}
+
+function isXWingRunnerEndpointFactsBox(bytes: Uint8Array): boolean {
+  return bytes[0] === ENCRYPTED_DATA_KEY_OTHER_TAG && bytes.length > XWING_BOX_V1_OVERHEAD_BYTES
+    && bytes.length <= ENDPOINT_FACTS_MAX_JSON_BYTES + XWING_BOX_V1_OVERHEAD_BYTES;
+}
 
 export const RunnerEndpointFactsStoredContentV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(StoredJsonContentEnvelopeSchema._zod.def.options[0], { v: RunnerEndpointFactsContentV1Schema })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(StoredJsonContentEnvelopeSchema._zod.def.options[1], {
     // The pipe stops oversized input before base64 decoding and key validation.
     c: z.pipe(z.string().check(z.maxLength(ENDPOINT_FACTS_MAX_CIPHER_CHARACTERS)), z.string().check(z.refine((value) => {
-      const bytes = decodeCanonicalBase64UrlFixedLength(value, Math.floor(value.length * 6 / 8));
-      return bytes !== null && bytes.length > BOX_BUNDLE_MIN_BYTES
-        && isValidBoxBundlePublicKey(bytes.subarray(0, BOX_BUNDLE_PUBLIC_KEY_BYTES));
+      const bytes = readRunnerEndpointFactsBox(value);
+      return bytes !== null && (isClassicalRunnerEndpointFactsBox(bytes) || isXWingRunnerEndpointFactsBox(bytes));
     }, 'Endpoint facts must use a canonical sealed box bundle'))),
   })),
 ]));
@@ -138,7 +158,15 @@ export const RunnerEndpointFactsPayloadV1Schema = lazyZodSchema(() => z.strictOb
   purpose: z.literal('happier.ephemeral-session-runner.endpoint-facts'),
   claim: RunnerClaimPayloadV1Schema,
   content: RunnerEndpointFactsStoredContentV1Schema,
-}));
+}).check(z.refine(({ claim, content }) => {
+  const recipient = claim.binding.endpointFactsRecipient;
+  if (recipient.mode === 'plain' || content.t === 'plain') return true;
+  const bytes = readRunnerEndpointFactsBox(content.c);
+  if (!bytes) return false;
+  // Classical bundles start with an arbitrary public-key byte. The signed binding
+  // selects the parser, so a failed X-Wing parse cannot fall back to a legacy box.
+  return recipient.accountRecipient ? isXWingRunnerEndpointFactsBox(bytes) : isClassicalRunnerEndpointFactsBox(bytes);
+}, 'Endpoint facts must match the activation recipient')));
 export type RunnerEndpointFactsPayloadV1 = z.infer<typeof RunnerEndpointFactsPayloadV1Schema>;
 
 export const RunnerEndpointFactsV1Schema = lazyZodSchema(() => z.strictObject({

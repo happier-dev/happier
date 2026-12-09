@@ -24,7 +24,7 @@ describe('published Machine mode authority', async () => {
     expect(codec.decodeStored(fixture.machine.metadata)).toEqual(predecessor.openedMetadata);
     expect(codec.decodeStored(fixture.machine.daemonState)).toEqual(predecessor.openedDaemonState);
   });
-  it.each(['before', 'after'] as const)('verifies a Runner binding sealed by the original Account key %s rotation', async rotation => {
+  it.each(['predecessor', 'retained', 'current-only'] as const)('opens a Runner Machine with %s Account material', async accountMaterial => {
     const currentSecret = new Uint8Array(32).fill(19);
     const contentRoot = deriveAccountContentRootV2(currentSecret);
     const machineKey = new Uint8Array(32).fill(7);
@@ -39,23 +39,30 @@ describe('published Machine mode authority', async () => {
       activationId: '11111111-1111-4111-8111-111111111111',
       machineContentKeyFingerprint: computeRunnerMachineContentKeyFingerprintV1(dataKey),
     };
+    const currentOnly = accountMaterial === 'current-only';
     const runnerContentKeyBinding = {
       ...signRunnerMachineContentKeyBindingV1({ payload, activationSigningSecretKey: signer.secretKey }),
       creatorVerifierFactCiphertext: sealRunnerMachineContentKeyVerifierFactV1({
         payload: { v: 1, activationId: payload.activationId, machineId: payload.machineId,
           activationSigningPublicKey: encodeBase64(signer.publicKey, 'base64url') },
-        material: { type: 'dataKey', machineKey }, randomBytes,
+        material: currentOnly ? { type: 'rotated', contentRoot } : { type: 'dataKey', machineKey },
+        writeRule: currentOnly ? 'v2' : 'predecessor',
+        randomBytes,
       }),
     };
-    const publishedDataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-      suite: 'self', purpose: 'machine', contentRoot, dataKey, randomBytes,
-    }));
+    const publishedDataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1(currentOnly ? {
+      suite: 'other', purpose: 'machine', kem: await loadXWingDraft11(),
+      recipientPublicKey: (await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot))).publicKey,
+      dataKey, randomBytes,
+    } : { suite: 'self', purpose: 'machine', contentRoot, dataKey, randomBytes }));
     await expect(resolvePublishedMachineEncryptionContext({
       machineId: payload.machineId, machineKind: 'ephemeral_session_runner',
       installationId: payload.installationId, expectedAccountMode: 'e2ee', publishedDataEncryptionKey, runnerContentKeyBinding,
       expectedRunnerMachineContentKeyBinding,
-      credentials: { token: 'synthetic', encryption: rotation === 'before' ? { type: 'dataKey', machineKey, publicKey, contentRoot }
-        : { type: 'legacy', secret: currentSecret, recoveryLocator: new Uint8Array(32).fill(37), legacyContentKey: machineKey } },
+      credentials: { token: 'synthetic', encryption: accountMaterial === 'predecessor'
+        ? { type: 'dataKey', machineKey, publicKey, contentRoot }
+        : { type: 'legacy', secret: currentSecret, recoveryLocator: new Uint8Array(32).fill(37),
+          ...(currentOnly ? {} : { legacyContentKey: machineKey }) } },
     })).resolves.toEqual({ encryptionMode: 'e2ee', encryptionVariant: 'dataKey', encryptionKey: dataKey });
   });
 

@@ -26,6 +26,7 @@ import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import sodium from '@/encryption/libsodium.lib';
 import type { RunnerActivationClient } from '@/sync/api/ephemeralRunner/runnerActivationClient';
 import { Encryption } from '@/sync/encryption/encryption';
+import { withRunnerCurrentAccountRecipient } from './runnerCurrentAccountRecipient';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { RunnerActivationKeyCustody } from './runnerActivationKeyCustody';
 import {
@@ -126,7 +127,38 @@ async function deriveCreatorEndpointFactsRecipient(input: Readonly<{
     encryption: Encryption | null;
     /** The Home's projection of this Account's own published recipient. */
     homeRecipient: RunnerEndpointFactsRecipientV1;
+    homeServerIdentityId: string;
 }>): Promise<RunnerEndpointFactsRecipientV1> {
+    const recipient = input.homeRecipient;
+    if (recipient.mode !== 'e2ee' || !recipient.accountRecipient) {
+        return await deriveClassicalCreatorEndpointFactsRecipient(input);
+    }
+    const { accountRecipient, ...classical } = recipient;
+    if (accountRecipient.signedXWingRecipient.binding.v === 1) {
+        const admitted = await deriveClassicalCreatorEndpointFactsRecipient({ ...input, homeRecipient: classical });
+        if (createCanonicalJsonSigningInput(admitted) !== createCanonicalJsonSigningInput(classical)) {
+            throw new RunnerCreatorRecipientAuthorityError('runner_creator_recipient_mismatch');
+        }
+    }
+    if (!input.encryption || !await withRunnerCurrentAccountRecipient({
+        envelopeRecipient: recipient, homeId: input.homeServerIdentityId, accountId: input.scope.accountId,
+        credentials: input.credentials, encryption: input.encryption,
+    }, () => true).catch(() => null)) {
+        throw new RunnerCreatorRecipientAuthorityError('runner_creator_recipient_mismatch');
+    }
+    return recipient;
+}
+
+async function deriveClassicalCreatorEndpointFactsRecipient(input: Readonly<{
+    scope: ServerAccountScope;
+    credentials: AuthCredentials;
+    encryption: Encryption | null;
+    /** The Home's projection of this Account's own published recipient. */
+    homeRecipient: RunnerEndpointFactsRecipientV1;
+}>): Promise<RunnerEndpointFactsRecipientV1> {
+    if (isLegacyAuthCredentials(input.credentials) && input.credentials.recoveryLocator) {
+        throw new RunnerCreatorRecipientAuthorityError('runner_account_signing_authority_unavailable');
+    }
     // The three credential shapes are mutually exclusive, but token-only is a
     // structural supertype of both key-bearing shapes, so only the exact
     // key-bearing checks narrow. They therefore run before the token-only

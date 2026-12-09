@@ -4081,6 +4081,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
                     displayFacts: credentialSelection.displayFacts,
                     credentials: context.credentials,
                     encryption: context.encryption,
+                    ...(pqcWriterActivationEnabled && expectedBinding.endpointFactsRecipient.mode === 'e2ee' ? {
+                        resolveAccountOwnerContent: async () => {
+                            const identity = await context.readBorrowedAccountEncryptionCurrentness();
+                            context.assertCurrent();
+                            return await resolveSessionOwnerContentForWrite({ credentials: context.credentials,
+                                identity, encryption: context.encryption, serverId: context.serverId });
+                        },
+                    } : {}),
                     connectedServiceReviewBindings,
                     readRetainedCustody: async () => {
                         try {

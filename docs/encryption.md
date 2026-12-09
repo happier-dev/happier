@@ -6471,6 +6471,18 @@ without an installation key requires re-pairing.
   `runnerContentKeyBinding`; a Plain endpoint must carry no binding at all. The feature
   remains unreleased, and its composed release checks do not make this implemented path
   absent.
+- Runner endpoint facts are sealed to the creating Account's signed current X-Wing
+  recipient when available. The immutable activation binding selects the tagged
+  X-Wing box or the retained classical bundle. The X-Wing context is the exact
+  activation binding. Home admits the recipient from the same Account census used
+  for resource envelopes. A rotated Account cannot create a classical activation.
+- The protected Runner birth writes both the Session owner envelope and the Machine
+  envelope to that Account's current signed recipient. The creator signs the two
+  exact envelopes and reserved identities with the activation key. Home verifies
+  this proof under the publication fence and writes the creator's owner tuple in
+  the same transaction as the paired resources. The sealed Machine verifier fact
+  follows the Account's admitted write policy. Readers open either Account frame
+  and require the exact activation and Machine identities.
 - Which branch a published Machine key takes is never decided by the Home's own `kind`.
   `resolvePublishedMachineDataEncryptionKeyV1` classifies a Machine as a Runner when the
   reader supplies a Home-independent `trustedMachineKind` — creator-device custody,

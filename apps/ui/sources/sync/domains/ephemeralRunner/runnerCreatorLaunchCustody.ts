@@ -1,3 +1,4 @@
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import {
     RunnerPreparedAuthoringV1Schema,
     type RunnerPreparedAuthoringV1,
@@ -818,7 +819,11 @@ export async function getOrCreateRunnerMaterializationRequest(input: Readonly<{
             }
             return request;
         };
-        if (stored.materializationRequest) return validateRequest(stored.materializationRequest);
+        if (stored.materializationRequest) {
+            const needsAccountRecipient = pqcWriterActivationEnabled && projection.state === 'consented'
+                && projection.endpointFactsRecipient.mode === 'e2ee' && !stored.materializationRequest.accountRecipientAdmission;
+            if (!needsAccountRecipient) return validateRequest(stored.materializationRequest);
+        }
         const request = validateRequest(RunnerMaterializationRequestV1Schema.parse(await input.build(custody)));
         await writeAndVerify(input.scope, input.activationId, { ...stored, materializationRequest: request });
         return request;

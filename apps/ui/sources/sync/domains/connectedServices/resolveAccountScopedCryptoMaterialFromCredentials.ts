@@ -1,5 +1,5 @@
 import tweetnacl from 'tweetnacl';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedContentCryptoMaterial, AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -19,13 +19,26 @@ function assert32Bytes(label: string, bytes: Uint8Array): Uint8Array {
 
 export function resolveAccountScopedCryptoMaterialFromCredentials(
   credentials: AuthCredentials,
+  includeContentRoot?: boolean,
+): AccountScopedCryptoMaterial;
+export function resolveAccountScopedCryptoMaterialFromCredentials(
+  credentials: AuthCredentials,
+  includeContentRoot: true,
+  allowCurrentOnly: true,
+): AccountScopedContentCryptoMaterial;
+export function resolveAccountScopedCryptoMaterialFromCredentials(
+  credentials: AuthCredentials,
   includeContentRoot = false,
-): AccountScopedCryptoMaterial {
+  allowCurrentOnly = false,
+): AccountScopedContentCryptoMaterial {
   if (isLegacyAuthCredentials(credentials)) {
     const secret = assert32Bytes('recovery secret', decodeBase64(credentials.secret, 'base64url'));
     if (credentials.recoveryLocator) {
       try {
-        if (!credentials.legacyContentKey) throw new Error('Account recovery history is unavailable');
+        if (!credentials.legacyContentKey) {
+          if (allowCurrentOnly) return { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) };
+          throw new Error('Account recovery history is unavailable');
+        }
         return {
           type: 'dataKey',
           predecessorReadOnly: true,

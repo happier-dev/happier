@@ -237,7 +237,7 @@ export type ExpectedRunnerMachineContentKeyBindingV1 = Readonly<{
    * the binding, which is how a non-creating device or daemon reaches the same
    * verifier identity. The Home holds no such material and cannot forge one.
    */
-  accountScopedMaterial?: AccountScopedCryptoMaterial;
+  accountScopedMaterial?: AccountScopedContentCryptoMaterial;
   /**
    * Exact Session the caller targets when it selected this Machine by Session.
    * The Machine-key binding does not sign a Session, so an authentic Runner key
@@ -388,11 +388,12 @@ export function resolvePublishedMachineDataEncryptionKeyV1(params: Readonly<{
       !== computeRunnerMachineContentKeyFingerprintV1(openedDataEncryptionKey)
   ) return { status: 'unavailable' };
   const authenticatedPayload = readRunnerMachineContentKeyBindingSignedPayloadV1(binding.data);
+  const verifierMaterial = expected.accountSigningPublicKeyBase64Url ? undefined : expected.accountScopedMaterial;
   const expectedAccountSigningPublicKey = expected.accountSigningPublicKeyBase64Url
-    ?? (expected.accountScopedMaterial
+    ?? (verifierMaterial
       ? openRunnerMachineContentKeyVerifierFactV1({
         ciphertext: binding.data.creatorVerifierFactCiphertext,
-        material: expected.accountScopedMaterial,
+        material: verifierMaterial,
         expectedActivationId: binding.data.activationId,
         expectedMachineId: expected.machineId,
       })

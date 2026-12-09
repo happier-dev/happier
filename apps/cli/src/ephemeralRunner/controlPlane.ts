@@ -6,10 +6,13 @@ import { hostname } from 'node:os';
 import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { RunnerActivationBindingV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
-import { signRunnerClaimV1, signRunnerEndpointFactsV1, verifyRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
+import { createRunnerEndpointFactsBoxContextV1, signRunnerClaimV1, signRunnerEndpointFactsV1, verifyRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 import type { RunnerClaimV1, RunnerEndpointFactsContentV1, RunnerEndpointFactsV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 import { signRunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/consent';
 import type { RunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/consent';
@@ -625,19 +628,41 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
             homeDir: input.localState.endpointHomeDirectory,
           },
         };
-        const recipient = input.activation.binding.endpointFactsRecipient;
-        const content = recipient.mode === 'plain'
-          ? { t: 'plain' as const, v: factsContent }
-          : {
-              t: 'encrypted' as const,
-              c: encodeBase64(sealBoxBundle({
-                plaintext: new TextEncoder().encode(JSON.stringify(factsContent)),
-                recipientPublicKey: decodeBase64(recipient.contentPublicKey, 'base64url'),
-                randomBytes: (length) => new Uint8Array(randomBytes(length)),
-              }), 'base64url'),
-            };
         let endpointFacts: RunnerEndpointFactsV1;
         try {
+          const binding = input.activation.binding;
+          const recipient = binding.endpointFactsRecipient;
+          let content: RunnerEndpointFactsV1['payload']['content'];
+          if (recipient.mode === 'plain') {
+            content = { t: 'plain', v: factsContent };
+          } else {
+            const plaintext = new TextEncoder().encode(JSON.stringify(factsContent));
+            try {
+              const random = (length: number) => new Uint8Array(randomBytes(length));
+              let envelope: Uint8Array;
+              if (recipient.accountRecipient) {
+                const admitted = await resolveVerifiedResourceRecipientV1({
+                  signedXWingRecipient: recipient.accountRecipient.signedXWingRecipient,
+                  recipientEd25519Pk: recipient.accountSigningPublicKey,
+                  accountId: binding.creatorAccountId, homeId: binding.homeServerIdentityId,
+                });
+                if (!admitted || recipient.accountRecipient.recipientEd25519Pk !== recipient.accountSigningPublicKey) {
+                  throw new Error('runner_creator_recipient_mismatch');
+                }
+                envelope = sealXWingBoxV1({
+                  plaintext, recipientPublicKey: admitted.publicKey, randomBytes: random, purpose: 'runner-endpoint-facts',
+                  context: createRunnerEndpointFactsBoxContextV1(binding), kem: await loadXWingDraft11(),
+                });
+              } else {
+                envelope = sealBoxBundle({
+                  plaintext, recipientPublicKey: decodeBase64(recipient.contentPublicKey, 'base64url'), randomBytes: random,
+                });
+              }
+              content = { t: 'encrypted', c: encodeBase64(envelope, 'base64url') };
+            } finally {
+              plaintext.fill(0);
+            }
+          }
           endpointFacts = signRunnerEndpointFactsV1({
             payload: {
               v: 1,

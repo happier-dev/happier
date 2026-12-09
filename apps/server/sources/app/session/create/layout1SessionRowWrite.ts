@@ -7,6 +7,7 @@ import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadat
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { validateSessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AutomationDefinitionCreateRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import type { RunnerBirthRecipientAdmission } from '@/app/ephemeralRunner/materializeEphemeralRunner';
 import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { hasSessionInitialAccessAudienceV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
@@ -190,6 +191,7 @@ export async function insertLayout1SessionRowInTx(
         validatedInitialAccessAudience?: readonly string[];
         sessionCreationAuthorization?: SessionCreationExecutionAuthorization;
         presetPoolSelections?: SessionLifecyclePoolSelections;
+        runnerBirthAdmission?: RunnerBirthRecipientAdmission;
     }>,
 ): Promise<Readonly<{ session: CreatedSessionRow; ownerDataEncryptionKey: string | null; machineAccessBindingCommittedFor?: string }>> {
     const { prepared, effectiveEncryptionMode } = params;
@@ -246,6 +248,11 @@ export async function insertLayout1SessionRowInTx(
             machineId: prepared.launch.machineId, requiredRole: 'use' });
         if (admission.kind === 'admitted') birthMachineId = admission.machineId;
     }
+    const runnerBirth = params.runnerBirthAdmission;
+    if (runnerBirth && (!pqcWriterActivationEnabled || effectiveEncryptionMode !== 'e2ee' || params.ownerAccountMode !== 'e2ee'
+        || runnerBirth.tx !== tx || runnerBirth.sessionId !== params.sessionId || runnerBirth.accountId !== prepared.accountId
+        || !prepared.dataEncryptionKey || Buffer.from(prepared.dataEncryptionKey).toString('base64') !== runnerBirth.sessionDataKey
+        || hasSessionInitialAccessAudienceV1(prepared))) throw new SessionOwnerEnvelopeError();
     const writesSelfEnvelope = prepared.dataEncryptionKey !== null
         && readEncryptedDataKeyEnvelopeV1Tag(prepared.dataEncryptionKey) === ENCRYPTED_DATA_KEY_SELF_TAG;
     if (writesSelfEnvelope) {
@@ -327,7 +334,7 @@ export async function insertLayout1SessionRowInTx(
             sessionId: session.id,
             recipientAccountId: session.accountId,
             encryptedDataKey: prepared.dataEncryptionKey,
-            ...(writesSelfEnvelope ? { suite: 'self' as const } : {}),
+            ...(runnerBirth ? { suite: 'other' as const } : writesSelfEnvelope ? { suite: 'self' as const } : {}),
             markRecipientChanged: false,
         });
         if (!owner.ok) throw new SessionOwnerEnvelopeError();

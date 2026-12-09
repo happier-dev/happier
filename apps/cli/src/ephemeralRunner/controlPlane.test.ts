@@ -1,5 +1,14 @@
 import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
+import { openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { openXWingBoxV1WithPortableKem } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { RunnerActivationBindingV1Schema } from '@happier-dev/protocol/ephemeralRunner/activation';
 import type { RunnerEndpointFactsV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 import { runnerArtifactTargetForPlatform } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
@@ -256,6 +265,68 @@ describe('ephemeral Runner endpoint control plane', () => {
     await expect(controller.requestClose()).resolves.toBe('stopped');
     await expect(running).resolves.toEqual({ status: 'cancelled' });
     expect(h.events.filter((event) => event === 'decline')).toHaveLength(1);
+  });
+
+  it.each(['classical', 'rotated', 'substituted'] as const)('publishes the challenged Runner facts to the %s Account recipient', async (kind) => {
+    const f = fixture();
+    const h = harness();
+    const incumbent = tweetnacl.sign.keyPair();
+    const classical = tweetnacl.box.keyPair();
+    const current = await createXWingDraft11Recipient(new Uint8Array(32).fill(54));
+    const signingSeed = new Uint8Array(32).fill(55);
+    const digest = encodeBase64(new Uint8Array(32).fill(56), 'base64url');
+    const locator = encodeBase64(incumbent.publicKey, 'base64url');
+    const proof = {
+      v: 2 as const, homeId: f.binding.homeServerIdentityId,
+      accountId: kind === 'substituted' ? 'different-account' : f.binding.creatorAccountId, ed25519Pk: locator,
+      mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url'),
+      xWingDraft11Pk: encodeBase64(current.publicKey, 'base64url'),
+      previousBindingDigest: digest, historyDigest: digest, expectedPasswordRevision: null, passwordEnvelopeDigest: null,
+    };
+    const recipient = {
+      mode: 'e2ee' as const, creatorAccountId: f.binding.creatorAccountId, accountSigningPublicKey: locator,
+      contentPublicKey: encodeBase64(classical.publicKey, 'base64url'),
+      contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({
+        accountSigningSecretKey: incumbent.secretKey, contentPublicKey: classical.publicKey,
+      }), 'base64url'),
+      contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(classical.publicKey),
+      ...(kind === 'classical' ? {} : { accountRecipient: {
+        recipientEd25519Pk: locator, signedXWingRecipient: { binding: proof,
+          possessionSignature: encodeBase64(await signAccountMlDsa65(
+            createAccountRecoveryRotationPossessionSigningInputV1(proof), signingSeed, tweetnacl.randomBytes,
+          ), 'base64url'),
+        },
+      } }),
+    };
+    const binding = { ...f.binding, endpointFactsRecipient: recipient };
+    const controller = createEphemeralRunnerController({
+      activation: { ...f, binding },
+      home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
+      localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => undefined) },
+      installation: f.installation, dependencies: h.deps, ui: h.ui,
+    });
+    const running = controller.run();
+    if (kind === 'substituted') {
+      await expect(running).resolves.toMatchObject({ status: 'failed' });
+      expect(h.storedEndpointFacts).toHaveLength(0);
+      return;
+    }
+    await vi.waitFor(() => expect(h.events).toContain('start'));
+    h.settleTerminal({ status: 'completed' });
+    await running;
+    const content = h.storedEndpointFacts[0]?.payload.content;
+    expect(content?.t).toBe('encrypted');
+    if (content?.t !== 'encrypted') throw new Error('Expected encrypted endpoint facts');
+    const envelope = decodeBase64(content.c, 'base64url');
+    const opened = kind === 'classical'
+      ? openBoxBundleWithSecretKey({ bundle: envelope, recipientSecretKey: classical.secretKey })
+      : await openXWingBoxV1WithPortableKem({
+        envelope, recipient: current, purpose: 'runner-endpoint-facts',
+        context: new TextEncoder().encode(createCanonicalJsonSigningInput(binding)),
+      });
+    if (kind === 'rotated') expect(envelope[0]).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+    expect(opened).not.toBeNull();
+    expect(JSON.parse(new TextDecoder().decode(opened!))).toMatchObject({ directory: '/workspace/project' });
   });
 
   it('requires visible affirmative consent, performs non-inference readiness before materialization, and reuses one runtime across reconnect', async () => {

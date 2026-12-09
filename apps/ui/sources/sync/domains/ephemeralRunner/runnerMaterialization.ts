@@ -10,6 +10,7 @@ import {
     type RunnerActivationProjectionV1,
 } from '@happier-dev/protocol/ephemeralRunner/projection';
 import {
+    createRunnerEndpointFactsBoxContextV1,
     RunnerEndpointFactsContentV1Schema,
     verifyRunnerEndpointFactsV1,
 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
@@ -28,6 +29,7 @@ import {
     signRunnerMachineContentKeyBindingV1,
 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
 import {
+    createRunnerAccountRecipientBirthSigningInputV1,
     RunnerMaterializationRequestV1Schema,
     type RunnerMaterializationRequestV1,
 } from '@happier-dev/protocol/ephemeralRunner/materialization';
@@ -46,6 +48,10 @@ import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { parseMachinePublishedMetadataV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { signEd25519Message } from '@happier-dev/protocol/crypto/ed25519';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { hasSessionInitialAccessAudienceV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { UserRecipientEnvelopeResponseSchema } from '@happier-dev/protocol/social/friends';
@@ -66,8 +72,10 @@ import {
 } from './runnerActivationKeyCustody';
 import { retainRunnerCreatorMachineContentKeyTrust } from './runnerCreatorMachineContentKeyTrust';
 import type { Encryption } from '@/sync/encryption/encryption';
+import { openContextualXWingBox } from '@/sync/encryption/nativeCryptoWorker/openContextualXWingBox';
+import { withRunnerCurrentAccountRecipient } from './runnerCurrentAccountRecipient';
 import { createSessionDisplayCrypto } from '@/sync/encryption/sessionDisplayCrypto';
-import type { AccountScopedContentCryptoMaterial, AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, type AccountScopedContentCryptoMaterial, type AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { MachineMetadata } from '@/sync/domains/state/storageTypes';
 import { MetadataSchema, type Metadata, type AgentState } from '@happier-dev/session-core/state';
 import type { RunnerActivationClient } from '@/sync/api/ephemeralRunner/runnerActivationClient';
@@ -179,8 +187,9 @@ async function openRunnerActivationSigningSecretKeyV1(
     }
 }
 
-function openEndpointFacts(input: Readonly<{
+async function openEndpointFacts(input: Readonly<{
     projection: ReturnType<typeof RunnerActivationProjectionV1Schema.parse>;
+    credentials: AuthCredentials;
     encryption: Encryption | null;
 }>) {
     const endpointFacts = input.projection.endpointFacts;
@@ -194,14 +203,36 @@ function openEndpointFacts(input: Readonly<{
     });
     if (!verified) throw new RunnerMaterializationPreparationError('runner_endpoint_facts_unavailable');
     const content = verified.payload.content;
-    if (content.t === 'plain') return RunnerEndpointFactsContentV1Schema.parse(content.v);
-    if (!input.encryption) throw new RunnerMaterializationPreparationError('runner_account_encryption_mismatch');
-    const opened = decryptBox(decodeBase64(content.c, 'base64url'), input.encryption.getContentPrivateKey());
-    if (!opened) throw new RunnerMaterializationPreparationError('runner_endpoint_facts_unavailable');
+    const binding = verified.payload.claim.binding;
+    const recipient = binding.endpointFactsRecipient;
+    if (recipient.mode === 'plain' && content.t === 'plain') return RunnerEndpointFactsContentV1Schema.parse(content.v);
+    if (recipient.mode !== 'e2ee' || content.t !== 'encrypted' || !input.encryption) {
+        throw new RunnerMaterializationPreparationError('runner_account_encryption_mismatch');
+    }
+    let opened: Uint8Array | null = null;
     try {
+        const envelope = decodeBase64(content.c, 'base64url');
+        if (recipient.accountRecipient) {
+            opened = await withRunnerCurrentAccountRecipient({
+                envelopeRecipient: recipient, homeId: binding.homeServerIdentityId, accountId: binding.creatorAccountId,
+                credentials: input.credentials, encryption: input.encryption,
+            }, ({ local }) => openContextualXWingBox({
+                envelope, recipient: local, purpose: 'runner-endpoint-facts',
+                context: createRunnerEndpointFactsBoxContextV1(binding),
+            }));
+        } else {
+            if (encodeBase64(input.encryption.contentDataKey, 'base64url') !== recipient.contentPublicKey) {
+                throw new RunnerMaterializationPreparationError('runner_account_encryption_mismatch');
+            }
+            opened = decryptBox(envelope, input.encryption.getContentPrivateKey());
+        }
+        if (!opened) throw new RunnerMaterializationPreparationError('runner_endpoint_facts_unavailable');
         return createStoredReadSchema(RunnerEndpointFactsContentV1Schema).parse(JSON.parse(new TextDecoder().decode(opened)));
-    } catch {
+    } catch (error) {
+        if (error instanceof RunnerMaterializationPreparationError) throw error;
         throw new RunnerMaterializationPreparationError('runner_endpoint_facts_unavailable');
+    } finally {
+        opened?.fill(0);
     }
 }
 
@@ -216,6 +247,7 @@ export async function prepareRunnerActivationReviewV1(input: Readonly<{
     connectedServiceReviewBindings: RunnerLaunchManifestV1['connectedServiceReviewBindings'];
     credentials: AuthCredentials;
     encryption: Encryption | null;
+    accountOwnerContent?: Readonly<{ material: AccountScopedContentCryptoMaterial; writePolicy: AccountScopedWritePolicy }>;
 }>): Promise<Readonly<{ review: RunnerActivationReviewV1; custody: RunnerReviewCustodyV1 }>> {
     const projection = RunnerActivationProjectionV1Schema.parse(input.projection);
     const expectedBinding = RunnerActivationBindingV1Schema.parse(input.expectedBinding);
@@ -228,14 +260,11 @@ export async function prepareRunnerActivationReviewV1(input: Readonly<{
     if (projection.endpointFacts?.status !== 'available') {
         throw new RunnerMaterializationPreparationError('runner_endpoint_facts_unavailable');
     }
-    const endpointFacts = openEndpointFacts({ projection, encryption: input.encryption });
+    const endpointFacts = await openEndpointFacts({ projection, credentials: input.credentials, encryption: input.encryption });
     let machineContentKey: Uint8Array | null = null;
     let machineContentKeyBinding: RunnerLaunchManifestV1['machineContentKeyBinding'] = null;
     if (expectedBinding.endpointFactsRecipient.mode === 'e2ee') {
         if (!input.encryption) throw new RunnerMaterializationPreparationError('runner_account_encryption_mismatch');
-        if (encodeBase64(input.encryption.contentDataKey, 'base64url') !== expectedBinding.endpointFactsRecipient.contentPublicKey) {
-            throw new RunnerMaterializationPreparationError('runner_account_encryption_mismatch');
-        }
         const secretKey = await openRunnerActivationSigningSecretKeyV1(expectedBinding);
         try {
             machineContentKey = getRandomBytes(32);
@@ -265,7 +294,8 @@ export async function prepareRunnerActivationReviewV1(input: Readonly<{
                         machineId: expectedBinding.machineId,
                         activationSigningPublicKey: expectedBinding.activationSigningPublicKey,
                     },
-                    material: resolveAccountScopedCryptoMaterialFromCredentials(input.credentials),
+                    material: input.accountOwnerContent?.material ?? resolveAccountScopedCryptoMaterialFromCredentials(input.credentials),
+                    writeRule: admitAccountWritePolicy({ mode: 'e2ee', ...input.accountOwnerContent?.writePolicy }).writeRule,
                     randomBytes: getRandomBytes,
                 }),
             };
@@ -319,6 +349,8 @@ export async function prepareRunnerActivationReviewV1(input: Readonly<{
 
 export async function prepareAndStoreRunnerActivationReviewV1(input: Parameters<typeof prepareRunnerActivationReviewV1>[0] & Readonly<{
     client: RunnerActivationClient;
+    resolveAccountOwnerContent?: () => Promise<(NonNullable<Parameters<typeof prepareRunnerActivationReviewV1>[0]['accountOwnerContent']>
+        & Readonly<{ release(): void }>) | undefined>;
     readRetainedCustody?: () => Promise<RunnerReviewCustodyV1 | null>;
     retainPreparedCustody?: (custody: RunnerReviewCustodyV1) => Promise<void>;
 }>): Promise<Readonly<{ review: RunnerActivationReviewV1; custody: RunnerReviewCustodyV1 }>> {
@@ -340,9 +372,12 @@ export async function prepareAndStoreRunnerActivationReviewV1(input: Parameters<
         })
         ? candidate
         : null;
+    const accountOwnerContent = retained ? undefined : await input.resolveAccountOwnerContent?.();
     const prepared = retained
         ? { review: retained.review, custody: retained }
-        : await prepareRunnerActivationReviewV1(input);
+        : await prepareRunnerActivationReviewV1({
+            ...input, accountOwnerContent: accountOwnerContent ?? input.accountOwnerContent,
+        }).finally(() => accountOwnerContent?.release());
     if (!retained) await input.retainPreparedCustody?.(prepared.custody);
     await input.client.storeReview(prepared.custody.binding.activationId, prepared.review);
     return prepared;
@@ -406,6 +441,7 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
     let ownerMetadata;
     let machineMetadata: string;
     let machineDataEncryptionKey = MACHINE_PLAIN_DATA_KEY_MARKER;
+    let accountRecipientAdmission: RunnerMaterializationRequestV1['accountRecipientAdmission'];
     // Reviewed authoring is always logical and key-free. Even if an internal
     // caller presents the private materialized shape, this physical creator
     // discards that material and derives any current recipient envelopes from
@@ -426,15 +462,49 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
         if (!input.encryption || !input.custody.machineContentKey || !launchManifest.machineContentKeyBinding) {
             throw new RunnerMaterializationPreparationError('runner_account_encryption_mismatch');
         }
-        if (encodeBase64(input.encryption.contentDataKey, 'base64url') !== binding.endpointFactsRecipient.contentPublicKey) {
-            throw new RunnerMaterializationPreparationError('runner_account_encryption_mismatch');
-        }
         if (!isDataKeyAuthCredentials(input.credentials) && !isLegacyAuthCredentials(input.credentials)) {
             throw new RunnerMaterializationPreparationError('runner_account_encryption_mismatch');
         }
         sessionKey = getRandomBytes(32);
-        sessionDataEncryptionKey = encodeBase64(await input.encryption.encryptEncryptionKey(sessionKey, { suite: 'legacy', purpose: 'session' }), 'base64');
-        if (initialAccess) {
+        if (pqcWriterActivationEnabled || binding.endpointFactsRecipient.accountRecipient) {
+            if (hasSessionInitialAccessAudienceV1({ initialAccess, primaryTeamId: preparedAuthoring.authoring.primaryTeamId })) {
+                throw new RunnerMaterializationPreparationError('recipient_key_unavailable');
+            }
+            const recipient = await withRunnerCurrentAccountRecipient({
+                envelopeRecipient: binding.endpointFactsRecipient, accountRecipient: projection.accountRecipient,
+                accountId: binding.creatorAccountId, homeId: binding.homeServerIdentityId,
+                credentials: input.credentials, encryption: input.encryption,
+            }, ({ admitted }) => admitted).catch(() => null);
+            if (!recipient) throw new RunnerMaterializationPreparationError('recipient_key_unavailable');
+            const [session, machine] = await Promise.all([
+                sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient }, purpose: 'session',
+                    dataKey: sessionKey, randomBytes: getRandomBytes }),
+                sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient }, purpose: 'machine',
+                    dataKey: input.custody.machineContentKey, randomBytes: getRandomBytes }),
+            ]);
+            sessionDataEncryptionKey = session.encryptedDataKey;
+            machineDataEncryptionKey = machine.encryptedDataKey;
+            const activationKey = await openRunnerActivationSigningSecretKeyV1(binding);
+            try {
+                accountRecipientAdmission = {
+                    bindingFingerprint: recipient.bindingFingerprint,
+                    activationSignature: encodeBase64(signEd25519Message(createRunnerAccountRecipientBirthSigningInputV1({
+                        activationId: binding.activationId, homeId: binding.homeServerIdentityId,
+                        accountId: binding.creatorAccountId, sessionId: binding.sessionId, machineId: binding.machineId,
+                        bindingFingerprint: recipient.bindingFingerprint, sessionDataKey: sessionDataEncryptionKey,
+                        machineDataKey: machineDataEncryptionKey,
+                    }), activationKey), 'base64url'),
+                };
+            } finally {
+                activationKey.fill(0);
+            }
+        } else {
+            if (encodeBase64(input.encryption.contentDataKey, 'base64url') !== binding.endpointFactsRecipient.contentPublicKey) {
+                throw new RunnerMaterializationPreparationError('runner_account_encryption_mismatch');
+            }
+            sessionDataEncryptionKey = encodeBase64(await input.encryption.encryptEncryptionKey(sessionKey, { suite: 'legacy', purpose: 'session' }), 'base64');
+        }
+        if (!accountRecipientAdmission && initialAccess) {
             const grants = await Promise.all(initialAccess.grants.map(async (grant) => {
                 const keyFreeGrant = {
                     subject: grant.subject,
@@ -505,13 +575,15 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
         const machineEncryption = input.encryption.getMachineEncryption(binding.machineId);
         if (!machineEncryption) throw new RunnerMaterializationPreparationError('runner_account_encryption_mismatch');
         machineMetadata = await machineEncryption.encryptMetadata(reviewedMetadata.machineMetadata);
-        machineDataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'machine',
-            suite: 'legacy',
-            dataKey: input.custody.machineContentKey,
-            recipientPublicKey: decodeBase64(binding.endpointFactsRecipient.contentPublicKey, 'base64url'),
-            randomBytes: getRandomBytes,
-        }), 'base64');
+        if (!accountRecipientAdmission) {
+            machineDataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'machine',
+                suite: 'legacy',
+                dataKey: input.custody.machineContentKey,
+                recipientPublicKey: decodeBase64(binding.endpointFactsRecipient.contentPublicKey, 'base64url'),
+                randomBytes: getRandomBytes,
+            }), 'base64');
+        }
     }
     const semanticDisplay = projectSessionDisplayV1({
         sharedMetadata: shared,
@@ -570,5 +642,6 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
         },
         machine: { metadata: machineMetadata, dataEncryptionKey: machineDataEncryptionKey, runnerContentKeyBinding: launchManifest.machineContentKeyBinding },
         accessKeyData: `session-machine-control:${randomUUID()}`,
+        ...(accountRecipientAdmission ? { accountRecipientAdmission } : {}),
     });
 }

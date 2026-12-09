@@ -1,10 +1,17 @@
 import { decodeMachineStoredContent, decodeSessionStoredContent } from '@/storage/sessionMachineStoredContent';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { verifyEd25519Signature } from '@happier-dev/protocol/crypto/ed25519';
+import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
+import { hasSessionInitialAccessAudienceV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
+import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { isPlainMachineDataKeyMarker } from '@happier-dev/protocol/machines/machineStoredContent';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { RunnerClaimV1Schema } from "@happier-dev/protocol/ephemeralRunner/endpoint";
 import {
+    createRunnerAccountRecipientBirthSigningInputV1,
     RunnerMaterializationRequestV1Schema,
     type RunnerMaterializationRequestV1,
     type RunnerMaterializationResponseV1,
@@ -30,8 +37,7 @@ import {
     prepareLayout1SessionCreate,
     type FreshBoundLayout1SessionCreateRejection,
 } from "@/app/session/create/prepareLayout1SessionCreate";
-import { inTx } from "@/storage/inTx";
-import { inReadSnapshot } from '@/storage/inTx';
+import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { readInitialSessionAccessFenceAccountIdsInTx } from '@/app/session/access/sessionAccessGrantService';
 import { prepareNewbornSessionLifecyclePoolSelections, type SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
 import { readRunnerBrokerReadinessProjectionInTx } from "@/app/teams/credentials/runnerBrokerReadinessAuthorization";
@@ -48,6 +54,17 @@ import { readRunnerActivationAuthentication } from "./activationAuthentication";
 export type MaterializeEphemeralRunnerResult =
     | RunnerMaterializationResponseV1
     | Readonly<{ status: "invalid_request" }>;
+
+const admittedRunnerBirth = Symbol('admittedRunnerBirth');
+
+/** In-transaction authorization to put the activating Account's owner key on the reserved Session. */
+export type RunnerBirthRecipientAdmission = Readonly<{
+    [admittedRunnerBirth]: true;
+    tx: Tx;
+    accountId: string;
+    sessionId: string;
+    sessionDataKey: string;
+}>;
 
 class RunnerMaterializationRollback extends Error {
     constructor(readonly result: MaterializeEphemeralRunnerResult) {
@@ -318,11 +335,44 @@ export async function materializeEphemeralRunner(params: Readonly<{
                 if (!verified) return { status: "conflict", reason: "encryption_mismatch" };
             }
 
+            let runnerBirthAdmission: RunnerBirthRecipientAdmission | undefined;
+            const protectedBirth = pqcWriterActivationEnabled && current.endpointFactsRecipient.mode === 'e2ee';
+            if (protectedBirth) {
+                const admission = request.accountRecipientAdmission;
+                const sessionDataKey = request.session.dataEncryptionKey;
+                const machineDataKey = request.machine.dataEncryptionKey;
+                if (hasSessionInitialAccessAudienceV1(request.session)) {
+                    return { status: 'conflict', reason: 'session_create_rejected' };
+                }
+                if (!admission || !sessionDataKey
+                    || readEncryptedDataKeyEnvelopeV1Base64Tag(sessionDataKey) !== ENCRYPTED_DATA_KEY_OTHER_TAG
+                    || readEncryptedDataKeyEnvelopeV1Base64Tag(machineDataKey) !== ENCRYPTED_DATA_KEY_OTHER_TAG) {
+                    return { status: 'conflict', reason: 'encryption_mismatch' };
+                }
+                const currentProof = current.endpointFactsRecipient.accountRecipient?.signedXWingRecipient;
+                const key = decodeCanonicalBase64UrlFixedLength(row.activationSigningPublicKey, 32);
+                const signature = decodeCanonicalBase64UrlFixedLength(admission.activationSignature, 64);
+                if (currentProof?.binding.homeId !== row.homeServerIdentityId
+                    || projectVerifiedOtherResourceRecipientV1(currentProof.binding).bindingFingerprint !== admission.bindingFingerprint
+                    || !key || !signature || !verifyEd25519Signature(createRunnerAccountRecipientBirthSigningInputV1({
+                        activationId: row.id, homeId: row.homeServerIdentityId, accountId: row.creatorAccountId,
+                        sessionId: row.sessionId, machineId: row.machineId,
+                        bindingFingerprint: admission.bindingFingerprint, sessionDataKey, machineDataKey,
+                    }), signature, key)) {
+                    return { status: 'conflict', reason: 'binding_mismatch' };
+                }
+                runnerBirthAdmission = { [admittedRunnerBirth]: true, tx, accountId: row.creatorAccountId,
+                    sessionId: row.sessionId, sessionDataKey };
+            } else if (request.accountRecipientAdmission !== undefined) {
+                return { status: 'conflict', reason: 'encryption_mismatch' };
+            }
+
             const session = await createFreshBoundLayout1SessionInTx(tx, {
                 prepared: prepared.prepared,
                 sessionId: row.sessionId,
                 authentication: readRunnerActivationAuthentication(row, params.env),
                 presetPoolSelections,
+                runnerBirthAdmission,
             });
             if (session.kind !== "created") return projectSessionCreateRejection(session.rejection);
 

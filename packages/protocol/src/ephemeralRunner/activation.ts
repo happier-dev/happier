@@ -7,6 +7,7 @@ import { isValidEd25519PublicKey } from '../crypto/ed25519.js';
 import { verifyAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindingV1.js';
 import { ContentPublicKeyFingerprintSchema } from '../machines/identity/contentPublicKeyFingerprint.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
+import { ResourceCurrentAccountRecipientV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { RunnerArtifactIdentityV1Schema } from './runnerArtifact.js';
 import { TemporaryComputerWorkspaceV1Schema } from '../sessions/authoring/temporaryComputerWorkspaceV1.js';
 
@@ -38,6 +39,7 @@ export const RunnerEndpointFactsRecipientV1Schema = lazyZodSchema(() => z.discri
     contentPublicKey: RunnerBoxPublicKeySchema,
     contentPublicKeySignature: RunnerSignatureSchema,
     contentPublicKeyFingerprint: ContentPublicKeyFingerprintSchema,
+    accountRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema),
   }),
 ]).check(z.superRefine((recipient, ctx) => {
   if (recipient.mode === 'plain') return;
