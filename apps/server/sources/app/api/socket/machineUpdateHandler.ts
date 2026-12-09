@@ -58,6 +58,7 @@ import { verifyExternalActionMachineRpcExecution, verifyExternalActionMachinePub
 import { HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1, type ExternalActionAuthorizationRefusalPhase } from "@happier-dev/protocol/actions/externalActionAuthorizationRefusalPhase";
 import { serializeMachineKeyBasis } from "@/app/machines/machineSerialization";
 import { readMachineDevcontainerChildInTx } from '@/app/machines/managed/managedRows';
+import { readVerifiedBindingDriveCaller } from '@/app/machines/machineDriveReach';
 import { publishManagedGuestActivityAvailable } from '@/app/machines/managed/managedGuestActivity';
 import { USAGE_SOURCES_INVALIDATION_EVENT_V1, UsageSourcesInvalidationV1Schema } from '@happier-dev/protocol/usage/usageSources';
 import {
@@ -428,24 +429,13 @@ export function machineUpdateHandler(
                             errorClass: "Error", errorCode: "action_forbidden", httpStatus: null } } : {}) } });
                     return;
                 }
-                const driveCallerMachineId = verifiedInvocation
-                    ? verifiedInvocation.binding.sessionActionOrigin
-                        ? (typeof verifiedInvocation.binding.sessionActionSource?.machineId === "string"
-                            ? verifiedInvocation.binding.sessionActionSource.machineId
-                            : null)
-                        : undefined
-                    : sourceMachineId;
+                const driveReach = verifiedInvocation
+                    ? readVerifiedBindingDriveCaller(verifiedInvocation.binding) ?? null
+                    : { callerMachineId: sourceMachineId };
                 const result = await enqueuePendingMessageByAuthenticatedMachine({
                     followSourceApp: { forwardRpcForUser: createServerRpcForwarder({ io: socket.nsp.server }) },
                     sourceAuthentication: readSessionAccessAuthenticationFromSocket(socket),
-                    ...(driveCallerMachineId !== undefined
-                        ? {
-                            driveReach: {
-                                callerMachineId: driveCallerMachineId,
-                                resolveCurrentSessionMachine: options.resolveCurrentSessionMachine,
-                            },
-                        }
-                        : {}),
+                    driveReach,
                     ...(parsed.data.reply ? { reply: parsed.data.reply } : {}),
                     ...(parsed.data.v === 1 && parsed.data.recovery ? { recovery: parsed.data.recovery } : {}),
                     ...(parsed.data.followSources ? { followSources: parsed.data.followSources } : {}),

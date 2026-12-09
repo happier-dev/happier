@@ -136,11 +136,29 @@ export function readMachineDriveCallerId(auth: Readonly<{
 }
 
 /**
+ * Extract the verified Machine drive-reach caller from an external-action
+ * execution authorization binding. Signed external-action executions retain
+ * the verified Agent origin Machine when `sessionActionOrigin` is present
+ * (failing closed to `null` if `sessionActionSource.machineId` is absent),
+ * and otherwise return `undefined` to defer to the already-admitted root.
+ */
+export function readVerifiedBindingDriveCaller(
+    binding: Readonly<{
+        sessionActionOrigin?: unknown;
+        sessionActionSource?: Readonly<{ machineId?: unknown }>;
+    }> | undefined,
+): Readonly<{ callerMachineId: string | null }> | undefined {
+    if (!binding?.sessionActionOrigin) return undefined;
+    const originMachineId = typeof binding.sessionActionSource?.machineId === 'string'
+        ? binding.sessionActionSource.machineId
+        : null;
+    return { callerMachineId: originMachineId };
+}
+
+/**
  * Resolve the verified Machine drive-reach caller for an authenticated HTTP request.
  * Ordinary requests reuse `readMachineDriveCallerId` plus any request-scoped verified reach.
- * Signed external-action executions retain the verified Agent origin Machine when
- * `sessionActionOrigin` is present (failing closed if `sessionActionSource.machineId` is absent),
- * and otherwise defer to the already-admitted root authorization.
+ * Signed external-action executions delegate to `readVerifiedBindingDriveCaller`.
  */
 export function readRequestMachineDriveCaller(request: Readonly<{
     authMachineId?: unknown;
@@ -156,12 +174,7 @@ export function readRequestMachineDriveCaller(request: Readonly<{
     verifiedDriveReach?: VerifiedMachineDriveReach;
 }> | undefined {
     if (request.externalActionExecutionAuthorized === true) {
-        const binding = request.externalActionExecutionAuthorizationBinding;
-        if (!binding?.sessionActionOrigin) return undefined;
-        const originMachineId = typeof binding.sessionActionSource?.machineId === 'string'
-            ? binding.sessionActionSource.machineId
-            : null;
-        return { callerMachineId: originMachineId };
+        return readVerifiedBindingDriveCaller(request.externalActionExecutionAuthorizationBinding);
     }
     const callerMachineId = readMachineDriveCallerId(request);
     if (callerMachineId === undefined) return undefined;

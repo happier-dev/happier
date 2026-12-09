@@ -251,13 +251,13 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         }))).resolves.toMatchObject({ ok: true });
         const localId = `plugin-input-v1:${encode(tweetnacl.randomBytes(32))}`;
         const predecessorBootstrap = { kind: 'installation_sealed_v1' as const, ciphertext: 'YWJj', installationId };
-        await expect(enqueuePendingTemplateOnboarding({ accountId: owner.id, authentication: TEST_AUTHENTICATION,
+        await expect(enqueuePendingTemplateOnboarding({ accountId: owner.id, authentication: TEST_AUTHENTICATION, driveReach: null,
             request: { v: 1, sessionId, localId, targetMachineId: machine.id, content: { t: 'encrypted', c: 'fixture' },
                 requestedAction: { v: 1, kind: 'send_now' }, requesterBootstrap: predecessorBootstrap },
         })).resolves.toMatchObject({ status: 'rejected', code: 'session_input_target_unavailable' });
         expect(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(0);
         const bootstrap = { v: 1 as const, kind: 'own_content_root_v1' as const, installationId };
-        await expect(enqueuePendingTemplateOnboarding({ accountId: owner.id, authentication: TEST_AUTHENTICATION,
+        await expect(enqueuePendingTemplateOnboarding({ accountId: owner.id, authentication: TEST_AUTHENTICATION, driveReach: null,
             request: { v: 1, sessionId, localId, targetMachineId: machine.id, content: { t: 'encrypted', c: 'fixture' },
                 requestedAction: { v: 1, kind: 'send_now' }, requesterBootstrap: bootstrap },
         })).resolves.toEqual({ status: 'accepted', localId });

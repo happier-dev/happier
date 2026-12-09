@@ -358,4 +358,127 @@ describe('Session input & Pending queue Machine drive reach (SQLite integration)
         });
         expect(await db.sessionPendingMessage.count({ where: { sessionId: sessionOnM2.id } })).toBe(0);
     });
+
+    it('refuses CLI sign-in bound to m1 (own_machine) from enqueuing template-onboarding into a Session on m2, while admitting same-Machine template-onboarding', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const { machine: m1, token: m1CliToken } = await createBoundMachine({
+            accountId: owner.id,
+            driveReach: { kind: 'own_machine' },
+        });
+        const { machine: m2 } = await createBoundMachine({ accountId: owner.id });
+        const sessionOnM1 = await createSessionOnMachine({ accountId: owner.id, machineId: m1.id });
+        const sessionOnM2 = await createSessionOnMachine({ accountId: owner.id, machineId: m2.id });
+
+        await withAuthenticatedTestApp(
+            app => {
+                sessionPendingRoutes(app);
+            },
+            async app => {
+                // H1: m1 (own_machine) CLI -> m2 template-onboarding MUST be refused 403 machine_reach_denied.
+                const refusedOnboarding = await app.inject({
+                    method: 'POST',
+                    url: `/v2/sessions/${sessionOnM2.id}/pending/template-onboarding`,
+                    headers: { authorization: `Bearer ${m1CliToken}`, ...CONTENT_PROTOCOL_HEADERS },
+                    payload: {
+                        request: {
+                            v: 1,
+                            sessionId: sessionOnM2.id,
+                            targetMachineId: m2.id,
+                            localId: randomUUID(),
+                            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'blocked cross-machine onboarding' } } },
+                            requestedAction: { v: 1, kind: 'enqueue' },
+                        },
+                    },
+                });
+                expect(refusedOnboarding.statusCode, refusedOnboarding.body).toBe(403);
+                expect(refusedOnboarding.json()).toEqual({
+                    error: 'machine_reach_denied',
+                    details: { rule: { kind: 'own_machine' } },
+                });
+                expect(await db.sessionPendingMessage.count({ where: { sessionId: sessionOnM2.id } })).toBe(0);
+
+                // Same-Machine template-onboarding (m1 -> m1) MUST succeed.
+                const sameMachineOnboarding = await app.inject({
+                    method: 'POST',
+                    url: `/v2/sessions/${sessionOnM1.id}/pending/template-onboarding`,
+                    headers: { authorization: `Bearer ${m1CliToken}`, ...CONTENT_PROTOCOL_HEADERS },
+                    payload: {
+                        request: {
+                            v: 1,
+                            sessionId: sessionOnM1.id,
+                            targetMachineId: m1.id,
+                            localId: randomUUID(),
+                            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'same machine onboarding ok' } } },
+                            requestedAction: { v: 1, kind: 'enqueue' },
+                        },
+                    },
+                });
+                expect(sameMachineOnboarding.statusCode, sameMachineOnboarding.body).toBe(200);
+            },
+            { authentication: 'real' },
+        );
+    });
+
+    it('refuses CLI sign-in bound to m1 (own_machine) on a cold Session (runtimeMachineTarget null) even with spoofed external_handoff targetMachineId', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const { machine: m1, token: m1CliToken } = await createBoundMachine({
+            accountId: owner.id,
+            driveReach: { kind: 'own_machine' },
+        });
+        const coldSession = await db.session.create({
+            data: {
+                id: randomUUID(),
+                accountId: owner.id,
+                tag: randomUUID(),
+                metadata: '{}',
+                encryptionMode: 'plain',
+            },
+        });
+
+        await withAuthenticatedTestApp(
+            app => {
+                sessionPendingRoutes(app);
+            },
+            async app => {
+                // M1: cold Session + external_handoff + spoofed targetMachineId: m1 MUST fail closed 403 machine_reach_denied.
+                const spoofedHandoff = await app.inject({
+                    method: 'POST',
+                    url: `/v2/sessions/${coldSession.id}/pending`,
+                    headers: { authorization: `Bearer ${m1CliToken}`, ...CONTENT_PROTOCOL_HEADERS },
+                    payload: {
+                        localId: randomUUID(),
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'spoofed external handoff' } } },
+                        messageRole: 'user',
+                        deliveryMode: 'external_handoff',
+                        targetMachineId: m1.id,
+                    },
+                });
+                expect(spoofedHandoff.statusCode, spoofedHandoff.body).toBe(403);
+                expect(spoofedHandoff.json()).toEqual({
+                    error: 'machine_reach_denied',
+                    details: { rule: { kind: 'own_machine' } },
+                });
+                expect(await db.sessionPendingMessage.count({ where: { sessionId: coldSession.id } })).toBe(0);
+
+                // M1: cold Session with no target MUST fail closed 403 machine_reach_denied.
+                const coldNoTarget = await app.inject({
+                    method: 'POST',
+                    url: `/v2/sessions/${coldSession.id}/pending`,
+                    headers: { authorization: `Bearer ${m1CliToken}`, ...CONTENT_PROTOCOL_HEADERS },
+                    payload: {
+                        localId: randomUUID(),
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'cold session no target' } } },
+                        messageRole: 'user',
+                    },
+                });
+                expect(coldNoTarget.statusCode, coldNoTarget.body).toBe(403);
+                expect(coldNoTarget.json()).toEqual({
+                    error: 'machine_reach_denied',
+                    details: { rule: { kind: 'own_machine' } },
+                });
+                expect(await db.sessionPendingMessage.count({ where: { sessionId: coldSession.id } })).toBe(0);
+            },
+            { authentication: 'real' },
+        );
+    });
 });

@@ -9,7 +9,7 @@ import { admitPendingResetWitness, queuedPrimaryPendingWhere } from './pendingRe
 import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { normalizeSessionMessageContentForStorage } from "@/app/session/normalizeSessionMessageContentForStorage";
 import { DiscussionMessageAddressingV1Schema } from '@happier-dev/protocol/discussions/references';
-import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmissionIssuer, readCurrentSessionInputMachineTargetInTx, resolveCommittedSessionInputMachineTargetInTx, readStoredSessionInputAdmissionReceipt, isSessionInputTargetCurrentForPublisherInTx, areCurrentSessionInputMachineTargetsInTx, SessionInputPermissionModesDisjointError } from "@/app/session/messages/sessionInputAdmission";
+import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmissionIssuer, readCurrentSessionInputMachineTargetInTx, readStoredCommittedSessionInputMachineTarget, resolveCommittedSessionInputMachineTargetInTx, readStoredSessionInputAdmissionReceipt, isSessionInputTargetCurrentForPublisherInTx, areCurrentSessionInputMachineTargetsInTx, SessionInputPermissionModesDisjointError } from "@/app/session/messages/sessionInputAdmission";
 import { markSessionProjectionRecipientsChanged, type SessionRecipientCursor, type SessionRecipientPublication } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { markPendingStateChangedRecipients } from "@/app/session/pending/markPendingStateChangedRecipients";
 import { pendingPublicationResult, type PendingPublicationFields } from "./pendingPublicationResult";
@@ -21,7 +21,7 @@ import { reconcileSessionPendingQueueStateInTx } from "@/app/session/pending/rec
 import { applyPendingSessionStateChange } from "@/app/session/pending/applyPendingSessionStateChange";
 import { mapPendingMessageRow, projectPendingDeliveryRecovery } from "@/app/session/pending/mapPendingMessageRow";
 import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
-import type { VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
+import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, type VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
 import {
     assertSessionOwnerInTx,
     resolveStructuralSessionAccess,
@@ -29,7 +29,6 @@ import {
     type SessionAccessOperationDecision,
     buildSessionAccessProjectionSelect,
     readSessionAccessProjectionContextInTx,
-    readSessionMachineDriveRefusalInTx,
     SESSION_ACCESS_SESSION_BATCH_SIZE,
     type SessionAccessProjectionRow,
     type EffectiveSessionAccess,
@@ -717,6 +716,11 @@ export type EnqueuePendingMessageResult =
       }
     | { ok: false; error: "transaction-unavailable"; retryAfterMs: number; correlationId?: string };
 
+export type PendingMessageDriveReach = Readonly<{
+    callerMachineId: string | null;
+    verifiedDriveReach?: VerifiedMachineDriveReach;
+}>;
+
 type EnqueuePendingMessageInput = {
     usageTimingV1?: UsageTimingBoundsV1 | null;
     nextTurnNote?: SessionInputAdmissionReceiptV1['nextTurnNote'];
@@ -738,11 +742,7 @@ type EnqueuePendingMessageInput = {
     resumeWhenAvailable?: true;
     requestEqualityEvidenceV1?: SessionInputRequestEqualityEvidenceV1;
     diagnosticCorrelationId?: string;
-    driveReach?: Readonly<{
-        callerMachineId: string | null;
-        verifiedDriveReach?: VerifiedMachineDriveReach;
-        resolveCurrentSessionMachine?: (actor: { accountId: string; sessionId: string }) => Promise<string | null>;
-    }>;
+    driveReach: PendingMessageDriveReach | null;
 } & (
     | Readonly<{ ciphertext: string; content?: never }>
     | Readonly<{ content: PrismaJson.SessionPendingMessageContent; ciphertext?: never }>
@@ -792,8 +792,9 @@ function isAuthenticatedAccountRetryOfHostVerifiedEncryptedBytes(params: Readonl
 }
 
 export async function enqueuePendingMessage(
-    params: EnqueuePendingMessageInput & Readonly<{ authentication: SessionAccessAuthentication;
-        followSourceApp?: Pick<Fastify, 'forwardRpcForUser'> }>,
+    params: Omit<EnqueuePendingMessageInput, "driveReach"> & Readonly<{ authentication: SessionAccessAuthentication;
+        followSourceApp?: Pick<Fastify, 'forwardRpcForUser'>;
+        driveReach?: PendingMessageDriveReach | null }>,
 ): Promise<EnqueuePendingMessageResult> {
     // Ordinary Account ingress cannot author host-derived E2EE correspondence.
     // Machine admission and the finite signed template-birth ingress carry it
@@ -820,7 +821,11 @@ export async function enqueuePendingMessage(
         if (!read.ok || 'terminalEventId' in original && read.value.terminalEventId !== original.terminalEventId) return { ok: false, error: 'forbidden' };
         executionRunFrontier = read.value;
     }
-    return await enqueuePendingMessageWithAdmission({ ...params, ...(executionRunFrontier ? { executionRunFrontier } : {}) }, {
+    return await enqueuePendingMessageWithAdmission({
+        ...params,
+        driveReach: params.driveReach ?? null,
+        ...(executionRunFrontier ? { executionRunFrontier } : {}),
+    }, {
         kind: "account",
         authentication: params.authentication,
         access: decision.access,
@@ -916,6 +921,7 @@ export async function enqueueSessionReactionWakeInTx(tx: Tx, input: Readonly<{
         messageRole: "user",
         requestedAction: { v: 1, kind: "enqueue" },
         resumeWhenAvailable: true,
+        driveReach: null,
     }, { kind: "account", authentication: input.authentication, access: input.access }, 'reaction');
     if (!prepared.ok) return { status: "rejected", failure: prepared };
     let result: PendingPublicationFields<EnqueuePendingMessageResult>;
@@ -1029,17 +1035,6 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
         return { ok: false, error: "invalid-params" };
     }
     return { ok: true, localId, admitInTx: async tx => {
-            if (params.driveReach) {
-                const denied = await readSessionMachineDriveRefusalInTx(tx, {
-                    accountId: requestAccountId,
-                    sessionId,
-                    callerMachineId: params.driveReach.callerMachineId,
-                    ...(params.driveReach.verifiedDriveReach ? { verifiedDriveReach: params.driveReach.verifiedDriveReach } : {}),
-                    resolveCurrentSessionMachine: params.driveReach.resolveCurrentSessionMachine,
-                    targetMachineId: admission.kind === "machine" ? admission.targetMachineId : params.targetMachineId,
-                });
-                if (denied) return { ok: false, error: "forbidden", code: denied.code, details: denied.details } as const;
-            }
             const session = await tx.session.findUnique({
                 where: { id: sessionId },
                 select: {
@@ -1157,6 +1152,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             const requiresMachineTarget = deliveryMode !== "external_handoff";
             // The target this transaction admitted under the census lock of its controllers.
             let transactionAdmittedTarget: SessionInputMachineTargetV1 | undefined;
+            let validatedTargetMachineId: string | null = null;
             const discloseWithdrawal = acknowledgesManagedActivation && admission.authentication.authority === 'present_user'
                 && !session.active && requestedAction.kind === 'enqueue';
             const committedTarget = !requiresMachineTarget || session.runtimeMachineTarget == null ? undefined
@@ -1269,6 +1265,25 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 }
                 if (admittedTarget) inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({ ...inputAdmissionReceipt, admittedTarget });
                 transactionAdmittedTarget = admittedTarget;
+                validatedTargetMachineId = targetMachineId;
+            }
+            if (params.driveReach) {
+                const rule = await readEffectiveMachineDriveReachInTx(
+                    tx,
+                    params.driveReach.callerMachineId,
+                    params.driveReach.verifiedDriveReach,
+                );
+                if (rule.kind !== 'any') {
+                    // Check reach against the exact validated delivery target (never an
+                    // unvalidated request targetMachineId on external_handoff), reusing the
+                    // Session row already read in this write transaction.
+                    const driveTargetMachineId = validatedTargetMachineId
+                        ?? (requiresMachineTarget
+                            ? null
+                            : readStoredCommittedSessionInputMachineTarget({ ...session, id: sessionId })?.machineId ?? null);
+                    const denied = projectMachineDriveReachDenial(rule, params.driveReach.callerMachineId, driveTargetMachineId);
+                    if (denied) return { ok: false, error: "forbidden", code: denied.code, details: denied.details } as const;
+                }
             }
             const requesterBootstrap = admission.kind === 'account' && admission.requireOwner
                 ? admission.requesterBootstrap : undefined;
@@ -1967,7 +1982,7 @@ export async function enqueuePendingMessageByAuthenticatedMachine(params: Readon
     followSources?: SessionPendingEnqueueByMachineRequestV1['followSources'];
     followRelations?: SessionPendingEnqueueByMachineRequestV1['followRelations'];
     followDeliveryV1?: SessionPendingEnqueueByMachineRequestV1['followDeliveryV1'];
-    driveReach?: EnqueuePendingMessageInput['driveReach'];
+    driveReach?: PendingMessageDriveReach | null;
 }>): Promise<SessionInputAdmissionResultV1> {
     let executionRunFrontier: ExecutionRunFollowFrontierWitness | undefined;
     const original = params.followDeliveryV1?.original;
@@ -2003,7 +2018,7 @@ export async function enqueuePendingMessageByAuthenticatedMachine(params: Readon
         content: params.content,
         usageTimingV1: params.usageTimingV1,
         requestedAction: params.requestedAction,
-        ...(params.driveReach ? { driveReach: params.driveReach } : {}),
+        driveReach: params.driveReach ?? null,
         ...(params.requestEqualityEvidenceV1
             ? { requestEqualityEvidenceV1: params.requestEqualityEvidenceV1 }
             : {}),
@@ -2021,6 +2036,7 @@ export async function enqueuePendingMessageByAuthenticatedMachine(params: Readon
 export async function enqueuePendingTemplateOnboarding(params: Readonly<{
     accountId: string;
     authentication: SessionAccessAuthentication;
+    driveReach: PendingMessageDriveReach | null;
     request: SessionPendingTemplateOnboardingInputV1;
 }>): Promise<SessionInputEnqueueResultV1> {
     const { request } = params;
@@ -2028,6 +2044,7 @@ export async function enqueuePendingTemplateOnboarding(params: Readonly<{
         sessionId: request.sessionId, targetMachineId: request.targetMachineId, localId: request.localId,
         messageRole: 'user', content: request.content, requestedAction: request.requestedAction,
         usageTimingV1: request.usageTimingV1,
+        driveReach: params.driveReach,
         ...(request.requestEqualityEvidenceV1 ? { requestEqualityEvidenceV1: request.requestEqualityEvidenceV1 } : {}),
     }, { kind: 'account', requireOwner: true, authentication: params.authentication,
         ...(request.requesterBootstrap ? { requesterBootstrap: request.requesterBootstrap } : {}) });

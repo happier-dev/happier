@@ -71,6 +71,7 @@ import { controlAutonomousExchange, readAutonomousExchangeControl } from '@/app/
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1, SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionPendingEnqueueByMachineResponseV1Schema, SessionPendingTemplateOnboardingRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+import { MachineReachDenialDetailsV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { readRequestMachineDriveCaller } from '@/app/machines/machineDriveReach';
 import { UsageTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
 
@@ -481,7 +482,11 @@ export function sessionPendingRoutes(app: Fastify) {
         schema: { params: z.strictObject({ sessionId: z.string().check(z.minLength(1)) }),
             body: SessionPendingTemplateOnboardingRequestV1Schema,
             response: { 200: SessionPendingEnqueueByMachineResponseV1Schema,
-                403: z.union([z.strictObject({ error: z.string() }), AccountRouteAuthenticationForbiddenResponseSchema]) } },
+                403: z.union([
+                    z.strictObject({ error: z.literal('machine_reach_denied'), details: MachineReachDenialDetailsV1Schema }),
+                    z.strictObject({ error: z.string() }),
+                    AccountRouteAuthenticationForbiddenResponseSchema,
+                ]) } },
         config: { allowApiToken: true,
             rateLimit: resolveApiHotEndpointRateLimit(process.env, 'session.pending') },
     }, async (request, reply) => {
@@ -490,8 +495,12 @@ export function sessionPendingRoutes(app: Fastify) {
         }
         const result = await enqueuePendingTemplateOnboarding({ accountId: request.userId,
             authentication: readSessionAccessAuthenticationFromRequest(request),
+            driveReach: readRequestMachineDriveCaller(request) ?? null,
             request: request.body.request });
         if (result.status === 'rejected' && result.code === 'session_input_unauthorized') {
+            if (result.failureCause?.errorCode === 'machine_reach_denied' && result.details) {
+                return reply.code(403).send({ error: 'machine_reach_denied', details: result.details });
+            }
             return reply.code(403).send({ error: 'forbidden' });
         }
         return reply.send({ v: 1 as const, result });
@@ -736,17 +745,14 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 ...('followDeliveryV1' in body ? { followDeliveryV1: SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1.followDeliveryV1.parse(body.followDeliveryV1) } : {}),
                 ...('nextTurnNote' in body ? { nextTurnNote: SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1.nextTurnNote.parse(body.nextTurnNote) } : {}),
             } : {};
-            const driveCaller = readRequestMachineDriveCaller(request);
-            const driveReach = driveCaller
-                ? { ...driveCaller, resolveCurrentSessionMachine: app.resolveCurrentSessionMachine }
-                : undefined;
+            const driveReach = readRequestMachineDriveCaller(request) ?? null;
             const res = await (content
                 ? enqueuePendingMessage({
                       ...followAdmission,
                       actorUserId: request.userId,
                       ...(replyIntent ? { reply: replyIntent } : {}),
                       authentication: readSessionAccessAuthenticationFromRequest(request),
-                      ...(driveReach ? { driveReach } : {}),
+                      driveReach,
                       sessionId,
                       ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}),
                       localId,
@@ -764,7 +770,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                       actorUserId: request.userId,
                       ...(replyIntent ? { reply: replyIntent } : {}),
                       authentication: readSessionAccessAuthenticationFromRequest(request),
-                      ...(driveReach ? { driveReach } : {}),
+                      driveReach,
                       sessionId,
                       ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}),
                       localId,
