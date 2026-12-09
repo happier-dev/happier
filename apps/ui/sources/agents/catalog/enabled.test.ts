@@ -3,13 +3,10 @@ import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTarget
 
 import { getEnabledAgentIds, isAgentEnabled } from './enabled';
 import { CANONICAL_AGENT_IDS } from '@/agents/registry/registryCore';
+import { listSelectableBundledAgentExecutionTargets } from '@happier-dev/agents/definitions';
 
 /** Canonical catalog order, minus Agents the catalog marks unselectable. */
-const SELECTABLE_AGENT_IDS_IN_DISPLAY_ORDER = [
-    'claude', 'codex', 'opencode', 'antigravity', 'gemini', 'grok', 'auggie', 'qwen', 'kimi',
-    'kilo', 'kiro', 'devin', 'fx', 'droid', 'codebuddy', 'cursor', 'ohMyPi', 'pi', 'copilot',
-] as const;
-const AVAILABLE_SELECTABLE_AGENT_IDS = SELECTABLE_AGENT_IDS_IN_DISPLAY_ORDER.filter((id) => CANONICAL_AGENT_IDS.includes(id));
+const AVAILABLE_SELECTABLE_AGENT_IDS = listSelectableBundledAgentExecutionTargets().map(entry => entry.agentId);
 
 describe('agents/enabled', () => {
     it('does not enable malformed retained ids by treating an absent preference as enabled', () => {

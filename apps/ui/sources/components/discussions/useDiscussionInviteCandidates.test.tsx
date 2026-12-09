@@ -147,7 +147,7 @@ describe('Discussion Invite source composition', () => {
         const botOption = groups()[1]!.options[0]!;
         expect(botOption.titleAccessory).toBeDefined();
         await act(async () => botOption.onSelect?.());
-        expect(choose).toHaveBeenCalledWith({ kind: 'session', session: { serverId: home, sessionId: 'release-bot' } });
+        expect(choose).toHaveBeenCalledWith({ kind: 'session', session: { serverId: home, sessionId: 'release-bot' } }, { bot: true });
         const reads = () => boundary.http.requests.filter(request => request.serverId === home
             && (request.path === '/v2/sessions/query' || request.path.startsWith('/v2/sessions/'))).length;
         expect(boundary.http.requests.filter(request => request.serverId === home && request.path === '/v2/sessions/query')).toHaveLength(1);
@@ -178,116 +178,11 @@ describe('Discussion Invite source composition', () => {
         await hook.unmount();
     });
 
-    it('updates participant readiness from exact-Home presence while equal heartbeats stay quiet', async () => {
-        const home = boundary.serverIds[1]!;
-        const accountLifetime = await captureHome(home);
-        const foreign = await captureHome(boundary.serverIds[0]!);
-        boundary.http.answer(home, '/v1/share-principals', { body: { items: [], nextCursor: null } });
-        const now = Date.now();
-        await publishMachineInventoryForTest(accountLifetime.scope, [createMachineFixture({ id: 'run-host', active: true, activeAt: now })]);
-        await publishMachineInventoryForTest(foreign.scope, [createMachineFixture({ id: 'run-host', active: true, activeAt: now })]);
-        let renders = 0;
-        const onChoose = vi.fn();
-        const hook = await renderHook(() => {
-            renders += 1;
-            return useExecutableParticipantSections({ accountLifetime, enabled: true, sessionsContext: 'Reviewer', onChoose });
-        });
-        const row = () => hook.getCurrent().sections.flatMap(section => section.options).find(option => option.id === 'model:run-host');
-        await vi.waitFor(() => expect(row()?.readiness).toMatchObject({ status: 'ready' }));
-        const baseline = renders;
-        try {
-            await act(async () => {
-                for (let tick = 1; tick <= 10; tick += 1) storage.getState().applyMachineActivityUpdates([
-                    { id: 'run-host', active: true, activeAt: now + tick },
-                ], { sourceServerId: home, sourceAccountId: accountLifetime.scope.accountId });
-                recordMachineRequestFailed({ ...foreign.scope, machineId: 'run-host' });
-            });
-            expect(renders).toBe(baseline);
-            expect(row()?.readiness).toMatchObject({ status: 'ready' });
-            await act(async () => recordMachineRequestFailed({ ...accountLifetime.scope, machineId: 'run-host' }));
-            expect(row()?.readiness).toMatchObject({ status: 'offline' });
-            await act(async () => clearMachineRequestReachabilityForTest());
-            expect(row()?.readiness).toMatchObject({ status: 'ready' });
-            vi.useFakeTimers({ toFake: ['Date'] });
-            const expiredAt = now + 100_000;
-            vi.setSystemTime(expiredAt);
-            await act(async () => {
-                storage.getState().applyMachineActivityUpdates([{ id: 'run-host', active: false, activeAt: now + 10 }],
-                    { sourceServerId: home, sourceAccountId: accountLifetime.scope.accountId });
-                storage.getState().applyMachineActivityUpdates([{ id: 'run-host', active: true, activeAt: expiredAt }],
-                    { sourceServerId: foreign.scope.serverId, sourceAccountId: foreign.scope.accountId });
-            });
-            expect(row()?.readiness).toMatchObject({ status: 'offline' });
-        } finally { vi.useRealTimers(); clearMachineRequestReachabilityForTest(); }
-    });
-
-    it.each(['codex', 'test.vendor/reviewer'])('indexes the published Session catalog for %s on the selected Run machine', async agentId => {
-        const home = boundary.serverIds[1]!;
-        const accountLifetime = await captureHome(home);
-        boundary.http.answer(home, '/v1/share-principals', { body: { items: [], nextCursor: null } });
-        const { buildSessionModelsSeedRequest } = await import('@/sync/domains/models/sessionModelsSeed');
-        const seed = buildSessionModelsSeedRequest({ agentId, currentTargetKey: 'catalog-target', preflightTargetKey: 'catalog-target',
-            preflightModels: { availableModels: [{ id: 'gpt-review', name: 'GPT review' }], supportsFreeform: false },
-            currentModelId: 'gpt-review', hasCuratedStaticModels: false, updatedAt: 1 });
-        if (!seed) throw new Error('Expected the model catalog producer to accept its matching target');
-        boundary.setRows(home, ['prior-agent']);
-        const session = createSessionFixture({ id: 'prior-agent', serverId: home, encryptionMode: 'plain',
-            seq: 2, metadataVersion: 2, metadataLayoutVersion: 1,
-            metadata: parseDecryptedSessionMetadata({ v: 1, agentPresentation: { agentId } }, 1),
-            ownerMetadataView: { machineId: 'old-host', path: '/work', host: 'old-host' },
-            composerOptionsInput: { sessionModelsV1: { v: 1, ...seed } },
-            access: createSessionAccessFixture('owner') });
-        await publishMachineInventoryForTest(accountLifetime.scope, [
-            createMachineFixture({ id: 'old-host', active: false, activeAt: 0 }),
-            createMachineFixture({ id: 'run-host', active: true, activeAt: Date.now() }),
-        ]);
-        const hook = await renderHook(() => useExecutableParticipantSections({ accountLifetime, enabled: true,
-            preferredMachineId: 'run-host', query: 'GPT review', sessionsContext: 'Reviewer', onChoose: vi.fn() }));
-        const row = () => hook.getCurrent().sections.flatMap(section => section.options)
-            .find(option => option.id === `model:run-host:${agentId}`);
-        await vi.waitFor(() => expect(hook.getCurrent().sessions.status).toBe('ready'));
-        await act(async () => storage.getState().applySessions([session]));
-        await vi.waitFor(() => expect(row()?.readiness).toMatchObject({ status: 'ready' }));
-        expect(row()?.searchText).toContain('GPT review');
-    });
-
-    it('omits retired model targets and puts scoped available Machines before retained unavailable setup choices', async () => {
-        const home = boundary.serverIds[1]!;
-        const accountLifetime = await captureHome(home);
-        boundary.http.answer(home, '/v1/teams/list', { body: { items: [], nextCursor: null } });
-        const machine = (id: string, overrides: Parameters<typeof createMachineFixture>[0] = {}) => createMachineFixture({
-            id, activeAt: Date.now(), metadata: { ...createMachineFixture().metadata!, displayName: id }, ...overrides,
-        });
-        const inventory = [
-            machine('a-offline', { active: false, activeAt: 0 }),
-            machine('b-unknown'),
-            machine('c-failed'),
-            machine('removed', { revokedAt: 1 }),
-            machine('replaced', { replacedByMachineId: 'z-ready' }),
-            machine('ephemeral', { kind: 'ephemeral_session_runner' }),
-            machine('z-ready'),
-            machine('y-ready', { revokedAt: 0, replacedByMachineId: '  ' }),
-        ];
-        withdrawMachinePresenceForScope(accountLifetime.scope);
-        captureMachinePresenceObservation(accountLifetime.scope)(inventory.filter(row => row.id !== 'b-unknown').map(row => row.id));
-        recordMachineRequestFailed({ ...accountLifetime.scope, machineId: 'c-failed' });
-        try {
-            storage.setState({ machineListByServerId: { [home]: inventory } });
-            const hook = await renderHook(() => useExecutableParticipantSections({ accountLifetime, enabled: true,
-                sessionsContext: 'Reviewer', onChoose: vi.fn() }));
-            const options = () => hook.getCurrent().sections.find(section => section.id === 'agents-models')?.options ?? [];
-            const ids = ['model:y-ready', 'model:z-ready', 'model:a-offline', 'model:b-unknown', 'model:c-failed'];
-            await vi.waitFor(() => expect(hook.getCurrent().sessions.status).toBe('ready'));
-            expect(options().map(option => option.id)).toEqual(ids);
-            expect(options().map(option => option.readiness && 'status' in option.readiness ? option.readiness.status : null))
-                .toEqual(['ready', 'ready', 'offline', 'unknown', 'offline']);
-            expect(options().every(option => !option.disabled)).toBe(true);
-            await act(async () => { storage.setState({ machineListByServerId: { [home]: [...inventory].reverse() } }); });
-            expect(options().map(option => option.id)).toEqual(ids);
-        } finally {
-            clearMachineRequestReachabilityForTest();
-        }
-    });
+    // e9977dee1df removed implicit Agent × Machine choices. Their owner coverage is now:
+    // machineReachability.test.ts (exact Home/Account, equal-answer publication),
+    // WorkflowProjectTargetControl.test.tsx (Where's live offline verdict), and
+    // modelOptions.test.ts (Codex and external Agent catalog projection).
+    // UI SYSTEM ORCH approved this migration on 2026-12-09; see this lane's report.
 
     it('says once, at the top of Who answers, that nothing of the viewer\'s can answer while none of their Machines is ready', async () => {
         const home = boundary.serverIds[1]!;
@@ -301,10 +196,10 @@ describe('Discussion Invite source composition', () => {
         withdrawMachinePresenceForScope(accountLifetime.scope);
         captureMachinePresenceObservation(accountLifetime.scope)(offline.map(row => row.id));
         try {
-            storage.setState({ machineListByServerId: { [home]: offline } });
+            await publishMachineInventoryForTest(accountLifetime.scope, offline);
             const hook = await renderHook(() => useExecutableParticipantSections({ accountLifetime, enabled: true,
                 sessionsContext: 'Reviewer', onChoose: vi.fn() }));
-            const models = () => hook.getCurrent().sections.find(section => section.id === 'agents-models')?.options ?? [];
+            const sessions = () => hook.getCurrent().sections.find(section => section.id === 'agents-sessions')?.options ?? [];
             const statusRows = () => hook.getCurrent().sections.flatMap(section => section.options)
                 .filter(option => option.testID === 'discussion-invite-sessions-unavailable');
             await vi.waitFor(() => expect(hook.getCurrent().sessions.status).toBe('ready'));
@@ -312,12 +207,12 @@ describe('Discussion Invite source composition', () => {
                 .some(option => option.id.startsWith('session:'))).toBe(true));
             // One line, first in the list of new reviewers, and not a choice; each row keeps its own cause.
             expect(statusRows()).toHaveLength(1);
-            expect(models()[0]).toMatchObject({ testID: 'discussion-invite-sessions-unavailable',
+            expect(sessions()[0]).toMatchObject({ testID: 'discussion-invite-sessions-unavailable',
                 label: t('session.collaboration.discussion.secondOpinion.nothingCanAnswer'), disabled: true });
-            expect(models().slice(1).map(option => option.subtitle))
-                .toEqual(models().slice(1).map(() => t('session.collaboration.readiness.cause.machineOffline')));
+            expect(hook.getCurrent().sections.find(section => section.id === 'agents-models')).toBeUndefined();
+            expect(hook.getCurrent().addAgent).toBeTypeOf('function');
             // A Machine of theirs coming back is something that can answer: the line goes.
-            await act(async () => { storage.setState({ machineListByServerId: { [home]: [offline[0]!, machine('build-box')] } }); });
+            await act(async () => { await publishMachineInventoryForTest(accountLifetime.scope, [offline[0]!, machine('build-box')]); });
             expect(statusRows()).toHaveLength(0);
         } finally {
             clearMachineRequestReachabilityForTest();
@@ -414,13 +309,14 @@ describe('Discussion Invite source composition', () => {
     it('keeps an offline model target in the demanded picker with its readiness and repair data', async () => {
         const home = boundary.serverIds[1]!;
         const accountLifetime = await captureHome(home);
-        storage.setState({ machineListByServerId: { [home]: [createMachineFixture({ id: 'offline-target', active: false, activeAt: 0 })] } });
+        const machine = createMachineFixture({ id: 'offline-target', active: false, activeAt: 0 });
+        await publishMachineInventoryForTest(accountLifetime.scope, [machine]);
         boundary.http.answer(home, '/v1/teams/list', { body: { items: [], nextCursor: null } });
         const selected = buildExecutableParticipantPickerOption({ label: 'Configured model',
             selection: { kind: 'model', launch: { executionTarget: { serverId: home, machineId: 'offline-target' },
                 directory: { kind: 'path', path: '/work' },
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } },
-            readiness: { configured: true, machine: { selectedMachineId: 'offline-target', machine: null },
+            readiness: { configured: true, machine: { selectedMachineId: 'offline-target', machine, scope: accountLifetime.scope },
                 agent: null, selection: null, inventory: { status: 'idle', lastCheckedAt: null },
                 invocation: null, mayRepairAgent: false } });
         if (!selected) throw new Error('Invalid selected model fixture');
@@ -429,8 +325,9 @@ describe('Discussion Invite source composition', () => {
             modelOptions: [selected], sessionsContext: 'Answers with its own setup', onChoose: choose }));
         await vi.waitFor(() => expect(hook.getCurrent().sessions.status).toBe('ready'));
         const option = hook.getCurrent().sections.flatMap(section => section.kind === 'static' ? section.options : [])
-            .find(option => option.id === 'model:offline-target');
-        expect(option).toMatchObject({ readiness: { status: 'offline', machineId: 'offline-target' }, repair: null });
+            .find(option => option.label === selected.label);
+        expect(selected.readiness.machine).toMatchObject({ status: 'offline', machineId: 'offline-target' });
+        expect(option).toMatchObject({ readiness: selected.readiness, repair: null });
         // Listed and selectable, with its one cause instead of the usual hint; never hidden.
         expect(option?.subtitle).toBe(t('session.collaboration.readiness.cause.machineOffline'));
         expect(option?.disabled).toBe(false);
@@ -473,7 +370,7 @@ describe('Discussion Invite source composition', () => {
         // The row leads with the Agent's own mark, the identity its byline names, not a generic robot.
         expect((option.icon as React.ReactElement<{ agentId?: string }>).props.agentId).toBe('codex');
         option.onSelect?.();
-        expect(choose).toHaveBeenCalledWith({ kind: 'session', session: { serverId: home, sessionId: 'same-id' } });
+        expect(choose).toHaveBeenCalledWith({ kind: 'session', session: { serverId: home, sessionId: 'same-id' } }, { bot: false });
         // When no Agent/Machine identity is recorded, the list's public recency still distinguishes rows.
         const activityAt = Date.parse('2026-10-19T03:42:00.000Z');
         const unnamedRow = buildSessionListRenderableFromSession({ ...session,
