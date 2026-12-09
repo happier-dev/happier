@@ -166,7 +166,7 @@ export const readConnectionSavedSecretAction = {
     title: 'Read the connection’s Saved Secret reference', dangerLevel: 'safe', readOnly: true, personOnly: true,
     inputSchema: DatabaseConnectionRefV1Schema,
     resultSchema: DatabaseConnectionSavedSecretReadResultV1Schema,
-    async run(input: JsonValue, context: PluginInvocationContext): Promise<JsonValue> {
+    async run(input: JsonValue, context: PluginInvocationContext) {
         const { row } = await ownedConnection(input as DatabaseConnectionRefV1, context);
         const { engine, savedSecretRef, teamReadSecretRef } = row.value;
         const ref = parseSavedSecretRefV1(savedSecretRef);
