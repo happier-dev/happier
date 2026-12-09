@@ -5,7 +5,6 @@ import { describe, expect, it } from 'vitest';
 const FORBIDDEN_NO_EXECUTE_KEYS = new Set([
   'projection',
   'importName',
-  'source',
   'label',
   'uiBehaviorOverride',
   'sessionProviderBehavior',

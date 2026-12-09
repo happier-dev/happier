@@ -31,6 +31,7 @@ async function startAcpPeer(params: Readonly<{
    */
   answerList: (request: AcpRequest, connectionIndex: number) => unknown | undefined;
   negotiateList?: boolean;
+  replay?: (request: AcpRequest) => readonly Readonly<{ role: 'user' | 'agent'; text: string }>[];
   /** A predicate answers per connection, so one peer can serve both handshakes. */
   negotiateDelete?: boolean | ((connectionIndex: number) => boolean);
 }>): Promise<Fixture> {
@@ -66,6 +67,7 @@ async function startAcpPeer(params: Readonly<{
           ? {
               protocolVersion: 1,
               agentCapabilities: {
+                ...(params.replay ? { loadSession: true } : {}),
                 sessionCapabilities: {
                   ...(params.negotiateList === false ? {} : { list: {} }),
                   ...(negotiatesDelete ? { delete: {} } : {}),
@@ -80,6 +82,16 @@ async function startAcpPeer(params: Readonly<{
         const id = request.id;
         void Promise.resolve(result).then((answered) => {
           if (answered === undefined || socket.destroyed) return;
+          if (request.method === 'session/load' && params.replay) {
+            for (const item of params.replay(request)) socket.write(`${JSON.stringify({
+              jsonrpc: '2.0',
+              method: 'session/update',
+              params: {
+                sessionId: request.params?.sessionId,
+                update: { sessionUpdate: `${item.role}_message_chunk`, content: { type: 'text', text: item.text } },
+              },
+            })}\n`);
+          }
           socket.write(`${JSON.stringify({ jsonrpc: '2.0', id, result: answered })}\n`);
         });
       }
@@ -153,6 +165,76 @@ function ownerFor(port: number) {
 function contributionFor(port: number) {
   return ownerFor(port).contribution;
 }
+
+describe('finite ACP external history', () => {
+  it('lists, links and pages the selected native scope and advances only its append', async () => {
+    let replay: readonly { role: 'user' | 'agent'; text: string }[] = [
+      { role: 'user', text: 'owned input' },
+      { role: 'agent', text: 'owned reply' },
+    ];
+    const workspace = process.cwd();
+    const peer = await startAcpPeer({
+      answerList: () => ({ sessions: [
+        { sessionId: 'native', cwd: workspace, title: 'Retained', _meta: { placement: 'local' } },
+        { sessionId: 'elsewhere', cwd: workspace, title: 'Separate', _meta: { placement: 'remote' } },
+      ] }),
+      replay: () => replay,
+    });
+    const request = listRequest();
+    const owner = createAcpSessionListingOwner({
+      pluginId: 'happier.agent.fixture',
+      agentId: 'fixture',
+      runtime: { transport: { kind: 'tcp', host: '127.0.0.1', port: peer.port } },
+      sourceKinds: new Set(['fixtureAcpSessions']),
+      history: {
+        requestMetadata: { placement: 'local' },
+        acceptsListedSession: metadata => metadata?.placement === 'local',
+      },
+    });
+    const contribution = owner.contribution;
+    try {
+      await expect(contribution.listCandidates(request)).resolves.toMatchObject({
+        ok: true, value: { candidates: [{ remoteSessionId: 'native', cwd: workspace, title: 'Retained' }] },
+      });
+      await expect(contribution.resolveLinkIdentity({ ...request, remoteSessionId: 'elsewhere' }))
+        .resolves.toMatchObject({ ok: false, code: 'candidate_not_found' });
+      const requestForExact = { ...request, remoteSessionId: 'native' };
+      await expect(contribution.resolveLinkIdentity(requestForExact)).resolves.toMatchObject({
+        ok: true, value: { remoteSessionId: 'native' },
+      });
+      const initial = await contribution.pageTranscript({ ...requestForExact, direction: 'older' });
+      expect(initial).toMatchObject({
+        ok: true, value: { items: [
+          { raw: { role: 'user', content: { text: 'owned input' } } },
+          { raw: { role: 'agent', content: { data: { message: 'owned reply' } } } },
+        ] },
+      });
+      if (!initial.ok || !initial.value.tailCursor) throw new Error('Expected the settled source cursor');
+      replay = [...replay,
+        { role: 'user', text: 'new input' },
+        { role: 'agent', text: 'new reply' },
+      ];
+      await expect(contribution.readAfterTranscript({ ...requestForExact, cursor: initial.value.tailCursor }))
+        .resolves.toMatchObject({
+          ok: true, value: { outcome: 'advanced', items: [
+            { raw: { role: 'user', content: { text: 'new input' } } },
+            { raw: { role: 'agent', content: { data: { message: 'new reply' } } } },
+          ] },
+        });
+      replay = [{ role: 'user', text: 'rewritten' }, ...replay.slice(1)];
+      await expect(contribution.readAfterTranscript({ ...requestForExact, cursor: initial.value.tailCursor }))
+        .resolves.toMatchObject({ ok: true, value: { outcome: 'source_replaced' } });
+      expect(peer.requests.filter(row => row.method === 'session/load').map(row => row.params)).toEqual(
+        Array.from({ length: 3 }, () => ({
+          sessionId: 'native', cwd: workspace, mcpServers: [], _meta: { placement: 'local' },
+        })),
+      );
+      expect(peer.requests.filter(row => row.method === 'session/list').every(row =>
+        JSON.stringify(row.params?._meta) === JSON.stringify({ placement: 'local' }))).toBe(true);
+      expect(await peer.allSocketsClosed()).toBe(true);
+    } finally { await peer.close(); }
+  });
+});
 
 function deleteRequest(overrides: Readonly<{
   remoteSessionId?: string;

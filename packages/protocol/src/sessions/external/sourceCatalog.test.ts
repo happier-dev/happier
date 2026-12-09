@@ -96,6 +96,7 @@ describe('sourceCatalog', () => {
       grokHome: ['grok'],
       cursorApp: ['cursor'],
       cursorHome: ['cursor'],
+      kiroAcpLocal: ['kiro'],
       kiroChatStore: ['kiro'],
       kiloStorage: ['kilo'],
       auggieHome: ['auggie'],

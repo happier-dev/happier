@@ -16800,6 +16800,8 @@ settingsSession: {
         browseSourceClaudeDefault: "預設 Claude 設定",
         browseSourceOpenCodeDefault: "預設 OpenCode 伺服器",
         browseSourceCursorCli: "Cursor CLI",
+        browseSourceKiroCliV3: "Kiro CLI V3",
+        browseSourceKiroCliV1: "Kiro CLI V1",
         browseSourceCursorApp: "Cursor 應用程式",
         browseCandidates: "可用工作階段",
         browseNoMachines: "目前尚無可用於直接工作階段的機器。",

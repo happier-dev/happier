@@ -20,6 +20,7 @@ import type { ExecService } from './exec.js';
 import type { LoggerService } from './services/core.js';
 import type { JsonValue } from './identity.js';
 import type { SessionMediaService, SessionMessageRole, SessionSchema } from './services/sessions.js';
+import type { AgentAcpRuntimeOptions } from './agentRuntime/acp.js';
 import type { UsageObservationCost, UsageObservationScope, UsageObservationTokens } from './usage.js';
 import type { AgentExternalSessionObservationReconcileResourceRequest, AgentExternalSessionObservationResourceDescriptorV1, AgentExternalSessionObservationWatchFileChangesV1 } from './externalSessionObservation.js';
 
@@ -620,7 +621,20 @@ export type AgentLocalHistoryContribution = Readonly<{
     }>): AgentLocalHistoryResult<Readonly<{ removed: boolean }>>;
 }>;
 
+/** Standard ACP history served by the host for one declared External Sessions source. */
+type AgentExternalAcpHistoryDeclaration = Readonly<{
+    sourceKind: string;
+    transport: AgentAcpRuntimeOptions['transport'];
+    /** Provider-specific metadata applied to both list and load. */
+    requestMetadata?: AgentExternalSessionLinkData;
+    /** Classify the provider's source evidence in its returned SessionInfo metadata. */
+    acceptsListedSession(metadata: Readonly<Record<string, unknown>> | null): boolean;
+    /** An executable that needs an isolated agent-config root gets an empty host-owned directory. */
+    emptyConfigDirectoryEnvKey?: string;
+}>;
+
 export type AgentExternalSessionsContribution = Readonly<{
+    acpHistory?: AgentExternalAcpHistoryDeclaration;
     localHistory?: AgentLocalHistoryContribution;
     /** Called only for an image-bearing item accepted by the ordered Session importer. */
     materializeTranscriptMedia?(

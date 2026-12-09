@@ -25466,6 +25466,8 @@ const enExternalSessions = {
   browseSourceClaudeDefault: 'Default Claude config',
   browseSourceOpenCodeDefault: 'Default OpenCode server',
   browseSourceCursorCli: 'Cursor CLI',
+  browseSourceKiroCliV3: 'Kiro CLI V3',
+  browseSourceKiroCliV1: 'Kiro CLI V1',
   browseSourceCursorApp: 'Cursor app',
   browseCandidates: 'Available sessions',
   browseNoMachines: 'No machines are available for direct sessions yet.',

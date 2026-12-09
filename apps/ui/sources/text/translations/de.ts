@@ -22562,6 +22562,8 @@ settingsSession: {
         browseSourceClaudeDefault: 'Standard-Claude-Konfiguration',
         browseSourceOpenCodeDefault: 'Standard-OpenCode-Server',
         browseSourceCursorCli: 'Cursor CLI',
+        browseSourceKiroCliV3: 'Kiro CLI V3',
+        browseSourceKiroCliV1: 'Kiro CLI V1',
         browseSourceCursorApp: 'Cursor-App',
         browseCandidates: 'Verfügbare Sessions',
         browseNoMachines: 'Für direkte Sessions sind noch keine Rechner verfügbar.',

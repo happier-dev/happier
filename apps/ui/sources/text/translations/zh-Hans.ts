@@ -22087,6 +22087,8 @@ settingsSession: {
     browseSourceClaudeDefault: "默认 Claude 配置",
     browseSourceOpenCodeDefault: "默认 OpenCode 服务器",
     browseSourceCursorCli: "Cursor CLI",
+    browseSourceKiroCliV3: "Kiro CLI V3",
+    browseSourceKiroCliV1: "Kiro CLI V1",
     browseSourceCursorApp: "Cursor 应用",
     browseCandidates: "可用会话",
     browseNoMachines: "尚无可用于直连会话的机器。",

@@ -1,5 +1,6 @@
 import type { Disposable, JsonValue } from './contracts.js';
-import type { PluginContributionRegistrationRight } from '@happier-dev/protocol';
+import { PluginAgentExternalSessionLinkDataSchema, type PluginContributionRegistrationRight } from '@happier-dev/protocol';
+import { PluginAgentAcpTransportSchema } from '@happier-dev/protocol/plugins/contributions/agentAcpTransport';
 import { PluginContributionLocalIdSchema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PROJECT_NATIVE_ADAPTER_ROLES_V1 } from '@happier-dev/protocol/plugins/contributions/projectNativeAdapters';
 import { normalizeWorkItemsRuntime } from './staticRegistrationSnapshots.js';
@@ -35,6 +36,33 @@ const agentCallbackCaptures = {
         const methods = captureRegistrationMethods(receiver, label, [
             'resolveSource', 'listCandidates', 'resolveLinkIdentity', 'resolveLinkedIdentity', 'pageTranscript', 'readAfterTranscript',
         ], ['resolveManagedEndpointService', 'readAccounting', 'hydrateCandidates', 'materializeTranscriptMedia']);
+        const acp = Reflect.get(receiver, 'acpHistory');
+        const acpLabel = `${label}.acpHistory`;
+        if (acp !== undefined) {
+            const declaration = requireStaticRegistrationObject(acp, acpLabel);
+            const sourceKind = Reflect.get(declaration, 'sourceKind');
+            if (typeof sourceKind !== 'string' || !sourceKind || sourceKind !== sourceKind.trim()) {
+                throw new TypeError(`${acpLabel}.sourceKind is invalid`);
+            }
+            const transport = PluginAgentAcpTransportSchema.parse(Reflect.get(declaration, 'transport'));
+            const metadata = Reflect.get(declaration, 'requestMetadata');
+            const emptyConfigDirectoryEnvKey = Reflect.get(declaration, 'emptyConfigDirectoryEnvKey');
+            if (emptyConfigDirectoryEnvKey !== undefined && (
+                transport.kind !== 'stdio' || typeof emptyConfigDirectoryEnvKey !== 'string'
+                || !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(emptyConfigDirectoryEnvKey)
+            )) {
+                throw new TypeError(`${acpLabel}.emptyConfigDirectoryEnvKey is invalid`);
+            }
+            Object.assign(methods, {
+                acpHistory: Object.freeze({
+                    sourceKind,
+                    transport,
+                    ...captureRegistrationMethods(declaration, acpLabel, ['acceptsListedSession']),
+                    ...(metadata !== undefined && { requestMetadata: PluginAgentExternalSessionLinkDataSchema.parse(metadata) }),
+                    ...(emptyConfigDirectoryEnvKey !== undefined && { emptyConfigDirectoryEnvKey }),
+                }),
+            });
+        }
         const history = Reflect.get(receiver, 'localHistory');
         if (history === undefined) return methods;
         const historyLabel = `${label}.localHistory`;

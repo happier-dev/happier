@@ -68,6 +68,7 @@ import {
     normalizePluginDeclarativeAcpRuntime,
 } from '@/agent/acp/runtime/definition/plugin';
 import {
+    composeAcpExternalHistorySource,
     createAcpSessionListingOwner,
     type AcpSessionListingOwner,
 } from '@/agent/acp/runtime/sessionListing/createAcpSessionListingContribution';
@@ -1390,7 +1391,10 @@ function createLease(params: Readonly<{
     const externalSessions = params.boundedExternalSessions
         ?? (params.registration.externalSessions
             ? createBoundedAgentExternalSessionsContribution({
-                contribution: params.registration.externalSessions,
+                contribution: composeAcpExternalHistorySource(params.registration.externalSessions, {
+                    pluginId: params.pluginId,
+                    agentId: params.agentId,
+                }),
                 identity: {
                     pluginId: params.pluginId,
                     agentId: params.agentId,

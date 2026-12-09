@@ -22426,6 +22426,8 @@ settingsSession: {
     browseSourceClaudeDefault: "Стандартная конфигурация Claude",
     browseSourceOpenCodeDefault: "Стандартный сервер OpenCode",
     browseSourceCursorCli: "Cursor CLI",
+    browseSourceKiroCliV3: "Kiro CLI V3",
+    browseSourceKiroCliV1: "Kiro CLI V1",
     browseSourceCursorApp: "Приложение Cursor",
     browseCandidates: "Доступные сессии",
     browseNoMachines: "Для прямых сессий пока нет доступных машин.",

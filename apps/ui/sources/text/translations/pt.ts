@@ -22578,6 +22578,8 @@ settingsSession: {
     browseSourceClaudeDefault: "Configuração padrão do Claude",
     browseSourceOpenCodeDefault: "Servidor padrão do OpenCode",
     browseSourceCursorCli: "Cursor CLI",
+    browseSourceKiroCliV3: "Kiro CLI V3",
+    browseSourceKiroCliV1: "Kiro CLI V1",
     browseSourceCursorApp: "App Cursor",
     browseCandidates: "Sessões disponíveis",
     browseNoMachines: "Ainda não há máquinas disponíveis para sessões diretas.",

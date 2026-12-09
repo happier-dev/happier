@@ -1,21 +1,26 @@
 import { ingestPluginManifestV2 } from '@happier-dev/protocol';
-import { describe, expect, it, vi } from 'vitest';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { describe, expect, it } from 'vitest';
 
 import { KIRO_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
 import { KIRO_PLUGIN, PLUGIN_MANIFEST } from './manifest.js';
 
 describe('Kiro plugin manifest', () => {
-  it('advertises only the readable v1 native chat-store search source', () => {
-    expect(PLUGIN_MANIFEST.contributes.agents[0]?.surfaces?.externalSession).toMatchObject({
-      sources: [{ sourceKind: 'kiroChatStore', contentSearch: true }],
-    });
+  it('offers settled ACP history and preserves search in the v1 chat store', () => {
+    const sources = PLUGIN_MANIFEST.contributes.agents[0]?.surfaces?.externalSession?.sources;
+    expect(sources).toMatchObject([
+      { sourceKind: 'kiroAcpLocal' },
+      { sourceKind: 'kiroChatStore', contentSearch: true },
+    ]);
+    expect(sources?.[0]).not.toHaveProperty('contentSearch');
+    expect(sources?.[0]).not.toHaveProperty('terminalFollow');
   });
   it('uses the strict target manifest and declares its host-owned ACP runtime', () => {
     expect(ingestPluginManifestV2(PLUGIN_MANIFEST)).toMatchObject({ ok: true });
     expect(PLUGIN_MANIFEST).not.toHaveProperty('uses');
     expect(PLUGIN_MANIFEST).not.toHaveProperty('permissions');
     expect(PLUGIN_MANIFEST).not.toHaveProperty('activationEvents');
-    expect(PLUGIN_MANIFEST).toMatchObject({ entrypoints: { daemon: './.happier-plugin/daemon.js' } });
+    expect(PLUGIN_MANIFEST).toMatchObject({ entrypoints: { daemon: './.happier-plugin-build/daemon.js' } });
     expect(PLUGIN_MANIFEST).not.toHaveProperty('activation');
     expect(PLUGIN_MANIFEST).toMatchObject({
       hostAccess: {
@@ -29,22 +34,8 @@ describe('Kiro plugin manifest', () => {
       contributes: {
         agents: [{
           id: 'kiro', title: 'Kiro', primary: 'sessions',
-          runtime: {
-            kind: 'acp',
-            transport: {
-              kind: 'stdio',
-              executable: { kind: 'systemTool', id: 'kiro-cli' },
-              args: ['acp'],
-            },
-            definition: {
-              modelConfigOptionId: 'model',
-              stderrRules: expect.objectContaining({
-                suppress: expect.any(Array),
-              }),
-              mcp: { policy: 'pass_through' },
-            },
-          },
-          capabilities: { sessions: { open: ['create', 'resume', 'fork'], delivery: ['newTurn', 'followUp'], cancel: true } },
+          runtime: { kind: 'custom' },
+          capabilities: { sessions: { open: ['create', 'resume', 'fork'], delivery: ['newTurn', 'steer', 'followUp'], cancel: true } },
         }],
         systemTools: [{ id: 'kiro-cli', executableNames: ['kiro-cli'] }],
         settings: [KIRO_AGENT_SETTINGS_CONTRIBUTION],
@@ -52,19 +43,17 @@ describe('Kiro plugin manifest', () => {
     });
   });
 
-  it('registers Kiro auth through the canonical activation transaction without a runtime factory', async () => {
-    const registerCliAuth = vi.fn();
-    const registerExternalSessions = vi.fn();
-
-    await KIRO_PLUGIN.activate({
-      agents: { registerCliAuth, registerExternalSessions },
-    } as never);
-
-    expect(registerCliAuth).toHaveBeenCalledTimes(1);
-    expect(registerCliAuth).toHaveBeenCalledWith('kiro', expect.objectContaining({
-      detectAuthStatus: expect.any(Function),
-    }));
-    expect(PLUGIN_MANIFEST.contributes.agents[0]?.cli.auth).not.toHaveProperty('probe');
-    expect(PLUGIN_MANIFEST.contributes.agents[0]?.cli.auth.nonInteractiveStatusProbe).toBe(true);
+  it('registers the local history scope and native auth with the ordinary runtime', async () => {
+    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate: KIRO_PLUGIN.activate } });
+    try {
+      expect(plugin.registration('agents', 'kiro')).toMatchObject({
+        cliAuth: { detectAuthStatus: expect.any(Function) },
+        externalSessions: { acpHistory: { sourceKind: 'kiroAcpLocal' } },
+      });
+      expect(PLUGIN_MANIFEST.contributes.agents[0]?.cli.auth).not.toHaveProperty('probe');
+      expect(PLUGIN_MANIFEST.contributes.agents[0]?.cli.auth.nonInteractiveStatusProbe).toBe(true);
+    } finally {
+      await plugin.dispose();
+    }
   });
 });

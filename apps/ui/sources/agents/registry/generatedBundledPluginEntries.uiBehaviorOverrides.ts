@@ -662,6 +662,26 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
         descriptor: Object.freeze({
   "components": {
     "slots": []
+  },
+  "externalSessions": {
+    "browse": {
+      "sourceOptions": [
+        {
+          "key": "kiro:cli-v3",
+          "labelKey": "externalSessions.browseSourceKiroCliV3",
+          "source": {
+            "kind": "kiroAcpLocal"
+          }
+        },
+        {
+          "key": "kiro:cli-v1",
+          "labelKey": "externalSessions.browseSourceKiroCliV1",
+          "source": {
+            "kind": "kiroChatStore"
+          }
+        }
+      ]
+    }
   }
 } as const),
     }),

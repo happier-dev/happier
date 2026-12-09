@@ -5,7 +5,9 @@ import { detectKiroCliAuthStatus } from './agent/auth/status.js';
 import { AGENT_DEFINITION } from './agent/definition.js';
 import { KIRO_ACP_COMMAND } from './agent/acp/preflight.js';
 import { KIRO_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
+import { KIRO_LOCAL_ACP_HISTORY } from './agent/externalSessions/acpHistory.js';
 import { kiroExternalSessionsContribution } from './agent/externalSessions/contribution.js';
+import { KIRO_LEGACY_CHAT_SOURCE_KIND } from './agent/externalSessions/sourceKinds.js';
 import { createKiroAgentRuntime } from './agent/runtime/factory.js';
 import { KIRO_ACCOUNT_PURPOSE, KIRO_NATIVE_IMPORT_MODE, kiroConnectedAccountRuntime } from './connectedAccounts/runtime.js';
 
@@ -100,13 +102,20 @@ export const KIRO_PLUGIN = definePlugin({
           externalSession: {
             externalLinkedTakeover: { writerSafety: 'unsupported' },
             sources: [{
-              sourceKind: 'kiroChatStore',
+              sourceKind: KIRO_LOCAL_ACP_HISTORY.sourceKind,
+              schema: { fields: [
+                { kind: 'literal', name: 'kind', value: KIRO_LOCAL_ACP_HISTORY.sourceKind },
+              ] },
+              key: { segments: [{ kind: 'literal', value: KIRO_LOCAL_ACP_HISTORY.sourceKind }] },
+              instances: [{ kind: 'default', constants: {} }],
+            }, {
+              sourceKind: KIRO_LEGACY_CHAT_SOURCE_KIND,
               contentSearch: true,
               schema: { fields: [
-                { kind: 'literal', name: 'kind', value: 'kiroChatStore' },
+                { kind: 'literal', name: 'kind', value: KIRO_LEGACY_CHAT_SOURCE_KIND },
                 { kind: 'string', name: 'kiroHome', min: 1, max: 10_000, nullish: true },
               ] },
-              key: { segments: [{ kind: 'literal', value: 'kiroChatStore' }, { kind: 'field', field: 'kiroHome' }] },
+              key: { segments: [{ kind: 'literal', value: KIRO_LEGACY_CHAT_SOURCE_KIND }, { kind: 'field', field: 'kiroHome' }] },
               instances: [{ kind: 'default', constants: {} }],
             }],
           },

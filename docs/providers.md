@@ -4212,6 +4212,13 @@ tree fold and transcript projection. Auggie owns its file layout, native session
 identity, and title mapping. A journal rename updates the candidate title
 without adding a transcript message.
 
+In 0.3 development, the Kiro CLI 3.10 local source lists the Machine's Sessions
+and replays settled history through ACP. The host checks the native source
+scope, loads the selected Session on the same connection, and owns transcript
+paging and append verification. The Kiro launch selects an empty agent config
+directory to avoid upgrading the person's saved profiles during a history read.
+The earlier chat store retains its own source identity and content search.
+
 In 0.3 development, a model-scoped failure (`quotaScope: model`) stays a model
 problem, including model availability, plan restrictions and model usage limits.
 Connected Services recovery does not mark an account as needing attention,

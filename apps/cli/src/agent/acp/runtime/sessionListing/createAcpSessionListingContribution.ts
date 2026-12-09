@@ -1,10 +1,17 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
+
+import { isRecord } from '@happier-dev/plugin-sdk';
 
 import type {
   AgentExternalSessionCandidate,
   AgentExternalSessionSource,
   AgentExternalSessionsContribution,
   AgentExternalSessionsInvocationBounds,
+  AgentExternalSessionsInvocation,
   AgentExternalSessionsResult,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
@@ -14,6 +21,7 @@ import {
 } from '@happier-dev/plugin-sdk/sessions/external';
 
 import type { AcpBackend } from '@/agent/acp/AcpBackend';
+import { pageExternalAcpReplay, readAfterExternalAcpReplay } from '@/agent/acp/history/externalAcpReplayPage';
 import { createAcpTransportHandlerFromDefinition } from '@/agent/acp/runtime/definition/transport';
 import type { NormalizedPluginDeclarativeAcpRuntime } from '@/agent/acp/runtime/definition/plugin';
 import {
@@ -21,8 +29,10 @@ import {
   createPublicAcpSystemTools,
   resolveAcpTransportLaunch,
 } from '@/agent/acp/runtime/launch/acpTransportLaunch';
+import { logger } from '@/ui/logger';
 
 const unsupported = () => Object.freeze({ ok: false as const, code: 'unsupported' as const });
+type AcpExternalHistory = NonNullable<AgentExternalSessionsContribution['acpHistory']>;
 
 /**
  * Owns the one ACP connection a listing call creates, so the process/socket is
@@ -33,19 +43,22 @@ const unsupported = () => Object.freeze({ ok: false as const, code: 'unsupported
 function createOwnedAcpConnection() {
   let disposed = false;
   let backend: AcpBackend | null = null;
-  let release: (() => void) | undefined;
+  const releases: Array<() => void | Promise<void>> = [];
+  const release = async (cleanup: () => void | Promise<void>): Promise<void> => {
+    try { await cleanup(); } catch { logger.debug('[ACP] Finite history connection cleanup failed'); }
+  };
   return Object.freeze({
-    adoptRelease(next: (() => void) | undefined): void {
+    adoptRelease(next: (() => void | Promise<void>) | undefined): void {
       if (!next) return;
       if (disposed) {
-        next();
+        void release(next);
         return;
       }
-      release = next;
+      releases.push(next);
     },
     adoptBackend(next: AcpBackend): AcpBackend {
       if (disposed) {
-        void next.dispose().catch(() => undefined);
+        void release(() => next.dispose({ preserveProviderSession: true }));
         return next;
       }
       backend = next;
@@ -55,18 +68,16 @@ function createOwnedAcpConnection() {
       if (disposed) return;
       disposed = true;
       const ownedBackend = backend;
-      const ownedRelease = release;
       backend = null;
-      release = undefined;
-      await ownedBackend?.dispose().catch(() => undefined);
-      ownedRelease?.();
+      if (ownedBackend) await release(() => ownedBackend.dispose({ preserveProviderSession: true }));
+      for (const cleanup of releases.reverse()) await release(cleanup);
     },
   });
 }
 
 /**
  * Settles as soon as the host's cancellation signal or absolute deadline ends
- * the invocation, so a provider that accepts `session/list` and never answers
+ * the invocation, so a peer that accepts a request and never answers
  * cannot hold the connection open past its bounds.
  */
 function watchInvocationBoundary(
@@ -77,14 +88,14 @@ function watchInvocationBoundary(
   const expired = new Promise<never>((_, reject) => {
     const fail = (detail: string) => reject(new Error(detail));
     if (bounds.signal.aborted) {
-      fail('ACP session/list was cancelled');
+      fail('ACP external-session request was cancelled');
       return;
     }
-    onAbort = () => fail('ACP session/list was cancelled');
+    onAbort = () => fail('ACP external-session request was cancelled');
     bounds.signal.addEventListener('abort', onAbort, { once: true });
     if (bounds.deadlineAtMs !== undefined) {
       timer = setTimeout(
-        () => fail('ACP session/list exceeded its deadline'),
+        () => fail('ACP external-session request exceeded its deadline'),
         Math.max(0, bounds.deadlineAtMs - Date.now()),
       );
     }
@@ -151,6 +162,7 @@ export function createAcpSessionListingOwner(params: Readonly<{
   agentId: string;
   runtime: NormalizedPluginDeclarativeAcpRuntime;
   sourceKinds: ReadonlySet<string>;
+  history?: Omit<AcpExternalHistory, 'sourceKind' | 'transport'>;
 }>): AcpSessionListingOwner {
   const listingCapabilityScope = new AsyncLocalStorage<ListingCapabilityScope>();
   const openListingConnection = async (
@@ -158,6 +170,13 @@ export function createAcpSessionListingOwner(params: Readonly<{
     owned: ReturnType<typeof createOwnedAcpConnection>,
   ): Promise<AcpBackend> => {
     const transport = params.runtime.transport;
+    const configKey = params.history?.emptyConfigDirectoryEnvKey;
+    let launchEnvironment: { values: Record<string, string>; unset: readonly string[] } | undefined;
+    if (configKey) {
+      const directory = await mkdtemp(join(tmpdir(), 'happier-acp-history-'));
+      owned.adoptRelease(() => rm(directory, { recursive: true, force: true }));
+      launchEnvironment = { values: { [configKey]: directory }, unset: [] };
+    }
     const launch = await resolveAcpTransportLaunch({
       transport,
       pluginId: params.pluginId,
@@ -167,6 +186,7 @@ export function createAcpSessionListingOwner(params: Readonly<{
       // daemon's own directory.
       systemTools: createPublicAcpSystemTools(request.exec, params.pluginId),
       managedDependencies: createPublicAcpManagedDependencies(request.exec, params.pluginId),
+      launchEnvironment,
       signal: request.signal,
     });
     if (launch.kind === 'stdio') owned.adoptRelease(launch.release);
@@ -174,11 +194,11 @@ export function createAcpSessionListingOwner(params: Readonly<{
     const { createAcpBackend } = await import('@/agent/acp/createAcpBackend');
     return owned.adoptBackend(createAcpBackend({
       agentName: params.agentId,
-      // Only the child process working directory. This connection issues
-      // `session/list` alone, unfiltered, and never `session/new`, `session/load`
-      // or ACP filesystem methods, so no workspace identity is implied here.
+      // This is the child process working directory. Detached history uses the
+      // workspace returned by the peer for the selected Session.
       cwd: process.cwd(),
       fsEnabled: false,
+      ...(params.history ? { disableRawIoCapture: true } : {}),
       ...(launch.kind === 'stdio'
         ? {
             command: launch.command,
@@ -209,6 +229,85 @@ export function createAcpSessionListingOwner(params: Readonly<{
     }));
   };
 
+  const listPage = (backend: AcpBackend, cursor?: string) => backend.listSessions({
+    cwd: null,
+    cursor,
+    metadata: params.history?.requestMetadata,
+  });
+  type NativeListingRow = Awaited<ReturnType<typeof listPage>>['sessions'][number];
+  const belongsToSource = (row: NativeListingRow): boolean => !params.history
+    || params.history.acceptsListedSession(isRecord(row._meta) ? row._meta : null);
+
+  async function runConnection<T>(
+    request: Readonly<{ exec: ExecService }> & AgentExternalSessionsInvocationBounds,
+    operation: (backend: AcpBackend) => Promise<AgentExternalSessionsResult<T>>,
+  ): Promise<AgentExternalSessionsResult<T>> {
+    const inadmissible = getAgentExternalSessionsInvocationFailure(request);
+    if (inadmissible) return inadmissible;
+    const owned = createOwnedAcpConnection();
+    const boundary = watchInvocationBoundary(request);
+    try {
+      const work = openListingConnection(request, owned).then(operation);
+      return await Promise.race([work, boundary.expired]);
+    } catch (error) {
+      return getAgentExternalSessionsInvocationFailure(request) ?? {
+        ok: false, code: 'agent_error',
+        // Legacy resume inventory already exposes its transport error. A history
+        // peer's refusal may contain private native Session details.
+        ...(params.history ? {} : { message: error instanceof Error ? error.message : String(error) }),
+      };
+    } finally {
+      boundary.dispose();
+      await owned.dispose();
+    }
+  }
+
+  async function withSelectedSession<T>(
+    request: AgentExternalSessionsInvocation & Readonly<{ source: AgentExternalSessionSource; remoteSessionId: string }>,
+    operation: (backend: AcpBackend, selected: NativeListingRow) => Promise<AgentExternalSessionsResult<T>>,
+  ): Promise<AgentExternalSessionsResult<T>> {
+    if (!params.history) return unsupported();
+    if (!params.sourceKinds.has(request.source.kind)) return { ok: false, code: 'source_invalid' };
+    return runConnection(request, async (backend) => {
+      let cursor: string | undefined;
+      do {
+        request.signal.throwIfAborted();
+        const page = await listPage(backend, cursor);
+        const selected = page.sessions.find(row => row.sessionId === request.remoteSessionId && belongsToSource(row));
+        if (selected) return operation(backend, selected);
+        if (page.nextCursor === cursor) break;
+        cursor = page.nextCursor ?? undefined;
+      } while (cursor !== undefined);
+      return { ok: false, code: 'candidate_not_found' };
+    });
+  }
+
+  const resolveHistoryLink: AgentExternalSessionsContribution['resolveLinkIdentity'] = (request) =>
+    withSelectedSession(request, async (_backend, selected) => ({
+      ok: true, value: { source: request.source, remoteSessionId: selected.sessionId, linkData: {} },
+    }));
+
+  async function withReplay<T>(
+    request: Parameters<AgentExternalSessionsContribution['pageTranscript']>[0]
+      | Parameters<AgentExternalSessionsContribution['readAfterTranscript']>[0],
+    project: (boundary: string, replay: Awaited<ReturnType<AcpBackend['loadSessionWithReplayCapture']>>['replay']) =>
+      Promise<AgentExternalSessionsResult<T>>,
+  ): Promise<AgentExternalSessionsResult<T>> {
+    return withSelectedSession(request, async (backend, selected) => {
+      if (typeof selected.cwd !== 'string' || !isAbsolute(selected.cwd)) {
+        return { ok: false, code: 'source_unreachable' };
+      }
+      if (!backend.getNegotiatedSessionCapabilities().loadSession) return unsupported();
+      const capture = await backend.loadSessionWithReplayCapture(selected.sessionId, {
+        kind: 'detached', cwd: selected.cwd, metadata: params.history?.requestMetadata,
+      });
+      const boundary = createHash('sha256')
+        .update(JSON.stringify([params.agentId, request.source.kind, selected.sessionId]))
+        .digest('base64url');
+      return project(boundary, capture.replay);
+    });
+  }
+
   /**
    * Writes into the calling request's scope only. Outside one — a listing the
    * host did not open a request scope for — the fact is simply not published,
@@ -231,42 +330,22 @@ export function createAcpSessionListingOwner(params: Readonly<{
     },
     async listCandidates(request) {
       if (!params.sourceKinds.has(request.source.kind)) return { ok: false, code: 'source_invalid' };
-      const inadmissible = getAgentExternalSessionsInvocationFailure(request);
-      if (inadmissible) return inadmissible;
+      return runConnection(request, async (backend) => {
+        const listed = await listPage(backend, request.cursor);
+        // Only the handshake that served this page establishes delete capability.
+        publishNegotiatedDeleteSupport(backend.getNegotiatedSessionCapabilities().deleteSession);
+        const scopedSessions = params.history ? listed.sessions.filter(belongsToSource) : listed.sessions;
 
-      const owned = createOwnedAcpConnection();
-      const boundary = watchInvocationBoundary(request);
-      try {
-        const listing = (async () => {
-          const backend = await openListingConnection(request, owned);
-          // The listing request owns no workspace, so the ACP `cwd` filter is
-          // sent unset instead of narrowing the provider's sessions to whatever
-          // directory the daemon happens to run from.
-          const page = await backend.listSessions({
-            cwd: null,
-            ...(request.cursor === undefined ? {} : { cursor: request.cursor }),
-          });
-          // A capability read is only truthful for the connection that produced
-          // the rows the caller is about to see, so it is published into this
-          // request's own scope from that same handshake.
-          publishNegotiatedDeleteSupport(
-            backend.getNegotiatedSessionCapabilities().deleteSession,
-          );
-          return page;
-        })();
-        listing.catch(() => undefined);
-        const listed = await Promise.race([listing, boundary.expired]);
-
-        if (listed.sessions.length > request.maxItems) {
+        if (scopedSessions.length > request.maxItems) {
           // Slicing an oversized page silently drops sessions the provider's own
           // continuation cursor will never return. Refuse the page instead.
           return createAgentExternalSessionsProducerOverflowFailure(
-            `ACP session/list returned ${listed.sessions.length} sessions for a ${request.maxItems}-candidate page`,
+            `ACP session/list returned ${scopedSessions.length} sessions for a ${request.maxItems}-candidate page`,
           );
         }
 
         const searchTerm = request.searchTerm?.trim().toLocaleLowerCase();
-        const candidates: AgentExternalSessionCandidate[] = listed.sessions
+        const candidates: AgentExternalSessionCandidate[] = scopedSessions
           .filter((session) => !searchTerm || [session.title, session.cwd, session.sessionId]
             .some((value) => value?.toLocaleLowerCase().includes(searchTerm)))
           .map((session) => {
@@ -275,6 +354,7 @@ export function createAcpSessionListingOwner(params: Readonly<{
               remoteSessionId: session.sessionId,
               updatedAtMs: Number.isFinite(parsedUpdatedAt) ? parsedUpdatedAt : 0,
               ...readCandidateTitle(session.title),
+              ...(params.history && session.cwd ? { cwd: session.cwd } : {}),
             });
           });
         return {
@@ -283,24 +363,22 @@ export function createAcpSessionListingOwner(params: Readonly<{
             candidates: Object.freeze(candidates),
             nextCursor: listed.nextCursor ?? null,
             ...(searchTerm ? { searchIncomplete: true } : {}),
+            ...(params.history && request.searchTarget === 'content' ? { contentCoverage: 'unsupported' as const } : {}),
           },
         };
-      } catch (error) {
-        return getAgentExternalSessionsInvocationFailure(request)
-          ?? ({
-            ok: false,
-            code: 'agent_error',
-            message: error instanceof Error ? error.message : String(error),
-          } satisfies AgentExternalSessionsResult<never>);
-      } finally {
-        boundary.dispose();
-        await owned.dispose();
-      }
+      });
     },
-    resolveLinkIdentity: async () => unsupported(),
-    resolveLinkedIdentity: async () => unsupported(),
-    pageTranscript: async () => unsupported(),
-    readAfterTranscript: async () => unsupported(),
+    resolveLinkIdentity: resolveHistoryLink,
+    resolveLinkedIdentity: resolveHistoryLink,
+    pageTranscript: request => withReplay(request, (boundary, replay) =>
+      pageExternalAcpReplay(params.agentId, boundary, replay, request)),
+    readAfterTranscript: async request => {
+      const result = await withReplay(request, (boundary, replay) =>
+        readAfterExternalAcpReplay(params.agentId, boundary, replay, request));
+      return !result.ok && result.code === 'candidate_not_found'
+        ? { ok: true, value: { outcome: 'source_unavailable' } }
+        : result;
+    },
   };
   return Object.freeze({
     contribution: Object.freeze(contribution),
@@ -314,33 +392,38 @@ export function createAcpSessionListingOwner(params: Readonly<{
     },
     async deleteCandidate(request) {
       if (!params.sourceKinds.has(request.source.kind)) return { ok: false, code: 'source_invalid' };
-      const inadmissible = getAgentExternalSessionsInvocationFailure(request);
-      if (inadmissible) return inadmissible;
-
-      const owned = createOwnedAcpConnection();
-      const boundary = watchInvocationBoundary(request);
-      try {
-        const deletion = (async () => {
-          const backend = await openListingConnection(request, owned);
-          // `deleteSession` fails closed against the capabilities this exact
-          // connection negotiated, so a stale advertisement can never turn into
-          // an unnegotiated call.
-          await backend.deleteSession(request.remoteSessionId);
-        })();
-        deletion.catch(() => undefined);
-        await Promise.race([deletion, boundary.expired]);
+      if (params.history) return unsupported();
+      return runConnection(request, async (backend) => {
+        // The reused connection still has to negotiate deletion itself.
+        await backend.deleteSession(request.remoteSessionId);
         return { ok: true, value: undefined };
-      } catch (error) {
-        return getAgentExternalSessionsInvocationFailure(request)
-          ?? ({
-            ok: false,
-            code: 'agent_error',
-            message: error instanceof Error ? error.message : String(error),
-          } satisfies AgentExternalSessionsResult<never>);
-      } finally {
-        boundary.dispose();
-        await owned.dispose();
-      }
+      });
     },
   });
+}
+
+/** Route a manifest-declared ACP history source through the shared finite reader. */
+export function composeAcpExternalHistorySource(
+  contribution: AgentExternalSessionsContribution,
+  identity: Readonly<{ pluginId: string; agentId: string }>,
+): AgentExternalSessionsContribution {
+  const history = contribution.acpHistory;
+  if (!history) return contribution;
+  const acp = createAcpSessionListingOwner({
+    ...identity,
+    runtime: { transport: history.transport },
+    sourceKinds: new Set([history.sourceKind]),
+    history,
+  }).contribution;
+  const select = (source: AgentExternalSessionSource) =>
+    source.kind === history.sourceKind ? acp : contribution;
+  return Object.freeze({
+    ...contribution,
+    resolveSource: request => select(request.source).resolveSource(request),
+    listCandidates: request => select(request.source).listCandidates(request),
+    resolveLinkIdentity: request => select(request.source).resolveLinkIdentity(request),
+    resolveLinkedIdentity: request => select(request.source).resolveLinkedIdentity(request),
+    pageTranscript: request => select(request.source).pageTranscript(request),
+    readAfterTranscript: request => select(request.source).readAfterTranscript(request),
+  } satisfies AgentExternalSessionsContribution);
 }

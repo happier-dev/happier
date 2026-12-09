@@ -1783,7 +1783,7 @@ export class AcpBackend implements CatalogAcpBackend {
 
   async loadSessionWithReplayCapture(
     sessionId: SessionId,
-    options?: Readonly<{ kind: 'detached'; cwd?: string }>,
+    options?: Readonly<{ kind: 'detached'; cwd?: string; metadata?: LoadSessionRequest['_meta'] }>,
   ): Promise<StartSessionResult & { replay: AcpReplayEvent[] }> {
     const capture = new AcpReplayCapture();
     this.replayCapture = { sessionId, capture };
@@ -1800,6 +1800,7 @@ export class AcpBackend implements CatalogAcpBackend {
         await this.loadSessionOnCurrentConnection(selected, initTimeout, {
           method: 'load',
           cwd: options.cwd,
+          metadata: options.metadata,
         });
         return { sessionId: selected, replay: capture.finalize() };
       }
@@ -1899,7 +1900,7 @@ export class AcpBackend implements CatalogAcpBackend {
    * it owns, which is the only truthful request when the caller has no workspace.
    */
   async listSessions(
-    params: Readonly<{ cwd?: string | null; cursor?: string }> = {},
+    params: Readonly<{ cwd?: string | null; cursor?: string; metadata?: ListSessionsRequest['_meta'] }> = {},
   ): Promise<ListSessionsResponse> {
     if (this.disposed) {
       throw new Error('Backend has been disposed');
@@ -1920,6 +1921,7 @@ export class AcpBackend implements CatalogAcpBackend {
     const request: ListSessionsRequest = {
       ...(cwd === null ? {} : { cwd }),
       ...(params.cursor === undefined ? {} : { cursor: params.cursor }),
+      ...(params.metadata === undefined ? {} : { _meta: params.metadata }),
     };
     const response = await peer.listSessions(request);
     // `cwd` is a filter the Agent may ignore (agy 1.5.25 answers every session of every folder,
@@ -2069,7 +2071,7 @@ export class AcpBackend implements CatalogAcpBackend {
   private async loadSessionOnCurrentConnection(
     sessionId: string,
     timeoutMs: number,
-    open?: Readonly<{ cwd?: string; method: 'load' | 'resume' }>,
+    open?: Readonly<{ cwd?: string; method: 'load' | 'resume'; metadata?: LoadSessionRequest['_meta'] }>,
   ): Promise<unknown> {
     const connection = this.connection;
     if (!connection?.peer) {
@@ -2095,6 +2097,7 @@ export class AcpBackend implements CatalogAcpBackend {
       sessionId,
       cwd: open?.cwd ?? this.options.cwd,
       mcpServers: this.buildAcpMcpServersForSessionRequest(),
+      ...(open?.metadata === undefined ? {} : { _meta: open.metadata }),
     };
 
     logger.debug(`[AcpBackend] ${resume ? 'Resuming' : 'Loading'} session: ${sessionId}`);

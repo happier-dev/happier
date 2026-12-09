@@ -22381,6 +22381,8 @@ settingsSession: {
     browseSourceClaudeDefault: "デフォルトの Claude 設定",
     browseSourceOpenCodeDefault: "デフォルトの OpenCode サーバー",
     browseSourceCursorCli: "Cursor CLI",
+    browseSourceKiroCliV3: "Kiro CLI V3",
+    browseSourceKiroCliV1: "Kiro CLI V1",
     browseSourceCursorApp: "Cursor アプリ",
     browseCandidates: "利用可能なセッション",
     browseNoMachines: "直接セッションに利用できるマシンはまだありません。",

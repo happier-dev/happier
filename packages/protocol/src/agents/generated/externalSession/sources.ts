@@ -507,6 +507,33 @@ export const GENERATED_EXTERNAL_SESSIONS_SOURCE_DECLARATIONS = [
       "segments": [
         {
           "kind": "literal",
+          "value": "kiroAcpLocal"
+        }
+      ]
+    },
+    "schema": {
+      "fields": [
+        {
+          "kind": "literal",
+          "name": "kind",
+          "value": "kiroAcpLocal"
+        }
+      ]
+    },
+    "sourceKind": "kiroAcpLocal"
+  },
+  {
+    "agentId": "kiro",
+    "instances": [
+      {
+        "constants": {},
+        "kind": "default"
+      }
+    ],
+    "key": {
+      "segments": [
+        {
+          "kind": "literal",
           "value": "kiroChatStore"
         },
         {

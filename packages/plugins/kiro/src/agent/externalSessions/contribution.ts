@@ -13,6 +13,7 @@ import {
   prefilterExternalSessionContentPaths, searchExternalSessionContent,
 } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { isRecord, parseTimestampMs } from '@happier-dev/plugin-sdk';
+import { KIRO_LOCAL_ACP_HISTORY } from './acpHistory.js';
 import {
   confinedKiroFileWithStat, digest, KIRO_IO_CONCURRENCY, KiroSourceError,
   listKiroMetadata, readKiroMetadata, resolveKiroChatSource,
@@ -186,6 +187,7 @@ export function createKiroExternalSessionsContribution(options: Readonly<{ env?:
     return ok({ source: source.source, remoteSessionId: request.remoteSessionId, linkData: {} });
   });
   return {
+    acpHistory: KIRO_LOCAL_ACP_HISTORY,
     resolveSource: request => guarded(request, async () => {
       const source = await resolve(request.source);
       if (request.includeAccountingSource === false) return ok({ source: source.source });

@@ -1,5 +1,6 @@
 import { PLUGIN_MANIFEST as OPENCODE_PLUGIN_MANIFEST } from '@happier-dev/plugins-opencode/manifest';
 import { PLUGIN_MANIFEST as DEVIN_PLUGIN_MANIFEST } from '@happier-dev/plugins-devin/manifest';
+import { PLUGIN_MANIFEST as KIRO_PLUGIN_MANIFEST } from '@happier-dev/plugins-kiro/manifest';
 import {
     PluginContributesV2Schema} from '@happier-dev/protocol/plugins/contributions/v2';
 import {
@@ -32,6 +33,24 @@ const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activ
 const { resolveExternalSessionBrowseLockedSource } = await import('./resolveExternalSessionBrowseLockedSourceOption');
 
 describe('qualified accounting source browse admission', () => {
+    it('distinguishes Kiro CLI V3 history from the retained V1 chat store', async () => {
+        const { resolveExternalSessionBrowseSourceOptions } = await externalSessionBrowseModulePromise;
+        const [declaration] = PluginContributesV2Schema.parse(KIRO_PLUGIN_MANIFEST.contributes).agents;
+        const projection = createProjection([declaration.id]);
+        const agent = projection.agentsById[declaration.id];
+        const pluginId = KIRO_PLUGIN_MANIFEST.id;
+        projection.installedPackagesById[pluginId] = {
+            ...projection.installedPackagesById['happier.external-sessions-fixture']!, id: pluginId,
+        };
+        agent.externalSessions = { ...agent.externalSessions!, agent: { pluginId, localId: declaration.id },
+            sources: declaration.surfaces!.externalSession!.sources! };
+        expect(resolveExternalSessionBrowseSourceOptions({ projection, providerId: declaration.id,
+            profile: null, labelsByKey: {} })).toMatchObject([
+            { source: { kind: 'kiroAcpLocal' }, label: 'externalSessions.browseSourceKiroCliV3' },
+            { source: { kind: 'kiroChatStore' }, label: 'externalSessions.browseSourceKiroCliV1' },
+        ]);
+    });
+
     it('offers the default native Devin source from its real manifest to qualified Browse', async () => {
         const { listExternalSessionBrowseProviderIds, resolveExternalSessionBrowseSourceOptions } = await externalSessionBrowseModulePromise;
         const declaration = PluginContributesV2Schema.parse(DEVIN_PLUGIN_MANIFEST.contributes).agents[0]!;

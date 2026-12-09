@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import type { AgentExternalSessionSource } from '@happier-dev/plugin-sdk/sessions/external';
 import { canonicalizePath, isCanonicalAbsolutePathInsideRoot, resolveConfiguredPath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { isRecord } from '@happier-dev/plugin-sdk';
+import { KIRO_LEGACY_CHAT_SOURCE_KIND } from './sourceKinds.js';
 
 export const KIRO_IO_CONCURRENCY = 16;
 export const KIRO_CHAT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -16,14 +17,14 @@ export const digest = (text: string) => createHash('sha256').update(text).digest
 export type KiroMetadata = Readonly<{ record: Record<string, unknown>; path: string }>;
 
 export async function resolveKiroChatSource(source: AgentExternalSessionSource, env: NodeJS.ProcessEnv) {
-  if (source.kind !== 'kiroChatStore') throw new KiroSourceError('source_invalid', 'Only the Kiro v1 native chat store is supported; ACP V3 history is not characterized.');
+  if (source.kind !== KIRO_LEGACY_CHAT_SOURCE_KIND) throw new KiroSourceError('source_invalid', 'Expected the Kiro CLI V1 chat store.');
   if (source.kiroHome !== undefined && source.kiroHome !== null && typeof source.kiroHome !== 'string') throw new KiroSourceError('source_invalid', 'Invalid Kiro chat-store root.');
   const homeDir = resolveHomeDirFromEnvironment(env);
   const configured = typeof source.kiroHome === 'string' && source.kiroHome.trim() ? source.kiroHome : env.KIRO_HOME;
   const home = await canonicalizePath(configured ? resolveConfiguredPath(configured, { homeDir }) : join(homeDir, '.kiro'));
   const root = await canonicalizePath(join(home, 'sessions', 'cli'));
   if (!isCanonicalAbsolutePathInsideRoot(home, root)) throw new KiroSourceError('source_invalid', 'Kiro history root escapes its admitted home.');
-  return { root, home, source: { kind: 'kiroChatStore', kiroHome: home } satisfies AgentExternalSessionSource };
+  return { root, home, source: { kind: KIRO_LEGACY_CHAT_SOURCE_KIND, kiroHome: home } satisfies AgentExternalSessionSource };
 }
 
 export async function listKiroMetadata(root: string, signal: AbortSignal) {
