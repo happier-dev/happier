@@ -12,6 +12,7 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import type { StoredCredentials } from '@/persistence';
@@ -67,11 +68,9 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
         ? authorization.binding.accountId : null;
     const bindingServerIdentityId = typeof authorization?.binding.serverIdentityId === 'string' && authorization.binding.serverIdentityId.length > 0
         ? authorization.binding.serverIdentityId : null;
-    const sameAccountCaptured = Boolean(
+    const sameAccountHttpProjection = Boolean(
         authorization
-        && !context.externalActionCredential
         && !context.rpcSessionAuthorization
-        && !('grant' in authorization.binding)
         && authorization.requesterHttpProjection
         && captured
         && bindingAccountId !== null
@@ -88,8 +87,22 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
         && normalizeServerHttpBaseUrl(authorization.requesterHttpProjection.serverHttpBaseUrl)
             === normalizeServerHttpBaseUrl(captured.serverUrl),
     );
+    const sameAccountCaptured = Boolean(
+        sameAccountHttpProjection
+        && !context.externalActionCredential
+        && !('grant' in authorization!.binding),
+    );
+    const tokenArtifacts = authorization ? readRequesterDeploymentArtifactStore(authorization) : null;
+    const sameAccountApiToken = Boolean(
+        sameAccountHttpProjection
+        && authorization
+        && 'credentialId' in authorization.binding
+        && authorization.requesterAccountProjection?.accountId === bindingAccountId
+        && tokenArtifacts !== null
+        && (!context.externalActionCredential || context.externalActionCredential.accountId === bindingAccountId),
+    );
     if (authorization
-        ? (!sameAccountCaptured && (!requester || !authorization.requesterAccountProjection)) || !authorization.requesterHttpProjection
+        ? (!sameAccountCaptured && !sameAccountApiToken && (!requester || !authorization.requesterAccountProjection)) || !authorization.requesterHttpProjection
         : context.externalActionCredential || context.rpcSessionAuthorization || !captured) return null;
     const credentials = requester?.credentials ?? captured?.credentials;
     const projection = authorization?.requesterHttpProjection;
@@ -101,7 +114,7 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
         || projection && projection.accountId !== credentialOwnerAccountId) return null;
     const requesterOperation = readRequesterAccountActionContext(authorization);
     const saved = authorization
-        ? requesterOperation?.savedSecretOperationContext ?? (sameAccountCaptured ? captured?.savedSecretOperationContext : undefined)
+        ? requesterOperation?.savedSecretOperationContext ?? (sameAccountCaptured || sameAccountApiToken ? captured?.savedSecretOperationContext : undefined)
         : captured?.savedSecretOperationContext;
     const assertCurrent = async (current: ActionExecutorContext) => {
         current.signal?.throwIfAborted();
@@ -137,7 +150,7 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
         dispatchReceipt: async () => refuse('unsupported_action'),
     });
     const storage = deployment.deploymentAction!;
-    const artifacts = createCredentialedAccountArtifactStore(credentials);
+    const artifacts = tokenArtifacts ?? createCredentialedAccountArtifactStore(credentials);
     const open = async (artifactId: string, current: ActionExecutorContext) => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => artifacts.read(artifactId, {
         signal: current.signal, prepareRecipients: false, includeSharedAudience: false,
         authorizationHeaders: async request => await headers(current, authorization?.binding.actionId ?? 'deployments.environments.get', request)

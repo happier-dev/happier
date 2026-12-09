@@ -1,5 +1,9 @@
 import { expect, it, vi } from 'vitest';
 import fastify from 'fastify';
+import tweetnacl from 'tweetnacl';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { API_TOKEN_FULL_GRANT_V1, wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol';
+import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { OwnServerDeploymentInputBasisV1Schema } from '@happier-dev/deployments/contracts/v1';
@@ -9,13 +13,15 @@ import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1
 import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createProductionPluginInvocationServiceOwners } from '@/plugins/runtime/invocation/services/production';
 import { registerAccountArtifactRoutes, registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createDeploymentTargetRoleAdmissionFixture } from './deploymentTargetRoleAdmission.testkit';
 import { createDeploymentTargetRoleAdmissionHost } from './createDeploymentTargetRoleAdmissionHost';
-import { readDeploymentTargetEnvironmentForHost } from './admitDeploymentTargetRoleForHost';
+import { admitDeploymentTargetRoleForHost, readDeploymentTargetEnvironmentForHost } from './admitDeploymentTargetRoleForHost';
 import { createDeploymentDatabasesServiceForHost } from './createDeploymentDatabasesServiceForHost';
 import { resolveOwnServerDataQueryDefinitionForHost } from './ownServer/dataQueryScope';
 
@@ -1233,5 +1239,275 @@ it('batches N managed data target link artifact reads into 1 POST /v1/artifacts/
     } finally {
         restore();
         await app.close();
+    }
+});
+
+it.each([
+    ['full-grant plain', 'plain', API_TOKEN_FULL_GRANT_V1],
+    ['scoped-grant plain', 'plain', { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [ACTION_INVOKE_ACTION_ID_V1] }, approve: false }],
+    ['full-grant e2ee', 'e2ee', API_TOKEN_FULL_GRANT_V1],
+] as const)('admits same-Account PAT provider deployment target-role Actions (%s) via token artifact store and signed HTTP projection', async (_label, mode, grant) => {
+    const stored = createDeploymentTargetRoleAdmissionFixture('branches.list');
+    const serverIdentityId = 'srv_pat_role_test';
+    const selected = stored.state.environment.targetLinks[0]!;
+    const header = { ...stored.state.environment.environment, serverId: serverIdentityId };
+    const origin = `https://pat-role-${mode}.test`;
+    const accountId = 'custody-account';
+    const credentialId = '00000000-0000-4000-8000-000000000099';
+    const principalId = 'pat-principal-1';
+    const machineKey = new Uint8Array(32).fill(23);
+    const contentPublicKey = encodeBase64(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey);
+    const wrappingSecret = new Uint8Array(32).fill(29);
+    const wrappedAccess = wrapApiTokenEncryptionAccessV1({
+        context: { serverIdentityId, accountId, tokenId: credentialId, contentPublicKey },
+        wrappingSecret,
+        contentPrivateKey: machineKey,
+        randomBytes: length => new Uint8Array(length).fill(11),
+    });
+
+    const app = fastify();
+    registerAccountHomeHttp(app, { accountId, serverId: serverIdentityId });
+    const artifacts = registerAccountArtifactRoutes(app, accountId, {
+        encryptionMode: mode,
+        ...(mode === 'e2ee' ? { encryption: { type: 'dataKey' as const, machineKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey } } : {}),
+    });
+    const seenHeaders: Array<Record<string, unknown>> = [];
+    let recordingHeaders = false;
+    app.addHook('preHandler', async request => {
+        if (recordingHeaders && (request.url.startsWith('/v1/deployments/') || request.url.startsWith('/v1/artifacts/'))) {
+            seenHeaders.push({ ...request.headers });
+        }
+    });
+    app.post(ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, async () => ({
+        v: 1, accountId, tokenId: credentialId, encryptionAccess: wrappedAccess,
+    }));
+    app.get('/v1/deployments/environments/:environmentId', async () => ({
+        ok: true, environment: header, targetLinks: [selected.targetLink],
+    }));
+    if (mode === 'plain') {
+        artifacts.seed(
+            header.contentArtifactId,
+            encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Environment' }),
+            encodePlainArtifactStoredContent({ body: JSON.stringify(stored.state.environment.content) }),
+        );
+        artifacts.seed(
+            selected.targetLink.contentArtifactId,
+            encodePlainArtifactStoredContent({ kind: 'deployment-target-link.v1', title: selected.targetLink.id }),
+            encodePlainArtifactStoredContent({ body: JSON.stringify(selected.content) }),
+        );
+    } else {
+        const { createAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
+        const seeder = createAccountArtifactStore({
+            accountContent: {
+                accountId,
+                encryption: { type: 'dataKey', machineKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey },
+            },
+            getAccountEncryptionMode: async () => 'e2ee',
+        });
+        const restoreSeed = installAxiosFastifyAdapter({ app, origin });
+        try {
+            const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
+            await runWithServerHttpBaseUrl(origin, async () => {
+                const envCreated = await seeder.create({
+                    header: { kind: 'deployment-environment.v1', title: 'Environment' },
+                    body: JSON.stringify(stored.state.environment.content),
+                    authorizationHeaders: async () => ({ Authorization: 'Bearer seed-token' }),
+                });
+                const linkCreated = await seeder.create({
+                    header: { kind: 'deployment-target-link.v1', title: selected.targetLink.id },
+                    body: JSON.stringify(selected.content),
+                    authorizationHeaders: async () => ({ Authorization: 'Bearer seed-token' }),
+                });
+                header.contentArtifactId = envCreated.artifactId;
+                selected.targetLink.contentArtifactId = linkCreated.artifactId;
+            });
+        } finally {
+            restoreSeed();
+        }
+    }
+    recordingHeaders = true;
+
+    const restore = installAxiosFastifyAdapter({ app, origin });
+    let releaseAccess: (() => void) | undefined;
+    let disposeProjection: (() => void) | undefined;
+    try {
+        const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1,
+            token: `pat-signed-root-${mode}`,
+            binding: {
+                serverIdentityId,
+                accountId,
+                principalId,
+                credentialId,
+                grant,
+                accountEncryptionMode: mode,
+                machineId: 'controller',
+                installationId: 'installation-controller',
+                custodianAccountId: accountId,
+                actionId: ACTION_INVOKE_ACTION_ID_V1,
+                requestId: `req-pat-role-${mode}`,
+                requestEnvelopeDigest: 'f'.repeat(43),
+                target: { kind: 'machine', machineId: 'controller' },
+            },
+        });
+        let patCurrent = true;
+        Object.defineProperty(authorization, 'requesterHttpProjection', {
+            enumerable: false,
+            value: {
+                accountId,
+                serverId: serverIdentityId,
+                serverIdentityId,
+                serverHttpBaseUrl: origin,
+                accountEncryptionMode: mode,
+                isCurrent: async () => patCurrent,
+                createRequestHeaders: async () => ({ 'x-happier-action-proof': `pat-proof-${mode}` }),
+            },
+        });
+        if (mode === 'e2ee') {
+            releaseAccess = retainApiTokenDeploymentContentAccess(authorization, {
+                contentPublicKey,
+                wrappingSecret: encodeBase64(wrappingSecret, 'base64url'),
+            });
+        }
+        const projected = await prepareApiTokenDeploymentAccountProjection(authorization);
+        if (!projected) throw new Error(`Expected PAT account projection for ${mode}`);
+        disposeProjection = projected.dispose;
+
+        const daemonPurposes = { owner: { id: 'daemon-purposes' } } as unknown as NonNullable<Awaited<ReturnType<NonNullable<Awaited<ReturnType<typeof createDeploymentTargetRoleAdmissionHost>>>['readConnectedAccountPurposes']>>>;
+        const context: ActionExecutorContext = {
+            externalActionExecutionAuthorization: authorization,
+            externalActionCredential: { accountId, principalId, credentialId, grant },
+        };
+        const host = await createDeploymentTargetRoleAdmissionHost(context, {
+            resolveRequesterIdentity: stored.host.resolveRequesterIdentity,
+            readCurrentMachineId: () => 'controller',
+            connectedAccountRuntimeRegistry: {} as never,
+            accountExecution: {
+                // Intentionally null encryption even in e2ee mode to prove tokenArtifacts opens E2EE artifacts, not captured.credentials.
+                credentials: { token, encryption: null },
+                serverUrl: origin,
+                serverIdentityId,
+                savedSecretOperationContext: {
+                    credentials: { token, encryption: null },
+                    machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId, role: 'owner' },
+                    readSnapshot: () => ({ source: 'network', settings: {}, settingsVersion: 1, secrets: [] } as never),
+                    isCurrent: async () => true,
+                } as never,
+                connectedAccountPurposes: daemonPurposes,
+                isCurrent: async () => true,
+            },
+        });
+        expect(host).not.toBeNull();
+        const patRequest = { ...stored.request, input: { ...stored.input, serverId: serverIdentityId }, context };
+        const admitted = await admitDeploymentTargetRoleForHost(patRequest, host!);
+        expect(admitted.role).toBe('branches.list');
+        expect(admitted.environment?.targetLinks.find(row => row.targetLink.id === selected.targetLink.id)?.content).toEqual(selected.content);
+        expect(seenHeaders.length).toBeGreaterThanOrEqual(2);
+        expect(seenHeaders.every(h => h['x-happier-action-proof'] === `pat-proof-${mode}` && h.authorization === undefined)).toBe(true);
+        expect(await host!.readConnectedAccountPurposes?.()).toBe(daemonPurposes);
+
+        // Revoked PAT fails closed with authorityChanged on subsequent reads.
+        patCurrent = false;
+        await expect(admitDeploymentTargetRoleForHost(patRequest, host!)).rejects.toMatchObject({ code: 'authorityChanged' });
+    } finally {
+        releaseAccess?.();
+        disposeProjection?.();
+        restore();
+        await app.close();
+    }
+});
+
+it('refuses deployment target-role host for foreign-Account PAT, unprojected E2EE PAT, mismatched credential, or rpcSessionAuthorization', async () => {
+    const stored = createDeploymentTargetRoleAdmissionFixture('branches.list');
+    const origin = 'https://pat-refusal.test';
+    const custodianToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'custody-account' })).toString('base64url')}.signature`;
+    const makePatAuth = (accountId: string, mode: 'plain' | 'e2ee') => {
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1,
+            token: `pat-refuse-${accountId}-${mode}`,
+            binding: {
+                serverIdentityId: 'home',
+                accountId,
+                principalId: `principal-${accountId}`,
+                credentialId: '00000000-0000-4000-8000-000000000088',
+                grant: API_TOKEN_FULL_GRANT_V1,
+                accountEncryptionMode: mode,
+                machineId: 'controller',
+                installationId: 'installation-controller',
+                custodianAccountId: 'custody-account',
+                actionId: ACTION_INVOKE_ACTION_ID_V1,
+                requestId: `req-refuse-${accountId}-${mode}`,
+                requestEnvelopeDigest: 'd'.repeat(43),
+                target: { kind: 'machine', machineId: 'controller' },
+            },
+        });
+        Object.defineProperty(authorization, 'requesterHttpProjection', {
+            enumerable: false,
+            value: {
+                accountId,
+                serverId: 'home',
+                serverIdentityId: 'home',
+                serverHttpBaseUrl: origin,
+                accountEncryptionMode: mode,
+                isCurrent: async () => true,
+                createRequestHeaders: async () => ({ 'x-happier-action-proof': 'proof' }),
+            },
+        });
+        return authorization;
+    };
+    const config = {
+        resolveRequesterIdentity: stored.host.resolveRequesterIdentity,
+        readCurrentMachineId: () => 'controller',
+        accountExecution: {
+            credentials: { token: custodianToken, encryption: null },
+            serverUrl: origin,
+            serverIdentityId: 'home',
+            isCurrent: async () => true,
+        },
+    };
+
+    // 1. Foreign-Account PAT (cross-person) with its own plain projection must be refused.
+    const foreignAuth = makePatAuth('foreign-account', 'plain');
+    const foreignProjected = await prepareApiTokenDeploymentAccountProjection(foreignAuth);
+    try {
+        expect(foreignProjected).not.toBeNull();
+        expect(await createDeploymentTargetRoleAdmissionHost({
+            externalActionExecutionAuthorization: foreignAuth,
+            externalActionCredential: { accountId: 'foreign-account', principalId: 'principal-foreign-account',
+                credentialId: '00000000-0000-4000-8000-000000000088', grant: API_TOKEN_FULL_GRANT_V1 },
+        }, config)).toBeNull();
+    } finally {
+        foreignProjected?.dispose();
+    }
+
+    // 2. Same-Account E2EE PAT without apiTokenContentAccess (no tokenArtifacts) must be refused.
+    const unprojectedE2ee = makePatAuth('custody-account', 'e2ee');
+    expect(await prepareApiTokenDeploymentAccountProjection(unprojectedE2ee)).toBeNull();
+    expect(await createDeploymentTargetRoleAdmissionHost({
+        externalActionExecutionAuthorization: unprojectedE2ee,
+        externalActionCredential: { accountId: 'custody-account', principalId: 'principal-custody-account',
+            credentialId: '00000000-0000-4000-8000-000000000088', grant: API_TOKEN_FULL_GRANT_V1 },
+    }, config)).toBeNull();
+
+    // 3. Mismatched externalActionCredential.accountId must be refused.
+    const ownPlain = makePatAuth('custody-account', 'plain');
+    const ownProjected = await prepareApiTokenDeploymentAccountProjection(ownPlain);
+    try {
+        expect(await createDeploymentTargetRoleAdmissionHost({
+            externalActionExecutionAuthorization: ownPlain,
+            externalActionCredential: { accountId: 'other-account', principalId: 'principal-other',
+                credentialId: '00000000-0000-4000-8000-000000000088', grant: API_TOKEN_FULL_GRANT_V1 },
+        }, config)).toBeNull();
+
+        // 4. rpcSessionAuthorization present must be refused.
+        expect(await createDeploymentTargetRoleAdmissionHost({
+            externalActionExecutionAuthorization: ownPlain,
+            externalActionCredential: { accountId: 'custody-account', principalId: 'principal-custody-account',
+                credentialId: '00000000-0000-4000-8000-000000000088', grant: API_TOKEN_FULL_GRANT_V1 },
+            rpcSessionAuthorization: { sessionId: 'sess-1' } as never,
+        }, config)).toBeNull();
+    } finally {
+        ownProjected?.dispose();
     }
 });
