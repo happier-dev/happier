@@ -1,7 +1,10 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, expect, it } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol';
 
-import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createSpawnHappyCliEnvScope } from '@/testkit/process/spawnHappyCliHarness';
@@ -15,9 +18,9 @@ beforeEach(() => {
     return scope.restore;
 });
 
-it('keeps retained Action handlers and their SQLite database usable after registry replacement', async () => {
-    const pluginId = 'acme.retained-handlers';
-    const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
+function createDatabaseActionFixture(pluginId: string, happyHomeDir?: string) {
+    return createAuthoredAdmittedPluginRuntimeFixture({
+        happyHomeDir,
         coldStart: true,
         runtimeOptions: { daemonDatabaseLimits: DEFAULT_PLUGIN_DAEMON_DATABASE_LIMITS_POLICY },
         plugins: [{
@@ -48,9 +51,9 @@ it('keeps retained Action handlers and their SQLite database usable after regist
                 export function activate(api) {
                     if (active) throw new Error('overlapping activation');
                     active = true;
-                    api.actions.register('read', async (_input, context) => {
+                    api.actions.register('read', async (input, context) => {
                         const database = await context.services.storage.daemon.database('events', events);
-                        await database.execute('INSERT INTO events DEFAULT VALUES');
+                        if (input.write !== false) await database.execute('INSERT INTO events DEFAULT VALUES');
                         const [{ reads }] = await database.query('SELECT count(*) AS reads FROM events');
                         return { active, reads };
                     });
@@ -59,13 +62,22 @@ it('keeps retained Action handlers and their SQLite database usable after regist
             ` },
         }],
     });
-    let successor: ResolvedExecutablePluginRuntimeRegistry | undefined;
-    const execute = (registry: typeof fixture.registry) => createActionExecutor({
+}
+
+function executeDatabaseAction(registry: ResolvedExecutablePluginRuntimeRegistry, pluginId: string, write = true) {
+    return createActionExecutor({
         ...createUnavailableActionTransportDeps(),
         invokeContributedAction: createCommittedContributedActionInvoker({
             acquireRuntimeRegistryLease: async () => ({ registry, source: 'ephemeral', durableRevision: -1, release: async () => {} }),
         }),
-    }).execute('action.invoke', { action: { pluginId, localId: 'read' }, input: {} }, { surface: 'cli' });
+    }).execute('action.invoke', { action: { pluginId, localId: 'read' }, input: { write } }, { surface: 'cli' });
+}
+
+it('keeps retained Action handlers and their SQLite database usable after registry replacement', async () => {
+    const pluginId = 'acme.retained-handlers';
+    const fixture = await createDatabaseActionFixture(pluginId);
+    let successor: ResolvedExecutablePluginRuntimeRegistry | undefined;
+    const execute = (registry: typeof fixture.registry) => executeDatabaseAction(registry, pluginId);
     try {
         expect(await execute(fixture.registry)).toMatchObject({ ok: true, result: { active: true, reads: 1 } });
         const component = fixture.registry.retainPluginActivationComponent?.(pluginId);
@@ -92,5 +104,36 @@ it('keeps retained Action handlers and their SQLite database usable after regist
     } finally {
         await successor?.dispose();
         await fixture.dispose();
+    }
+});
+
+it('reads the installed demand-only Action database after restarting the runtime owner', async () => {
+    const pluginId = 'acme.demand-database';
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-demand-database-'));
+    try {
+        const installed = await createDatabaseActionFixture(pluginId, happyHomeDir);
+        try {
+            expect(await executeDatabaseAction(installed.registry, pluginId)).toMatchObject({ ok: true, result: { reads: 1 } });
+        } finally {
+            await installed.dispose();
+        }
+
+        const restarted = await createAdmittedPluginRuntimeFixture({
+            happyHomeDir,
+            runtimeOptions: {
+                contributes: installed.registry.contributes,
+                generationAuthority: installed.committed,
+                daemonDatabaseLimits: DEFAULT_PLUGIN_DAEMON_DATABASE_LIMITS_POLICY,
+            },
+        });
+        try {
+            expect(restarted.registry.activatedPluginIds.has(pluginId)).toBe(false);
+            const read = await executeDatabaseAction(restarted.registry, pluginId, false);
+            expect(read, JSON.stringify(read)).toMatchObject({ ok: true, result: { active: true, reads: 1 } });
+        } finally {
+            await restarted.dispose();
+        }
+    } finally {
+        await rm(happyHomeDir, { recursive: true, force: true });
     }
 });

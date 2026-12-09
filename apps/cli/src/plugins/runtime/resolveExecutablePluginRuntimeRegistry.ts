@@ -9074,6 +9074,15 @@ export async function resolveExecutablePluginRuntimeRegistry(
         };
         return async () => {
             if (!hasServingCustody()) return false;
+            if (wasServing) {
+                const capability = resolveDaemonDatabaseBinding(pluginId).readCapability(pluginId);
+                if (capability.status === 'unavailable' && capability.code === 'daemon_database_unavailable') {
+                    // A cold demand-only occurrence skipped readiness preparation.
+                    // Use the same executable declarations and defer opening SQLite until first use.
+                    await prepareDaemonDatabases({ pluginIds: [pluginId], deferStorageOpen: true });
+                    if (!hasServingCustody()) return false;
+                }
+            }
             await refreshDeclaredEventSubscriptionBindings();
             await automationAssembly.refreshActivatedPlugin(pluginId);
             return hasServingCustody();
