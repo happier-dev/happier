@@ -17,7 +17,7 @@ import {
   parseSessionPermissionToolIdentifier as canonicalParseSessionPermissionToolIdentifier,
 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { AgentExecutionRunEventSchema as canonicalAgentExecutionRunEventSchema } from '@happier-dev/protocol/runtime/agentExecutionRunV1';
-import { AgentRuntimeJsonValueSchema as canonicalAgentRuntimeJsonValueSchema, AgentSessionRuntimeEventSchema as canonicalAgentSessionRuntimeEventSchema } from '@happier-dev/protocol/runtime/agentSessionV1';
+import { AgentRuntimeJsonValueSchema as canonicalAgentRuntimeJsonValueSchema, AgentSessionRuntimeEventSchema as canonicalAgentSessionRuntimeEventSchema, AgentSessionRuntimeRetryV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { TERMINAL_BRACKETED_PASTE_START as canonicalTerminalBracketedPasteStart, TERMINAL_BRACKETED_PASTE_END as canonicalTerminalBracketedPasteEnd } from '@happier-dev/protocol/terminal';
 import { AgentSessionProviderBindingV1Schema as canonicalAgentSessionProviderBindingV1Schema } from '@happier-dev/protocol/providers/sessions/agentSessionProviderBindingV1';
 import type {
@@ -436,6 +436,12 @@ export const AgentSessionRuntimeEventSchema: Readonly<{
       }>;
 }> =
   canonicalAgentSessionRuntimeEventSchema;
+
+/** Read a native retry attempt using the same constraint as published progress. */
+export function readAgentSessionRuntimeRetryAttempt(input: unknown): number | undefined {
+  const attempt = AgentSessionRuntimeRetryV1Schema.shape.attempt.safeParse(input);
+  return attempt.success ? attempt.data : undefined;
+}
 export const parsePermissionIntentAlias: (raw: string) => AgentPermissionIntent | null =
   canonicalParsePermissionIntentAlias;
 

@@ -1555,6 +1555,7 @@
 | `./agents/runtime` | `projectAgentSessionRollbackReceipt` | value | any |
 | `./agents/runtime` | `publishAgentSessionInputCustody` | value | daemon |
 | `./agents/runtime` | `readAgentInputImageReferences` | value | any |
+| `./agents/runtime` | `readAgentSessionRuntimeRetryAttempt` | value | daemon |
 | `./agents/runtime` | `readAgentStartupFailureCode` | value | daemon |
 | `./agents/runtime` | `readDistinctNativeForkChildSessionId` | value | daemon |
 | `./agents/runtime` | `readNonBlankOpaqueIdentifier` | value | daemon |

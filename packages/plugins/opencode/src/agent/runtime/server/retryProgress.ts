@@ -1,3 +1,5 @@
+import { readAgentSessionRuntimeRetryAttempt } from '@happier-dev/plugin-sdk/agents/runtime';
+
 import { asRecord } from './openCodeParsing.js';
 import { projectOpenCodeRuntimeScope } from './openCodeRuntimeEvents.js';
 import type { OpenCodeRuntimeEvent, OpenCodeRuntimeScope } from './runtimeEvents.js';
@@ -32,11 +34,9 @@ export function createOpenCodeRetryProgress(params: Readonly<{
     observeRetry(status?: unknown): void {
       if (params.state.disposed || !params.state.turnInFlight || !params.state.activeTurnId || !params.state.providerSessionId) return;
       observedRetryCount += 1;
-      const nativeAttempt = asRecord(status)?.attempt;
       // V1 admits zero/non-comparable attempts; V2's admitted notification has no attempt contract.
       // In those cases the public positive attempt is this turn's correlated retry observation count.
-      const attempt = typeof nativeAttempt === 'number' && Number.isSafeInteger(nativeAttempt) && nativeAttempt > 0
-        ? nativeAttempt : observedRetryCount;
+      const attempt = readAgentSessionRuntimeRetryAttempt(asRecord(status)?.attempt) ?? observedRetryCount;
       if (retryAttempt === attempt) return;
       retryAttempt = attempt;
       publishProgress({ attempt, reason: 'unknown' });

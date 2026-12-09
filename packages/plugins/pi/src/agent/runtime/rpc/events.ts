@@ -2,7 +2,7 @@ import type {
   AgentSessionCompactRequest,
   AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { AgentRuntimeJsonValueSchema } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentRuntimeJsonValueSchema, readAgentSessionRuntimeRetryAttempt } from '@happier-dev/plugin-sdk/agents/runtime';
 import { redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
 
 type WithoutHostEnvelope<T> = T extends { sequence: number; sessionId: string; emittedAtMs: number }
@@ -534,8 +534,8 @@ export function projectPiRuntimeEvents(
   const type = readString(raw.type);
   if (type === 'auto_retry_start') {
     const base = turnEventBase(context);
-    const attempt = raw.attempt;
-    if (!base || typeof attempt !== 'number' || !Number.isSafeInteger(attempt) || attempt <= 0) return [];
+    const attempt = readAgentSessionRuntimeRetryAttempt(raw.attempt);
+    if (!base || attempt === undefined) return [];
     return [{ ...base, kind: 'turn-progress', retry: { attempt, reason: 'unknown' } }];
   }
   if (type === 'message_update') return projectMessageEvent(raw, context);

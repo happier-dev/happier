@@ -330,7 +330,7 @@ export type { AgentSessionRuntimeAuthIdentityRequest } from '../../agentRuntime/
 export type { AgentSessionRuntimeAuthIdentityResult } from '../../agentRuntime/projections.js';
 export type { AgentSessionRuntimeContext } from '../../agentRuntime/projections.js';
 export type { AgentSessionRuntimeEvent } from '../../agentRuntime/projections.js';
-export { AgentSessionRuntimeEventSchema } from '../../agentRuntime/projections.js';
+export { AgentSessionRuntimeEventSchema, readAgentSessionRuntimeRetryAttempt } from '../../agentRuntime/projections.js';
 export type { AgentSessionRuntimeFactory } from '../../agentRuntime/projections.js';
 export { buildUsageLimitRecoveryWaitingResult, resolveProviderAttachStartingMode } from '../../agentRuntime/controls.js';
 export type { AgentSessionSendRequest } from '../../agentRuntime/projections.js';
