@@ -320,6 +320,24 @@ describe('profile and admitted target inputs at the approval router', () => {
       })).toMatchObject({ required: true });
     }
 
+    const { sessionId: contextualSessionId, ...contextualAnswerInput } = safeAnswerInput;
+    for (const [defaultSessionId, required] of [[contextualSessionId, false], ['sess-other', true], [undefined, true]] as const) {
+      expect(resolveActionApprovalRouting({
+        actionId: answerActionId,
+        spec: answerSpec,
+        input: contextualAnswerInput,
+        settings: strictAccountSettings,
+        context: {
+          surface: 'agent',
+          authority: 'account_automation',
+          defaultSessionId,
+          approvalProfileId: 'safe-questions',
+          approvalProfile: safeOnlyProfile,
+          workflowAutomationCause: makeAttentionCause('decision'),
+        },
+      })).toMatchObject({ required });
+    }
+
     // D3-C2-R002: allowedProjectIds bound enforces project scope on unattended attention responses.
     const projectBoundedProfile: BoundApprovalProfileV1 = {
       profile: {

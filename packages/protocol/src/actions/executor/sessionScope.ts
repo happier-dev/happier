@@ -5,7 +5,7 @@ import { readWidgetDefinitionActionSessionV1 } from '../../widgets/definitionAct
 import { readWidgetActionSurfaceV1, readWidgetActionDestinationV1 } from '../../widgets/actionsV1.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 
-export function resolveSessionIdFromInput(input: unknown, ctx: ActionExecutorContext): string | null {
+export function resolveSessionIdFromInput(input: unknown, ctx: Pick<ActionExecutorContext, 'defaultSessionId'>): string | null {
   const sessionId = normalizeId(readRecord(input).sessionId);
   if (sessionId) return sessionId;
   const definitionSession = readWidgetDefinitionActionSessionV1(input);

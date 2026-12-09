@@ -113,7 +113,7 @@ export type ResolveActionApprovalRoutingArgs = Readonly<{
   approvalScope?: ActionApprovalPolicyScopeV1;
   /** Already admitted by the target owner; identity and scope come from this invocation. */
   targetApproval?: Pick<ActionTargetApprovalV1, 'databaseAgentLevel'>;
-  context?: ApprovalInvocationContext & Pick<ActionExecutorContext, 'bypassApprovals' | 'defaultSessionId' | 'isPluginSettingsIntentCurrent' | 'machineServiceLogsResource' | 'approvalProfileId' | 'approvalProfile' | 'approvalProfileTeamOrGroupDerived' | 'approvalProfileChange' | 'workflowTriggerMutationAdmission' | 'workflowAutomationCause' | 'actionsSettings' | 'sessionApprovalConsents'> | null;
+  context?: ApprovalInvocationContext & Pick<ActionExecutorContext, 'bypassApprovals' | 'defaultSessionId' | 'isPluginSettingsIntentCurrent' | 'machineServiceLogsResource' | 'approvalProfileId' | 'approvalProfile' | 'approvalProfileTeamOrGroupDerived' | 'approvalProfileChange' | 'workflowTriggerMutationAdmission' | 'workflowAutomationCause' | 'actionsSettings' | 'sessionApprovalConsents' | 'sessionAttentionProjectId'> | null;
   requiredByPolicy?: boolean;
   /** A replay consumes the recorded decision instead of resolving a fresh Ask. */
   approvalReplay?: boolean;
@@ -433,9 +433,10 @@ function readSessionAttentionEvidenceFromContext(
 function matchesSessionAttentionTriggerTarget(
   evidence: SessionAttentionTriggerEvidenceV1,
   actionInput: unknown,
+  context: Pick<ActionExecutorContext, 'defaultSessionId'>,
 ): boolean {
   const record = readRecord(actionInput);
-  const responseSessionId = normalizeId(record.sessionId) || resolveSessionIdFromInput(actionInput);
+  const responseSessionId = resolveSessionIdFromInput(actionInput, context);
   if (!responseSessionId || responseSessionId !== evidence.sourceSessionId) {
     return false;
   }
@@ -604,7 +605,11 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   if (isUnattendedSessionAttentionInvocation && sessionAttentionActionId) {
     // Unattended attention responses require an explicit matching sessionAttention rule;
     // generic surface waivers never bypass missing or mismatched bounds.
-    if (!sessionAttentionBounds || !sessionAttentionEvidence || !matchesSessionAttentionTriggerTarget(sessionAttentionEvidence, args.input)) {
+    if (
+      !sessionAttentionBounds ||
+      !sessionAttentionEvidence ||
+      !matchesSessionAttentionTriggerTarget(sessionAttentionEvidence, args.input, args.context ?? {})
+    ) {
       effectiveRequiredByPolicy = true;
     } else {
       const effectiveSafety = args.spec.safetyForInput?.(args.input) ?? args.defaultSafety ?? args.spec.safety;
