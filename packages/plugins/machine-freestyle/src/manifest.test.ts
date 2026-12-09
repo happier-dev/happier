@@ -22,21 +22,30 @@ it('offers prepared Linux/x64 guests and maps an owned prepared artifact through
   } finally { await kit.dispose(); }
 });
 
-it.each(['network', 'credential'] as const)('settles Check and Options as typed unavailable on %s failure', async failure => {
+it.each(['network', 'credential'] as const)('Check reports %s failure and Options still supplies static inputs', async failure => {
   // Substitute only the host credential store and vendor HTTP boundaries.
+  let credentialReads = 0;
+  const requests: URL[] = [];
   const services = {
     connectedAccounts: { materialize: async () => {
+      credentialReads++;
       if (failure === 'credential') throw new Error('private-credential-detail');
       return { kind: 'httpHeaders', headers: { authorization: 'Bearer private-token' } };
     } },
-    http: { request: async () => { throw new Error('private-vendor-detail'); } },
+    http: { request: async ({ url }: { url: string }) => {
+      requests.push(new URL(url));
+      throw new Error('private-vendor-detail');
+    } },
   } as unknown as PluginTestServicesFixture;
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry.PLUGIN, services });
   try {
     const check = MachineProvisionerCheckResultV1Schema.parse(await kit.invokeAction('check', {}, { surface: 'plugin' }));
     expect(check).toMatchObject({ available: false });
+    expect(requests.map(url => url.searchParams.get('limit'))).toEqual(['0']);
+    const observed = { credentialReads, requests: requests.length };
     const options = MachineProvisionerOptionsResultV1Schema.parse(await kit.invokeAction('options', {}, { surface: 'plugin' }));
-    expect(options).toEqual({ dimensions: { size: [], location: [], network: [], image: [], duration: [] }, code: 'provider_unavailable' });
+    expect(options.base).toMatchObject({ launch: { snapshotId: 'freestyle/ubuntu' } });
+    expect({ credentialReads, requests: requests.length }).toEqual(observed);
     expect(JSON.stringify({ check, options })).not.toContain('private-');
   } finally { await kit.dispose(); }
 });

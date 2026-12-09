@@ -63,7 +63,10 @@ describe('Daytona credential-free snapshot preparation HTTP boundary', () => {
     ]);
     // Recorded outbound HTTP DTO, rather than a duplicated Dockerfile renderer.
     const body = v.calls.at(-1)?.body as { buildInfo: { dockerfileContent: string } };
-    expect(body.buildInfo.dockerfileContent).toContain(buildInput.input.cli.installScript);
+    const run = body.buildInfo.dockerfileContent.split('\n').find(line => line.startsWith('RUN '));
+    if (!run) throw new Error('Missing native build effect');
+    const argv = JSON.parse(run.slice(4)) as string[];
+    expect(argv[6]).toContain(buildInput.input.cli.installScript);
     expect(JSON.stringify(result)).not.toContain('private-vendor-detail');
   });
 
@@ -122,21 +125,24 @@ describe('Daytona credential-free snapshot preparation HTTP boundary', () => {
   });
 
   it.each(['0', '1000'])('runs setup after an exiting CLI install and propagates failure without changing image USER (uid %s)', async uid => {
-    const v = vendor();
-    await createDaytonaPreparationClient(v.request).build({ ...buildInput, input: { ...buildInput.input,
-      cli: { ...buildInput.input.cli, installScript: 'printf CLI; exit 0' }, setupScript: 'printf SETUP; exit 7' } });
-    // This is the recorded outbound CreateSnapshot HTTP DTO, consumed as Docker's exec-form RUN.
-    const body = v.calls.find(call => call.method === 'POST')?.body as { buildInfo: { dockerfileContent: string } };
-    expect(body.buildInfo.dockerfileContent).not.toMatch(/^USER\s/im);
-    const run = body.buildInfo.dockerfileContent.split('\n').find(line => line.startsWith('RUN '));
-    if (!run) throw new Error('Missing native build effect');
-    const argv = JSON.parse(run.slice(4)) as string[];
     const directory = mkdtempSync(join(tmpdir(), 'daytona-root-effect-'));
     try {
+      const binaryPath = join(directory, 'happier');
+      const v = vendor();
+      await createDaytonaPreparationClient(v.request).build({ ...buildInput, input: { ...buildInput.input,
+        cli: { ...buildInput.input.cli, binaryPath,
+          installScript: `printf '#!/bin/sh\\n' > ${JSON.stringify(binaryPath)} && chmod 755 ${JSON.stringify(binaryPath)} && printf CLI; exit 0` },
+        setupScript: 'printf SETUP; exit 7' } });
+      // This is the recorded outbound CreateSnapshot HTTP DTO, consumed as Docker's exec-form RUN.
+      const body = v.calls.find(call => call.method === 'POST')?.body as { buildInfo: { dockerfileContent: string } };
+      expect(body.buildInfo.dockerfileContent).not.toMatch(/^USER\s/im);
+      const run = body.buildInfo.dockerfileContent.split('\n').find(line => line.startsWith('RUN '));
+      if (!run) throw new Error('Missing native build effect');
+      const argv = JSON.parse(run.slice(4)) as string[];
       // Substitute only OS identity/privilege adapters. The generated shell and
       // both canonical scripts execute unchanged, without privileged host writes.
       writeFileSync(join(directory, 'id'), '#!/bin/sh\nprintf ' + uid + '\n', { mode: 0o755 });
-      writeFileSync(join(directory, 'chmod'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      writeFileSync(join(directory, 'chmod'), '#!/bin/sh\n[ "$1" = -R ] && [ "$2" = a+rX ] && [ "$3" = /opt/happier ] && exit 0\nPATH=' + JSON.stringify(process.env.PATH ?? '') + ' exec chmod "$@"\n', { mode: 0o755 });
       writeFileSync(join(directory, 'sudo'), '#!/bin/sh\n[ "$1" = -n ] && [ "$2" = -- ] || exit 99\nshift 2\nexec "$@"\n', { mode: 0o755 });
       const result = spawnSync(argv[0]!, argv.slice(1), { encoding: 'utf8', env: { ...process.env, PATH: directory + ':' + process.env.PATH } });
       expect(result.error).toBeUndefined();
