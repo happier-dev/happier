@@ -1,12 +1,9 @@
-import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
-import { layoutHitArea } from '@/dev/testkit/harness/hitFrameReach';
 import React from 'react';
 import renderer, { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createTestSessionTranscriptSource, renderScreen as renderBaseScreen, wrapWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
 import { installMessageViewCommonModuleMocks } from './messageViewTestHelpers';
-import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -28,7 +25,7 @@ let projectForSession: any = null;
 let machinesState: Record<string, any> = {};
 
 function wrapMessage(element: React.ReactElement) {
-  return wrapWithSessionTranscriptSource(element, createTestSessionTranscriptSource({
+  return wrapWithSessionTranscriptSource(<InjectedAuthProvider credentials={null}>{element}</InjectedAuthProvider>, createTestSessionTranscriptSource({
     sessionId: 's1', serverId: 'server-a', metadata: sessionMetadata,
     forkSupportSource: sessionForkSupportSource,
     workspacePath: projectForSession?.key?.path ?? sessionMetadata?.path ?? null,
@@ -73,25 +70,15 @@ function getActionSlot(screen: any, messageId: string) {
   return actionSlot!;
 }
 
-function assertForkButtonPrecedesCopyButton(screen: any, messageId: string) {
-  const forkButton = screen.findByTestId(`transcript-message-fork:${messageId}`);
-  const copyButton = screen.findByTestId(`transcript-message-copy:${messageId}`);
-  const actionContainer = getActionContainer(screen, messageId);
+function findForkMenu(root: renderer.ReactTestInstance, messageId: string) {
+  return root.findAll((node) => node.props.testID === 'plugin-message-actions-overflow-menu' && Array.isArray(node.props.items))
+    .find((menu) => menu.props.items.some((item: { testID?: string }) => item.testID === `transcript-message-fork:${messageId}`));
+}
 
-  expect(forkButton).toBeTruthy();
-  expect(copyButton).toBeTruthy();
-  expect(forkButton?.props.accessibilityLabel).toBe('session.forking.forkFromMessageA11y');
-  expect(copyButton?.props.accessibilityLabel).toBe('common.copy');
-
-  const actionNodes = actionContainer.findAll(
-    (node: any) => typeof node.props?.testID === 'string' && node.props.testID.startsWith('transcript-message-'),
-  );
-  const actionTestIds = actionNodes.map((node: any) => node.props.testID);
-  const forkIndex = actionTestIds.indexOf(`transcript-message-fork:${messageId}`);
-  const copyIndex = actionTestIds.indexOf(`transcript-message-copy:${messageId}`);
-  expect(forkIndex).toBeGreaterThanOrEqual(0);
-  expect(copyIndex).toBeGreaterThanOrEqual(0);
-  expect(forkIndex).toBeLessThan(copyIndex);
+async function selectFork(screen: Awaited<ReturnType<typeof renderScreen>>, messageId: string) {
+  const menu = findForkMenu(screen.tree.root, messageId);
+  if (!menu) throw new Error(`Missing Fork action for ${messageId}`);
+  await act(async () => { await menu.props.onSelect('fork'); });
 }
 
 function findAncestor(instance: any, predicate: (node: any) => boolean) {
@@ -180,6 +167,7 @@ installMessageViewCommonModuleMocks({
   },
   storage: async (importOriginal) => {
     const { createStorageModuleStub, createStorageStoreMock } = await import('@/dev/testkit/mocks/storage');
+    const { settingsDefaults } = await import('@/sync/domains/settings/settings');
     const storageStore = createStorageStoreMock({
       sessions: {
         s1: {
@@ -194,12 +182,12 @@ installMessageViewCommonModuleMocks({
     } as any);
     storageStoreRef.current = storageStore;
     return createStorageModuleStub({
-      useSetting: (key: string) => {
+      useSetting: (key: keyof typeof settingsDefaults) => {
         if (key === 'transcriptMessageForkActionEnabled' || key === 'transcriptMessageCopyActionEnabled') return committedActionsEnabled;
         if (key === 'sessionReplayEnabled') return replayEnabled;
         if (key === 'sessionThinkingDisplayMode') return 'inline';
         if (key === 'toolViewTimelineChromeMode') return 'cards';
-        return null;
+        return settingsDefaults[key];
       },
       useSession: () => ({
         id: 's1',
@@ -307,9 +295,10 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdFo
 }));
 
 // Compile the real message graph during collection, after installing its boundaries.
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 await import('./MessageView');
 
-describe('MessageView (fork button)', () => {
+describe('MessageView historical fork', () => {
   beforeEach(() => {
     committedActionsEnabled = true;
     routerPushSpy.mockReset();
@@ -342,14 +331,14 @@ describe('MessageView (fork button)', () => {
     const element = <MessageView sessionId="s1" metadata={sessionMetadata} message={message} />;
     const screen = await renderScreen(element);
     expect(screen.findHostByTestId('transcript-message-copy:off')).not.toBeNull();
-    expect(screen.findHostByTestId('transcript-message-fork:off')).not.toBeNull();
+    expect(findForkMenu(screen.tree.root, 'off')).toBeDefined();
     committedActionsEnabled = false;
     await screen.update(element);
     expect(screen.findHostByTestId('transcript-message-copy:off')).toBeNull();
-    expect(screen.findHostByTestId('transcript-message-fork:off')).toBeNull();
+    expect(findForkMenu(screen.tree.root, 'off')).toBeUndefined();
     await screen.update(<MessageView sessionId="s1" metadata={sessionMetadata} message={{ ...message, id: 'recycled' }} />);
     expect(screen.findHostByTestId('transcript-message-copy:recycled')).toBeNull();
-    expect(screen.findHostByTestId('transcript-message-fork:recycled')).toBeNull();
+    expect(findForkMenu(screen.tree.root, 'recycled')).toBeUndefined();
   });
 
   it('does not use pointerEvents prop on web when actions are hidden (prevents click interception)', async () => {
@@ -399,26 +388,11 @@ describe('MessageView (fork button)', () => {
     expect(flattenStyleProp(getActionSlot(screen, 'm1').props.style).pointerEvents).toBe('auto');
   });
 
-  it('renders fork button left of copy when replay is enabled and message has seq', async () => {
-    forkSessionSpy.mockResolvedValueOnce({ ok: true, childSessionId: 'child-1' });
+  it.each(['user-text', 'agent-text'] as const)('offers a replay fork from a committed %s row', async (kind) => {
     const { MessageView } = await import('./MessageView');
-
-    const message: any = { kind: 'agent-text', id: 'm1', createdAt: 1, text: 'hi', isThinking: false, seq: 5 };
-
+    const message = { kind, id: 'm1', createdAt: 1, text: 'hi', seq: 5, localId: null, isThinking: false };
     const screen = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" />);
-
-    assertForkButtonPrecedesCopyButton(screen, 'm1');
-  });
-
-  it('renders fork button for user-text messages (left of copy)', async () => {
-    forkSessionSpy.mockResolvedValueOnce({ ok: true, childSessionId: 'child-1' });
-    const { MessageView } = await import('./MessageView');
-
-    const message: any = { kind: 'user-text', id: 'm1', createdAt: 1, text: 'hi', seq: 5 };
-
-    const screen = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" />);
-
-    assertForkButtonPrecedesCopyButton(screen, 'm1');
+    expect(findForkMenu(screen.tree.root, 'm1')).toBeDefined();
   });
 
   it.each([
@@ -441,7 +415,7 @@ describe('MessageView (fork button)', () => {
       />,
     );
 
-    expect(screen.findByTestId('transcript-message-fork:m1')).toBeNull();
+    expect(findForkMenu(screen.tree.root, 'm1')).toBeUndefined();
     expect(forkSessionSpy).not.toHaveBeenCalled();
   });
 
@@ -463,7 +437,7 @@ describe('MessageView (fork button)', () => {
     const screen = await renderScreen(
       <MessageView message={message} metadata={null} sessionId="s1" interaction={allowedInteraction} />,
     );
-    const stalePress = screen.findByTestId('transcript-message-fork:m1')?.props.onPress;
+    const stalePress = findForkMenu(screen.tree.root, 'm1')?.props.onSelect;
     expect(typeof stalePress).toBe('function');
 
     act(() => {
@@ -471,10 +445,10 @@ describe('MessageView (fork button)', () => {
         <MessageView message={message} metadata={null} sessionId="s1" interaction={deniedInteraction} />,
       );
     });
-    expect(screen.findByTestId('transcript-message-fork:m1')).toBeNull();
+    expect(findForkMenu(screen.tree.root, 'm1')).toBeUndefined();
 
     await act(async () => {
-      await stalePress();
+      await stalePress('fork');
     });
     expect(openSessionForkStrategyFlowSpy).not.toHaveBeenCalled();
     expect(forkSessionSpy).not.toHaveBeenCalled();
@@ -497,16 +471,14 @@ describe('MessageView (fork button)', () => {
     const screen = await renderScreen(
       <MessageView message={message} metadata={null} sessionId="s1" interaction={deniedInteraction} />,
     );
-    expect(screen.findByTestId('transcript-message-fork:m1')).toBeNull();
+    expect(findForkMenu(screen.tree.root, 'm1')).toBeUndefined();
 
     await act(async () => {
       screen.update(
         <MessageView message={message} metadata={null} sessionId="s1" interaction={allowedInteraction} />,
       );
     });
-    expect(screen.tree.root.findAll(
-      (node) => typeof node.type === 'string' && node.props?.testID === 'transcript-message-fork:m1' && typeof node.props?.onPress === 'function',
-    )).toHaveLength(1);
+    expect(findForkMenu(screen.tree.root, 'm1')).toBeDefined();
   });
 
   it('keeps the committed fork grant authoritative through an abandoned same-session denied render', async () => {
@@ -541,9 +513,8 @@ describe('MessageView (fork button)', () => {
         unstable_isConcurrent: true,
       } as unknown as renderer.TestRendererOptions);
     });
-    const stalePress = tree.root.find(
-      (node) => node.props?.testID === 'transcript-message-fork:m1' && typeof node.props?.onPress === 'function',
-    ).props.onPress;
+    const stalePress = findForkMenu(tree.root, 'm1')?.props.onSelect;
+    expect(typeof stalePress).toBe('function');
 
     await act(async () => {
       React.startTransition(() => {
@@ -553,14 +524,14 @@ describe('MessageView (fork button)', () => {
     });
 
     await act(async () => {
-      await stalePress();
+      await stalePress('fork');
     });
     expect(openSessionForkStrategyFlowSpy).toHaveBeenCalledTimes(1);
 
     await act(async () => {
       tree.update(wrapMessage(renderMessage(deniedInteraction)));
     });
-    expect(tree.root.findAll((node) => node.props?.testID === 'transcript-message-fork:m1')).toHaveLength(0);
+    expect(findForkMenu(tree.root, 'm1')).toBeUndefined();
 
     await act(async () => {
       tree.unmount();
@@ -574,7 +545,7 @@ describe('MessageView (fork button)', () => {
 
     const screen = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" />);
 
-    expect(screen.findByTestId('transcript-message-fork:m1')).toBeNull();
+    expect(findForkMenu(screen.tree.root, 'm1')).toBeUndefined();
   });
 
   it('opens the strategy modal for a committed user message with its exact cutoff and restored draft', async () => {
@@ -599,8 +570,7 @@ describe('MessageView (fork button)', () => {
 
     const screen = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" />);
 
-    expect(screen.findByTestId('transcript-message-fork:m1')).toBeTruthy();
-    await screen.pressByTestIdAsync('transcript-message-fork:m1');
+    await selectFork(screen, 'm1');
 
     // No fork effect is issued before the user has chosen a strategy.
     expect(forkSessionSpy).not.toHaveBeenCalled();
@@ -622,7 +592,7 @@ describe('MessageView (fork button)', () => {
     const message: any = { kind: 'user-text', id: 'm1', createdAt: 1, text: 'hi', seq: 5 };
 
     const screen = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" />);
-    await screen.pressByTestIdAsync('transcript-message-fork:m1');
+    await selectFork(screen, 'm1');
 
     const flowArgs = openSessionForkStrategyFlowSpy.mock.calls[0]?.[0] as any;
     await act(async () => { await flowArgs.navigateToSession('child-1'); });
@@ -634,14 +604,14 @@ describe('MessageView (fork button)', () => {
     const message: any = { kind: 'agent-text', id: 'm1', createdAt: 1, text: 'hi', isThinking: false, seq: 5 };
 
     const screen = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" />);
-    await screen.pressByTestIdAsync('transcript-message-fork:m1');
+    await selectFork(screen, 'm1');
 
     const flowArgs = openSessionForkStrategyFlowSpy.mock.calls[0]?.[0] as any;
     expect(flowArgs.replayEnabled).toBe(true);
     expect(flowArgs.settings).toEqual(expect.objectContaining({ sessionReplayEnabled: true }));
   });
 
-  it('renders fork button when replay is disabled but provider supports native fork-at-message', async () => {
+  it('opens the historical fork flow when only native fork is available', async () => {
     replayEnabled = false;
     sessionMetadata = { machineId: 'm1', flavor: 'opencode', opencodeBackendMode: 'server',
       agentRuntimeCapabilitiesV1: { sessionCapabilities: { sessionListing: 'supported',
@@ -651,23 +621,18 @@ describe('MessageView (fork button)', () => {
     const { MessageView } = await import('./MessageView');
     const message: any = { kind: 'agent-text', id: 'm1', createdAt: 1, text: 'hi', isThinking: false, seq: 5 };
 
-  const screen = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" />);
+    const screen = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" />);
+    await selectFork(screen, 'm1');
 
-    const forkButton = screen.findByTestId('transcript-message-fork:m1');
-    expect(forkButton).toBeTruthy();
-    expect(forkButton?.props.accessibilityLabel).toBe('session.forking.forkFromMessageA11y');
-    const forkStyle = typeof forkButton?.props.style === 'function'
-      ? forkButton.props.style({ pressed: false })
-      : forkButton?.props.style;
-    const minimumSize = HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE;
-    // A precise pointer: the control is at least the WCAG pointer floor, drawn or by hit area.
-    const forkDrawn = { width: Number(flattenStyleProp(forkStyle).width), height: Number(flattenStyleProp(forkStyle).height) };
-    const forkArea = await layoutHitArea(() => screen.findByTestId('transcript-message-fork:m1'), forkDrawn);
-    expect(forkArea.width).toBeGreaterThanOrEqual(minimumSize);
-    expect(forkArea.height).toBeGreaterThanOrEqual(minimumSize);
+    expect(openSessionForkStrategyFlowSpy).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 's1',
+      replayEnabled: false,
+      forkPoint: { type: 'seq', upToSeqInclusive: 5 },
+      sourceMessageId: 'm1',
+    }));
   });
 
-  it('uses a physical 48dp Android target without overlapping hit slop', async () => {
+  it('selects the same historical cutoff from the Android message context menu', async () => {
     const { Platform } = await import('react-native');
     const previousPlatform = Platform.OS;
     (Platform as { OS: string }).OS = 'android';
@@ -685,17 +650,16 @@ describe('MessageView (fork button)', () => {
         <MessageView message={message} metadata={null} sessionId="s1" />
       </HappierUiPlatformProvider>);
 
-      const forkButton = screen.findByTestId('transcript-message-fork:m1');
-      const forkStyle = typeof forkButton?.props.style === 'function'
-        ? forkButton.props.style({ pressed: false })
-        : forkButton?.props.style;
-      // Drawn at its design square; the hit area reaches half the gap to each neighbour (never below the
-      // WCAG 24 floor) rather than growing the row to a 48dp number.
-      const drawn = { width: Number(flattenStyleProp(forkStyle).width), height: Number(flattenStyleProp(forkStyle).height) };
-      const area = await layoutHitArea(() => screen.findByTestId('transcript-message-fork:m1'), drawn);
-      expect(drawn.width).toBeLessThan(48);
-      expect(area.width).toBeGreaterThanOrEqual(drawn.width);
-      expect(Math.min(area.width, area.height)).toBeGreaterThanOrEqual(HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE);
+      const { ContextMenu } = await import('@/components/ui/forms/dropdown/ContextMenu');
+      const menu = screen.tree.root.findAllByType(ContextMenu)
+        .find((node) => node.props.items?.some((item: { testID?: string }) => item.testID === 'transcript-message-fork:m1'));
+      expect(menu).toBeDefined();
+      await act(async () => { await menu?.props.onSelect('fork'); });
+      expect(openSessionForkStrategyFlowSpy).toHaveBeenCalledWith(expect.objectContaining({
+        replayEnabled: false,
+        forkPoint: { type: 'seq', upToSeqInclusive: 5 },
+        sourceMessageId: 'm1',
+      }));
       await screen.unmount();
     } finally {
       (Platform as { OS: string }).OS = previousPlatform;
@@ -710,8 +674,7 @@ describe('MessageView (fork button)', () => {
 
     const screen = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" />);
 
-    expect(screen.findByTestId('transcript-message-fork:m1')).toBeTruthy();
-    await screen.pressByTestIdAsync('transcript-message-fork:m1');
+    await selectFork(screen, 'm1');
 
     expect(modalAlertSpy).not.toHaveBeenCalled();
     expect(openSessionForkStrategyFlowSpy).toHaveBeenCalledWith(expect.objectContaining({
@@ -734,7 +697,7 @@ describe('MessageView (fork button)', () => {
     const message: any = { kind: 'agent-text', id: 'm1', createdAt: 1, text: 'hi', isThinking: false, seq: 5 };
 
     const screen = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" />);
-    await screen.pressByTestIdAsync('transcript-message-fork:m1');
+    await selectFork(screen, 'm1');
 
     expect(openSessionForkStrategyFlowSpy).toHaveBeenCalledWith(expect.objectContaining({
       machineId: 'owner-machine',
@@ -742,21 +705,4 @@ describe('MessageView (fork button)', () => {
     }));
   });
 
-  it('keeps the row button inert instead of owning fork progress, which the modal shows', async () => {
-    const { MessageView } = await import('./MessageView');
-    const message: any = { kind: 'agent-text', id: 'm1', createdAt: 1, text: 'hi', isThinking: false, seq: 5 };
-
-    const screen = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" />);
-
-    await screen.pressByTestIdAsync('transcript-message-fork:m1');
-    await act(async () => {
-      await flushHookEffects({ cycles: 1, turns: 1 });
-    });
-
-    const forkButton = screen.findByTestId('transcript-message-fork:m1');
-    expect(forkButton).toBeTruthy();
-    if (!forkButton) throw new Error('expected fork button');
-    expect(forkButton.findAll((node: any) => node.props?.accessibilityRole === 'progressbar')).toHaveLength(0);
-    expect(openSessionForkStrategyFlowSpy).toHaveBeenCalledTimes(1);
-  });
 });
