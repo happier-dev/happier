@@ -9,7 +9,6 @@ export { uploadInChunks, type ChunkUploadProgress } from './uploadInChunks.js';
 export {
     bindPreparedUploadEnvelope,
     bindTransferEnvelope,
-    predecessorTransferEnvelope,
     selectTransferEnvelopeFormat,
     type TransferEnvelope,
     type TransferEnvelopeFormat,

@@ -22,7 +22,7 @@ import {
   startFiniteTransfer,
 } from '@happier-dev/transfers/node';
 import { bindTransferEnvelope, FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH, isFiniteTransferRecipientPublicKeyBase64,
-  predecessorTransferEnvelope, selectTransferEnvelopeFormat, type FiniteCarrierAdmission, type TransferEnvelope, type TransferEnvelopeFormat } from '@happier-dev/transfers';
+  selectTransferEnvelopeFormat, type FiniteCarrierAdmission, type TransferEnvelope, type TransferEnvelopeFormat } from '@happier-dev/transfers';
 import {
   resolveDirectPeerAdvertisedHosts,
   resolveDirectPeerTransferBindHost,
@@ -119,7 +119,6 @@ export type PublishDirectPeerTransferInput = Readonly<{
   onDemandScope?: DirectPeerOnDemandTransferScope;
   filesystemScope?: PreparedFilesystemTransferScope;
   finiteCarrierGrantId?: string;
-  requiresAdmittedEnvelope?: true;
 }>;
 
 type FiniteDownload = Readonly<{
@@ -423,10 +422,9 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
     const filesystemSettlement = input.filesystemScope
       ? new Promise<PreparedFilesystemExportSettlement>((resolve) => { settleFilesystemExport = resolve; })
       : null;
-    const requiredEnvelopeFormat = (input.finiteCarrierGrantId === undefined
-      ? undefined : finiteCarrierPublications.get(input.finiteCarrierGrantId)?.format) ?? selectTransferEnvelopeFormat({
-      protectedWrite: input.requiresAdmittedEnvelope === true || input.filesystemScope !== undefined || input.finiteCarrierGrantId !== undefined,
-    });
+    const carrierFormat = input.finiteCarrierGrantId === undefined
+      ? undefined : finiteCarrierPublications.get(input.finiteCarrierGrantId)?.format;
+    const requiredEnvelopeFormat = selectTransferEnvelopeFormat(carrierFormat === 'finite_manifest_v1');
     storePublication(input.transferId, {
       requiredEnvelopeFormat,
       transferToken,
@@ -864,7 +862,7 @@ export function createDirectPeerTransferApp(params: Readonly<{
   };
 
   const readTransferEnvelope = (connection: Pick<Socket, 'remoteAddress' | 'remotePort'>) =>
-    params.readTransferEnvelope?.(connection) ?? predecessorTransferEnvelope;
+    params.readTransferEnvelope?.(connection) ?? bindTransferEnvelope(undefined);
   const readAdmission = (connection: Pick<Socket, 'remoteAddress' | 'remotePort'>) => {
     const envelope = readTransferEnvelope(connection);
     return envelope.format === 'finite_manifest_v1' ? envelope.admission : undefined;
@@ -1145,6 +1143,10 @@ export function createDirectPeerTransferApp(params: Readonly<{
       return { ok: false as const, error: 'Direct peer transfer not available' };
     }
     const envelope = readTransferEnvelope(request.raw.socket);
+    if (envelope.format === 'unavailable') {
+      reply.code(401);
+      return { ok: false as const, error: 'Direct peer transfer not available', errorCode: envelope.errorCode };
+    }
     const admission = envelope.format === 'finite_manifest_v1' ? envelope.admission : undefined;
     const recipientPublicKeyBase64 = request.headers[DIRECT_PEER_RECIPIENT_PUBLIC_KEY_HEADER];
     try {
@@ -1297,6 +1299,10 @@ export function createDirectPeerTransferApp(params: Readonly<{
       return { ok: false as const, error: 'Direct peer transfer not available' };
     }
     const envelope = readTransferEnvelope(request.raw.socket);
+    if (envelope.format === 'unavailable') {
+      reply.code(401);
+      return { ok: false as const, error: 'Direct peer transfer not available', errorCode: envelope.errorCode };
+    }
     const admission = envelope.format === 'finite_manifest_v1' ? envelope.admission : undefined;
     const recipientPublicKeyBase64 = request.headers[DIRECT_PEER_RECIPIENT_PUBLIC_KEY_HEADER];
     try {
@@ -1439,7 +1445,7 @@ export async function startDirectPeerTransferServer(params: Readonly<{
     activity: importSessionManager.activity,
     requestPreparedTransfer: async (input, admission) => {
       const request = PreparedTransferRpcRequestV1Schema.parse(input);
-      const envelope = bindTransferEnvelope(selectTransferEnvelopeFormat({ protectedWrite: true, preferFinite: admission !== undefined }), admission);
+      const envelope = bindTransferEnvelope(admission);
       if (envelope.format === 'unavailable') return { status: 401, body: JSON.stringify({ success: false, errorCode: envelope.errorCode }) };
       const response = await routedEnvelope.run(envelope, async () => await app.inject({
         method: request.httpMethod,

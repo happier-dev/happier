@@ -5,7 +5,7 @@ import type { DaemonPluginUiArtifactBytesReadRequest } from '@happier-dev/protoc
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { isMachineRpcTimeoutError, MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import { FilesystemDownloadOutputSchema, type FilesystemDownloadOutput } from '@happier-dev/protocol/actions/filesystemActionFamily';
-import { bindTransferEnvelope, FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH, selectTransferEnvelopeFormat, type TransferEnvelope, type TransferEnvelopeFormat } from '@happier-dev/transfers';
+import { bindTransferEnvelope, FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH, type TransferEnvelope, type TransferEnvelopeFormat } from '@happier-dev/transfers';
 import { randomUUID } from '@/platform/randomUUID';
 import { callFilesystemTransferAction } from './filesystemTransferActionClient';
 
@@ -430,16 +430,12 @@ async function acquirePreparedDirectTransferRoute(params: Readonly<{
                 : { ok: false, error: 'Direct export endpoints unavailable' };
         }
         const admission = carrier?.finiteAdmission;
-        const format = params.envelopeFormat ?? selectTransferEnvelopeFormat({
-            protectedWrite: true,
-            preferFinite: admission !== undefined,
-        });
         return {
             ok: true,
             endpointCandidates,
             ...(carrier && carrier.kind !== 'native_http' ? { request: carrier.request } : {}),
             ...(carrier ? { carrierKind: carrier.kind } : {}),
-            envelope: bindTransferEnvelope(format, admission),
+            envelope: bindTransferEnvelope(admission, params.envelopeFormat),
             ...(carrier ? { releaseCarrier: carrier.release } : {}),
         };
     } catch (error) {

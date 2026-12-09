@@ -192,7 +192,7 @@ async function downloadWorkspaceFileToDestination(params: Readonly<{
         ...(params.confinedToWorkingDirectory ? { confinedToWorkingDirectory: true } : {}),
     } as const;
 
-    const envelopeFormat = params.preparedExport ? selectTransferEnvelopeFormat({ protectedWrite: true }) : undefined;
+    const envelopeFormat = params.preparedExport ? selectTransferEnvelopeFormat() : undefined;
     if (params.preparedExport && (envelopeFormat === 'chunk_envelope_v1' || params.signal?.aborted)) {
         return await downloadBulkPayloadViaDirectExportToDestination({
             machineId: params.machineId, serverId: params.serverId, request: directExportRequest,

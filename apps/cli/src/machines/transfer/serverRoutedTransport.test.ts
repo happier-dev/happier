@@ -6,6 +6,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MachineTransferReceiveEnvelope, MachineTransferSendEnvelope } from '@happier-dev/protocol';
 import { MachineTransferSendEnvelopeSchema } from '@happier-dev/protocol/machines/transfer/transferStream';
 
+const writerActivation = vi.hoisted(() => ({ enabled: false }));
+vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
+  get pqcWriterActivationEnabled() { return writerActivation.enabled; },
+}));
+
 let observeTransferFileOpened: ((path: string, handle: FileHandle) => void) | undefined;
 
 // Observe real OS reads and writes while keeping transfer, hashing, and crypto owners intact.
@@ -108,6 +113,41 @@ describe('server routed machine transfer', () => {
     delete process.env.HAPPIER_MACHINE_TRANSFER_SERVER_ROUTED_CHUNK_BYTES;
     delete process.env.HAPPIER_FEATURE_MACHINES_TRANSFER_SERVER_ROUTED__MAX_BYTES;
     delete process.env.HAPPIER_FILES_READ_MAX_BYTES;
+  });
+
+  it('refuses classical relay requests in both directions after activation', async () => {
+    const { source, target, sentEnvelopes } = createLoopbackChannels();
+    const { registerServerRoutedTransferResponder, requestServerRoutedTransferToFile } = await import('./serverRoutedTransport');
+    const { createBufferTransferPayloadSource } = await import('./transferPayloadSource');
+    const directory = await mkdtemp(join(tmpdir(), 'happier-activated-relay-'));
+    const bytes = Buffer.from([1, 2, 3]);
+    const dispose = registerServerRoutedTransferResponder({
+      machineTransferChannel: source,
+      loadTransferPayloadSource: () => createBufferTransferPayloadSource(bytes),
+    });
+    try {
+      const transfer = { sourceMachineId: 'machine_source', machineTransferChannel: target };
+      const beforePath = join(directory, 'before');
+      await requestServerRoutedTransferToFile({ ...transfer, transferId: 'before', destinationPath: beforePath });
+      expect(await readFile(beforePath)).toEqual(bytes);
+      const oldOpen = sentEnvelopes.find(entry => isSendOpenEnvelope(entry.envelope))!;
+
+      writerActivation.enabled = true;
+      await expect.soft(requestServerRoutedTransferToFile({
+        ...transfer, transferId: 'new-client', destinationPath: join(directory, 'after'),
+      })).rejects.toMatchObject({ code: 'machine_carrier_unavailable' });
+      expect.soft(await readdir(directory)).toEqual(['before']);
+
+      target.sendEnvelope({ ...oldOpen, envelope: { ...oldOpen.envelope, transferId: 'old-client' } });
+      await vi.waitFor(() => expect(sentEnvelopes).toContainEqual({
+        targetMachineId: 'machine_target',
+        envelope: { transferId: 'old-client', kind: 'abort', reason: 'machine_carrier_unavailable' },
+      }));
+    } finally {
+      writerActivation.enabled = false;
+      dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it('fails closed for oversized/unserializable request openBody without JSON.stringify and does not leak .part files', async () => {

@@ -1,6 +1,8 @@
 import { BOX_BUNDLE_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/boxBundleFormat';
 import type { MachineTransferReceiveEnvelope, MachineTransferSendEnvelope } from '@happier-dev/protocol';
 
+import { bindTransferEnvelope } from '@happier-dev/transfers';
+import { machineCarrierUnavailableError } from '@/daemon/peer/iroh/machineCarrier';
 import { estimateJsonUtf8BytesBounded } from '@/transfers/shared/estimateJsonUtf8BytesBounded';
 
 import {
@@ -378,6 +380,14 @@ export function registerServerRoutedTransferResponder(params: Readonly<{
 	        });
 	        return;
 	      }
+        const transferEnvelope = bindTransferEnvelope(undefined);
+        if (transferEnvelope.format === 'unavailable') {
+          params.machineTransferChannel.sendEnvelope({
+            targetMachineId: payload.sourceMachineId,
+            envelope: { transferId, kind: 'abort', reason: transferEnvelope.errorCode },
+          });
+          return;
+        }
 	        const existing = activeTransfers.get(transferId) ?? null;
 	        if (existing) {
 	          // Idempotent open: ignore duplicate opens while the transfer is in progress.
@@ -956,6 +966,7 @@ export async function requestServerRoutedTransferToFile(params: Readonly<{
   onProgress?: (receivedBytes: number) => Promise<void> | void;
 }>): Promise<TransferPayloadFileResult> {
   params.signal?.throwIfAborted();
+  if (bindTransferEnvelope(undefined).format === 'unavailable') throw machineCarrierUnavailableError();
   const maxBytes = resolveServerRoutedTransferMaxBytes();
   const sink = await createTransferPayloadFileSink({
     destinationPath: params.destinationPath,

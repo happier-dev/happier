@@ -641,7 +641,7 @@ export async function prepareDirectImportSession(params: Readonly<{
             : { success: false, error: 'Direct import endpoints unavailable' });
     }
 
-    const format = selectTransferEnvelopeFormat({ protectedWrite: true });
+    const format = selectTransferEnvelopeFormat();
     const envelope = bindPreparedUploadEnvelope({ requiredFormat: format, recipientPublicKeyBase64, admission: preparedCarrier?.finiteAdmission });
     const transport = {
         baseUrls,

@@ -439,7 +439,7 @@ export function createDirectTransferImportSessionManager(params?: Readonly<{
     if (closePromise) return { success: false as const, error: 'Import transfer owner is stopped' };
     const preparation = (async () => {
       if (filesystemScope) await assertCurrentFilesystemOwner(filesystemScope);
-      const format = selectTransferEnvelopeFormat({ protectedWrite: filesystemScope !== undefined, preferFinite: finite });
+      const format = selectTransferEnvelopeFormat(finite);
       return await prepareImportSession(input, format, filesystemScope, privateStagingDirectory);
     })();
     trackActiveImportSession(preparation, filesystemScope);

@@ -907,7 +907,6 @@ export async function bootstrapMachineSyncRuntime(
                 dispose: async () => { await removeHappierTempDirAsync(directory); } });
               const published = await directPeerServerLifecycle.publishTransferWhenReady({
                 transferId: `plugin-ui-artifact:${randomUUID()}`, payloadSource,
-                requiresAdmittedEnvelope: true,
               });
               if (context?.signal?.aborted) {
                 directPeerServerLifecycle.clearPublishedTransfer(published.transferId);
@@ -1010,7 +1009,6 @@ export async function bootstrapMachineSyncRuntime(
           const published = await directPeerServerLifecycle.publishTransferWhenReady({
             transferId,
             payloadSource,
-            requiresAdmittedEnvelope: true,
           });
 
           return {

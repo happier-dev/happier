@@ -57,7 +57,7 @@ export async function acquireHandoffPayloadTransport(input: Readonly<{
   prepare(carrierPublicKey: string): ReturnType<typeof prepareAdmittedExternalActionHandoffCarrier>;
 }>): Promise<HandoffPayloadTransport> {
   const { request, machineTransferChannel, transferTimeoutMs, signal } = input;
-  const format = selectTransferEnvelopeFormat({ protectedWrite: true });
+  const format = selectTransferEnvelopeFormat();
   let admission: Awaited<ReturnType<typeof input.prepare>> | undefined;
   const invalidExport = (message: string) => Object.assign(new Error(message), { code: 'handoff_admission_mismatch' });
   let prepared: ReturnType<typeof parsePreparedDirectTransferExport> | undefined;
@@ -84,7 +84,7 @@ export async function acquireHandoffPayloadTransport(input: Readonly<{
       await tunnel.close();
       throw invalidExport('Handoff carrier has no admitted source export');
     }
-    const envelope = bindTransferEnvelope(format, tunnel.finiteAdmission);
+    const envelope = bindTransferEnvelope(tunnel.finiteAdmission, format);
     if (envelope.format === 'unavailable') {
       await tunnel.close();
       throw handoffTransportUnavailable();

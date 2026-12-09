@@ -5851,9 +5851,11 @@ Account, transfer ID and direction. Chunks authenticate their sequence and
 whether they end the transfer. Resume retains the same admitted manifest and
 stream key. Restart uses a new transfer context and key.
 
-With the protected writer profile active, the daemon serves protected
-prepared export manifests and chunks only through an admitted finite
-carrier. The filesystem publication remains releasable when admission fails.
+With the protected writer profile active, the daemon serves direct and
+routed prepared export manifests and chunks only through an admitted finite
+carrier. The CLI reports `machine_carrier_unavailable` before opening a local
+destination when the download lacks finite admission. The filesystem
+publication remains releasable when admission fails.
 
 With the protected writer profile active, the prepared filesystem upload
 owner advertises a finite recipient for the Action's staged import, including

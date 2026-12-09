@@ -104,6 +104,42 @@ describe('direct peer machine transfer', () => {
     }
   });
 
+  it('refuses direct download without carrier admission after activation', async () => {
+    const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+    const destinationDirectory = await mkdtemp(join(tmpdir(), 'happier-activated-download-'));
+    const bytes = Buffer.from([1, 2, 3]);
+    const transferId = 'download-without-carrier';
+    try {
+      const publish = () => lifecycle.publishTransferWhenReady({ transferId, payload: bytes });
+      const before = await publish();
+      const beforePath = join(destinationDirectory, 'before');
+      await requestDirectPeerTransferToFile({ transferId, endpointCandidates: before.endpointCandidates, destinationPath: beforePath });
+      expect(await readFile(beforePath)).toEqual(bytes);
+
+      writerActivation.enabled = true;
+      const after = await publish();
+      const afterPath = join(destinationDirectory, 'after');
+      const endpoint = after.endpointCandidates.find(candidate => candidate.kind === 'http')!;
+      const response = await fetch(endpoint.url + '/open', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${after.transferToken}`,
+          'x-happier-transfer-recipient-public-key': Buffer.alloc(32, 1).toString('base64'),
+        },
+      });
+      expect.soft(response.status).toBe(401);
+      expect.soft(await response.json()).toMatchObject({ errorCode: 'machine_carrier_unavailable' });
+      await expect.soft(requestDirectPeerTransferToFile({
+        transferId, endpointCandidates: after.endpointCandidates, destinationPath: afterPath,
+      })).rejects.toMatchObject({ code: 'machine_carrier_unavailable' });
+      expect(await readdir(destinationDirectory)).toEqual(['before']);
+    } finally {
+      writerActivation.enabled = false;
+      await lifecycle.stop();
+      await rm(destinationDirectory, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     { kind: 'direct export', bindsGrant: false },
     { kind: 'grant-bound Session handoff publication', bindsGrant: true },
@@ -341,7 +377,7 @@ describe('direct peer machine transfer', () => {
     } finally { release({ destinationPath: '/received', sizeBytes: 0, manifestHash: 'sha256:empty' }); unsubscribe(); await registry.dispose(); }
   });
 
-  it.each(['filesystem', 'prepared payload'] as const)('requires finite admission to open and read a protected %s export', async kind => {
+  it.each(['filesystem', 'prepared payload'] as const)('requires finite admission to open and read a %s export', async kind => {
     writerActivation.enabled = true;
     const registry = createDirectPeerTransferRegistry({ advertisedPort: 46001 });
     const admission = { homeId: 'home', accountId: 'requester', grantId: 'grant' };
@@ -351,7 +387,7 @@ describe('direct peer machine transfer', () => {
       transferId: 'protected-export', payload: bytes,
       ...(kind === 'filesystem'
         ? { filesystemScope: { rootPath: '/repo', requesterAccountId: admission.accountId } }
-        : { requiresAdmittedEnvelope: true as const }),
+        : {}),
     });
     const app = createDirectPeerTransferApp({
       readPublishedTransfer: registry.readPublishedTransfer,

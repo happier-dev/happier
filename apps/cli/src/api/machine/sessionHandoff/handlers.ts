@@ -323,7 +323,7 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
   }));
 
   if (params.machineTransferChannel) {
-    const handoffEnvelopeFormat = selectTransferEnvelopeFormat({ protectedWrite: true });
+    const handoffEnvelopeFormat = selectTransferEnvelopeFormat();
     registerServerRoutedTransferResponder({
       machineTransferChannel: params.machineTransferChannel,
       loadTransferPayloadSource: async (request) => {

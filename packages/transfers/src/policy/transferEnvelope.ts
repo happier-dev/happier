@@ -7,21 +7,22 @@ export type TransferEnvelope =
     | Readonly<{ format: 'chunk_envelope_v1' }>
     | Readonly<{ format: 'finite_manifest_v1'; admission: FiniteCarrierAdmission }>;
 
-export const predecessorTransferEnvelope = Object.freeze({ format: 'chunk_envelope_v1' } as const);
+const predecessorTransferEnvelope = Object.freeze({ format: 'chunk_envelope_v1' } as const);
 const unavailableTransferEnvelope = Object.freeze({ format: 'unavailable', errorCode: 'machine_carrier_unavailable' } as const);
 
 /** Choose once, at setup. Some admitted carriers used the finite format before PQC activation. */
-export function selectTransferEnvelopeFormat(input: Readonly<{
-    protectedWrite: boolean;
-    preferFinite?: boolean;
-}>): TransferEnvelopeFormat {
-    return input.preferFinite || (input.protectedWrite && pqcWriterActivationEnabled)
+export function selectTransferEnvelopeFormat(hasFiniteCarrier = false): TransferEnvelopeFormat {
+    return hasFiniteCarrier || pqcWriterActivationEnabled
         ? 'finite_manifest_v1' : 'chunk_envelope_v1';
 }
 
 /** Bind the choice to the verified carrier before opening the source or requesting bytes. */
-export function bindTransferEnvelope(format: TransferEnvelopeFormat, admission: FiniteCarrierAdmission | undefined):
-    TransferEnvelope | typeof unavailableTransferEnvelope {
+export function bindTransferEnvelope(
+    admission: FiniteCarrierAdmission | undefined,
+    agreedFormat?: TransferEnvelopeFormat,
+): TransferEnvelope | typeof unavailableTransferEnvelope {
+    const hasFiniteCarrier = agreedFormat === undefined ? admission !== undefined : agreedFormat === 'finite_manifest_v1';
+    const format = selectTransferEnvelopeFormat(hasFiniteCarrier);
     if (format === 'chunk_envelope_v1') return predecessorTransferEnvelope;
     if (!admission?.homeId || !admission.accountId || !admission.grantId) {
         return unavailableTransferEnvelope;
@@ -37,6 +38,7 @@ export function bindPreparedUploadEnvelope(input: Readonly<{
 }>): TransferEnvelope | typeof unavailableTransferEnvelope {
     const format = isFiniteTransferRecipientPublicKeyBase64(input.recipientPublicKeyBase64)
         ? 'finite_manifest_v1' : 'chunk_envelope_v1';
-    if (input.requiredFormat === 'finite_manifest_v1' && format !== input.requiredFormat) return unavailableTransferEnvelope;
-    return bindTransferEnvelope(format, input.admission);
+    const requiredFormat = selectTransferEnvelopeFormat(input.requiredFormat === 'finite_manifest_v1');
+    if (requiredFormat === 'finite_manifest_v1' && format !== requiredFormat) return unavailableTransferEnvelope;
+    return bindTransferEnvelope(input.admission, format);
 }

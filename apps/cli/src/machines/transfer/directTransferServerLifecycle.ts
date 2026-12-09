@@ -455,9 +455,9 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
       signal.throwIfAborted();
       const publicationFormat = registry.readCarrierPublicationEnvelopeFormat(grantId);
       if (!actor && publicationFormat === undefined) return { port };
-      const format = publicationFormat ?? selectTransferEnvelopeFormat({ protectedWrite: false, preferFinite: true });
+      const format = selectTransferEnvelopeFormat(publicationFormat !== 'chunk_envelope_v1');
       const scopedActor = format === 'finite_manifest_v1' ? actor ?? await readHandoffActor?.() : undefined;
-      const envelope = bindTransferEnvelope(format, scopedActor && { ...scopedActor, grantId });
+      const envelope = bindTransferEnvelope(scopedActor && { ...scopedActor, grantId }, format);
       if (envelope.format === 'unavailable') throw machineCarrierUnavailableError();
       const connection = { grantId, envelope };
       let sourcePort: number | undefined;

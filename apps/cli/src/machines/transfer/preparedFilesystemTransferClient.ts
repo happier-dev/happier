@@ -41,8 +41,7 @@ const ChunkSchema = z.union([z.strictObject({ success: z.literal(true) }),
   z.strictObject({ success: z.literal(false), error: z.string() })]);
 
 function bindDownloadEnvelope(admission: FiniteCarrierAdmission | undefined): TransferEnvelope {
-  const format = selectTransferEnvelopeFormat({ protectedWrite: true, preferFinite: admission !== undefined });
-  const envelope = bindTransferEnvelope(format, admission);
+  const envelope = bindTransferEnvelope(admission);
   if (envelope.format === 'unavailable') throw machineCarrierUnavailableError();
   return envelope;
 }
@@ -92,11 +91,11 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
               errorCode: confirmedReceiverFailure ? errorCode ?? 'indeterminate' : 'indeterminate' }
           : { success: false, status: input.signal?.aborted ? 'cancelled' : 'failed', error, ...(errorCode ? { errorCode } : {}) };
       try {
-        const format = selectTransferEnvelopeFormat({ protectedWrite: true });
+        const format = selectTransferEnvelopeFormat();
         const openTunnel = () => params.openMachineTunnel({ targetMachineId: input.targetMachineId,
           ...(input.serverId ? { serverId: input.serverId } : {}), ...(input.signal ? { signal: input.signal } : {}) });
         if (format === 'finite_manifest_v1') tunnel = await openTunnel();
-        const earlyEnvelope = bindTransferEnvelope(format, tunnel?.finiteAdmission);
+        const earlyEnvelope = bindTransferEnvelope(tunnel?.finiteAdmission, format);
         if (earlyEnvelope.format === 'unavailable') return failure('Machine transfer carrier is unavailable', earlyEnvelope.errorCode, true);
         file = await open(input.sourcePath, 'r');
         const stat = await file.stat();
@@ -322,7 +321,7 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
       const imports = [{ transferId: receipt.entryTree.operationId, prepared: accepted.prepared.manifest }, ...accepted.prepared.blobs];
       if (imports.length !== payloads.length || new Set(imports.map(record => record.transferId)).size !== payloads.length) throw new Error('Entry import commitment changed');
       destinationTunnel = await openCopyTunnel('destination', { serverId: input.destination.serverId, targetMachineId: input.destination.machineId, signal: input.signal });
-      const destinationFormat = selectTransferEnvelopeFormat({ protectedWrite: true });
+      const destinationFormat = selectTransferEnvelopeFormat();
       const destinationPort = destinationTunnel.localPort;
       // Pre-validate every import commitment and envelope before launching bounded concurrent uploads.
       const preparedUploads = imports.map(record => {

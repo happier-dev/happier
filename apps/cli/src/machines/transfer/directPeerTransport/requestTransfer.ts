@@ -1,5 +1,5 @@
 import { createFiniteTransferRecipient, createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope, openFiniteTransfer } from '@happier-dev/transfers/node';
-import { FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH, predecessorTransferEnvelope, type TransferEnvelope } from '@happier-dev/transfers';
+import { bindTransferEnvelope, FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH, type TransferEnvelope } from '@happier-dev/transfers';
 import { createTransferPayloadFileSink, type TransferPayloadFileResult } from '../transferPayloadFileSink';
 import {
   resolveDirectPeerTransferChunkBytes,
@@ -9,6 +9,7 @@ import {
 } from '../transferRuntimeConfig';
 import { IN_MEMORY_TRANSFER_SIZE_LIMIT_ERROR } from '../inMemoryTransferSizeLimit';
 import { estimateJsonUtf8BytesBounded } from '@/transfers/shared/estimateJsonUtf8BytesBounded';
+import { machineCarrierUnavailableError } from '@/daemon/peer/iroh/machineCarrier';
 
 import { isSafeDirectTransferEndpointCandidate } from '@happier-dev/protocol/machines/transfer/directPeerUrls';
 import { TransferChunkEnvelopeSchema, TransferEndpointCandidateSchema } from '@happier-dev/protocol/machines/transfer/transferStream';
@@ -799,6 +800,9 @@ export async function requestDirectPeerTransferToFile(params: Readonly<{
   onProgress?: (receivedBytes: number) => Promise<void> | void;
 }>): Promise<TransferPayloadFileResult> {
   params.signal?.throwIfAborted();
+  const admitted = params.envelope?.format === 'finite_manifest_v1' ? params.envelope.admission : undefined;
+  const envelope = bindTransferEnvelope(admitted, params.envelope?.format);
+  if (envelope.format === 'unavailable') throw machineCarrierUnavailableError();
   let receivedBytes = 0;
   let sink = await createTransferPayloadFileSink({
     destinationPath: params.destinationPath,
@@ -816,7 +820,7 @@ export async function requestDirectPeerTransferToFile(params: Readonly<{
   try {
     return await requestDirectPeerTransfer({
       ...params,
-      envelope: params.envelope ?? predecessorTransferEnvelope,
+      envelope,
       maxInMemoryPayloadBytes: readDirectPeerChunkBytes(),
       onChunk: async (chunk) => {
         await sink.appendChunk(chunk);

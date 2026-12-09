@@ -30,7 +30,6 @@ export async function prepareScmFileBytesExport(params: ScmFileBytesExportInput 
         const published = await params.lifecycle.publishTransferWhenReady({
             transferId: `scm-file-read:${randomUUID()}`,
             payloadSource: { ...payloadSource, manifestHash },
-            requiresAdmittedEnvelope: true,
         });
         if (params.signal?.aborted) {
             params.lifecycle.clearPublishedTransfer(published.transferId);
