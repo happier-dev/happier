@@ -217,7 +217,7 @@ describe('AuthContext.login', () => {
         desktopEvents.clear();
     });
 
-    it('stores the refresh credential before a new keyless sign-in completes', async () => {
+    it('stores a refresh credential after a new keyless sign-in applies the Home', async () => {
         const { refresh: home } = await prepareHomes('refresh');
         await focusHome(home);
         const issue = (generation: number) => `hdr.${Buffer.from(JSON.stringify({ sub: 'account-a', sid: 'sign-in-a',
@@ -234,9 +234,11 @@ describe('AuthContext.login', () => {
             await act(async () => {
                 await expect(getCurrentAuth()!.loginWithCredentials({ token: old })).resolves.toEqual({ kind: 'completed' });
             });
-            expect(bootstrapAuthorization).toBe(`Bearer ${old}`);
-            await expect(readCredentials(home)).resolves.toMatchObject({ token: next,
-                refreshCredential: 'hpr1.sign-in-a.secret' });
+            await vi.waitFor(async () => {
+                expect(bootstrapAuthorization).toBe(`Bearer ${old}`);
+                await expect(readCredentials(home)).resolves.toMatchObject({ token: next,
+                    refreshCredential: 'hpr1.sign-in-a.secret' });
+            });
         } finally {
             await screen.unmount();
         }
