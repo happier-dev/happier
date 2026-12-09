@@ -563,11 +563,11 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
   ));
   if (!row) throw new SessionTeamCredentialLaunchUnavailableError();
   if (input.binding.deliveryMode === 'direct') {
-    const descriptor = await assertTeamCredentialModelAdmission({ lease: input.lease, agentId: input.agentId,
-      model: { ...row, deliveryMode: 'direct' }, signal: input.signal });
     if (!row.direct) {
       throw new Error('team_credential_direct_material_not_current');
     }
+    const descriptor = await assertTeamCredentialModelAdmission({ lease: input.lease, agentId: input.agentId,
+      model: { ...row, deliveryMode: 'direct' }, signal: input.signal });
     if (!input.openTeamDirect) throw new Error('team_credential_direct_material_unavailable');
     const direct = row.direct;
     let openedDirectPayload: unknown;

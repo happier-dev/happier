@@ -621,13 +621,14 @@ describe('Session Team credential Provider binding', () => {
       consumerInput: { consumer: { kind: 'execution_run' as const, executionRunId: 'run-1' } },
       expectedConsumer: { kind: 'execution_run' as const, executionRunId: 'run-1' },
     },
-  ])('opens experimental direct material without confirmation for a $name through the canonical Agent Provider materializer', async ({
+  ])('opens the current optional direct credential for a $name through the canonical Agent Provider materializer', async ({
     consumerInput,
     expectedConsumer,
   }) => {
     const directRow = {
       ...row,
-      sourceFacts: { ...row.sourceFacts, compatibilityOverrides: row.sourceFacts.compatibilityOverrides!.map(override => ({
+      sourceFacts: { ...row.sourceFacts, credential: { ...row.sourceFacts.credential!, required: false },
+        compatibilityOverrides: row.sourceFacts.compatibilityOverrides!.map(override => ({
         ...override, status: 'experimental' as const,
       })) },
       selection: { ...row.selection, deliveryMode: 'direct' as const },
@@ -824,7 +825,9 @@ describe('Session Team credential Provider binding', () => {
         materialize: vi.fn(materializeEmptySpawnEnv),
       }),
       materializationBaseDir: '/tmp/happier-team-direct-test', signal: new AbortController().signal,
-      readCatalog: async () => [{ ...row, selection: { ...row.selection, deliveryMode: 'direct' } }],
+      readCatalog: async () => [{ ...row,
+        sourceFacts: { ...row.sourceFacts, credential: { ...row.sourceFacts.credential!, required: false } },
+        selection: { ...row.selection, deliveryMode: 'direct' } }],
       openBroker: openBroker as never,
     })).rejects.toThrow('team_credential_direct_material_not_current');
     expect(openBroker).not.toHaveBeenCalled();

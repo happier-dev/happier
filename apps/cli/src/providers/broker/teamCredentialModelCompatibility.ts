@@ -8,7 +8,8 @@ import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/provide
 import { providerBrokerLocalCredentialRequirement } from './providerBrokerPrivateProtocol';
 
 export type TeamCredentialModelCompatibilityInput = Pick<TeamCredentialProviderModelCatalogEntryV1,
-  'descriptor' | 'application' | 'sourceFacts'> & Readonly<{ deliveryMode: TeamCredentialRouteV1 }>;
+  'descriptor' | 'application' | 'sourceFacts'> & Partial<Pick<TeamCredentialProviderModelCatalogEntryV1,
+  'availability' | 'direct'>> & Readonly<{ deliveryMode: TeamCredentialRouteV1 }>;
 
 /** The source supplies declarations; experimental Team pairings are informational.
  * Only this worker's admitted adapter establishes compatibility. */
@@ -30,10 +31,13 @@ export async function resolveTeamCredentialModelCompatibility(input: Readonly<{
   if (input.model.deliveryMode === 'brokered' && !credential) {
     throw Object.assign(new Error('provider_incompatible_with_agent'), createProviderErrorV1('provider_incompatible_with_agent'));
   }
+  const runtimeCredentialConfigured = input.model.deliveryMode === 'direct'
+    && input.model.availability === 'available' && input.model.direct != null;
   const compatibility = resolveProviderBindingCompatibilityFromSourceFactsV1({
     agentTargetKey: input.model.application.agentTargetKey, agent: adapter.support,
     adapterVersion: adapter.adapter.adapterVersion, endpoints: [facts.data.endpoint],
     credential: credential ?? undefined,
+    runtimeCredentialConfigured,
     compatibilityOverrides: facts.data.compatibilityOverrides, model: input.model.descriptor,
   });
   return { compatibility: { ...compatibility, confirmed: compatibility.result.status !== 'incompatible' },

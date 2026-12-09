@@ -394,9 +394,10 @@ export function resolveProviderBindingCompatibilityWithFingerprintV1(
 /** Recipient-safe source facts omit endpoint addresses; the same canonical
  * compatibility decision is evaluated against the worker's actual adapter. */
 export function resolveProviderBindingCompatibilityFromSourceFactsV1(
-  params: ProviderBindingSourceCompatibilityInputV1 & Readonly<{ adapterVersion: number }>,
+  { runtimeCredentialConfigured = false, ...params }: ProviderBindingSourceCompatibilityInputV1
+    & ProviderBindingCredentialObservation & Readonly<{ adapterVersion: number }>,
 ) {
-  return resolveCompatibilityWithFingerprint(params, positiveAdapterVersion(params.adapterVersion));
+  return resolveCompatibilityWithFingerprint(params, positiveAdapterVersion(params.adapterVersion), runtimeCredentialConfigured);
 }
 
 /** Portable compatibility does not attest an executable adapter or its confirmation. */
