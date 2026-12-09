@@ -38,7 +38,9 @@ function storedSessionGrant(row: GrantRow): MachineSessionSecretGrantV1 | null {
 }
 
 /** Proved installations can access grants only for their current Session binding. */
-export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{ accountId: string; presentUserIssuer: boolean }>,
+export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
+    accountId: string; presentUserIssuer: boolean; installedReaderAccountId?: string;
+}>,
     request: SessionSecretGrantRequestV1,
 ): Promise<SessionSecretGrantResultV1> {
     const actorAccountId = actor.accountId;
@@ -88,14 +90,16 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{ ac
         }
         return { ok: true, grants: request.grants };
     }
+    // Home attributes the birth to the requester and authenticates the installed reader as its separate custodian.
+    const installationAccountId = request.operation === 'read' ? actor.installedReaderAccountId ?? actorAccountId : actorAccountId;
     const machine = await tx.machine.findUnique({ where: { id: request.machineId }, select: {
         accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true } });
-    if (!machine || machine.accountId !== actorAccountId || machine.revokedAt || machine.replacedByMachineId
+    if (!machine || machine.accountId !== installationAccountId || machine.revokedAt || machine.replacedByMachineId
         || machine.installationId !== request.installationId || !machine.installationPublicKey) return failure('machine_unavailable');
 
     const { proof, ...body } = request;
     if (!verifyMachineInstallationProof({ proof, publicKey: machine.installationPublicKey, payload: { version: 1,
-        accountId: actorAccountId, machineId: request.machineId, installationId: request.installationId,
+        accountId: installationAccountId, machineId: request.machineId, installationId: request.installationId,
         sessionSecretGrant: { requestBodyDigest: computeSessionSecretGrantRequestDigestV1(body) } } })) {
         return failure('machine_unavailable');
     }
