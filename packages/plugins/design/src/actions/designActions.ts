@@ -365,15 +365,20 @@ const storage = (context: PluginAccountActionContext) => requireAccountStorage(c
     code: 'design_settings_unavailable', message: 'Design preferences need Account storage.',
 }).kv;
 
-async function readSettings(context: PluginAccountActionContext) {
+export async function readDesignSettings(context: PluginAccountActionContext) {
     const entry = await storage(context).get(settingsKey, { signal: context.signal });
     return DesignPreferencesSchema.parse(entry && !('deleted' in entry) ? entry.value : {});
 }
 
-export function readWorkBreakpoints(context: PluginAccountActionContext, serverId: string, basis: OpenWork) {
+export function readWorkBreakpoints(
+    context: PluginAccountActionContext,
+    serverId: string,
+    basis: OpenWork,
+    prefetchedPreferences?: Promise<z.output<typeof DesignPreferencesSchema>>,
+) {
     const opened = 'repoSaveBasis' in basis ? { artifact: { header: basis.header }, work: basis.work } : basis;
     return readOpenedDesignBreakpoints(opened, {
-        readPreferences: () => readSettings(context),
+        readPreferences: () => prefetchedPreferences ?? readDesignSettings(context),
         async readProjectBreakpoints(sourceId) {
             const result = completed(await context.services.actions.execute(PROJECT_SOURCE_READ_ACTION_ID_V1, { serverId, sourceId }, { signal: context.signal }));
             if (!result.ok) fail(result.error, 'The Project Source could not be opened.');
@@ -551,10 +556,13 @@ export const designActions = {
     }, { surfaces: [...copySurfaces] }),
     [ids.read]: {
         ...action(ids.read, 'Read Design work', z.strictObject({ ref, revision: revision.optional(), includeAssets: DesignRepoAssetDemandSchema.optional() }), false, async (input, context): Promise<JsonValue> => {
+            const preferences = readDesignSettings(context);
+            // The Work read may fail first. Keep its failure and let breakpoint resolution surface any preferences failure.
+            void preferences.catch(() => undefined);
             const basis = await openSelectedWork(context, input.ref, input.revision, { includeAssets: input.includeAssets === true,
                 ...(input.includeAssets === 'scene' ? { repoAssetDemand: 'scene' } : {}) });
             const { work } = basis;
-            const { breakpoints, personalBreakpoints } = await readWorkBreakpoints(context, context.accountScope?.serverId ?? '', basis);
+            const { breakpoints, personalBreakpoints } = await readWorkBreakpoints(context, context.accountScope?.serverId ?? '', basis, preferences);
             if ('repoSaveBasis' in basis) {
                 const { ref, title, header, repoSaveBasis, diagnostics, designSystemRef, media, repoTokenModes } = basis;
                 return { ref, title, header, repoSaveBasis, diagnostics, work, breakpoints: [...new Set([...breakpoints, ...personalBreakpoints])],
@@ -609,16 +617,15 @@ export const designActions = {
         }
         const { serverId } = context.accountScope ?? {};
         if (!serverId) fail('design_content_unavailable', 'Open Happier Home to save a Design copy.');
-        const works = [];
-        for (const [index, result] of results.entries()) {
+        const works = await Promise.all(results.map(async (result, index) => {
             const workTitle = batch.output === 'per-row'
                 ? result.title ?? (results.length === 1 ? title : `${title} — Item ${index + 1}`)
                 : title;
             const saved = await createDesignWork(context, { title: workTitle, projectKey, projectSourceId,
                 work: result.work, media: result.media });
-            works.push({ ref: { serverId, artifactId: saved.artifactId }, revision: saved.revision,
-                title: workTitle, frames: result.frames });
-        }
+            return { ref: { serverId, artifactId: saved.artifactId }, revision: saved.revision,
+                title: workTitle, frames: result.frames };
+        }));
         return { works };
     }),
     [ids.duplicate]: action(ids.duplicate, 'Duplicate Design work', z.strictObject({
@@ -749,7 +756,7 @@ export const designActions = {
         return { format, code };
     }, { settings: true }),
     [ids.settings]: action(ids.settings, 'Read Design preferences', z.strictObject({}), false,
-        async (_, context) => ({ preferences: await readSettings(context) }), { settings: true }),
+        async (_, context) => ({ preferences: await readDesignSettings(context) }), { settings: true }),
     [ids.updateSettings]: action(ids.updateSettings, 'Save Design preferences', z.strictObject({
         breakpoints: z.optional(z.nullable(DesignBreakpointsV1Schema)), alwaysIncludePersonalBreakpoints: z.boolean().optional(),
     }), true, async (input, context) => storage(context).transaction(async tx => {
@@ -767,10 +774,12 @@ export const designActions = {
     [ids.restore]: action(ids.restore, 'Restore Design version', z.strictObject({
         ...artifactMutation, bodyVersion: positive,
     }), true, async (input, context) => {
-        const basis = await readMutation(context, input);
-        const previous = await openDesignArtifact(context, input.ref.artifactId, {
-            bodyVersion: input.bodyVersion, headerVersion: basis.artifact.revision.headerVersion,
+        const previousPromise = openDesignArtifact(context, input.ref.artifactId, {
+            bodyVersion: input.bodyVersion, headerVersion: input.expectedRevision.headerVersion,
         });
+        void previousPromise.catch(() => undefined);
+        const basis = await readMutation(context, input, { includeAssets: false });
+        const previous = await previousPromise;
         const historical = decodeDesignWorkContent(previous.artifact, previous.bytes);
         const restored = restoreDesignWork(basis.work, historical.work, basis.artifact.revision.bodyVersion + 1);
         return save(context, { ...basis, media: historical.media }, restored);

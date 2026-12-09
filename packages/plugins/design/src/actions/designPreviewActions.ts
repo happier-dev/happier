@@ -1,6 +1,10 @@
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { defineAccountCollection } from '@happier-dev/plugin-sdk/collections';
+import {
+    defineAccountCollection,
+    PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+    PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1,
+} from '@happier-dev/plugin-sdk/collections';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import { z } from 'zod/v4';
@@ -14,7 +18,7 @@ import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import {
     completed, createDesignSnapshotArtifact, defineDesignAccountAction, designArtifactRef, designArtifactRevision,
     designRepoSaveBasis, designRepoWorkRef, type DesignWorkRefV1,
-    openDesignArtifact, openWork, readMutation, readWorkBreakpoints, saveDesignPackageContent, saveDesignSnapshotContent,
+    openDesignArtifact, openWork, readDesignSettings, readMutation, readWorkBreakpoints, saveDesignPackageContent, saveDesignSnapshotContent,
 } from './designActions.js';
 
 const publishInput = z.union([
@@ -46,30 +50,6 @@ const previewPage = z.object({
     nextCursor: z.string().min(1).optional(),
 });
 
-const DESIGN_PREVIEW_SOURCE_READ_CONCURRENCY = 6;
-
-async function mapWithConcurrency<T, R>(
-    items: readonly T[],
-    concurrency: number,
-    worker: (item: T) => Promise<R>,
-    signal?: AbortSignal,
-): Promise<R[]> {
-    if (items.length === 0) return [];
-    const results = new Array<R>(items.length);
-    let nextIndex = 0;
-    const workerCount = Math.min(concurrency, items.length);
-    await Promise.all(Array.from({ length: workerCount }, async () => {
-        for (;;) {
-            signal?.throwIfAborted();
-            const index = nextIndex;
-            if (index >= items.length) return;
-            nextIndex = index + 1;
-            results[index] = await worker(items[index]!);
-        }
-    }));
-    return results;
-}
-
 export const designPreviewActions = {
     /** The frozen previews published from one Work, newest first: the association lives only in `preview-sources`. */
     [ids.previewList]: defineDesignAccountAction(ids.previewList, 'List Design previews', z.strictObject({ ref: designArtifactRef }), false,
@@ -79,22 +59,30 @@ export const designPreviewActions = {
             const sources = requireAccountStorage(context, {
                 code: 'design_preview_source_unavailable', message: 'Preview sources need Account storage.',
             }).collection(designPreviewSources);
+            const matchingIds = new Set<string>();
+            let sourceCursor: string | undefined;
+            do {
+                const page = await sources.query({
+                    index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1,
+                    limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+                    ...(sourceCursor ? { cursor: sourceCursor } : {}),
+                }, { signal });
+                for (const row of page.items) {
+                    if (row.value.workArtifactId === ref.artifactId) matchingIds.add(row.value.id);
+                }
+                sourceCursor = page.nextCursor;
+            } while (sourceCursor);
+            if (matchingIds.size === 0) return { previews: [] };
             const previews: { artifactId: string; updatedAt: number }[] = [];
             let cursor: string | undefined;
             do {
                 const page = previewPage.parse(completed(await context.services.actions.execute('artifact.list', {
                     kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, ...(cursor ? { cursor } : {}),
                 }, { signal })));
-                const associations = await mapWithConcurrency(
-                    page.items,
-                    DESIGN_PREVIEW_SOURCE_READ_CONCURRENCY,
-                    (item) => sources.get(item.artifactId, { signal }),
-                    signal,
-                );
-                for (let index = 0; index < page.items.length; index += 1) {
-                    if (associations[index]?.value.workArtifactId === ref.artifactId) previews.push(page.items[index]!);
+                for (const item of page.items) {
+                    if (matchingIds.has(item.artifactId)) previews.push(item);
                 }
-                cursor = page.nextCursor;
+                cursor = previews.length < matchingIds.size ? page.nextCursor : undefined;
             } while (cursor);
             return { previews: previews.sort((left, right) => right.updatedAt - left.updatedAt).map(({ artifactId }) => ({ artifactId })) };
         }),
@@ -123,6 +111,8 @@ export const designPreviewActions = {
                 if (preview.artifact.access !== 'owner') throw new PluginError({ code: 'forbidden' });
             }
             if (!sourceRef) unavailableSource();
+            const preferences = readDesignSettings(context);
+            void preferences.catch(() => undefined);
             const basis = 'ref' in input ? await readMutation(context, input, { verifyAllObserved: true, includeAssets: true })
                 : await openWork(context, sourceRef);
             const { work } = basis;
@@ -131,7 +121,7 @@ export const designPreviewActions = {
             const sourceHeader = 'artifact' in basis ? basis.artifact.header : basis.header;
             const title = typeof sourceHeader.title === 'string' ? sourceHeader.title : 'Design preview';
             const header = { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title };
-            const viewports = await readWorkBreakpoints(context, serverId, basis);
+            const viewports = await readWorkBreakpoints(context, serverId, basis, preferences);
             const effectiveWork = designWorkWithEffectiveTokens(
                 designWorkWithEffectiveViewports(work, viewports),
                 'repoSaveBasis' in basis ? basis.repoTokenModes : undefined,

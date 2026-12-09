@@ -64,6 +64,9 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
     let remoteState = repoSaveBasis;
     let currentFrameRevision = 1;
     let offline = false;
+    let artifactListCalls = 0;
+    let collectionGetCalls = 0;
+    let collectionQueryCalls = 0;
     const actions = {
         async execute(id: string | { localId: string }, value: JsonValue, options?: ActionExecutionOptions) {
             if (typeof id !== 'string') {
@@ -84,6 +87,7 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
             }
             if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) return { ok: true, source: { designBreakpoints: [1200, 360] } };
             if (id === 'artifact.list') {
+                artifactListCalls += 1;
                 expect(value).toMatchObject({ kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1 });
                 const items = [...created.entries()].filter(([, item]) => item.header.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1)
                     .map(([artifactId], index) => ({ artifactId, updatedAt: index + 1 }));
@@ -134,11 +138,26 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
         },
     } as ActionsService;
     const storage = { account: { kv: { async get() { return null; } }, collection: () => ({
-        async get(id: string) { return associations.has(id) ? { revision: 1, value: associations.get(id) } : null; },
+        async get(id: string) {
+            collectionGetCalls += 1;
+            return associations.has(id) ? { revision: 1, value: associations.get(id) } : null;
+        },
+        async query(request: { limit?: number; cursor?: string }) {
+            collectionQueryCalls += 1;
+            const entries = [...associations.values()].map(value => ({ revision: 1, value }));
+            const offset = request.cursor ? Number(request.cursor) : 0;
+            const limit = request.limit ?? entries.length;
+            const slice = entries.slice(offset, offset + limit);
+            const nextOffset = offset + slice.length;
+            return { items: slice, ...(nextOffset < entries.length ? { nextCursor: String(nextOffset) } : {}) };
+        },
         async put(value: { id: string; workArtifactId: string }) { associations.set(value.id, value); return { revision: 1 }; },
     }) } } as unknown as import('@happier-dev/plugin-sdk/storage').StorageService;
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { actions, storage } });
-    return { kit, created, associations, snapshot, goOffline() { offline = true; }, allowRepoSave() {
+    return { kit, created, associations, snapshot,
+        counts: () => ({ artifactListCalls, collectionGetCalls, collectionQueryCalls }),
+        resetCounts() { artifactListCalls = 0; collectionGetCalls = 0; collectionQueryCalls = 0; },
+        goOffline() { offline = true; }, allowRepoSave() {
         remoteState = { manifestHash: 'b'.repeat(64), files: {} };
     }, nextVersion() {
         workTitle = 'Latest review';
@@ -446,5 +465,34 @@ it('lists the frozen previews published from this Work, newest first', async () 
         await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewList, { ref }, caller)).resolves.toEqual({
             previews: [{ artifactId: second.ref.artifactId }, { artifactId: first.ref.artifactId }],
         });
+    } finally { await kit.dispose(); }
+});
+
+it('lists previews via bounded collection query without N+1 per-item sources.get calls and skips artifact.list when zero match', async () => {
+    const { kit, created, associations, counts, resetCounts } = await setup();
+    const caller = { accountScope, surface: 'ui' } as const;
+    try {
+        for (let i = 0; i < 10; i += 1) {
+            const id = `other-preview-${i}`;
+            created.set(id, { header: { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title: `Other ${i}` }, body: '{}', revision: previewRevision });
+            associations.set(id, { id, workArtifactId: `other-work-${i}` });
+        }
+        const first = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, caller) as { ref: { artifactId: string } };
+        const second = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, caller) as { ref: { artifactId: string } };
+
+        resetCounts();
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewList, { ref }, caller)).resolves.toEqual({
+            previews: [{ artifactId: second.ref.artifactId }, { artifactId: first.ref.artifactId }],
+        });
+        expect(counts().collectionGetCalls).toBe(0);
+        expect(counts().collectionQueryCalls).toBe(1);
+
+        resetCounts();
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewList, {
+            ref: { serverId: ref.serverId, artifactId: 'work-with-no-previews' },
+        }, caller)).resolves.toEqual({ previews: [] });
+        expect(counts().collectionGetCalls).toBe(0);
+        expect(counts().collectionQueryCalls).toBe(1);
+        expect(counts().artifactListCalls).toBe(0);
     } finally { await kit.dispose(); }
 });

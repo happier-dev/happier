@@ -72,3 +72,100 @@ it('declares parameters on an existing Work and creates validated copies for a S
         expect(body).toContain('"text":"Replace legal text"');
     } finally { await kit.dispose(); }
 });
+
+it('creates per-row template copies concurrently while preserving row order and overlaps independent read/restore IO', async () => {
+    const accountScope = { serverId: 'home', accountId: 'requester' };
+    const revision = { headerVersion: 1, bodyVersion: 2 };
+    const ref = { serverId: 'home', artifactId: 'template' };
+    const header = { kind: 'design_work.v1', title: 'Template' };
+    const tree = importDesignHtml('<h1 data-design-param="headline">Before</h1>');
+    const body = JSON.stringify({
+        v: 1, kind: 'design_work.v1', roots: ['card'], nodes: { card: { kind: 'frame', title: 'Card', children: [] } },
+        frames: { card: { frameId: 'card', frameRevision: 1, layerTree: tree, stylesheet: '', styles: {} } },
+        parameters: [{ kind: 'text', key: 'headline', label: 'Headline', required: true }],
+        assets: [], themeModes: [], viewports: [],
+    });
+
+    let activeCreates = 0;
+    let maxConcurrentCreates = 0;
+    let activeReadAndSettings = 0;
+    let maxConcurrentReadAndSettings = 0;
+    let activeRestoreReads = 0;
+    let maxConcurrentRestoreReads = 0;
+    let restorePhase = false;
+    let createSeq = 0;
+    const releaseTick = () => new Promise<void>(resolve => setTimeout(resolve, 10));
+
+    const actions = {
+        async execute(id: string, value: unknown) {
+            if (id === 'artifact.get') {
+                const input = ArtifactActionInputSchemasV1[id].parse(value);
+                if (restorePhase) {
+                    activeRestoreReads += 1;
+                    maxConcurrentRestoreReads = Math.max(maxConcurrentRestoreReads, activeRestoreReads);
+                    await releaseTick();
+                    activeRestoreReads -= 1;
+                } else {
+                    activeReadAndSettings += 1;
+                    maxConcurrentReadAndSettings = Math.max(maxConcurrentReadAndSettings, activeReadAndSettings);
+                    await releaseTick();
+                    activeReadAndSettings -= 1;
+                }
+                return { artifact: { artifactId: input.artifactId, revision: input.revision ?? revision, body, header } };
+            }
+            if (id === 'artifact.create') {
+                activeCreates += 1;
+                maxConcurrentCreates = Math.max(maxConcurrentCreates, activeCreates);
+                const myId = ++createSeq;
+                await releaseTick();
+                activeCreates -= 1;
+                return { artifactId: `copy-${myId}`, revision: { headerVersion: 1, bodyVersion: 1 } };
+            }
+            if (id === 'artifact.update') {
+                return { artifactId: ref.artifactId, revision: { headerVersion: 1, bodyVersion: 3 } };
+            }
+            throw new Error(`Unexpected Home Action ${id}`);
+        },
+    } as ActionsService;
+    const storage = {
+        account: {
+            kv: {
+                async get() {
+                    activeReadAndSettings += 1;
+                    maxConcurrentReadAndSettings = Math.max(maxConcurrentReadAndSettings, activeReadAndSettings);
+                    await releaseTick();
+                    activeReadAndSettings -= 1;
+                    return null;
+                },
+            },
+        },
+    } as unknown as import('@happier-dev/plugin-sdk/storage').StorageService;
+    const kit = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
+    try {
+        const uiContext = { surface: 'ui', accountScope } as const;
+
+        // 1. ids.read overlaps artifact.get with account preferences read.
+        await kit.invokeAction(ids.read, { ref }, uiContext);
+        expect(maxConcurrentReadAndSettings).toBeGreaterThanOrEqual(2);
+
+        // 2. ids.templateApply creates per-row copies concurrently while preserving exact row order.
+        const applied = await kit.invokeAction(ids.templateApply, {
+            ref,
+            title: 'Campaign',
+            output: 'per-row',
+            rows: [
+                { title: 'Row 0', values: { headline: 'Zero' } },
+                { title: 'Row 1', values: { headline: 'One' } },
+                { title: 'Row 2', values: { headline: 'Two' } },
+                { title: 'Row 3', values: { headline: 'Three' } },
+            ],
+        }, uiContext) as { works: Array<{ title: string }> };
+        expect(maxConcurrentCreates).toBeGreaterThanOrEqual(4);
+        expect(applied.works.map(work => work.title)).toEqual(['Row 0', 'Row 1', 'Row 2', 'Row 3']);
+
+        // 3. ids.restore overlaps current-revision check with historical bodyVersion fetch.
+        restorePhase = true;
+        await kit.invokeAction(ids.restore, { ref, expectedRevision: revision, bodyVersion: 1 }, uiContext);
+        expect(maxConcurrentRestoreReads).toBe(2);
+    } finally { await kit.dispose(); }
+});
