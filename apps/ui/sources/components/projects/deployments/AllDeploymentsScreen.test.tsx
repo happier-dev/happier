@@ -899,9 +899,8 @@ describe('Services (pfc-redesign svcApps · svcDb)', () => {
     expect(text).toContain(t('projects.deployments.editors.domainColumnEnvironment'));
     expect(text).toContain('Staging');
     expect(text).toContain('Legacy');
-    const { Status } = await import('@happier-dev/plugin-ui');
-    const state = (id: string) => screen.findAllByType(Status).find(node =>
-      node.props.testID === `project-deployments.environment.domains.${id}.state`)?.props.label;
+    const state = (id: string) => screen.findHostByTestId(`project-deployments.environment.domains.${id}.state`)
+      ?.children.filter(child => typeof child === 'string').join('');
     expect(state('d-shop')).toBe(t('projects.deployments.editors.domainServing'));
     expect(state('d-old')).toBe('Unattached');
     controller.retire();
