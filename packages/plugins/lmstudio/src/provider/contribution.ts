@@ -1,4 +1,10 @@
-import type { ProviderContribution as ProviderContributionV1, ProviderCatalogParser, ProviderCatalogParsedModelLoadState } from '@happier-dev/plugin-sdk/providers';
+import {
+  buildProviderReasoningModelOptions,
+  PROVIDER_REASONING_EFFORT_LEVELS_V1,
+  type ProviderContribution as ProviderContributionV1,
+  type ProviderCatalogParser,
+  type ProviderCatalogParsedModelLoadState,
+} from '@happier-dev/plugin-sdk/providers';
 
 const LMSTUDIO_LOCAL_ORIGINS = [
   'http://127.0.0.1:1234',
@@ -133,6 +139,12 @@ function requiredOwnString(value: unknown, key: string): string {
   return output;
 }
 
+function optionalOwnValue(value: unknown, key: string): unknown {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const descriptor = Object.getOwnPropertyDescriptor(value, key);
+  return descriptor?.enumerable && 'value' in descriptor ? descriptor.value : undefined;
+}
+
 export const parseLmStudioModels: ProviderCatalogParser = (input) => {
   const rows = boundedArray(ownDataProperty(input, 'models'), 'LM Studio model list');
   const loadStates: Array<{ modelId: string; loadState: ProviderCatalogParsedModelLoadState['loadState'] }> = [];
@@ -144,6 +156,16 @@ export const parseLmStudioModels: ProviderCatalogParser = (input) => {
     if (type !== undefined && type !== 'llm') throw new TypeError('Unrecognized LM Studio model type');
     const id = requiredOwnString(row, 'key');
     const name = optionalOwnString(row, 'display_name');
+    const contextWindow = optionalOwnValue(row, 'max_context_length');
+    const capabilities = optionalOwnValue(row, 'capabilities');
+    const trainedForToolUse = optionalOwnValue(capabilities, 'trained_for_tool_use') === true;
+    const reasoning = optionalOwnValue(capabilities, 'reasoning');
+    const allowed = optionalOwnValue(reasoning, 'allowed_options');
+    const defaultEffort = optionalOwnValue(reasoning, 'default');
+    const modelOptions = buildProviderReasoningModelOptions({
+      supportedLevels: Array.isArray(allowed) ? PROVIDER_REASONING_EFFORT_LEVELS_V1.filter(level => allowed.includes(level)) : [],
+      defaultEffort: PROVIDER_REASONING_EFFORT_LEVELS_V1.find(level => level === defaultEffort) ?? null,
+    });
     const loadedInstancesDescriptor = typeof row === 'object' && row !== null
       ? Object.getOwnPropertyDescriptor(row, 'loaded_instances')
       : undefined;
@@ -157,7 +179,17 @@ export const parseLmStudioModels: ProviderCatalogParser = (input) => {
         loadState: loadedInstancesDescriptor.value.length > 0 ? 'loaded' : 'unloaded',
       });
     }
-    return [name === undefined ? { id } : { id, name }];
+    return [{
+      id,
+      ...(name === undefined ? {} : { name }),
+      ...(typeof contextWindow === 'number' && Number.isSafeInteger(contextWindow) && contextWindow > 0
+        ? { contextWindowTokens: contextWindow } : {}),
+      ...(trainedForToolUse || modelOptions.length > 0 ? { capabilities: {
+        ...(trainedForToolUse ? { toolRoundTrips: 'supported' as const } : {}),
+        ...(modelOptions.length ? { reasoningControls: 'supported' as const } : {}),
+      } } : {}),
+      ...(modelOptions.length ? { modelOptions } : {}),
+    }];
   });
   return { models, loadStates };
 }

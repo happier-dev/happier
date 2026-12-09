@@ -127,7 +127,7 @@ describe('externally contributed Provider catalog format', () => {
     } finally { await plugin.dispose(); }
   });
 
-  it('preserves native model capabilities, identities and load states through the local Provider declarations (01E)', async () => {
+  it('preserves native model capabilities, identities and load states for Ollama and LM Studio (01E)', async () => {
     const ollama = await createPluginTestkit({ manifest: ollamaManifest, module: { activate: activateOllama } });
     const lmstudio = await createPluginTestkit({ manifest: lmstudioManifest, module: { activate: activateLmstudio } });
     try {
@@ -142,12 +142,18 @@ describe('externally contributed Provider catalog format', () => {
         toolRoundTrips: 'supported', reasoningControls: 'supported',
       } }]);
       expect(parseProviderCatalogResponse('lmstudio-native-models', { models: [
-        { key: 'coding-model', display_name: 'Coding Model', type: 'llm', loaded_instances: [{}] },
+        { key: 'coding-model', display_name: 'Coding Model', type: 'llm', loaded_instances: [{}],
+          max_context_length: 131072, capabilities: { trained_for_tool_use: true,
+            reasoning: { allowed_options: ['low', 'medium', 'high'], default: 'medium' } } },
         { key: 'unloaded-model', type: 'llm', loaded_instances: [] },
         { key: 'embedding-model', type: 'embedding' },
         { key: 'decision-model', type: 'decision' },
       ] }, lmstudioParsers)).toEqual({ models: [
-        { id: 'coding-model', name: 'Coding Model' }, { id: 'unloaded-model' },
+        { id: 'coding-model', name: 'Coding Model', contextWindowTokens: 131072,
+          capabilities: { toolRoundTrips: 'supported', reasoningControls: 'supported' },
+          modelOptions: [{ id: 'reasoning_effort', name: 'Thinking', currentValue: 'medium', type: 'select',
+            options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] }],
+        }, { id: 'unloaded-model' },
       ], loadStates: [
         { modelId: 'coding-model', loadState: 'loaded' }, { modelId: 'unloaded-model', loadState: 'unloaded' },
       ] });

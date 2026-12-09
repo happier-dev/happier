@@ -49,6 +49,11 @@ The per-machine confirmation is deliberate: `localhost` and private-network addr
 
 If a supported local Provider such as Ollama or LM Studio is discovered, it appears under **On this machine** and uses the same connection and machine-grant flow.
 
+In Happier 0.3 development builds, the native LM Studio catalog includes the
+context limits and reasoning-effort tiers that the server reports for each
+language model. Effort choices appear for Agents that can apply those tiers.
+[LM Studio model list](https://lmstudio.ai/docs/developer/rest/list)
+
 In Happier 0.3 development builds, choose **Ollama Cloud** in **Settings → Providers** to connect directly to models hosted by Ollama. Add an [Ollama API key](https://ollama.com/settings/keys) through Saved Secrets, then select a model from the hosted catalog. The catalog is public. A successful turn confirms that your key can run the selected model.
 
 ## Environment switchers
