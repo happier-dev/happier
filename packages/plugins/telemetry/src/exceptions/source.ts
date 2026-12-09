@@ -144,17 +144,18 @@ function observation(
 ): Extract<TriageGetResultV1, { kind: 'present' }> {
   const record = item.value;
   const title = projectTriageDisplayTextV1(record.title);
+  const displayTitle = title.value || 'Exception';
   return {
     kind: 'present',
     localRef: exceptionLocalRefV1(item.rowId, item.ownerAccountId),
     locator: {
       v: 1,
-      displayPath: title.value || record.fingerprint,
+      displayPath: displayTitle,
       routingToken: item.rowId,
     },
     snapshot: {
       v: 1,
-      title: title.value || 'Exception',
+      title: displayTitle,
       scopeLabel: LABEL,
       scopeDisplayName: record.serviceName ?? LABEL,
       scopeUnitId: record.environmentId,

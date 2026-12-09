@@ -283,7 +283,7 @@ describe('built-in Happier exceptions Triage source', () => {
   });
 
   it('adds Team-shared records with their owner-relative refs and reads one exactly; a revoked grant reads as absent', async () => {
-    const shared = { ...record('s', 'open', 40), id: 's' };
+    const shared = { ...record('s', 'open', 40), id: 's', title: '' };
     const sharing = {
       async sharedWithMe() {
         return {
@@ -339,6 +339,7 @@ describe('built-in Happier exceptions Triage source', () => {
     expect(
       all.map((row) => row.kind === 'present' && row.localRef.collisionScope),
     ).toEqual(['personal', 'personal', 'personal', 'account:owner-1']);
+    expect(JSON.stringify(all)).not.toContain('fp-s');
 
     const exact = TriageGetResultV1Schema.parse(
       await getTelemetryException(
