@@ -2546,6 +2546,33 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         // Everything this Run stores is written; a later resume's launch registers again. Drop only this
         // Run's reference: a follow-up child shares its running parent's store, which must outlive the child.
         this.runTranscriptSecrets.delete(runId);
+        // Evict live-only transient host closures, credentials, and settings on settlement so
+        // completed runs never pin accountSettings, SCM handles, setup watchers, or auth tokens.
+        if (this.runs.get(runId) === completedRun) {
+          const {
+            runtimeSettings: _runtimeSettings,
+            scmComparisonOperations: _scmComparisonOperations,
+            executionAuthorization: _executionAuthorization,
+            projectSetup: _projectSetup,
+            actionInvocation: _actionInvocation,
+            launch,
+            ...settledState
+          } = completedRun;
+          const settledLaunch = launch
+            ? (() => {
+                const {
+                  connectedServicesRegistration: _registration,
+                  connectedServicesSelectionAgent: _selectionAgent,
+                  ...persistedLaunch
+                } = launch;
+                return persistedLaunch;
+              })()
+            : undefined;
+          this.runs.set(runId, {
+            ...settledState,
+            ...(settledLaunch ? { launch: settledLaunch } : {}),
+          });
+        }
       }
     }
   }
