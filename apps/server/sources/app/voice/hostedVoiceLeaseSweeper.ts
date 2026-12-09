@@ -1,6 +1,8 @@
 import { voiceHeartbeatGraceMs, voiceHeartbeatIntervalMs } from "@happier-dev/protocol/voice/hostedVoice";
 import { completeVoiceSession } from "@/app/api/routes/voice/voiceSessionComplete";
 import { db } from "@/storage/db";
+import { getDbProviderFromEnv } from "@/storage/prisma";
+import { storageSql } from "@/storage/storageSql";
 import { log } from "@/utils/logging/log";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
 import { hostedVoiceLeaseHeartbeatWhere, voiceReconnectWindowMs } from "./hostedVoiceLeaseLifecycle";
@@ -46,17 +48,35 @@ export async function sweepHostedVoiceLeasesWithNextDeadline(now = new Date()): 
         take: HOSTED_VOICE_LEASE_SWEEP_BATCH_SIZE,
         select: { id: true, providerConversationId: true, lastHeartbeatAt: true, claimedAt: true, expiresAt: true },
     });
-    if (stale.length > 0) {
-        await inHostedVoiceWrite(async tx => {
-            for (const lease of stale) {
-                const lastHeartbeatAt = lease.lastHeartbeatAt ?? lease.claimedAt;
-                if (!lastHeartbeatAt) continue;
-                await tx.voiceSessionLease.updateMany({
-                    where: { ...unsettled, id: lease.id, providerConversationId: lease.providerConversationId,
-                        lastHeartbeatAt: lease.lastHeartbeatAt, endedAt: null },
-                    data: { endedAt: new Date(Math.min(lease.expiresAt.getTime(), lastHeartbeatAt.getTime() + voiceHeartbeatGraceMs)) },
-                });
-            }
+    if (stale.length) {
+        const { sql, identifier: id } = storageSql();
+        const provider = getDbProviderFromEnv(process.env, 'postgres');
+        const timestamp = (date: Date) => provider === 'sqlite' ? date.getTime() : date;
+        const matchesObservedValue = (column: string, value: string | Date | null) => value === null
+            ? sql.sql`${id(column)} IS NULL`
+            : sql.sql`${id(column)} = ${value instanceof Date ? timestamp(value) : value}`;
+        const candidates = stale.flatMap(lease => {
+            const heartbeatAt = lease.lastHeartbeatAt ?? lease.claimedAt;
+            if (!heartbeatAt) return [];
+            const deadline = new Date(Math.min(lease.expiresAt.getTime(), heartbeatAt.getTime() + voiceHeartbeatGraceMs));
+            const storedDeadline = provider === 'postgres' ? sql.sql`CAST(${deadline} AS TIMESTAMP)` : sql.sql`${timestamp(deadline)}`;
+            return [{
+                deadline: sql.sql`WHEN ${lease.id} THEN ${storedDeadline}`,
+                unchanged: sql.sql`(${id('id')} = ${lease.id}
+                    AND ${matchesObservedValue('providerConversationId', lease.providerConversationId)}
+                    AND ${matchesObservedValue('lastHeartbeatAt', lease.lastHeartbeatAt)}
+                    AND ${matchesObservedValue('claimedAt', lease.claimedAt)})`,
+            }];
+        });
+        if (candidates.length) await inHostedVoiceWrite(async tx => {
+            await tx.$executeRaw(sql.sql`
+                UPDATE ${id('VoiceSessionLease')}
+                SET ${id('endedAt')} = CASE ${id('id')} ${sql.join(candidates.map(candidate => candidate.deadline), ' ')} END
+                WHERE ${id('providerId')} = ${hostedRealtimeBridgeProviderId}
+                  AND ${id('endedAt')} IS NULL
+                  AND (${sql.join(candidates.map(candidate => candidate.unchanged), ' OR ')})
+                  AND NOT EXISTS (SELECT 1 FROM ${id('VoiceConversation')} completed
+                      WHERE completed.${id('leaseId')} = ${id('VoiceSessionLease')}.${id('id')})`);
         });
     }
     const ready = await db.voiceSessionLease.findMany({

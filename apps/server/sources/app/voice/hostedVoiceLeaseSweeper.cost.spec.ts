@@ -2,6 +2,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createDbMocks, installDbModuleMock } from "@/app/api/testkit/dbMocks";
 
+vi.mock(import('@/storage/prisma'), async (original) => {
+    const actual = await original();
+    return { ...actual, getActivePrismaRuntime: () => actual.prismaRuntime };
+});
+
 const { inHostedVoiceWrite, completeVoiceSession } = vi.hoisted(() => ({
     inHostedVoiceWrite: vi.fn(),
     completeVoiceSession: vi.fn(),
@@ -10,7 +15,9 @@ const { inHostedVoiceWrite, completeVoiceSession } = vi.hoisted(() => ({
 const dbMocks = createDbMocks({
     voiceSessionLease: ["findMany", "findFirst", "updateMany"],
 } as const);
-installDbModuleMock({ db: dbMocks.db });
+const executeRaw = vi.fn();
+const db = { ...dbMocks.db, $executeRaw: executeRaw };
+installDbModuleMock({ db });
 
 vi.mock("./inHostedVoiceWrite", () => ({ inHostedVoiceWrite }));
 vi.mock("@/app/api/routes/voice/voiceSessionComplete", () => ({ completeVoiceSession }));
@@ -20,7 +27,7 @@ describe("hostedVoiceLeaseSweeper cost contract", () => {
     beforeEach(() => {
         vi.clearAllMocks();
         dbMocks.reset();
-        inHostedVoiceWrite.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => fn(dbMocks.db));
+        inHostedVoiceWrite.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => fn(db));
         completeVoiceSession.mockResolvedValue({ ok: true });
     });
 
@@ -45,7 +52,7 @@ describe("hostedVoiceLeaseSweeper cost contract", () => {
         }));
     });
 
-    it("opens inHostedVoiceWrite only when stale leases exist and skips remaining probe on a full batch", async () => {
+    it("expires a full batch of stale claims in one write and skips the remaining probe", async () => {
         const { sweepHostedVoiceLeases, HOSTED_VOICE_LEASE_SWEEP_BATCH_SIZE } = await import("./hostedVoiceLeaseSweeper");
         const now = new Date("2026-12-06T12:00:00.000Z");
         const staleBatch = Array.from({ length: HOSTED_VOICE_LEASE_SWEEP_BATCH_SIZE }, (_, index) => ({
@@ -64,7 +71,7 @@ describe("hostedVoiceLeaseSweeper cost contract", () => {
 
         expect(hasRemaining).toBe(true);
         expect(inHostedVoiceWrite).toHaveBeenCalledTimes(1);
-        expect(dbMocks.db.voiceSessionLease.updateMany).toHaveBeenCalledTimes(HOSTED_VOICE_LEASE_SWEEP_BATCH_SIZE);
+        expect(executeRaw.mock.calls.length + dbMocks.db.voiceSessionLease.updateMany.mock.calls.length).toBe(1);
         // Full batch already proves more work may remain; no extra remaining findFirst scan needed.
         expect(dbMocks.db.voiceSessionLease.findFirst).not.toHaveBeenCalled();
     });
