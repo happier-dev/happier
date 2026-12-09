@@ -11,13 +11,12 @@ import { packLocalPlugin } from '../../../../apps/cli/src/plugins/packaging/pack
 import type { PluginChangeRequestResult } from '../../../../apps/cli/src/plugins/daemon/changeContract';
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { guestCliExecutable } from '../../../../apps/cli/src/machines/managed/enrollmentPayload.testkit';
-import type { Settings } from '../../../../apps/cli/src/persistence';
 import { GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH,
   GENERATED_PLUGIN_UI_ARTIFACTS_MANIFEST_RELATIVE_PATH } from '../../../../apps/cli/src/plugins/install/ui/generatedArtifacts';
 import { contribution, manifest } from '../../fixtures/account-machine-provider';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
-import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { readProjectDaemonHomeProfile, startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { repoRootDir } from '../../src/testkit/paths';
 import { waitFor } from '../../src/testkit/timing';
@@ -72,9 +71,10 @@ it('runs Account provisioner options and acquire, then refuses both roles when t
     } finally { await screen.unmount(); }
     const machine = await fixture.enrollDaemon(account, { cliLaunchSpec: { command: process.execPath,
       args: [resolve(repoRootDir(), 'apps/cli/src/index.ts')], cwd: resolve(repoRootDir(), 'apps/cli') } });
-    const settings: Settings = JSON.parse(await readFile(join(machine.homeDir, 'settings.json'), 'utf8'));
-    expect(settings.activeServerId).toBe(machine.cliServerId);
-    expect(settings.servers?.[machine.cliServerId]?.homeConnectionDescriptor?.homeServerIdentityId).toBe(fixture.serverId);
+    const enrolledHome = await readProjectDaemonHomeProfile(machine.homeDir, machine.cliServerId);
+    expect(enrolledHome.activeServerId).toBe(machine.cliServerId);
+    expect(enrolledHome.descriptorAuthority).toBe('exact');
+    expect(enrolledHome.descriptor?.homeServerIdentityId).toBe(fixture.serverId);
     await waitFor(() => ui!.isAccountReady() && ui!.isMachineControlReady(machine.target.machineId));
     const installation = MachineInstallationIdentityV1Schema.parse(
       JSON.parse(await readFile(join(machine.homeDir, 'installation-identity.json'), 'utf8')));

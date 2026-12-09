@@ -59,6 +59,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it } from 'vitest';
+import { readProjectDaemonHomeProfile } from '../../src/testkit/daemon/projectDaemon';
 
 import {
   createDirectRouteGrantSigningInputV2,
@@ -340,24 +341,6 @@ async function waitForMachineActive(params: Readonly<{
   throw new Error(`Timed out waiting for an active registered Machine with current Iroh endpoint authority (${lastSeen})`);
 }
 
-/**
- * Read-only observation of the daemon-owned CLI profile descriptor. The
- * fixture never writes settings.json; this only reports what the production
- * reconcile owner (`reconcileActiveServerProfileHomeConnectionDescriptor`)
- * persisted, so adoption of the exact restarted descriptor is attributable to
- * the daemon's own descriptor-refresh path rather than to fixture mutation.
- */
-async function readPersistedProfileHomeConnectionDescriptor(params: Readonly<{
-  cliHome: string;
-  serverId: string;
-}>): Promise<HomeConnectionDescriptorV1 | null> {
-  const settingsPath = join(params.cliHome, 'settings.json');
-  const settings = JSON.parse(await readFile(settingsPath, 'utf8')) as {
-    servers?: Record<string, { homeConnectionDescriptor?: HomeConnectionDescriptorV1 } | undefined>;
-  };
-  return settings.servers?.[params.serverId]?.homeConnectionDescriptor ?? null;
-}
-
 async function waitForPersistedProfileHomeConnectionDescriptor(params: Readonly<{
   cliHome: string;
   serverId: string;
@@ -367,7 +350,8 @@ async function waitForPersistedProfileHomeConnectionDescriptor(params: Readonly<
   const deadline = Date.now() + params.timeoutMs;
   let observed: HomeConnectionDescriptorV1 | null = null;
   while (Date.now() < deadline) {
-    observed = await readPersistedProfileHomeConnectionDescriptor(params).catch(() => null);
+    const profile = await readProjectDaemonHomeProfile(params.cliHome, params.serverId).catch(() => null);
+    observed = profile?.descriptorAuthority === 'exact' ? profile.descriptor ?? null : null;
     if (observed && isDeepStrictEqual(observed, params.expected)) return observed;
     await new Promise((resolveDelay) => setTimeout(resolveDelay, 500));
   }
