@@ -38,7 +38,7 @@ export const museAccountDescriptor = {
         credentialFieldKeys: { apiKey: 'inferenceKey' },
         fields: [{ id: 'apiKey', title: 'Meta API key', schema: { type: 'string', minLength: 1 }, secret: true,
           presentation: { placeholder: 'LLM_…' } }] },
-      { id: 'native-import', kind: 'manual', title: 'Import native login', credentialOrigin: 'native_import', outcomeReconciliation: 'none',
+      { id: 'native-import', browserReachability: 'unreachable', kind: 'manual', title: 'Import native login', credentialOrigin: 'native_import', outcomeReconciliation: 'none',
         secretCredentialKeys: [...MUSE_SECRET_CREDENTIAL_KEYS],
         fields: [{ id: 'source', title: 'Source', schema: { type: 'string', enum: ['native'] }, secret: false, default: 'native',
           presentation: { control: 'select', options: [{ value: 'native', title: 'Muse login' }] } }] },

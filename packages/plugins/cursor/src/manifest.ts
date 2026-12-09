@@ -69,7 +69,7 @@ export const CURSOR_PLUGIN = definePlugin({
             outcomeReconciliation: 'none',
             fields: [{ id: 'token', title: 'Cursor API key', schema: { type: 'string', minLength: 1 }, secret: true }],
           }, {
-            id: 'native-import', kind: 'manual', title: 'Import Cursor login', credentialOrigin: 'native_import', outcomeReconciliation: 'none',
+            id: 'native-import', browserReachability: 'unreachable', kind: 'manual', title: 'Import Cursor login', credentialOrigin: 'native_import', outcomeReconciliation: 'none',
             setup: {
               url: 'https://forum.cursor.com/t/errsecitemnotfound-couldnt-find-your-saved-login-in-the-macos-keychain/167325/7',
               checklist: [

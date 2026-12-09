@@ -64,7 +64,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
             credentialOrigin: 'authentication', outcomeReconciliation: 'none',
             fields: [{ id: 'apiKey', title: 'xAI API key', secret: true, schema: { type: 'string', minLength: 1 } }],
           }, {
-            id: 'native-import', kind: 'manual', title: 'Import Grok login',
+            id: 'native-import', browserReachability: 'unreachable', kind: 'manual', title: 'Import Grok login',
             credentialOrigin: 'native_import', outcomeReconciliation: 'none',
             fields: [{ id: 'source', title: 'Source', secret: false, default: 'native', schema: { type: 'string', enum: ['native'] } }],
           }],

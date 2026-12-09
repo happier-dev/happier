@@ -54,6 +54,13 @@ await prepareAuthenticationInventory(packaged, { manifest: PLUGIN_MANIFEST, targ
     projectPath: 'packages/plugins/claude', entryPath: 'packages/plugins/claude/src/connectedAccounts/account.ts',
     packageName: '@happier-dev/plugins-claude' });
 const service = { pluginId: PLUGIN_MANIFEST.id, localId: descriptor.id };
+const { PLUGIN_MANIFEST: cursorManifest } = await import('../../../../../../packages/plugins/cursor/src/manifest');
+const cursorDescriptor = cursorManifest.contributes.connectedAccountDescriptors?.[0];
+if (!cursorDescriptor?.authentication.account) throw new Error('Actual Cursor Account artifact is missing');
+await prepareAuthenticationInventory(packaged, { manifest: cursorManifest, target: cursorDescriptor.authentication.account,
+    projectPath: 'packages/plugins/cursor', entryPath: 'packages/plugins/cursor/src/connectedAccounts/account.ts',
+    packageName: '@happier-dev/plugins-cursor' });
+const cursorService = { pluginId: cursorManifest.id, localId: cursorDescriptor.id };
 const blockedManualProviders = [
     { name: 'Agent37', directory: 'machine-agent37', load: () => import('../../../../../../packages/plugins/machine-agent37/src/manifest') },
     { name: 'Maritime', directory: 'machine-maritime', load: () => import('../../../../../../packages/plugins/machine-maritime/src/manifest') },
@@ -128,6 +135,7 @@ async function restorePlacementAccount(input: Readonly<{
     service?: typeof service; modeId?: string; kind?: 'manual';
     machineId?: string; supportsAuthentication?: boolean; guestRole?: 'use' | 'manage';
     deferAvailability?: boolean;
+    credentialValues?: Readonly<Record<string, string>>;
 }> = {}) {
     const selectedService = input.service ?? service;
     const modeId = input.modeId ?? 'oauth';
@@ -139,7 +147,7 @@ async function restorePlacementAccount(input: Readonly<{
     const account = { service: selectedService, accountId: 'subscription' };
     const credential = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref: account, authenticationModeId: modeId,
         revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null,
-        content: { t: 'plain', v: {} }, metadata: {} });
+        content: { t: 'plain', v: { v: 1, values: input.credentialValues ?? {} } }, metadata: {} });
     const transactions: Parameters<typeof answerAttemptTransaction>[2] = new Map();
     const outgoing: SocketRpcRequestPayload[] = [];
     let continuationUnavailable = false;
@@ -161,7 +169,11 @@ async function restorePlacementAccount(input: Readonly<{
                 if (event.includes('rpc')) {
                     outgoing.push(payload);
                     if (payload.method.endsWith(CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD)) {
-                        const { ConnectedAccountDaemonControlResponseSchema } = await import('@happier-dev/protocol/connect/connectedAccountDaemonRpcV1');
+                        const { ConnectedAccountControlCommandRequestSchema, ConnectedAccountDaemonControlResponseSchema } = await import('@happier-dev/protocol/connect/connectedAccountDaemonRpcV1');
+                        const { command } = ConnectedAccountControlCommandRequestSchema.parse(payload.params);
+                        if (command.operation === 'testConnection') return { ok: true, result: ConnectedAccountDaemonControlResponseSchema.parse({
+                            status: 'connectionTested', result: { status: 'ok' },
+                        }) };
                         if (selectedService === vercelService) return { ok: true, result: ConnectedAccountDaemonControlResponseSchema.parse({
                             status: 'described', service: vercelService, descriptor: vercelDescriptor, accounts: [],
                             occurrenceId: 'vercel-fixture-occurrence',
@@ -499,5 +511,23 @@ it('routes native import to the Machine even on native clients with an Account a
         expect(await host.readAccountAuthenticationModes(service)).not.toHaveProperty('browserRequiredModeIds');
         expect(await host.authenticationCommand('native-import-machine', { operation: 'beginConnect', service, modeId: 'native-import' }))
             .toMatchObject({ status: 'awaitingManual', attemptId: 'machine-attempt' });
+    } finally { captured.dispose(); }
+});
+
+it('runs the web connection test of an imported Cursor login through the selected Machine', async () => {
+    const machineId = 'cursor-probe-machine';
+    const fixture = await restorePlacementAccount({ service: cursorService, modeId: 'native-import',
+        kind: 'manual', machineId, supportsAuthentication: true,
+        credentialValues: { credentialKind: 'oauth', accessToken: 'cursor-fixture' } });
+    const captured = await captureLazyActionAccountContext(fixture.serverId);
+    try {
+        const host = createUiConnectedAccountAuthenticationHost(captured);
+        const command = { operation: 'testConnection', account: fixture.account } as const;
+        expect(await host.controlCommand(undefined, command))
+            .toMatchObject({ status: 'unavailable', code: 'connected_account_browser_sign_in_machine_unavailable' });
+        expect(await host.controlCommand(machineId, command))
+            .toEqual({ status: 'connectionTested', result: { status: 'ok' } });
+        expect(fixture.outgoing.map(value => value.method)).toEqual([`${machineId}:${CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD}`]);
+        expect(fixture.vendorRequests()).toBe(0);
     } finally { captured.dispose(); }
 });
