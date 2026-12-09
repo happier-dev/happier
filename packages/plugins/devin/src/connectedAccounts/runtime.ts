@@ -1,4 +1,8 @@
-import type { ConnectedAccountAuthenticationContext, ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
+import type {
+  ConnectedAccountAuthenticationContext,
+  ConnectedAccountMaterialization,
+  ConnectedAccountRuntime,
+} from '@happier-dev/plugin-sdk/connected-accounts';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DEVIN_DEFAULT_API_SERVER, DEVIN_NATIVE_FILE, DEVIN_NATIVE_GENERATION, DEVIN_SESSION_METADATA, DEVIN_SESSION_PREFIX, devinApiBase as apiBase, parseDevinNativeCredentials, serializeDevinSelectedCredentials } from './nativeCredentials.js';
 
@@ -147,7 +151,7 @@ export function createDevinConnectedAccountRuntime(): ConnectedAccountRuntime {
         diagnostic: diagnostic('refresh_unsupported', 'Devin has no characterized refresh grant. Reconnect if the credential is rejected.') };
     },
     async revoke() { return { status: 'remoteUnsupported' }; },
-    async materialize(request, context, options) {
+    async materialize(request, context, options): Promise<ConnectedAccountMaterialization> {
       if (request.kind === 'files' && request.fileIds.some(id => id !== DEVIN_NATIVE_FILE)) {
         throw new PluginError({ code: 'unsupported', message: 'The requested Devin credential destination is unsupported.' });
       }
