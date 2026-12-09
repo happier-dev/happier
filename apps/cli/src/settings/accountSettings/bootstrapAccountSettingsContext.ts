@@ -5,7 +5,7 @@ import { HttpStatusError } from '@/api/client/httpStatusError';
 import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { isAccountModeDowngradeUnverifiedError, waitForAccountEncryptionObservation } from '@happier-dev/sync-client';
+import { isAccountModeDowngradeUnverifiedError, waitForAccountEncryptionObservation } from '@happier-dev/sync-client/account/accountEncryptionCurrentnessObservation';
 
 import type { AgentId } from '@happier-dev/agents';
 import { computeManagedConnectionBackoffMs, DEFAULT_MANAGED_CONNECTION_POLICY, readRetryLaterHints, type RetryLaterHints } from '@happier-dev/connection-supervisor';

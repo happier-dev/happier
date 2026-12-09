@@ -9,7 +9,8 @@ import { networkInterfaces, tmpdir, userInfo } from 'node:os';
 import { PassThrough, Writable } from 'node:stream';
 import axios, { type AxiosRequestConfig } from 'axios';
 import { z } from 'zod/mini';
-import * as syncClient from '@happier-dev/sync-client';
+import * as syncClient from '@happier-dev/sync-client/socket/createHappierSocket';
+import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import nacl from 'tweetnacl';
 import { createExternalActionHomeProcessForTests } from '../../../../server/sources/testkit/externalActionExecution.testkit.mjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -1689,7 +1690,7 @@ export async function createGenericDefaultFactoryJourney(fixture: Awaited<Return
     if (params.clientType === 'machine-scoped' && receivingSocket) {
       machineTransportConnected = true;
       const transportSocket = receivingSocket as unknown as ReturnType<typeof originalCreateSocket>['socket'];
-      return { socket: transportSocket, transport: syncClient.createSocketTransportAdapter(transportSocket,
+      return { socket: transportSocket, transport: createSocketTransportAdapter(transportSocket,
         { connectTimeoutMs: params.connectTimeoutMs }) };
     }
     // Home correlations belong to each authenticated calling socket. Different
@@ -1742,7 +1743,7 @@ export async function createGenericDefaultFactoryJourney(fixture: Awaited<Return
     // Genuine Socket.IO transport boundary; the Account change observer and
     // shared blocking approval coordinator beneath it remain real.
     const transportSocket = socket as unknown as ReturnType<typeof originalCreateSocket>['socket'];
-    return { socket: transportSocket, transport: syncClient.createSocketTransportAdapter(transportSocket,
+    return { socket: transportSocket, transport: createSocketTransportAdapter(transportSocket,
       { connectTimeoutMs: params.connectTimeoutMs }) };
   });
   let disposing: Promise<void> | undefined;

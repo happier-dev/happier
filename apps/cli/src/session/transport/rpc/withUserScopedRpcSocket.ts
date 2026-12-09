@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createUserScopedSocketConnection } from '@/api/session/sockets';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { markRpcRequestDisposition, readRpcRequestDisposition } from '@happier-dev/sync-client';
+import { markRpcRequestDisposition, readRpcRequestDisposition } from '@happier-dev/sync-client/rpc/rpcDisposition';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';

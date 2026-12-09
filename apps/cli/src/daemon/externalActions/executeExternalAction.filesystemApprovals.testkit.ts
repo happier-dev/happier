@@ -10,7 +10,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { PassThrough } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
-import * as syncClient from '@happier-dev/sync-client';
+import * as syncClient from '@happier-dev/sync-client/socket/createHappierSocket';
+import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, type ActionExecuteResult, type ActionId,
   type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions';
@@ -219,7 +220,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       || !socketBoundary.create.getMockImplementation()) return createHomeSocket(params);
     const socket = socketBoundary.create(params.endpoint, { auth: { ...params.authExtras,
       token: params.token, clientType: params.clientType, ...(params.clientType === 'machine-scoped' ? { machineId: params.machineId } : {}) } });
-    return { socket, transport: syncClient.createSocketTransportAdapter(socket, { connectTimeoutMs: params.connectTimeoutMs }) };
+    return { socket, transport: createSocketTransportAdapter(socket, { connectTimeoutMs: params.connectTimeoutMs }) };
   });
   const currentnessChannel = worker || cliPolicy?.machineCustodianAccountId ? await createRequesterCurrentnessSocketHarness() : undefined;
   if (currentnessChannel) onTestFinished(() => currentnessChannel.close());

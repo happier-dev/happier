@@ -2,15 +2,10 @@ import { cliRequestOrigin } from '@/api/client/requestOrigin';
 import { randomUUID } from 'node:crypto';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import tweetnacl from 'tweetnacl';
-import {
-  callSocketRpc,
-  isSocketIoAckTimeoutError,
-  markRpcRequestDisposition,
-  readRpcRequestDisposition,
-  type RpcRequestDisposition,
-  type SocketRpcContent,
-  type SocketRpcSocket,
-} from '@happier-dev/sync-client';
+import { callSocketRpc, type SocketRpcSocket } from '@happier-dev/sync-client/rpc/callSocketRpc';
+import { markRpcRequestDisposition, readRpcRequestDisposition, type RpcRequestDisposition } from '@happier-dev/sync-client/rpc/rpcDisposition';
+import { isSocketIoAckTimeoutError } from '@happier-dev/sync-client/rpc/socketRpcCancellation';
+import type { SocketRpcContent } from '@happier-dev/sync-client/rpc/socketRpcCodec';
 import { decodeBase64, decrypt, encodeBase64, encrypt } from '@/api/encryption';
 import type { SessionEncryptionContext } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveSessionControlSocketConnectTimeoutMs } from '@/session/transport/shared/sessionTimeouts';

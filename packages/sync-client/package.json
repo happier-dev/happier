@@ -12,6 +12,55 @@
       "react-native": "./dist/index.js",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./account/accountEncryptionCurrentnessObservation": {
+      "happier-source": "./src/account/accountEncryptionCurrentnessObservation.ts",
+      "types": "./dist/account/accountEncryptionCurrentnessObservation.d.ts",
+      "react-native": "./dist/account/accountEncryptionCurrentnessObservation.js",
+      "import": "./dist/account/accountEncryptionCurrentnessObservation.js",
+      "default": "./dist/account/accountEncryptionCurrentnessObservation.js"
+    },
+    "./content/sessionStoredContent": {
+      "happier-source": "./src/content/sessionStoredContent.ts",
+      "types": "./dist/content/sessionStoredContent.d.ts",
+      "react-native": "./dist/content/sessionStoredContent.js",
+      "import": "./dist/content/sessionStoredContent.js",
+      "default": "./dist/content/sessionStoredContent.js"
+    },
+    "./rpc/callSocketRpc": {
+      "happier-source": "./src/rpc/callSocketRpc.ts",
+      "types": "./dist/rpc/callSocketRpc.d.ts",
+      "react-native": "./dist/rpc/callSocketRpc.js",
+      "import": "./dist/rpc/callSocketRpc.js",
+      "default": "./dist/rpc/callSocketRpc.js"
+    },
+    "./rpc/rpcDisposition": {
+      "happier-source": "./src/rpc/rpcDisposition.ts",
+      "types": "./dist/rpc/rpcDisposition.d.ts",
+      "react-native": "./dist/rpc/rpcDisposition.js",
+      "import": "./dist/rpc/rpcDisposition.js",
+      "default": "./dist/rpc/rpcDisposition.js"
+    },
+    "./rpc/socketRpcCancellation": {
+      "happier-source": "./src/rpc/socketRpcCancellation.ts",
+      "types": "./dist/rpc/socketRpcCancellation.d.ts",
+      "react-native": "./dist/rpc/socketRpcCancellation.js",
+      "import": "./dist/rpc/socketRpcCancellation.js",
+      "default": "./dist/rpc/socketRpcCancellation.js"
+    },
+    "./rpc/socketRpcCodec": {
+      "happier-source": "./src/rpc/socketRpcCodec.ts",
+      "types": "./dist/rpc/socketRpcCodec.d.ts",
+      "react-native": "./dist/rpc/socketRpcCodec.js",
+      "import": "./dist/rpc/socketRpcCodec.js",
+      "default": "./dist/rpc/socketRpcCodec.js"
+    },
+    "./socket/createHappierSocket": {
+      "happier-source": "./src/socket/createHappierSocket.ts",
+      "types": "./dist/socket/createHappierSocket.d.ts",
+      "react-native": "./dist/socket/createHappierSocket.js",
+      "import": "./dist/socket/createHappierSocket.js",
+      "default": "./dist/socket/createHappierSocket.js"
     }
   },
   "files": [

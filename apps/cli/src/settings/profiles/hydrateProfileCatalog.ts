@@ -1,5 +1,5 @@
 import { $ZodError } from 'zod/v4/core';
-import { waitForAccountEncryptionObservation } from '@happier-dev/sync-client';
+import { waitForAccountEncryptionObservation } from '@happier-dev/sync-client/account/accountEncryptionCurrentnessObservation';
 import { artifactKindsMayIncludeKindV1, readArtifactKindsChangeHintV1, type ChangeEntry } from '@happier-dev/protocol/changes';
 import type { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { logger } from '@/ui/logger';

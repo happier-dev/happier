@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 
 import { stringifySerializedJsonValue } from '@happier-dev/protocol/crypto/serializedJsonValue';
 import type { StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol';
-import { resolveSessionStoredContentEnvelope } from '@happier-dev/sync-client';
+import { resolveSessionStoredContentEnvelope } from '@happier-dev/sync-client/content/sessionStoredContent';
 
 import {
   decodeBase64,

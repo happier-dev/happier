@@ -59,15 +59,10 @@ import {
   type DeploymentChildDerivationRefusal,
 } from '@/api/externalActionExecutionAuthorization';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
-import {
-  callSocketRpc,
-  isSocketIoAckTimeoutError,
-  raceSocketIoAckTimeout,
-  markRpcRequestDisposition,
-  readRpcRequestDisposition,
-  type RpcRequestDisposition,
-  type SocketRpcContent,
-} from '@happier-dev/sync-client';
+import { callSocketRpc } from '@happier-dev/sync-client/rpc/callSocketRpc';
+import { markRpcRequestDisposition, readRpcRequestDisposition, type RpcRequestDisposition } from '@happier-dev/sync-client/rpc/rpcDisposition';
+import { isSocketIoAckTimeoutError, raceSocketIoAckTimeout } from '@happier-dev/sync-client/rpc/socketRpcCancellation';
+import type { SocketRpcContent } from '@happier-dev/sync-client/rpc/socketRpcCodec';
 import {
   acquireSharedUserScopedSocket,
   awaitUserScopedRpcConnect,

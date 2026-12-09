@@ -2,7 +2,7 @@ import { bindToHostedSessionScope, sessionProcessEnvironment } from '@/agent/run
 import type { ClientToServerEvents, ServerToClientEvents } from '../types';
 import type { Socket } from 'socket.io-client';
 import type { ManagedConnectionTransport } from '@happier-dev/connection-supervisor';
-import { createHappierSocket } from '@happier-dev/sync-client';
+import { createHappierSocket } from '@happier-dev/sync-client/socket/createHappierSocket';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, resolveServerSocketIoTransports } from '../client/serverHttpBaseUrl';
 import { getSocketIoProxyOptions } from '@/utils/proxy/socketIoProxy';
 import {

@@ -113,9 +113,11 @@ describe('Action command loading', () => {
       let preCredentialLoads;
       let settingsDecryptorLoads = 0;
       let textMergeEngineLoads = 0;
+      let syncClientBarrelLoads = 0;
       const hooks = registerHooks({ load(url, context, next) {
         if (url.endsWith('/cli/src/settings/accountSettingsClient.ts')) settingsDecryptorLoads++;
         if (/\\/packages\\/protocol\\/(?:src|dist)\\/diff\\/threeWayText\\.(?:ts|js)$/.test(url)) textMergeEngineLoads++;
+        if (/\\/packages\\/sync-client\\/(?:src|dist)\\/index\\.(?:ts|js)$/.test(url)) syncClientBarrelLoads++;
         if (url.endsWith('/cli/actions/compileSingleCommand.ts')) builtInCompilerLoads++;
         if (url.endsWith('/cli/src/machines/managed/installationResponse.ts')) managedInstallationLoads++;
         if (/\\/packages\\/protocol\\/(?:src|dist)\\/actions\\/index\\.(?:ts|js)$/.test(url)) protocolActionsBarrelLoads++;
@@ -139,7 +141,7 @@ describe('Action command loading', () => {
           },
         });
         process.exitCode = 0;
-        console.log(JSON.stringify({ requests, intentReads, unrelatedLoads, heavyModuleLoads, approvalPromptLoads, builtInCompilerLoads, managedInstallationLoads, protocolActionsBarrelLoads, preCredentialLoads, settingsDecryptorLoads, textMergeEngineLoads }));
+        console.log(JSON.stringify({ requests, intentReads, unrelatedLoads, heavyModuleLoads, approvalPromptLoads, builtInCompilerLoads, managedInstallationLoads, protocolActionsBarrelLoads, preCredentialLoads, settingsDecryptorLoads, textMergeEngineLoads, syncClientBarrelLoads }));
       } finally {
         hooks.deregister();
         server.closeAllConnections();
@@ -156,7 +158,7 @@ describe('Action command loading', () => {
     expect(JSON.parse(census!)).toEqual({ requests: ['action.spec.get', 'action.invoke'], intentReads: 1, unrelatedLoads: 0, heavyModuleLoads: 1, approvalPromptLoads: 0,
       builtInCompilerLoads: 0, managedInstallationLoads: 0, protocolActionsBarrelLoads: 0,
       preCredentialLoads: { enrollmentLoads: 0, externalActionApiLoads: 0 },
-      settingsDecryptorLoads: 0, textMergeEngineLoads: 0 });
+      settingsDecryptorLoads: 0, textMergeEngineLoads: 0, syncClientBarrelLoads: 0 });
   }, 120_000);
 
   it('resolves a live daemon control target without loading service management', async () => {

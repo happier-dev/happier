@@ -1,7 +1,7 @@
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
 import { z } from 'zod/mini';
-import { waitForAccountEncryptionObservation as waitForSharedOperation } from '@happier-dev/sync-client';
+import { waitForAccountEncryptionObservation as waitForSharedOperation } from '@happier-dev/sync-client/account/accountEncryptionCurrentnessObservation';
 
 import { assertConnectedServiceCredentialRecordBinding } from '@happier-dev/protocol/connect/connectedServiceCredentialBinding';
 import { ConnectedServiceCredentialRecordV1Schema, SealedConnectedServiceCredentialV1Schema, readConnectedServiceCredentialRevisionBoundaryV1 } from '@happier-dev/protocol/connect/connected-service-schemas';

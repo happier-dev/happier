@@ -1,4 +1,4 @@
-import { AccountModeDowngradeUnverifiedError, admitMachineRowPlainMode, admitReportedAccountMode } from '@happier-dev/sync-client';
+import { AccountModeDowngradeUnverifiedError, admitMachineRowPlainMode, admitReportedAccountMode } from '@happier-dev/sync-client/account/accountEncryptionCurrentnessObservation';
 
 import { readAccountE2eeCustody, readAccountE2eeCustodyForToken, type AccountE2eeCustodyHolder } from '@/persistence';
 

@@ -1,4 +1,4 @@
-import { isSocketIoAckTimeoutError } from '@happier-dev/sync-client';
+import { isSocketIoAckTimeoutError } from '@happier-dev/sync-client/rpc/socketRpcCancellation';
 import { RpcError, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 
 import { resolveSessionControlSocketAckTimeoutMs } from './sessionTimeouts';
