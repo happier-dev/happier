@@ -54,6 +54,63 @@ it('reads capture-view through the placed daemon Resource producer', async () =>
     }
 });
 
+it('runs a mounted Resource read Action for the admitted guest on the selected Machine', async () => {
+    const pluginId = 'acme.mounted-read';
+    const machineId = 'resource-machine';
+    const installationId = 'resource-installation';
+    const custodianAccountId = 'resource-custodian';
+    const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{
+        manifest: createPluginManifestV2Fixture({ id: pluginId, contributes: {
+            actions: [{ id: 'read', title: 'Read view', scopes: ['global'], surfaces: ['plugin'],
+                placementBindings: [], dangerLevel: 'safe', readOnly: true, execution: { target: 'daemon' } }],
+            resources: [{ id: 'document', source: 'dynamic', kind: 'config', contentType: 'application/json',
+                scope: 'surface', execution: { target: 'daemon' } }],
+        } }),
+        files: { 'daemon.mjs': `
+            export function activate(api) {
+                api.actions.register('read', (input, context) =>
+                    ({ accountId: context.requesterAccount?.accountId ?? null, machine: context.chosenMachine ?? null }));
+                api.resources.registerDynamicResource('document', {
+                    async read({ context, readAction }) {
+                        const outcome = await readAction({ pluginId: '${pluginId}', localId: 'read' }, context.launchInput);
+                        if (!outcome.ok) throw new Error(outcome.errorCode);
+                        return JSON.stringify(outcome.result);
+                    },
+                    observe() { return { dispose() {} }; },
+                });
+            }
+        ` },
+    }] });
+    try {
+        const rpc = new RpcHandlerManager({ scopePrefix: machineId, encryptionMode: 'plain', logger: () => {} });
+        registerDaemonContributionRegistryProjectionHandler(rpc, {
+            resolveRuntimeRegistry: async () => fixture.registry,
+            resolveInstalledPackages: async () => [],
+        });
+        const occurrenceId = fixture.registry.readPluginOccurrenceId?.(pluginId);
+        if (!occurrenceId) throw new Error('Missing admitted Resource occurrence');
+        const read = async (actorAccountId: string, mountInstanceKey: string) => {
+            const result = DaemonPluginUiResourceReadResponseSchema.parse(await rpc.invokeLocal(
+                RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ, {
+                    machineId, callerPluginId: pluginId, expectedCallerOccurrenceId: occurrenceId,
+                    resource: { pluginId, localId: 'document' },
+                    context: { kind: 'surface', mountInstanceKey, launchInput: { artifactId: 'saved-view' } },
+                }, { rpcContext: { callerAuthority: 'present_user',
+                    machineAdmission: { actorAccountId, custodianAccountId, machineId, installationId, role: 'use', encryptionMode: 'plain' } } }));
+            if (!result.ok) throw new Error(result.code);
+            return JSON.parse(Buffer.from(result.bytesBase64, 'base64').toString('utf8'));
+        };
+        expect(await read('resource-guest', 'guest-widget')).toEqual({
+            accountId: 'resource-guest', machine: { machineId, installationId },
+        });
+        expect(await read(custodianAccountId, 'custodian-widget')).toEqual({
+            accountId: custodianAccountId, machine: { machineId, installationId },
+        });
+    } finally {
+        await fixture.dispose();
+    }
+});
+
 it('keeps declared reads across retained activation replacement and identifies an undeclared ref without its payload', async () => {
     const pluginId = 'acme.resource-continuity';
     const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{

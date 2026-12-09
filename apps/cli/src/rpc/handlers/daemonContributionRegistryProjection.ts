@@ -472,11 +472,13 @@ function createProjectionOutputContext(input: ProjectionOutputContext) {
     };
 }
 
-export function projectResourceRequesterContext(context?: RpcHandlerContext) {
+export function projectResourceRequesterContext(context?: RpcHandlerContext, mountedSurface = false) {
     if (!context) return undefined;
     const executorContext = buildActionExecutorContextForRpc({ ...context, actionId: 'action.invoke' });
-    return projectPluginResourceRequesterContext(executorContext,
-        context.originalActionEnvelope && context.callerInputAuthorization ? context.localActionContext : undefined);
+    // The mounted Resource's read Actions use the same requester and Machine admitted at ingress.
+    const actionContext = context.originalActionEnvelope && context.callerInputAuthorization
+        ? context.localActionContext : mountedSurface && context.machineAdmission ? executorContext : undefined;
+    return projectPluginResourceRequesterContext(executorContext, actionContext);
 }
 
 function projectTargetActivationFactsForCacheKey(
@@ -2863,7 +2865,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
             }
             const value = await lease.registry.readUiResource({
                 ...(requesterAccountId ? { requesterAccountId } : {}),
-                ...(context ? { requesterContext: projectResourceRequesterContext(context) } : {}),
+                ...(context ? { requesterContext: projectResourceRequesterContext(context, request.data.context?.kind === 'surface') } : {}),
                 expectedCallerOccurrenceId: request.data.expectedCallerOccurrenceId,
                 callerPluginId: request.data.callerPluginId,
                 resourceId: request.data.resource.localId,
@@ -3113,7 +3115,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 execute: (actionRead, signal, observation) => executeStructuredMessageAction(actionRead, { ...context, signal }, observation),
             }) : await lease.registry.openUiResourceWatch({
                 ...(requesterAccountId ? { requesterAccountId } : {}),
-                ...(context ? { requesterContext: projectResourceRequesterContext(context) } : {}),
+                ...(context ? { requesterContext: projectResourceRequesterContext(context, request.data.context?.kind === 'surface') } : {}),
                 expectedCallerOccurrenceId: request.data.expectedCallerOccurrenceId,
                 callerPluginId: request.data.callerPluginId,
                 subscriptionId: request.data.subscriptionId,

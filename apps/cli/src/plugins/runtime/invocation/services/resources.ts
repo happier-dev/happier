@@ -56,7 +56,7 @@ export type ResourceGeneration = Readonly<{
 }>;
 
 export type PluginResourceRequesterContext = Pick<PluginDynamicResourceInvocationOptionsV1, 'agentCaller' | 'authority'> & Readonly<{
-    /** Host-private context of the same signed Resource continuation. */
+    /** Host-private Action context carried by the admitted Resource requester. */
     approvalContext?: ActionExecutorContext;
 }>;
 
