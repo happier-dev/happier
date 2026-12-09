@@ -625,7 +625,7 @@ function runExpoOtaUpdate({ repoRoot, env, args, dryRun }) {
  * @param {{ repoRoot: string; env: Record<string, string>; args: string[]; dryRun: boolean }} opts
  */
 function runExpoNativeBuild({ repoRoot, env, args, dryRun }) {
-  const scriptPath = path.join(repoRoot, 'scripts', 'pipeline', 'expo', 'native-build.mjs');
+  const scriptPath = fileURLToPath(new URL('./expo/native-build.mjs', import.meta.url));
   const fullArgs = [scriptPath, ...args];
   if (dryRun) {
     console.log(`[pipeline] exec: node ${fullArgs.map((a) => JSON.stringify(a)).join(' ')}`);

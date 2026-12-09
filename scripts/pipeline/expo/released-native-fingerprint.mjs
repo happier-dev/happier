@@ -20,6 +20,10 @@ export function createNativeFingerprintMetadata({ platform, profile, fingerprint
  * @param {{ environment: import('./mobile-release-environments.mjs').MobileReleaseEnvironment; platform: string; profile: string; capture: (command: string, args: string[]) => string }} input
  */
 export function readReleasedNativeFingerprint({ environment, platform, profile, capture }) {
+  // Upload success does not prove Apple processed an installable build. The
+  // reconciliation request carries no fingerprint metadata, so iOS must ignore
+  // baselines until trusted reconciliation can publish a confirmed result.
+  if (platform === 'ios') return null;
   const release = resolveMobileReleaseMetadata({ environment, appVersion: '' });
   if (!release.publish || !release.rollingTag) return null;
   let response;
