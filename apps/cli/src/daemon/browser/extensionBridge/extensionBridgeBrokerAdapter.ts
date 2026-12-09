@@ -44,6 +44,7 @@ type BoundExtensionView = {
 
 export type ExtensionBridgeControlAdapter = BrowserDaemonControlAdapter & Readonly<{
   contextCapture: BrowserSidecarContextCaptureSurface;
+  listViews: NonNullable<BrowserDaemonControlAdapter['listViews']>;
   ownsView: NonNullable<BrowserDaemonControlAdapter['ownsView']>;
   subscribeViewLifecycle: NonNullable<BrowserDaemonControlAdapter['subscribeViewLifecycle']>;
   bindAttachedTab(input: Readonly<{
