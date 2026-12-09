@@ -164,6 +164,7 @@ export function createAccountDirectoryClient(
             contentEncryptionMode,
             client: createPrivateLabelClientForAccountContext({
                 accountId,
+                homeId: serverIdentityId,
                 isCurrent: custody.isCurrent,
                 resolveContentEncryptionMode: async () => contentEncryptionMode,
                 request: async (_path, init) => ({

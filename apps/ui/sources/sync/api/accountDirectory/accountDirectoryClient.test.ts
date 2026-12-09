@@ -1,4 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { PrivateLabelStoredV1Schema, projectPrivateLabelForRecipientV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import tweetnacl from 'tweetnacl';
 import { createHomeCredentialDestinationDigestV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { toAccountDirectoryHomeWire } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
 
@@ -128,6 +136,57 @@ describe('account directory client', () => {
         ]);
         const sent = JSON.parse(String((endpointFetchMock.mock.calls[2]?.[1] as RequestInit).body));
         expect(sent).toEqual({ v: 1, connectionDescriptor, label: plainLabel });
+    });
+
+    it.runIf(pqcWriterActivationEnabled)('seals and opens a Home label using its captured Directory Account', async () => {
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { createAccountDirectoryClient } = await import('./accountDirectoryClient');
+        const target = { endpoint: 'https://directory.test', serverIdentityId: 'srv_dir_1' };
+        const accountId = 'directory-e2ee-owner';
+        const recoverySecret = new Uint8Array(32).fill(23);
+        const contentRoot = deriveAccountContentRootV2(recoverySecret);
+        const ed25519Pk = encodeBase64(tweetnacl.sign.keyPair.fromSeed(recoverySecret).publicKey, 'base64url');
+        const facts = { homeId: target.serverIdentityId, accountId: accountId, ed25519Pk, predecessorInstallations: [] };
+        const proof: { enrollment?: AccountPqEnrollmentV1 } = {};
+        await enrollAccountFromRecoverySecretV1({ ...facts, recoverySecret, randomBytes: tweetnacl.randomBytes,
+            credentialIsCurrent: async () => true,
+            mutate: async request => {
+                if (request.operation === 'prepare_pq_enrollment') return { status: 'ready', ...facts };
+                const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = request;
+                proof.enrollment = { binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature };
+                return { status: 'enrolled', enrollment: proof.enrollment };
+            },
+        });
+        const predecessor = tweetnacl.box.keyPair();
+        await TokenStorage.accountDirectoryAuthCredentials.set(target, { token: realisticJWT(accountId) }, {
+            retainedContentKey: { machineKey: encodeBase64(predecessor.secretKey, 'base64'),
+                publicKey: encodeBase64(predecessor.publicKey, 'base64'), contentRoot: encodeBase64(contentRoot, 'base64') },
+        });
+        const canonicalServerUrl = 'https://destination.test';
+        const homeServerIdentityId = 'srv_destination';
+        const connectionDescriptor = { v: 1 as const, homeServerIdentityId, canonicalServerUrl, revision: 1,
+            endpoints: [{ kind: 'https' as const, url: canonicalServerUrl }] };
+        const label = 'Private Home after rotation';
+        endpointFetchMock.mockImplementation(async (path: string, init?: RequestInit) => {
+            if (path === '/v1/account-directory/me') return json({ v: 1, accountId, encryptionMode: 'e2ee',
+                displayName: null, avatar: null, linkedAuthenticationMethods: [], recoveryKey: 'key_only' });
+            if (path === '/v1/account-directory/private-labels/recipient-census') return json({
+                contentEncryptionMode: 'e2ee', recipients: [{ account: { kind: 'account', accountId,
+                    firstName: null, lastName: null, username: null, avatarUrl: null },
+                    readiness: { status: 'unavailable', reason: 'encryption_setup_required' }, envelopeStatus: 'missing',
+                    signedXWingRecipient: proof.enrollment, recipientEd25519Pk: ed25519Pk }],
+            });
+            expect(path).toBe(`/v1/account-directory/homes/${homeServerIdentityId}`);
+            expect(init?.method).toBe('PUT');
+            const wire = PrivateLabelStoredV1Schema.parse(JSON.parse(String(init?.body)).label);
+            expect(readEncryptedDataKeyEnvelopeV1Tag(decodeBase64(wire.recipients[0]!.envelope.encryptedDataKey)))
+                .toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+            return json({ v: 1, homeServerIdentityId, canonicalServerUrl, connectionDescriptor,
+                label: projectPrivateLabelForRecipientV1({ stored: wire, recipientAccountId: accountId }),
+                createdAtMs: 1, updatedAtMs: 1, preferred: false });
+        });
+        await expect(createAccountDirectoryClient(target).putHome({ homeServerIdentityId, connectionDescriptor, label }))
+            .resolves.toMatchObject({ label });
     });
 
     it('publishes the exact destination descriptor with its durable frontier and mixed endpoints', async () => {

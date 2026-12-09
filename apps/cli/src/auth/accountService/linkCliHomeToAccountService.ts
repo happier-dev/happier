@@ -208,6 +208,7 @@ export async function linkCliHomeToAccountService(input: Readonly<{
           endpoint: selection.endpoint,
           token: credential.token,
           accountId: issuer.accountId,
+          homeId: selection.serverIdentityId,
           accountMode: issuer.encryptionMode,
           recipientCensusPath: ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH,
           binding: {

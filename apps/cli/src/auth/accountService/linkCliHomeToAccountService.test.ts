@@ -3,7 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
 
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { PrivateLabelStoredV1Schema, openPrivateLabelV1, projectPrivateLabelForRecipientV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -238,6 +245,20 @@ describe('linkCliHomeToAccountService production adapter', () => {
     const accountContentPrivateKey = new Uint8Array(32).fill(19);
     const recipientPublicKey = tweetnacl.box.keyPair.fromSecretKey(accountContentPrivateKey).publicKey;
     let published: unknown = null;
+    const recoverySecret = new Uint8Array(32).fill(23);
+    const contentRoot = deriveAccountContentRootV2(recoverySecret);
+    const ed25519Pk = encodeBase64(tweetnacl.sign.keyPair.fromSeed(recoverySecret).publicKey, 'base64url');
+    const facts = { homeId: 'srv_account_service', accountId: 'account-1', ed25519Pk, predecessorInstallations: [] };
+    const proof: { enrollment?: AccountPqEnrollmentV1 } = {};
+    await enrollAccountFromRecoverySecretV1({ ...facts, recoverySecret, randomBytes: tweetnacl.randomBytes,
+        credentialIsCurrent: async () => true,
+        mutate: async request => {
+            if (request.operation === 'prepare_pq_enrollment') return { status: 'ready', ...facts };
+            const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = request;
+            proof.enrollment = { binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature };
+            return { status: 'enrolled', enrollment: proof.enrollment };
+        },
+    });
     readCredentialMock.mockResolvedValueOnce({ token: 'account-service-token', accountContentPrivateKey });
     census.post('/v1/account-directory/private-labels/recipient-census', async () => ({
       contentEncryptionMode: 'e2ee',
@@ -249,6 +270,7 @@ describe('linkCliHomeToAccountService production adapter', () => {
           contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey),
         },
         envelopeStatus: 'missing',
+        ...(pqcWriterActivationEnabled ? { signedXWingRecipient: proof.enrollment, recipientEd25519Pk: ed25519Pk } : {}),
       }],
     }));
     vi.stubGlobal('fetch', vi.fn(async (urlInput: string | URL | Request, init?: RequestInit) => {
@@ -293,16 +315,24 @@ describe('linkCliHomeToAccountService production adapter', () => {
       relink: false,
     })).resolves.toEqual({ kind: 'linked', homeServerIdentityId: descriptor.homeServerIdentityId });
 
-    expect(published).toMatchObject({
-      v: 1,
-      label: {
-        content: { t: 'encrypted' },
-        recipients: [{
-          accountId: 'account-1',
-          envelope: { recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey) },
-        }],
-      },
-    });
+    const label = PrivateLabelStoredV1Schema.parse((published as { label?: unknown } | null)?.label);
+    expect(label.content.t).toBe('encrypted');
+    expect(label.recipients.map(row => row.accountId)).toEqual(['account-1']);
+    const envelope = decodeBase64(label.recipients[0]!.envelope.encryptedDataKey);
+    if (pqcWriterActivationEnabled) {
+      const kem = await loadXWingDraft11();
+      const current = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+      expect(readEncryptedDataKeyEnvelopeV1Tag(envelope)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+      const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'private-label', recipient: current, kem });
+      if (!dataKey) throw new Error('Expected the current Directory Account to open the label key');
+      expect(openPrivateLabelV1({ label: projectPrivateLabelForRecipientV1({ stored: label, recipientAccountId: 'account-1' }),
+        readPolicy: { kind: 'account-owned', contentEncryptionMode: 'e2ee' }, dataKey,
+        binding: { entity: 'account_directory_home', field: 'label', id: descriptor.homeServerIdentityId },
+      })).toBe('Home A');
+      dataKey.fill(0);
+    } else {
+      expect(label.recipients[0]!.envelope.recipientContentPublicKeyFingerprint).toBe(computeContentPublicKeyFingerprint(recipientPublicKey));
+    }
     expect(JSON.stringify(published)).not.toContain('Home A');
   });
 
