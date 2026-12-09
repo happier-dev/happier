@@ -11,25 +11,6 @@ import type {
 
 /**
  * Live content-coordinate geometry registry for generic tree drag/drop.
- *
- * Phase 1 of `.project/plans/session-list-drag-geometry-performance-unification.md`
- * (sections 3.1, 3.2). This is the canonical registry — there is no second one.
- *
- * Rows and drop zones are stored in scroll-content coordinates (`TreeContentRow`
- * / `TreeContentDropZone`). They are registered progressively as rows mount (at
- * drag start AND while autoscrolling previously-offscreen targets) and are only
- * ever mutated by mount/unmount. There is NO scroll rebasing: content
- * coordinates are stable for the frozen drag surface, so a scroll event never
- * changes a stored rectangle. The drag resolver queries this registry LIVE
- * every pointer frame; nothing here is frozen into a drag snapshot.
- *
- * `queryRowAtContentPointer` takes a pointer that is already in content space
- * (the caller converts a window pointer with the live `TreeViewportMetrics`
- * before calling), so hit-testing here is pure content-vs-content geometry and
- * needs no viewport metrics of its own.
- *
- * The registry contract type `TreeDropGeometryRegistry` is owned by
- * `treeDropRegistryTypes.ts`; import it from there or from the package barrel.
  */
 
 function sameBounds(
@@ -58,31 +39,45 @@ function sameDropZone(left: TreeContentDropZone, right: TreeContentDropZone): bo
         && sameBounds(left.bounds, right.bounds);
 }
 
-/**
- * Composite drop-zone key using NUL separators so prefix-like ids (`folder:a` vs
- * `folder:a:child`) never alias to the same drop-zone slot without JSON.stringify allocations.
- */
 function dropZoneKey(dropZone: Pick<TreeContentDropZone, 'containerId' | 'role' | 'targetId'>): string {
     return `${dropZone.role}\u0000${dropZone.containerId}\u0000${dropZone.targetId ?? ''}`;
 }
 
-const EMPTY_GEOMETRY: TreeDropContentGeometry = Object.freeze({ rows: Object.freeze([]), dropZones: Object.freeze([]) });
+const EMPTY_ROWS: readonly TreeContentRow[] = Object.freeze([]);
+const EMPTY_DROP_ZONES: readonly TreeContentDropZone[] = Object.freeze([]);
+const EMPTY_GEOMETRY: TreeDropContentGeometry = Object.freeze({ rows: EMPTY_ROWS, dropZones: EMPTY_DROP_ZONES });
 
 export function useTreeDropRegistry(onGeometryChange?: () => void): TreeDropGeometryRegistry {
     const rowsRef = React.useRef(new Map<string, TreeContentRow>());
     const dropZonesRef = React.useRef(new Map<string, TreeContentDropZone>());
+    const cachedRowsRef = React.useRef<readonly TreeContentRow[] | null>(EMPTY_ROWS);
+    const cachedDropZonesRef = React.useRef<readonly TreeContentDropZone[] | null>(EMPTY_DROP_ZONES);
     const cachedGeometryRef = React.useRef<TreeDropContentGeometry | null>(EMPTY_GEOMETRY);
     const onGeometryChangeRef = React.useRef(onGeometryChange);
     onGeometryChangeRef.current = onGeometryChange;
 
     const getContentGeometry = React.useCallback((): TreeDropContentGeometry => {
         if (cachedGeometryRef.current === null) {
-            cachedGeometryRef.current = rowsRef.current.size === 0 && dropZonesRef.current.size === 0
-                ? EMPTY_GEOMETRY
-                : {
-                    rows: Array.from(rowsRef.current.values()),
-                    dropZones: Array.from(dropZonesRef.current.values()),
-                };
+            if (rowsRef.current.size === 0 && dropZonesRef.current.size === 0) {
+                cachedRowsRef.current = EMPTY_ROWS;
+                cachedDropZonesRef.current = EMPTY_DROP_ZONES;
+                cachedGeometryRef.current = EMPTY_GEOMETRY;
+            } else {
+                if (cachedRowsRef.current === null) {
+                    cachedRowsRef.current = rowsRef.current.size === 0
+                        ? EMPTY_ROWS
+                        : Object.freeze(Array.from(rowsRef.current.values()));
+                }
+                if (cachedDropZonesRef.current === null) {
+                    cachedDropZonesRef.current = dropZonesRef.current.size === 0
+                        ? EMPTY_DROP_ZONES
+                        : Object.freeze(Array.from(dropZonesRef.current.values()));
+                }
+                cachedGeometryRef.current = Object.freeze({
+                    rows: cachedRowsRef.current,
+                    dropZones: cachedDropZonesRef.current,
+                });
+            }
         }
         return cachedGeometryRef.current;
     }, []);
@@ -91,12 +86,14 @@ export function useTreeDropRegistry(onGeometryChange?: () => void): TreeDropGeom
         const previous = rowsRef.current.get(row.id);
         if (previous && sameRow(previous, row)) return;
         rowsRef.current.set(row.id, row);
+        cachedRowsRef.current = null;
         cachedGeometryRef.current = null;
         onGeometryChangeRef.current?.();
     }, []);
 
     const unregisterRow = React.useCallback((rowId: string) => {
         if (rowsRef.current.delete(rowId)) {
+            cachedRowsRef.current = null;
             cachedGeometryRef.current = null;
             onGeometryChangeRef.current?.();
         }
@@ -107,6 +104,7 @@ export function useTreeDropRegistry(onGeometryChange?: () => void): TreeDropGeom
         const previous = dropZonesRef.current.get(key);
         if (previous && sameDropZone(previous, dropZone)) return;
         dropZonesRef.current.set(key, dropZone);
+        cachedDropZonesRef.current = null;
         cachedGeometryRef.current = null;
         onGeometryChangeRef.current?.();
     }, []);
@@ -128,6 +126,7 @@ export function useTreeDropRegistry(onGeometryChange?: () => void): TreeDropGeom
             }
         }
         if (changed) {
+            cachedDropZonesRef.current = null;
             cachedGeometryRef.current = null;
             onGeometryChangeRef.current?.();
         }

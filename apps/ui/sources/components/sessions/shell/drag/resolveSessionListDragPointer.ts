@@ -78,36 +78,64 @@ export type ResolveSessionListDragPointerResult = Readonly<{
  * shape). The instruction resolver only needs rows in ONE coordinate space that
  * matches the pointer; we keep everything in content space here.
  */
-function asTreeRow(row: TreeContentRow): TreeRow {
-    return row;
-}
+type CachedDerivedGeometry = Readonly<{
+    supportingRow: TreeContentRow | null;
+    dropZones: ReadonlyArray<TreeContentDropZone>;
+    tree: SessionListTreeModel;
+}>;
 
-function asTreeDropZone(dropZone: TreeContentDropZone): TreeContainerDropZone {
-    return dropZone;
-}
+// Registry snapshots are frozen per geometry change; caching per (geometry, snapshot)
+// avoids recomputing implicit drop zones and copying rows/zones on every 60-120fps move.
+const derivedGeometryCache = new WeakMap<
+    TreeDropContentGeometry,
+    WeakMap<SessionListDragSnapshot, CachedDerivedGeometry>
+>();
 
-/**
- * Combines the FROZEN topology metadata with the LIVE content geometry into a
- * single content-space `SessionListTreeModel` the session resolver consumes.
- *
- * Rows come from the live registry; metadata comes from the frozen snapshot (so
- * resolution rules see the drag-start tree structure). `dropZones` is the live
- * registry's zones (currently always empty) PLUS the implicit zones derived
- * here — without the implicit zones, dropping into a gap that misses every row
- * resolves to `blocked('no-target')` and silently no-ops (B1).
- */
-function buildContentTreeModel(
+function readDerivedGeometry(
     snapshot: SessionListDragSnapshot,
     geometry: TreeDropContentGeometry,
-    dropZones: ReadonlyArray<TreeContentDropZone>,
-): SessionListTreeModel {
-    return {
+): CachedDerivedGeometry {
+    let bySnapshot = derivedGeometryCache.get(geometry);
+    const cached = bySnapshot?.get(snapshot);
+    if (cached) return cached;
+
+    let supportingRow: TreeContentRow | null = null;
+    for (let i = 0; i < geometry.rows.length; i++) {
+        const row = geometry.rows[i]!;
+        if (row.id === SESSION_LIST_SUPPORTING_SECTIONS_NODE.id) {
+            supportingRow = row;
+            break;
+        }
+    }
+
+    const implicitDropZones = resolveImplicitDropZoneBounds({
+        topologyDropZones: snapshot.topology.dropZones,
+        rows: geometry.rows,
+        rowMetadataById: snapshot.topology.rowMetadataById,
+    });
+    const dropZones: ReadonlyArray<TreeContentDropZone> = geometry.dropZones.length > 0
+        ? [...geometry.dropZones, ...implicitDropZones]
+        : implicitDropZones;
+
+    // `TreeContentRow`/`TreeContentDropZone` are structurally identical to `TreeRow`/`TreeContainerDropZone`,
+    // so passing the frozen arrays directly avoids allocating 2 new arrays per frame and preserves WeakMap hit-test indices.
+    const tree: SessionListTreeModel = {
         items: snapshot.frozenItems,
-        rows: geometry.rows.map(asTreeRow),
-        dropZones: dropZones.map(asTreeDropZone),
+        rows: geometry.rows as ReadonlyArray<TreeRow>,
+        dropZones: dropZones as ReadonlyArray<TreeContainerDropZone>,
         rowMetadataById: snapshot.topology.rowMetadataById,
         containerMetadataById: snapshot.topology.containerMetadataById,
     };
+
+    const derived: CachedDerivedGeometry = { supportingRow, dropZones, tree };
+    if (Object.isFrozen(geometry)) {
+        if (!bySnapshot) {
+            bySnapshot = new WeakMap();
+            derivedGeometryCache.set(geometry, bySnapshot);
+        }
+        bySnapshot.set(snapshot, derived);
+    }
+    return derived;
 }
 
 export function resolveSessionListDragPointer(
@@ -125,28 +153,12 @@ export function resolveSessionListDragPointer(
     }
 
     const geometry = registry.getContentGeometry();
+    const { supportingRow, dropZones, tree } = readDerivedGeometry(snapshot, geometry);
     // Scheduled/Drafts occupies real content space, not a root/sibling gap.
     // Exclude it before implicit zones can turn that space into a drop target.
-    if (geometry.rows.some(row => row.id === SESSION_LIST_SUPPORTING_SECTIONS_NODE.id
-        && containsPointer(row.bounds, contentPointer))) {
+    if (supportingRow && containsPointer(supportingRow.bounds, contentPointer)) {
         return { result: IDLE_RESULT, geometry: NONE_GEOMETRY };
     }
-
-    // The live registry never registers drop zones — it only tracks rows. Derive
-    // the implicit root-edge / sibling-gap zones in content coordinates from the
-    // frozen structural topology + live row bounds, then merge them with any
-    // zones the registry did carry. Without this, gap drops resolve to
-    // `blocked('no-target')` and silently no-op (B1).
-    const implicitDropZones = resolveImplicitDropZoneBounds({
-        topologyDropZones: snapshot.topology.dropZones,
-        rows: geometry.rows,
-        rowMetadataById: snapshot.topology.rowMetadataById,
-    });
-    const dropZones: ReadonlyArray<TreeContentDropZone> = geometry.dropZones.length > 0
-        ? [...geometry.dropZones, ...implicitDropZones]
-        : implicitDropZones;
-
-    const tree = buildContentTreeModel(snapshot, geometry, dropZones);
 
     const result = resolveSessionListInstruction({
         tree,

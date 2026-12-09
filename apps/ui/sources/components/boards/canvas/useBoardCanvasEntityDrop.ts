@@ -23,6 +23,7 @@ export function useBoardCanvasEntityDrop(binding: WorkBoardEntityBinding, measur
     const nativeContent = React.useRef<WindowBounds | null>(null);
     const nativeViewport = React.useRef<WindowBounds | null>(null);
     const cachedContentBounds = React.useRef<WindowBounds | null>(null);
+    const cachedViewportBounds = React.useRef<WindowBounds | null>(null);
     const grab = React.useRef<Readonly<{ key: string; offset: BoardCanvasPoint }> | null>(null);
     const shift = React.useRef(false);
     const snappingListeners = React.useRef(new Set<() => void>());
@@ -39,9 +40,16 @@ export function useBoardCanvasEntityDrop(binding: WorkBoardEntityBinding, measur
         if (active && measuredBounds) cachedContentBounds.current = measuredBounds;
         return measuredBounds;
     }, [runtime]);
-    const getBounds = React.useCallback(() => readWindowBounds(toTreeDropMeasurableRef(viewport.current)) ?? nativeViewport.current, []);
+    const getBounds = React.useCallback(() => {
+        const active = runtime.getSnapshot().phase !== 'idle';
+        if (active && cachedViewportBounds.current) return cachedViewportBounds.current;
+        const measuredBounds = readWindowBounds(toTreeDropMeasurableRef(viewport.current)) ?? nativeViewport.current;
+        if (active && measuredBounds) cachedViewportBounds.current = measuredBounds;
+        return measuredBounds;
+    }, [runtime]);
     const refresh = React.useCallback(() => {
         cachedContentBounds.current = null;
+        cachedViewportBounds.current = null;
         const active = runtime.getSnapshot().phase !== 'idle';
         const contentSync = content.current === null || hasSyncWindowBounds(content.current);
         const viewportSync = viewport.current === null || hasSyncWindowBounds(viewport.current);
@@ -62,26 +70,45 @@ export function useBoardCanvasEntityDrop(binding: WorkBoardEntityBinding, measur
         });
         if (active) runtime.refresh();
     }, [runtime]);
-    React.useEffect(() => runtime.subscribe(() => {
-        if (runtime.getSnapshot().phase === 'idle') cachedContentBounds.current = null;
-    }), [runtime]);
     React.useEffect(() => {
-        if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+        let detachWindow: (() => void) | null = null;
         const setShift = (next: boolean) => {
             if (shift.current === next) return;
             shift.current = next;
             for (const listener of snappingListeners.current) listener();
-            runtime.refresh();
+            if (runtime.getSnapshot().phase !== 'idle') runtime.refresh();
         };
-        const modifier = (event: KeyboardEvent | DragEvent) => setShift(event.shiftKey);
-        const blur = () => setShift(false);
-        window.addEventListener('scroll', refresh, { capture: true, passive: true }); window.addEventListener('resize', refresh);
-        window.addEventListener('keydown', modifier); window.addEventListener('keyup', modifier); window.addEventListener('blur', blur);
-        window.addEventListener('dragover', modifier, true); window.addEventListener('drop', modifier, true);
+        const syncActiveListeners = () => {
+            const active = runtime.getSnapshot().phase !== 'idle';
+            if (!active) {
+                cachedContentBounds.current = null;
+                cachedViewportBounds.current = null;
+                if (detachWindow) {
+                    detachWindow();
+                    detachWindow = null;
+                }
+                if (shift.current) setShift(false);
+                return;
+            }
+            if (Platform.OS !== 'web' || typeof window === 'undefined' || detachWindow) return;
+            const modifier = (event: KeyboardEvent | DragEvent) => setShift(event.shiftKey);
+            const blur = () => setShift(false);
+            window.addEventListener('scroll', refresh, { capture: true, passive: true }); window.addEventListener('resize', refresh);
+            window.addEventListener('keydown', modifier); window.addEventListener('keyup', modifier); window.addEventListener('blur', blur);
+            window.addEventListener('dragover', modifier, true); window.addEventListener('drop', modifier, true);
+            detachWindow = () => {
+                window.removeEventListener('scroll', refresh, { capture: true }); window.removeEventListener('resize', refresh);
+                window.removeEventListener('keydown', modifier); window.removeEventListener('keyup', modifier); window.removeEventListener('blur', blur);
+                window.removeEventListener('dragover', modifier, true); window.removeEventListener('drop', modifier, true);
+            };
+        };
+        syncActiveListeners();
+        const unsubscribe = runtime.subscribe(syncActiveListeners);
         return () => {
-            window.removeEventListener('scroll', refresh, { capture: true }); window.removeEventListener('resize', refresh);
-            window.removeEventListener('keydown', modifier); window.removeEventListener('keyup', modifier); window.removeEventListener('blur', blur);
-            window.removeEventListener('dragover', modifier, true); window.removeEventListener('drop', modifier, true);
+            unsubscribe();
+            detachWindow?.();
+            detachWindow = null;
+            if (shift.current) shift.current = false;
         };
     }, [refresh, runtime]);
     const setGrab = React.useCallback((key: string, pointer: WindowPointer) => {
@@ -139,9 +166,9 @@ export function useBoardCanvasEntityDrop(binding: WorkBoardEntityBinding, measur
         execute: effect => latest.current.binding.execute(effect),
     });
     const dropDom = useEntityDropDomBinding(runtime);
-    const contentRef = React.useCallback((node: View | null) => { content.current = node; }, []);
+    const contentRef = React.useCallback((node: View | null) => { content.current = node; cachedContentBounds.current = null; }, []);
     const readContentNode = React.useCallback(() => content.current, []);
-    const viewportRef = React.useCallback((node: unknown) => { viewport.current = node; dropDom(node); }, [dropDom]);
+    const viewportRef = React.useCallback((node: unknown) => { viewport.current = node; cachedViewportBounds.current = null; dropDom(node); }, [dropDom]);
     return React.useMemo(() => ({ targetId, contentRef, readContentNode, viewportRef, refresh, setGrab, readCarryPoint, readSnapping, subscribeSnapping }),
         [targetId, contentRef, readContentNode, viewportRef, refresh, setGrab, readCarryPoint, readSnapping, subscribeSnapping]);
 }

@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
     PluginUiReadEntityDragItemRequestV1Schema,
     PluginUiUpdateEntityDragDropRequestV1Schema,
@@ -49,11 +50,21 @@ export function createHostedEntityDragDropHandlers(input: Readonly<{
                 const mounted = mounts.get(parsed.data.mountId);
                 const owner = mounted?.source ?? mounted?.target;
                 if (!owner?.isCurrent()) return createPluginSurfaceHostApiError('unavailable');
+                let lastPublished: PluginUiJsonValueV1 | null = null;
                 const publish = () => {
                     const valid = current() && owner.isCurrent();
                     const snapshot = input.binding.runtime.getSnapshot();
                     const own = valid && (mounted?.source ? snapshot.sourceId === owner.id : snapshot.targetId === owner.id);
-                    options.entityDragDropSubscription?.publish({ current: valid, phase: own ? snapshot.phase : 'idle', admission: own ? snapshot.admission : null, outcome: own ? snapshot.outcome : null, destinations: valid && mounted?.source ? [...input.binding.runtime.getDestinations(owner.id)] : [] });
+                    const nextState = {
+                        current: valid,
+                        phase: own ? snapshot.phase : 'idle' as const,
+                        admission: own ? snapshot.admission : null,
+                        outcome: own ? snapshot.outcome : null,
+                        destinations: valid && mounted?.source ? [...input.binding.runtime.getDestinations(owner.id)] : [],
+                    };
+                    if (lastPublished !== null && sameStrictJsonValue(lastPublished, nextState)) return;
+                    lastPublished = nextState;
+                    options.entityDragDropSubscription?.publish(nextState);
                 };
                 const unsubscribe = input.binding.runtime.subscribe(publish);
                 options.entityDragDropSubscription.retain(unsubscribe);

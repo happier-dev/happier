@@ -22,15 +22,16 @@ import type {
  */
 const CONTAINER_NEST_BAND_RATIO = 0.5;
 
+const noneVisual: TreeInstructionVisual = Object.freeze({ kind: 'none' as const });
 const idleResult: TreeDropResult = Object.freeze({
     instruction: Object.freeze({ kind: 'idle' as const }),
-    visual: Object.freeze({ kind: 'none' as const }),
+    visual: noneVisual,
 });
 
 function blocked(reason: BlockedReason, hintTargetId?: string): TreeDropResult {
     return {
         instruction: hintTargetId ? { kind: 'blocked', reason, hintTargetId } : { kind: 'blocked', reason },
-        visual: { kind: 'none' },
+        visual: noneVisual,
     };
 }
 
@@ -42,17 +43,31 @@ function hitTestDropZoneAtPointer(
     dropZones: ReadonlyArray<TreeContainerDropZone>,
     pointer: NonNullable<ResolveTreeInstructionParams['pointer']>,
 ): TreeContainerDropZone | null {
-    const matches = dropZones.filter((zone) => containsPointer(zone.bounds, pointer));
-    matches.sort((left, right) => {
-        const rightPriority = right.role === 'sibling-before' || right.role === 'sibling-after' ? 1 : 0;
-        const leftPriority = left.role === 'sibling-before' || left.role === 'sibling-after' ? 1 : 0;
-        if (rightPriority !== leftPriority) return rightPriority - leftPriority;
-        if (right.depth !== left.depth) return right.depth - left.depth;
-        const leftArea = left.bounds.width * left.bounds.height;
-        const rightArea = right.bounds.width * right.bounds.height;
-        return leftArea - rightArea;
-    });
-    return matches[0] ?? null;
+    let best: TreeContainerDropZone | null = null;
+    let bestPriority = -1;
+    let bestDepth = -Infinity;
+    let bestArea = Infinity;
+    for (let i = 0; i < dropZones.length; i++) {
+        const zone = dropZones[i]!;
+        if (!containsPointer(zone.bounds, pointer)) continue;
+        const priority = zone.role === 'sibling-before' || zone.role === 'sibling-after' ? 1 : 0;
+        const depth = zone.depth;
+        const area = zone.bounds.width * zone.bounds.height;
+        if (
+            best === null
+            || priority > bestPriority
+            || (priority === bestPriority && (
+                depth > bestDepth
+                || (depth === bestDepth && area < bestArea)
+            ))
+        ) {
+            best = zone;
+            bestPriority = priority;
+            bestDepth = depth;
+            bestArea = area;
+        }
+    }
+    return best;
 }
 
 function resolveRowInstruction(params: ResolveTreeInstructionParams, target: TreeRow): TreeDropResult {
@@ -92,7 +107,7 @@ function resolveRowInstruction(params: ResolveTreeInstructionParams, target: Tre
     }
 
     if (!canHaveChildren) return blocked('leaf-cannot-be-parent', target.id);
-    const depth = computeNestInstructionDepth({ ...target, depth: target.depth + 1 });
+    const depth = Math.max(0, target.depth + 1);
     if (!adoptsLeaf) {
         if (typeof params.rules.maxDepth === 'number' && depth > params.rules.maxDepth) {
             return blocked('max-depth-exceeded', target.id);

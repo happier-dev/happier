@@ -24,6 +24,8 @@ export function createEntityDragDropRuntime(options: Readonly<{
     const targets = new Map<string, EntityDropTarget>();
     const listeners = new Set<() => void>();
     const pointerListeners = new Set<() => void>();
+    let listenersSnapshot: (() => void)[] | null = null;
+    let pointerListenersSnapshot: (() => void)[] | null = null;
     let snapshot = IDLE;
     let pointer: WindowPointer | null = null;
     type Carry = {
@@ -44,22 +46,35 @@ export function createEntityDragDropRuntime(options: Readonly<{
     const captureSourceFeedback = (source: EntityDragSource, describe = true) => {
         const bounds = source.getBounds?.() ?? null;
         const retained = !describe && sourceFeedback?.sourceId === source.id;
+        const validBounds = bounds && isFiniteRect(bounds) && bounds.width > 0 && bounds.height > 0 ? bounds : null;
+        if (retained) {
+            const prev = sourceFeedback!.bounds;
+            if (!validBounds || (prev && prev.x === validBounds.x && prev.y === validBounds.y
+                && prev.width === validBounds.width && prev.height === validBounds.height)) {
+                return;
+            }
+        }
         sourceFeedback = {
             sourceId: source.id,
             description: retained ? sourceFeedback!.description : source.describe?.() ?? null,
-            bounds: bounds && isFiniteRect(bounds) && bounds.width > 0 && bounds.height > 0
-                ? { ...bounds } : sourceFeedback?.sourceId === source.id ? sourceFeedback.bounds : null,
+            bounds: validBounds ? { ...validBounds } : sourceFeedback?.sourceId === source.id ? sourceFeedback.bounds : null,
         };
     };
     const isRefusedPointerFeedback = () => snapshot.phase === 'settled' && snapshot.outcome?.status === 'refused' && pointer !== null;
 
     const reason = (code: string) => ({ code, message: options.describeReason?.(code) ?? code });
     const refused = (code: string): EntityDropAdmissionV1 => ({ status: 'refused', reason: reason(code) });
-    const notify = () => { for (const listener of [...listeners]) listener(); };
+    const notify = () => {
+        if (listeners.size === 0) return;
+        const snapshotList = listenersSnapshot ?? (listenersSnapshot = Array.from(listeners));
+        for (let i = 0; i < snapshotList.length; i++) snapshotList[i]!();
+    };
     const setPointer = (next: WindowPointer | null) => {
         if (pointer?.x === next?.x && pointer?.y === next?.y) return;
         pointer = next;
-        for (const listener of [...pointerListeners]) listener();
+        if (pointerListeners.size === 0) return;
+        const snapshotList = pointerListenersSnapshot ?? (pointerListenersSnapshot = Array.from(pointerListeners));
+        for (let i = 0; i < snapshotList.length; i++) snapshotList[i]!();
     };
     const publish = (next: EntityDragDropSnapshot) => {
         // Only semantic feedback changes wake rows/targets. Geometry/pointer frames have a separate channel.
@@ -102,7 +117,8 @@ export function createEntityDragDropRuntime(options: Readonly<{
         try {
             // `active.item` already passed `EntityDragItemV1Schema.safeParse` and scope verification at `start()`.
             // If `getItem()` still matches `active.item` structurally, no per-frame Zod re-parse is needed.
-            return sameStrictJsonValue(active.source.getItem(), active.item);
+            const currentItem = active.source.getItem();
+            return currentItem === active.item || sameStrictJsonValue(currentItem, active.item);
         } catch { return false; }
     };
     const targetCurrent = (target: EntityDropTarget) => {
@@ -126,9 +142,13 @@ export function createEntityDragDropRuntime(options: Readonly<{
         } catch { return refused('admission-unavailable'); }
     };
     const depth = (target: EntityDropTarget) => {
-        const seen = new Set<string>([target.id]);
         let parentId = target.parentId;
-        let value = 0;
+        if (!parentId || parentId === target.id) return 0;
+        const nextParentId = targets.get(parentId)?.parentId;
+        if (!nextParentId || nextParentId === target.id || nextParentId === parentId) return 1;
+        const seen = new Set<string>([target.id, parentId]);
+        let value = 1;
+        parentId = nextParentId;
         while (parentId && !seen.has(parentId)) {
             seen.add(parentId);
             value += 1;
@@ -138,12 +158,13 @@ export function createEntityDragDropRuntime(options: Readonly<{
     };
     const hitTarget = (active: Carry) => {
         if (!pointer) return null;
+        const itemKind = entityDragKindV1(active.item);
         let selected: { target: EntityDropTarget; bounds: WindowBounds } | null = null;
         let selectedDepth = -1;
         let selectedArea = Infinity;
         let selectedCapturesKind = false;
         for (const target of targets.values()) {
-            if (!targetCurrent(target) || !accepts(target, active.item)) continue;
+            if (!targetCurrent(target) || !target.acceptedKinds.includes(itemKind)) continue;
             // A target whose geometry cannot be read is not under the pointer; it cannot wedge the carry.
             let inside = false;
             let bounds: WindowBounds | null = null;
@@ -157,7 +178,7 @@ export function createEntityDragDropRuntime(options: Readonly<{
             if (!inside || !bounds) continue;
             const targetDepth = depth(target);
             const area = bounds.width * bounds.height;
-            const capturesKind = target.captureKinds?.includes(entityDragKindV1(active.item)) === true;
+            const capturesKind = target.captureKinds?.includes(itemKind) === true;
             // A refused inner target still owns the event. Never fall through to a permissive parent.
             // A declared kind owner (Workflow Session binding) also owns a refusing release over
             // its composer. Keep pointer input/feedback intact rather than selecting a keyboard target.
@@ -339,7 +360,10 @@ export function createEntityDragDropRuntime(options: Readonly<{
         },
         describeSource: sourceId => {
             const source = sources.get(sourceId);
-            if (source) return readItem(source) ? source.describe?.() ?? null : null;
+            if (source) {
+                if (carry && carry.source === source && sourceCurrent(carry)) return source.describe?.() ?? null;
+                return readItem(source) ? source.describe?.() ?? null : null;
+            }
             return isRefusedPointerFeedback() && sourceFeedback?.sourceId === sourceId ? sourceFeedback.description : null;
         },
         getSourceBounds: sourceId => sourceFeedback?.sourceId === sourceId ? sourceFeedback.bounds : null,
@@ -388,8 +412,16 @@ export function createEntityDragDropRuntime(options: Readonly<{
             return active.release();
         },
         getSnapshot: () => snapshot,
-        subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+        subscribe: listener => {
+            listeners.add(listener);
+            listenersSnapshot = null;
+            return () => { if (listeners.delete(listener)) listenersSnapshot = null; };
+        },
         getPointer: () => pointer,
-        subscribePointer: listener => { pointerListeners.add(listener); return () => { pointerListeners.delete(listener); }; },
+        subscribePointer: listener => {
+            pointerListeners.add(listener);
+            pointerListenersSnapshot = null;
+            return () => { if (pointerListeners.delete(listener)) pointerListenersSnapshot = null; };
+        },
     };
 }

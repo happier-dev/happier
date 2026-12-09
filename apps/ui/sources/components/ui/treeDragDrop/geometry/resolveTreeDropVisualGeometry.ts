@@ -31,6 +31,28 @@ export type ResolveTreeDropVisualGeometryParams = Readonly<{
 
 const noneGeometry: TreeDropVisualGeometry = Object.freeze({ kind: 'none' as const });
 
+const rowsByIdCache = new WeakMap<ReadonlyArray<TreeContentRow>, ReadonlyMap<string, TreeContentRow>>();
+
+function findRowById(
+    rows: ReadonlyArray<TreeContentRow>,
+    targetId: string,
+): TreeContentRow | undefined {
+    if (rows.length >= 16 && Object.isFrozen(rows)) {
+        let index = rowsByIdCache.get(rows);
+        if (!index) {
+            const map = new Map<string, TreeContentRow>();
+            for (let i = 0; i < rows.length; i++) {
+                const candidate = rows[i]!;
+                if (!map.has(candidate.id)) map.set(candidate.id, candidate);
+            }
+            index = map;
+            rowsByIdCache.set(rows, index);
+        }
+        return index.get(targetId);
+    }
+    return rows.find((candidate) => candidate.id === targetId);
+}
+
 /**
  * Resolve the content bounds the visual `targetId` refers to. Row-hit visuals
  * intentionally prefer rows, while root drop-zone line visuals carry their
@@ -51,7 +73,7 @@ function findTargetContentBounds(
         if (dropZone) return dropZone.bounds;
     }
 
-    const row = rows.find((candidate) => candidate.id === targetId);
+    const row = findRowById(rows, targetId);
     if (row) return row.bounds;
     const dropZone = dropZones.find((candidate) => (
         candidate.containerId === targetId || candidate.targetId === targetId
@@ -61,14 +83,6 @@ function findTargetContentBounds(
 
 /**
  * Resolve numeric viewport-overlay geometry for the current drag visual.
- *
- * - `none`    -> `{ kind: 'none' }`.
- * - `line`    -> a thin rectangle centred on the target row/zone edge.
- * - `outline` -> a rectangle framing the whole target row/zone.
- *
- * If the visual references a target that is not currently registered (e.g. it
- * scrolled out of view before measuring), the result is `{ kind: 'none' }` so
- * the overlay simply hides rather than drawing stale geometry.
  */
 export function resolveTreeDropVisualGeometry(
     params: ResolveTreeDropVisualGeometryParams,

@@ -33,7 +33,23 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 /** Only this feedback leaf observes carry changes; typing and pointer frames stay separate. */
 const selectWorkspaceCatalog = (value: WorkspaceNavigationContextValue | null) => value?.catalog ?? null;
 
-export function ComposerEntityDropTarget(props: Readonly<{
+const COMPOSER_OUTLINE_STYLE = Object.freeze({ position: 'absolute' as const, top: 0, right: 0, bottom: 0, left: 0, pointerEvents: 'none' as const });
+
+const ComposerDropOutline = React.memo(function ComposerDropOutline(props: Readonly<{ targetId: string }>) {
+    const { theme } = useUnistyles();
+    const visual = React.useMemo(() => ({ kind: 'outline' as const, targetId: props.targetId }), [props.targetId]);
+    return (
+        <TreeDropOutline
+            visual={visual}
+            testID="composer-entity-drop-outline"
+            radius={theme.parts.composer.radius}
+            weight="container"
+            style={COMPOSER_OUTLINE_STYLE}
+        />
+    );
+});
+
+export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTarget(props: Readonly<{
     id: string;
     scope: EntityDragScopeV1;
     refValue: ComposerRefV1;
@@ -49,7 +65,6 @@ export function ComposerEntityDropTarget(props: Readonly<{
     kinds: readonly import('@/components/autocomplete/composerSuggestionKinds').ComposerSuggestionKindId[];
 }>): React.ReactElement | null {
     const runtime = useEntityDragDropRuntime();
-    const { theme } = useUnistyles();
     const catalog = useOptionalWorkspaceNavigation(selectWorkspaceCatalog);
     const executor = React.useMemo(() => createDefaultActionExecutor(), []);
     const platform = resolvePluginUiClientExecutablePlatform();
@@ -69,12 +84,17 @@ export function ComposerEntityDropTarget(props: Readonly<{
     const current = React.useRef(props);
     current.current = props;
     React.useEffect(() => {
+        if (!props.presented && !props.externalFilesActive) return;
         let frame: ReturnType<typeof requestAnimationFrame> | null = null;
         let pending: object | null = null;
         let caretActive = false;
-        const readPoint = () => {
+        let stopPointer: (() => void) | null = null;
+        const isAdmittedCarryTarget = () => {
             const snapshot = runtime.getSnapshot();
-            if (snapshot.phase === 'carrying' && snapshot.targetId === props.id && snapshot.admission?.status === 'allowed') return runtime.getPointer();
+            return snapshot.phase === 'carrying' && snapshot.targetId === props.id && snapshot.admission?.status === 'allowed';
+        };
+        const readPoint = () => {
+            if (isAdmittedCarryTarget()) return runtime.getPointer();
             if (!current.current.externalFilesActive || !current.current.editable || !current.current.presented) return null;
             const point = readExternalFileDragPointer();
             const bounds = current.current.bounds();
@@ -113,12 +133,26 @@ export function ComposerEntityDropTarget(props: Readonly<{
                 });
             });
         };
-        const dispose = [runtime.subscribe(update), runtime.subscribePointer(update), subscribeExternalFileDragPointer(update)];
-        update();
+        const syncPointerSubscription = () => {
+            const active = isAdmittedCarryTarget();
+            if (active && !stopPointer) {
+                stopPointer = runtime.subscribePointer(update);
+            } else if (!active && stopPointer) {
+                stopPointer();
+                stopPointer = null;
+            }
+            update();
+        };
+        const stopSemantic = runtime.subscribe(syncPointerSubscription);
+        const stopExternal = props.externalFilesActive ? subscribeExternalFileDragPointer(update) : null;
+        syncPointerSubscription();
         return () => {
             pending = null;
             if (frame !== null) cancelAnimationFrame(frame);
-            dispose.forEach(unsubscribe => unsubscribe());
+            stopSemantic();
+            stopPointer?.();
+            stopPointer = null;
+            stopExternal?.();
             if (caretActive) {
                 caretActive = false;
                 current.current.inputRef.current?.setDropCaret(null);
@@ -212,6 +246,5 @@ export function ComposerEntityDropTarget(props: Readonly<{
     const externalFilesLit = props.externalFilesActive === true && props.editable && props.presented;
     return (snapshot?.phase === 'carrying' && snapshot.admission?.status === 'allowed') || externalFilesLit
         // The outline takes the composer's own corner, so it lies exactly on the panel.
-        ? <TreeDropOutline visual={{ kind: 'outline', targetId: props.id }} testID="composer-entity-drop-outline" radius={theme.parts.composer.radius} weight="container"
-            style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, pointerEvents: 'none' }} /> : null;
-}
+        ? <ComposerDropOutline targetId={props.id} /> : null;
+});

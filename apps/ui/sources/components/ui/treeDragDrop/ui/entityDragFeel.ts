@@ -45,11 +45,21 @@ export function useEntityDragFeel(runtime: EntityDragDropRuntime): void {
                 else if (next.outcome?.status === 'refused' && !ENTITY_DROP_UNCHANGED_CODES.has(next.outcome.reason.code)) void hapticsError();
             }
         };
-        const unsubscribe = runtime.subscribe(onChange);
-        // The cursor follows the pointer channel too: a keyboard carry never shows `grabbing`.
-        const unsubscribePointer = Platform.OS === 'web'
-            ? runtime.subscribePointer(() => setGrabbing(runtime.getSnapshot().phase === 'carrying' && runtime.getPointer() !== null))
-            : () => {};
-        return () => { unsubscribe(); unsubscribePointer(); setGrabbing(false); };
+        let unsubscribePointer: (() => void) | null = null;
+        const syncPointerSubscription = (phase: EntityDragDropSnapshot['phase']) => {
+            if (Platform.OS !== 'web') return;
+            if (phase === 'carrying' && !unsubscribePointer) {
+                unsubscribePointer = runtime.subscribePointer(() => setGrabbing(runtime.getSnapshot().phase === 'carrying' && runtime.getPointer() !== null));
+            } else if (phase !== 'carrying' && unsubscribePointer) {
+                unsubscribePointer();
+                unsubscribePointer = null;
+            }
+        };
+        const unsubscribe = runtime.subscribe(() => {
+            onChange();
+            syncPointerSubscription(runtime.getSnapshot().phase);
+        });
+        syncPointerSubscription(previous.phase);
+        return () => { unsubscribe(); unsubscribePointer?.(); unsubscribePointer = null; setGrabbing(false); };
     }, [runtime]);
 }

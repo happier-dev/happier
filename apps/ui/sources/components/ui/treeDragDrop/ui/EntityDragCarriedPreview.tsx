@@ -45,15 +45,13 @@ const TOUCH_CARD_INSET_PX = 14;
 
 function CarriedCardContent(props: EntityDragCarriedPreviewProps & Readonly<{ side: 'right' | 'left' }>): React.ReactElement | null {
     const snapshot = useEntityDragDropSnapshot(props.runtime);
-    const outcome = useEntityDropOutcome(snapshot, snapshot.sourceId ? props.runtime.describeSource(snapshot.sourceId)?.title ?? null : null);
+    const description = snapshot.sourceId ? props.runtime.describeSource(snapshot.sourceId) : null;
+    const outcome = useEntityDropOutcome(snapshot, description?.title ?? null);
     const returning = snapshot.phase === 'settled' && snapshot.outcome?.status === 'refused';
     // Once released, the source row shows where it landed and that its write is on the way: the floating card
     // is dropped. A pending drop the Home cannot be reached for keeps its quiet words, which the row does not carry.
     const waiting = snapshot.phase === 'pending' && outcome?.tone !== 'pending';
-    if ((snapshot.phase !== 'carrying' && !waiting && !returning) || !snapshot.sourceId) return null;
-    // Identity comes from the carried source itself, read when the verdict changes.
-    const description = props.runtime.describeSource(snapshot.sourceId);
-    if (!description) return null;
+    if ((snapshot.phase !== 'carrying' && !waiting && !returning) || !snapshot.sourceId || !description) return null;
     const identity: HappierReleasePreviewIdentity = description;
     return (
         <EntityReleasePreviewCard
@@ -68,6 +66,16 @@ function CarriedCardContent(props: EntityDragCarriedPreviewProps & Readonly<{ si
 }
 
 const MemoCarriedCardContent = React.memo(CarriedCardContent);
+
+function CarriedCardPointerGate(props: EntityDragCarriedPreviewProps): React.ReactElement | null {
+    const hasPointer = React.useSyncExternalStore(
+        props.runtime.subscribePointer,
+        () => props.runtime.getPointer() !== null,
+        () => false,
+    );
+    if (!hasPointer) return null;
+    return <CarriedCardPosition runtime={props.runtime} density={props.density} testID={props.testID} />;
+}
 
 function CarriedCardPosition(props: EntityDragCarriedPreviewProps): React.ReactElement | null {
     const { runtime } = props;
@@ -197,7 +205,10 @@ export function EntityDragCarriedPreview(props: EntityDragCarriedPreviewProps): 
         if (Platform.OS === 'web') return;
         return props.runtime.subscribePointer(() => { void props.runtime.refreshMeasurements(); });
     }, [props.runtime]);
-    const content = React.useMemo(() => <CarriedCardPosition {...props} />, [props]);
+    const content = React.useMemo(
+        () => <CarriedCardPointerGate runtime={props.runtime} density={props.density} testID={props.testID} />,
+        [props.runtime, props.density, props.testID],
+    );
     useNativeOverlayPortalNode({
         overlayPortal,
         portalId: PORTAL_ID,

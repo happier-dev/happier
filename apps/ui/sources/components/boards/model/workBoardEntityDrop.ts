@@ -65,15 +65,22 @@ export function resolveWorkBoardEntityDrop(input: Readonly<{
     if (!input.canvasAvailable || context.board.mode !== 'canvas') return refused('board-canvas-unavailable', t('entityDragDrop.reasons.generic'));
     const key = workBoardCanvasKey(item, context.board);
     if (!key) return refused('board-item-gone', t('entityDragDrop.reasons.gone'));
-    if (!readWorkBoardCanvasKeys(context).includes(key)) return refused('board-item-gone', t('entityDragDrop.reasons.gone'));
+    const keys = readWorkBoardCanvasKeys(context);
+    if (!keys.includes(key)) return refused('board-item-gone', t('entityDragDrop.reasons.gone'));
     const point = WorkBoardPositionV1Schema.safeParse(input.destination);
     if (!point.success) return refused('board-position-unavailable', t('entityDragDrop.keyboard.choose'));
-    const keys = readWorkBoardCanvasKeys(context);
     const measuredMember = context.measuredPositions?.get(key);
-    const occupied = keys.flatMap(memberKey => {
-        const measured = context.measuredPositions?.get(memberKey);
-        return measured ? [{ key: memberKey, ...measured, ...(context.board.positionsByItemRef[memberKey] ?? {}) }] : [];
-    });
+    const occupied: Array<BoardCanvasRect & Readonly<{ key: string }>> = [];
+    const measuredPositions = context.measuredPositions;
+    if (measuredPositions) {
+        for (let i = 0; i < keys.length; i++) {
+            const memberKey = keys[i]!;
+            const measured = measuredPositions.get(memberKey);
+            if (!measured) continue;
+            const saved = context.board.positionsByItemRef[memberKey];
+            occupied.push(saved ? { key: memberKey, ...measured, x: saved.x, y: saved.y } : { key: memberKey, ...measured });
+        }
+    }
     const destination = resolveBoardCardDrop({ origin: point.data, translation: { x: 0, y: 0 }, snap: input.snap === true,
         footprint: measuredMember ? { key, width: measuredMember.width, height: measuredMember.height } : undefined, occupied });
     const current = context.board.positionsByItemRef[key] ?? context.measuredPositions?.get(key);

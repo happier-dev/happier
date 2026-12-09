@@ -7,13 +7,22 @@ export function installEntityDragCancellation(runtime: EntityDragDropRuntime, ev
     // across pending/settled/cancelled feedback until the browser's release click or a new
     // deliberate pointer-down. Keyboard activation and subsequent presses stay independent.
     let suppressPointerActivation = false;
+    let stopPointer: (() => void) | null = null;
     const observePointerCarry = () => {
-        if (runtime.getSnapshot().phase === 'carrying' && runtime.getPointer() !== null) {
+        const carrying = runtime.getSnapshot().phase === 'carrying';
+        if (carrying && runtime.getPointer() !== null) {
             suppressPointerActivation = true;
         }
+        if (carrying && !stopPointer) {
+            stopPointer = runtime.subscribePointer(observePointerCarry);
+        } else if (!carrying && stopPointer) {
+            stopPointer?.();
+        stopPointer = null;
+            stopPointer = null;
+        }
     };
-    const stopPointer = runtime.subscribePointer(observePointerCarry);
     const stopCarry = runtime.subscribe(observePointerCarry);
+    observePointerCarry();
     // A refused release returns the carried card to its source; the next press ends that return even if
     // its animation never reports completion (a stalled frame loop must not pin the card).
     const returning = () => {
@@ -79,7 +88,8 @@ export function installEntityDragCancellation(runtime: EntityDragDropRuntime, ev
     events.addEventListener('dragend', finishDrag, true);
     events.addEventListener('pointerleave', leave);
     return () => {
-        stopPointer();
+        stopPointer?.();
+        stopPointer = null;
         stopCarry();
         stopEscape();
         releaseEscape?.();
