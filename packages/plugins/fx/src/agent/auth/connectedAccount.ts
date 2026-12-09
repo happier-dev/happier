@@ -4,6 +4,7 @@ import { isRecord, PluginError } from '@happier-dev/plugin-sdk';
 import { CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV, type RequestAuthHeadersV1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { createConnectedAccountRequestAuthClient } from '@happier-dev/plugin-sdk/connected-accounts/request-auth';
 import { writeAtomicJsonFile } from '@happier-dev/plugin-sdk/fs';
+import { assertAgentLaunchModelSourceSelection, requireAgentLaunchModelId } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentLaunchEnvironment, AgentConnectedAccountNativeAuthCodecV1, AgentConnectedAccountStateSharingDescriptorV1, AgentConnectedAccountResumeReachabilityInputV1, AgentConnectedAccountRuntimeAuthAdapterV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { FX_CURRENT_SESSION_NAMESPACE, FX_CURRENT_TRANSCRIPT, FX_LEGACY_METADATA, FX_LEGACY_TRANSCRIPT,
   FX_SESSION_ROOT, isFxSessionId } from '../externalSessions/layout.js';
@@ -107,14 +108,11 @@ export async function prepareFxConnectedAccount(environment?: AgentLaunchEnviron
   const capabilityFile = environment.values[CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV];
   const selectedKeys = FX_NATIVE_KEY_PURPOSES.filter(row => Object.hasOwn(environment.values, row.environmentKey));
   if (!capabilityFile && !selectedKeys.length) return environment;
-  if (selectedKeys.length > 1 || (selectedKeys.length && capabilityFile)) throw new PluginError({ code: 'fx_connected_account_service_mismatch', message: 'Choose one Connected Account for FX.' });
+  assertAgentLaunchModelSourceSelection({ modelAccountCount: selectedKeys.length, hasOtherModelSource: Boolean(capabilityFile),
+    conflict: { code: 'fx_connected_account_service_mismatch', message: 'Choose one Connected Account for FX.' } });
   // FX's Codex provider has no compiled default (selectProviderModel). Use the
   // host-resolved model, including finite-run inheritance, rather than ambient FX_MODEL.
-  const selectedModel = modelId?.trim();
-  if (!selectedModel || selectedModel === 'default') throw new PluginError({ code: 'agent_startup_model_reconciliation_failed', retryable: false,
-    message: 'Choose a model for the FX Connected Account.',
-    details: { failureCause: { code: 'agent_startup_model_reconciliation_failed',
-      phase: 'client_start', failureReason: 'model_selection_required', retryable: false } } });
+  const selectedModel = requireAgentLaunchModelId(modelId, 'Choose a model for the FX Connected Account.');
   const home = environment.values.HOME;
   if (!home) throw new PluginError({ code: 'fx_connected_account_home_unavailable', message: 'FX requires its host-prepared native home.' });
   const nativeKey = selectedKeys[0];

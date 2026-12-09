@@ -1,4 +1,5 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { assertAgentLaunchModelSourceSelection, requireAgentLaunchModelId } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentConnectedAccountLaunchContributionV1, AgentLaunchEnvironment, AgentPreflightSessionControlsContributionV1, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   ANTHROPIC_CONNECTED_ACCOUNT_SERVICE,
@@ -31,9 +32,8 @@ export const CLAUDE_KIMI_ENVIRONMENT_USES = [KIMI_CODE_API_KEY_ENV, KIMI_CODE_AN
 const MODEL_SOURCE_PURPOSES = CLAUDE_MODEL_SOURCE_ACCOUNTS.map(({ purpose }) => purpose);
 function hasSelectedKey(purposes: readonly string[], providerBinding = false): boolean {
   if (!purposes.includes(CLAUDE_KIMI_PURPOSE)) return false;
-  if (providerBinding || MODEL_SOURCE_PURPOSES.filter(purpose => purposes.includes(purpose)).length > 1) {
-    throw new PluginError({ code: 'claude_connected_account_provider_conflict', message: 'Select one model source for Claude.' });
-  }
+  assertAgentLaunchModelSourceSelection({ modelAccountCount: MODEL_SOURCE_PURPOSES.filter(purpose => purposes.includes(purpose)).length,
+    hasOtherModelSource: providerBinding, conflict: { code: 'claude_connected_account_provider_conflict', message: 'Select one model source for Claude.' } });
   return true;
 }
 
@@ -51,24 +51,18 @@ function prepareEnvironment(environment: AgentLaunchEnvironment, model?: string)
     .filter(name => !(name in values)) };
 }
 
-function resolveSelectedAccountModel(value: string | null | undefined): string {
-  const model = value?.trim();
-  if (!model || model === 'default') throw new PluginError({ code: 'agent_startup_model_reconciliation_failed', retryable: false,
-    message: 'Choose a model for the selected Claude Connected Account.', details: { failureCause: {
-      code: 'agent_startup_model_reconciliation_failed', phase: 'client_start', failureReason: 'model_selection_required', retryable: false } } });
-  return model;
-}
+const MODEL_REQUIRED = 'Choose a model for the selected Claude Connected Account.';
 
 export function prepareClaudeConnectedAccountKeyRequest<T extends Pick<AgentSessionOpenRequest, 'launchEnvironment' | 'connectedAccounts' | 'configuration' | 'providerBinding'>>(request: T): T {
   if (!hasSelectedKey(request.connectedAccounts?.map(row => row.purpose) ?? [], Boolean(request.providerBinding))) return request;
-  const model = resolveSelectedAccountModel(request.configuration?.model.value);
+  const model = requireAgentLaunchModelId(request.configuration?.model.value, MODEL_REQUIRED);
   return { ...request, launchEnvironment: prepareEnvironment(request.launchEnvironment ?? { values: {}, unset: [] }, model) };
 }
 
 export const prepareClaudeConnectedAccountLaunchEnvironment: NonNullable<AgentConnectedAccountLaunchContributionV1['prepareEnvironment']> = input => {
   const purposes = input.purposes.filter(purpose => MODEL_SOURCE_PURPOSES.some(modelPurpose => modelPurpose === purpose));
   if (hasSelectedKey(purposes)) {
-    const model = resolveSelectedAccountModel(input.modelId);
+    const model = requireAgentLaunchModelId(input.modelId, MODEL_REQUIRED);
     return { purposes, launchEnvironment: prepareEnvironment(input.launchEnvironment, model), materialization: { v: 1, kind: 'spawnEnv' } };
   }
   return { purposes, launchEnvironment: input.launchEnvironment, ...(purposes.length ? { materialization: { v: 1 as const, kind: 'spawnEnv' as const } } : {}) };

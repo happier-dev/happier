@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { assertAgentLaunchModelSourceSelection, requireAgentLaunchModelId } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentLaunchEnvironment } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   ANTHROPIC_CONNECTED_ACCOUNT_SERVICE,
@@ -35,8 +36,8 @@ export const KILO_KEY_ENVIRONMENT_USES = KILO_KEY_ACCOUNTS.flatMap(row => [row.k
 
 export function selectKiloConnectedAccountKey(purposes: readonly string[], hasOtherSource: boolean) {
   const selected = KILO_KEY_ACCOUNTS.filter(row => purposes.includes(row.purpose));
-  if (selected.length && (selected.length > 1 || hasOtherSource)) throw new PluginError({
-    code: 'plugin_kilo_subscription_provider_conflict', message: 'Select one model source for Kilo.' });
+  assertAgentLaunchModelSourceSelection({ modelAccountCount: selected.length, hasOtherModelSource: hasOtherSource,
+    conflict: { code: 'plugin_kilo_subscription_provider_conflict', message: 'Select one model source for Kilo.' } });
   return selected[0];
 }
 
@@ -58,9 +59,5 @@ export function prepareKiloConnectedAccountKey(environment: AgentLaunchEnvironme
 }
 
 export function requireKiloConnectedAccountModel(modelId: string | null | undefined): string {
-  const model = modelId?.trim();
-  if (!model || model === 'default') throw new PluginError({ code: 'agent_startup_model_reconciliation_failed', retryable: false,
-    message: 'Choose a model for the Kilo Connected Account.', details: { failureCause: {
-      code: 'agent_startup_model_reconciliation_failed', phase: 'client_start', failureReason: 'model_selection_required', retryable: false } } });
-  return model;
+  return requireAgentLaunchModelId(modelId, 'Choose a model for the Kilo Connected Account.');
 }

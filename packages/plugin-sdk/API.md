@@ -1515,6 +1515,7 @@
 | `./agents/runtime` | `UsagePromptCache` | type | any |
 | `./agents/runtime` | `VendorPluginCatalogItemV1` | type | daemon |
 | `./agents/runtime` | `VendorPluginCatalogV1` | type | daemon |
+| `./agents/runtime` | `assertAgentLaunchModelSourceSelection` | value | any |
 | `./agents/runtime` | `assertAgentSessionRealtimeRuntime` | value | any |
 | `./agents/runtime` | `buildAgentAccountUsageRecordId` | value | any |
 | `./agents/runtime` | `buildAgentProviderLimitDiagnostic` | value | any |
@@ -1555,6 +1556,7 @@
 | `./agents/runtime` | `readDistinctNativeForkChildSessionId` | value | daemon |
 | `./agents/runtime` | `readNonBlankOpaqueIdentifier` | value | daemon |
 | `./agents/runtime` | `requireAcpExecutionRunConversation` | value | any |
+| `./agents/runtime` | `requireAgentLaunchModelId` | value | any |
 | `./agents/runtime` | `resolveAcpToolPermissionPolicy` | value | daemon |
 | `./agents/runtime` | `resolveOpenCodeStylePermissions` | value | any |
 | `./agents/runtime` | `resolvePromptCacheLastUseAtMs` | value | any |

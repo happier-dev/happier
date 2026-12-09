@@ -116,6 +116,7 @@ export type { AgentExecutionRunStopResult } from '../../agentRuntime/projections
 export type { AgentFeatureDecisionService } from '../../agentRuntime/projections.js';
 export type { AgentLaunchEnvironment } from '../../agentRuntime/projections.js';
 export type { AgentPermissionIntent } from '../../agentRuntime/projections.js';
+export { assertAgentLaunchModelSourceSelection, requireAgentLaunchModelId } from '../../agentRuntime/providerBinding.js';
 export type { AgentProviderBindingAdapter } from '../../agentRuntime/projections.js';
 export type { AgentProviderBindingCredential } from '../../agentRuntime/projections.js';
 export type { AgentProviderBindingEnvironmentEntry } from '../../agentRuntime/projections.js';

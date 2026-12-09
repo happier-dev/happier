@@ -1,4 +1,5 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { requireAgentLaunchModelId } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createSecureTempDirectorySync, writeSecureTempTextFileSync } from '@happier-dev/plugin-sdk/fs';
 import type { ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { AgentAcpModelControls, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -21,13 +22,6 @@ export const CODEBUDDY_KEY_ACCOUNTS = [
 
 function refuse(code: string, message: string): never {
   throw new PluginError({ code, message });
-}
-
-function modelSelectionRequired(): never {
-  throw new PluginError({ code: 'agent_startup_model_reconciliation_failed', retryable: false,
-    message: 'Select an explicit model before starting CodeBuddy with a connected account.',
-    details: { failureCause: { code: 'agent_startup_model_reconciliation_failed',
-      phase: 'client_start', failureReason: 'model_selection_required', retryable: false } } });
 }
 
 export function buildCodeBuddyNativeConfiguration(input: Readonly<{
@@ -93,10 +87,7 @@ export async function prepareCodeBuddyConnectedAccount(
   if (!selectedKey) return null;
   if (selectedKeys.length > 1) refuse('codebuddy_connected_account_conflict', 'Select one connected model account for CodeBuddy.');
   if (request.providerBinding) refuse('codebuddy_subscription_provider_conflict', 'Select either a connected model account or a Provider connection for CodeBuddy.');
-  const modelId = request.modelId?.trim();
-  if (!modelId || modelId === 'default') {
-    modelSelectionRequired();
-  }
+  const modelId = requireAgentLaunchModelId(request.modelId, 'Select an explicit model before starting CodeBuddy with a connected account.');
   const { row } = selectedKey;
   const materialized = await accounts.materialize(row.purpose, { kind: 'environment',
     keys: [row.key, ...(row.baseKey ? [row.baseKey] : [])] }, { signal: context.signal, expectedAccount: selectedKey.binding.account });

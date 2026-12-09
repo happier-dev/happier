@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { assertAgentLaunchModelSourceSelection, requireAgentLaunchModelId } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createSecureTempDirectorySync, writeAtomicTextFile } from '@happier-dev/plugin-sdk/fs';
 import type {
   AgentAcpModelControls,
@@ -72,17 +73,13 @@ export async function prepareCopilotConnectedAccount<T extends CopilotAccountReq
   const selected = selections.filter(selection => selection !== null);
   const github = selected.find(({ declaration }) => declaration.purpose === COPILOT_GITHUB_PURPOSE_ID);
   const modelSources = selected.filter(({ declaration }) => declaration.purpose !== COPILOT_GITHUB_PURPOSE_ID);
-  const modelSource = modelSources[0];
-  if (modelSources.length > 1 || (modelSource && request.providerBinding)) throw new PluginError({
-    code: 'copilot_account_provider_conflict',
-    message: 'Choose one model source for Copilot.',
+  assertAgentLaunchModelSourceSelection({ modelAccountCount: modelSources.length, hasOtherModelSource: Boolean(request.providerBinding),
+    conflict: { code: 'copilot_account_provider_conflict', message: 'Choose one model source for Copilot.' },
   });
-  if (modelSource && (!modelId?.trim() || modelId.trim() === 'default')) throw new PluginError({
-    code: 'agent_startup_model_reconciliation_failed', retryable: false,
-    message: 'Choose a model for the Copilot Connected Account.',
-    details: { failureCause: { code: 'agent_startup_model_reconciliation_failed',
-      phase: 'client_start', failureReason: 'model_selection_required', retryable: false } },
-  });
+  const selectedModelAccount = modelSources[0];
+  const modelSource = selectedModelAccount && { ...selectedModelAccount,
+    modelId: requireAgentLaunchModelId(modelId, 'Choose a model for the Copilot Connected Account.'),
+  };
 
   const githubEnvironment: Record<string, string> = {};
   if (github) {
@@ -109,9 +106,7 @@ export async function prepareCopilotConnectedAccount<T extends CopilotAccountReq
   if (!modelSource) {
     return { request: github ? withAccountEnvironment(request, githubEnvironment) : request, dispose() {} };
   }
-  const { declaration, account } = modelSource;
-  // Validated before acquiring either account's credential.
-  const selectedModelId = modelId!;
+  const { declaration, account, modelId: selectedModelId } = modelSource;
   const nativeKey = COPILOT_NATIVE_KEY_PURPOSES.find(row => row.purpose === declaration.purpose);
   if (nativeKey) {
     const baseKey = 'baseUrlEnvironmentKey' in nativeKey ? nativeKey.baseUrlEnvironmentKey : undefined;

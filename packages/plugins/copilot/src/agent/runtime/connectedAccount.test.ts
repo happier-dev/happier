@@ -60,7 +60,7 @@ describe('Copilot ChatGPT static native launch', () => {
     const input = { environment: { COPILOT_MODEL: 'ambient', COPILOT_GITHUB_TOKEN: 'ambient' }, connectedAccounts: {
       ...connectedAccounts, watch: () => ({ dispose() {} }),
     }, signal, modelId: configuration.model.value };
-    const prepared = await prepare(input);
+    const prepared = await prepare({ ...input, modelId: `  ${input.modelId}  ` });
     try {
       expect(prepared.environment.COPILOT_MODEL).toBe('happier-chatgpt/subscription-only-model');
       expect(prepared.environment.COPILOT_GITHUB_TOKEN).toBeUndefined();

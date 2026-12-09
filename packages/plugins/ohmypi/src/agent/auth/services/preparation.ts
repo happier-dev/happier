@@ -1,4 +1,4 @@
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { requireAgentLaunchModelId } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   AgentExecutionRunOpenRequest,
   AgentExecutionRunRuntime,
@@ -116,14 +116,9 @@ export async function prepareOhMyPiQualifiedAccounts<Request extends OhMyPiAccou
       }
     }
 
-    const selectedModel = request.configuration?.model.value?.trim();
     // A retained native default does not establish this selected account's model.
-    if (bound.length > 0 && request.kind === 'create' && !request.providerBinding?.model
-      && (!selectedModel || selectedModel === 'default')) {
-      throw new PluginError({ code: 'agent_startup_model_reconciliation_failed', retryable: false,
-        message: 'Choose an explicit model for the selected Oh My Pi Connected Account.',
-        details: { failureCause: { code: 'agent_startup_model_reconciliation_failed',
-          phase: 'client_start', failureReason: 'model_selection_required', retryable: false } } });
+    if (bound.length > 0 && request.kind === 'create' && !request.providerBinding?.model) {
+      requireAgentLaunchModelId(request.configuration?.model.value, 'Choose an explicit model for the selected Oh My Pi Connected Account.');
     }
 
     const materializedEnvironment = await Promise.all(bound.map(async ({ declaration, binding }) => {

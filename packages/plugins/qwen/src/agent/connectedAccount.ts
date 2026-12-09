@@ -1,4 +1,5 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { assertAgentLaunchModelSourceSelection, requireAgentLaunchModelId } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createSecureTempDirectorySync, writeSecureTempTextFileSync } from '@happier-dev/plugin-sdk/fs';
 import type { ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { AgentAcpModelControls, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -32,13 +33,9 @@ export async function prepareQwenConnectedAccount(
     if (binding) selections.push({ source, binding });
   }
   if (selections.length === 0) return null;
-  if (selections.length > 1 || request.providerBinding) throw new PluginError({ code: 'qwen_connected_account_conflict',
-    message: 'Select one connected model account or Provider for Qwen Code.' });
-  const modelId = request.modelId?.trim();
-  if (!modelId || modelId === 'default') throw new PluginError({ code: 'agent_startup_model_reconciliation_failed', retryable: false,
-    message: 'Select an explicit model before starting Qwen Code with a connected account.',
-    details: { failureCause: { code: 'agent_startup_model_reconciliation_failed', phase: 'client_start',
-      failureReason: 'model_selection_required', retryable: false } } });
+  assertAgentLaunchModelSourceSelection({ modelAccountCount: selections.length, hasOtherModelSource: Boolean(request.providerBinding),
+    conflict: { code: 'qwen_connected_account_conflict', message: 'Select one connected model account or Provider for Qwen Code.' } });
+  const modelId = requireAgentLaunchModelId(request.modelId, 'Select an explicit model before starting Qwen Code with a connected account.');
   const { source, binding } = selections[0]!;
   const materialized = await accounts.materialize(source.purpose, { kind: 'environment',
     keys: source.protocol === 'gemini' ? [GEMINI_API_KEY_ENV, 'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION'] : [source.key],

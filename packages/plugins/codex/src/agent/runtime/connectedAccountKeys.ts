@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { assertAgentLaunchModelSourceSelection, requireAgentLaunchModelId } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentConnectedAccountLaunchContributionV1, AgentLaunchEnvironment, AgentPreflightSessionControlsContributionV1, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   KIMI_CONNECTED_ACCOUNT_SERVICE,
@@ -31,9 +32,10 @@ export const CODEX_KEY_ENVIRONMENT_USES = CODEX_KEY_ACCOUNTS.flatMap(row => [row
 const MODEL_SOURCE_PURPOSES = CODEX_MODEL_SOURCE_ACCOUNTS.map(row => row.purpose);
 function selectedKey(purposes: readonly string[], hasProvider = false) {
   const rows = CODEX_KEY_ACCOUNTS.filter(row => purposes.includes(row.purpose));
-  if (rows.length && (hasProvider || MODEL_SOURCE_PURPOSES.filter(purpose => purposes.includes(purpose)).length > 1)) {
-    throw new PluginError({ code: 'codex_connected_account_provider_conflict', message: 'Select one model source for Codex.' });
-  }
+  if (rows.length) assertAgentLaunchModelSourceSelection({
+    modelAccountCount: MODEL_SOURCE_PURPOSES.filter(purpose => purposes.includes(purpose)).length, hasOtherModelSource: hasProvider,
+    conflict: { code: 'codex_connected_account_provider_conflict', message: 'Select one model source for Codex.' },
+  });
   return rows[0];
 }
 
@@ -52,18 +54,12 @@ function prepareEnvironment(environment: AgentLaunchEnvironment, row: typeof COD
   return { config, launchEnvironment: { values, unset: [...new Set([...environment.unset, ...CODEX_PROVIDER_OWNED_ENV_KEYS, row.key, ...(row.base ? [row.base] : [])])].filter(name => !(name in values)) } };
 }
 
-function resolveSelectedAccountModel(value: string | null | undefined): string {
-  const model = value?.trim();
-  if (!model || model === 'default') throw new PluginError({ code: 'agent_startup_model_reconciliation_failed', retryable: false,
-    message: 'Choose a model for the selected Codex Connected Account.', details: { failureCause: {
-      code: 'agent_startup_model_reconciliation_failed', phase: 'client_start', failureReason: 'model_selection_required', retryable: false } } });
-  return model;
-}
+const MODEL_REQUIRED = 'Choose a model for the selected Codex Connected Account.';
 
 export function prepareCodexConnectedAccountKeyRequest<T extends Pick<AgentSessionOpenRequest, 'launchEnvironment' | 'connectedAccounts' | 'configuration' | 'providerBinding'>>(request: T): T {
   const row = selectedKey(request.connectedAccounts?.map(selection => selection.purpose) ?? [], Boolean(request.providerBinding));
   if (!row) return request;
-  resolveSelectedAccountModel(request.configuration?.model.value);
+  requireAgentLaunchModelId(request.configuration?.model.value, MODEL_REQUIRED);
   return { ...request, launchEnvironment: prepareEnvironment(request.launchEnvironment ?? { values: {}, unset: [] }, row).launchEnvironment };
 }
 
@@ -71,7 +67,7 @@ export const prepareCodexConnectedAccountLaunchEnvironment: NonNullable<AgentCon
   const purposes = input.purposes.filter(purpose => MODEL_SOURCE_PURPOSES.includes(purpose));
   const row = selectedKey(purposes);
   if (row) {
-    resolveSelectedAccountModel(input.modelId);
+    requireAgentLaunchModelId(input.modelId, MODEL_REQUIRED);
     const { launchEnvironment, config } = prepareEnvironment(input.launchEnvironment, row);
     return { purposes, launchEnvironment, materialization: { v: 1, kind: 'engineConfig', engineConfig: config } };
   }

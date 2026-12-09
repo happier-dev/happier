@@ -6,6 +6,31 @@ import type {
 } from '@happier-dev/protocol';
 
 import type { JsonValue } from '../identity.js';
+import { PluginError } from '../errors.js';
+
+/** An isolated model-account launch must use one model source. Tool accounts are separate. */
+export function assertAgentLaunchModelSourceSelection(input: Readonly<{
+    modelAccountCount: number;
+    hasOtherModelSource: boolean;
+    conflict: Readonly<{ code: string; message: string }>;
+}>): void {
+    if (input.modelAccountCount > 1 || (input.modelAccountCount > 0 && input.hasOtherModelSource)) {
+        throw new PluginError(input.conflict);
+    }
+}
+
+/** An account without a verified default needs an explicit model before native launch. */
+export function requireAgentLaunchModelId(value: string | null | undefined, message: string): string {
+    const modelId = value?.trim();
+    if (!modelId || modelId === 'default') {
+        throw new PluginError({
+            code: 'agent_startup_model_reconciliation_failed', message, retryable: false,
+            details: { failureCause: { code: 'agent_startup_model_reconciliation_failed',
+                phase: 'client_start', failureReason: 'model_selection_required', retryable: false } },
+        });
+    }
+    return modelId;
+}
 
 export type AgentProviderBindingModel = ProviderModelDescriptorV1;
 
