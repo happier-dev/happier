@@ -4,13 +4,19 @@ import { captureUsageViewPng, deliverUsageImageFileResult } from './usageImageFi
 const boundary = vi.hoisted(() => ({ OS: 'web', dataUri: 'data:image/png;base64,iVBORw==', capture: vi.fn(), download: vi.fn() }));
 vi.mock('react-native', async () => ({ ...(await (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock()), Platform: boundary }));
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
-vi.mock('react-native-view-shot/src/RNViewShot.web', () => ({ default: { captureRef: async () => { await boundary.capture(); return boundary.dataUri; } } }));
 const fs = await vi.hoisted(async () => (await import('@/dev/testkit/mocks/expoFileSystem')).createExpoFileSystemFileMock());
 vi.mock('expo-file-system', () => fs.module);
-vi.mock('react-native-view-shot', () => ({ captureRef: async () => { await boundary.capture(); return 'file:///tmp/capture.png'; }, releaseCapture: (uri: string) => { fs.files.delete(uri); } }));
+vi.mock('react-native-view-shot', () => ({ captureRef: async () => {
+    await boundary.capture();
+    return boundary.OS === 'web' ? boundary.dataUri : 'file:///tmp/capture.png';
+}, releaseCapture: (uri: string) => { fs.files.delete(uri); } }));
 afterEach(() => { boundary.OS = 'web'; boundary.dataUri = 'data:image/png;base64,iVBORw=='; boundary.capture.mockReset(); fs.files.clear(); vi.unstubAllGlobals(); });
 
 describe('usage PNG production and local delivery boundaries', () => {
+    it('returns browser PNG bytes without creating a native temporary file', async () => {
+        expect(await captureUsageViewPng({})).toBe('iVBORw==');
+        expect(fs.files.size).toBe(0);
+    });
     it('reports a browser share cancellation without falling back to a download', async () => {
         const share = vi.fn(async () => { throw new DOMException('Dismissed', 'AbortError'); });
         vi.stubGlobal('navigator', { canShare: () => true, share });

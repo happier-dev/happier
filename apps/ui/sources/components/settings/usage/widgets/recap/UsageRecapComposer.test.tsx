@@ -29,7 +29,7 @@ import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentU
 // The platform clipboard and the router are the effect boundaries; Action admission stays real.
 const clipboard = vi.hoisted(() => vi.fn<(text: string) => Promise<void>>());
 const captureImage = vi.hoisted(() => vi.fn<(target: { testID?: string }) => Promise<string>>());
-vi.mock('react-native-view-shot/src/RNViewShot.web', () => ({ default: { captureRef: captureImage } }));
+vi.mock('react-native-view-shot', () => ({ captureRef: captureImage }));
 beforeEach(() => { installBrowserClipboardBoundary(clipboard); });
 const routerPush = vi.hoisted(() => vi.fn());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPush } }).module);

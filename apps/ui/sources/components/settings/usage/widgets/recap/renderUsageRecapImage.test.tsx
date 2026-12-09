@@ -31,7 +31,11 @@ const capture = vi.hoisted(() => ({ run: vi.fn<() => Promise<void>>(), drawDot: 
 const files = await vi.hoisted(async () => (await import('@/dev/testkit/mocks/expoFileSystem')).createExpoFileSystemFileMock());
 vi.mock('expo-file-system', () => files.module);
 vi.mock('react-native-view-shot', () => ({
-  captureRef: async () => { await capture.run(); return 'file:///tmp/recap.png'; },
+  captureRef: async (node: { accessibilityLabel: string }) => {
+    if (platform.OS === 'web') capture.painted = node.accessibilityLabel;
+    await capture.run();
+    return platform.OS === 'web' ? 'data:image/png;base64,iVBORw==' : 'file:///tmp/recap.png';
+  },
   releaseCapture: () => files.files.delete('file:///tmp/recap.png'),
 }));
 vi.mock('@shopify/react-native-skia', async () => {
@@ -48,11 +52,6 @@ vi.mock('@shopify/react-native-skia', async () => {
     }) } },
   };
 });
-vi.mock('react-native-view-shot/src/RNViewShot.web', () => ({ default: { captureRef: async (node: { accessibilityLabel: string }) => {
-  capture.painted = node.accessibilityLabel;
-  await capture.run();
-  return 'data:image/png;base64,iVBORw==';
-} } }));
 afterEach(() => {
   standardCleanup(); capture.run.mockReset(); capture.drawDot.mockClear(); files.files.clear(); modal.module.Modal.hideAll(); platform.OS = 'web';
 });

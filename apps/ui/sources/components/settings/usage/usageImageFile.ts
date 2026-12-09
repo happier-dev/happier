@@ -50,9 +50,9 @@ function assertImageCurrent(authority: UsageImageAuthority): void {
 export async function captureUsageViewPng(node: unknown, authority: UsageImageAuthority = {}): Promise<string> {
     assertImageCurrent(authority);
     if (Platform.OS === 'web') {
-        const viewShotWeb = (await import('react-native-view-shot/src/RNViewShot.web')).default;
+        const { captureRef } = await import('react-native-view-shot');
         assertImageCurrent(authority);
-        const dataUri = await viewShotWeb.captureRef(node as Parameters<typeof viewShotWeb.captureRef>[0],
+        const dataUri = await captureRef(node as Parameters<typeof captureRef>[0],
             { format: 'png', quality: 1, result: 'data-uri' });
         assertImageCurrent(authority);
         const prefix = 'data:image/png;base64,';
