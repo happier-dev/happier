@@ -410,12 +410,54 @@ export async function executeClaimedRun(params: {
       return { custodySettled: isCurrent() };
     } catch (error) {
       // The canonical execution owner retains target outcomes and recovery.
-      // A failed dispatch leaves the incumbent lease available for reclaim.
+      // A failed dispatch leaves the incumbent lease available for reclaim,
+      // unless a deterministic JS executor defect prevents recovery on reclaim.
       if (isCurrent()) {
         logAutomationWarn('Automation Run execution failed before a proven terminal outcome', error, {
           runId: claimed.run.id,
           automationId: claimedAutomationId,
         });
+        const deterministicDefect = error instanceof TypeError
+          || error instanceof ReferenceError
+          || error instanceof SyntaxError
+          || error instanceof RangeError
+          || error instanceof URIError
+          || error instanceof EvalError;
+        if (deterministicDefect && !isDirectWorkflowRunClaim(claimed)) {
+          try {
+            const defectMessage = (error.message.trim().length > 0
+              ? `${error.name}: ${error.message.trim()}`
+              : error.name).slice(0, 500);
+            const currentness = await resolveMatchingAutomationCurrentness({
+              signal: executionController.signal,
+              expected: claimed.accountCurrentness,
+              resolveAutomationAccountEncryption: params.resolveAutomationAccountEncryption,
+            });
+            if (isCurrent()) {
+              await claimClient.failRun(currentness
+                ? createV3RunFailureSettlement({
+                  machineId,
+                  claimed,
+                  accountEncryption: currentness,
+                  errorCode: 'workflow_execution_failed',
+                  errorMessage: defectMessage,
+                })
+                : {
+                  protocol: 'v3',
+                  runId: claimed.run.id,
+                  machineId,
+                  attempt,
+                  accountCurrentness: claimed.accountCurrentness,
+                  errorCode: 'workflow_execution_failed',
+                  errorDetailEnvelope: null,
+                });
+              return { custodySettled: isCurrent() };
+            }
+          } catch {
+            // If the Run already initialized or storage refused settlement,
+            // fall through so lease recovery remains intact.
+          }
+        }
       }
       return { custodySettled: false };
     }

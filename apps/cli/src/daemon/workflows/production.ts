@@ -3199,7 +3199,20 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         }
         const publicationUnavailable = error instanceof WorkflowDiscussionPublicationUnavailable;
         const storageFailure = readWorkflowRunStorageFailure(error);
-        if (!publicationUnavailable && storageFailure === null) throw error;
+        const deterministicDefect = error instanceof TypeError
+          || error instanceof ReferenceError
+          || error instanceof SyntaxError
+          || error instanceof RangeError
+          || error instanceof URIError
+          || error instanceof EvalError;
+        if (!publicationUnavailable && storageFailure === null && !deterministicDefect) throw error;
+        if (deterministicDefect) {
+          logger.warnLocalFile('[WORKFLOW] Workflow coordinator failed with a deterministic executor defect; settling Run as failed', {
+            runId: claim.runId,
+            errorName: error.name,
+            errorMessage: error.message,
+          });
+        }
         if (publicationUnavailable) {
           discussionPublicationPending = !error.terminal;
           // An Ask or unavailable append retains publication custody, not an
@@ -3211,20 +3224,28 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         }
         // Preserve every admitted identity and completed result. Known
         // publication refusal needs visible attention; a storage 5xx can follow
-        // a committed write. Neither permits a terminal effect reinterpretation.
+        // a committed write; a deterministic JS executor defect cannot recover
+        // on lease reclaim and must settle to a typed terminal failure instead
+        // of hanging in `running`.
         // If storage is still unavailable, this write also fails and the
         // incumbent lease-reclaim owner remains responsible for recovery.
         const root = await durableStore.readByLogicalInvocation(rootRecordId);
         if (!root) throw error;
-        const terminalPublicationFailure = publicationUnavailable && error.terminal;
-        const reason = publicationUnavailable && error.pending ? 'approval_required'
+        const terminalFailure = deterministicDefect || (publicationUnavailable && error.terminal);
+        const reason = deterministicDefect ? 'workflow_execution_failed'
+          : publicationUnavailable && error.pending ? 'approval_required'
           : publicationUnavailable && error.failure ? error.failure.code
           : publicationUnavailable ? 'workflow_discussion_publication_unavailable' : 'storage_unavailable';
+        const defectMessage = deterministicDefect
+          ? (error.message.trim().length > 0 ? `${error.name}: ${error.message.trim()}` : error.name).slice(0, 500)
+          : undefined;
         try {
-          await durableStore.commitFact({ key: root.key, lifecycle: terminalPublicationFailure ? 'failed' : 'needs_attention',
+          await durableStore.commitFact({ key: root.key, lifecycle: terminalFailure ? 'failed' : 'needs_attention',
             reason,
             ...(storageFailure ? { failureCause: storageFailure.failureCause } : {}),
-            reasonMessage: terminalPublicationFailure
+            reasonMessage: deterministicDefect
+              ? defectMessage!
+              : terminalFailure
               ? 'The accepted result is saved, but its Discussion return was refused. The native execution result is unchanged.'
               : publicationUnavailable && error.pending
               ? 'The accepted result is saved privately for Discussion publication. Resolve its approval request, then resume the run.'
@@ -3237,7 +3258,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           }
           throw error;
         }
-        return { state: terminalPublicationFailure ? 'failed' : 'interrupted', reason } satisfies WorkflowCoordinatorResult;
+        return { state: terminalFailure ? 'failed' : 'interrupted', reason } satisfies WorkflowCoordinatorResult;
       }
       finally { releaseActivity?.(); }
     };

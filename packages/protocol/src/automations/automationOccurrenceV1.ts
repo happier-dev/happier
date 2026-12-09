@@ -339,17 +339,13 @@ const AutomationOccurrenceEvidenceEqualityInputV1Schema = lazyZodSchema(() => z.
   }),
 ]));
 
-const AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENT_SET: ReadonlySet<string> = new Set(
-  AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1,
-);
-
 function isSessionLifecycleSignalOccurrenceEvidence(
   evidence: AutomationSessionLifecycleOccurrenceEvidenceV1,
 ): evidence is Extract<
   AutomationSessionLifecycleOccurrenceEvidenceV1,
   { event: (typeof AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1)[number] }
 > {
-  return AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENT_SET.has(evidence.event);
+  return (AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1 as readonly string[]).includes(evidence.event);
 }
 
 function occurrenceKeyParts(input:
