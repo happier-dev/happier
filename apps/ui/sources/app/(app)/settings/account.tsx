@@ -15,6 +15,7 @@ import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDi
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { HappyError } from '@/utils/errors/errors';
 import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { checkAccountUsername, releaseAccountUsername, setAccountUsername } from '@/sync/api/account/apiUsername';
 import { setAccountName } from '@/sync/api/account/apiAccountName';
@@ -210,8 +211,8 @@ export const WorkspaceRouteBody = React.memo(() => {
                     });
                 }
             }
-            alertActionFailure({ title: notice.title, reason: notice.body, code: outcome.errorCode,
-                requestId: outcome.requestId, context: readSafeFailureDetails(outcome.details), recovery });
+            alertActionFailure({ title: notice.title, reason: presentActionExecutionFailure(outcome, notice.body).reason, code: outcome.errorCode,
+                requestId: outcome.requestId, context: readSafeFailureDetails(outcome.details), failureCause: outcome.failureCause, recovery });
             return;
         }
         if (!outcome.ok) throw new HappyError(outcome.error, false, { code: outcome.errorCode, details: outcome.details });

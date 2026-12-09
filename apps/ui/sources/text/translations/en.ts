@@ -18921,6 +18921,9 @@ const enSettingsAccount = {
   deleteAccountFailedTitle: 'Deletion not confirmed',
   deleteAccountFailed:
     "Happier could not confirm deletion. Your Account may already be disabled and data may remain. Ask a Home owner to check the Account and finish deletion.",
+  deleteAccountPendingTitle: "Deleting your account…",
+  deleteAccountPendingBody: "Waiting for this Home to confirm deletion. You’ll be signed out when it confirms.",
+  deleteAccountCompletedBody: "Your account and its data were deleted from this Home. You’re now signed out.",
   deleteAccountFinishing: "Your Account is disabled. Deletion is not finished. Ask a Home owner to finish deleting the remaining data.",
   deleteAccountFinishingCleanupFailed: "Your Account is disabled and its data has not been fully deleted. This device also couldn’t finish signing out. Retry to clear this device’s sign-in, and ask a Home owner to finish deletion.",
   deleteAccountCleanupFailedTitle: 'Account deleted',

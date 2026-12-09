@@ -11,6 +11,7 @@ import { detachConfirmedAbsentDeploymentTargetsForAccountErasureV1, listDeployme
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { presentFirstKeyCredentialLifecycle } from '@/components/account/presentFirstKeyCredentialLifecycle';
 import { AccountDeletedLocalCleanupError, completeAccountDeletion, type AccountDeletionLifecycleResult } from '@/components/settings/account/accountDeletionLifecycle';
+import { openAccountDeletionProgress } from '@/components/settings/account/openAccountDeletionProgress';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
 import { deleteCurrentAccount } from '@/sync/api/account/deleteCurrentAccount';
@@ -202,7 +203,14 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
                 request: account.request,
             }),
             detachAbsentDeploymentTargets,
-            logout: options => auth.logout({ ...options, target, expectedCredentials: account.credentials }),
+            logout: options => auth.logout({ ...options, target, expectedCredentials: account.credentials,
+                beforeMutation: async () => {
+                    // Auth has admitted the mutation; first-key recovery is already resolved.
+                    const closeProgress = openAccountDeletionProgress();
+                    try { await options?.beforeMutation?.(); }
+                    finally { closeProgress(); }
+                },
+            }),
             replace: () => leave(),
         });
         const deletion: { erasure: AccountDeletionLifecycleResult['erasure']; manualRevokeRequired: boolean } = { erasure: null,
@@ -218,6 +226,9 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
                 const status = completed && deletion.erasure ? deletion.erasure.status : 'cancelled';
                 if (status === 'disabled_pending_completion') {
                     await Modal.alertAsync(t('homeGovernance.deleteIncompleteTitle'), t('settingsAccount.deleteAccountFinishing'));
+                }
+                if (status === 'deleted' && !deletion.manualRevokeRequired) {
+                    Modal.alert(t('settingsAccount.deleteAccountCleanupFailedTitle'), t('settingsAccount.deleteAccountCompletedBody'));
                 }
                 if (deletion.manualRevokeRequired && status !== 'cancelled') {
                     await Modal.alertAsync(t('settingsAccount.deleteAccountCleanupFailedTitle'),

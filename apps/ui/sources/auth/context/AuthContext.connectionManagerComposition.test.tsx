@@ -364,6 +364,9 @@ describe('AuthContext with the production connection manager', () => {
         { name: 'mounted focused sign-out with failed own route replacement', entrypoint: 'mounted-navigation-failure' },
         { name: 'approved Account deletion with renewed resource review', entrypoint: 'delete' },
         { name: 'waived Account deletion with exact retained-resource dispositions', entrypoint: 'delete-waived' },
+        { name: 'Account deletion pending and completed feedback', entrypoint: 'delete-feedback' },
+        { name: 'disabled Account with cleanup pending feedback', entrypoint: 'delete-finishing' },
+        { name: 'failed Account deletion preserves credentials and typed cause', entrypoint: 'delete-failure' },
         { name: 'refused Account deletion', entrypoint: 'delete-reject' },
         { name: 'retired Account deletion confirmation', entrypoint: 'delete-stale' },
         { name: 'cancelled Account resource removal review', entrypoint: 'delete-resource-cancel' },
@@ -413,6 +416,7 @@ describe('AuthContext with the production connection manager', () => {
         const { createManagedResourceDependencyFixture } = await import('@/dev/testkit/fixtures/managedResourceDependencyFixtures');
         let retainedResources: ReturnType<typeof createManagedResourceDependencyFixture>[] = [];
         const erasureRequests: import('@happier-dev/protocol/auth/accountErasure').AccountErasureRequestV1[] = [];
+        const erasureResponse = createDeferred<Response>();
         // Bearers each Home was asked to sign out with; the Home is the network boundary.
         const homeSignOutBearers: string[] = [];
         const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
@@ -424,11 +428,14 @@ describe('AuthContext with the production connection manager', () => {
             }
             if (url.pathname === ACCOUNT_ERASURE_HTTP_PATH_V1) {
                 erasureRequests.push(AccountErasureRequestV1Schema.parse(JSON.parse(String(init?.body))));
+                if (entrypoint === 'delete-feedback' || entrypoint === 'delete-finishing' || entrypoint === 'delete-failure') return await erasureResponse.promise;
                 return erasureRequests.length <= retainedResources.length
                     ? Response.json({ error: 'account_erasure_managed_resources_review_required',
                         resources: [retainedResources[erasureRequests.length - 1]] }, { status: 409 })
                     : Response.json({ status: 'deleted' });
             }
+            if (url.pathname === '/v1/auth/account/delete/preview') return Response.json({ sharedEnvironments: [], managedResources: [], erasureBlocked: false });
+            if (url.pathname === '/v1/account/profile') return Response.json({ id: url.origin === 'https://action-keep.test' ? 'account-b' : 'account-a' });
             if (url.pathname === '/test/approval') return Response.json({ ok: true });
             if (url.pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return Response.json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
             if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
@@ -503,14 +510,16 @@ describe('AuthContext with the production connection manager', () => {
         const { Modal } = await import('@/modal/ModalManager');
         type Presentation = Parameters<Parameters<typeof Modal.registerProvider>[0]['showModal']>[0];
         const presentations: { id: string; config: Presentation }[] = [];
+        const visiblePresentations = new Set<string>();
         // Only dialog presentation and human input are external. The real manager owns pending dialog resolution.
         const releasePresentation = entrypoint.startsWith('delete') ? Modal.registerProvider({
             showModal: config => {
                 const id = `account-dialog-${presentations.length}`;
                 presentations.push({ id, config });
+                visiblePresentations.add(id);
                 return id;
             },
-            hideModal: () => {}, hideAllModals: () => {}, updateCustomModalProps: () => {},
+            hideModal: id => { visiblePresentations.delete(id); }, hideAllModals: () => { visiblePresentations.clear(); }, updateCustomModalProps: () => {},
         }) : undefined;
         let request: import('@happier-dev/protocol/approvals/approvalRequestV1').ApprovalRequestV2 | null = null;
         const confirmations: { resolve: (confirmed: boolean) => void }[] = [];
@@ -527,10 +536,11 @@ describe('AuthContext with the production connection manager', () => {
                 credentialReplacedDuringGuard = true;
             };
         }
+        const lifecycleAction = createUiAccountLifecycleAction(account, async () => {
+            if (entrypoint === 'forget-navigation') throw new Error('Navigation unavailable');
+        });
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
-            accountLifecycleAction: createUiAccountLifecycleAction(account, async () => {
-                if (entrypoint === 'forget-navigation') throw new Error('Navigation unavailable');
-            }),
+            accountLifecycleAction: lifecycleAction,
             readActionsSettings: () => settings,
             presentUserActionConfirmation: () => new Promise<boolean>(resolve => { confirmations.push({ resolve }); }),
             isApprovalExecutionOriginCurrent: async () => account.accountLifetime.isCurrent(),
@@ -625,7 +635,6 @@ describe('AuthContext with the production connection manager', () => {
                 try {
                     const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
                     await waitForHomeGovernance(() => expect(presentations.length > 0 || erasureRequests.length > 0).toBe(true));
-                    expect(presentations).toEqual([]);
                     expect(await pending).toMatchObject({ ok: true, result: { status: 'deleted' } });
                     expect(request).toBeNull();
                     expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toBeNull();
@@ -636,6 +645,26 @@ describe('AuthContext with the production connection manager', () => {
                         if (presentation.config.type === 'confirm') Modal.resolveConfirm(presentation.id, false);
                     }
                     await pending;
+                }
+                return;
+            }
+            if (entrypoint === 'delete-failure') {
+                // Exercise the admitted UI owner directly: the generic Protocol fixture above does not
+                // include the UI front door's HappyError translator (settleAccountSecurityAction).
+                const pendingFailure = lifecycleAction({ actionId: 'account.delete',
+                    input: { serverId: home.id, accountId: 'account-a' }, context });
+                try {
+                    await vi.waitFor(() => expect(erasureRequests).toHaveLength(1));
+                    expect(presentations.filter(p => p.config.type === 'custom' && visiblePresentations.has(p.id))).toHaveLength(1);
+                    erasureResponse.resolve(Response.json({ error: 'account_erasure_upload_pending' }, { status: 409 }));
+                    await expect(pendingFailure).rejects.toMatchObject({ code: 'account_erasure_upload_pending' });
+                    expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual(credentials);
+                    expect(await TokenStorage.getCredentialsForServerUrl(otherHome.serverUrl, { serverId: otherHome.id })).toEqual(other);
+                    expect(visiblePresentations.size).toBe(0);
+                    expect(presentations.filter(p => p.config.type === 'alert')).toEqual([]);
+                } finally {
+                    erasureResponse.resolve(Response.json({ status: 'deleted' }));
+                    await pendingFailure.catch(() => undefined);
                 }
                 return;
             }
@@ -651,11 +680,29 @@ describe('AuthContext with the production connection manager', () => {
                     await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, replacement);
                 }
                 confirmations[0]!.resolve(entrypoint !== 'delete-reject');
+                if (entrypoint === 'delete-feedback' || entrypoint === 'delete-finishing') {
+                    await vi.waitFor(() => expect(erasureRequests).toHaveLength(1));
+                    // The Home request is the pending authority, and credentials remain until it settles.
+                    expect(presentations.filter(p => p.config.type === 'custom' && visiblePresentations.has(p.id))).toHaveLength(1);
+                    expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual(credentials);
+                    erasureResponse.resolve(Response.json({ status: entrypoint === 'delete-finishing' ? 'disabled_pending_completion' : 'deleted' }));
+                    const { t } = await import('@/text');
+                    await vi.waitFor(() => expect(presentations.some(p => p.config.type === 'alert')).toBe(true));
+                    const outcome = presentations.find(p => p.config.type === 'alert')!;
+                    expect(outcome.config).toMatchObject({ title: t(entrypoint === 'delete-finishing'
+                        ? 'homeGovernance.deleteIncompleteTitle' : 'settingsAccount.deleteAccountCleanupFailedTitle') });
+                    expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toBeNull();
+                    Modal.resolveAlert(outcome.id);
+                    await expect(pendingOwnAction).resolves.toMatchObject({ ok: true, result: { status: entrypoint === 'delete-finishing' ? 'disabled_pending_completion' : 'deleted' } });
+                    expect(presentations.filter(p => p.config.type === 'custom' && visiblePresentations.has(p.id))).toEqual([]);
+                    expect(await TokenStorage.getCredentialsForServerUrl(otherHome.serverUrl, { serverId: otherHome.id })).toEqual(other);
+                    return;
+                }
                 if (entrypoint === 'delete' || entrypoint === 'delete-resource-cancel') {
                     const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
                     for (const [index, resource] of retainedResources.entries()) {
-                        await waitForHomeGovernance(() => expect(presentations[index]?.config.type).toBe('confirm'));
-                        const presentation = presentations[index];
+                        await waitForHomeGovernance(() => expect(presentations.filter(p => p.config.type === 'confirm')[index]?.config.type).toBe('confirm'));
+                        const presentation = presentations.filter(p => p.config.type === 'confirm')[index];
                         const { describeManagedRemovalResource } = await import('@/components/settings/machines/managed/reviewManagedResourceRemoval');
                         // `showModal` receives a non-distributive Omit of the modal union, so read the confirm field structurally.
                         expect(presentation.config.type === 'confirm' && 'messageParagraphs' in presentation.config ? presentation.config.messageParagraphs : undefined)
@@ -712,6 +759,7 @@ describe('AuthContext with the production connection manager', () => {
             expect([...homeSignOutBearers].sort()).toEqual((forgetting
                 ? [credentials.token, other.token] : [credentials.token]).map(token => `Bearer ${token}`).sort());
         } finally {
+            erasureResponse.resolve(Response.json({ status: 'deleted' }));
             for (const confirmation of confirmations) confirmation.resolve(false);
             for (const presentation of presentations) {
                 if (presentation.config.type === 'prompt') Modal.resolvePrompt(presentation.id, null);
