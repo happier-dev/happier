@@ -214,34 +214,63 @@ export async function readPluginWebhookAccountStatusV1(params: Readonly<{
             (typeof configuredEndpoints)[number]["target"]) =>
             JSON.stringify([machineId, machineInstallationId, materializationId, pluginId, version]);
         const currentKeys = new Set(current.map(targetKey));
+        const countsByEndpointId = new Map<string, Array<(typeof counts)[number]>>();
+        for (const item of counts) {
+            const bucket = countsByEndpointId.get(item.endpointId);
+            if (bucket) bucket.push(item);
+            else countsByEndpointId.set(item.endpointId, [item]);
+        }
+        const transferCountsByEndpointId = new Map<string, Array<(typeof transferCounts)[number]>>();
+        for (const item of transferCounts) {
+            const bucket = transferCountsByEndpointId.get(item.endpointId);
+            if (bucket) bucket.push(item);
+            else transferCountsByEndpointId.set(item.endpointId, [item]);
+        }
         const endpoints: PluginWebhookAccountStatusResultV1["endpoints"] = [];
         for (const row of configuredEndpoints) {
             const targetStatus = currentKeys.has(targetKey(row.target)) ? "current" : "unavailable";
-            const endpointCounts = counts.filter((count) => count.endpointId === row.id);
-            const oldest = endpointCounts
-                .filter((count) => count.state === "queued" || count.state === "claimed")
-                .map((count) => count._min.receivedAt?.getTime() ?? null)
-                .filter((value): value is number => value !== null)
-                .sort((left, right) => left - right)[0] ?? null;
-            const count = (state: string, predicate: (attemptCount: number) => boolean = () => true) => endpointCounts
-                .filter((item) => item.state === state && predicate(item.attemptCount))
-                .reduce((total, item) => total + item._count._all, 0);
+            const endpointCounts = countsByEndpointId.get(row.id) ?? [];
+            let oldest: number | null = null;
+            let queued = 0;
+            let retrying = 0;
+            let claimed = 0;
+            let deadLetter = 0;
+            for (const item of endpointCounts) {
+                const n = item._count._all;
+                if (item.state === "queued") {
+                    if (item.attemptCount === 0) queued += n;
+                    else if (item.attemptCount > 0) retrying += n;
+                    const minMs = item._min.receivedAt?.getTime() ?? null;
+                    if (minMs !== null && (oldest === null || minMs < oldest)) oldest = minMs;
+                } else if (item.state === "claimed") {
+                    claimed += n;
+                    const minMs = item._min.receivedAt?.getTime() ?? null;
+                    if (minMs !== null && (oldest === null || minMs < oldest)) oldest = minMs;
+                } else if (item.state === "dead_letter") {
+                    deadLetter += n;
+                }
+            }
             // Every movable row frozen away from where this endpoint now
             // delivers, aggregated across however many times the target moved.
             // `delivery.movePending` moves all of them, so counting only the
             // immediately prior target would under-report the offered work.
-            const eligibleTransferCount = ExecutionTargetV1Schema.safeParse(row.executionTarget).data?.kind === "managedPreset" ? 0 : transferCounts
-                .filter((item) => (
-                    item.endpointId === row.id
-                    && !(
-                        item.targetMachineId === row.targetMachineId
-                        && item.targetMachineInstallationId === row.targetMachineInstallationId
-                        && item.targetMaterializationId === row.targetMaterializationId
-                        && item.targetPluginId === row.pluginId
-                        && item.targetPluginVersion === row.targetPluginVersion
-                    )
-                ))
-                .reduce((total, item) => total + item._count._all, 0);
+            let eligibleTransferCount = 0;
+            if (ExecutionTargetV1Schema.safeParse(row.executionTarget).data?.kind !== "managedPreset") {
+                const endpointTransfers = transferCountsByEndpointId.get(row.id);
+                if (endpointTransfers) {
+                    for (const item of endpointTransfers) {
+                        if (!(
+                            item.targetMachineId === row.targetMachineId
+                            && item.targetMachineInstallationId === row.targetMachineInstallationId
+                            && item.targetMaterializationId === row.targetMaterializationId
+                            && item.targetPluginId === row.pluginId
+                            && item.targetPluginVersion === row.targetPluginVersion
+                        )) {
+                            eligibleTransferCount += item._count._all;
+                        }
+                    }
+                }
+            }
             endpoints.push({
                 webhookEndpointId: row.id,
                 revision: row.revision,
@@ -268,10 +297,10 @@ export async function readPluginWebhookAccountStatusV1(params: Readonly<{
                 createdAt: row.createdAt.getTime(),
                 ...(row.revokedAt ? { revokedAt: row.revokedAt.getTime() } : {}),
                 queue: {
-                    queued: count("queued", (attempts) => attempts === 0),
-                    retrying: count("queued", (attempts) => attempts > 0),
-                    claimed: count("claimed"),
-                    deadLetter: count("dead_letter"),
+                    queued,
+                    retrying,
+                    claimed,
+                    deadLetter,
                     oldestPendingAtMs: oldest,
                 },
                 ...(eligibleTransferCount > 0 ? {

@@ -325,15 +325,18 @@ function selectSourceDefinitions(
   return selected;
 }
 
+const PUBLIC_PROJECTION_CURSOR_ENCODER = new TextEncoder();
+const PUBLIC_PROJECTION_CURSOR_DECODER = new TextDecoder();
+
 function encodePublicProjectionCursor(cursor: PublicProjectionCursor): string {
-  return encodeBase64(new TextEncoder().encode(JSON.stringify(cursor)), 'base64url');
+  return encodeBase64(PUBLIC_PROJECTION_CURSOR_ENCODER.encode(JSON.stringify(cursor)), 'base64url');
 }
 
 function decodePublicProjectionCursor(cursor: string): PublicProjectionCursor | null {
   try {
     const bytes = decodeBase64(cursor, 'base64url');
     if (encodeBase64(bytes, 'base64url') !== cursor) return null;
-    const value: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    const value: unknown = JSON.parse(PUBLIC_PROJECTION_CURSOR_DECODER.decode(bytes));
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     const record = value as Readonly<Record<string, unknown>>;
     if (
@@ -1528,6 +1531,14 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
           eventDeclarationRelease,
           ...(webhookInvocationReference === null ? {} : { webhookInvocationReference }),
         } as const;
+        const payloadValidationCache = new Map<PluginJsonSchemaValidator, boolean>();
+        const isPayloadValid = (validator: PluginJsonSchemaValidator): boolean => {
+          const cached = payloadValidationCache.get(validator);
+          if (cached !== undefined) return cached;
+          const valid = isValidPluginJsonSchemaValue(validator, admissionInput.payload);
+          payloadValidationCache.set(validator, valid);
+          return valid;
+        };
         const buildEncryptedDefinition = (
           selectedDefinition: AutomationEventAdoptedDefinitionSnapshotRecordV1,
         ): AutomationEventAdmitEncryptedDefinitionEvidenceV1 => {
@@ -1539,7 +1550,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
             occurredAt: admissionInput.occurredAt,
             payload: admissionInput.payload,
           });
-          const base = {
+          const baseWithoutEnvelope = {
             automationId: definition.automationId,
             triggerId: definition.triggerId,
             triggerRevision: definition.triggerRevision,
@@ -1551,11 +1562,6 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
               evidence,
             }),
             occurredAt: admissionInput.occurredAt,
-            triggerEvidenceEnvelope: sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({
-              material: accountMaterial,
-              evidence,
-              randomBytes: request.randomBytes,
-            }),
             occurrenceEvidenceEqualityTag: deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1({
               material: accountMaterial,
               accountId: request.accountId,
@@ -1565,6 +1571,18 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
             }),
           };
 
+          const sealSkipped = (
+            reason: 'beforeObservationStart' | 'outsideFreshness' | 'occurrenceRejected' | 'filtered',
+          ): AutomationEventAdmitEncryptedDefinitionEvidenceV1 => ({
+            ...baseWithoutEnvelope,
+            triggerEvidenceEnvelope: sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({
+              material: accountMaterial,
+              evidence,
+              randomBytes: request.randomBytes,
+            }),
+            outcome: { kind: 'skipped', reason },
+          });
+
           const observationStartsAt = definition.observationTransport.kind === 'durablePush'
             ? definition.observationTransport.observationStartsAt
             : null;
@@ -1572,21 +1590,21 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
             observationStartsAt !== null
             && admissionInput.observationReceivedAt <= observationStartsAt
           ) {
-            return { ...base, outcome: { kind: 'skipped', reason: 'beforeObservationStart' } };
+            return sealSkipped('beforeObservationStart');
           }
           if (!isAutomationEventObservationFreshV1({
             occurredAt: admissionInput.occurredAt,
             observationReceivedAt: admissionInput.observationReceivedAt,
             maximumObservationAgeMs: definition.maximumObservationAgeMs,
           })) {
-            return { ...base, outcome: { kind: 'skipped', reason: 'outsideFreshness' } };
+            return sealSkipped('outsideFreshness');
           }
-          if (!isValidPluginJsonSchemaValue(selectedDefinition.payloadValidator!, admissionInput.payload) || !projectedSubjects.ok) {
-            return { ...base, outcome: { kind: 'skipped', reason: 'occurrenceRejected' } };
+          if (!isPayloadValid(selectedDefinition.payloadValidator!) || !projectedSubjects.ok) {
+            return sealSkipped('occurrenceRejected');
           }
           if (!automationSubjectMatchesV1(definition.subject, subjectContexts)
             || !evaluateAutomationEventFilterV1(definition.filter, admissionInput.payload)) {
-            return { ...base, outcome: { kind: 'skipped', reason: 'filtered' } };
+            return sealSkipped('filtered');
           }
 
           const triggerEvidence = sealAutomationRunTriggerEvidenceEnvelopeV1({
@@ -1605,7 +1623,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
             },
           });
           return {
-            ...base,
+            ...baseWithoutEnvelope,
             triggerEvidenceEnvelope: triggerEvidence,
             ...(workflowSubject === undefined ? {} : { workflowSubject }),
             outcome: { kind: 'matched' },

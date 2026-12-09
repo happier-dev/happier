@@ -24,7 +24,6 @@ import {
     deriveAutomationAccountCurrentnessWitness,
 } from "./automationAccountCurrentness";
 import {
-    automationRunCauseSelect,
     automationRunItemSelect,
 } from "./automationPersistenceSelect";
 import { classifyAutomationReplyHandoffDispatchability } from "./automationReplyHandoffDispatchability";
@@ -60,25 +59,7 @@ export type AutomationReplyHandoffClaim = Readonly<{
 }>;
 
 const automationReplyHandoffCandidateSelect = {
-    ...automationRunCauseSelect,
-    id: true,
-    accountId: true,
-    automationId: true,
-    state: true,
-    resultEnvelope: true,
-    resultEnvelopeBytes: true,
-    replyContextEnvelope: true,
-    replyHandoffActionPluginId: true,
-    replyHandoffActionLocalId: true,
-    replyHandoffTargetMachineId: true,
-    replyHandoffTargetMachineInstallationId: true,
-    replyHandoffTargetMaterializationId: true,
-    replyHandoffId: true,
-    replyHandoffState: true,
-    replyHandoffAttempt: true,
-    replyHandoffDueAt: true,
-    revision: true,
-    workflowCustodyState: true,
+    ...automationRunItemSelect,
     account: {
         select: automationAccountCurrentnessSelect,
     },
@@ -290,17 +271,23 @@ async function findDueCandidateTx(
     return candidate as AutomationReplyHandoffCandidate | null;
 }
 
-async function fetchAutomationRunItemTx(
-    tx: Tx,
-    runId: string,
-): Promise<AutomationRunItem | null> {
-    const run = await tx.automationRun.findUnique({
-        where: { id: runId },
-        select: automationRunItemSelect,
-    });
-    if (!run) return null;
-    const { resultEnvelopeBytes, ...value } = run;
-    return { ...value, resultEnvelope: decodeStoredText(run.resultEnvelope, resultEnvelopeBytes) } as AutomationRunItem;
+function projectAutomationRunItemFromCandidate(
+    candidate: AutomationReplyHandoffCandidate,
+    patch?: Readonly<{
+        replyHandoffId?: string | null;
+        replyHandoffState?: AutomationRunItem["replyHandoffState"];
+        replyHandoffAttempt?: number;
+        replyHandoffDueAt?: Date | null;
+        revision?: number;
+        updatedAt?: Date;
+    }>,
+): AutomationRunItem {
+    const { account: _account, resultEnvelopeBytes, ...value } = candidate;
+    return {
+        ...value,
+        resultEnvelope: decodeStoredText(candidate.resultEnvelope, resultEnvelopeBytes),
+        ...patch,
+    } as AutomationRunItem;
 }
 
 async function publishAutomationRunMutationTx(
@@ -484,8 +471,13 @@ async function blockInvalidCandidateTx(
     if (blocked.count !== 1) return;
     await recordBlockedHandoffTx(tx, candidate.id, now, "immutableHandoffInvalid");
 
-    const run = await fetchAutomationRunItemTx(tx, candidate.id);
-    if (run) await publishAutomationRunMutationTx(tx, run);
+    const run = projectAutomationRunItemFromCandidate(candidate, {
+        replyHandoffState: "blocked",
+        replyHandoffDueAt: null,
+        revision: candidate.revision + 1,
+        updatedAt: now,
+    });
+    await publishAutomationRunMutationTx(tx, run);
 }
 
 /**
@@ -540,8 +532,13 @@ export async function claimNextAutomationReplyHandoff(params: Readonly<{
         });
         if (claimed.count !== 1) return null;
 
-        const run = await fetchAutomationRunItemTx(tx, candidate.id);
-        if (!run) return null;
+        const run = projectAutomationRunItemFromCandidate(candidate, {
+            replyHandoffState: "handingOff",
+            replyHandoffAttempt: candidate.replyHandoffAttempt + 1,
+            replyHandoffDueAt: leaseExpiresAt,
+            revision: candidate.revision + 1,
+            updatedAt: params.now,
+        });
         await publishAutomationRunMutationTx(tx, run);
 
         if (
@@ -633,7 +630,7 @@ export async function retryBlockedAutomationReplyHandoff(params: Readonly<{
         if (!current) return null;
         const candidate = current as AutomationReplyHandoffCandidate;
         if (candidate.replyHandoffState !== "blocked") {
-            return await fetchAutomationRunItemTx(tx, candidate.id);
+            return projectAutomationRunItemFromCandidate(candidate);
         }
         const currentness = deriveAutomationAccountCurrentnessWitness(candidate.account);
         if (!currentness) return null;
@@ -655,8 +652,12 @@ export async function retryBlockedAutomationReplyHandoff(params: Readonly<{
         });
         if (retried.count !== 1) return null;
 
-        const run = await fetchAutomationRunItemTx(tx, candidate.id);
-        if (!run) return null;
+        const run = projectAutomationRunItemFromCandidate(candidate, {
+            replyHandoffState: "ready",
+            replyHandoffDueAt: now,
+            revision: candidate.revision + 1,
+            updatedAt: now,
+        });
         await publishAutomationRunMutationTx(tx, run);
         return run;
     }, { transactionClass: "automation-reply-handoff-retry" });
@@ -727,8 +728,13 @@ export async function authorizeAutomationReplyHandoffRedelivery(params: Readonly
         });
         if (authorized.count !== 1) return null;
 
-        const run = await fetchAutomationRunItemTx(tx, candidate.id);
-        if (!run) return null;
+        const run = projectAutomationRunItemFromCandidate(candidate, {
+            replyHandoffId: nextHandoffId,
+            replyHandoffState: "ready",
+            replyHandoffDueAt: now,
+            revision: candidate.revision + 1,
+            updatedAt: now,
+        });
         await publishAutomationRunMutationTx(tx, run);
         return run;
     }, { transactionClass: "automation-reply-handoff-redelivery-authorize" });
@@ -772,8 +778,12 @@ async function returnStaleClaimToReadyTx(params: Readonly<{
     });
     if (requeued.count !== 1) return { applied: false };
 
-    const run = await fetchAutomationRunItemTx(params.tx, params.candidate.id);
-    if (!run) return { applied: false };
+    const run = projectAutomationRunItemFromCandidate(params.candidate, {
+        replyHandoffState: "ready",
+        replyHandoffDueAt: params.now,
+        revision: params.candidate.revision + 1,
+        updatedAt: params.now,
+    });
     await publishAutomationRunMutationTx(params.tx, run);
     return { applied: true };
 }
@@ -932,7 +942,8 @@ export async function settleAutomationReplyHandoff(params: Readonly<{
             return { applied: false };
         }
 
-        let data: Prisma.AutomationRunUpdateManyMutationInput;
+        let nextReplyHandoffState: AutomationRunItem["replyHandoffState"];
+        let nextReplyHandoffDueAt: Date | null;
         let parkedOffline = false;
         let blockedCodeToRecord: AutomationReplyHandoffBlockedCodeV1 | undefined;
         if (parkOffline) {
@@ -958,58 +969,40 @@ export async function settleAutomationReplyHandoff(params: Readonly<{
                 blockedCodeToRecord = !targetMachine || classifyMachineAvailabilityState(targetMachine) !== "available"
                     ? "targetUnavailable"
                     : "targetMismatch";
-                data = {
-                    replyHandoffState: "blocked",
-                    replyHandoffDueAt: null,
-                    updatedAt: params.now,
-                };
+                nextReplyHandoffState = "blocked";
+                nextReplyHandoffDueAt = null;
             } else if (isMachineReachableV1({ machine: serializeMachinePresence(targetMachine), nowMs: params.now.getTime() })) {
                 // Target Machine is already online (either reconnected mid-dispatch or returned
                 // transient targetUnavailable while online). Keep armed at lease boundary so
                 // the handoff is never stranded waiting for a reconnect that already happened.
-                data = {
-                    replyHandoffState: "ready",
-                    replyHandoffDueAt: candidate.replyHandoffDueAt,
-                    updatedAt: params.now,
-                };
+                nextReplyHandoffState = "ready";
+                nextReplyHandoffDueAt = candidate.replyHandoffDueAt;
             } else {
                 parkedOffline = true;
-                data = {
-                    replyHandoffState: "ready",
-                    replyHandoffDueAt: null,
-                    updatedAt: params.now,
-                };
+                nextReplyHandoffState = "ready";
+                nextReplyHandoffDueAt = null;
             }
         } else if (outcome !== null && outcome.success && isTerminalSettlement(outcome.data)) {
             if (outcome.data.kind === "blocked" && outcome.data.code !== undefined) {
                 blockedCodeToRecord = outcome.data.code;
             }
-            data = {
-                replyHandoffState: outcome.data.kind,
-                replyHandoffDueAt: null,
-                updatedAt: params.now,
-            };
+            nextReplyHandoffState = outcome.data.kind;
+            nextReplyHandoffDueAt = null;
         } else if (params.claim.attempt >= MAX_AUTOMATION_REPLY_HANDOFF_ATTEMPTS) {
             blockedCodeToRecord = "retryExhausted";
-            data = {
-                replyHandoffState: "blocked",
-                replyHandoffDueAt: null,
-                updatedAt: params.now,
-            };
+            nextReplyHandoffState = "blocked";
+            nextReplyHandoffDueAt = null;
         } else {
             const retryAfterMs = outcome !== null && outcome.success && outcome.data.kind === "retry"
                 ? outcome.data.retryAfterMs
                 : 0;
-            data = {
-                replyHandoffState: "ready",
-                // The strict external settlement schema owns positive hints.
-                // Without one, this exact lease expiry is already persisted;
-                // it is a recovery boundary, not a new cooldown or active lease.
-                replyHandoffDueAt: retryAfterMs > 0
-                    ? new Date(params.now.getTime() + retryAfterMs)
-                    : candidate.replyHandoffDueAt,
-                updatedAt: params.now,
-            };
+            nextReplyHandoffState = "ready";
+            // The strict external settlement schema owns positive hints.
+            // Without one, this exact lease expiry is already persisted;
+            // it is a recovery boundary, not a new cooldown or active lease.
+            nextReplyHandoffDueAt = retryAfterMs > 0
+                ? new Date(params.now.getTime() + retryAfterMs)
+                : candidate.replyHandoffDueAt;
         }
         const updated = await tx.automationRun.updateMany({
             where: {
@@ -1024,7 +1017,12 @@ export async function settleAutomationReplyHandoff(params: Readonly<{
                 revision: candidate.revision,
                 account: { is: { seq: candidate.account.seq } },
             },
-            data: { ...data, revision: { increment: 1 } },
+            data: {
+                replyHandoffState: nextReplyHandoffState,
+                replyHandoffDueAt: nextReplyHandoffDueAt,
+                updatedAt: params.now,
+                revision: { increment: 1 },
+            },
         });
         if (updated.count !== 1) {
             // An Account/Run transition can commit after the initial reread
@@ -1049,8 +1047,12 @@ export async function settleAutomationReplyHandoff(params: Readonly<{
         if (blockedCodeToRecord !== undefined) {
             await recordBlockedHandoffTx(tx, candidate.id, params.now, blockedCodeToRecord);
         }
-        const run = await fetchAutomationRunItemTx(tx, candidate.id);
-        if (!run) return { applied: false };
+        const run = projectAutomationRunItemFromCandidate(candidate, {
+            replyHandoffState: nextReplyHandoffState,
+            replyHandoffDueAt: nextReplyHandoffDueAt,
+            revision: candidate.revision + 1,
+            updatedAt: params.now,
+        });
         await publishAutomationRunMutationTx(tx, run);
         return { applied: true };
     }, { transactionClass: "automation-reply-handoff-settle" });

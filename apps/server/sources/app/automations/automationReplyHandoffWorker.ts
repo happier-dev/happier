@@ -9,6 +9,7 @@ import {
     claimNextAutomationReplyHandoff,
     findNextAutomationReplyHandoffDueAt,
     settleAutomationReplyHandoff,
+    type AutomationReplyHandoffClaim,
 } from "./automationReplyHandoffService";
 
 /** Retain the existing database-failure recovery cadence; healthy idle has no timer. */
@@ -115,18 +116,12 @@ function isRetryableUnavailable(
  * Executes one durable handoff lease. Socket RPC is the only mocked boundary:
  * the Run claim and settlement remain real database transitions below it.
  */
-export async function runAutomationReplyHandoffWorkerPass(params: Readonly<{
+async function dispatchAndSettleAutomationReplyHandoff(params: Readonly<{
+    claim: AutomationReplyHandoffClaim;
     now: () => Date;
     dispatch: AutomationReplyHandoffDispatcher;
-    dueThrough?: Date;
 }>): Promise<AutomationReplyHandoffWorkerPassResult> {
-    const claimNow = params.now();
-    const claim = await claimNextAutomationReplyHandoff({ now: claimNow,
-        dueThrough: params.dueThrough });
-    if (!claim) {
-        return { claimed: false, settled: false };
-    }
-
+    const { claim } = params;
     const request = buildDispatchRequest(claim, failure => warn({
         module: "automation-reply-handoff-worker", operation: "build-request",
         runId: claim.runId, handoffId: claim.handoffId, code: "invalidRequest",
@@ -196,6 +191,20 @@ export async function runAutomationReplyHandoffWorkerPass(params: Readonly<{
     return { claimed: true, settled: settlement.applied };
 }
 
+export async function runAutomationReplyHandoffWorkerPass(params: Readonly<{
+    now: () => Date;
+    dispatch: AutomationReplyHandoffDispatcher;
+    dueThrough?: Date;
+}>): Promise<AutomationReplyHandoffWorkerPassResult> {
+    const claimNow = params.now();
+    const claim = await claimNextAutomationReplyHandoff({ now: claimNow,
+        dueThrough: params.dueThrough });
+    if (!claim) {
+        return { claimed: false, settled: false };
+    }
+    return await dispatchAndSettleAutomationReplyHandoff({ claim, now: params.now, dispatch: params.dispatch });
+}
+
 /**
  * The timer is only an indexed durable-row wake. It owns no handoff state and
  * uses the database lease to coordinate concurrent API replicas and restart.
@@ -248,13 +257,42 @@ export function startAutomationReplyHandoffWorker(params: Readonly<{
                         knownNextDueAt = nextDueAt;
                         return;
                     }
+                    const MAX_CONCURRENT_HANDOFFS = 8;
+                    const inFlight = new Set<Promise<void>>();
+                    let firstError: unknown;
+                    let hasError = false;
                     while (!stopped) {
-                        const pass = await runAutomationReplyHandoffWorkerPass({
-                            now: () => new Date(), dispatch: params.dispatch,
+                        if (inFlight.size >= MAX_CONCURRENT_HANDOFFS) {
+                            await Promise.race(inFlight);
+                            if (hasError || stopped) break;
+                            continue;
+                        }
+                        const claim = await claimNextAutomationReplyHandoff({
+                            now: new Date(),
                             dueThrough,
                         });
-                        if (!pass.claimed) break;
+                        if (!claim) break;
+                        const task = dispatchAndSettleAutomationReplyHandoff({
+                            claim,
+                            now: () => new Date(),
+                            dispatch: params.dispatch,
+                        }).then(
+                            () => undefined,
+                            (error: unknown) => {
+                                if (!hasError) {
+                                    hasError = true;
+                                    firstError = error;
+                                }
+                            },
+                        ).finally(() => {
+                            inFlight.delete(task);
+                        });
+                        inFlight.add(task);
                     }
+                    if (inFlight.size > 0) {
+                        await Promise.all(inFlight);
+                    }
+                    if (hasError) throw firstError;
                 }
             } catch (error) {
                 failed = true;
