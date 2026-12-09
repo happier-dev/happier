@@ -33,7 +33,7 @@ const OPENCODE_AGENT_CORE = Object.freeze({
         overrides: {
           sessionStorage: { direct: false },
           sessionCapabilities: {
-            sessionFork: { fromMessage: 'unsupported' },
+            sessionFork: { conversation: 'supported', fromMessage: 'unsupported' },
             sessionRollback: { conversation: 'unsupported' },
             usageLimitRecovery: { checkNow: 'unsupported' },
             compaction: null,

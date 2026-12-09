@@ -191,14 +191,14 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
     );
   });
 
-  it('routes the canonical configuration override through the common ACP composer', async () => {
+  it.each(['supported', 'unsupported'] as const)('keeps negotiated ACP latest fork %s and historical fork unavailable', async (conversation) => {
     const session = {
       ...createSession(),
       runtimeCapabilities: {
         sessionCapabilities: {
           sessionListing: 'unsupported' as const,
           sessionFork: {
-            conversation: 'supported' as const,
+            conversation,
             fromMessage: 'unsupported' as const,
             protocol: 'acp' as const,
           },
@@ -253,7 +253,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
         sessionCapabilities: {
           compaction: null,
           sessionFork: {
-            conversation: 'supported',
+            conversation,
             fromMessage: 'unsupported',
             protocol: 'acp',
           },

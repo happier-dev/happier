@@ -48,6 +48,8 @@ const OPEN_CODE_ACP_RUNTIME_DEFINITION = {
   },
 } satisfies AgentAcpRuntimeDefinition;
 
+const OPEN_CODE_ACP_SESSION_CAPABILITIES = AGENT_DEFINITION.core.runtimeKinds.byKind.acp.overrides.sessionCapabilities;
+
 function openCodeAcpDefinition(request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
   catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence']): AgentAcpRuntimeDefinition {
   const projection = { registrations: Object.keys(request.mcpServers ?? {}).map((key) => ({ originalName: key, projectedName: key })) };
@@ -219,8 +221,9 @@ async function openOpenCodeSession(
               tools: { delivery: 'native_mcp' as const, support: 'supported' as const },
               sessionCapabilities: {
                 ...AGENT_DEFINITION.core.sessionCapabilities,
+                ...OPEN_CODE_ACP_SESSION_CAPABILITIES,
                 ...boundSession.runtimeCapabilities?.sessionCapabilities,
-                ...AGENT_DEFINITION.core.runtimeKinds.byKind.acp.overrides.sessionCapabilities,
+                compaction: OPEN_CODE_ACP_SESSION_CAPABILITIES.compaction,
               },
             }
           : {}),
