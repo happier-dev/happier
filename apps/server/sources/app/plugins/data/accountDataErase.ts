@@ -1117,7 +1117,9 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         await tx.uploadedFile.deleteMany({ where: { accountId: input.accountId } });
         // Manual responsibility destroys Account custody, not the native resource.
         // The exact recovery facts were reviewed before retirement; no secret escrow survives erasure.
-        await tx.managedMachine.deleteMany({ where: { custodianAccountId: input.accountId } });
+        const managedMachineWhere = { custodianAccountId: input.accountId };
+        const managedMachines = await tx.managedMachine.findMany({ where: managedMachineWhere, select: { id: true } });
+        await tx.managedMachine.deleteMany({ where: managedMachineWhere });
         // Apply Account-FK grant withdrawal before computing access effects;
         // waiting for the terminal Account cascade would lose its before-state.
         const removedMachineGrants = await tx.machineGrant.deleteMany({ where: { OR: [
@@ -1177,10 +1179,11 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             await publicationTx.simpleCache.deleteMany({ where: { key: { in: pendingKeys } } });
             await eraseCommunityIndexAccountInTx(publicationTx, deletedAccountId);
             await deleteDiscussionMessageReactionsInTx(publicationTx, { ownerAccountId: deletedAccountId });
+            const machineAuditTargetIds = [...machines, ...managedMachines].map(machine => machine.id);
             await publicationTx.homeAdministrationEvent.deleteMany({ where: { OR: [
                 { actorAccountId: deletedAccountId },
                 { targetKind: "account", targetId: deletedAccountId },
-                ...(machines.length ? [{ targetKind: "machine", targetId: { in: machines.map(machine => machine.id) } }] : []),
+                ...(machineAuditTargetIds.length ? [{ targetKind: "machine", targetId: { in: machineAuditTargetIds } }] : []),
             ] } });
             await publicationTx.account.delete({ where: { id: deletedAccountId } });
             await refreshTeamCredentialUsageCountersInTx(publicationTx, {

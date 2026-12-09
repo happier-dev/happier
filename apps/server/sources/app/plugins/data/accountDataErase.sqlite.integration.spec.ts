@@ -895,17 +895,30 @@ describe("plugin Account data erasure", () => {
         const { deleteAccountForErasure } = await import("./accountDataErase");
         const accountId = "managed-erasure-absent";
         await createPlainAccount(accountId);
-        for (const allocation of ["unsubmitted", "confirmed-absent"] as const) {
-            await db.managedMachine.create({ data: {
-                homeId: "managed-erasure-home", custodianAccountId: accountId,
+        const otherAccountId = "other-managed-erasure-owner";
+        await createPlainAccount(otherAccountId);
+        const auditIds = [];
+        for (const [custodianAccountId, allocation] of [
+            [accountId, "unsubmitted"], [accountId, "confirmed-absent"], [otherAccountId, "confirmed-absent"],
+        ] as const) {
+            const machine = await db.managedMachine.create({ data: {
+                homeId: "managed-erasure-home", custodianAccountId,
                 controllerMachineId: "gone-controller", controllerInstallationId: "gone-installation",
-                admittedActionRequestId: `absent-${allocation}`, admittedInput: {},
+                admittedActionRequestId: `${custodianAccountId}-${allocation}`, admittedInput: {},
                 launch: { provider: { pluginId: "fixture.compute", localId: "cloud" }, schemaVersion: 1, name: allocation, choices: {} },
                 allocation, retention: { kind: "until-delete" }, wakeOnAcceptedMessage: false,
             } });
+            const event = await db.homeAdministrationEvent.create({ data: {
+                actorKind: "managed_controller", action: "machine.infrastructure_action",
+                targetKind: "machine", targetId: machine.id, summary: { operation: "create" },
+            } });
+            auditIds.push({ eventId: event.id, custodianAccountId });
         }
         await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({ status: "deleted" });
         expect(await db.managedMachine.count({ where: { custodianAccountId: accountId } })).toBe(0);
+        expect(await db.homeAdministrationEvent.findMany({
+            where: { id: { in: auditIds.map(({ eventId }) => eventId) } }, select: { id: true },
+        })).toEqual(auditIds.filter((event) => event.custodianAccountId === otherAccountId).map(({ eventId }) => ({ id: eventId })));
     });
 
     it('requires refreshed native identity review when a paid resource is reported during Account blob erasure', async () => {
