@@ -1410,7 +1410,7 @@ test('workspace input identity retains origin labels in a dedicated captured che
     writeFileSync(join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true } }));
   }
   assert.equal(readWorkspacePackageInputFingerprint({ packageDir: join(worker, 'packages/example'), identitySourceRepoDir: worker, identityRepoDir: producer }),
-    readWorkspacePackageInputFingerprint({ packageDir: join(producer, 'packages/example') }));
+    readWorkspacePackageInputFingerprint({ packageDir: join(producer, 'packages/example'), env: {} }));
 
   // Nested package captures reuse the retained worker's installed compiler.
   // Its physical path must keep the same producer identity as package inputs.
@@ -3882,6 +3882,7 @@ test('a recorded build remains valid after source edits but not after a dependen
 });
 
 test('package output identity survives a byte-identical dependency generation switch', async (t) => {
+  withPatchedProcessEnv(t, { HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: null });
   const root = mkdtempSync(join(tmpdir(), 'workspace-install-generation-identity-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   writePnpmWorkspaceFixture(root, { workspaces: ['apps/*', 'packages/*'] });
@@ -3923,6 +3924,7 @@ test('package output identity survives a byte-identical dependency generation sw
   let compiles = 0;
   const prepare = () => ensureWorkspacePackagesBuiltByName(root, ['@fixture/consumer'], {
     buildMode: 'source-dev',
+    env: { ...process.env, HAPPIER_STACK_CANONICAL_HOME_DIR: join(root, 'stack-home') },
     workspaceBuildBoundary: {
       prepareEnv: async (_dir, env) => ({ ...env }),
       async runPackageBuild(dir, { env }) {
@@ -4135,8 +4137,8 @@ test('source declaration consumers in separate checkouts share successful packag
       await writeFile(join(env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR, 'stable.d.ts'), 'export declare const stable: boolean;\n');
     },
   };
-  const prepare = checkout => ensureWorkspacePackagesBuiltByName(checkout.root, ['@fixture/shared'], {
-    env, workspaceBuildBoundary, quiet: true, buildMode: 'source-dev',
+  const prepare = (checkout, options) => ensureWorkspacePackagesBuiltByName(checkout.root, ['@fixture/shared'], {
+    env, workspaceBuildBoundary, quiet: true, buildMode: 'source-dev', ...options,
   });
 
   await Promise.all([prepare(first), prepare(second)]);
@@ -4190,6 +4192,46 @@ test('source declaration consumers in separate checkouts share successful packag
   assert.ok(existsSync(retained), 'a recently read entry survives publication');
   assert.ok(existsSync(recent), 'an entry within the retention window survives');
   assert.equal(existsSync(leased), false, 'publication retires an expired, unleased entry');
+
+  await t.test('a source edit after admission completes using the captured bytes', async () => {
+    const moving = makeCheckout('moving');
+    const input = join(moving.pkg, 'src/index.ts');
+    const original = 'export const value = 0 as const;';
+    writeFileSync(input, original);
+    let value = 0;
+    await prepare(moving, { onPackageBuildStart: () => writeFileSync(input, `export const value = ${++value};`) });
+    assert.equal(readFileSync(join(moving.pkg, 'dist/index.d.ts'), 'utf8'), 'export const value = 1;');
+    assert.deepEqual((await prepare(moving)).built, []);
+    const old = makeCheckout('old');
+    writeFileSync(join(old.pkg, 'src/index.ts'), original);
+    assert.deepEqual((await prepare(old)).built, ['@fixture/shared']);
+    assert.equal(readFileSync(join(old.pkg, 'dist/index.d.ts'), 'utf8'), original);
+  });
+
+  await t.test('a stable caller builds and reuses its own declarations with a borrowed install', async () => {
+    const lender = makeCheckout('lender');
+    const caller = makeCheckout('caller');
+    const modules = join(lender.pkg, 'node_modules');
+    const dependency = join(modules, 'fixture-types');
+    mkdirSync(dependency, { recursive: true });
+    writeFileSync(join(dependency, 'package.json'), '{"name":"fixture-types","types":"./index.d.ts"}');
+    writeFileSync(join(dependency, 'index.d.ts'), 'export declare const installed: number;');
+    mkdirSync(join(caller.pkg, 'node_modules'));
+    symlinkSync(dependency, join(caller.pkg, 'node_modules/fixture-types'), process.platform === 'win32' ? 'junction' : 'dir');
+    for (const checkout of [caller, lender]) {
+      const manifestPath = join(checkout.pkg, 'package.json');
+      const manifest = JSON.parse(readFileSync(manifestPath));
+      writeFileSync(manifestPath, JSON.stringify({ ...manifest, devDependencies: { 'fixture-types': '1.0.0' } }));
+    }
+    const callerSource = 'export const callerOnly = true;';
+    writeFileSync(join(caller.pkg, 'src/index.ts'), callerSource);
+    const borrowed = { env: { ...env, HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: lender.root } };
+    assert.deepEqual((await prepare(caller, borrowed)).built, ['@fixture/shared']);
+    assert.equal(readFileSync(join(caller.pkg, 'dist/index.d.ts'), 'utf8'), callerSource);
+    writeFileSync(join(lender.pkg, 'src/index.ts'), 'export const lenderChanged = true;');
+    assert.deepEqual((await prepare(caller, borrowed)).built, []);
+    assert.equal(existsSync(join(lender.pkg, 'dist/index.d.ts')), false);
+  });
 });
 
 test('concurrent workspace package build waiters reuse the one published result', async (t) => {

@@ -465,7 +465,12 @@ canonical manifest writer before package compilation. The existing package-input
 also binds that preparation to the admitted live or captured source basis; a changed basis uses
 the existing single trailing pass instead of admitting a new manifest with an old UI graph.
 
-Both `source-dev` and `qa-runtime` package builds compile captured inputs, so edits during compilation do not require a quiet checkout. The output record identifies the captured inputs; later edits demand a subsequent build rather than being marked current by the completed build. Ordinary strict publication builds retain their live-input drift fence.
+Package builds compile captured inputs in every mode. The output record identifies those
+inputs, and a later request checks whether newer edits require a build. Declaration preparation
+uses the command checkout's source and its mounted dependencies, including when a routed
+worktree borrows an install. If the capture differs from the shared output lookup key, the build
+publishes to the command checkout using the captured identity and skips the shared entry for
+that request. The package graph and dependency publication still have their own drift checks.
 
 Development package startup separately admits intact last-green output through
 `scripts/workspaces/ensureWorkspacePackagesBuilt.mjs`. In 0.3 development,

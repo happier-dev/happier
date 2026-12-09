@@ -811,7 +811,7 @@ export function readWorkspacePackageInputFingerprint({
   dependencyIdentityPathFor,
   identitySourceRepoDir = coerceHappyMonorepoRootFromPath(packageDir) ?? env.HAPPIER_STACK_REPO_DIR,
   identityRepoDir = env.HAPPIER_STACK_RUNTIME_IDENTITY_REPO_DIR,
-  installedDependencyRepoDir = env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR,
+  installedDependencyRepoDir,
   resolveTypeScriptCliInvocationImpl = resolveTypeScriptCliInvocation,
 }) {
   const hash = createHash('sha256');
@@ -873,7 +873,9 @@ export function readWorkspacePackageInputFingerprint({
   // Installation policy is not a package's dependency identity: unrelated UI
   // lock/patch updates must not invalidate every workspace. Reuse the installed
   // closure owner. Runtime dependencies consume bytes; development and peer
-  // dependencies supply declarations to this TypeScript compilation.
+  // dependencies supply declarations to this TypeScript compilation. Routed
+  // callers already mount their selected install, so resolve from the caller.
+  // Only an explicit capture owner may move the lookup to another view.
   const resolveFrom = join(installedDependencyRepoDir && identitySourceRepoDir
     ? remapPathToDirectory(packageDir, { sourceDir: identitySourceRepoDir, destinationDir: installedDependencyRepoDir })
     : packageDir, 'package.json');
@@ -1501,6 +1503,7 @@ async function consumeWorkspacePackageBuildInputs({
   monorepoRoot,
   packageDir,
   packageJsonPath,
+  manifestIdentity,
   quiet,
   env,
   force,
@@ -1518,6 +1521,9 @@ async function consumeWorkspacePackageBuildInputs({
   cacheOnly = false,
 }) {
   const initialPackageJson = await readJson(packageJsonPath);
+  // Workers queued by an earlier owner already checked the live manifest.
+  const expectedManifest = manifestIdentity ?? workspacePackageManifestIdentity(initialPackageJson);
+  assertWorkspacePackageManifest(initialPackageJson, expectedManifest, packageDir);
   let inputFingerprint = readWorkspacePackageInputFingerprint({ packageDir, dependencyDirs, env });
   let builtDependencies = readWorkspaceBuiltDependencies({ monorepoRoot, dependencyDirs });
   const state = await inspectWorkspacePackageOutput(packageDir, initialPackageJson, {
@@ -1551,10 +1557,7 @@ async function consumeWorkspacePackageBuildInputs({
     };
   }
 
-  if (sharedOutput) {
-    if (sourcePackageOutputStorePath(env, { inputFingerprint, builtDependencies }) !== sharedOutput) {
-      throw new BuildInputDriftError(`[workspace-build] shared output identity changed before building ${initialPackageJson.name}; retry with current inputs`);
-    }
+  if (sharedOutput && sourcePackageOutputStorePath(env, { inputFingerprint, builtDependencies }) === sharedOutput) {
     const cached = await inspectWorkspacePackageOutput(packageDir, initialPackageJson, {
       env, inputFingerprint, builtDependencies, outputDir: sharedOutput, publicationMode: 'artifact', requireCompleteDigests: true,
     });
@@ -1605,9 +1608,9 @@ async function consumeWorkspacePackageBuildInputs({
   const capture = await captureWorkspacePackage({
     monorepoRoot, packageDir, dependencyDirs, includePriorOwnDist: refreshOnly || checkOnly, env,
   });
-  if (sharedOutput && sourcePackageOutputStorePath(env, capture) !== sharedOutput) {
-    await capture.cleanup();
-    throw new BuildInputDriftError(`[workspace-build] shared output identity changed capturing ${initialPackageJson.name}; retry with current inputs`);
+  const shareCapturedOutput = sharedOutput && sourcePackageOutputStorePath(env, capture) === sharedOutput;
+  if (sharedOutput && !shareCapturedOutput) {
+    process.stderr.write(`[workspace-build] building captured inputs for ${initialPackageJson.name} without shared output reuse\n`);
   }
   const { packageDir: buildPackageDir, packageJson, expectedTargets, distEntrypoints, label } = capture;
   const reportImportRetry = createWorkspaceBuildWaitNotifier({ env, label, kind: 'imports' });
@@ -1721,7 +1724,7 @@ async function consumeWorkspacePackageBuildInputs({
     await dependencyPublication.assertCurrent();
     await writeJsonAtomic(join(tmpDistDir, BUILD_INPUT_RECORD), record);
     publishedRecord = record;
-    if (sharedOutput && tmpDistDir !== distDir) {
+    if (shareCapturedOutput && tmpDistDir !== distDir) {
       await buildIntoTempThenReplace(sharedOutput, staging =>
         copySharedPackageOutput(tmpDistDir, staging, sharedOutput, record), {
         reclaimRetiredEntry: name => reclaimRetiredPackageOutput(sharedOutput, name),
@@ -1729,6 +1732,7 @@ async function consumeWorkspacePackageBuildInputs({
     }
   };
   try {
+    assertWorkspacePackageManifest(packageJson, expectedManifest, packageDir);
     if (refreshOnly && !packageJson.scripts?.['build:ui']) {
       await publishOutputs(distDir);
       await certifyWorkspacePackageDist(distDir, publishedRecord.fingerprint, buildMode, packageJson.name ?? packageDir);
@@ -1786,8 +1790,19 @@ async function inspectWorkspacePackageBuildState(packageDir, packageJson, {
   }) };
 }
 
+function workspacePackageManifestIdentity(manifest) {
+  return createHash('sha256').update(JSON.stringify(manifest)).digest('hex');
+}
+
+function assertWorkspacePackageManifest(manifest, identity, packageDir) {
+  if (workspacePackageManifestIdentity(manifest) !== identity) {
+    throw new BuildInputDriftError(`[workspace-build] package graph changed: ${packageDir}`);
+  }
+}
+
 async function ensureWorkspacePackageBuilt(packageDir, {
   monorepoRoot,
+  plannedManifest,
   quiet,
   env: envIn,
   force,
@@ -1804,9 +1819,9 @@ async function ensureWorkspacePackageBuilt(packageDir, {
 }) {
   signal?.throwIfAborted();
   const packageJsonPath = join(packageDir, 'package.json');
-  if (!existsSync(packageJsonPath)) return { built: false, reason: 'missing-package-json' };
-
   const packageJson = await readJson(packageJsonPath);
+  const manifestIdentity = workspacePackageManifestIdentity(plannedManifest);
+  assertWorkspacePackageManifest(packageJson, manifestIdentity, packageDir);
   // Reuse the existing successful compiler receipt, not a separate generation
   // or completion ledger. Failed builds and reference-only refreshes retain it.
   const requestedBuildAt = force
@@ -1832,7 +1847,7 @@ async function ensureWorkspacePackageBuilt(packageDir, {
     ...(sharedOutput ? [`${sharedOutput}.lock`] : [])];
   const resources = { locks: locks.map(path => ({ path })), env, signal };
   const publish = (env, { waited }, cacheOnly = false) => ensureWorkspacePackageBuiltUnderLock({
-    monorepoRoot, packageDir, packageJsonPath, quiet, env, force, requestedBuildAt, timeoutMs,
+    monorepoRoot, packageDir, packageJsonPath, manifestIdentity, quiet, env, force, requestedBuildAt, timeoutMs,
     onPackageBuildStart, onPackageBuildDone, waited, heldLockValue: env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD,
     workspaceBuildBoundary, publicationMode, buildMode, dependencyDirs, sharedOutput, cacheOnly,
   });
@@ -1850,7 +1865,7 @@ async function ensureWorkspacePackageBuilt(packageDir, {
     const { resolveWorkspacePackageBuildAdmissionClass } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
     const { root: resultDir, cleanup: cleanupResultDir } = createWorkspaceBuildResultDirectory('happier-workspace-build-result-');
     const resultPath = join(resultDir, 'result.json');
-    const request = { monorepoRoot, packageDir, packageJsonPath, quiet, force, requestedBuildAt, timeoutMs,
+    const request = { monorepoRoot, packageDir, packageJsonPath, manifestIdentity, quiet, force, requestedBuildAt, timeoutMs,
       publicationMode, buildMode, dependencyDirs, resultPath,
       boundaryModule: workspaceBuildBoundary.workerModule,
       boundaryExport: workspaceBuildBoundary.workerExport,
@@ -2016,11 +2031,7 @@ async function ensureWorkspacePackageNamesBuiltPass(monorepoRoot, packageNames, 
   for (const [packageName, input] of plan) {
     const { dir: resolvedPackageDir, manifest: packageJson, dependencies } = input;
     const buildPromise = (async () => {
-      const packageJsonPath = join(resolvedPackageDir, 'package.json');
       await settleWorkspaceBuilds(dependencies.map(name => closureBuildPromises.get(name)));
-      if (JSON.stringify(await readJson(packageJsonPath)) !== JSON.stringify(packageJson)) {
-        throw new BuildInputDriftError(`[workspace-build] package graph changed: ${resolvedPackageDir}`);
-      }
       const failedDependency = dependencies.find((name) => (
         pluginFailures.some((failure) => failure.packageName === name)
       ));
@@ -2043,6 +2054,7 @@ async function ensureWorkspacePackageNamesBuiltPass(monorepoRoot, packageNames, 
           startedAt = performance.now();
           return await ensureWorkspacePackageBuilt(resolvedPackageDir, {
             monorepoRoot,
+            plannedManifest: packageJson,
             quiet,
             env,
             force: forced.has(packageName),
