@@ -11,7 +11,7 @@ import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { ACTION_INVOKE_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { TELEMETRY_FUNNEL_READ_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { requesterAccountEncryptionMode, requesterActionContext, rebindRequesterAccountActionContext, createAdmittedRequesterAccountActionContext, createRequesterAccountContextRetiredError, createRequesterEncryptionResolver, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
@@ -83,6 +83,29 @@ type TelemetryArtifactAuthorization = ExternalActionExecutionAuthorizationV1 & {
   [requesterTelemetryArtifact]?: (signal?: AbortSignal) => Promise<DeploymentArtifactDocumentV1 | null>;
 };
 
+async function readTelemetryEnvironmentArtifactViaHttp(input: Readonly<{
+  authorization: ExternalActionExecutionAuthorizationV1;
+  artifactId: string;
+  encryption: StoredCredentials['encryption'];
+  contentKey?: Uint8Array;
+  signal?: AbortSignal;
+}>): Promise<DeploymentArtifactDocumentV1 | null> {
+  const { binding, requesterHttpProjection: http } = input.authorization;
+  const mode = binding.accountEncryptionMode;
+  if (!http || !mode || (mode === 'e2ee' && !input.encryption && !input.contentKey)) return null;
+  const store = createAccountArtifactStore({ accountContent: { accountId: binding.accountId, encryption: input.encryption },
+    getAccountEncryptionMode: async () => mode });
+  const artifact = await runWithServerHttpBaseUrl(http.serverHttpBaseUrl, () => store.readKeyholdingContent(input.artifactId, {
+    signal: input.signal, scopedContentKey: input.contentKey,
+    authorizationHeaders: async request => {
+      const headers = await http.createRequestHeaders({ ...request, effectActionId: binding.actionId, signal: input.signal });
+      if (!headers) throw createActionExecuteFailureError({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' });
+      return { ...headers };
+    },
+  }));
+  return artifact && { artifactId: artifact.artifactId, header: artifact.header, body: artifact.body, revision: artifact.revision };
+}
+
 /** Attach the exact admitted Artifact read to the verified collector invocation. */
 export function projectRequesterTelemetryArtifact(authorization: ExternalActionExecutionAuthorizationV1, contentKey?: Uint8Array) {
   const { binding, requesterHttpProjection: http } = authorization;
@@ -90,25 +113,29 @@ export function projectRequesterTelemetryArtifact(authorization: ExternalActionE
   const mode = binding.accountEncryptionMode;
   if (!reference || !http || !mode) return authorization;
   const carrier: TelemetryArtifactAuthorization = Object.defineProperties({ ...authorization }, Object.getOwnPropertyDescriptors(authorization));
-  const store = createAccountArtifactStore({ accountContent: { accountId: binding.accountId, encryption: null },
-    getAccountEncryptionMode: async () => mode });
-  const read = async (signal?: AbortSignal): Promise<DeploymentArtifactDocumentV1 | null> => {
-    const artifact = await runWithServerHttpBaseUrl(http.serverHttpBaseUrl, () => store.readKeyholdingContent(reference.contentArtifactId, {
-      signal, scopedContentKey: contentKey,
-      authorizationHeaders: async request => {
-        const headers = await http.createRequestHeaders({ ...request, effectActionId: binding.actionId, signal });
-        if (!headers) throw createActionExecuteFailureError({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' });
-        return { ...headers };
-      },
-    }));
-    return artifact && { artifactId: artifact.artifactId, header: artifact.header, body: artifact.body, revision: artifact.revision };
-  };
+  const read = (signal?: AbortSignal): Promise<DeploymentArtifactDocumentV1 | null> => readTelemetryEnvironmentArtifactViaHttp({
+    authorization, artifactId: reference.contentArtifactId, encryption: null, contentKey, signal,
+  });
   Object.defineProperty(carrier, requesterTelemetryArtifact, { value: read, enumerable: false });
   return carrier;
 }
 
+export function hasRequesterTelemetryArtifact(authorization?: ExternalActionExecutionAuthorizationV1): boolean {
+  return typeof (authorization as TelemetryArtifactAuthorization | undefined)?.[requesterTelemetryArtifact] === 'function';
+}
+
 export function readRequesterTelemetryArtifact(authorization?: ExternalActionExecutionAuthorizationV1, signal?: AbortSignal) {
   return (authorization as TelemetryArtifactAuthorization | undefined)?.[requesterTelemetryArtifact]?.(signal);
+}
+
+/** Read an admitted own-Account collector Environment Artifact when no scoped codec was used. */
+export function readOwnAccountTelemetryArtifact(input: Readonly<{
+  authorization: ExternalActionExecutionAuthorizationV1;
+  artifactId: string;
+  encryption: StoredCredentials['encryption'];
+  signal?: AbortSignal;
+}>): Promise<DeploymentArtifactDocumentV1 | null> {
+  return readTelemetryEnvironmentArtifactViaHttp(input);
 }
 
 type TokenProjection = ExternalActionRequesterAccountProjectionV1 & {
@@ -185,6 +212,7 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
           prepareRecipients: root.actionId === PROJECT_SOURCE_UPDATE_ACTION_ID_V1 && options.projectSourceId !== undefined,
           ...(options.projectSourceId ? { projectSourceId: options.projectSourceId } : {}),
           ...(options.projectSourcePatch ? { projectSourcePatch: options.projectSourcePatch } : {}),
+          ...(options.bodyVersion === undefined ? {} : { bodyVersion: options.bodyVersion }),
           ...(options.signal ? { signal: options.signal } : {}),
           authorizationHeaders: async req => {
             const headers = await http.createRequestHeaders({ ...req,
@@ -431,10 +459,12 @@ async function projectAdmittedAccountCustody(
           const sourcePublication = root.actionId === PROJECT_SOURCE_UPDATE_ACTION_ID_V1 && options?.projectSourceId !== undefined;
           const acceptedSetup = root.actionId === PROJECT_SETUP_SET_ACTION_ID_V1;
           const read = root.deploymentReadAdmission;
-          const comparisonReceipt = root.actionId === ACTION_INVOKE_ACTION_ID_V1 && root.deploymentTelemetryRead !== undefined
-            && read !== undefined && 'telemetryCollector' in read
-            && formatQualifiedPluginActionId(read.action) === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1;
-          const signedDocument = appUpdate || setup || sourcePublication || acceptedSetup || comparisonReceipt;
+          const telemetryActionId = read !== undefined && 'telemetryCollector' in read
+            ? formatQualifiedPluginActionId(read.action) : undefined;
+          const telemetryReadDocument = root.actionId === ACTION_INVOKE_ACTION_ID_V1 && root.deploymentTelemetryRead !== undefined
+            && (telemetryActionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1
+              || telemetryActionId === TELEMETRY_FUNNEL_READ_ACTION_ID_V1);
+          const signedDocument = appUpdate || setup || sourcePublication || acceptedSetup || telemetryReadDocument;
           const supplied = ExternalActionExecutionAuthorizationV1Schema.safeParse(options?.authorization);
           const http = options?.authorization?.requesterHttpProjection;
           if (signedDocument && (!supplied.success || supplied.data.token !== parsed.data.token || !sameStrictJsonValue(supplied.data.binding, root)
@@ -455,6 +485,7 @@ async function projectAdmittedAccountCustody(
             () => artifacts.read(ref.artifactId, { ...(options?.signal ? { signal: options.signal } : {}), includeSharedAudience: false,
               ...(options?.projectSourceId ? { projectSourceId: options.projectSourceId } : {}),
               ...(options?.projectSourcePatch ? { projectSourcePatch: options.projectSourcePatch } : {}),
+              ...(options?.bodyVersion === undefined ? {} : { bodyVersion: options.bodyVersion }),
               ...(authorizationHeaders ? { authorizationHeaders, prepareRecipients: sourcePublication } : {}) }));
           if (!artifact || artifact.artifactId !== ref.artifactId) return null;
           const promptLibraryArtifact = projectAccountArtifactToPromptLibraryStoredArtifact(artifact);

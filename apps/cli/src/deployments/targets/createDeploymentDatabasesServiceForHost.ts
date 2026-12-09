@@ -51,7 +51,7 @@ import { LaunchSecretReferenceOverlayError, materializeSavedSecretReferenceBindi
 import { createSharedSavedSecretForOperation } from '@/settings/secrets/createSharedSavedSecretForOperation';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { readRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { hasRequesterTelemetryArtifact, readOwnAccountTelemetryArtifact, readRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 
 type AttachmentHost = Pick<DeploymentTargetRoleAdmissionHost, 'serverId' | 'machineId' | 'installationId'
     | 'credentialOwnerAccountId' | 'credentials' | 'serverHttpBaseUrl' | 'readEnvironment' | 'readReceipt' | 'assertCurrent'> & Readonly<{
@@ -375,7 +375,32 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                     ...(selected.assignmentStamped === undefined ? {} : { assignmentStamped: selected.assignmentStamped }),
                     ...(content ? { readProductAnalytics: async () => {
                         const authorization = context?.externalActionExecutionAuthorization;
-                        const artifact = await readRequesterTelemetryArtifact(authorization, input.seed.signal);
+                        let artifact: Awaited<ReturnType<typeof readRequesterTelemetryArtifact>>;
+                        if (hasRequesterTelemetryArtifact(authorization) || binding.telemetryCollectorCodec === true) {
+                            artifact = await readRequesterTelemetryArtifact(authorization, input.seed.signal);
+                        } else if (authorization) {
+                            const projected = authorization.requesterAccountProjection?.readArtifact
+                                ? await authorization.requesterAccountProjection.readArtifact(
+                                    { serverId: binding.serverIdentityId, artifactId: content.contentArtifactId },
+                                    { authorization, signal: input.seed.signal },
+                                ) : null;
+                            if (projected?.document) {
+                                artifact = projected.document;
+                            } else if (binding.accountId === binding.custodianAccountId) {
+                                const captured = { ...context!, signal: input.seed.signal };
+                                const host = await input.readHost(captured);
+                                if (host) {
+                                    if (host.credentialOwnerAccountId !== binding.accountId) return refuse('deployment_access_denied');
+                                    await host.assertCurrent(captured);
+                                }
+                                artifact = await readOwnAccountTelemetryArtifact({
+                                    authorization,
+                                    artifactId: content.contentArtifactId,
+                                    encryption: host?.credentials.encryption ?? null,
+                                    signal: input.seed.signal,
+                                });
+                            }
+                        }
                         const opened = readDeploymentEnvironmentArtifactV1(content, artifact ?? null);
                         if (!opened.ok) throw new PluginError({ code: opened.error, failureCause: opened.failureCause });
                         return { eventsEnabled: resolveDeploymentTelemetryCapabilitiesV1(opened.content.telemetry).events,

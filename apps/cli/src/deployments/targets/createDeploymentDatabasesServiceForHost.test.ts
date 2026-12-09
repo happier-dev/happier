@@ -4,9 +4,14 @@ import { AccountSettingsSchema } from '@happier-dev/protocol';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { logger } from '@/ui/logger';
-import { DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, ExternalActionExecutionAuthorizationV1Schema, projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { encryptWithDataKey } from '@/api/encryption';
+import { projectRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -196,6 +201,252 @@ describe('managed database attachment at the deployment owner', () => {
             stored.state.environment.environment.capabilities.read = true;
             stored.state.environment.environment.telemetryMachineId = 'another-collector';
             await expect(service.admitTelemetryRead!(input)).rejects.toMatchObject({ code: 'machine_unavailable' });
+        } finally { await owners.dispose(); }
+    });
+
+    it.each(['plain', 'e2ee'] as const)('reads %s product analytics for own-Account collector telemetry reads without telemetryCollectorCodec', async mode => {
+        const stored = createDeploymentTargetRoleAdmissionFixture('inspect');
+        const environmentId = stored.state.environment.environment.id;
+        const revision = stored.state.environment.environment.revision;
+        const contentArtifactId = '11111111-1111-4111-8111-111111111111';
+        const funnel = { revision: 1, steps: [{ event: 'page_viewed' }, { event: 'signed_up' }] };
+        const environmentContent = { ...stored.state.environment.content, telemetry: { events: true }, telemetryFunnel: funnel };
+        const machineKey = new Uint8Array(32).fill(29);
+        const credentials = {
+            token: stored.host.credentials.token,
+            encryption: mode === 'plain' ? null : {
+                type: 'dataKey' as const,
+                machineKey,
+                publicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey,
+            },
+        };
+        const resourceKey = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
+        const encode = (value: unknown) => resourceKey.mode === 'plain'
+            ? encodePlainArtifactStoredContent(value)
+            : Buffer.from(encryptWithDataKey(value, resourceKey.dataKey)).toString('base64');
+        const artifactGet = vi.spyOn(axios, 'get').mockImplementation(async (url: string, config) => {
+            expect(url).toBe(`https://home.test/v1/artifacts/${contentArtifactId}`);
+            expect(config?.headers).toMatchObject({ [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'admitted-own-funnel' });
+            return {
+                status: 200,
+                data: {
+                    id: contentArtifactId,
+                    ownerAccountId: 'custody-account',
+                    access: 'owner',
+                    encryptionMode: mode,
+                    header: encode({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' }),
+                    body: encode({ body: JSON.stringify(environmentContent) }),
+                    dataEncryptionKey: resourceKey.dataEncryptionKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                    headerVersion: 1,
+                    bodyVersion: 1,
+                    seq: 1,
+                    createdAt: 1,
+                    updatedAt: 1,
+                },
+            };
+        });
+        const action = parseQualifiedPluginActionId(TELEMETRY_FUNNEL_READ_ACTION_ID_V1)!;
+        const machine = { kind: 'machine', machineId: stored.host.machineId } as const;
+        const parsed = ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1, token: 'admitted-own-funnel', binding: {
+                serverIdentityId: 'home', accountId: 'custody-account', accountEncryptionMode: mode,
+                authentication: { kind: 'account', tokenEpoch: 0 },
+                machineId: machine.machineId, installationId: stored.host.installationId, custodianAccountId: 'custody-account',
+                actionId: ACTION_INVOKE_ACTION_ID_V1, requestId: `own-funnel-${mode}`,
+                requestEnvelopeDigest: 'a'.repeat(43), target: machine,
+                deploymentReadAdmission: projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, {
+                    action, input: { serverId: 'home', environmentId },
+                }),
+                deploymentTelemetryRead: [{
+                    environmentId, revision, capabilities: { events: true },
+                    environmentContent: { contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 },
+                }],
+            },
+        });
+        const authorization = Object.defineProperty({ ...parsed }, 'requesterHttpProjection', {
+            value: {
+                accountId: 'custody-account',
+                serverId: 'home',
+                serverIdentityId: 'home',
+                serverHttpBaseUrl: 'https://home.test',
+                accountEncryptionMode: mode,
+                isCurrent: async () => true,
+                createRequestHeaders: async () => ({ [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'admitted-own-funnel' }),
+            },
+            enumerable: false,
+        });
+        const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} } });
+        const service = createDeploymentDatabasesServiceForHost({
+            seed: {
+                plugin: { id: action.pluginId, version: '0.0.0' },
+                contribution: { id: action.localId, qualifiedId: TELEMETRY_FUNNEL_READ_ACTION_ID_V1 },
+                occurrenceId: 'telemetry', correlationId: `own-funnel-${mode}`, surface: 'ui', signal: new AbortController().signal,
+                approvalContext: { ...stored.request.context, authority: 'present_user', externalActionExecutionAuthorization: authorization },
+                isOccurrenceCurrent: () => true,
+            },
+            contributes: { deploymentTargets: [], activationTargets: [] }, targetRegistrations: [],
+            readHost: async () => ({ ...stored.host, credentials }),
+            createServices: owners.createServices, resolveInvocationHostPolicy: owners.resolveInvocationHostPolicy,
+        });
+        try {
+            const admitted = await service.admitTelemetryRead!({ serverId: 'home', environmentId });
+            expect(admitted.readProductAnalytics).toBeTypeOf('function');
+            await expect(admitted.readProductAnalytics!()).resolves.toEqual({ eventsEnabled: true, funnel });
+            expect(artifactGet).toHaveBeenCalledTimes(1);
+            expect(stored.state.reads).toBe(0);
+        } finally { await owners.dispose(); }
+    });
+
+    it('keeps telemetryCollectorCodec scoped artifact reads and fails closed without host fallback when unavailable', async () => {
+        const stored = createDeploymentTargetRoleAdmissionFixture('inspect');
+        const environmentId = stored.state.environment.environment.id;
+        const revision = stored.state.environment.environment.revision;
+        const contentArtifactId = '22222222-2222-4222-8222-222222222222';
+        const funnel = { revision: 2, steps: [{ event: 'visit' }, { event: 'checkout' }] };
+        const environmentContent = { ...stored.state.environment.content, telemetry: { events: true }, telemetryFunnel: funnel };
+        let available = true;
+        vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+            expect(url).toBe(`https://home.test/v1/artifacts/${contentArtifactId}`);
+            if (!available) return { status: 404, data: {} };
+            return {
+                status: 200,
+                data: {
+                    id: contentArtifactId,
+                    ownerAccountId: 'requester',
+                    access: 'owner',
+                    encryptionMode: 'plain',
+                    header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Staging' }),
+                    body: encodePlainArtifactStoredContent({ body: JSON.stringify(environmentContent) }),
+                    dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                    headerVersion: 1,
+                    bodyVersion: 1,
+                    seq: 1,
+                    createdAt: 1,
+                    updatedAt: 1,
+                },
+            };
+        });
+        const action = parseQualifiedPluginActionId(TELEMETRY_FUNNEL_READ_ACTION_ID_V1)!;
+        const machine = { kind: 'machine', machineId: stored.host.machineId } as const;
+        const parsed = ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1, token: 'admitted-codec-funnel', binding: {
+                serverIdentityId: 'home', accountId: 'requester', accountEncryptionMode: 'plain',
+                authentication: { kind: 'account', tokenEpoch: 0 },
+                machineId: machine.machineId, installationId: stored.host.installationId, custodianAccountId: 'custody-account',
+                actionId: ACTION_INVOKE_ACTION_ID_V1, requestId: 'codec-funnel',
+                requestEnvelopeDigest: 'a'.repeat(43), target: machine,
+                telemetryCollectorCodec: true,
+                deploymentReadAdmission: projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, {
+                    action, input: { serverId: 'home', environmentId },
+                }),
+                deploymentTelemetryRead: [{
+                    environmentId, revision, capabilities: { events: true },
+                    environmentContent: { contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 },
+                }],
+            },
+        });
+        const withHttp = Object.defineProperty({ ...parsed }, 'requesterHttpProjection', {
+            value: {
+                accountId: 'requester',
+                serverId: 'home',
+                serverIdentityId: 'home',
+                serverHttpBaseUrl: 'https://home.test',
+                accountEncryptionMode: 'plain',
+                isCurrent: async () => true,
+                createRequestHeaders: async () => ({ [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'admitted-codec-funnel' }),
+            },
+            enumerable: false,
+        });
+        const projected = projectRequesterTelemetryArtifact(withHttp);
+        const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} } });
+        let hostReads = 0;
+        const makeService = (externalActionExecutionAuthorization: typeof projected) => createDeploymentDatabasesServiceForHost({
+            seed: {
+                plugin: { id: action.pluginId, version: '0.0.0' },
+                contribution: { id: action.localId, qualifiedId: TELEMETRY_FUNNEL_READ_ACTION_ID_V1 },
+                occurrenceId: 'telemetry', correlationId: 'codec-funnel', surface: 'ui', signal: new AbortController().signal,
+                approvalContext: { ...stored.request.context, authority: 'present_user', externalActionExecutionAuthorization },
+                isOccurrenceCurrent: () => true,
+            },
+            contributes: { deploymentTargets: [], activationTargets: [] }, targetRegistrations: [],
+            readHost: async () => { hostReads++; return stored.host; },
+            createServices: owners.createServices, resolveInvocationHostPolicy: owners.resolveInvocationHostPolicy,
+        });
+        try {
+            const admitted = await makeService(projected).admitTelemetryRead!({ serverId: 'home', environmentId });
+            await expect(admitted.readProductAnalytics!()).resolves.toEqual({ eventsEnabled: true, funnel });
+            available = false;
+            await expect(admitted.readProductAnalytics!()).rejects.toMatchObject({ code: 'deployment_content_unavailable' });
+            // Even without the attached reader, telemetryCollectorCodec must never fall back to host custody.
+            const unattached = await makeService(withHttp).admitTelemetryRead!({ serverId: 'home', environmentId });
+            await expect(unattached.readProductAnalytics!()).rejects.toMatchObject({ code: 'deployment_content_unavailable' });
+            expect(hostReads).toBe(0);
+            expect(stored.state.reads).toBe(0);
+        } finally { await owners.dispose(); }
+    });
+
+    it('uses requesterAccountProjection.readArtifact when present and refuses cross-account host fallback without telemetryCollectorCodec', async () => {
+        const stored = createDeploymentTargetRoleAdmissionFixture('inspect');
+        const environmentId = stored.state.environment.environment.id;
+        const revision = stored.state.environment.environment.revision;
+        const contentArtifactId = '33333333-3333-4333-8333-333333333333';
+        const funnel = { revision: 1, steps: [{ event: 'open' }, { event: 'activate' }] };
+        const environmentContent = { ...stored.state.environment.content, telemetry: { events: true }, telemetryFunnel: funnel };
+        const action = parseQualifiedPluginActionId(TELEMETRY_FUNNEL_READ_ACTION_ID_V1)!;
+        const machine = { kind: 'machine', machineId: stored.host.machineId } as const;
+        const parsed = ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1, token: 'admitted-projected-funnel', binding: {
+                serverIdentityId: 'home', accountId: 'requester', accountEncryptionMode: 'e2ee',
+                authentication: { kind: 'account', tokenEpoch: 0 },
+                machineId: machine.machineId, installationId: stored.host.installationId, custodianAccountId: 'custody-account',
+                actionId: ACTION_INVOKE_ACTION_ID_V1, requestId: 'projected-funnel',
+                requestEnvelopeDigest: 'a'.repeat(43), target: machine,
+                deploymentReadAdmission: projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, {
+                    action, input: { serverId: 'home', environmentId },
+                }),
+                deploymentTelemetryRead: [{
+                    environmentId, revision, capabilities: { events: true },
+                    environmentContent: { contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 },
+                }],
+            },
+        });
+        const readArtifact = vi.fn(async () => ({
+            artifactId: contentArtifactId,
+            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' },
+            document: {
+                artifactId: contentArtifactId,
+                header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' },
+                body: JSON.stringify(environmentContent),
+                revision: { headerVersion: 1, bodyVersion: 1 },
+            },
+        }));
+        const withProjection = Object.defineProperty({ ...parsed }, 'requesterAccountProjection', {
+            value: { accountId: 'requester', serverId: 'home', accountEncryptionMode: 'e2ee', isCurrent: async () => true, readArtifact },
+            enumerable: false,
+        });
+        const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} } });
+        let hostReads = 0;
+        const makeService = (externalActionExecutionAuthorization: typeof parsed) => createDeploymentDatabasesServiceForHost({
+            seed: {
+                plugin: { id: action.pluginId, version: '0.0.0' },
+                contribution: { id: action.localId, qualifiedId: TELEMETRY_FUNNEL_READ_ACTION_ID_V1 },
+                occurrenceId: 'telemetry', correlationId: 'projected-funnel', surface: 'api', signal: new AbortController().signal,
+                approvalContext: { ...stored.request.context, authority: 'account_automation', externalActionExecutionAuthorization },
+                isOccurrenceCurrent: () => true,
+            },
+            contributes: { deploymentTargets: [], activationTargets: [] }, targetRegistrations: [],
+            readHost: async () => { hostReads++; return stored.host; },
+            createServices: owners.createServices, resolveInvocationHostPolicy: owners.resolveInvocationHostPolicy,
+        });
+        try {
+            const admitted = await makeService(withProjection).admitTelemetryRead!({ serverId: 'home', environmentId });
+            await expect(admitted.readProductAnalytics!()).resolves.toEqual({ eventsEnabled: true, funnel });
+            expect(readArtifact).toHaveBeenCalledTimes(1);
+            // Cross-account without telemetryCollectorCodec or requesterAccountProjection must fail closed without touching custodian host.
+            const unprojected = await makeService(parsed).admitTelemetryRead!({ serverId: 'home', environmentId });
+            await expect(unprojected.readProductAnalytics!()).rejects.toMatchObject({ code: 'deployment_content_unavailable' });
+            expect(hostReads).toBe(0);
+            expect(stored.state.reads).toBe(0);
         } finally { await owners.dispose(); }
     });
 
