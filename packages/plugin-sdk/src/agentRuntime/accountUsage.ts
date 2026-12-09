@@ -1,5 +1,6 @@
 import { buildProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
 import type { ProviderAccountSubscriptionV1 } from '@happier-dev/protocol/connect/accountSubscription';
+import type { ConnectedServiceQuotaMeterV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 
 export type AgentAccountUsageRecordKey = Readonly<{
   providerId: string;
@@ -112,7 +113,7 @@ export type AgentAccountUsageMeter = Readonly<{
   windowDurationMs?: number;
   modelId?: string | null;
   /** Model families whose models share this window; ids from the service's `metadata.usageModelFamilies`. */
-  modelFamilies?: readonly string[];
+  modelFamilies?: ConnectedServiceQuotaMeterV1['modelFamilies'];
   isExhausted?: boolean;
   isSoftLimited?: boolean;
   isCapacityLimited?: boolean;
