@@ -548,6 +548,32 @@ describe('Backup Vault B2 admission', () => {
         expect(listOrdersForRef).toHaveBeenCalledTimes(1);
     });
 
+    it('reopens a no-address lapse notice for verified mail without polling Polar again', async () => {
+        await db.accountEmail.deleteMany({ where: { accountId } });
+        const now = new Date();
+        const lapsedAt = now.toISOString();
+        await db.simpleCache.create({ data: { key: `backup-vault.lapsed-at.v1:${accountId}`, value: lapsedAt } });
+        const listOrdersForRef = vi.fn<PolarClient['listOrdersForRef']>(async () => []);
+        const deliver = vi.fn<AuthEmailDelivery['deliver']>(async () => ({ status: 'sent' }));
+        const input = {
+            lapses: [{ accountId, lapsedAt }], now, env: process.env, polar: { listOrdersForRef },
+            mailDelivery: { isReady: async () => true, deliver },
+        };
+        await deliverDueBackupVaultLapseNotices(input);
+        await deliverDueBackupVaultLapseNotices(input);
+        await deliverDueBackupVaultLapseNotices(input);
+        expect(listOrdersForRef).toHaveBeenCalledTimes(1);
+        expect(deliver).not.toHaveBeenCalled();
+
+        await db.accountEmail.create({ data: { accountId, address: 'new@example.test', normalizedEmail: 'new@example.test' } });
+        await deliverDueBackupVaultLapseNotices(input);
+        await deliverDueBackupVaultLapseNotices(input);
+        expect(listOrdersForRef).toHaveBeenCalledTimes(1);
+        expect(deliver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            phase: 'read_only', to: { address: 'new@example.test', normalizedEmail: 'new@example.test' },
+        }));
+    });
+
     it.each([{ warningDay: 23, eraseDay: 30 }, { warningDay: 30, eraseDay: 37 }])(
         'erases on day $eraseDay after the mail provider accepts the day $warningDay warning', async ({ warningDay, eraseDay }) => {
         const lapse = new Date('2026-03-01T00:00:00.000Z');

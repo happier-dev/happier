@@ -56,10 +56,8 @@ export async function readBackupVaultNoticesEraseFloorInTx(tx: Tx, accountId: st
     return warningAt + BACKUP_VAULT_WARNING_LEAD_MS;
 }
 
-async function readMailRecipient(accountId: string, env: NodeJS.ProcessEnv,
+async function readPolarMailRecipient(accountId: string, env: NodeJS.ProcessEnv,
     polar?: Pick<PolarClient, 'listOrdersForRef'>): Promise<ReturnType<typeof normalizeVerifiedEmail>> {
-    const verified = await inReadSnapshot(tx => readAccountVerifiedMailboxInTx(tx, accountId));
-    if (verified) return verified;
     const purchaseRow = await inReadSnapshot(tx => tx.simpleCache.findUnique({
         where: { key: lapsePurchaseKey(accountId) }, select: { value: true },
     }), { singleStatementRead: true });
@@ -122,7 +120,8 @@ async function deliverPendingNotices(
         where: { key: backupVaultLapseKey(accountId) }, select: { value: true },
     }), { singleStatementRead: true });
     if (current?.value !== lapse.lapsedAt) return;
-    let recipientRead: ReturnType<typeof readMailRecipient> | undefined;
+    let verifiedRead: ReturnType<typeof readAccountVerifiedMailboxInTx> | undefined;
+    let polarRead: ReturnType<typeof readPolarMailRecipient> | undefined;
     for (const { phase, artifactKey, pushKey, emailKey } of lapse.phases) {
         const title = phase === 'read_only' ? 'Your Backup Vault is now read-only' : 'Your Backup Vault backups are scheduled for deletion';
         const body = phase === 'read_only'
@@ -160,7 +159,14 @@ async function deliverPendingNotices(
         const emailReceipt = sent.get(emailKey);
         if (emailReceipt !== 'sent') {
             try {
-                const recipient = await (recipientRead ??= readMailRecipient(accountId, input.env, input.polar));
+                const verified = await (verifiedRead ??= inReadSnapshot(
+                    tx => readAccountVerifiedMailboxInTx(tx, accountId), { singleStatementRead: true },
+                ));
+                // A missing receipt address settles Polar for this phase. A newly
+                // verified Account mailbox can still reopen the email channel.
+                const recipient = verified ?? (emailReceipt === noAddress
+                    ? null
+                    : await (polarRead ??= readPolarMailRecipient(accountId, input.env, input.polar)));
                 if (!recipient) {
                     if (artifactId && emailReceipt !== noAddress) await rememberSent(emailKey, noAddress);
                     continue;
