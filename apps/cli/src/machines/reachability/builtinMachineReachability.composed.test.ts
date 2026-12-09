@@ -809,6 +809,43 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
     } finally { await api.dispose(); }
   });
 
+  it('retains the protected Join CHECK diagnosis after Setup has applied', async () => {
+    const { f, api, selected } = prepared;
+    try {
+      const review = parseReachabilityInspectResult(await api.invoke('machines.reachability.inspect', {
+        serverId: 'generic-home', machineId, change: { kind: 'privateNetwork', intent: 'join', selection: selected },
+      }));
+      const grantPath = review.plan?.basis.credentialFileReview?.path;
+      if (!grantPath) throw new Error('Expected a reviewed credential file');
+      f.elevation.setOnSettled(() => {
+        f.elevation.setOnSettled(undefined);
+        f.elevation.setNextExitCode(1);
+      });
+      const seenOperations = new Set((await api.listOperations()).items.map(operation => operation.operationId));
+
+      const { result, request } = await executeReviewedReachabilityConfigure(f, api, review);
+
+      expect(f.elevation.diagnostics[0]?.records).toContainEqual(expect.objectContaining({
+        resultStatus: 'applied', completedStepIds: expect.arrayContaining(['access-provider-credential-directory']),
+      }));
+      expect(f.elevation.diagnostics[1]).toMatchObject({ exitCode: 1,
+        records: expect.arrayContaining([expect.objectContaining({ resultStatus: 'checked' })]) });
+      expect(f.hostNative.tailscaleMutations).toEqual([]);
+      await expect(lstat(grantPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await f.home.readConnectorGrantCount()).toBe(0);
+      const refusal = { ok: false, errorCode: 'native_protocol_invalid', effectAttempted: true,
+        details: { setupOutcome: 'applied', failure: { kind: 'native_protocol_invalid', phase: 'check',
+          remedy: expect.any(String) }, remedy: expect.any(String) } };
+      expect(result).toMatchObject(refusal);
+      if (result.ok) throw new Error('Expected a protected Join refusal');
+      expect(request.execution).toMatchObject({ ...refusal, details: result.details });
+      const operation = (await api.listOperations()).items.find(candidate => !seenOperations.has(candidate.operationId)
+        && candidate.actionId === 'machines.reachability.configure');
+      expect(operation).toMatchObject({ state: 'failed', error: { errorCode: refusal.errorCode, details: result.details } });
+      expect(JSON.stringify(result.details)).not.toContain(resolveMachineEffectCli().installedCli);
+    } finally { await api.dispose(); }
+  });
+
   it('retains both the native Join failure and the credential cleanup disposition', async () => {
     const { f, api, selected } = prepared;
     let grantCountAtNativeFailure: number | undefined;

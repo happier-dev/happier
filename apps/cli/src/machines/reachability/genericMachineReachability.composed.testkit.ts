@@ -891,12 +891,15 @@ export function createElevationProcessBoundary(runNative: (command: MachineSetup
   }[] = [];
   let onSettled: ((code: number) => void) | undefined;
   let nextSpawnFailure: (() => never) | undefined;
+  let nextExitCode: number | undefined;
   const spawn: MachineElevationSpawn = invocation => {
     if (disposed) throw Object.assign(new Error('Fixture elevation process boundary is closed'), { code: 'generic_fixture_os_refused' });
     launches.push(invocation);
     if (nextSpawnFailure) {
       const fail = nextSpawnFailure; nextSpawnFailure = undefined; fail();
     }
+    const exitCode = nextExitCode;
+    nextExitCode = undefined;
     const diagnostic: typeof diagnostics[number] = { requests: [], records: [] };
     diagnostics.push(diagnostic);
     console.info('Generic public journey stage', JSON.stringify({ stage: 'p20_spawn', atMs: Date.now() }));
@@ -968,7 +971,8 @@ export function createElevationProcessBoundary(runNative: (command: MachineSetup
     const settled = running.catch(error => {
       inspectFixtureDiagnostic('p20_entry_rejected', error);
       throw error;
-    }).then(code => {
+    }).then(helperExitCode => {
+      const code = exitCode ?? helperExitCode;
       diagnostic.exitCode = code;
       console.info('Generic public journey stage', JSON.stringify({ stage: 'p20_terminal', atMs: Date.now(), exitCode: code,
         requests: diagnostic.requests,
@@ -988,6 +992,7 @@ export function createElevationProcessBoundary(runNative: (command: MachineSetup
   };
   return { spawn, launches, diagnostics, setOnSettled(callback: typeof onSettled) { onSettled = callback; },
     failNextSpawn(callback: () => never) { nextSpawnFailure = callback; },
+    setNextExitCode(code: number) { nextExitCode = code; },
     async dispose() {
       disposed = true;
       const results = await Promise.allSettled([...active].map(child => child.terminate()));

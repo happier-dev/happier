@@ -16,7 +16,7 @@ import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { accessProviderRefsEqualV1, type AccessProviderMembershipFactsV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import { MachineRecipeSelectionV1Schema, type MachineRecipeStepV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { machineSetupRecipeInputsAcceptedV1 } from '@happier-dev/protocol/machines/setup/machineSetupPreparationV1';
-import { buildMachineReachabilityConfigureInput, MachineReachabilityPlanV1Schema, type MachineReachabilityChangeV1, type MachineReachabilityInspectInputV1, type MachineReachabilityConfigureInputV1, type MachineReachabilityConfigureResultV1, type MachineReachabilityPlanBasisV1, type MachineReachabilityPlanV1 } from '@happier-dev/protocol/machines/reachability/actionsV1';
+import { buildMachineReachabilityConfigureInput, MachineReachabilityConfigureFailureDetailsV1Schema, MachineReachabilityPlanV1Schema, type MachineReachabilityChangeV1, type MachineReachabilityInspectInputV1, type MachineReachabilityConfigureInputV1, type MachineReachabilityConfigureResultV1, type MachineReachabilityPlanBasisV1, type MachineReachabilityPlanV1 } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import type { MachineReachabilityObservationV1 } from '@happier-dev/protocol/machines/reachability/machineReachabilityPostureV1';
 import { checkMachineSetupEffectPlan, createMachineSetupEffectPlan, createMachineSetupNativeBackend, findMachineSetupBlockingObservationV1,
   type MachineSetupNativeCommand, type MachineSetupNativeCommandResult } from '@happier-dev/cli-common/machineSetup';
@@ -776,9 +776,15 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
         : !roleMayHaveChangedMembership && (!anyNativeEffectPossible || setupApplied);
       if (!metadataOutcomeUnknown && cleanupConfirmed && definiteRefusal
         && (anyNativeEffectPossible || await restorePriorSelection())) {
+        let details = error && typeof error === 'object' && 'details' in error ? error.details : undefined;
+        if (setupApplied) {
+          const setup = { setupOutcome: 'applied' as const };
+          const combined = details && typeof details === 'object'
+            ? MachineReachabilityConfigureFailureDetailsV1Schema.safeParse({ ...details, ...setup }) : undefined;
+          details = combined?.success ? combined.data : setup;
+        }
         knownFailure = { ...readActionFailureEnvelope(error), ok: false, errorCode: failureCode, error: failureCode, effectAttempted: anyNativeEffectPossible,
-          ...(setupApplied ? { details: { setupOutcome: 'applied' } }
-            : error && typeof error === 'object' && 'details' in error ? { details: error.details } : {}) };
+          ...(details === undefined ? {} : { details }) };
       } else {
         status = 'outcome_unknown';
         if (cleanupConfirmed && (selectionRecordWritten && !anyNativeEffectPossible || metadataOutcomeUnknown)) failureCode = 'recoveryRequired';
