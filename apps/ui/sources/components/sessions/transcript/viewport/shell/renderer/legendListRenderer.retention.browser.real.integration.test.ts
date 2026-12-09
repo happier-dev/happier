@@ -24,6 +24,88 @@ afterAll(async () => {
 });
 
 describe('installed web transcript retention', () => {
+    it('keeps a reader parked 96px from the tail through notice-driven viewport expansion', async () => {
+        const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
+        const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+        const diagnostics = collectBrowserDiagnostics({ page });
+        try {
+            await page.goto(origin + '/?viewport');
+            await page.addScriptTag({ url: origin + '/bundle.js' });
+            const thread = page.getByTestId('thread');
+            await page.getByTestId('viewport-ready').waitFor({ state: 'attached' });
+            await thread.getByTestId('message-row-79').waitFor();
+            const scrollTop = () => thread.evaluate(el => (el.firstElementChild!.firstElementChild as HTMLElement).scrollTop);
+            await expect.poll(scrollTop).toBeGreaterThan(0);
+            const beforeWheel = await scrollTop();
+            const box = await thread.boundingBox();
+            if (!box) throw new Error('Thread viewport missing');
+            await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+            await page.mouse.wheel(0, -96);
+            await expect.poll(scrollTop).toBe(beforeWheel - 96);
+            const reading = await thread.evaluateHandle(el => {
+                const viewport = el.getBoundingClientRect();
+                const row = [...el.querySelectorAll<HTMLElement>('[data-testid^="message-"]')]
+                    .find(row => row.getBoundingClientRect().top >= viewport.top && row.getBoundingClientRect().bottom <= viewport.bottom);
+                if (!row) throw new Error('No reading row');
+                const counts = (globalThis as typeof globalThis & { transcriptRowRenderCounts: Record<string, number> }).transcriptRowRenderCounts;
+                // Observe installed Legend's measured-size publication; leave its real setter intact.
+                type Fiber = { return?: Fiber; ref?: { current?: { getState?: () => { sizes?: Map<string, number> } } } };
+                let fiber = Reflect.get(row, Object.keys(row).find(key => key.startsWith('__reactFiber$'))!) as Fiber | undefined;
+                let sizes: Map<string, number> | undefined;
+                for (; fiber; fiber = fiber.return) {
+                    sizes ??= fiber.ref?.current?.getState?.().sizes;
+                }
+                if (!sizes?.size) throw new Error('Installed Legend has no measured rows');
+                const measurements = { writes: 0 };
+                const setSize = sizes.set;
+                sizes.set = function(key, value) { measurements.writes++; return setSize.call(this, key, value); };
+                const offset = row.getBoundingClientRect().top - viewport.top;
+                const frames: number[] = [];
+                const reading = { row, offset, renders: counts[row.dataset.testid!.replace('message-', '')], frames, measurements, stopped: false };
+                function sample() {
+                    if (reading.stopped) return;
+                    frames.push(row.getBoundingClientRect().top - el.getBoundingClientRect().top - offset);
+                    requestAnimationFrame(sample);
+                }
+                requestAnimationFrame(sample);
+                return reading;
+            });
+            await page.getByTestId('expand-viewport').click();
+            await expect.poll(() => thread.evaluate(el => el.getBoundingClientRect().height)).toBe(452);
+            await page.getByTestId('shrink-viewport').click();
+            await expect.poll(() => thread.evaluate(el => el.getBoundingClientRect().height)).toBe(406);
+            await page.getByTestId('expand-viewport').click();
+            await expect.poll(() => thread.evaluate(el => el.getBoundingClientRect().height)).toBe(452);
+            await page.evaluate(() => new Promise(requestAnimationFrame));
+            const result = await reading.evaluate(reading => {
+                reading.stopped = true;
+                const { row, offset, renders, frames } = reading;
+                return {
+                    connected: row.isConnected,
+                    delta: row.getBoundingClientRect().top - document.querySelector('[data-testid="thread"]')!.getBoundingClientRect().top - offset,
+                    extraRenders: (globalThis as typeof globalThis & { transcriptRowRenderCounts: Record<string, number> }).transcriptRowRenderCounts[row.dataset.testid!.replace('message-', '')] - renders,
+                    frameDeltas: [...new Set(frames)],
+                    sizeWrites: reading.measurements.writes,
+                };
+            });
+            expect(result).toEqual({ connected: true, delta: 0, extraRenders: 0, frameDeltas: [0], sizeWrites: 0 });
+            // Toward-end input at the preserved clamp must reacquire the existing tail owner.
+            await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+            await page.mouse.wheel(0, 6000);
+            await expect.poll(() => thread.evaluate(el => {
+                const scroll = el.firstElementChild!.firstElementChild as HTMLElement;
+                return scroll.firstElementChild?.getAttribute('style')?.includes('min-height: 100%');
+            })).toBe(true);
+            await expect.poll(() => thread.getByTestId('message-row-79').evaluate(row =>
+                row.getBoundingClientRect().bottom - document.querySelector('[data-testid="thread"]')!.getBoundingClientRect().bottom,
+            )).toBe(0);
+        } catch (error) {
+            throw appendBrowserDiagnostics(error, diagnostics());
+        } finally {
+            await browser.close();
+        }
+    });
+
     it('fits the Thinking and tool rows by the first frame after a wide-to-phone resize', async () => {
         const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
         const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });

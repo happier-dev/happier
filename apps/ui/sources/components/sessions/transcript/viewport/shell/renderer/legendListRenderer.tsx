@@ -83,6 +83,16 @@ export { resolveLegendRendererAtEndStateFromWebMetrics } from './legend/atEnd';
 const LEGEND_LIST_STYLE = { flex: 1, minHeight: 0, width: '100%' } as const;
 // Compile-time constant: only its identity churned, and it is read on every Legend render.
 const LEGEND_MAINTAIN_VISIBLE_CONTENT_POSITION = { data: true, size: true } as const;
+
+function preserveWebParkedScrollRange(metrics: WebTranscriptScrollMetrics, heldAtEnd: boolean) {
+    const content = metrics.element.firstElementChild;
+    if (!(content instanceof HTMLElement)) return;
+    // A composer/notice resize can enlarge the viewport past the parked tail gap.
+    // The browser then clamps scrollTop before Legend can maintain its visible row.
+    // Keep that offset in range through layout itself; no competing anchor writer.
+    const minHeight = heldAtEnd ? '100%' : `calc(100% + ${metrics.scrollTop}px)`;
+    if (content.style.minHeight !== minHeight) content.style.minHeight = minHeight;
+}
 // The measurement runtime models ordinary transcript rows around 168-240px and
 // handles giant markdown rows with per-row measured floors, so this is only a
 // first-render hint. It intentionally stays below the giant-row outliers.
@@ -1128,6 +1138,7 @@ function LegendListTranscriptRendererInner<TItem>(
             // start and never latches. Mirrors the jump-to-bottom replacement (scrollToEnd).
             latchHeldEndIntent();
         }
+        if (webMetrics) preserveWebParkedScrollRange(webMetrics, heldScrollIntentRef.current?.kind === 'end');
         emitRendererAtEndState({
             offsetMoved,
             pendingCause: cause,
@@ -1785,6 +1796,16 @@ function LegendListTranscriptRendererInner<TItem>(
         propsOnLoadRef.current?.(info);
     }, [emitSynthesizedContentSize, requestHeldIntentSettle]);
     const heldEndOwnership = hasHeldEndPositioningOwnership();
+    React.useLayoutEffect(() => {
+        if (!isWebFrame) return;
+        const metrics = readWebScrollMetrics();
+        if (!metrics) return;
+        preserveWebParkedScrollRange(metrics, heldEndOwnership);
+        return () => {
+            const content = metrics.element.firstElementChild;
+            if (content instanceof HTMLElement) content.style.minHeight = '100%';
+        };
+    }, [heldEndOwnership, isWebFrame, props.dataKey, readWebScrollMetrics]);
     const legendMaintainScrollAtEnd = React.useMemo<LegendListProps<TItem>['maintainScrollAtEnd']>(() => (
         heldEndOwnership
             ? {

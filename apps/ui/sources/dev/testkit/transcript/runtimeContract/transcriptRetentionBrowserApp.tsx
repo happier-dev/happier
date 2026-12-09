@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { createWebDomScrollObservation } from '@/components/sessions/transcript/viewport/driver/webDomObservation';
 import { legendListRenderer } from '@/components/sessions/transcript/viewport/shell/renderer/legendListRenderer';
 import { resolveConversationTranscriptListShellFrame, resolveMainTranscriptListShellFrame } from '@/components/sessions/transcript/viewport/shell/transcriptListShellCapabilities';
+import type { TranscriptListShellRef } from '@/components/sessions/transcript/viewport/shell/renderer/types';
 
 type Row = Readonly<{ id: string; image?: boolean }>;
 const lifetime = {};
@@ -66,7 +67,35 @@ function ResizeTranscript() {
     </div>;
 }
 
+const viewportRows = Array.from({ length: 80 }, (_, i) => ({ id: `row-${i}` }));
+const viewportFrame = resolveMainTranscriptListShellFrame({ platformOS: 'web' });
+const estimateViewportRow = () => 52;
+function renderViewportRow({ item }: Readonly<{ item: Row }>) {
+    const counts = (globalThis as typeof globalThis & { transcriptRowRenderCounts?: Record<string, number> }).transcriptRowRenderCounts ??= {};
+    counts[item.id] = (counts[item.id] ?? 0) + 1;
+    return <div data-testid={`message-${item.id}`} style={{ height: 52 }}>{item.id}</div>;
+}
+function ViewportTranscript() {
+    const [height, setHeight] = React.useState(321);
+    const [ready, setReady] = React.useState(false);
+    const list = React.useRef<TranscriptListShellRef<Row>>(null);
+    const observation = React.useMemo(createWebDomScrollObservation, []);
+    const onLoad = React.useCallback(() => {
+        list.current?.observeInitialPresentationSettlement?.({ dataKey: 'session:viewport', revision: 1, onSettled: () => setReady(true) });
+    }, []);
+    return <>
+        <button data-testid="expand-viewport" onClick={() => setHeight(452)}>Remove notice</button>
+        <button data-testid="shrink-viewport" onClick={() => setHeight(406)}>Snapshot notice</button>
+        <div data-testid={ready ? 'viewport-ready' : 'viewport-loading'} />
+        <div data-testid="thread" style={{ height, display: 'flex' }}>
+            <Renderer ref={list} data={viewportRows} dataKey="session:viewport" frame={viewportFrame}
+                keyExtractor={extractKey} renderItem={renderViewportRow} getEstimatedItemSize={estimateViewportRow}
+                onLoad={onLoad} webDomObservation={observation} />
+        </div>
+    </>;
+}
+
 const root = document.getElementById('root');
 if (!root) throw new Error('Transcript browser fixture root missing');
 document.body.style.margin = '0';
-createRoot(root).render(location.search === '?resize' ? <ResizeTranscript /> : <App />);
+createRoot(root).render(location.search === '?resize' ? <ResizeTranscript /> : location.search === '?viewport' ? <ViewportTranscript /> : <App />);
