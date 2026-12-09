@@ -60,6 +60,28 @@ describe('machine CLI Connected Account references', () => {
   });
 });
 
+describe('qualified same-plugin connected-account references', () => {
+  const service = { pluginId: 'com.acme.fixture', localId: 'account' };
+  const declarations = {
+    systemTools: [{ id: 'cli', title: 'CLI', executableNames: ['cli'],
+      connectedAccountLaunch: { purpose: 'cli', service, environmentKey: 'CLI_TOKEN' } }],
+    agents: [{ id: 'consumer', title: 'Consumer', runtime: { kind: 'custom' }, primary: 'sessions',
+      capabilities: { surfaces: ['terminal'], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+      connectedAccounts: [{ purpose: 'login', service, required: true }] }],
+    scmHostingProviders: [{ id: 'forge', title: 'Forge', kind: 'custom', capabilities: ['detect'], authService: service }],
+  };
+
+  it.each(['systemTools', 'agents', 'scmHostingProviders'] as const)('resolves a declared service for %s', family => {
+    const input = manifest({ contributes: {
+      [family]: declarations[family],
+      connectedAccountDescriptors: [connectedAccountDescriptor(service.localId)],
+    } });
+    const result = ingestPluginManifestV2(input);
+    expect(result).toMatchObject({ ok: true });
+    if (result.ok) expect(resolvePluginManifestSetReferencesV2([result.manifest])).toMatchObject({ ok: true });
+  });
+});
+
 describe('optional connected-account reference admission', () => {
   it('admits a native sandbox declaration through the strict Session-primary manifest reader', () => {
     const declaration = ingestPluginManifestV2(manifest({ contributes: { agents: [{
