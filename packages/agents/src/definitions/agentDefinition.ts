@@ -53,6 +53,11 @@ export type AgentDefinition = Readonly<{
    * runtimeDescriptorV1; remove this seam when those releases leave support.
    */
   releasedFlatSessionMetadataRuntimeDescriptorReader?: ReleasedFlatSessionMetadataRuntimeDescriptorReaderDefinition;
+  /** Earlier host-written native transcript vectors that released daemons would misread. */
+  releasedExternalTranscriptResetCursors?: readonly Readonly<{
+    kind: string;
+    versions: readonly number[];
+  }>[];
   /**
    * Read-forward only for output transcript records written by released 0.2
    * Claude CLI writers. The declaring Agent owns the native record types;

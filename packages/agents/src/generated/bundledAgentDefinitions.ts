@@ -1860,6 +1860,27 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "nonAcpApplyScope": "next_prompt",
     "supportsSelection": true
   },
+  "releasedExternalTranscriptResetCursors": [
+    {
+      "kind": "codexForwardStreamVector",
+      "versions": [
+        4,
+        5,
+        6,
+        7
+      ]
+    },
+    {
+      "kind": "codexBackwardStreamVector",
+      "versions": [
+        3,
+        4,
+        5,
+        6,
+        7
+      ]
+    }
+  ],
   "releasedFlatSessionMetadataRuntimeDescriptorReader": {
     "generatedReader": {
       "backendModeKey": "backendMode",

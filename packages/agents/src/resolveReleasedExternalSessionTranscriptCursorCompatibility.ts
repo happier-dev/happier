@@ -1,7 +1,8 @@
-import { isReleasedDaemonIncompatibleCodexTranscriptCursor } from '@happier-dev/protocol/sessions/external/legacyDirectSessionWireSchemasV1';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { EXTERNAL_SESSION_HOST_CURSOR_PREFIX_V1 } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 
-import { areSameAgentRoutingIdentity } from './agentRoutingIdentity.js';
+import { normalizeBundledAgentRoutingId } from './agentRoutingIdentity.js';
+import { BUNDLED_AGENT_DEFINITIONS_BY_ID } from './generated/bundledAgentDefinitions.js';
 
 export function acceptsReleasedExternalSessionTranscriptCursor(input: Readonly<{
   agentId: string;
@@ -9,9 +10,19 @@ export function acceptsReleasedExternalSessionTranscriptCursor(input: Readonly<{
 }>): boolean {
   const { agentId, cursor } = input;
   if (!cursor) return true;
+  if (cursor.startsWith(EXTERNAL_SESSION_HOST_CURSOR_PREFIX_V1)) return false;
 
-  // Released direct-session methods cannot read host-qualified cursors.
-  // Codex stream vectors can also persist directly from earlier daemons.
-  return !cursor.startsWith(EXTERNAL_SESSION_HOST_CURSOR_PREFIX_V1)
-    && !(areSameAgentRoutingIdentity(agentId, 'codex') && isReleasedDaemonIncompatibleCodexTranscriptCursor(cursor));
+  const rules = BUNDLED_AGENT_DEFINITIONS_BY_ID[normalizeBundledAgentRoutingId(agentId)]
+    ?.releasedExternalTranscriptResetCursors;
+  if (!rules?.length) return true;
+
+  // Persisted, unqualified stream cursors predate the host's carrier.
+  try {
+    const decoded: unknown = JSON.parse(new TextDecoder().decode(decodeBase64(cursor, 'base64url')));
+    if (!decoded || typeof decoded !== 'object' || !('v' in decoded) || !('kind' in decoded)) return true;
+    const { v, kind } = decoded;
+    return typeof v !== 'number' || !rules.some(rule => rule.kind === kind && rule.versions.includes(v));
+  } catch {
+    return true;
+  }
 }
