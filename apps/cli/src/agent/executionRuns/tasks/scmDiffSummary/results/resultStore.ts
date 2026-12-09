@@ -130,8 +130,9 @@ function preserveWalkthroughEdits(incoming: NonNullable<ScmDiffSummaryModelOutpu
   return { ...incoming, ...(previous && result.walkthroughProvenance?.titleEdited ? { title: previous.title } : {}),
     stops: incoming.stops.map(stop => {
       const original = previousById.get(stop.id);
-      const sameSelection = original && original.changeRefs.length === stop.changeRefs.length
-        && stop.changeRefs.every(ref => original.changeRefs.includes(ref));
+      const originalRefs = original ? new Set(original.changeRefs) : null;
+      const sameSelection = original && originalRefs && original.changeRefs.length === stop.changeRefs.length
+        && stop.changeRefs.every(ref => originalRefs.has(ref));
       return { ...stop, ...(original && editedStopIds.has(stop.id) ? { title: original.title } : {}),
         ...(sameSelection && original.reviewExplanations ? { reviewExplanations: original.reviewExplanations } : {}) };
     }) };
@@ -177,14 +178,28 @@ export function createScmDiffSummaryResultStore(options: Readonly<{ directory: s
     const files = new Set((await readdir(directory)).filter(entry => /^[a-f0-9-]{36}\.json$/.test(entry)));
     const entries = retained.filter(entry => files.has(`${entry.item.resultId}.json`));
     const known = new Set(entries.map(entry => `${entry.item.resultId}.json`));
-    for (const file of files) {
-      if (known.has(file)) continue;
-      try {
-        const raw = await readProtectedLocalStateFile(join(directory, file));
-        const stored = resolveStoredCapturedSources(storedReadSchema.parse(JSON.parse(raw)));
-        if (`${stored.result.resultId}.json` !== file) continue;
-        entries.push(projectSelection(stored, raw, Math.floor((await stat(join(directory, file))).mtimeMs)));
-      } catch { /* A malformed unrelated record cannot hide valid retained results. */ }
+    const unindexedFiles = [...files].filter(file => !known.has(file));
+    if (unindexedFiles.length > 0) {
+      const recovered = new Array<Selection | null>(unindexedFiles.length).fill(null);
+      let nextIndex = 0;
+      const workerCount = Math.min(6, unindexedFiles.length);
+      await Promise.all(Array.from({ length: workerCount }, async () => {
+        while (nextIndex < unindexedFiles.length) {
+          const index = nextIndex;
+          nextIndex += 1;
+          const file = unindexedFiles[index]!;
+          const filePath = join(directory, file);
+          try {
+            const [raw, fileStat] = await Promise.all([readProtectedLocalStateFile(filePath), stat(filePath)]);
+            const stored = resolveStoredCapturedSources(storedReadSchema.parse(JSON.parse(raw)));
+            if (`${stored.result.resultId}.json` !== file) continue;
+            recovered[index] = projectSelection(stored, raw, Math.floor(fileStat.mtimeMs));
+          } catch { /* A malformed unrelated record cannot hide valid retained results. */ }
+        }
+      }));
+      for (const entry of recovered) {
+        if (entry) entries.push(entry);
+      }
     }
     if (entries.length !== retained.length || files.size !== known.size) {
       // Repair failure does not invalidate the canonical records just recovered.
@@ -255,22 +270,66 @@ export function createScmDiffSummaryResultStore(options: Readonly<{ directory: s
     const previous = stored.result.output.outputs?.walkthrough?.value;
     const next = output.outputs?.walkthrough?.value;
     const oldProvenance = stored.result.walkthroughProvenance;
-    const affectedStopIds = [...new Set([...(previous?.stops.map(stop => stop.id) ?? []), ...(next?.stops.map(stop => stop.id) ?? [])])]
-      .filter(id => JSON.stringify(previous?.stops.find(stop => stop.id === id)) !== JSON.stringify(next?.stops.find(stop => stop.id === id))
-        || previous?.stops.findIndex(stop => stop.id === id) !== next?.stops.findIndex(stop => stop.id === id));
+    const previousById = new Map<string, Readonly<{ stop: NonNullable<typeof previous>['stops'][number]; index: number }>>();
+    previous?.stops.forEach((stop, index) => {
+      if (!previousById.has(stop.id)) previousById.set(stop.id, { stop, index });
+    });
+    const nextById = new Map<string, Readonly<{ stop: NonNullable<typeof next>['stops'][number]; index: number }>>();
+    next?.stops.forEach((stop, index) => {
+      if (!nextById.has(stop.id)) nextById.set(stop.id, { stop, index });
+    });
+    const oldProvenanceById = new Map<string, NonNullable<typeof oldProvenance>['stops'][number]>();
+    oldProvenance?.stops.forEach((entry) => {
+      if (!oldProvenanceById.has(entry.stopId)) oldProvenanceById.set(entry.stopId, entry);
+    });
+    const previousJsonById = new Map<string, string>();
+    const nextJsonById = new Map<string, string>();
+    const stopDiffers = (
+      id: string,
+      prevStop: NonNullable<typeof previous>['stops'][number] | undefined,
+      nextStop: NonNullable<typeof next>['stops'][number] | undefined,
+    ): boolean => {
+      if (prevStop === nextStop) return false;
+      if (!prevStop || !nextStop) return true;
+      let prevJson = previousJsonById.get(id);
+      if (prevJson === undefined) {
+        prevJson = JSON.stringify(prevStop);
+        previousJsonById.set(id, prevJson);
+      }
+      let nextJson = nextJsonById.get(id);
+      if (nextJson === undefined) {
+        nextJson = JSON.stringify(nextStop);
+        nextJsonById.set(id, nextJson);
+      }
+      return prevJson !== nextJson;
+    };
+    const seenStopIds = new Set<string>();
+    const affectedStopIds: string[] = [];
+    const visitStopId = (id: string) => {
+      if (seenStopIds.has(id)) return;
+      seenStopIds.add(id);
+      const prevEntry = previousById.get(id);
+      const nextEntry = nextById.get(id);
+      if ((prevEntry?.index ?? -1) !== (nextEntry?.index ?? -1) || stopDiffers(id, prevEntry?.stop, nextEntry?.stop)) {
+        affectedStopIds.push(id);
+      }
+    };
+    previous?.stops.forEach((stop) => visitStopId(stop.id));
+    next?.stops.forEach((stop) => visitStopId(stop.id));
     const visibleChange = JSON.stringify(stored.result.output.outputs) !== JSON.stringify(output.outputs);
     const provenance = edit === 'undo' ? stored.undoWalkthroughProvenance : next ? {
       titleEdited: (edit?.kind === 'renameWalkthrough' && previous?.title !== next.title)
         || (oldProvenance?.titleEdited === true && previous?.title === next.title),
       stops: next.stops.map((stop, index) => {
-        const oldIndex = previous?.stops.findIndex(value => value.id === stop.id) ?? -1;
-        const original = previous?.stops[oldIndex];
-        const prior = oldProvenance?.stops.find(value => value.stopId === stop.id);
+        const prevEntry = previousById.get(stop.id);
+        const oldIndex = prevEntry?.index ?? -1;
+        const original = prevEntry?.stop;
+        const prior = oldProvenanceById.get(stop.id);
         return { ...prior, stopId: stop.id,
           titleEdited: (edit?.kind === 'renameStop' && edit.stopId === stop.id && original?.title !== stop.title)
             || (edit?.kind === 'mergeStops' && edit.targetStopId === stop.id && edit.title !== undefined && original?.title !== stop.title)
             || (prior?.titleEdited === true && original?.title === stop.title),
-          ...(original && JSON.stringify(original) !== JSON.stringify(stop) ? { changedAtRevision: revision } : {}),
+          ...(original && stopDiffers(stop.id, original, stop) ? { changedAtRevision: revision } : {}),
           ...(original && oldIndex !== index ? { movedAtRevision: revision } : {}),
         };
       }),
@@ -627,14 +686,21 @@ export function createScmDiffSummaryResultStore(options: Readonly<{ directory: s
               throw new Error('Finding explanation output must contain only the exact admitted stop explanations');
             }
             const generatedAtMs = input.generatedAtMs ?? Date.now();
+            const blocksByStopId = new Map(blocks.map(block => [block.stopId, block] as const));
+            const targetsByStopId = new Map(targets.map(target => [target.stopId, target] as const));
+            const citations = pending.reviewFindingCitations ?? [];
             const walkthrough = { ...current, stops: current.stops.map(stop => {
-              const block = blocks.find(value => value.stopId === stop.id);
+              const block = blocksByStopId.get(stop.id);
               if (!block) return stop;
-              const refs = targets.find(target => target.stopId === stop.id)!.findingRefs;
-              const aliases = (pending.reviewFindingCitations ?? []).filter(item => refs.some(ref => ref.runId === item.runId && ref.findingId === item.findingId)
-                && stop.findingRefs?.includes(`${item.runId}:${item.findingId}`)).map(item => item.alias);
-              return { ...stop, reviewExplanations: [{ markdown: publishFindingCitationMarkdown(block.markdown, aliases, pending.reviewFindingCitations ?? []),
-                findingRefs: targets.find(target => target.stopId === stop.id)!.findingRefs,
+              const refs = targetsByStopId.get(stop.id)!.findingRefs;
+              const refKeySet = new Set(refs.map(ref => `${ref.runId}:${ref.findingId}`));
+              const stopFindingRefSet = new Set(stop.findingRefs);
+              const aliases = citations.filter(item => {
+                const key = `${item.runId}:${item.findingId}`;
+                return refKeySet.has(key) && stopFindingRefSet.has(key);
+              }).map(item => item.alias);
+              return { ...stop, reviewExplanations: [{ markdown: publishFindingCitationMarkdown(block.markdown, aliases, citations),
+                findingRefs: refs,
                 provenance: { requestedBy: pending.reviewExplanation!.requestedBy,
                   requestedAtMs: pending.reviewExplanation!.requestedAtMs!, generatedAtMs,
                   ...(input.modelId ? { modelId: input.modelId } : {}), ...(input.runId ? { runId: input.runId } : {}) } }] };
@@ -692,16 +758,23 @@ export function createScmDiffSummaryResultStore(options: Readonly<{ directory: s
         }
         const citations = pending?.reviewFindingCitations ?? stored.reviewFindingCitations ?? [];
         const sanitized = walkthrough ? publishReviewFindingCitations({ walkthrough }, citations).walkthrough! : undefined;
+        const previousStopJsons = walkthrough && sanitized && previous?.stops.length
+          ? new Set(previous.stops.map(saved => JSON.stringify(saved)))
+          : null;
+        const citationRefSet = walkthrough && sanitized && citations.length
+          ? new Set(citations.map(item => `${item.runId}:${item.findingId}`))
+          : null;
         const output = walkthrough && sanitized ? { ...input.output, outputs: { ...input.output.outputs,
           walkthrough: { ...input.output.outputs!.walkthrough!, value: { ...sanitized, stops: sanitized.stops.map((stop, index) => {
             const original = walkthrough.stops[index]!;
-            if (!previous?.stops.some(saved => JSON.stringify(saved) === JSON.stringify(original))) return stop;
-            const refs = (original.findingRefs ?? []).filter(ref => citations.some(item => `${item.runId}:${item.findingId}` === ref));
+            if (!previousStopJsons || !previousStopJsons.has(JSON.stringify(original))) return stop;
+            const refs = (original.findingRefs ?? []).filter(ref => citationRefSet?.has(ref) ?? false);
+            const refsSet = new Set(refs);
             return { ...original, ...(original.findingRefs ? { findingRefs: refs } : {}),
               explanationMarkdown: validatePublishedFindingCitationMarkdown(original.explanationMarkdown, refs, citations),
               ...(original.reviewExplanations ? { reviewExplanations: original.reviewExplanations.map(block => ({ ...block,
                 markdown: validatePublishedFindingCitationMarkdown(block.markdown, block.findingRefs.map(ref => `${ref.runId}:${ref.findingId}`)
-                  .filter(ref => refs.includes(ref)), citations) })) } : {}) };
+                  .filter(ref => refsSet.has(ref)), citations) })) } : {}) };
           }) } } } } : input.output;
         const next = updated(stored, output, input.preserveUndo ? 'preserve'
           : Object.values(stored.result.output.outputs ?? {}).some((output) => output?.value !== undefined) ? 'capture' : 'clear');

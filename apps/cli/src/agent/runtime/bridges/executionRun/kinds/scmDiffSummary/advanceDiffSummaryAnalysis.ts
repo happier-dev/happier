@@ -79,13 +79,35 @@ function availableRefs(comparison: ScmComparison): string[] {
 }
 
 function splitContent(text: string): readonly [string, string] | null {
-  const scalars = Array.from(text);
-  if (scalars.length < 2) return null;
-  const midpoint = Math.ceil(scalars.length / 2);
-  const newlines = scalars.flatMap((char, index) => char === '\n' && index + 1 < scalars.length ? [index + 1] : []);
-  const boundary = newlines.reduce((nearest, index) => Math.abs(index - midpoint) < Math.abs(nearest - midpoint) ? index : nearest,
-    newlines[0] ?? midpoint);
-  return [scalars.slice(0, boundary).join(''), scalars.slice(boundary).join('')];
+  let scalarCount = 0;
+  for (let offset = 0; offset < text.length; offset += 1) {
+    scalarCount += 1;
+    if (text.codePointAt(offset)! > 0xffff) offset += 1;
+  }
+  if (scalarCount < 2) return null;
+  const midpoint = Math.ceil(scalarCount / 2);
+  let midpointUtf16 = text.length;
+  let bestUtf16 = -1;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  let scalarIndex = 0;
+  for (let offset = 0; offset < text.length; offset += 1) {
+    if (scalarIndex === midpoint) {
+      midpointUtf16 = offset;
+    }
+    const codePoint = text.codePointAt(offset)!;
+    if (codePoint === 10 && scalarIndex + 1 < scalarCount) {
+      const candidateScalar = scalarIndex + 1;
+      const distance = Math.abs(candidateScalar - midpoint);
+      if (bestUtf16 < 0 || distance < bestDistance) {
+        bestDistance = distance;
+        bestUtf16 = offset + 1;
+      }
+    }
+    scalarIndex += 1;
+    if (codePoint > 0xffff) offset += 1;
+  }
+  const boundaryUtf16 = bestUtf16 >= 0 ? bestUtf16 : midpointUtf16;
+  return [text.slice(0, boundaryUtf16), text.slice(boundaryUtf16)];
 }
 
 function nextPart(state: AnalysisState): void {
@@ -159,7 +181,7 @@ function splitCurrent(comparison: ScmComparison, state: AnalysisState): boolean 
 function inputCapacityReasonCode(prompt: string, limits: Readonly<{ contextWindowTokens?: number; maxInputUnicodeCharacters?: number }>) {
   const { contextWindowTokens, maxInputUnicodeCharacters } = limits;
   if (contextWindowTokens !== undefined && Number.isSafeInteger(contextWindowTokens) && contextWindowTokens > 0
-    && new TextEncoder().encode(prompt).byteLength > contextWindowTokens) return 'agent_context_window_exceeded' as const;
+    && Buffer.byteLength(prompt, 'utf8') > contextWindowTokens) return 'agent_context_window_exceeded' as const;
   if (maxInputUnicodeCharacters !== undefined && Number.isSafeInteger(maxInputUnicodeCharacters) && maxInputUnicodeCharacters >= 0) {
     let characters = 0;
     for (let offset = 0; offset < prompt.length; offset++) {
@@ -243,34 +265,69 @@ function combine(parts: readonly ScmDiffSummaryModelOutput[]): ScmDiffSummaryMod
     groups: part.commitPlan.groups.map((group) => ({ ...group, id: `part-${index}:${group.id}` })) }] : []);
   const stops: NonNullable<ScmDiffSummaryModelOutput['walkthrough']>['stops'] = [];
   const stopRefs = new Set<string>();
-  for (const stop of walkthroughs.flatMap((walkthrough) => walkthrough.stops)) {
-    const existing = stops.find((candidate) => candidate.changeRefs.some((ref) => stop.changeRefs.includes(ref)));
-    const changeRefs = stop.changeRefs.filter((ref) => !stopRefs.has(ref));
-    if (changeRefs.length) stops.push({
-      ...stop,
-      changeRefs,
-      ...(stop.captions ? { captions: stop.captions.filter(caption => changeRefs.includes(caption.changeRef)) } : {}),
-    });
-    else if (existing) {
-      existing.explanationMarkdown += `\n\n${stop.explanationMarkdown}`;
-      if (stop.captions) {
-        existing.captions = [
-          ...existing.captions ?? [],
-          ...stop.captions.filter(caption => existing.changeRefs.includes(caption.changeRef)),
-        ];
+  const stopIndexByRef = new Map<string, number>();
+  const stopRefSets: Set<string>[] = [];
+  for (const walkthrough of walkthroughs) {
+    for (const stop of walkthrough.stops) {
+      let existingIndex = Number.POSITIVE_INFINITY;
+      for (const ref of stop.changeRefs) {
+        const candidateIndex = stopIndexByRef.get(ref);
+        if (candidateIndex !== undefined && candidateIndex < existingIndex) {
+          existingIndex = candidateIndex;
+        }
+      }
+      const changeRefs = stop.changeRefs.filter((ref) => !stopRefs.has(ref));
+      if (changeRefs.length) {
+        const changeRefSet = new Set(changeRefs);
+        const stopIndex = stops.length;
+        stops.push({
+          ...stop,
+          changeRefs,
+          ...(stop.captions ? { captions: stop.captions.filter(caption => changeRefSet.has(caption.changeRef)) } : {}),
+        });
+        stopRefSets.push(changeRefSet);
+        for (const ref of changeRefs) {
+          stopRefs.add(ref);
+          stopIndexByRef.set(ref, stopIndex);
+        }
+      } else if (existingIndex < stops.length) {
+        const existing = stops[existingIndex]!;
+        const existingRefSet = stopRefSets[existingIndex]!;
+        existing.explanationMarkdown += `\n\n${stop.explanationMarkdown}`;
+        if (stop.captions) {
+          existing.captions = [
+            ...existing.captions ?? [],
+            ...stop.captions.filter(caption => existingRefSet.has(caption.changeRef)),
+          ];
+        }
       }
     }
-    changeRefs.forEach((ref) => stopRefs.add(ref));
   }
   const otherChangeRefs = [...new Set(walkthroughs.flatMap((walkthrough) => walkthrough.otherChangeRefs))].filter((ref) => !stopRefs.has(ref));
   const groups: NonNullable<ScmDiffSummaryModelOutput['commitPlan']>['groups'] = [];
   const groupRefs = new Set<string>();
-  for (const group of plans.flatMap((plan) => plan.groups)) {
-    const existing = groups.find((candidate) => candidate.changeRefs.some((ref) => group.changeRefs.includes(ref)));
-    const changeRefs = group.changeRefs.filter((ref) => !groupRefs.has(ref));
-    if (changeRefs.length) groups.push({ ...group, changeRefs });
-    else if (existing) existing.rationale += `\n\n${group.message}\n${group.rationale}`;
-    changeRefs.forEach((ref) => groupRefs.add(ref));
+  const groupIndexByRef = new Map<string, number>();
+  for (const plan of plans) {
+    for (const group of plan.groups) {
+      let existingIndex = Number.POSITIVE_INFINITY;
+      for (const ref of group.changeRefs) {
+        const candidateIndex = groupIndexByRef.get(ref);
+        if (candidateIndex !== undefined && candidateIndex < existingIndex) {
+          existingIndex = candidateIndex;
+        }
+      }
+      const changeRefs = group.changeRefs.filter((ref) => !groupRefs.has(ref));
+      if (changeRefs.length) {
+        const groupIndex = groups.length;
+        groups.push({ ...group, changeRefs });
+        for (const ref of changeRefs) {
+          groupRefs.add(ref);
+          groupIndexByRef.set(ref, groupIndex);
+        }
+      } else if (existingIndex < groups.length) {
+        groups[existingIndex]!.rationale += `\n\n${group.message}\n${group.rationale}`;
+      }
+    }
   }
   const leftOutChangeRefs = [...new Set(plans.flatMap((plan) => plan.leftOutChangeRefs))].filter((ref) => !groupRefs.has(ref));
   return {
@@ -338,14 +395,19 @@ export function advanceDiffSummaryAnalysis(params: ExecutionRunProfileTurnComple
     // Native completion proves this text was delivered independently of whether
     // its model response validated. A whole occurrence is supplied only after
     // every queued fragment has been delivered.
-    const supplied = availableRefs(part).filter((ref) => !state.pending.some((pending) => pending.refs.includes(ref)));
+    const pendingRefs = new Set<string>();
+    for (const pending of state.pending) {
+      for (const ref of pending.refs) pendingRefs.add(ref);
+    }
+    const supplied = availableRefs(part).filter((ref) => !pendingRefs.has(ref));
     state.supplied = [...new Set([...state.supplied, ...supplied])];
     if (!parsed) {
       state.failures.push('An analysis part did not return valid structured output');
       state.failedRefs.push(...state.current);
     } else {
       state.parts.push(parsed);
-      state.analysed = [...new Set([...state.analysed, ...supplied.filter((ref) => !state.failedRefs.includes(ref))])];
+      const failedRefSet = new Set(state.failedRefs);
+      state.analysed = [...new Set([...state.analysed, ...supplied.filter((ref) => !failedRefSet.has(ref))])];
       value = combine(state.parts);
     }
     nextPart(state);
@@ -355,13 +417,14 @@ export function advanceDiffSummaryAnalysis(params: ExecutionRunProfileTurnComple
       next = evidencePrompt(comparison, metadata.data, outputs, state);
     } else if (state.parts.length) {
       state.phase = 'merge';
+      const analysedRefSet = new Set(state.analysed);
       next = (state.promptPrefix ?? '') + [buildDiffSummaryPrompt({ comparison, metadata: metadata.data, outputs, files: [],
         instructions: state.instructions, outputLanguage: state.outputLanguage,
         evidenceContext: state.evidenceContext,
         taskInstructions: [state.taskInstructions, 'Integrate the retained part outputs into one coherent requested result. No new evidence is supplied in this turn. Keep unanalysed changes explicitly reachable.'].filter(Boolean).join('\n') }),
         `Retained part outputs: ${JSON.stringify(presentScmDiffSummaryModelContext(value, comparison))}`,
         `Unanalysed changes: ${JSON.stringify(presentScmDiffSummaryModelContext({ remainingChangeRefs:
-          allRefs(comparison).filter((ref) => !state.analysed.includes(ref)) }, comparison))}`,
+          allRefs(comparison).filter((ref) => !analysedRefSet.has(ref)) }, comparison))}`,
       ].join('\n\n');
     } else state.phase = 'done';
   }

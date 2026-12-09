@@ -102,7 +102,8 @@ export class DeferredApiSessionClient {
   private target: DeferredApiSessionTarget | null = null;
   private attachPromise: Promise<void> | null = null;
   private flushInFlight: Promise<void> | null = null;
-  private buffer: DeferredSessionBufferEntry<DeferredApiSessionTarget>[] = [];
+  private buffer: Array<DeferredSessionBufferEntry<DeferredApiSessionTarget> | undefined> = [];
+  private bufferHead = 0;
   private bufferBytes = 0;
   private overflowed = false;
   private overflowWarningSent = false;
@@ -780,9 +781,7 @@ export class DeferredApiSessionClient {
     }
     this.transportSubscriptions.clear();
 
-    const entries = this.buffer;
-    this.buffer = [];
-    this.bufferBytes = 0;
+    const entries = this.takeBufferedEntries();
 
     for (const entry of entries) {
       try {
@@ -797,19 +796,29 @@ export class DeferredApiSessionClient {
 
   getBufferStats(): DeferredSessionBufferStats {
     return {
-      entryCount: this.buffer.length,
+      entryCount: this.buffer.length - this.bufferHead,
       approxBytes: this.bufferBytes,
       overflowed: this.overflowed,
     };
+  }
+
+  private takeBufferedEntries(): DeferredSessionBufferEntry<DeferredApiSessionTarget>[] {
+    const entries: DeferredSessionBufferEntry<DeferredApiSessionTarget>[] = [];
+    for (let index = this.bufferHead; index < this.buffer.length; index += 1) {
+      const entry = this.buffer[index];
+      if (entry) entries.push(entry);
+    }
+    this.buffer = [];
+    this.bufferHead = 0;
+    this.bufferBytes = 0;
+    return entries;
   }
 
   private async flushBufferedCalls(): Promise<void> {
     const target = this.target;
     if (!target) return;
 
-    const entries = this.buffer;
-    this.buffer = [];
-    this.bufferBytes = 0;
+    const entries = this.takeBufferedEntries();
 
     let hadError = false;
     for (const entry of entries) {
@@ -1000,7 +1009,7 @@ export class DeferredApiSessionClient {
         }
       }
 
-      if (this.buffer.length === 0) return;
+      if (this.buffer.length - this.bufferHead === 0) return;
       await this.flushBufferedCalls();
     }
   }
@@ -1085,9 +1094,12 @@ export class DeferredApiSessionClient {
   private enforceBufferLimits(): void {
     const { maxEntries, maxBytes } = this.limits;
 
-    while (this.buffer.length > maxEntries || this.bufferBytes > maxBytes) {
-      const dropped = this.buffer.shift();
-      if (!dropped) break;
+    while ((this.buffer.length - this.bufferHead) > maxEntries || this.bufferBytes > maxBytes) {
+      if (this.bufferHead >= this.buffer.length) break;
+      const dropped = this.buffer[this.bufferHead];
+      this.buffer[this.bufferHead] = undefined;
+      this.bufferHead += 1;
+      if (!dropped) continue;
       this.bufferBytes -= dropped.approxBytes;
       if (!this.overflowed) {
         this.overflowed = true;
@@ -1097,6 +1109,14 @@ export class DeferredApiSessionClient {
       } catch {
         // ignore
       }
+    }
+
+    if (this.bufferHead >= this.buffer.length) {
+      this.buffer = [];
+      this.bufferHead = 0;
+    } else if (this.bufferHead >= 64 && this.bufferHead * 2 >= this.buffer.length) {
+      this.buffer = this.buffer.slice(this.bufferHead);
+      this.bufferHead = 0;
     }
   }
 }

@@ -345,11 +345,38 @@ export function createSessionFollowContextReconciler(input: Readonly<{
     if (!observed.publisherGeneration || !observed.observations || observed.observations.length === 0) return null;
     const publisherGeneration = observed.publisherGeneration;
     const destinationSessionId = (input.session as Pick<ApiSessionClient, 'sessionId'>).sessionId;
+    const followDeliveriesByLocalInputId = new Map<string, typeof followDeliveries[number][]>();
+    const firstFollowDeliveryByLocalInputId = new Map<string, typeof followDeliveries[number]>();
+    const sourceMessageDeliverySourceIds = new Set<string>();
+    for (const delivery of followDeliveries) {
+      const localInputId = delivery.localInputId;
+      let bucket = followDeliveriesByLocalInputId.get(localInputId);
+      if (!bucket) {
+        bucket = [];
+        followDeliveriesByLocalInputId.set(localInputId, bucket);
+        firstFollowDeliveryByLocalInputId.set(localInputId, delivery);
+      }
+      bucket.push(delivery);
+      if ('sourceMessage' in delivery.delivery.original) {
+        sourceMessageDeliverySourceIds.add(delivery.delivery.original.sourceSessionId);
+      }
+    }
+    const matchesQueuedFollowDelivery = (
+      observation: Extract<SessionFollowPendingObservationV1, { kind: 'admitted_input' }>,
+    ): boolean => {
+      const bucket = followDeliveriesByLocalInputId.get(observation.localInputId);
+      if (!bucket) return false;
+      for (const delivery of bucket) {
+        if (sameStrictJsonValue(delivery.delivery, observation.delivery)) return true;
+      }
+      return false;
+    };
+    const withdrawnFollowLocalInputIdSet = new Set<string>();
     const recordOriginalWithdrawal = (observation: SessionFollowPendingObservationV1, isWithdrawn?: () => boolean) => {
       if ('kind' in observation && isWithdrawn?.()
-        && followDeliveries.some(delivery => delivery.localInputId === observation.localInputId
-          && sameStrictJsonValue(delivery.delivery, observation.delivery))
-        && !withdrawnFollowLocalInputIds.includes(observation.localInputId)) {
+        && matchesQueuedFollowDelivery(observation)
+        && !withdrawnFollowLocalInputIdSet.has(observation.localInputId)) {
+        withdrawnFollowLocalInputIdSet.add(observation.localInputId);
         withdrawnFollowLocalInputIds.push(observation.localInputId);
       }
     };
@@ -384,18 +411,29 @@ export function createSessionFollowContextReconciler(input: Readonly<{
     // turn those records into optional context after their Pending disappears.
     // Account Voice retains its separate source/read lifetime. Stalled Turns
     // and manager waiting Turns have no original-input representation.
+    const waitingOriginalTurnKeys = new Set<string>();
+    for (const original of observed.observations) {
+      if (
+        'kind' in original
+        && 'sourceSessionId' in original.delivery.original
+        && 'sourceRequests' in original.delivery.original
+        && matchesQueuedFollowDelivery(original)
+      ) {
+        const sourceId = original.delivery.original.sourceSessionId;
+        for (const request of original.delivery.original.sourceRequests.requests) {
+          if (request.turnId !== undefined) {
+            waitingOriginalTurnKeys.add(`${sourceId}\u0000${request.turnId}`);
+          }
+        }
+      }
+    }
     const candidateObservations = observed.observations.filter(observation => observer.kind === 'account_voice'
       || ('kind' in observation ? observation.effectiveDelivery === 'wake' || observation.effectiveDelivery === 'next_turn'
         : (observation.observed.turn?.status === 'stalled'
           || observation.relation === 'manager' && observation.observed.turn?.status === 'waiting')
         && !(observation.observed.turn?.status === 'waiting'
-        && observed.observations!.some(original => 'kind' in original
-          && followDeliveries.some(queued => queued.localInputId === original.localInputId
-            && sameStrictJsonValue(queued.delivery, original.delivery))
-          && 'sourceSessionId' in original.delivery.original
-          && original.delivery.original.sourceSessionId === observation.sourceSessionId
-          && 'sourceRequests' in original.delivery.original && original.delivery.original.sourceRequests.requests.some(request =>
-            request.turnId === observation.observed.turn?.id)))));
+          && observation.observed.turn.id !== undefined
+          && waitingOriginalTurnKeys.has(`${observation.sourceSessionId}\u0000${observation.observed.turn.id}`))));
     const hydrated = await Promise.all(candidateObservations.map(async (observation) => {
       if (signal.aborted) return null;
       if (observation.destinationSessionId !== destinationSessionId) return null;
@@ -404,7 +442,7 @@ export function createSessionFollowContextReconciler(input: Readonly<{
       // observations. Open their source witness for correlation only; they never
       // become rendering, represented-input or ACK candidates again.
       const queuedOriginal = 'kind' in observation
-        ? followDeliveries.find(delivery => delivery.localInputId === observation.localInputId) : undefined;
+        ? firstFollowDeliveryByLocalInputId.get(observation.localInputId) : undefined;
       if (queuedOriginal && 'kind' in observation && !sameStrictJsonValue(queuedOriginal.delivery, observation.delivery)) return null;
       const acceptedOriginalRejoin = 'kind' in observation && !queuedOriginal;
       try {
@@ -424,7 +462,7 @@ export function createSessionFollowContextReconciler(input: Readonly<{
         if (update.edge.destinationSessionId !== observation.destinationSessionId) return null;
         if (update.awareness.sessionId !== observation.sourceSessionId) return null;
         recordOriginalWithdrawal(observation, update.isOriginalRequestWithdrawn);
-        if ('kind' in observation && withdrawnFollowLocalInputIds.includes(observation.localInputId)) return null;
+        if ('kind' in observation && withdrawnFollowLocalInputIdSet.has(observation.localInputId)) return null;
         if (
           update.observed.transcriptSeq < observation.delivered.transcriptSeq
           || update.observed.transcriptSeq > observation.observed.transcriptSeq
@@ -499,8 +537,37 @@ export function createSessionFollowContextReconciler(input: Readonly<{
     // without rejecting the real turn.
     const readmitted = await observeAdmission();
     if (signal.aborted) return null;
+    const readmittedByLocalInputId = new Map<string, SessionFollowAdmissionObservationEntry[]>();
+    const readmittedBySourceSessionId = new Map<string, SessionFollowAdmissionObservationEntry[]>();
+    if (readmitted?.ok && readmitted.observations) {
+      for (const entry of readmitted.observations) {
+        if ('kind' in entry) {
+          let bucket = readmittedByLocalInputId.get(entry.localInputId);
+          if (!bucket) {
+            bucket = [];
+            readmittedByLocalInputId.set(entry.localInputId, bucket);
+          }
+          bucket.push(entry);
+        } else {
+          let bucket = readmittedBySourceSessionId.get(entry.sourceSessionId);
+          if (!bucket) {
+            bucket = [];
+            readmittedBySourceSessionId.set(entry.sourceSessionId, bucket);
+          }
+          bucket.push(entry);
+        }
+      }
+    }
     const readmittedEntries = (await Promise.all(admitted.map(async (entry) => {
-      if (!isStillAdmitted(readmitted, entry.observation)) return null;
+      const narrowedReadmitted = readmitted?.ok
+        ? {
+            ...readmitted,
+            observations: 'kind' in entry.observation
+              ? readmittedByLocalInputId.get(entry.observation.localInputId) ?? []
+              : readmittedBySourceSessionId.get(entry.observation.sourceSessionId) ?? [],
+          }
+        : readmitted;
+      if (!isStillAdmitted(narrowedReadmitted, entry.observation)) return null;
       if (entry.recheckWorkerUpdateAdmission && !await entry.recheckWorkerUpdateAdmission(signal)) {
         recordOriginalWithdrawal(entry.observation, entry.isOriginalRequestWithdrawn);
         return null;
@@ -531,8 +598,7 @@ export function createSessionFollowContextReconciler(input: Readonly<{
       // Required transcript originals keep their existing Pending order. A
       // later optional manager outcome cannot spend or ACK past their prefix.
       // Foreground questions retain their separate exact-Turn witness rule.
-      if (followDeliveries.some(({ delivery }) => 'sourceMessage' in delivery.original
-        && delivery.original.sourceSessionId === observation.sourceSessionId)) return [];
+      if (sourceMessageDeliverySourceIds.has(observation.sourceSessionId)) return [];
       if (!workerUpdate || deliveryIntent === 'wake' && !wakingWorkerSources.has(observation.sourceSessionId)) return [];
       const event = classifyWorkerUpdateEventV1(workerUpdate);
       if (!event || (observation.relation === 'rule' ? event !== 'stalled' : !resolveFollowDeliveryV1({ policies: [observation.policy], event: event === 'needs_you'
@@ -564,7 +630,8 @@ export function createSessionFollowContextReconciler(input: Readonly<{
           ?? entry.observation.delivered.transcriptSeq;
       const workerUpdate = 'kind' in entry.observation
         ? fittedOriginalWorkers.get(budgetKey(entry.observation)) ?? entry.workerUpdate : undefined;
-      const messages = entry.update.recentMessages.filter(message => keptSeqs.includes(message.seq));
+      const keptSeqSet = new Set(keptSeqs);
+      const messages = entry.update.recentMessages.filter(message => keptSeqSet.has(message.seq));
       const renderFollow = !workerUpdate || messages.length > 0;
       return { workerUpdate, renderFollow, consumedTranscriptSeq, update: { ...entry.update, recentMessages: messages, truncated } };
     };
@@ -612,11 +679,12 @@ export function createSessionFollowContextReconciler(input: Readonly<{
       // Invalid or concurrently unreadable optional context cannot reject the admitted input.
       return null;
     }
+    const omittedSourceSet = new Set(budget.omittedSources);
     const followPrepared = [...budget.keptBySource.keys()].flatMap((sourceSessionId) => {
       const entry = followBySource.get(sourceSessionId);
       if (!entry) return [];
       const { observation, update } = entry;
-      if (budget.omittedSources.includes(sourceSessionId)) return [];
+      if (omittedSourceSet.has(sourceSessionId)) return [];
       const keptSeqs = budget.keptBySource.get(sourceSessionId);
       const truncated = budget.truncatedBySource.get(sourceSessionId) ?? update.truncated;
       const projection = originalProjection(entry, keptSeqs ?? update.recentMessages.map(message => message.seq), truncated);
@@ -646,8 +714,7 @@ export function createSessionFollowContextReconciler(input: Readonly<{
     const firstUnrepresentedBySource = new Map<string, number>();
     for (const observation of candidateObservations) {
       if (!('kind' in observation) || !('sourceMessage' in observation.delivery.original)
-        || !followDeliveries.some(delivery => delivery.localInputId === observation.localInputId
-          && sameStrictJsonValue(delivery.delivery, observation.delivery))
+        || !matchesQueuedFollowDelivery(observation)
         || completeOriginals.has(observation.localInputId)) continue;
       const seq = observation.delivery.original.sourceMessage.seq;
       firstUnrepresentedBySource.set(observation.sourceSessionId,
@@ -662,10 +729,34 @@ export function createSessionFollowContextReconciler(input: Readonly<{
     if (prepared.length === 0) return null;
     // Native readers know only the public intent. The server joins private route
     // witnesses from this exact input; a budget-truncated original is not accepted.
-    const representedDeliveries = followDeliveries.filter(delivery => prepared.some(entry => entry.ackable
-      && 'kind' in entry.observation && entry.observation.localInputId === delivery.localInputId
-      && sameStrictJsonValue(entry.observation.delivery, delivery.delivery)
-      && isSessionFollowFrontierEqualV1(entry.update.observed, entry.observation.observed)));
+    const ackableCompleteByLocalInputId = new Map<string, typeof prepared[number][]>();
+    for (const entry of prepared) {
+      if (
+        entry.ackable
+        && 'kind' in entry.observation
+        && isSessionFollowFrontierEqualV1(entry.update.observed, entry.observation.observed)
+      ) {
+        let bucket = ackableCompleteByLocalInputId.get(entry.observation.localInputId);
+        if (!bucket) {
+          bucket = [];
+          ackableCompleteByLocalInputId.set(entry.observation.localInputId, bucket);
+        }
+        bucket.push(entry);
+      }
+    }
+    const representedDeliveries = followDeliveries.filter(delivery => {
+      const bucket = ackableCompleteByLocalInputId.get(delivery.localInputId);
+      if (!bucket) return false;
+      return bucket.some(entry => 'kind' in entry.observation
+        && sameStrictJsonValue(entry.observation.delivery, delivery.delivery));
+    });
+    const representedByLocalInputId = new Map<string, typeof representedDeliveries[number]>();
+    for (const delivery of representedDeliveries) {
+      const localInputId = delivery.localInputId;
+      if (!representedByLocalInputId.has(localInputId)) {
+        representedByLocalInputId.set(localInputId, delivery);
+      }
+    }
 
     const wakeCandidates = prepared.flatMap(({ observation, update }) => 'kind' in observation ? [] : [{
           sourceSessionId: observation.sourceSessionId,
@@ -710,7 +801,7 @@ export function createSessionFollowContextReconciler(input: Readonly<{
               : { kind: 'relation' as const, relation: entry.observation.relation }),
         })), ...prefixPrepared.flatMap(({ observation, workerUpdate }) => {
           if (!('kind' in observation) || !workerUpdate) return [];
-          const queued = representedDeliveries.find(delivery => delivery.localInputId === observation.localInputId);
+          const queued = representedByLocalInputId.get(observation.localInputId);
           if (!queued) return [];
           return [{ localId: buildAgentEventLocalId('worker-update', ['follow', deriveSessionFollowInputLocalIdV1({
               destinationSessionId, original: queued.delivery.original,

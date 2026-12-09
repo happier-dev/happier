@@ -54,6 +54,23 @@ function splitPortableSymlinkTarget(rawTarget: string, linkPath: string): readon
  * enforces, so a target written in a different case cannot dodge the link graph on a
  * case-insensitive filesystem.
  */
+function isAsciiOnly(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    if (value.charCodeAt(index) >= 0x80) return false;
+  }
+  return true;
+}
+
+function foldPortableString(value: string): string {
+  return isAsciiOnly(value) ? value.toLowerCase() : value.normalize('NFC').toLowerCase();
+}
+
+function pushReversedSegments(stack: string[], segments: readonly string[]): void {
+  for (let index = segments.length - 1; index >= 0; index -= 1) {
+    stack.push(segments[index]!);
+  }
+}
+
 function resolveSingleArchiveSymlinkTarget(params: Readonly<{
   linkPath: string;
   rawTarget: string;
@@ -61,11 +78,19 @@ function resolveSingleArchiveSymlinkTarget(params: Readonly<{
 }>): string {
   const resolvedSegments = params.linkPath.split('/');
   resolvedSegments.pop();
-  let pendingSegments: string[] = [...splitPortableSymlinkTarget(params.rawTarget, params.linkPath)];
+  const foldedPrefixes: string[] = [];
+  for (let index = 0; index < resolvedSegments.length; index += 1) {
+    const foldedSegment = foldPortableString(resolvedSegments[index]!);
+    foldedPrefixes.push(
+      index === 0 ? foldedSegment : `${foldedPrefixes[index - 1]}/${foldedSegment}`,
+    );
+  }
+  const pendingStack: string[] = [];
+  pushReversedSegments(pendingStack, splitPortableSymlinkTarget(params.rawTarget, params.linkPath));
   let followedLinks = 0;
 
-  while (pendingSegments.length > 0) {
-    const segment = pendingSegments.shift()!;
+  while (pendingStack.length > 0) {
+    const segment = pendingStack.pop()!;
     if (segment === '' || segment === '.') continue;
     if (segment === '..') {
       if (resolvedSegments.length === 0) {
@@ -74,22 +99,26 @@ function resolveSingleArchiveSymlinkTarget(params: Readonly<{
         );
       }
       resolvedSegments.pop();
+      foldedPrefixes.pop();
       continue;
     }
-    resolvedSegments.push(segment);
-    const nestedTarget = params.targetsByFoldedPath.get(resolvedSegments.join('/').normalize('NFC').toLowerCase());
-    if (nestedTarget === undefined) continue;
+    const foldedSegment = foldPortableString(segment);
+    const nextFoldedPath = foldedPrefixes.length === 0
+      ? foldedSegment
+      : `${foldedPrefixes[foldedPrefixes.length - 1]}/${foldedSegment}`;
+    const nestedTarget = params.targetsByFoldedPath.get(nextFoldedPath);
+    if (nestedTarget === undefined) {
+      resolvedSegments.push(segment);
+      foldedPrefixes.push(nextFoldedPath);
+      continue;
+    }
     followedLinks += 1;
     if (followedLinks > MAX_SYMLINK_RESOLUTION_HOPS) {
       throw new Error(
         `[release-runtime] archive symlink target does not resolve: ${params.linkPath} -> ${params.rawTarget}`,
       );
     }
-    resolvedSegments.pop();
-    pendingSegments = [
-      ...splitPortableSymlinkTarget(nestedTarget, params.linkPath),
-      ...pendingSegments,
-    ];
+    pushReversedSegments(pendingStack, splitPortableSymlinkTarget(nestedTarget, params.linkPath));
   }
   return resolvedSegments.join('/');
 }
@@ -105,7 +134,7 @@ export function resolveArchiveSymlinkTargets(
 ): Map<string, string> {
   const targetsByFoldedPath = new Map<string, string>();
   for (const [portablePath, rawTarget] of targetsByPortablePath) {
-    targetsByFoldedPath.set(portablePath.normalize('NFC').toLowerCase(), rawTarget);
+    targetsByFoldedPath.set(foldPortableString(portablePath), rawTarget);
   }
   const resolved = new Map<string, string>();
   for (const [linkPath, rawTarget] of targetsByPortablePath) {

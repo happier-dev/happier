@@ -122,39 +122,47 @@ function allowPermissions(
   return setPermissions(permissions, 'allow');
 }
 
+const ACP_TOOL_PERMISSION_POLICY_YOLO: AgentAcpToolPermissionPolicy = Object.freeze({
+  '*': 'allow',
+  ...setPermissions(ACP_TOOL_KNOWN_PERMISSION_KEYS, 'allow'),
+  ...allowPermissions(ACP_TOOL_SAFE_ALLOW_PERMISSIONS),
+});
+
+const ACP_TOOL_PERMISSION_POLICY_SAFE_YOLO: AgentAcpToolPermissionPolicy = Object.freeze({
+  '*': 'ask',
+  ...setPermissions(ACP_TOOL_KNOWN_PERMISSION_KEYS, 'ask'),
+  ...allowPermissions(ACP_TOOL_SAFE_ALLOW_PERMISSIONS),
+  ...allowPermissions(ACP_TOOL_READ_PERMISSIONS),
+  ...allowPermissions(ACP_TOOL_EDIT_PERMISSIONS),
+});
+
+const ACP_TOOL_PERMISSION_POLICY_READ_ONLY: AgentAcpToolPermissionPolicy = Object.freeze({
+  '*': 'deny',
+  ...setPermissions(ACP_TOOL_KNOWN_PERMISSION_KEYS, 'deny'),
+  ...allowPermissions(ACP_TOOL_SAFE_ALLOW_PERMISSIONS),
+  ...allowPermissions(ACP_TOOL_READ_PERMISSIONS),
+});
+
+const ACP_TOOL_PERMISSION_POLICY_DEFAULT: AgentAcpToolPermissionPolicy = Object.freeze({
+  '*': 'ask',
+  ...setPermissions(ACP_TOOL_KNOWN_PERMISSION_KEYS, 'ask'),
+  ...allowPermissions(ACP_TOOL_SAFE_ALLOW_PERMISSIONS),
+  ...allowPermissions(ACP_TOOL_READ_PERMISSIONS),
+});
+
 export function resolveAcpToolPermissionPolicy(
   permissionMode: string | null | undefined,
 ): AgentAcpToolPermissionPolicy {
   const intent = normalizeAcpPermissionIntent(permissionMode);
 
   if (intent === 'yolo') {
-    return {
-      '*': 'allow',
-      ...setPermissions(ACP_TOOL_KNOWN_PERMISSION_KEYS, 'allow'),
-      ...allowPermissions(ACP_TOOL_SAFE_ALLOW_PERMISSIONS),
-    };
+    return ACP_TOOL_PERMISSION_POLICY_YOLO;
   }
   if (intent === 'safe-yolo') {
-    return {
-      '*': 'ask',
-      ...setPermissions(ACP_TOOL_KNOWN_PERMISSION_KEYS, 'ask'),
-      ...allowPermissions(ACP_TOOL_SAFE_ALLOW_PERMISSIONS),
-      ...allowPermissions(ACP_TOOL_READ_PERMISSIONS),
-      ...allowPermissions(ACP_TOOL_EDIT_PERMISSIONS),
-    };
+    return ACP_TOOL_PERMISSION_POLICY_SAFE_YOLO;
   }
   if (intent === 'read-only' || intent === 'plan') {
-    return {
-      '*': 'deny',
-      ...setPermissions(ACP_TOOL_KNOWN_PERMISSION_KEYS, 'deny'),
-      ...allowPermissions(ACP_TOOL_SAFE_ALLOW_PERMISSIONS),
-      ...allowPermissions(ACP_TOOL_READ_PERMISSIONS),
-    };
+    return ACP_TOOL_PERMISSION_POLICY_READ_ONLY;
   }
-  return {
-    '*': 'ask',
-    ...setPermissions(ACP_TOOL_KNOWN_PERMISSION_KEYS, 'ask'),
-    ...allowPermissions(ACP_TOOL_SAFE_ALLOW_PERMISSIONS),
-    ...allowPermissions(ACP_TOOL_READ_PERMISSIONS),
-  };
+  return ACP_TOOL_PERMISSION_POLICY_DEFAULT;
 }

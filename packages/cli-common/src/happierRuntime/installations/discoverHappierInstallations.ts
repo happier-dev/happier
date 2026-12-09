@@ -120,24 +120,87 @@ async function resolveManagedInstallationVersion(params: Readonly<{
   );
 }
 
+const DISCOVERY_PROBE_CONCURRENCY = 6;
+
+function createConcurrencyLimiter(limit: number): <T>(task: () => Promise<T>) => Promise<T> {
+  let active = 0;
+  const waiting: Array<() => void> = [];
+  return async <T>(task: () => Promise<T>): Promise<T> => {
+    if (active >= limit) {
+      await new Promise<void>((resolve) => {
+        waiting.push(resolve);
+      });
+    }
+    active += 1;
+    try {
+      return await task();
+    } finally {
+      active -= 1;
+      const next = waiting.shift();
+      next?.();
+    }
+  };
+}
+
+function wrapFsWithLimiter(fsApi: DiscoverFs, limit: <T>(task: () => Promise<T>) => Promise<T>): DiscoverFs {
+  const accessFn = fsApi.access ?? access;
+  const readFileFn = fsApi.readFile ?? readFile;
+  const realpathFn = fsApi.realpath ?? realpath;
+  return {
+    access: ((...args: Parameters<typeof access>) => limit(() => accessFn(...args))) as typeof access,
+    readFile: ((...args: Parameters<typeof readFile>) => limit(() => readFileFn(...args))) as typeof readFile,
+    realpath: ((...args: Parameters<typeof realpath>) => limit(() => realpathFn(...args))) as typeof realpath,
+  };
+}
+
+async function mapWithBoundedConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(Math.max(1, concurrency), items.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const index = nextIndex;
+        nextIndex += 1;
+        results[index] = await worker(items[index]!, index);
+      }
+    }),
+  );
+  return results;
+}
+
 async function discoverManagedInstallationEntries(params: Readonly<{
   processEnv: NodeJS.ProcessEnv;
   fsApi: DiscoverFs;
 }>): Promise<HappierInstallation[]> {
-  const entries: HappierInstallation[] = [];
   const componentIds: FirstPartyComponentId[] = ['happier-cli', 'hstack', 'happier-server', 'mutagen-engine'];
+  const targets: Array<Readonly<{ componentId: FirstPartyComponentId; channel: PublicReleaseRingId }>> = [];
   for (const componentId of componentIds) {
     for (const channel of PUBLIC_RELEASE_RING_IDS) {
+      targets.push({ componentId, channel });
+    }
+  }
+  const probed = await mapWithBoundedConcurrency(
+    targets,
+    DISCOVERY_PROBE_CONCURRENCY,
+    async ({ componentId, channel }): Promise<HappierInstallation | null> => {
       const paths = resolveInstalledFirstPartyComponentPaths({
         componentId,
         channel,
         processEnv: params.processEnv,
       });
-      const hasCurrent = await pathExists(paths.currentPath, params.fsApi);
-      const hasBinary = await pathExists(paths.binaryPath, params.fsApi);
-      const hasEntrypoint = paths.nodeEntrypointPath ? await pathExists(paths.nodeEntrypointPath, params.fsApi) : false;
+      const [hasCurrent, hasBinary, hasEntrypoint] = await Promise.all([
+        pathExists(paths.currentPath, params.fsApi),
+        pathExists(paths.binaryPath, params.fsApi),
+        paths.nodeEntrypointPath ? pathExists(paths.nodeEntrypointPath, params.fsApi) : Promise.resolve(false),
+      ]);
       if (!hasCurrent && !hasBinary && !hasEntrypoint) {
-        continue;
+        return null;
       }
       const installLayout = resolveFirstPartyInstallLayout({ componentId, channel, processEnv: params.processEnv });
       const realPath = await resolveRealPathSafe(paths.currentPath, params.fsApi);
@@ -148,7 +211,7 @@ async function discoverManagedInstallationEntries(params: Readonly<{
         fsApi: params.fsApi,
       });
       const ring = getReleaseRingCatalogEntry(channel).publicLabel;
-      entries.push({
+      return {
         id: createManagedInstallationId({ ring, currentPath: paths.currentPath }),
         source: componentId === 'hstack' ? 'stackManaged' : 'firstPartyManaged',
         components: installationComponentsFor(componentId),
@@ -161,10 +224,10 @@ async function discoverManagedInstallationEntries(params: Readonly<{
         pathOrder: null,
         managedRoot: installLayout.installRoot,
         packageManager: null,
-      });
-    }
-  }
-  return entries;
+      };
+    },
+  );
+  return probed.filter((entry): entry is HappierInstallation => entry !== null);
 }
 
 type SelfHostRuntimeState = Readonly<{
@@ -200,12 +263,19 @@ async function discoverSelfHostInstallationEntries(params: Readonly<{
   processEnv: NodeJS.ProcessEnv;
   fsApi: DiscoverFs;
 }>): Promise<HappierInstallation[]> {
-  const entries: HappierInstallation[] = [];
   const platform = process.platform;
   const executableName = platform === 'win32' ? 'happier-server.exe' : 'happier-server';
-
+  const targets: Array<Readonly<{ channel: PublicReleaseRingId; mode: 'user' | 'system' }>> = [];
   for (const channel of PUBLIC_RELEASE_RING_IDS) {
     for (const mode of ['user', 'system'] as const) {
+      targets.push({ channel, mode });
+    }
+  }
+
+  const probed = await mapWithBoundedConcurrency(
+    targets,
+    DISCOVERY_PROBE_CONCURRENCY,
+    async ({ channel, mode }): Promise<HappierInstallation | null> => {
       const defaults = resolveRelayRuntimeDefaults({
         channel,
         mode,
@@ -214,36 +284,41 @@ async function discoverSelfHostInstallationEntries(params: Readonly<{
       });
       const installRoot = defaults.installRoot;
       const binaryPath = join(installRoot, 'bin', executableName);
-      const hasState = await pathExists(join(installRoot, 'self-host-state.json'), params.fsApi);
-      const hasBinary = await pathExists(binaryPath, params.fsApi);
+      const [hasState, hasBinary] = await Promise.all([
+        pathExists(join(installRoot, 'self-host-state.json'), params.fsApi),
+        pathExists(binaryPath, params.fsApi),
+      ]);
       if (!hasState && !hasBinary) {
-        continue;
+        return null;
       }
 
-      const state = await readSelfHostRuntimeState({ installRoot, fsApi: params.fsApi });
+      const shimPath = join(defaults.binDir, executableName);
+      const [state, hasShim, realPath] = await Promise.all([
+        readSelfHostRuntimeState({ installRoot, fsApi: params.fsApi }),
+        pathExists(shimPath, params.fsApi),
+        resolveRealPathSafe(installRoot, params.fsApi),
+      ]);
       const resolvedChannel = state?.channel ?? channel;
       const ring = getReleaseRingCatalogEntry(resolvedChannel).publicLabel;
-      const shimPath = join(defaults.binDir, executableName);
-      const hasShim = await pathExists(shimPath, params.fsApi);
 
-      entries.push({
+      return {
         id: `selfHostManaged:${mode}:${ring}:${installRoot}`,
         source: 'selfHostManaged',
         components: ['happier-server'],
         ring,
         version: state?.version ?? null,
         path: installRoot,
-        realPath: await resolveRealPathSafe(installRoot, params.fsApi),
+        realPath,
         shimName: hasShim ? 'happier-server' : null,
         onPath: false,
         pathOrder: null,
         managedRoot: installRoot,
         packageManager: null,
-      });
-    }
-  }
+      };
+    },
+  );
 
-  return entries;
+  return probed.filter((entry): entry is HappierInstallation => entry !== null);
 }
 
 function resolveCommandPathsOnPath(command: string, processEnv: NodeJS.ProcessEnv): string[] {
@@ -454,11 +529,17 @@ async function discoverPathInstallationEntries(params: Readonly<{
   managedInstallations: readonly HappierInstallation[];
 }>): Promise<HappierInstallation[]> {
   const commandNames = [...PUBLIC_RELEASE_RING_IDS.map(resolveCliInvokerNameForPublicRing), 'hstack', 'happier-server'];
-  const results: HappierInstallation[] = [];
+  const candidates: Array<Readonly<{ commandName: string; commandPath: string; pathOrder: number }>> = [];
   for (const commandName of commandNames) {
     const commandPaths = resolveCommandPathsOnPath(commandName, params.processEnv);
-    for (const commandPath of commandPaths) {
-      const pathOrder = commandPaths.indexOf(commandPath);
+    for (let pathOrder = 0; pathOrder < commandPaths.length; pathOrder += 1) {
+      candidates.push({ commandName, commandPath: commandPaths[pathOrder]!, pathOrder });
+    }
+  }
+  return await mapWithBoundedConcurrency(
+    candidates,
+    DISCOVERY_PROBE_CONCURRENCY,
+    async ({ commandName, commandPath, pathOrder }): Promise<HappierInstallation> => {
       const realPath = await resolveRealPathSafe(commandPath, params.fsApi);
       const classified = classifyPathInstallation({
         commandName,
@@ -467,15 +548,14 @@ async function discoverPathInstallationEntries(params: Readonly<{
         managedInstallations: params.managedInstallations,
       });
       if (classified.managedMatch) {
-        results.push({
+        return {
           ...classified.managedMatch,
           onPath: true,
           shimName: commandName,
           pathOrder,
-        });
-        continue;
+        };
       }
-      results.push({
+      return {
         id: `${classified.source}:${realPath ?? commandPath}`,
         source: classified.source,
         components: classified.components,
@@ -488,10 +568,9 @@ async function discoverPathInstallationEntries(params: Readonly<{
         pathOrder,
         managedRoot: null,
         packageManager: null,
-      });
-    }
-  }
-  return results;
+      };
+    },
+  );
 }
 
 function installationContainsInvocationPath(entry: HappierInstallation, invocationPath: string): boolean {
@@ -615,19 +694,21 @@ export async function discoverHappierInstallations(params: Readonly<{
   commands?: DiscoverCommandRunner;
 }> = {}): Promise<HappierInstallationInventory> {
   const processEnv = params.processEnv ?? process.env;
-  const fsApi = params.fs ?? {};
-  const firstPartyManagedInstallations = await discoverManagedInstallationEntries({ processEnv, fsApi });
-  const selfHostInstallations = await discoverSelfHostInstallationEntries({ processEnv, fsApi });
+  const fsApi = wrapFsWithLimiter(params.fs ?? {}, createConcurrencyLimiter(DISCOVERY_PROBE_CONCURRENCY));
+  const [firstPartyManagedInstallations, selfHostInstallations, npmInstallations] = await Promise.all([
+    discoverManagedInstallationEntries({ processEnv, fsApi }),
+    discoverSelfHostInstallationEntries({ processEnv, fsApi }),
+    discoverNpmInstallationEntries({
+      processEnv,
+      fsApi,
+      commands: params.commands,
+    }),
+  ]);
   const managedInstallations = uniqueById([...firstPartyManagedInstallations, ...selfHostInstallations]);
   const pathInstallations = await discoverPathInstallationEntries({
     processEnv,
     fsApi,
     managedInstallations,
-  });
-  const npmInstallations = await discoverNpmInstallationEntries({
-    processEnv,
-    fsApi,
-    commands: params.commands,
   });
   const installations = uniqueById([...managedInstallations, ...pathInstallations, ...npmInstallations])
     .sort((left, right) => left.path.localeCompare(right.path));
