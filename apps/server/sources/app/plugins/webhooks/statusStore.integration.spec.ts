@@ -269,6 +269,37 @@ describe("plugin webhook Account status projection", () => {
         })).rejects.toThrow("Plugin webhook public URL is unavailable");
     });
 
+    it("shares queue and refusal status without disclosing a capability URL or delivery content", async () => {
+        await seedFixture({ providerConfirmedAt: NOW });
+        const request = {
+            accountId: ACCOUNT_ID,
+            input: { pageSize: 50, deadLetterPageSize: 50 },
+            now: NOW,
+        };
+        const reveal = await readPluginWebhookAccountStatusV1(request);
+        expect(reveal.endpoints[0]?.publicUrl).toBe("https://happier.example/v1/plugins/webhooks/opaque-status");
+
+        const safeRequest = { ...request, projection: "safe" as const };
+        const safe = await readPluginWebhookAccountStatusV1(safeRequest);
+        expect(safe).toMatchObject({
+            endpoints: [{
+                webhookEndpointId: ENDPOINT_ID,
+                readiness: "ready",
+                queue: { queued: 1, retrying: 1, claimed: 1, deadLetter: 1 },
+            }],
+            deadLetters: [{ errorCode: "handler_failed", deadLetteredAtMs: NOW.getTime() }],
+        });
+        expect(safe.endpoints[0]).not.toHaveProperty("publicUrl");
+        expect(JSON.stringify(safe)).not.toContain("opaque-status");
+        expect(JSON.stringify(safe)).not.toContain("must-not-project");
+        expect(safe.deadLetters[0]).not.toHaveProperty("payload");
+
+        await expect(readPluginWebhookAccountStatusV1({
+            ...safeRequest,
+            accountId: "another-account",
+        })).resolves.toEqual({ endpoints: [], nextEndpointCursor: null, deadLetters: [] });
+    });
+
     it("reports an endpoint no verified delivery has confirmed as not yet ready", async () => {
         // Same current target and live route as the ready case below: the only
         // difference is that no verified provider delivery ever arrived.

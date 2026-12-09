@@ -63,6 +63,7 @@ import {
   SavedSecretResourceActionErrorV1Schema,
 } from '../account/settings/savedSecretResourceActionsV1.js';
 import { SHARED_SAVED_SECRET_ACTION_IDS_V1, isSharedSavedSecretHomeActionIdV1, type SharedSavedSecretHomeActionIdV1 } from '../account/settings/savedSecretResourceActionIdsV1.js';
+import { PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1 } from '../plugins/webhooks/endpointActionIdsV1.js';
 import { HOSTED_DATA_VIEW_ACTION_IDS_V1 } from '../dataViews/hostedDataViewActionIdsV1.js';
 import { HostedDataViewActionFailureV1Schema } from '../dataViews/hostedDataViewActionsV1.js';
 import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '../usage/usageActionIdsV1.js';
@@ -110,6 +111,7 @@ export const HOME_DOMAIN_ACTION_IDS_V1 = [
   ...MANAGED_GITHUB_APP_ACTION_IDS_V1,
   ...SHARED_SAVED_SECRET_ACTION_IDS_V1.filter(isSharedSavedSecretHomeActionIdV1),
   ...HOSTED_DATA_VIEW_ACTION_IDS_V1,
+  PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1,
   PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID,
   ...ACTION_ID_FAMILIES_V1.session_organization_resources,
   ...ACTION_ID_FAMILIES_V1.collection_space_membership,
@@ -153,6 +155,7 @@ export type HomeDomainActionIdV1 =
   | ManagedGitHubAppActionIdV1
   | SharedSavedSecretHomeActionIdV1
   | typeof HOSTED_DATA_VIEW_ACTION_IDS_V1[number]
+  | typeof PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1
   | typeof PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID
   | typeof ACTION_ID_FAMILIES_V1.session_organization_resources[number]
   | typeof ACTION_ID_FAMILIES_V1.collection_space_membership[number]

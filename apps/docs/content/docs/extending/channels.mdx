@@ -83,6 +83,13 @@ credential checks still apply.
 Durable webhook endpoints retain their own exact installation target; this
 continuity does not automatically repair an endpoint after reinstall.
 
+In 0.3 development, **Refresh** in Plugin webhooks shows endpoint readiness,
+queue counts, and delivery failure details. The same status is available to
+Agents and from `happier plugins webhooks status` with a Home selected. Use
+**Copy URL** in the app to copy an endpoint's capability URL after the
+present-user read. Shared status output omits capability URLs and raw
+delivery contents.
+
 **A binding is one linked conversation**: one chat, channel, thread, issue or
 pull request, pointed at one target — a Session, Discussion, Workflow, or thread
 router that selects recipes for child threads. It carries

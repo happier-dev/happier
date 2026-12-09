@@ -1,7 +1,7 @@
 import { AutomationRunResultStoredV1Schema } from '@happier-dev/protocol/automations/automationEventV1';
 import { isAutomationTriggerEvidenceCiphertextV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 import { ExecutionTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
-import { PluginWebhookAccountStatusResultV1Schema, PluginWebhookAutomationAdmissionUnresolvedV1Schema, type PluginWebhookAccountStatusRequestV1, type PluginWebhookAccountStatusResultV1, type PluginWebhookDeliveryWakeReadResultV1 } from '@happier-dev/protocol/plugins/webhooks/statusV1';
+import { PluginWebhookAccountSafeStatusResultV1Schema, PluginWebhookAccountStatusResultV1Schema, type PluginWebhookAccountSafeStatusResultV1, PluginWebhookAutomationAdmissionUnresolvedV1Schema, type PluginWebhookAccountStatusRequestV1, type PluginWebhookAccountStatusResultV1, type PluginWebhookDeliveryWakeReadResultV1 } from '@happier-dev/protocol/plugins/webhooks/statusV1';
 
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { validateAutomationStoredContentEnvelopeOuterForMode } from "@/app/automations/automationStoredContentRead";
@@ -93,16 +93,29 @@ function projectWakeReplyEnvelope(run: Readonly<{
     }
 }
 
-export async function readPluginWebhookAccountStatusV1(params: Readonly<{
+type AccountStatusRead = Readonly<{
     accountId: string;
     input: PluginWebhookAccountStatusRequestV1;
     now?: Date;
-}>): Promise<PluginWebhookAccountStatusResultV1> {
+}>;
+
+export function readPluginWebhookAccountStatusV1(
+    params: AccountStatusRead & Readonly<{ projection: "safe" }>,
+): Promise<PluginWebhookAccountSafeStatusResultV1>;
+export function readPluginWebhookAccountStatusV1(
+    params: AccountStatusRead & Readonly<{ projection?: "present_user" }>,
+): Promise<PluginWebhookAccountStatusResultV1>;
+export async function readPluginWebhookAccountStatusV1(
+    params: AccountStatusRead & Readonly<{ projection?: "safe" | "present_user" }>,
+): Promise<PluginWebhookAccountSafeStatusResultV1> {
     const input = params.input;
     const now = params.now ?? new Date();
     const serverIdentityId = await getOrCreateServerIdentityId(process.env);
-    const publicBaseUrl = resolveConfiguredPublicServerUrl(await readHomeConfigEnv());
-    if (!publicBaseUrl) throw new Error("Plugin webhook public URL is unavailable");
+    let publicBaseUrl: string | null = null;
+    if (params.projection !== "safe") {
+        publicBaseUrl = resolveConfiguredPublicServerUrl(await readHomeConfigEnv());
+        if (!publicBaseUrl) throw new Error("Plugin webhook public URL is unavailable");
+    }
     // Deadlines are decided at read time: this Account's lapsed leases get the one
     // lapsed-lease transition and its past-deadline queued work is dead-lettered before
     // anything is counted, so no background pass has to run first.
@@ -142,7 +155,7 @@ export async function readPluginWebhookAccountStatusV1(params: Readonly<{
                 executionTarget: true,
                 route: {
                     select: {
-                        opaqueRouteId: true,
+                        opaqueRouteId: publicBaseUrl !== null,
                         enabled: true,
                         revokedAt: true,
                         previousCredential: {
@@ -226,7 +239,7 @@ export async function readPluginWebhookAccountStatusV1(params: Readonly<{
             if (bucket) bucket.push(item);
             else transferCountsByEndpointId.set(item.endpointId, [item]);
         }
-        const endpoints: PluginWebhookAccountStatusResultV1["endpoints"] = [];
+        const endpoints: Array<PluginWebhookAccountSafeStatusResultV1["endpoints"][number] & { publicUrl?: string }> = [];
         for (const row of configuredEndpoints) {
             const targetStatus = currentKeys.has(targetKey(row.target)) ? "current" : "unavailable";
             const endpointCounts = countsByEndpointId.get(row.id) ?? [];
@@ -293,7 +306,9 @@ export async function readPluginWebhookAccountStatusV1(params: Readonly<{
                     receiptOnly: row.setupKind === "capabilityUrlV1",
                 }),
                 targetStatus,
-                publicUrl: formatPluginWebhookEndpointPublicUrlV1(publicBaseUrl, row.route.opaqueRouteId),
+                ...(publicBaseUrl ? {
+                    publicUrl: formatPluginWebhookEndpointPublicUrlV1(publicBaseUrl, row.route.opaqueRouteId),
+                } : {}),
                 createdAt: row.createdAt.getTime(),
                 ...(row.revokedAt ? { revokedAt: row.revokedAt.getTime() } : {}),
                 queue: {
@@ -338,7 +353,9 @@ export async function readPluginWebhookAccountStatusV1(params: Readonly<{
                 targetPluginId: true,
             },
         });
-        return PluginWebhookAccountStatusResultV1Schema.parse({
+        const resultSchema = publicBaseUrl
+            ? PluginWebhookAccountStatusResultV1Schema : PluginWebhookAccountSafeStatusResultV1Schema;
+        return resultSchema.parse({
             endpoints,
             nextEndpointCursor: rows.length > input.pageSize ? page.at(-1)?.id ?? null : null,
             deadLetters: deadLetters.flatMap((row) => row.deadLetteredAt && row.targetMachineId && row.targetMaterializationId ? [{

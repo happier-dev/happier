@@ -303,7 +303,7 @@ export { PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1 } from './specs/projectSources
 import { HOME_GOVERNANCE_ACTION_IDS_V1 } from '../home/governance/actionIdsV1.js';
 import { HOME_IDENTITY_ACTION_IDS_V1 } from '../teams/identity/actionIds.js';
 import { PLUGIN_SETTINGS_ADMINISTRATION_ACTION_IDS_V1 } from '../plugins/settingsAdministrationActionIdsV1.js';
-import { PLUGIN_WEBHOOK_ACTION_IDS_V1 } from '../plugins/webhooks/endpointActionIdsV1.js';
+import { PLUGIN_WEBHOOK_ACTION_IDS_V1, PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1 } from '../plugins/webhooks/endpointActionIdsV1.js';
 import { PLUGIN_EXECUTION_ORIGIN_ACTION_IDS } from './pluginExecutionOriginActionIdsV1.js';
 import { NPM_REGISTRY_PROFILE_ACTION_IDS_V1 } from './npmRegistryProfileIdsV1.js';
 import { PLUGIN_ACCOUNT_ADMINISTRATION_ACTION_IDS, PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID } from './pluginAccountAdministrationActionIds.js';
@@ -1172,7 +1172,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'plugins.permissions.grants.revoke',
     'plugins.permissions.grants.dismissRequest',
   ],
-  plugin_webhooks: PLUGIN_WEBHOOK_ACTION_IDS_V1,
+  plugin_webhooks: [...PLUGIN_WEBHOOK_ACTION_IDS_V1, PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1],
   account_plugin_data: [
     'account.plugins.data.erase',
   ],

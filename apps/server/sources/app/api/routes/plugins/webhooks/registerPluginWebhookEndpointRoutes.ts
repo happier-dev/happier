@@ -1,6 +1,8 @@
+import { evaluateApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { PluginWebhookActionHttpPathsV1, PluginWebhookDeliveryMovePendingInputV1Schema, PluginWebhookDeliveryMovePendingResultV1Schema, PluginWebhookEndpointEnsureInputV1Schema, PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookEndpointCredentialConfigureInputV1Schema, PluginWebhookEndpointCredentialConfigureResultV1Schema, PluginWebhookEndpointCredentialFinishRotationInputV1Schema, PluginWebhookEndpointCredentialFinishRotationResultV1Schema, PluginWebhookEndpointCredentialRotateInputV1Schema, PluginWebhookEndpointCredentialRotateResultV1Schema, PluginWebhookEndpointReadInputV1Schema, PluginWebhookEndpointReadResultV1Schema, PluginWebhookEndpointRetargetInputV1Schema, PluginWebhookEndpointRetargetResultV1Schema, PluginWebhookEndpointRoutingPolicyUpdateInputV1Schema, PluginWebhookEndpointRoutingPolicyUpdateResultV1Schema, PluginWebhookEndpointRevokeInputV1Schema, PluginWebhookEndpointRevokeResultV1Schema, PLUGIN_WEBHOOK_DELIVERY_DISCARD_HTTP_PATH_V1, PLUGIN_WEBHOOK_DELIVERY_REPLAY_HTTP_PATH_V1, PluginWebhookDeliveryDiscardInputV1Schema, PluginWebhookDeliveryDiscardResultV1Schema, PluginWebhookDeliveryReplayInputV1Schema, PluginWebhookDeliveryReplayResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
-import { PLUGIN_WEBHOOK_ACCOUNT_STATUS_HTTP_PATH_V1, PLUGIN_WEBHOOK_DELIVERY_WAKE_READ_HTTP_PATH_V1, PluginWebhookAccountStatusRequestV1Schema, PluginWebhookAccountStatusResultV1Schema, PluginWebhookDeliveryWakeReadInputV1Schema, PluginWebhookDeliveryWakeReadResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/statusV1';
-import type { FastifyReply } from "fastify";
+import { PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1 } from "@happier-dev/protocol/plugins/webhooks/endpointActionIdsV1";
+import { PLUGIN_WEBHOOK_ACCOUNT_STATUS_HTTP_PATH_V1, PluginWebhookAccountSafeStatusResultV1Schema, PLUGIN_WEBHOOK_DELIVERY_WAKE_READ_HTTP_PATH_V1, PluginWebhookAccountStatusRequestV1Schema, PluginWebhookAccountStatusResultV1Schema, PluginWebhookDeliveryWakeReadInputV1Schema, PluginWebhookDeliveryWakeReadResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/statusV1';
+import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod/mini";
 
 import { createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
@@ -10,7 +12,9 @@ import {
 } from "@/app/plugins/webhooks/endpointActions";
 import { PluginWebhookEndpointStoreError } from "@/app/plugins/webhooks/endpointStore";
 import { readPluginWebhookAccountStatusV1, readPluginWebhookDeliveryWakeV1 } from "@/app/plugins/webhooks/statusStore";
-import { requirePresentUser } from "../../../utils/requirePresentUser";
+import { AccountRouteAuthenticationForbiddenResponseSchema } from "../../../utils/enableAuthentication";
+import { PRESENT_USER_REQUIRED_ERROR, requirePresentUser } from "../../../utils/requirePresentUser";
+import { homeDomainActionPathForMethod } from "../../actions/homeDomainActionRoute";
 import {
     discardPluginWebhookDeliveryV1,
     replayPluginWebhookDeliveryV1,
@@ -41,6 +45,13 @@ export type RegisterPluginWebhookEndpointRoutesOptions = Readonly<{
 
 function noStore(reply: { header(name: string, value: string): unknown }): void {
     reply.header("Cache-Control", "no-store");
+}
+
+async function requireWebhookUrlReveal(request: FastifyRequest, reply: FastifyReply): Promise<unknown> {
+    if (request.authAuthority !== "present_user") {
+        return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+    }
+    return requirePresentUser(request, reply);
 }
 
 function endpointErrorStatus(error: PluginWebhookEndpointStoreError): number {
@@ -233,8 +244,10 @@ export function registerPluginWebhookEndpointRoutes(
         }));
     });
 
+    // Retain the old mounted status contract for present-user UI clients.
+    // The full page is not an allowed effect of an automation invocation.
     app.post(PLUGIN_WEBHOOK_ACCOUNT_STATUS_HTTP_PATH_V1, {
-        preHandler: authenticatedWebhookPreHandler,
+        preHandler: [app.authenticate, requireWebhookUrlReveal, featureGate],
         schema: {
             body: PluginWebhookAccountStatusRequestV1Schema,
             response: { 200: PluginWebhookAccountStatusResultV1Schema },
@@ -244,6 +257,34 @@ export function registerPluginWebhookEndpointRoutes(
         return await reply.send(await readPluginWebhookAccountStatusV1({
             accountId: request.userId,
             input: request.body,
+            projection: "present_user",
+        }));
+    });
+
+    app.post(homeDomainActionPathForMethod(PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1, "POST"), {
+        preHandler: [app.authenticate, featureGate],
+        config: { allowApiToken: true, allowScopedApiToken: true },
+        schema: {
+            body: PluginWebhookAccountStatusRequestV1Schema,
+            response: {
+                200: PluginWebhookAccountSafeStatusResultV1Schema,
+                403: AccountRouteAuthenticationForbiddenResponseSchema,
+            },
+        },
+    }, async (request, reply) => {
+        noStore(reply);
+        const admittedStatusRead = request.externalActionExecutionAuthorized === true
+            && request.externalActionEffectActionId === PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1;
+        if (request.apiTokenPrincipal && !admittedStatusRead && !evaluateApiTokenGrantV1({
+            grant: request.apiTokenPrincipal.grant,
+            actionId: PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1,
+        }).ok) {
+            return reply.code(403).send({ error: "credential_scope_denied" });
+        }
+        return await reply.send(await readPluginWebhookAccountStatusV1({
+            accountId: request.userId,
+            input: request.body,
+            projection: "safe",
         }));
     });
 

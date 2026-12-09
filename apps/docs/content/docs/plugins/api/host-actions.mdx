@@ -15557,6 +15557,22 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `expectedRevision` (integer, required): Expected revision
 - `routingPolicy` (json, required): Routing policy
 
+## `plugin.webhook.status.read`
+
+**Read webhook status** — Read endpoint readiness and delivery status for the current Account.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `endpointCursor` (text): Endpoint cursor
+- `pageSize` (integer): Page size
+- `deadLetterPageSize` (integer): Dead letter page size
+
 ## `plugins.account.cache.clear`
 
 **Clear downloaded plugin artifacts on this device** — Use the answering app’s Account Availability selector, intent CAS, exact hosted artifact removal and device download cache owners.

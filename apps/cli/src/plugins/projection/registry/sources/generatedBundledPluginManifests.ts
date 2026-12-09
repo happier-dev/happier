@@ -2692,6 +2692,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
       "trust",
       "update-policy",
       "collections",
+      "webhooks",
       "execution-origin",
       "session-hooks"
     ]

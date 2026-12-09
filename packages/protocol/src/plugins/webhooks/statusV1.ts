@@ -44,6 +44,7 @@ function canonicalJsonByteLength(value: unknown): number {
 }
 
 export const PLUGIN_WEBHOOK_ACCOUNT_STATUS_HTTP_PATH_V1 = '/v1/plugins/webhooks/status/read';
+export const PLUGIN_WEBHOOK_ACCOUNT_SAFE_STATUS_HTTP_PATH_V1 = '/v1/plugins/webhooks/status';
 export const PLUGIN_WEBHOOK_DELIVERY_WAKE_READ_HTTP_PATH_V1 = '/v1/plugins/webhooks/delivery/wake/read';
 
 export const PluginWebhookDeliveryWakeReadInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -82,7 +83,7 @@ export const PluginWebhookAccountStatusRequestV1Schema = lazyZodSchema(() => z.s
   deadLetterPageSize: z._default(z.number().check(z.int(), z.minimum(0), z.maximum(100)), 50),
 }));
 
-export const PluginWebhookEndpointStatusV1Schema = lazyZodSchema(() => z.strictObject({
+const PluginWebhookEndpointSafeStatusV1Schema = lazyZodSchema(() => z.strictObject({
   webhookEndpointId: PluginWebhookEndpointIdV1Schema,
   revision: RevisionSchema,
   contribution: asProtocolZod(PluginContributionIdentityV1Schema),
@@ -91,7 +92,6 @@ export const PluginWebhookEndpointStatusV1Schema = lazyZodSchema(() => z.strictO
   routing: z.enum(['accountEndpoint', 'providerInstallation']),
   readiness: PluginWebhookEndpointReadinessV1Schema,
   targetStatus: z.enum(['current', 'unavailable']),
-  publicUrl: PluginWebhookPublicUrlV1Schema,
   createdAt: TimestampSchema,
   revokedAt: z.optional(TimestampSchema),
   queue: z.strictObject({
@@ -115,6 +115,10 @@ export const PluginWebhookEndpointStatusV1Schema = lazyZodSchema(() => z.strictO
     previousAcceptUntilMs: TimestampSchema,
   })),
 }));
+
+export const PluginWebhookEndpointStatusV1Schema = lazyZodSchema(() => z.extend(
+  PluginWebhookEndpointSafeStatusV1Schema, { publicUrl: PluginWebhookPublicUrlV1Schema },
+));
 
 const PluginWebhookAutomationAdmissionUnresolvedEntryV1Schema = lazyZodSchema(() => z.strictObject({
   automationId: asProtocolZod(AutomationIdV1Schema),
@@ -180,19 +184,27 @@ export const PluginWebhookDeadLetterStatusV1Schema = lazyZodSchema(() => z.stric
   automationAdmissionUnresolved: z.nullable(PluginWebhookAutomationAdmissionUnresolvedV1Schema),
 }));
 
-export const PluginWebhookAccountStatusResultV1Schema = lazyZodSchema(() => z.strictObject({
-  endpoints: z.array(PluginWebhookEndpointStatusV1Schema).check(z.maxLength(100)),
-  nextEndpointCursor: z.nullable(PluginWebhookEndpointIdV1Schema),
-  deadLetters: z.array(PluginWebhookDeadLetterStatusV1Schema).check(z.maxLength(100)),
-}).check(z.superRefine((value, context) => {
-  if (canonicalJsonByteLength(value) > PLUGIN_WEBHOOK_ACCOUNT_STATUS_MAX_CANONICAL_JSON_BYTES_V1) {
-    context.addIssue({
-      code: "custom",
-      message: 'Plugin webhook Account status exceeds the V1 canonical JSON byte limit',
-    });
-  }
-})));
+function accountStatusResultSchema<TEndpoint extends z.ZodMiniType>(endpoint: TEndpoint) {
+  return z.strictObject({
+    endpoints: z.array(endpoint).check(z.maxLength(100)),
+    nextEndpointCursor: z.nullable(PluginWebhookEndpointIdV1Schema),
+    deadLetters: z.array(PluginWebhookDeadLetterStatusV1Schema).check(z.maxLength(100)),
+  }).check(z.superRefine((value, context) => {
+    if (canonicalJsonByteLength(value) > PLUGIN_WEBHOOK_ACCOUNT_STATUS_MAX_CANONICAL_JSON_BYTES_V1) {
+      context.addIssue({
+        code: "custom",
+        message: 'Plugin webhook Account status exceeds the V1 canonical JSON byte limit',
+      });
+    }
+  }));
+}
 
+export const PluginWebhookAccountStatusResultV1Schema = lazyZodSchema(() =>
+  accountStatusResultSchema(PluginWebhookEndpointStatusV1Schema));
+export const PluginWebhookAccountSafeStatusResultV1Schema = lazyZodSchema(() =>
+  accountStatusResultSchema(PluginWebhookEndpointSafeStatusV1Schema));
+
+export type PluginWebhookAccountSafeStatusResultV1 = z.infer<typeof PluginWebhookAccountSafeStatusResultV1Schema>;
 export type PluginWebhookAccountStatusRequestV1 = z.infer<typeof PluginWebhookAccountStatusRequestV1Schema>;
 export type PluginWebhookAccountStatusResultV1 = z.infer<typeof PluginWebhookAccountStatusResultV1Schema>;
 export type PluginWebhookAutomationAdmissionUnresolvedV1 = z.infer<

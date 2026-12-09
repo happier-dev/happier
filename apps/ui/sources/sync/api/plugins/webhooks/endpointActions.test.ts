@@ -5,6 +5,7 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { createHomeDomainActionExecutorForScope } from '@/sync/api/home/homeDomainActions';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 import {
@@ -70,6 +71,9 @@ describe('plugin webhook Account administration HTTP client', () => {
         const settings = ActionsSettingsV1Schema.parse({ v: 1 });
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
             pluginWebhookAction: ({ actionId, input }) => transport(actionId as Parameters<typeof transport>[0], input),
+            homeDomainAction: createHomeDomainActionExecutorForScope({
+                serverId: 'webhook-home', accountId: 'webhook-account',
+            }, undefined, undefined, { request, assertCurrent: () => {} }),
             readActionsSettings: () => settings,
             isApprovalExecutionOriginCurrent: async () => true,
             approvalsCreate: async ({ request: approval }) => {
@@ -93,9 +97,15 @@ describe('plugin webhook Account administration HTTP client', () => {
         const executeAction = createFrontDoorUiActionExecutor(hostExecutor, { serverId: 'webhook-home' });
         return {
             request, executor, storedApprovals,
-            client: createPluginWebhookAdministrationHttpClient({ request: request as never, executeAction }),
+            client: createPluginWebhookAdministrationHttpClient({ executeAction }),
         };
     }
+
+    it('refuses webhook status at the shared policy boundary before making a Home request', async () => {
+        const { client, request } = deliveryFixture({ isActionEnabled: () => false });
+        await expect(client.readStatus({ pageSize: 50, deadLetterPageSize: 50 })).rejects.toThrow('action_disabled');
+        expect(request).not.toHaveBeenCalled();
+    });
 
     it('preserves a Home revision refusal through the Action executor', async () => {
         const { client, request } = deliveryFixture({ presentUserActionConfirmation: async () => true });
@@ -167,8 +177,9 @@ describe('plugin webhook Account administration HTTP client', () => {
         expect(request).toHaveBeenCalledTimes(1);
     });
 
-    it('reads only the strict bounded status projection through the authenticated server client', async () => {
-        const request = vi.fn(async () => new Response(JSON.stringify({
+    it('reads the strict bounded status projection through the Home Action', async () => {
+        const { client, request } = deliveryFixture();
+        request.mockResolvedValueOnce(Response.json({
             endpoints: [{
                 webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw',
                 revision: 1,
@@ -182,32 +193,30 @@ describe('plugin webhook Account administration HTTP client', () => {
                 routing: 'accountEndpoint',
                 readiness: 'ready',
                 targetStatus: 'current',
-                publicUrl: 'https://server.example/v1/plugins/webhooks/opaque',
                 createdAt: 1,
                 queue: { queued: 1, retrying: 0, claimed: 0, deadLetter: 0, oldestPendingAtMs: 1 },
             }],
             nextEndpointCursor: null,
             deadLetters: [],
-        }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
-        const client = createPluginWebhookAdministrationHttpClient({ request: request as never });
+        }));
 
         await expect(client.readStatus({ pageSize: 50, deadLetterPageSize: 50 }))
             .resolves.toMatchObject({ endpoints: [{ readiness: 'ready' }] });
         expect(request).toHaveBeenCalledWith(
-            '/v1/plugins/webhooks/status/read',
+            '/v1/plugins/webhooks/status',
             expect.objectContaining({ method: 'POST' }),
-            { includeAuth: true },
+            expect.objectContaining({ recoveryRead: 'unbounded' }),
         );
     });
 
     it('rejects status responses that leak a raw delivery payload', async () => {
-        const request = vi.fn(async () => new Response(JSON.stringify({
+        const { client, request } = deliveryFixture();
+        request.mockResolvedValueOnce(Response.json({
             endpoints: [],
             nextEndpointCursor: null,
             deadLetters: [],
             rawBody: '{}',
-        }), { status: 200 }));
-        const client = createPluginWebhookAdministrationHttpClient({ request: request as never });
+        }));
 
         await expect(client.readStatus({ pageSize: 50, deadLetterPageSize: 50 })).rejects.toThrow();
     });

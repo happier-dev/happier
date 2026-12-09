@@ -11,6 +11,8 @@ import { Modal } from '@/modal';
 import { HappyError } from '@/utils/errors/errors';
 import type { PluginWebhookAdministrationHttpClient } from '@/sync/api/plugins/webhooks/endpointActions';
 
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 // Device layout is external to this renderer; keep the canonical list adapter real.
 vi.mock('@legendapp/list/react-native', async (importOriginal) => {

@@ -1,8 +1,32 @@
 import type { PreNormalizedActionSpec } from './definition.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { PluginWebhookActionHttpPathsV1, PluginWebhookPluginSurfaceActionHttpPathsV1, PluginWebhookActionInputSchemasV1, PluginWebhookActionOutputSchemasV1, PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookEndpointReadResultV1Schema, isPluginWebhookPluginSurfaceActionIdV1, type PluginWebhookActionIdV1 } from '../../plugins/webhooks/endpointV1.js';
 
+import { PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1 } from '../../plugins/webhooks/endpointActionIdsV1.js';
+import {
+  PLUGIN_WEBHOOK_ACCOUNT_SAFE_STATUS_HTTP_PATH_V1, PluginWebhookAccountSafeStatusResultV1Schema,
+  PluginWebhookAccountStatusRequestV1Schema,
+} from '../../plugins/webhooks/statusV1.js';
+import { homeDomainActionRow } from './homeDomainRow.js';
+
+export const PLUGIN_WEBHOOK_STATUS_ACTION_SPECS = lazyActionSpecArray(() => [{
+  ...homeDomainActionRow({
+    id: PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1,
+    title: 'Read webhook status',
+    description: 'Read endpoint readiness and delivery status for the current Account.',
+    approval: { result: 'none' },
+    safety: 'safe',
+    sideEffectClass: 'read',
+    cliPath: ['plugins', 'webhooks', 'status'],
+    mcp: true,
+    path: PLUGIN_WEBHOOK_ACCOUNT_SAFE_STATUS_HTTP_PATH_V1,
+    inputSchema: PluginWebhookAccountStatusRequestV1Schema,
+    outputSchema: PluginWebhookAccountSafeStatusResultV1Schema,
+  }),
+  bindings: { mcpToolName: PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1.replaceAll('.', '_') },
+}] as const);
 
 // Observation is applied again on retained receipt reads. Derive from the
 // canonical unrefined result objects while accepting an already omitted URL.

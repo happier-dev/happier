@@ -366,7 +366,7 @@ import { APPROVAL_REQUEST_ACTION_SPECS } from './specs/approvals.js';
 import { PERSISTED_TRANSCRIPT_ACTION_SPECS } from './specs/session/persistedTranscript.js';
 export { TranscriptOpenedAgentStateV1Schema, type TranscriptOpenedAgentStateV1, TranscriptOpenedSharedMetadataV1Schema, type TranscriptOpenedSharedMetadataV1, TranscriptFollowChangeV1Schema, type TranscriptFollowChangeV1, TranscriptOpenedFollowOutputV1Schema, type TranscriptOpenedFollowOutputV1 } from './specs/session/persistedTranscript.js';
 import { EXTERNAL_SESSION_OPERATION_ACTION_SPECS_V1 } from './specs/session/external.js';
-import { createPluginWebhookActionSpec } from './specs/pluginWebhooks.js';
+import { createPluginWebhookActionSpec, PLUGIN_WEBHOOK_STATUS_ACTION_SPECS } from './specs/pluginWebhooks.js';
 import { createPluginSettingsAdministrationActionSpec } from './specs/pluginSettings.js';
 import { PLUGIN_PERMISSION_GRANT_PLUGIN_INPUT_SCHEMAS, createPluginPermissionGrantActionSpec } from './specs/pluginPermissions.js';
 import { defineActionSpecs } from './specs/definition.js';
@@ -736,6 +736,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD: ReturnType<typeof defineActionS
   ReturnType<typeof createPluginSettingsAdministrationActionSpec>[],
   ReturnType<typeof createPluginPermissionGrantActionSpec>[],
   ReturnType<typeof createPluginWebhookActionSpec>[],
+  typeof PLUGIN_WEBHOOK_STATUS_ACTION_SPECS,
   ReturnType<typeof createAutomationEventActionSpec>[],
   typeof AUTOMATION_OCCURRENCE_ACTION_SPECS,
   ReturnType<typeof createAutomationConversationActionSpec>[],
@@ -755,6 +756,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD: ReturnType<typeof defineActionS
   ...(PLUGIN_SETTINGS_ADMINISTRATION_ACTION_IDS_V1.map(createPluginSettingsAdministrationActionSpec) satisfies readonly PreNormalizedActionSpec[]),
   ...(PLUGIN_PERMISSION_GRANT_ACTION_IDS_V1.map(createPluginPermissionGrantActionSpec) satisfies readonly PreNormalizedActionSpec[]),
   ...(PLUGIN_WEBHOOK_ACTION_IDS_V1.map(createPluginWebhookActionSpec) satisfies readonly PreNormalizedActionSpec[]),
+  ...PLUGIN_WEBHOOK_STATUS_ACTION_SPECS,
   ...(AUTOMATION_EVENT_ACTION_IDS_V1.map(createAutomationEventActionSpec) satisfies readonly PreNormalizedActionSpec[]),
   ...AUTOMATION_OCCURRENCE_ACTION_SPECS,
   ...(AUTOMATION_CONVERSATION_ACTION_IDS_V1.map(createAutomationConversationActionSpec) satisfies readonly PreNormalizedActionSpec[]),

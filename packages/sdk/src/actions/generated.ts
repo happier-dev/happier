@@ -2753,6 +2753,9 @@ export type GeneratedActions = Readonly<{
         readonly discard: (input: PublicActionInputById["plugin.webhook.delivery.discard"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"plugin.webhook.delivery.discard">>;
         readonly replay: (input: PublicActionInputById["plugin.webhook.delivery.replay"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"plugin.webhook.delivery.replay">>;
       }> ;
+      readonly status: Readonly<{
+        readonly read: (input: PublicActionInputById["plugin.webhook.status.read"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"plugin.webhook.status.read">>;
+      }> ;
     }> ;
   }> ;
   readonly plugins: Readonly<{
@@ -6094,6 +6097,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         delivery: {
           discard: (input: PublicActionInputById["plugin.webhook.delivery.discard"], options?: ActionExecutionOptions) => execute("plugin.webhook.delivery.discard", input, options),
           replay: (input: PublicActionInputById["plugin.webhook.delivery.replay"], options?: ActionExecutionOptions) => execute("plugin.webhook.delivery.replay", input, options),
+        },
+        status: {
+          read: (input: PublicActionInputById["plugin.webhook.status.read"], options?: ActionExecutionOptions) => execute("plugin.webhook.status.read", input, options),
         },
       },
     },

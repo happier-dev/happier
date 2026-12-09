@@ -1,7 +1,8 @@
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { PluginWebhookActionInputSchemasV1, PluginWebhookActionOutputSchemasV1, type PluginWebhookPresentUserActionIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
-import { PLUGIN_WEBHOOK_ACCOUNT_STATUS_HTTP_PATH_V1, PluginWebhookAccountStatusRequestV1Schema, PluginWebhookAccountStatusResultV1Schema, PluginWebhookDeliveryDiscardInputV1Schema, PluginWebhookDeliveryDiscardResultV1Schema, PluginWebhookDeliveryReplayInputV1Schema, PluginWebhookDeliveryReplayResultV1Schema, type PluginWebhookAccountStatusRequestV1 } from '@happier-dev/protocol/plugins/webhooks/statusV1';
+import { PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/plugins/webhooks/endpointActionIdsV1';
+import { PluginWebhookAccountSafeStatusResultV1Schema, PluginWebhookDeliveryDiscardInputV1Schema, PluginWebhookDeliveryDiscardResultV1Schema, PluginWebhookDeliveryReplayInputV1Schema, PluginWebhookDeliveryReplayResultV1Schema, type PluginWebhookAccountStatusRequestV1 } from '@happier-dev/protocol/plugins/webhooks/statusV1';
 
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
 import { HappyError } from '@/utils/errors/errors';
@@ -47,42 +48,26 @@ export function createPluginWebhookEndpointHttpActionExecutor(params: Readonly<{
     };
 }
 
-async function requestWebhookJson(
-    request: ServerFetch,
-    path: string,
-    input: unknown,
-): Promise<unknown> {
-    const response = await request(path, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(input),
-    }, { includeAuth: true });
-    const payload: unknown = await response.json();
-    if (!response.ok) throw new Error('plugin_webhook_status_request_failed');
-    return payload;
-}
-
 export type PluginWebhookAdministrationHttpClient = Readonly<{
     executeAction: PluginWebhookEndpointUiActionExecutor;
-    readStatus: (input: PluginWebhookAccountStatusRequestV1) => Promise<ReturnType<typeof PluginWebhookAccountStatusResultV1Schema.parse>>;
+    readStatus: (input: PluginWebhookAccountStatusRequestV1) => Promise<ReturnType<typeof PluginWebhookAccountSafeStatusResultV1Schema.parse>>;
     replayDelivery: (input: unknown) => Promise<ReturnType<typeof PluginWebhookDeliveryReplayResultV1Schema.parse>>;
     discardDelivery: (input: unknown) => Promise<ReturnType<typeof PluginWebhookDeliveryDiscardResultV1Schema.parse>>;
 }>;
 
-export function createPluginWebhookAdministrationHttpClient(params: Readonly<{
-    request?: ServerFetch;
-    executeAction?: PluginWebhookEndpointUiActionExecutor;
-}> = {}): PluginWebhookAdministrationHttpClient {
-    const request = params.request ?? serverFetch;
-    const executeAction = params.executeAction ?? createPluginWebhookEndpointHttpActionExecutor({ request });
+export function createPluginWebhookAdministrationHttpClient({ executeAction }: Readonly<{
+    executeAction: (
+        actionId: PluginWebhookPresentUserActionIdV1 | typeof PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1,
+        input: unknown,
+        options?: Readonly<{ signal?: AbortSignal }>,
+    ) => Promise<unknown>;
+}>): PluginWebhookAdministrationHttpClient {
     return Object.freeze({
         executeAction,
         readStatus: async (input: PluginWebhookAccountStatusRequestV1) => {
-            const parsed = PluginWebhookAccountStatusRequestV1Schema.parse(input);
-            return PluginWebhookAccountStatusResultV1Schema.parse(await requestWebhookJson(
-                request,
-                PLUGIN_WEBHOOK_ACCOUNT_STATUS_HTTP_PATH_V1,
-                parsed,
+            return PluginWebhookAccountSafeStatusResultV1Schema.parse(await executeAction(
+                PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1,
+                input,
             ));
         },
         replayDelivery: async (input: unknown) => {
@@ -100,12 +85,4 @@ export function createPluginWebhookAdministrationHttpClient(params: Readonly<{
             ));
         },
     });
-}
-
-const activePluginWebhookAdministrationClient = createPluginWebhookAdministrationHttpClient();
-
-export async function readActivePluginWebhookAccountStatus(
-    input: PluginWebhookAccountStatusRequestV1,
-) {
-    return await activePluginWebhookAdministrationClient.readStatus(input);
 }

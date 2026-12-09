@@ -101,7 +101,7 @@ import { PLUGIN_EXECUTION_ORIGIN_ACTION_SPECS } from './specs/pluginExecutionOri
 import { createPluginPermissionGrantActionSpec } from './specs/pluginPermissions.js';
 import { PLUGIN_SESSION_HOOK_MANAGEMENT_ACTION_SPECS_V1 } from './specs/pluginSessionHooks.js';
 import { createPluginSettingsAdministrationActionSpec } from './specs/pluginSettings.js';
-import { createPluginWebhookActionSpec } from './specs/pluginWebhooks.js';
+import { PLUGIN_WEBHOOK_STATUS_ACTION_SPECS, createPluginWebhookActionSpec } from './specs/pluginWebhooks.js';
 import { PROFILE_ACTION_SPECS_V1, PROFILE_PUBLICATION_ACTION_SPECS } from './specs/profiles.js';
 import { PROJECT_READINESS_ACTION_SPECS_V1 } from './specs/projectReadiness.js';
 import { PROJECT_CONTEXT_ACTION_SPECS } from './specs/projects.js';
@@ -222,6 +222,7 @@ export const ACTION_SPEC_FAMILY_READERS: readonly (() => ActionSpecFamilyRows)[]
   () => PLUGIN_SETTINGS_ADMINISTRATION_ACTION_IDS_V1.map(createPluginSettingsAdministrationActionSpec),
   () => PLUGIN_PERMISSION_GRANT_ACTION_IDS_V1.map(createPluginPermissionGrantActionSpec),
   () => PLUGIN_WEBHOOK_ACTION_IDS_V1.map(createPluginWebhookActionSpec),
+  () => PLUGIN_WEBHOOK_STATUS_ACTION_SPECS,
   () => AUTOMATION_EVENT_ACTION_IDS_V1.map(createAutomationEventActionSpec),
   () => AUTOMATION_OCCURRENCE_ACTION_SPECS,
   () => AUTOMATION_CONVERSATION_ACTION_IDS_V1.map(createAutomationConversationActionSpec),
@@ -407,6 +408,7 @@ export const ACTION_SPEC_FAMILY_IDS: readonly (readonly string[])[] = [
   ["plugins.settings.list", "plugins.settings.get", "plugins.settings.set", "plugins.settings.reset", "plugins.settings.secret.status", "plugins.settings.secret.bind", "plugins.settings.secret.unbind", "plugins.settings.secret.delete"],
   ["plugins.permissions.grants.list", "plugins.permissions.grants.request", "plugins.permissions.grants.grant", "plugins.permissions.grants.revoke", "plugins.permissions.grants.dismissRequest"],
   ["plugin.webhook.endpoint.ensure", "plugin.webhook.endpoint.read", "plugin.webhook.endpoint.revoke", "plugin.webhook.endpoint.retarget", "plugin.webhook.endpoint.routingPolicy.update", "plugin.webhook.endpoint.checkCorrespondence", "plugin.webhook.endpoint.convergeTarget", "plugin.webhook.delivery.movePending", "plugin.webhook.delivery.replay", "plugin.webhook.delivery.discard", "plugin.webhook.endpoint.credential.configure", "plugin.webhook.endpoint.credential.rotate", "plugin.webhook.endpoint.credential.finishRotation"],
+  ["plugin.webhook.status.read"],
   ["automation.event.sources.list", "automation.event.admit", "automation.event.source.status.report"],
   ["automation.run.reply_handoff.retry", "automation.run.result.redeliver"],
   ["automation.conversation.targets.list", "automation.conversation.target.verify", "automation.conversation.admit"],
@@ -964,6 +966,7 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["plugins_settings_secret_unbind", "plugins.settings.secret.unbind"],
   ["plugins_settings_secret_delete", "plugins.settings.secret.delete"],
   ["plugins_permissions_grants_list", "plugins.permissions.grants.list"],
+  ["plugin_webhook_status_read", "plugin.webhook.status.read"],
   ["automation_run_reply_handoff_retry", "automation.run.reply_handoff.retry"],
   ["automation_run_result_redeliver", "automation.run.result.redeliver"],
   ["reviews_comments_create", "reviews.comments.create"],
