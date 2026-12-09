@@ -509,6 +509,17 @@ describe("plugin Account data erasure", () => {
         expect(await count()).toBe(0);
     });
 
+    it("erases the Contributor record bound to the deleted Account", async () => {
+        const accountId = "erase-with-contributor-pass";
+        await createPlainAccount(accountId);
+        const attached = await db.contributorRecord.create({ data: { accountId, githubLogin: "fixture-login" } });
+        const detached = await db.contributorRecord.create({ data: {} });
+
+        await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({ status: "deleted" });
+        await expect(db.contributorRecord.findUnique({ where: { number: attached.number } })).resolves.toBeNull();
+        await expect(db.contributorRecord.findUnique({ where: { number: detached.number } })).resolves.toEqual(detached);
+    });
+
     it("removes a delivered retention notice when its Account is erased", async () => {
         const accountId = "erase-with-retention-notice";
         await createPlainAccount(accountId);

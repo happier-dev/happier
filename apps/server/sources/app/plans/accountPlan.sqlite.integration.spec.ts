@@ -72,6 +72,23 @@ describe("Account plan state on a real database", () => {
         return response;
     }
 
+    it("returns the released Contributor pass only on its owning Account plan", async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID() } });
+        const other = await db.account.create({ data: { publicKey: randomUUID() } });
+        const since = new Date("2026-11-30T12:00:00.000Z");
+        // Seed the released SQL shape before Prisma exposes the table to this reader.
+        await db.$executeRaw`INSERT INTO "ContributorRecord" ("number", "accountId", "githubLogin", "createdAt", "updatedAt")
+            VALUES (73, ${owner.id}, 'fixture-login', ${since}, ${since})`;
+
+        const owned = await getPlan(owner.id);
+        const unrelated = await getPlan(other.id);
+        expect(owned.statusCode).toBe(200);
+        expect(unrelated.statusCode).toBe(200);
+        expect(owned.json()).toMatchObject({ contributor: { number: 73, since: since.toISOString() } });
+        expect(owned.body).not.toContain("fixture-login");
+        expect(AccountPlanResponseV1Schema.parse(unrelated.json()).contributor).toBeNull();
+    });
+
     it("loads current-month quota only when the person requests it", async () => {
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
         const lean = (await getPlan(account.id)).json() as Record<string, unknown>;

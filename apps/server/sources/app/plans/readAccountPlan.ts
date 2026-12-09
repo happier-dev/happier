@@ -42,12 +42,16 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
 }>): Promise<AccountPlanResponseV1 | null> {
     const now = params.now ?? new Date();
     const table = resolveLimitTable(params.env);
-    const [entitlement, pinnedSessions, record] = await Promise.all([
+    const [entitlement, pinnedSessions, record, contributor] = await Promise.all([
         readAccountPlanEntitlementInTx(tx, params.accountId, table, now, { includeVoiceBilling: params.includeQuota === true && params.bits.plans }),
         countAccountPinsInTx(tx, params.accountId, params.authentication),
         tx.supporterRecord.findUnique({
             where: { accountId: params.accountId },
             select: { number: true, grantedAt: true, revokedAt: true, recurringSince: true },
+        }),
+        tx.contributorRecord.findUnique({
+            where: { accountId: params.accountId },
+            select: { number: true, createdAt: true },
         }),
     ]);
     if (!entitlement) return null;
@@ -110,6 +114,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
             recurringSince: supporterActive ? record.recurringSince?.getTime() ?? null : null,
         },
         supporterRing: account.supporterRing,
+        contributor: contributor ? { number: contributor.number, since: contributor.createdAt.toISOString() } : null,
         offers: {
             baseLimits: params.bits.plans && table.ok ? table.base : null,
             graceDays: table.ok ? table.graceDays : 0,
