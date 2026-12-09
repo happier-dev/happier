@@ -3251,6 +3251,45 @@ describe('Board task controls through the contributed Action front door', () => 
 });
 
 describe('Account Action placement through the executable dispatcher', () => {
+    it('opens the Growth Sites and Keywords lists in a browser Account with zero Machines', async () => {
+        const { executeAccountActionAtRuntimeHost } = await import('./accountActionPlacement');
+        const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/seo/src/manifest');
+        const { SEO_ACTION_IDS } = await import('../../../../../../packages/plugins/seo/src/seoActionIds');
+        const { listSites } = await import('../../../../../../packages/plugins/seo/src/sites');
+        const { listKeywords } = await import('../../../../../../packages/plugins/seo/src/keywords');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const lifetime = clientAccountLifetime();
+        const previous = getStorage().getState();
+        const normalized = ingestPluginManifestV2(PLUGIN_MANIFEST);
+        if (!normalized.ok) throw new Error('SEO manifest must ingest');
+        const signal = new AbortController().signal;
+        // Supply empty Home collections at the storage boundary. The shipped handlers
+        // still read those collections and produce the ordinary paged results.
+        const handlerContext = { signal, services: { storage: { account: {
+            collection: () => ({ query: async () => ({ rows: [], nextCursor: null }) }),
+        } } } } as unknown as Parameters<typeof listSites>[1];
+        accountBrowserRelay.enabled = true;
+        try {
+            await publishMachineInventoryForTest(lifetime.scope, []);
+            for (const [localId, read] of [[SEO_ACTION_IDS.sitesList, listSites],
+                [SEO_ACTION_IDS.keywordsList, listKeywords]] as const) {
+                const declaration = normalized.manifest.contributes.actions.find(action => action.id === localId);
+                if (declaration?.execution.target !== 'account') throw new Error('Expected an Account Growth read');
+                await expect(executeAccountActionAtRuntimeHost({ accountScope: lifetime.scope,
+                    action: { pluginId: PLUGIN_MANIFEST.id, localId }, execution: declaration.execution, input: {},
+                    context: { serverId: lifetime.scope.serverId, runtimeAccountId: lifetime.scope.accountId,
+                        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } },
+                    signal, executeLocal: () => read({}, handlerContext),
+                })).resolves.toEqual({ items: [], nextCursor: null });
+            }
+        } finally {
+            accountBrowserRelay.enabled = false;
+            lifetime.retire();
+            getStorage().setState({ machines: previous.machines, machineListByServerId: previous.machineListByServerId,
+                machineListStatusByServerId: previous.machineListStatusByServerId });
+        }
+    });
+
     it('reads and persists the Triage Action catalog in a browser Account with zero Machines', async () => {
         const { executeAccountActionAtRuntimeHost } = await import('./accountActionPlacement');
         const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/triage/src/manifest');

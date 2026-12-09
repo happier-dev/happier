@@ -2819,6 +2819,10 @@ same Action serves Agent and MCP callers after the host admits the exact
 Session under the requester's Account. The separate PR Watch management
 Action still uses the normal receiver placement.
 
+The Growth page and its column read Sites and Keywords through invoking-UI
+Account Actions. Both lists read the Home Account collections and can load while
+all Machines are offline.
+
 An Account Action can also declare `execution.agentInvokingUi.when` alongside
 `invokingUi: true` in 0.3 development source. The daemon sends a matching
 Session Agent invocation using the existing reverse Action RPC. That transport

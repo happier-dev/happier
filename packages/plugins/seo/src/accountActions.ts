@@ -17,6 +17,7 @@ export const safe = { ...global, dangerLevel: 'safe' as const, readOnly: true };
 export const gscBindings = [{ path: 'connectedAccount', purpose: GSC_PURPOSE }];
 export const gscNetwork = 'gsc-api';
 const execution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } as const;
+const invokingUiExecution = { ...execution, invokingUi: true } as const;
 
 type AuditExtension = Finding & { source: string };
 export type AuditResult = ((Omit<ReturnType<typeof auditCrawl>, 'findings'> & { findings: Finding[]; extensions: AuditExtension[] })
@@ -69,10 +70,10 @@ const actions = {
             }) as Promise<AuditResult>;
         } },
     [ids.keywordsList]: { ...safe, title: 'List reusable keywords', inputSchema: listKeywordsInput,
-        execution,
+        execution: invokingUiExecution,
         tool: { name: 'seo_keywords_list' }, cli: { path: ['seo', 'keywords', 'list'] }, run: listKeywords },
     [ids.sitesList]: { ...safe, title: 'List SEO sites', inputSchema: listSitesInput,
-        execution,
+        execution: invokingUiExecution,
         run: listSites },
     [ids.siteMove]: { ...global, title: 'Move an SEO site', dangerLevel: 'writesRemote' as const,
         execution,
