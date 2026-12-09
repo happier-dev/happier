@@ -155,7 +155,7 @@ it.each(['current', 'wrong-observer'] as const)('runs a saved check through its 
     }
 });
 
-it('carries the watched subject from public Health client activation through the Action route into the native setup renderer', async () => {
+it('opens the native setup for the watched subject and preserves cancellation', async () => {
     const admitted = ingestPluginManifestV2(PLUGIN_MANIFEST);
     expect(admitted.ok).toBe(true);
     if (!admitted.ok) throw new Error('Health manifest must be admitted');
@@ -276,7 +276,7 @@ it('carries the watched subject from public Health client activation through the
             },
         });
         expect(rendered, 'The routed watched subject must make the real Health form reachable').toBe(true);
-        expect(outcome).toEqual({ kind: 'unavailable' });
+        expect(outcome).toEqual({ kind: 'cancelled' });
     } finally {
         await act(async () => { await mounted?.dispose(); });
         if (seedId) consumeWorkflowEditorDraftSeed(seedId);
