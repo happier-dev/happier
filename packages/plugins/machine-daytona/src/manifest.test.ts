@@ -66,3 +66,15 @@ it('uses one current-key GET per configuration question with snapshot selectors'
     }
   } finally { await kit.dispose(); }
 });
+
+// REREVIEW-G G2: the host uses assignments to replace an echoed image with its editable field.
+it.each([undefined, 'private/custom-image'])('declares the exact editable image assignment for %s', async image => {
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry.PLUGIN });
+  try {
+    const options = MachineProvisionerOptionsResultV1Schema.parse(await kit.invokeAction('options',
+      image === undefined ? {} : { snapshot: image }, { surface: 'plugin' }));
+    const value = image ?? 'daytona-small';
+    expect(options.base?.launch).toMatchObject({ snapshot: value });
+    expect(options.dimensions.image).toMatchObject([{ id: value, assignments: [{ path: 'snapshot', value }] }]);
+  } finally { await kit.dispose(); }
+});

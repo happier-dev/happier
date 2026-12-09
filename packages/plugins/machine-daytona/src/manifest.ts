@@ -69,7 +69,7 @@ export const PLUGIN = definePlugin({
         // The clean-build branch requests Linux/AMD64; this is no assertion that
         // the selected base is ready/supported. Build alone classifies that base.
         return { base: { launch: { snapshot }, guestPlatform: 'linux' as const, retention },
-          dimensions: { size: [], image: [{ id: snapshot, title: snapshot, guestPlatform: 'linux' as const, assignments: [], nativeFacts: {
+          dimensions: { size: [], image: [{ id: snapshot, title: snapshot, guestPlatform: 'linux' as const, assignments: [{ path: 'snapshot', value: snapshot }], nativeFacts: {
             preparationGuest: { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: DAYTONA_PREPARATION_HOME },
             image: { id: snapshot, title: snapshot },
           } }], location: [], network: [], duration: [] } };

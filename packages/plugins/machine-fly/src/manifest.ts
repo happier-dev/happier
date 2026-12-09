@@ -195,7 +195,7 @@ export const PLUGIN = definePlugin({
           const location = { id: launch.region, title: facts.regions.find(region => region.code === launch.region)?.name ?? launch.region };
           return { base: { launch, guestPlatform: 'linux' as const, available: isLaunchAvailable(launch, facts, organizationSlug) }, dimensions: { ...emptyDimensions,
             size: [{ id: size.id, title: size.title, assignments: [], nativeFacts: { size } }],
-            image: [{ id: image.id, title: image.title, guestPlatform: 'linux' as const, assignments: [], nativeFacts: { image,
+            image: [{ id: image.id, title: image.title, guestPlatform: 'linux' as const, assignments: [{ path: 'imageReference', value: image.id }], nativeFacts: { image,
               preparationGuest: { target: { os: 'linux' as const, arch: 'x64' as const }, remoteHomeDir: FLY_PREPARATION_HOME } } }],
             location: [{ id: location.id, title: location.title, assignments: [], nativeFacts: { location } }],
           } };
@@ -203,7 +203,7 @@ export const PLUGIN = definePlugin({
         // App and volume remain explicit form inputs, qualified again by acquire.
         // These catalog facts cannot complete an unreviewed form on their own.
         return { dimensions: { ...emptyDimensions,
-          image: [{ id: FLY_DEFAULT_IMAGE, title: 'Ubuntu 24.04', guestPlatform: 'linux' as const, assignments: [],
+          image: [{ id: FLY_DEFAULT_IMAGE, title: 'Ubuntu 24.04', guestPlatform: 'linux' as const, assignments: [{ path: 'imageReference', value: FLY_DEFAULT_IMAGE }],
             nativeFacts: { image: { id: FLY_DEFAULT_IMAGE, title: 'Ubuntu 24.04' },
               preparationGuest: { target: { os: 'linux' as const, arch: 'x64' as const }, remoteHomeDir: FLY_PREPARATION_HOME } } }],
           location: facts.regions.map(region => ({ id: region.code, title: region.name, available: !region.deprecated,

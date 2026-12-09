@@ -68,7 +68,7 @@ export const PLUGIN = definePlugin({
       async run(input): Promise<MachineProvisionerOptionsResultV1> {
         const template = input.template ?? 'superserve/base';
         return { base: { launch: { template }, guestPlatform: 'linux' as const, retention },
-          dimensions: { size: [], image: [{ id: template, title: template, guestPlatform: 'linux' as const, assignments: [], nativeFacts: {
+          dimensions: { size: [], image: [{ id: template, title: template, guestPlatform: 'linux' as const, assignments: [{ path: 'template', value: template }], nativeFacts: {
             preparationGuest: { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: SUPERSERVE_PREPARATION_HOME },
             image: { id: template, title: template } } }], location: [], network: [], duration: [] } };
       } },

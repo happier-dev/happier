@@ -18,7 +18,7 @@ import * as exports from './index.js';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue, parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { deliverManagedNativeFile } from '../../../../apps/cli/src/machines/managed/nativeFileDelivery';
 import { MACHINE_PROVISIONER_PUT_FILE_BASE64_MAX_LENGTH_V1, MachineProvisionerPowerResultV1Schema, MachineProvisionerPutFileResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
-import { FlyExecRequestSchema } from './machine/schemas.js';
+import { FlyExecRequestSchema, FLY_DEFAULT_IMAGE } from './machine/schemas.js';
 import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
 import { executeManagedMachineAcquire } from '@happier-dev/cli-common/machines/managed';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -742,4 +742,14 @@ describe('brand mark', () => {
     expect([...asset.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
     expect(asset.readUInt32BE(16)).toBe(asset.readUInt32BE(20));
   });
+});
+
+// The incomplete question and a complete launch share the same editable image operand.
+it.each([false, true])('assigns the real Fly image field when the launch is complete: %s', async complete => {
+  const runtime = await activated(request => request.url.endsWith('/volumes')
+    ? [{ id: 'vol-1', region: 'ams', state: 'created', attached_machine_id: null }] : {});
+  const query = complete ? { ...launch, imageReference: 'private/custom-image' } : {};
+  const options = MachineProvisionerOptionsResultV1Schema.parse(await runtime.handlers.get('options')!(query, runtime.context));
+  const value = complete ? 'private/custom-image' : FLY_DEFAULT_IMAGE;
+  expect(options.dimensions.image).toMatchObject([{ id: value, assignments: [{ path: 'imageReference', value }] }]);
 });
