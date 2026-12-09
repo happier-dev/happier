@@ -6,7 +6,8 @@ import { AccountSettingsV2UpdateRequestSchema, API_TOKEN_FULL_GRANT_V1, createAc
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import fastify from 'fastify';
-import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, buildApprovalProfileArtifactHeaderV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, buildApprovalProfileArtifactHeaderV1,
+    type ApprovalProfileArtifactV1, type ApprovalProfileContentV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { readActionAudiencePolicy } from '@happier-dev/protocol/actions/actionAudiencePolicy';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -337,7 +338,10 @@ describe('API-token requester Account custody for settings reads', () => {
     const installed = { token: `${encode({ alg: 'none' })}.${encode({ sub: 'daemon-owner' })}.signature`, encryption: null };
     const target = { kind: 'machine' as const, machineId: 'custodian-machine' };
     const requesterSettings = { actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'deployments.deploy': ['agent'] } } };
-    const profile = { name: 'Requester review', actions: { 'deployments.deploy': { approvalRequiredSurfaces: ['agent'] } } };
+    const profile: ApprovalProfileContentV1 = {
+        name: 'Requester review',
+        actions: { 'deployments.deploy': { approvalRequiredSurfaces: ['agent'] } },
+    };
 
     const tokenRoot = (actionId: string, options: Readonly<{ bindingAccountId?: string; signedAccountId?: string }> = {}) => ({
         v: 1, token: `${actionId}-token-root`,
@@ -382,7 +386,7 @@ describe('API-token requester Account custody for settings reads', () => {
         });
         app.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: requesterSettings }, version: 7 }));
         const artifacts = registerAccountArtifactRoutes(app, requesterId, { encryptionMode: 'plain' });
-        const content = { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile };
+        const content: ApprovalProfileArtifactV1 = { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile };
         artifacts.seed('requester-profile', encodePlainArtifactStoredContent(buildApprovalProfileArtifactHeaderV1(content)),
             encodePlainArtifactStoredContent({ body: JSON.stringify(content) }));
         const restore = installAxiosFastifyAdapter({ app, origin: home });

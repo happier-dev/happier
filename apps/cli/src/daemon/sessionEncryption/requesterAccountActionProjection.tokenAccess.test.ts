@@ -2,7 +2,7 @@ import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -16,7 +16,7 @@ const accountId = 'account-owner';
 const tokenId = '11111111-1111-4111-8111-111111111111';
 
 function createTokenRoot() {
-  const authorization = {
+  const authorization: ExternalActionExecutionAuthorizationV1 = {
     ...ExternalActionExecutionAuthorizationV1Schema.parse({
       v: 1,
       token: 'signed-execution',
@@ -41,7 +41,7 @@ function createTokenRoot() {
       serverId: 'srv_home',
       serverIdentityId: 'srv_home',
       serverHttpBaseUrl: 'https://token.test',
-      accountEncryptionMode: 'e2ee' as const,
+      accountEncryptionMode: 'e2ee',
       isCurrent: async () => true,
       createRequestHeaders: async () => ({ 'x-test-root': 'signed' }),
     },
