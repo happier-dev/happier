@@ -309,7 +309,7 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
       const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease({ happyHomeDir: input.happyHomeDir });
       if (!lease) return null;
       return {
-        project: (connection) => projectProviderConnectionCompatibility({ lease, connection }),
+        project: (connection, providerSettings) => projectProviderConnectionCompatibility({ lease, connection, providerSettings }),
         release: lease.release,
       };
     },

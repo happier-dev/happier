@@ -239,7 +239,7 @@ export async function describeProviderConnections(
             ?? { status: 'not_checked' as const, reachability: 'not_checked' as const }
         : null;
       const compatibility = resolved && compatibilityProjection
-        ? [...compatibilityProjection.project(resolved.record)]
+        ? [...compatibilityProjection.project(resolved.record, settings)]
         : [];
       const resolvedManagedDeployment = resolved?.record.deployment.kind === 'managedLocal'
         ? resolved.record.deployment

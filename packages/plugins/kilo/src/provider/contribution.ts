@@ -1,6 +1,20 @@
-import type { ProviderContribution } from '@happier-dev/plugin-sdk/providers';
+import type { ProviderContribution, ProviderEndpointTemplateV1 } from '@happier-dev/plugin-sdk/providers';
 
 const origin = 'https://ai-gateway.kilo.ai';
+const endpoint = {
+  baseUrl: `${origin}/api/v1`,
+  addressConstraint: { origin, pathSegments: ['api', 'v1'] },
+  publicHeaderHints: {
+    'x-kilocode-mode': 'Kilo mode used by automatic model routing.',
+    'x-kilocode-organizationid': 'Kilo organization to bill. The connection key must belong to a member.',
+  },
+  capabilities: {
+    streaming: 'supported',
+    toolRoundTrips: 'supported',
+    statefulResponses: 'unsupported',
+    reasoningControls: 'unknown',
+  },
+} satisfies Omit<ProviderEndpointTemplateV1, 'id' | 'protocol'>;
 
 export const KILO_GATEWAY_PROVIDER_CONTRIBUTION = {
   v: 1,
@@ -8,22 +22,11 @@ export const KILO_GATEWAY_PROVIDER_CONTRIBUTION = {
   name: 'Kilo Gateway',
   websiteUrl: 'https://kilo.ai/docs/gateway',
   kind: 'aggregator',
-  endpointTemplates: [{
-    id: 'kilo-gateway-chat',
-    protocol: 'openai-chat',
-    baseUrl: `${origin}/api/v1`,
-    addressConstraint: { origin, pathSegments: ['api', 'v1'] },
-    publicHeaderHints: {
-      'x-kilocode-mode': 'Kilo mode used by automatic model routing.',
-      'x-kilocode-organizationid': 'Kilo organization to bill. The connection key must belong to a member.',
-    },
-    capabilities: {
-      streaming: 'supported',
-      toolRoundTrips: 'supported',
-      statefulResponses: 'unsupported',
-      reasoningControls: 'unknown',
-    },
-  }],
+  endpointTemplates: [
+    { ...endpoint, id: 'kilo-gateway-chat', protocol: 'openai-chat' },
+    { ...endpoint, id: 'kilo-gateway-responses', protocol: 'openai-responses' },
+    { ...endpoint, id: 'kilo-gateway-messages', protocol: 'anthropic' },
+  ],
   credential: {
     kind: 'apiKey',
     slotId: 'apiKey',
@@ -32,7 +35,7 @@ export const KILO_GATEWAY_PROVIDER_CONTRIBUTION = {
     authorityDescription: 'Anonymous requests can use eligible free models. A Kilo key enables paid requests billed to the account or the selected organization.',
     transports: [{
       id: 'kilo-gateway-http-bearer',
-      protocols: ['openai-chat'],
+      protocols: ['openai-chat', 'openai-responses', 'anthropic'],
       uses: ['runtime', 'probe'],
       destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' },
     }],

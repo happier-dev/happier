@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_PROVIDER_SETTINGS_V1,
   ProviderConnectionIdSchema,
   ProviderConnectionSecurityFingerprintV1Schema,
   ProviderConnectionV1Schema,
@@ -155,6 +156,7 @@ describe('provider connection compatibility summary', () => {
       const summaries = projectProviderConnectionCompatibility({
         lease: { registry, source: 'ephemeral', durableRevision: registry.durableRevision ?? -1, release: async () => undefined },
         connection: record(),
+        providerSettings: DEFAULT_PROVIDER_SETTINGS_V1,
       });
       expect(summaries).toContainEqual({
         agentTargetKey: 'agent:happier.agent.droid/droid', agentName: 'Factory Droid',
@@ -166,7 +168,8 @@ describe('provider connection compatibility summary', () => {
   });
 
   it('uses the leased executable adapter and canonical compatibility resolver per agent', () => {
-    expect(projectProviderConnectionCompatibility({ lease: lease(), connection: record() })).toEqual([
+    expect(projectProviderConnectionCompatibility({ lease: lease(), connection: record(),
+      providerSettings: DEFAULT_PROVIDER_SETTINGS_V1 })).toEqual([
       { agentTargetKey: 'agent:happier.agent.claude/claude', agentName: 'Claude', status: 'incompatible', reasons: ['no_compatible_protocol'] },
       { agentTargetKey: 'agent:happier.agent.codex/codex', agentName: 'Codex', status: 'verified', reasons: [] },
       { agentTargetKey: 'backend:external', agentName: 'External Agent', status: 'incompatible', reasons: ['agent_external_providers_unsupported'] },
@@ -181,6 +184,7 @@ describe('provider connection compatibility summary', () => {
     const summaries = projectProviderConnectionCompatibility({
       lease: lease('acme-wire'),
       connection: record({ protocol: 'acme-wire', overrideAgentTargetKey: 'backend:external' }),
+      providerSettings: DEFAULT_PROVIDER_SETTINGS_V1,
     });
     expect(summaries).toContainEqual({
       agentTargetKey: 'backend:external', agentName: 'External Agent', status: 'verified', reasons: [],

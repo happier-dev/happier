@@ -566,6 +566,36 @@ function definitiveSelection(modelId = 'model-a') {
 }
 
 describe('provider spawn authorization resolver', () => {
+  it('uses a bound optional key for an SDK that requires authentication', () => {
+    const optionalDefinition = ProviderContributionV1Schema.parse({
+      ...definition, credential: { ...definition.credential, required: false },
+    });
+    const optionalRegistry = { providersByContributionKey: new Map([[canonicalContributionKey, {
+      ...contribution, definition: optionalDefinition,
+    }]]) };
+    const bound = grantedSettings(optionalRegistry);
+    const authorize = (providerSettings: ProviderSettingsV1) => resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
+      selection: { v: 1, updatedAt: 1, ref: {
+        agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: 'model-a',
+      } },
+      machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex',
+      accountSettings: accountSettings(providerSettings), providerSettings, registry: optionalRegistry,
+      dnsEvidenceByEndpointUrl: dns, lease: lease(),
+    }));
+
+    expect(authorize(bound)).toMatchObject({ ok: true, authorization: {
+      credentialReference: { kind: 'apiKey', secretId: 'secret-a' },
+      binding: { endpoint: { protocol: 'openai-responses' } },
+    } });
+    expect(authorize({ ...bound, secretBindingsByConnectionId: {} })).toMatchObject({ ok: false });
+    expect(authorize({ ...bound, secretBindingsByConnectionId: {
+      [connectionId]: { byMachineId: { 'machine-b': { apiKey: 'secret-a' } } },
+    } })).toMatchObject({ ok: false });
+    expect(authorize({ ...bound, secretBindingsByConnectionId: {
+      [connectionId]: { account: { apiKey: 'missing-key' } },
+    } })).toMatchObject({ ok: false, error: { code: 'provider_secret_missing' } });
+  });
+
   it.each(['selected', 'unrelated', 'named-private Machine', 'legacy Account', 'legacy Machine', 'different Account', 'cancelled',
     'companions', 'companions different Account', 'companions cancelled', 'companions personal primary',
     'companions missing', 'companions unused revoked'] as const)('keeps captured admission and refuses withdrawn custody during the Home secret read: %s', async renamed => {

@@ -179,6 +179,7 @@ function credentialReasons(
   credential: ProviderApiKeyCredentialRequirementV1 | undefined,
   agent: AgentProviderRequirementsV1,
   protocol: ProviderEndpointTemplateV1['protocol'],
+  runtimeCredentialConfigured: boolean,
 ): ProviderCompatibilityReasonCodeV1[] {
   const supportsNoAuth = agentSupportsNoAuthForProtocolV1(agent, protocol);
   if (!credential) return supportsNoAuth ? [] : ['no_auth_unsupported'];
@@ -188,7 +189,7 @@ function credentialReasons(
     protocol,
   });
   if (!selected) return ['credential_transport_unavailable'];
-  if (credential.required === false && !supportsNoAuth) return ['optional_credential_no_auth_unsupported'];
+  if (credential.required === false && !runtimeCredentialConfigured && !supportsNoAuth) return ['optional_credential_no_auth_unsupported'];
   return [];
 }
 
@@ -216,6 +217,7 @@ function findCompatibilityOverride(
 
 function resolveProviderBindingCompatibilityV1(
   params: ProviderBindingSourceCompatibilityInputV1,
+  runtimeCredentialConfigured: boolean,
 ): ProviderBindingCompatibilityV1 {
   const agentTargetKey = ProviderAgentTargetKeySchema.parse(params.agentTargetKey);
   const compatibilityOverrides = params.compatibilityOverrides ?? [];
@@ -239,7 +241,7 @@ function resolveProviderBindingCompatibilityV1(
       agentTargetKey,
       protocol,
     );
-    const reasons = credentialReasons(params.credential, params.agent, protocol);
+    const reasons = credentialReasons(params.credential, params.agent, protocol, runtimeCredentialConfigured);
     let modelScoped = false;
     for (const capability of Object.keys(params.agent.required) as Array<keyof typeof params.agent.required>) {
       if (!params.agent.required[capability]) continue;
@@ -373,8 +375,10 @@ function candidateCredentialProjection(
 }
 
 export function resolveProviderBindingCompatibilityWithFingerprintV1(
-  params: ResolveProviderBindingCompatibilityInputV1 & Readonly<{
+  { runtimeCredentialConfigured = false, ...params }: ResolveProviderBindingCompatibilityInputV1 & Readonly<{
     adapterVersion: number;
+    /** A binding configured on the selected Machine. Credential admission remains with the executor. */
+    runtimeCredentialConfigured?: boolean;
   }>,
 ): Readonly<{
   result: ProviderBindingCompatibilityV1;
@@ -382,7 +386,7 @@ export function resolveProviderBindingCompatibilityWithFingerprintV1(
 }> {
   return resolveCompatibilityWithFingerprint({ ...params,
     endpoints: params.endpoints.map(endpoint => ProviderEndpointTemplateV1Schema.parse(endpoint)),
-  }, positiveAdapterVersion(params.adapterVersion));
+  }, positiveAdapterVersion(params.adapterVersion), runtimeCredentialConfigured);
 }
 
 /** Recipient-safe source facts omit endpoint addresses; the same canonical
@@ -405,6 +409,7 @@ export function resolveProviderBindingDeclarationCompatibilityV1(
 function resolveCompatibilityWithFingerprint(
   params: ProviderBindingSourceCompatibilityInputV1,
   adapterVersion: number | null,
+  runtimeCredentialConfigured = false,
 ): Readonly<{ result: ProviderBindingCompatibilityV1; compatibilityFingerprint: string }> {
   if ('result' in params) throw new TypeError('Compatibility result is derived by the canonical resolver');
   const agentTargetKey = ProviderAgentTargetKeySchema.parse(params.agentTargetKey);
@@ -427,7 +432,7 @@ function resolveCompatibilityWithFingerprint(
     agent,
     ...(model ? { model } : {}),
     compatibilityOverrides,
-  });
+  }, runtimeCredentialConfigured);
   const requiredCapabilities = PROVIDER_CAPABILITY_KEYS.filter((capability) => agent.required[capability]);
   const modelSensitiveRequiredCapabilities = requiredCapabilities.filter(
     (capability): capability is 'toolRoundTrips' | 'reasoningControls' =>

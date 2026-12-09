@@ -48,4 +48,17 @@ describe('Kilo plugin manifest', () => {
       },
     });
   });
+
+  it('exposes Kilo Gateway Chat, Responses and Messages on the same origin with the same bearer', () => {
+    const [gateway] = PLUGIN_MANIFEST.contributes.providers;
+    expect(gateway.endpointTemplates.map(({ protocol, baseUrl }) => ({ protocol, baseUrl }))).toEqual([
+      { protocol: 'openai-chat', baseUrl: 'https://ai-gateway.kilo.ai/api/v1' },
+      { protocol: 'openai-responses', baseUrl: 'https://ai-gateway.kilo.ai/api/v1' },
+      { protocol: 'anthropic', baseUrl: 'https://ai-gateway.kilo.ai/api/v1' },
+    ]);
+    expect(gateway.credential).toMatchObject({ required: false, transports: [{
+      protocols: ['openai-chat', 'openai-responses', 'anthropic'],
+      destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' },
+    }] });
+  });
 });

@@ -1,4 +1,5 @@
-import { projectProviderBindingCompatibilityForConnectionV1, resolveProviderBindingCompatibilityWithFingerprintV1 } from '@happier-dev/protocol/providers/binding-compatibility';
+import { projectProviderBindingCompatibilityForConnectionV1 } from '@happier-dev/protocol/providers/binding-compatibility';
+import type { ProviderSettingsV1 } from '@happier-dev/protocol/providers/settings/v1';
 import type { DaemonProviderAgentCompatibilitySummaryV1 } from '@happier-dev/protocol/rpc/providers';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -7,7 +8,7 @@ import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/contro
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 import type { ResolvedAgentContribution } from '@/plugins/projection/registry/types';
 import type { ResolvedProviderConnectionRecord } from '@/providers/registry';
-import { resolveProviderSourceFacts } from '@/providers/registry/sourceFacts';
+import { prepareProviderConnectionBindingCompatibility } from '@/providers/catalog/compatibility';
 
 function readAgentName(
   contribution: ResolvedAgentContribution,
@@ -33,8 +34,9 @@ function readAgentName(
 export function projectProviderConnectionCompatibility(input: Readonly<{
   lease: PluginRuntimeRegistryLease;
   connection: ResolvedProviderConnectionRecord;
+  providerSettings: ProviderSettingsV1;
 }>): readonly DaemonProviderAgentCompatibilitySummaryV1[] {
-  const facts = resolveProviderSourceFacts(input.connection);
+  const { resolve } = prepareProviderConnectionBindingCompatibility({ record: input.connection, providerSettings: input.providerSettings });
   const summaries: DaemonProviderAgentCompatibilitySummaryV1[] = [];
   const definitions = [...input.lease.registry.contributes.agentDefinitionsById.entries()]
     .sort(([left], [right]) => left.localeCompare(right));
@@ -65,12 +67,9 @@ export function projectProviderConnectionCompatibility(input: Readonly<{
         });
         continue;
       }
-      const compatibility = resolveProviderBindingCompatibilityWithFingerprintV1({
+      const compatibility = resolve({
         agentTargetKey,
-        endpoints: facts.endpointTemplates,
-        credential: facts.credential,
-        agent: adapter.support,
-        compatibilityOverrides: facts.compatibilityOverrides,
+        support: adapter.support,
         adapterVersion: adapter.adapter.adapterVersion,
       });
       const projected = projectProviderBindingCompatibilityForConnectionV1(compatibility.result);

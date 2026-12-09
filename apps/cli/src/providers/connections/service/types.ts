@@ -171,13 +171,15 @@ export type ProviderConnectionServiceDeps = Readonly<{
   /** Captured Machine/Account observation of the incumbent shared process owner. */
   readSharedGatewayRuntime?(input: Readonly<{ connectionId: string; machineId: string }>): Promise<NonNullable<ProviderConnectionRuntimeSummary['gateway']>>;
   acquireCompatibilityProjection?(): Readonly<{
-    project(connection: Extract<ProviderConnectionResolution, { status: 'resolved' }>['record']): readonly DaemonProviderAgentCompatibilitySummaryV1[];
+    project(connection: Extract<ProviderConnectionResolution, { status: 'resolved' }>['record'],
+      providerSettings: ProviderSettingsV1): readonly DaemonProviderAgentCompatibilitySummaryV1[];
     release(): Promise<void>;
   }> | null;
   discoveryCandidates?(input: Readonly<{
     machineId: string;
     registry: ProviderContributionRegistryView;
     connections: readonly ProviderConnectionView[];
+    signal?: AbortSignal;
   }>): Promise<readonly ProviderDiscoveryCandidateV1[]>;
   localInstallations?(input: Readonly<{
     machineId: string;
