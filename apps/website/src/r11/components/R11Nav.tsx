@@ -204,8 +204,8 @@ export function R11Nav({ activeSlug = '', litePrice, storeLinks, useCases }: R11
             >
                 <div className="nav__bar">
                     <a className="nav__brand" {...linkProps('/')} aria-label="Happier home">
-                        <img className="logo-light" src="/r11/assets/logotype-light.png" alt="Happier" width={84} height={21} loading="lazy" />
-                        <img className="logo-dark" src="/r11/assets/logotype-dark.png" alt="Happier" width={84} height={21} loading="lazy" />
+                        <img className="logo-light" src="/r11/assets/logotype-light.png" alt="Happier" width={110} height={24} loading="lazy" decoding="async" />
+                        <img className="logo-dark" src="/r11/assets/logotype-dark.png" alt="Happier" width={110} height={24} loading="lazy" decoding="async" />
                     </a>
 
                     <nav className="nav__links" aria-label="Primary">
@@ -512,8 +512,8 @@ export function R11Nav({ activeSlug = '', litePrice, storeLinks, useCases }: R11
                 <div ref={sheetRef} className="navsheet is-open" role="dialog" aria-modal="true" aria-label="Menu">
                     <div className="navsheet__top">
                         <a className="nav__brand" {...linkProps('/')} aria-label="Happier home" onClick={() => setSheetOpen(false)}>
-                            <img className="logo-light" src="/r11/assets/logotype-light.png" alt="Happier" height={21} />
-                            <img className="logo-dark" src="/r11/assets/logotype-dark.png" alt="Happier" height={21} />
+                            <img className="logo-light" src="/r11/assets/logotype-light.png" alt="Happier" width={110} height={24} loading="lazy" decoding="async" />
+                            <img className="logo-dark" src="/r11/assets/logotype-dark.png" alt="Happier" width={110} height={24} loading="lazy" decoding="async" />
                         </a>
                         <button type="button" className="navsheet__close" aria-label="Close menu" onClick={() => setSheetOpen(false)}>
                             {CLOSE_SVG}
