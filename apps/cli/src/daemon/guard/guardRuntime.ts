@@ -182,10 +182,18 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
     if (facts) {
       const liveIds = new Set(facts.targets.flatMap(target => target.kind === 'session' && target.tracked.happySessionId ? [target.tracked.happySessionId] : []));
       for (const id of idleBlocked.keys()) if (!liveIds.has(id)) idleBlocked.delete(id);
+      if (facts.ownership.status === 'ok') {
+        for (const id of keepRunningAnchors.keys()) if (!liveIds.has(id)) keepRunningAnchors.delete(id);
+      }
+    }
+    const planItemsBySessionId = new Map<string, (typeof plan.items)[number]>();
+    for (const item of plan.items) {
+      const id = sessionId(item.candidate);
+      if (id !== undefined && !planItemsBySessionId.has(id)) planItemsBySessionId.set(id, item);
     }
     for (const [id, current] of sessionWarnings) {
       if (current.rule !== 'idle_sessions') continue;
-      const expected = plan.items.find(item => sessionId(item.candidate) === id);
+      const expected = planItemsBySessionId.get(id);
       if (!expected || expected.anchor !== current.anchor || expected.stopAt !== current.stopAt
         || expected.signature !== current.policy) await clearSessionWarning(id);
     }

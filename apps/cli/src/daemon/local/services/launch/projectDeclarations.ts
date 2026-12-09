@@ -42,7 +42,7 @@ import type { LocalServiceLauncherStartExecutionOutcome, LocalServiceLauncherSta
 import { DaemonLocalServiceLauncherStartResponseV1Schema, LocalServiceNativePrerequisiteV1Schema, LocalServiceEstablishmentFailureV1Schema, LocalServiceStartFailureDetailsV1Schema,
     LocalServiceStartApprovalReviewV1Schema, type LocalServiceStartApprovalReviewV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { isPluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { PROJECT_SERVICE_RESTART_START_ROLE, stopProjectManagedService, type PrepareRestartProjectManagedService, type RestartProjectManagedService } from '../actions/executor';
 import { createProjectServiceDeclarationTargetIdV1, LocalServiceManagedServiceActionTargetV1Schema, type ProjectServiceDeclarationRefV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { SessionTerminalViewTargetV1Schema } from '@happier-dev/protocol/terminal';
@@ -1037,13 +1037,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                                 rootPath: listenerRootPath, listenerKeys, signal }),
                             prepareServiceLaunchEnvironments: environmentInput => registry.prepareServiceLaunchEnvironments!({
                                 ...environmentInput, workspace: current.plan.workspace },
-                                { ...reviewInputs.context, serverId: current.runtime.serverId, signal,
-                                    machineAdmission: ingress.machineAdmission,
-                                    verifyMachineAdmissionCurrent: ingress.verifyMachineAdmissionCurrent,
-                                    callerInputAuthorization: ingress.callerInputAuthorization,
-                                    sessionActionOrigin: ingress.sessionActionOrigin,
-                                    ...(current.runtime.accountAuthorization
-                                        ? { externalActionExecutionAuthorization: current.runtime.accountAuthorization } : {}) }),
+                                { machineAdmission: ingress.machineAdmission, signal }),
                         } } : {}),
                     });
                     if (preparedEnvironment.kind !== 'prepared') throw new ServiceStartRefusal(preparedEnvironment.code);

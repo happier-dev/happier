@@ -282,15 +282,17 @@ async function prepareAgentLaunchMaterials(input: AgentLaunchPayload, agentHome:
   // Finish directory ownership/privacy admission before cleanup can acquire
   // selected bytes. A directory refusal must retain all preexisting files.
   await prepareAgentLaunchNativeHome(payload.runtimeHome);
-  for (const entry of entries) await ensurePrivateConnectedServiceMaterializedRoot(dirname(entry.path));
+  const uniqueMaterialDirs = new Set<string>();
+  for (const entry of entries) uniqueMaterialDirs.add(dirname(entry.path));
+  for (const dir of uniqueMaterialDirs) await ensurePrivateConnectedServiceMaterializedRoot(dir);
   return { payload, entries };
 }
 
 async function publishPreparedAgentLaunchMaterials({ entries }: Awaited<ReturnType<typeof prepareAgentLaunchMaterials>>): Promise<void> {
-  for (const entry of entries) {
-    if (entry.current && (entry.current.mode & 0o777) === 0o600 && entry.bytes.equals(await readFile(entry.path))) continue;
+  await Promise.all(entries.map(async (entry) => {
+    if (entry.current && (entry.current.mode & 0o777) === 0o600 && entry.bytes.equals(await readFile(entry.path))) return;
     await writeBytesAtomic(entry.path, entry.bytes);
-  }
+  }));
 }
 
 /** The existing materialization lease supplies this complete, selected projection. */

@@ -43,6 +43,7 @@ import { linkPluginWebhookAutomationRunInTx } from "@/app/plugins/webhooks/autom
 import { createVerifiedWebhookIngressEventDedupeKeyV1 } from "@/app/plugins/webhooks/deliveryIdentity";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { afterTx, inTx, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 import { matchesAutomationAccountContentIdentityAtFence } from "./automationAccountCurrentness";
 import {
@@ -223,13 +224,17 @@ async function loadCurrentEventAdmissionTriggersTx(params: Readonly<{
     triggerIds: readonly string[];
 }>): Promise<ReadonlyMap<string, CurrentEventAdmissionTrigger>> {
     if (params.triggerIds.length === 0) return new Map();
-    const rows = await params.tx.automationTrigger.findMany({
-        where: {
-            id: { in: [...new Set(params.triggerIds)] },
-            automation: { accountId: params.accountId },
-        },
-        select: currentEventAdmissionTriggerSelect,
-    });
+    const uniqueTriggerIds = [...new Set(params.triggerIds)];
+    const rows: CurrentEventAdmissionTrigger[] = [];
+    for (const ids of portableQueryChunks({ values: uniqueTriggerIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        rows.push(...await params.tx.automationTrigger.findMany({
+            where: {
+                id: { in: [...ids] },
+                automation: { accountId: params.accountId },
+            },
+            select: currentEventAdmissionTriggerSelect,
+        }));
+    }
     return new Map(rows.map((row) => [row.id, row]));
 }
 
@@ -1400,58 +1405,7 @@ export type VerifiedSep3415WebhookEventInputV1 = Readonly<{
     observationReceivedAt: number;
     payload: Readonly<Record<string, unknown>>;
     fallbackFilter?: AutomationEventFilterV1 | null;
-    subjectKey?: string | null;
 }>;
-
-/**
- * Canonical plugin-event overlap admission filter shared by both SEP3415 and
- * standard event-admission paths so omitted overlapPolicy uses the same default.
- */
-async function filterPluginEventCandidatesByOverlapTx<T>(params: Readonly<{
-    tx: Tx;
-    candidates: readonly T[];
-    getTriggerId: (candidate: T) => string;
-    getOverlapPolicy: (candidate: T) => AutomationOverlapPolicyV1 | undefined;
-    getSubjectKey: (candidate: T) => string | null;
-    onSkipped: (candidate: T) => void;
-}>): Promise<T[]> {
-    const overlapTriggerIds = [...new Set(
-        params.candidates
-            .filter((candidate) => params.getOverlapPolicy(candidate) !== "allow_concurrent")
-            .map((candidate) => params.getTriggerId(candidate)),
-    )];
-    const activeRunsByTriggerId = new Map<string, WorkflowActiveRunSnapshotV1[]>();
-    if (overlapTriggerIds.length > 0) {
-        const activeRows = await params.tx.automationRun.findMany({
-            where: {
-                triggerId: { in: overlapTriggerIds },
-                state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
-            },
-            select: { id: true, triggerId: true, subjectKey: true },
-        });
-        for (const row of activeRows) {
-            if (!row.triggerId) continue;
-            const list = activeRunsByTriggerId.get(row.triggerId) ?? [];
-            list.push({ runId: row.id, subjectKey: row.subjectKey });
-            activeRunsByTriggerId.set(row.triggerId, list);
-        }
-    }
-    const admissibleCandidates: T[] = [];
-    for (const candidate of params.candidates) {
-        const overlap = resolveWorkflowOverlapAdmissionV1({
-            triggerKind: "pluginEvent",
-            overlapPolicy: params.getOverlapPolicy(candidate),
-            subjectKey: params.getSubjectKey(candidate),
-            activeRuns: activeRunsByTriggerId.get(params.getTriggerId(candidate)) ?? [],
-        });
-        if (overlap.action === "skip") {
-            params.onSkipped(candidate);
-            continue;
-        }
-        admissibleCandidates.push(candidate);
-    }
-    return admissibleCandidates;
-}
 
 export type VerifiedSep3415WebhookEventAdmissionResultV1 =
     | Readonly<{ kind: "admitted" | "rejoined"; runIds: readonly string[]; occurrenceKey: AutomationOccurrenceKeyV1 }>
@@ -1696,16 +1650,50 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
         });
     }
 
-    const admissibleCandidates = await filterPluginEventCandidatesByOverlapTx({
-        tx,
-        candidates,
-        getTriggerId: (candidate) => candidate.item.triggerId,
-        getOverlapPolicy: (candidate) => candidate.overlapPolicy,
-        getSubjectKey: () => event.subjectKey ?? null,
-        onSkipped: () => {
-            firstSkipReason ??= "overlap_coalesced";
-        },
-    });
+    const overlapTriggerIds = [...new Set(
+        candidates
+            .filter((candidate) => candidate.overlapPolicy !== undefined)
+            .map((candidate) => candidate.item.triggerId),
+    )];
+    const activeRunsByTriggerId = new Map<string, WorkflowActiveRunSnapshotV1[]>();
+    if (overlapTriggerIds.length > 0) {
+        for (const ids of portableQueryChunks({
+            values: overlapTriggerIds,
+            bindingsPerValue: 1,
+            fixedBindings: AUTOMATION_RUN_TERMINAL_STATES.length,
+        })) {
+            const activeRows = await tx.automationRun.findMany({
+                where: {
+                    triggerId: { in: [...ids] },
+                    state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
+                },
+                select: { id: true, triggerId: true, subjectKey: true },
+            });
+            for (const row of activeRows) {
+                if (!row.triggerId) continue;
+                const list = activeRunsByTriggerId.get(row.triggerId) ?? [];
+                list.push({ runId: row.id, subjectKey: row.subjectKey });
+                activeRunsByTriggerId.set(row.triggerId, list);
+            }
+        }
+    }
+
+    const admissibleCandidates: SepCandidate[] = [];
+    for (const candidate of candidates) {
+        if (candidate.overlapPolicy !== undefined) {
+            const overlap = resolveWorkflowOverlapAdmissionV1({
+                triggerKind: "pluginEvent",
+                overlapPolicy: candidate.overlapPolicy,
+                subjectKey: null,
+                activeRuns: activeRunsByTriggerId.get(candidate.item.triggerId) ?? [],
+            });
+            if (overlap.action === "skip") {
+                firstSkipReason ??= "overlap_coalesced";
+                continue;
+            }
+        }
+        admissibleCandidates.push(candidate);
+    }
 
     let anyAdmitted = false;
     let firstIneligible: AutomationRunAdmissionIneligibleReason | null = null;
@@ -2311,17 +2299,48 @@ export async function admitAutomationEventV1(
         }
 
         const groupsByKey = new Map(groups.map((group) => [group.key, group]));
-        const admissibleCandidates = await filterPluginEventCandidatesByOverlapTx({
-            tx,
-            candidates,
-            getTriggerId: (candidate) => candidate.triggerId,
-            getOverlapPolicy: (candidate) => candidate.overlapPolicy,
-            getSubjectKey: (candidate) => candidate.workflowSubject?.subjectKey ?? null,
-            onSkipped: (candidate) => {
+        const overlapTriggerIds = [...new Set(
+            candidates
+                .filter((candidate) => candidate.overlapPolicy !== "allow_concurrent")
+                .map((candidate) => candidate.triggerId),
+        )];
+        const activeRunsByTriggerId = new Map<string, WorkflowActiveRunSnapshotV1[]>();
+        if (overlapTriggerIds.length > 0) {
+            for (const ids of portableQueryChunks({
+                values: overlapTriggerIds,
+                bindingsPerValue: 1,
+                fixedBindings: AUTOMATION_RUN_TERMINAL_STATES.length,
+            })) {
+                const activeRows = await tx.automationRun.findMany({
+                    where: {
+                        triggerId: { in: [...ids] },
+                        state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
+                    },
+                    select: { id: true, triggerId: true, subjectKey: true },
+                });
+                for (const row of activeRows) {
+                    if (!row.triggerId) continue;
+                    const list = activeRunsByTriggerId.get(row.triggerId) ?? [];
+                    list.push({ runId: row.id, subjectKey: row.subjectKey });
+                    activeRunsByTriggerId.set(row.triggerId, list);
+                }
+            }
+        }
+        const admissibleCandidates: Candidate[] = [];
+        for (const candidate of candidates) {
+            const overlap = resolveWorkflowOverlapAdmissionV1({
+                triggerKind: "pluginEvent",
+                overlapPolicy: candidate.overlapPolicy,
+                subjectKey: candidate.workflowSubject?.subjectKey ?? null,
+                activeRuns: activeRunsByTriggerId.get(candidate.triggerId) ?? [],
+            });
+            if (overlap.action === "skip") {
                 const group = groupsByKey.get(candidate.groupKey)!;
                 assignGroupResult(results, group, skipped("overlap_coalesced"));
-            },
-        });
+                continue;
+            }
+            admissibleCandidates.push(candidate);
+        }
 
         const now = new Date();
         const preloadedTriggers = new Map(

@@ -1514,18 +1514,29 @@ export async function setSessionTagAssignmentsForSessionsInTx(tx: SessionOrganiz
         for (const chunk of chunks(candidates)) {
             const rows = await tx.sessionTagAssignment.findMany({
                 where: { accountId: params.accountId, sessionId: { in: [...chunk] } }, select: { sessionId: true, tagId: true } });
-            for (const row of rows) current.set(row.sessionId, [...current.get(row.sessionId) ?? [], row.tagId]);
+            for (const row of rows) {
+                let list = current.get(row.sessionId);
+                if (!list) {
+                    list = [];
+                    current.set(row.sessionId, list);
+                }
+                list.push(row.tagId);
+            }
         }
     }
+    const removeTagIdSet = 'tagIds' in request ? null : new Set(request.removeTagIds);
     const nextIdsFor = (sessionId: string) => 'tagIds' in request ? request.tagIds : [
-        ...(current.get(sessionId) ?? []).filter(id => !request.removeTagIds.includes(id)), ...request.addTagIds,
+        ...(current.get(sessionId) ?? []).filter(id => !removeTagIdSet!.has(id)), ...request.addTagIds,
     ];
     const checkedIdsFor = (sessionId: string) => 'tagIds' in request ? nextIdsFor(sessionId) : [...nextIdsFor(sessionId), ...request.removeTagIds];
     const activeTagIds = await readActiveSessionOrganizationTagIdsInTx(tx, {
         accountId: params.accountId, tagIds: candidates.flatMap(checkedIdsFor),
     });
     const written = candidates.filter(sessionId => checkedIdsFor(sessionId).every(tagId => activeTagIds.has(tagId)));
-    const writtenTagIds = new Map(written.map(sessionId => [sessionId, [...new Set(nextIdsFor(sessionId))]] as const));
+    const writtenTagIds = new Map(written.map(sessionId => [
+        sessionId,
+        [...new Set(nextIdsFor(sessionId))].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)),
+    ] as const));
 
     for (const chunk of chunks(written)) {
         await tx.sessionTagAssignment.deleteMany({ where: { accountId: params.accountId, sessionId: { in: [...chunk] } } });
@@ -1534,15 +1545,7 @@ export async function setSessionTagAssignmentsForSessionsInTx(tx: SessionOrganiz
     for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: 5 })) {
         await tx.sessionTagAssignment.createMany({ data: [...chunk] });
     }
-    const assignments = new Map<string, string[]>();
-    for (const chunk of chunks(written)) {
-        const stored = await tx.sessionTagAssignment.findMany({
-            where: { accountId: params.accountId, sessionId: { in: [...chunk] } },
-            orderBy: [{ sessionId: "asc" }, { tagId: "asc" }],
-            select: { sessionId: true, tagId: true },
-        });
-        for (const row of stored) assignments.set(row.sessionId, [...assignments.get(row.sessionId) ?? [], row.tagId]);
-    }
+    const assignments = writtenTagIds;
 
     if (written.length > 0) {
         await markSessionOrganizationChanged(tx, {

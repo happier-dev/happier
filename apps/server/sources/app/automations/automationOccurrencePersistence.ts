@@ -4,6 +4,7 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import type { Prisma } from "@prisma/client";
 
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { isPrismaErrorCode } from "@/storage/prisma";
 
 import { validateAutomationStoredContentEnvelopeOuterForMode } from "./automationStoredContentRead";
@@ -78,14 +79,18 @@ export async function findAutomationOccurrencesTx<TSelect extends Prisma.Automat
     }>,
 ): Promise<Array<Prisma.AutomationRunGetPayload<{ select: TSelect }>>> {
     if (params.occurrences.length === 0) return [];
-    return await params.tx.automationRun.findMany({
-        where: {
-            accountId: params.accountId,
-            OR: params.occurrences.map((occurrence) => ({
-                automationId: occurrence.automationId,
-                occurrenceKey: occurrence.occurrenceKey,
-            })),
-        },
-        select: params.select,
-    });
+    const rows: Array<Prisma.AutomationRunGetPayload<{ select: TSelect }>> = [];
+    for (const chunk of portableQueryChunks({ values: params.occurrences, bindingsPerValue: 2, fixedBindings: 1 })) {
+        rows.push(...await params.tx.automationRun.findMany({
+            where: {
+                accountId: params.accountId,
+                OR: chunk.map((occurrence) => ({
+                    automationId: occurrence.automationId,
+                    occurrenceKey: occurrence.occurrenceKey,
+                })),
+            },
+            select: params.select,
+        }));
+    }
+    return rows;
 }
