@@ -26,6 +26,7 @@ const { createDiscussionRepository } = await import('@/sync/ops/discussions/disc
 const { useServerCredentialAccountScopeBindings } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
 const { reconcileDiscussionParticipantRoster, useDiscussionParticipantManagement } = await import('./useDiscussionParticipantManagement');
 const { getStorage } = await import('@/sync/domains/state/storage');
+const { Modal } = await import('@/modal');
 const initial = getStorage().getState();
 beforeEach(async () => { await homes.reset(); });
 afterEach(() => { getStorage().setState(initial, true); standardCleanup(); });
@@ -371,20 +372,23 @@ it('offers owner resolution and never leaves after an unknown transfer until its
     await f.hook.unmount();
 });
 
-it('keeps an ordinary approval request distinct from transfer success and sends no leave', async () => {
+it('confirms the current owner\'s Asked transfer in place, then transfers and leaves', async () => {
     const f = await fixture();
+    const writes: string[] = [];
+    homes.answer(f.serverId, `PUT ${f.path}/owner`, { select: () => {
+        writes.push('transfer'); f.setOwner('bob'); return { body: f.mutation() };
+    } });
+    homes.answer(f.serverId, `POST ${f.path}/leave`, { select: () => {
+        writes.push('leave');
+        return { body: DiscussionLeaveResponseV1Schema.parse({ discussionId: 'committed-thread', access: null, changed: true }) };
+    } });
     await homes.requireUiApproval(f.serverId, 'discussion.owner.transfer');
+    const confirmsBefore = vi.mocked(Modal.confirm).mock.calls.length;
     await act(async () => { await f.hook.getCurrent().requestLeave(); await f.hook.getCurrent().transferAndLeave('bob'); });
-    expect(f.hook.getCurrent().operation).toMatchObject({ kind: 'approval_pending', action: 'transfer', artifactId: expect.any(String) });
-    expect(homes.requestsFor(`${f.path}/owner`)).toEqual([]);
-    expect(homes.requestsFor(`${f.path}/leave`)).toEqual([]);
-    f.setEnabled(false); await f.hook.rerender();
-    f.setEnabled(true); await f.hook.rerender();
-    await vi.waitFor(() => expect(f.hook.getCurrent().roster).not.toBeNull());
-    expect(f.hook.getCurrent().operation).toMatchObject({ kind: 'approval_pending', action: 'transfer' });
-    expect(f.hook.getCurrent().ownerLeave).toMatchObject({ kind: 'transfer_or_archive', canCancel: false });
-    await act(async () => { await f.hook.getCurrent().retry(); });
-    expect(homes.requestsFor(`${f.path}/leave`)).toEqual([]);
+    // The present owner's own press under Ask is confirmed in place; the transfer follows that consent.
+    expect(vi.mocked(Modal.confirm).mock.calls.length - confirmsBefore).toBe(1);
+    expect(writes).toEqual(['transfer', 'leave']);
+    expect(f.hook.getCurrent().operation).toMatchObject({ kind: 'succeeded', action: 'leave' });
     await f.hook.unmount();
 });
 

@@ -5657,3 +5657,17 @@ it('defaults an agent taking pooled simulator control to Ask while keeping local
   expect(requiresApproval('local-source')).toBe(false);
   expect(requiresApproval(qualifyPooledSimulatorResourceIdV1('pool-source'))).toBe(true);
 });
+
+it('confirms an Asked ownership transfer in place for the present owner and sends an agent acting for them to the Inbox', () => {
+  const actionId = 'discussion.owner.transfer';
+  const spec = getActionSpec(actionId);
+  const settings = normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui', 'agent'] } } });
+  // The person's own app press holds the owner's present authority: consent is asked in place, then the effect runs.
+  expect(resolveActionApprovalRouting({ actionId, spec, settings,
+    context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } }).uiConfirmationRequired).toBe(true);
+  // An agent acting for the owner does not: the request waits in the Inbox for the owner's decision.
+  const agent = resolveActionApprovalRouting({ actionId, spec, settings, context: { surface: 'agent', authority: 'account_automation',
+    actionCaller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 } } });
+  expect(agent).toMatchObject({ required: true, flow: 'deferred' });
+  expect(agent.uiConfirmationRequired).toBeUndefined();
+});
