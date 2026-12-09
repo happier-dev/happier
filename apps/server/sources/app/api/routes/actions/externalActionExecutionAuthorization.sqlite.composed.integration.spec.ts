@@ -212,7 +212,7 @@ import { applyEnvValues, restoreEnv, snapshotEnv } from '@/testkit/env';
 import { encryptString } from '@/modules/encrypt';
 import { currentAccountStoredContentCompatibilityHeaders, currentAccountStoredContentCompatibilitySocketAuth,
     qualifyCurrentAccountStoredContentSocket } from "@/app/api/testkit/accountStoredContentCompatibility";
-import { createExternalActionDaemonDispatcher, resolveCurrentSessionMachineFromServer,
+import { createExternalActionDaemonDispatcher, resolveCurrentSessionMachineFromServer, resolveCurrentSessionPublishersFromServer,
     type ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
 import { getAccountSessionSocketRoom, getMachineSocketRoom } from "@/app/api/socketRooms";
@@ -18543,12 +18543,16 @@ describe("external Action execution authorization", () => {
             operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
         } });
+        const homeId = await getOrCreateServerIdentityId();
+        const installationId = fixture.machine.installationId!;
         const fence = new Date();
         const presence = createSessionPublisherPresence();
         const publishers: { sessionId: string; socket: { data: Record<string, unknown> } }[] = [];
         for (const sessionId of ['S1', 'S2']) {
             await db.session.create({ data: { id: sessionId, accountId: fixture.account.id, tag: sessionId,
-                metadata: '{}', active: true, lastActiveAt: fence } });
+                metadata: '{}', active: true, lastActiveAt: fence,
+                runtimeMachineTarget: { homeId, accountId: fixture.account.id, sessionId,
+                    machineId: fixture.machine.id, installationId } } });
             await db.accessKey.create({ data: { accountId: fixture.account.id, machineId: fixture.machine.id,
                 sessionId, data: 'encrypted' } });
             const socket = { data: {} as Record<string, unknown> };
@@ -18560,10 +18564,10 @@ describe("external Action execution authorization", () => {
         // Only Socket.IO discovery and the daemon transport are simulated; current publisher,
         // credential, grant, placement and persistence decisions remain the real owners.
         let publisherVisible = true;
-        const io = { in: (room: string) => ({ fetchSockets: async () => publisherVisible
+        const io = createSocketRoomDiscoveryHarness(async room => publisherVisible
             ? publishers.filter(({ sessionId }) => room === getAccountSessionSocketRoom(fixture.account.id, sessionId))
                 .map(({ socket }) => socket)
-            : [] }) } as unknown as Server;
+            : []);
         const sentSessions: string[] = [];
         const dispatch = createExternalActionDaemonDispatcher({ io, sessionPublisherPresence: presence,
             forwardRpc: async ({ callParams }) => {
@@ -18574,11 +18578,16 @@ describe("external Action execution authorization", () => {
                     execution: { ok: true, result: { accepted: true } },
                 })) };
             } });
-        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as any;
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as unknown as import('@/app/api/types').Fastify;
+        app.resolveCurrentSessionMachines = async input => {
+            const current = await resolveCurrentSessionPublishersFromServer({ ...input, io, presence });
+            return new Map([...current].map(([sessionId, publisher]) => [sessionId, publisher.machineId]));
+        };
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
         enableAuthentication(app);
         registerExternalActionRoutes(app, { dispatch });
+        registerAccountApiTokenManagementRoutes(app);
         await app.ready();
         try {
             const grant = { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: ['S1'], machines: [] } };
@@ -18596,19 +18605,19 @@ describe("external Action execution authorization", () => {
 
             const machineGrant = { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: [fixture.machine.id] } };
             await db.accountApiToken.update({ where: { id: fixture.pat.tokenId }, data: { accessGrant: machineGrant } });
-            const parent = await auth.verifyPat(fixture.pat.token);
-            if (!parent.ok) throw new Error('fixture credential was not verified');
             const childGrant = { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: ['S1'], machines: [] } };
-            const mintChild = async () => auth.createChildApiToken({ principal: parent, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(fixture.account.id, 'Session'),
-                expiresAt: new Date(Date.now() + 60_000), grant: childGrant,
-                resolveSessionMachine: (sessionId) => resolveCurrentSessionMachineFromServer({
-                    io, presence, accountId: fixture.account.id, sessionId,
-                }) });
+            const mintChild = async () => app.inject({ method: 'POST', url: '/v1/auth/api-tokens/children/create',
+                headers: { authorization: `Bearer ${fixture.pat.token}` },
+                payload: { tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(fixture.account.id, 'Session'),
+                    expiresAt: new Date(Date.now() + 60_000).toISOString(), grant: childGrant } });
             const child = await mintChild();
-            expect(child.grant).toEqual(childGrant);
+            expect(child.statusCode, child.body).toBe(200);
+            expect(child.json().apiToken.grant).toEqual(childGrant);
             expect((await db.accountApiToken.findUniqueOrThrow({ where: { id: fixture.pat.tokenId } })).accessGrant).toEqual(machineGrant);
             publisherVisible = false;
-            await expect(mintChild()).rejects.toMatchObject({ code: 'api_token_child_invalid' });
+            const missingPublisher = await mintChild();
+            expect(missingPublisher.statusCode, missingPublisher.body).toBe(400);
+            expect(missingPublisher.json()).toEqual({ error: 'api_token_child_invalid' });
         } finally { await app.close(); }
     });
 
