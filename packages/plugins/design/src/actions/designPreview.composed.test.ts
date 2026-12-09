@@ -83,6 +83,13 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
                     work: { ...scene, frames: { frame: { ...scene.frames.frame!, frameRevision: currentFrameRevision } } } };
             }
             if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) return { ok: true, source: { designBreakpoints: [1200, 360] } };
+            if (id === 'artifact.list') {
+                expect(value).toMatchObject({ kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1 });
+                const items = [...created.entries()].filter(([, item]) => item.header.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1)
+                    .map(([artifactId], index) => ({ artifactId, updatedAt: index + 1 }));
+                const page = (value as { cursor?: string }).cursor === 'next' ? items.slice(1) : items.slice(0, 1);
+                return { items: page, ...((value as { cursor?: string }).cursor ? {} : { nextCursor: 'next' }) } as unknown as JsonValue;
+            }
             if (id === 'registries.items.read') {
                 expect(value).toEqual({ kind: 'designTemplate', sourceId: 'community', itemId: 'review', version: '4' });
                 const preview = [...created.values()].find(item => item.header.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1);
@@ -359,5 +366,19 @@ it('refuses to publish a public-ready copy using a Team grant', async () => {
         await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, { accountScope, surface: 'ui' }))
             .rejects.toMatchObject({ code: 'forbidden' });
         expect(created.size).toBe(0);
+    } finally { await kit.dispose(); }
+});
+
+it('lists the frozen previews published from this Work, newest first', async () => {
+    const { kit, created, associations } = await setup();
+    const caller = { accountScope, surface: 'ui' } as const;
+    try {
+        const first = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, caller) as { ref: { artifactId: string } };
+        created.set('other-preview', { header: { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title: 'Other' }, body: '{}', revision: previewRevision });
+        associations.set('other-preview', { id: 'other-preview', workArtifactId: 'another-work' });
+        const second = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, caller) as { ref: { artifactId: string } };
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewList, { ref }, caller)).resolves.toEqual({
+            previews: [{ artifactId: second.ref.artifactId }, { artifactId: first.ref.artifactId }],
+        });
     } finally { await kit.dispose(); }
 });

@@ -1,0 +1,339 @@
+/// <reference lib="dom" />
+
+import type { ArtifactReviewAnchorsV1, ArtifactReviewLayerV1, ArtifactReviewPinV1 } from '@happier-dev/plugin-sdk/ui';
+import type { PublicShareReviewOpenV1 } from '@happier-dev/protocol/sharing/public-viewer';
+import type { PublicShareGuestComment, PublicShareReviewClient, PublicShareReviewFailure, PublicShareReviewPin } from './publicShareReviewClient';
+
+const GUEST_NAME_KEY = 'happier.publicShare.guestName';
+const FAILURE_COPY: Readonly<Record<PublicShareReviewFailure, string>> = {
+    comments_disabled: 'The owner turned off new comments on this link.',
+    unavailable: 'This link is no longer available.',
+    network_error: 'Happier could not be reached. Try again.',
+    invalid: 'That did not work. Try again.',
+};
+
+function modeLine(review: PublicShareReviewOpenV1): string {
+    if (review.commentMode === 'view_only') return 'Comments are view only on this link.';
+    return review.commentVisibility === 'everyone'
+        ? 'Comments are open. Everyone with the link sees every comment.'
+        : 'Comments are open. You see your own comments and the owner’s replies.';
+}
+
+function modeLabel(review: PublicShareReviewOpenV1): string {
+    if (review.commentMode === 'view_only') return 'View only';
+    return review.commentVisibility === 'everyone' ? 'Everyone’s' : 'Yours + replies';
+}
+
+function ago(createdAt: number, now: number): string {
+    const minutes = Math.floor((now - createdAt) / 60_000);
+    if (minutes < 1) return 'now';
+    if (minutes < 60) return `${minutes}m`;
+    if (minutes < 60 * 24) return `${Math.floor(minutes / 60)}h`;
+    if (minutes < 60 * 24 * 7) return `${Math.floor(minutes / (60 * 24))}d`;
+    return new Date(createdAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+type Storage_ = Pick<Storage, 'getItem' | 'setItem'>;
+
+/**
+ * The guest review panel on a public link: the comments this guest may read, and (when the owner keeps comments
+ * open) a composer that posts under a self-chosen name. It returns the review layer the per-kind viewer draws pins
+ * from. The client owns requests and keys; this module owns presentation only.
+ */
+export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<{
+    client: PublicShareReviewClient; review: PublicShareReviewOpenV1; encrypted: boolean; storage: Storage_ | null; signal: AbortSignal;
+}>): ArtifactReviewLayerV1 {
+    const document = panel.ownerDocument;
+    const { client, signal } = input;
+    let review = input.review;
+    let comments: PublicShareGuestComment[] = [];
+    let nextBeforeSeq: number | null = null;
+    let loaded = false;
+    let anchors: ArtifactReviewAnchorsV1 | null = null;
+    let selected: string | null = null;
+    let picked: Readonly<{ pin: PublicShareReviewPin; label: string }> | null = null;
+    let editing: Readonly<{ id: string; text: string }> | null = null;
+    let replying: Readonly<{ id: string; text: string }> | null = null;
+    let deleting: string | null = null;
+    let busy = false;
+    let notice: string | null = null;
+    const pinListeners = new Set<(pins: readonly ArtifactReviewPinV1[]) => void>();
+    const on = <K extends keyof HTMLElementEventMap>(target: HTMLElement, type: K, listener: (event: HTMLElementEventMap[K]) => void) =>
+        target.addEventListener(type, listener, { signal });
+    const element = <K extends keyof HTMLElementTagNameMap>(tag: K, attributes: Record<string, string> = {}, text?: string) => {
+        const node = document.createElement(tag);
+        for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+        if (text !== undefined) node.textContent = text;
+        return node;
+    };
+    const button = (label: string, action: () => void, attributes: Record<string, string> = {}) => {
+        const node = element('button', { type: 'button', ...attributes }, label);
+        on(node, 'click', event => { event.stopPropagation(); action(); });
+        return node;
+    };
+
+    panel.setAttribute('data-public-share-comments', '');
+    panel.setAttribute('aria-label', 'Comments');
+    const head = element('div', { 'data-comments-head': '' });
+    const title = element('h2', {}, 'Comments');
+    const count = element('em');
+    const toggle = button('Hide', () => {
+        const collapsed = !panel.hasAttribute('data-collapsed');
+        panel.toggleAttribute('data-collapsed', collapsed);
+        toggle.textContent = collapsed ? 'Show' : 'Hide';
+        toggle.setAttribute('aria-expanded', String(!collapsed));
+    }, { 'data-comments-toggle': '', 'aria-expanded': 'true' });
+    // Phones show the short mode label in the sheet head instead of the mode line.
+    const shortMode = element('span', { 'data-comments-mode-short': '', 'aria-hidden': 'true' });
+    head.append(title, count, shortMode, toggle);
+    const mode = element('p', { 'data-comments-mode': '' });
+    const list = element('div', { 'data-comments-list': '', role: 'list' });
+    const status = element('p', { 'data-comments-status': '', role: 'status' });
+    const footer = element('div', { 'data-comments-footer': '' });
+
+    // The composer stays mounted across list renders so a draft is never lost.
+    const composer = element('form', { 'data-comments-composer': '' });
+    const context = element('div', { 'data-comments-context': '' });
+    context.hidden = true;
+    const contextText = element('span');
+    context.append(contextText, button('Remove pin', () => { picked = null; render(); }, { 'aria-label': 'Remove pin', 'data-icon': 'close' }));
+    const text = element('textarea', { rows: '2', 'aria-label': 'Comment', placeholder: 'Add a comment…' });
+    const who = element('div', { 'data-comments-who': '' });
+    const nameField = element('label');
+    const nameInput = element('input', { type: 'text', autocomplete: 'name', required: '', maxlength: '80' });
+    nameField.append(element('span', {}, 'Name'), nameInput);
+    who.append(nameField);
+    const emailInput = element('input', { type: 'email', autocomplete: 'email', placeholder: 'Visible to the owner',
+        'aria-description': 'Optional. Only the owner of this link sees it.' });
+    const emailField = element('label');
+    const emailLabel = element('span', {}, 'Email ');
+    emailLabel.append(element('small', {}, 'Optional'));
+    emailField.append(emailLabel, emailInput);
+    who.append(emailField);
+    const meta = element('div', { 'data-comments-meta': '' });
+    const badge = element('span', { 'data-guest-badge': '' }, 'Guest (unverified)');
+    const encryption = element('span', { 'data-comments-encryption': '' }, 'Encrypted · only people with this link can read it');
+    const post = element('button', { type: 'submit', 'data-primary': '' }, 'Post');
+    meta.append(badge, encryption, post);
+    composer.append(context, text, who, meta);
+    try { nameInput.value = input.storage?.getItem(GUEST_NAME_KEY) ?? ''; } catch { /* Storage may be blocked. */ }
+    on(text, 'input', () => updatePost());
+    on(nameInput, 'input', () => updatePost());
+    on(composer, 'submit', event => { event.preventDefault(); void submit(); });
+    panel.replaceChildren(head, mode, list, footer, status);
+
+    function guestName(): string {
+        return nameInput.value.trim();
+    }
+    function rememberName() {
+        try { input.storage?.setItem(GUEST_NAME_KEY, guestName()); } catch { /* Storage may be blocked. */ }
+    }
+    function updatePost() {
+        post.disabled = busy || !text.value.trim() || !guestName();
+    }
+    function canPost() {
+        return review.commentMode === 'open' && client.readable;
+    }
+    function threads() {
+        const roots = comments.filter(comment => comment.replyTo === null).sort((left, right) => left.createdAt - right.createdAt);
+        return roots.map((root, index) => ({ root, number: index + 1,
+            replies: comments.filter(comment => comment.replyTo === root.id).sort((left, right) => left.createdAt - right.createdAt) }));
+    }
+    function publishPins() {
+        const pins = threads().flatMap(({ root, number }) => root.opened?.pin
+            ? [{ id: root.id, label: String(number), anchor: root.opened.pin, selected: root.id === selected }] : []);
+        for (const listener of pinListeners) listener(pins);
+    }
+    function fail(failure: PublicShareReviewFailure) {
+        notice = FAILURE_COPY[failure];
+        if (failure === 'comments_disabled') review = { ...review, commentMode: 'view_only' };
+    }
+    async function act(work: () => Promise<boolean>) {
+        if (busy) return;
+        busy = true;
+        notice = null;
+        render();
+        try {
+            await work();
+        } finally {
+            busy = false;
+            if (!signal.aborted) render();
+        }
+    }
+    async function submit() {
+        if (!canPost() || !text.value.trim() || !guestName()) return;
+        rememberName();
+        await act(async () => {
+            const result = await client.post({ text: text.value.trim(), name: guestName(), email: emailInput.value, pin: picked?.pin ?? null });
+            if (!result.ok) { fail(result.failure); return false; }
+            comments = [...comments, result.value];
+            selected = result.value.id;
+            text.value = '';
+            picked = null;
+            return true;
+        });
+    }
+    function line(comment: PublicShareGuestComment, root: boolean, now: number): HTMLElement {
+        const node = element('div', { 'data-comment': '' });
+        const top = element('div', { 'data-comment-head': '' });
+        top.append(element('b', {}, comment.opened?.name ?? 'Unreadable comment'));
+        // The protocol lets only guests start a thread, so every thread starter is a guest by construction.
+        if (root) top.append(element('span', { 'data-guest-badge': '' }, 'Guest (unverified)'));
+        else if (comment.mine) top.append(element('span', { 'data-guest-badge': '' }, 'You'));
+        top.append(element('time', { datetime: new Date(comment.createdAt).toISOString() }, ago(comment.createdAt, now)));
+        node.append(top);
+        if (editing?.id === comment.id) {
+            const area = element('textarea', { rows: '2', 'aria-label': 'Edit comment' });
+            area.value = editing.text;
+            on(area, 'input', () => { editing = { id: comment.id, text: area.value }; });
+            const save = button('Save', () => {
+                const next = area.value.trim();
+                if (!next) return;
+                void act(async () => {
+                    const result = await client.edit(comment, next);
+                    if (!result.ok) { fail(result.failure); return false; }
+                    comments = comments.map(entry => entry.id === comment.id ? result.value : entry);
+                    editing = null;
+                    return true;
+                });
+            }, { 'data-primary': '' });
+            const row = element('div', { 'data-comment-actions': '' });
+            row.append(save, button('Cancel', () => { editing = null; render(); }));
+            node.append(area, row);
+            return node;
+        }
+        node.append(element('p', {}, comment.opened?.text ?? 'This comment can’t be opened with this link.'));
+        if (root && comment.opened?.pin) {
+            const where = anchors?.describe(comment.opened.pin);
+            node.append(element('p', { 'data-comment-where': '' }, where ?? (anchors ? 'On an earlier version' : '')));
+        }
+        if (deleting === comment.id) {
+            const row = element('div', { 'data-comment-actions': '' });
+            row.append(element('span', {}, 'Delete this comment?'), button('Delete', () => {
+                void act(async () => {
+                    const result = await client.remove(comment.id);
+                    if (!result.ok) { fail(result.failure); return false; }
+                    comments = comments.filter(entry => entry.id !== comment.id && entry.replyTo !== comment.id);
+                    deleting = null;
+                    return true;
+                });
+            }, { 'data-danger': '' }), button('Cancel', () => { deleting = null; render(); }));
+            node.append(row);
+        } else if (canPost() && (comment.mine && comment.opened || root)) {
+            const row = element('div', { 'data-comment-actions': '' });
+            if (root) row.append(button('Reply', () => { replying = { id: comment.id, text: '' }; render(); }));
+            if (comment.mine && comment.opened) {
+                row.append(button('Edit', () => { editing = { id: comment.id, text: comment.opened?.text ?? '' }; render(); }),
+                    button('Delete', () => { deleting = comment.id; render(); }));
+            }
+            node.append(row);
+        }
+        return node;
+    }
+    function render() {
+        const now = Date.now();
+        const all = threads();
+        count.textContent = String(all.length);
+        mode.textContent = modeLine(review);
+        shortMode.textContent = modeLabel(review);
+        list.setAttribute('aria-busy', String(!loaded));
+        list.replaceChildren(...(!loaded ? [element('p', { 'data-comments-empty': '' }, 'Loading comments…')]
+            : all.length === 0 ? [element('p', { 'data-comments-empty': '' }, canPost() ? 'No comments yet. Add the first one.' : 'No comments yet.')]
+            : all.map(({ root, number, replies }) => {
+                const item = element('div', { role: 'listitem', 'data-comment-thread': '', tabindex: '0' });
+                if (root.id === selected) item.setAttribute('aria-current', 'true');
+                const marker = element('span', { 'data-comment-number': '', 'aria-hidden': 'true' }, String(number));
+                const body = line(root, true, now);
+                body.querySelector('[data-comment-head]')?.prepend(marker);
+                item.append(body);
+                for (const reply of replies) {
+                    const nested = line(reply, false, now);
+                    nested.setAttribute('data-comment-reply', '');
+                    item.append(nested);
+                }
+                if (replying?.id === root.id) {
+                    const area = element('textarea', { rows: '2', 'aria-label': 'Reply', placeholder: 'Reply…' });
+                    area.value = replying.text;
+                    on(area, 'input', () => { replying = { id: root.id, text: area.value }; });
+                    const row = element('div', { 'data-comment-actions': '' });
+                    row.append(button('Reply', () => {
+                        const reply = area.value.trim();
+                        if (!reply || !guestName()) { if (!guestName()) { notice = 'Add your name below to reply.'; render(); } return; }
+                        rememberName();
+                        void act(async () => {
+                            const result = await client.post({ text: reply, name: guestName(), replyTo: root.id });
+                            if (!result.ok) { fail(result.failure); return false; }
+                            comments = [...comments, result.value];
+                            replying = null;
+                            return true;
+                        });
+                    }, { 'data-primary': '' }), button('Cancel', () => { replying = null; render(); }));
+                    item.append(area, row);
+                    queueMicrotask(() => { if (area.isConnected && document.activeElement !== area) area.focus(); });
+                }
+                on(item, 'click', () => select(root));
+                on(item, 'keydown', event => { if (event.key === 'Enter' && event.target === item) select(root); });
+                return item;
+            })));
+        if (nextBeforeSeq !== null) list.append(button('Load earlier comments', () => { void load(nextBeforeSeq!); }, { 'data-comments-more': '' }));
+        if (!client.readable) footer.replaceChildren(element('p', { 'data-comments-note': '' }, 'Comments on this link can’t be opened with this key.'));
+        else if (review.commentMode === 'open') {
+            footer.replaceChildren(composer);
+            context.hidden = !picked;
+            contextText.textContent = picked ? `Pinned to ${picked.label}` : '';
+            emailField.hidden = review.email.mode === 'hidden';
+            encryption.hidden = !input.encrypted;
+            text.placeholder = pickable() ? 'Add a comment… Choose Comment in the viewer tools to pin it.' : 'Add a comment…';
+        } else footer.replaceChildren(element('p', { 'data-comments-note': '' }, `${modeLine(review)} Ask the owner if you want to add one.`));
+        status.textContent = notice ?? '';
+        status.hidden = !notice;
+        updatePost();
+        publishPins();
+    }
+    let pickable = () => false;
+    function select(comment: PublicShareGuestComment) {
+        selected = comment.id;
+        if (comment.opened?.pin) anchors?.reveal(comment.opened.pin);
+        render();
+    }
+    async function load(beforeSeq?: number) {
+        const result = await client.list(beforeSeq);
+        if (signal.aborted) return;
+        if (!result.ok) fail(result.failure);
+        else {
+            review = result.value.review;
+            const known = new Set(comments.map(comment => comment.id));
+            comments = [...comments, ...result.value.comments.filter(comment => !known.has(comment.id))];
+            nextBeforeSeq = result.value.nextBeforeSeq;
+        }
+        loaded = true;
+        render();
+    }
+    render();
+    void load();
+
+    const pick = (pin: PublicShareReviewPin, label: string) => {
+        if (!canPost()) return;
+        picked = { pin, label };
+        panel.removeAttribute('data-collapsed');
+        render();
+        text.focus();
+    };
+    pickable = () => canPost();
+    return {
+        connect(next) { anchors = next; render(); },
+        observePins(listener) {
+            pinListeners.add(listener);
+            publishPins();
+            return () => { pinListeners.delete(listener); };
+        },
+        selectPin(id) {
+            const comment = comments.find(entry => entry.id === id);
+            if (!comment) return;
+            panel.removeAttribute('data-collapsed');
+            select(comment);
+            list.querySelector('[data-comment-thread][aria-current=true]')?.scrollIntoView({ block: 'nearest' });
+        },
+        ...(input.review.commentMode === 'open' && client.readable ? { pick } : {}),
+    };
+}

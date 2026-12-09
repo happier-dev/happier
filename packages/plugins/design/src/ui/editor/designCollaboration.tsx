@@ -81,7 +81,13 @@ export function DesignPresenceStack(props: { viewers: readonly DesignPresenceVie
 
 export type DesignCommentAuthor = Readonly<{ name: string; initials: string; color: string; agent: boolean; relation?: string }>;
 type DesignCommentPart = Readonly<{ text: string; expression?: NonNullable<ReturnType<typeof readDiscussionMessageExpressionV1>> }>;
-export type DesignCommentMessage = Readonly<{ id: string; author: DesignCommentAuthor; text: string; parts?: readonly DesignCommentPart[]; at: string }>;
+export type DesignCommentMessage = Readonly<{
+    id: string; author: DesignCommentAuthor; text: string; parts?: readonly DesignCommentPart[]; at: string;
+    /** A preview-link comment the owner moderates: whether guests no longer see it. */
+    hidden?: boolean;
+    /** The owner-only email a guest left with a preview-link comment. */
+    email?: string;
+}>;
 /** One thread on one layer of one frame, opened from its Discussion. `parent` is the reply target the Actions take. */
 export type DesignCommentThread = Readonly<{
     id: string;
@@ -91,34 +97,52 @@ export type DesignCommentThread = Readonly<{
     resolved: boolean;
     messages: readonly DesignCommentMessage[];
     parent: unknown;
+    /** Guest review on the Work's preview link rather than a Work Discussion. */
+    source?: 'link';
+    /** No pin on the current canvas: its layer is gone (`earlier`) or its content could not be read. */
+    unpinned?: boolean;
+    earlier?: boolean;
 }>;
+export type DesignCommentModeration = 'hide' | 'show' | 'delete';
 
 export const DesignDiscussionDemand = createContext<Readonly<{
     openThread(threadId: string): (() => void) | undefined;
     loadMore?: () => void;
+    /** Read the guest comments on the Work's preview link; called when the comment list is shown. */
+    openLinkReview?: () => void;
 }> | null>(null);
+
+function DesignCommentRow(props: { thread: DesignCommentThread; index: number | null; onOpen: (threadId: string) => void }) {
+    const { thread } = props;
+    const first = thread.messages[0];
+    if (!first) return null;
+    return (
+        <button type="button" role="listitem" className={`dce-cm${first.hidden ? ' hid' : ''}`} onClick={() => props.onOpen(thread.id)}>
+            {props.index === null ? <span className="n dot" /> : <span className="n">{props.index}</span>}
+            <span className="x">
+                <span className="h"><span className="dce-av sm" style={{ background: first.author.color }}>{first.author.initials}</span><b>{first.author.name}</b>
+                    {first.author.relation ? <span className="rel">{first.author.relation}</span> : null}<span className="tm">{first.at}</span></span>
+                <span className="p">{first.text}</span>
+                <span className="f">{thread.where}{thread.messages.length > 1 ? <>{thread.where ? <i>·</i> : null}{thread.messages.length - 1} {thread.messages.length === 2 ? 'reply' : 'replies'}</> : null}</span>
+            </span>
+        </button>
+    );
+}
 
 export function DesignCommentsList(props: { threads: readonly DesignCommentThread[]; onOpen: (threadId: string) => void }) {
     const demand = useContext(DesignDiscussionDemand);
-    const open = props.threads.filter((thread) => !thread.resolved);
-    if (!open.length && !demand?.loadMore) return <div className="dce-empty">No comments yet. Press C and click a layer to leave one.</div>;
+    const openLinkReview = demand?.openLinkReview;
+    useEffect(() => { openLinkReview?.(); }, [openLinkReview]);
+    const open = props.threads.filter((thread) => !thread.resolved && !thread.earlier);
+    const earlier = props.threads.filter((thread) => !thread.resolved && thread.earlier);
+    if (!open.length && !earlier.length && !demand?.loadMore) return <div className="dce-empty">No comments yet. Press C and click a layer to leave one.</div>;
+    let pinned = 0;
     return (
         <div className="dce-cms" role="list">
-            {open.map((thread, index) => {
-                const first = thread.messages[0];
-                if (!first) return null;
-                return (
-                    <button key={thread.id} type="button" role="listitem" className="dce-cm" onClick={() => props.onOpen(thread.id)}>
-                        <span className="n">{index + 1}</span>
-                        <span className="x">
-                            <span className="h"><span className="dce-av sm" style={{ background: first.author.color }}>{first.author.initials}</span><b>{first.author.name}</b><span className="tm">{first.at}</span></span>
-                            <span className="p">{first.text}</span>
-                            <span className="f">{thread.where}{thread.messages.length > 1 ? <><i>·</i>{thread.messages.length - 1} {thread.messages.length === 2 ? 'reply' : 'replies'}</> : null}</span>
-                        </span>
-                    </button>
-                );
-            })}
+            {open.map((thread) => <DesignCommentRow key={thread.id} thread={thread} index={thread.unpinned ? null : ++pinned} onOpen={props.onOpen} />)}
             {demand?.loadMore ? <button type="button" className="dce-btn ghost" onClick={demand.loadMore}>Load more comments</button> : null}
+            {earlier.length ? <div className="dce-cmh" role="presentation">On an earlier version</div> : null}
+            {earlier.map((thread) => <DesignCommentRow key={thread.id} thread={thread} index={null} onOpen={props.onOpen} />)}
         </div>
     );
 }
@@ -134,6 +158,8 @@ export function DesignCommentPopover(props: {
     onAskAgent: (text: string) => void;
     /** Resolve the thread; offered only for an existing thread when the host can close it. */
     onResolve?: () => void;
+    /** Hide, show or delete one preview-link comment; offered on link threads the owner moderates. */
+    onModerate?: (messageId: string, change: DesignCommentModeration) => void;
     onClose: () => void;
 }) {
     const openThread = useContext(DesignDiscussionDemand)?.openThread;
@@ -159,12 +185,19 @@ export function DesignCommentPopover(props: {
             </div>
             <div className="msgs">
                 {props.thread?.messages.map((message) => (
-                    <div key={message.id} className="msg">
+                    <div key={message.id} className={`msg${message.hidden ? ' hid' : ''}`}>
                         <span className={`dce-av sm${message.author.agent ? ' agent' : ''}`} style={message.author.agent ? undefined : { background: message.author.color }}>
                             {message.author.agent ? <DesignIcon name="sparkle" size={11} /> : message.author.initials}
                         </span>
                         <div className="body">
-                            <div className="who"><b>{message.author.name}</b>{message.author.relation ? <span className="rel">{message.author.relation}</span> : null}<span className="tm">{message.at}</span></div>
+                            <div className="who"><b>{message.author.name}</b>{message.author.relation ? <span className="rel">{message.author.relation}</span> : null}
+                                {message.hidden ? <span className="rel">Hidden from guests</span> : null}<span className="tm">{message.at}</span>
+                                {props.onModerate && message.hidden !== undefined ? <span className="mod">
+                                    <button type="button" className="dce-ib" aria-label={message.hidden ? 'Show to guests' : 'Hide from guests'} title={message.hidden ? 'Show to guests' : 'Hide from guests'}
+                                        aria-pressed={message.hidden} onClick={() => props.onModerate?.(message.id, message.hidden ? 'show' : 'hide')}><DesignIcon name="eye" size={13} /></button>
+                                    <button type="button" className="dce-ib" aria-label="Delete comment" title="Delete comment" onClick={() => props.onModerate?.(message.id, 'delete')}><DesignIcon name="trash" size={13} /></button>
+                                </span> : null}</div>
+                            {message.email ? <div className="em">{message.email}</div> : null}
                             <p>{message.parts ? message.parts.map((part, index) => (
                                 <span key={index}>{part.text}{part.expression?.kind === 'linked_gif' ? ' · GIF unavailable' : ''}</span>
                             )) : message.text}</p>
@@ -339,6 +372,15 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-cm .p{margin-top:4px;font-size:var(--dce-body-size);line-height:var(--dce-body-line)}
 .dce-cm .f{margin-top:4px;font-size:var(--dce-meta-size);color:var(--dce-text3)}
 .dce-cm .f i{font-style:normal;margin:0 4px}
+.dce-cm .h .rel,.dce-thread .who .rel{font-size:var(--dce-micro-size);color:var(--dce-text2);padding:0 6px;border-radius:4px;background:var(--dce-field);white-space:nowrap}
+.dce-cm .n.dot{background:none;box-shadow:inset 0 0 0 1px var(--dce-border)}
+.dce-cm.hid .p,.dce-thread .msg.hid p{color:var(--dce-text3)}
+.dce-cmh{padding:14px 8px 6px;font-size:var(--dce-meta-size);color:var(--dce-text3)}
+.dce-thread .who .mod{display:inline-flex;gap:2px;opacity:0}
+.dce-thread .msg:hover .mod,.dce-thread .msg:focus-within .mod{opacity:1}
+.dce-touch .dce-thread .who .mod{opacity:1}
+.dce-thread .who .mod .dce-ib{width:24px;height:24px}
+.dce-thread .em{font-size:var(--dce-meta-size);color:var(--dce-text3)}
 .dce-pin{position:absolute;padding:3px;border-radius:14px 14px 14px 3px;background:var(--dce-base);box-shadow:0 0 0 1px color-mix(in srgb,var(--dce-text) 12%,transparent),0 3px 10px rgba(0,0,0,.16);display:grid;pointer-events:auto;cursor:pointer;transform:translate(-30%,-80%)}
 .dce-pin span{width:20px;height:20px;border-radius:10px;display:grid;place-items:center;font-size:8px;font-weight:var(--dce-semi);color:#fff}
 .dce-pin.on{box-shadow:0 0 0 2px var(--dce-sel),0 3px 10px rgba(0,0,0,.16)}
@@ -354,7 +396,6 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-thread .msg{display:flex;gap:10px}
 .dce-thread .who{display:flex;align-items:center;gap:6px}
 .dce-thread .who b{font-size:var(--dce-label-size);font-weight:var(--dce-semi)}
-.dce-thread .who .rel{font-size:var(--dce-micro-size);color:var(--dce-text2);padding:0 6px;border-radius:4px;background:var(--dce-field)}
 .dce-thread .who .tm{margin-left:auto;font-size:var(--dce-meta-size);color:var(--dce-text3);font-variant-numeric:tabular-nums}
 .dce-thread .body{flex:1;min-width:0}
 .dce-thread p{margin:2px 0 0;font-size:var(--dce-label-size);line-height:var(--dce-label-line)}

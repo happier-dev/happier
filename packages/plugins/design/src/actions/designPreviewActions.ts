@@ -11,7 +11,7 @@ import { designWorkWithEffectiveViewports } from '../ui/editor/designWorkProject
 import { DESIGN_COLLECTION_MIGRATIONS, DESIGN_COLLECTION_MIGRATIONS_ARTIFACT_ID } from '../collectionMigrations.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import {
-    createDesignSnapshotArtifact, defineDesignAccountAction, designArtifactRef, designArtifactRevision,
+    completed, createDesignSnapshotArtifact, defineDesignAccountAction, designArtifactRef, designArtifactRevision,
     designRepoSaveBasis, designRepoWorkRef, type DesignWorkRefV1,
     openDesignArtifact, openWork, readMutation, readWorkBreakpoints, saveDesignPackageContent, saveDesignSnapshotContent,
 } from './designActions.js';
@@ -40,7 +40,34 @@ function sameSource(left: DesignWorkRefV1, right: DesignWorkRefV1): boolean {
         : left.serverId === right.serverId && left.artifactId === right.artifactId;
 }
 
+const previewPage = z.object({
+    items: z.array(z.object({ artifactId: z.string().min(1), updatedAt: z.number() })),
+    nextCursor: z.string().min(1).optional(),
+});
+
 export const designPreviewActions = {
+    /** The frozen previews published from one Work, newest first: the association lives only in `preview-sources`. */
+    [ids.previewList]: defineDesignAccountAction(ids.previewList, 'List Design previews', z.strictObject({ ref: designArtifactRef }), false,
+        async ({ ref }, context) => {
+            if (ref.serverId !== context.accountScope?.serverId) unavailableSource();
+            const { signal } = context;
+            const sources = requireAccountStorage(context, {
+                code: 'design_preview_source_unavailable', message: 'Preview sources need Account storage.',
+            }).collection(designPreviewSources);
+            const previews: { artifactId: string; updatedAt: number }[] = [];
+            let cursor: string | undefined;
+            do {
+                const page = previewPage.parse(completed(await context.services.actions.execute('artifact.list', {
+                    kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, ...(cursor ? { cursor } : {}),
+                }, { signal })));
+                for (const item of page.items) {
+                    const association = await sources.get(item.artifactId, { signal });
+                    if (association?.value.workArtifactId === ref.artifactId) previews.push(item);
+                }
+                cursor = page.nextCursor;
+            } while (cursor);
+            return { previews: previews.sort((left, right) => right.updatedAt - left.updatedAt).map(({ artifactId }) => ({ artifactId })) };
+        }),
     [ids.previewPublish]: {
         ...defineDesignAccountAction(ids.previewPublish, 'Publish Design preview', publishInput, true, async (input, context) => {
             const { existingPreviewRef } = input;

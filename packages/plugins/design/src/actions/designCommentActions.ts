@@ -92,6 +92,83 @@ export function projectDesignDiscussionRead(
     };
 }
 
+/** One owner-opened guest review comment on a preview link (`artifact.public_link.comments.list`); content null = unreadable. */
+export type DesignLinkReviewComment = Readonly<{
+    id: string;
+    replyTo?: string;
+    createdAt: number;
+    hidden: boolean;
+    author: 'guest' | 'owner';
+    email?: string;
+    content: Readonly<{
+        parts: readonly Readonly<{ t: string; text?: string }>[];
+        publicReview?: Readonly<{ name: string; pin?: Readonly<{ frameId: string; nodeId: string }> }>;
+    }> | null;
+}>;
+export type DesignLinkReviewLink = Readonly<{ artifactId: string; shareId: string }>;
+/** The reply target a link thread carries; the editor routes a reply on it to `artifact.public_link.comments.reply`. */
+export type DesignLinkReviewParent = DesignLinkReviewLink & Readonly<{ kind: 'link-review'; commentId: string }>;
+
+export function isDesignLinkReviewParent(value: unknown): value is DesignLinkReviewParent {
+    return typeof value === 'object' && value !== null && (value as { kind?: unknown }).kind === 'link-review';
+}
+
+const GUEST_RELATION = 'Guest (unverified)';
+
+/**
+ * Thread a preview link's guest comments onto the current Work. A pin resolves only while its frame still has the layer;
+ * otherwise the thread is kept, unpinned, as an earlier-version thread. Content the host could not open stays as one
+ * line instead of failing the list.
+ */
+export function projectDesignLinkReview(
+    comments: readonly DesignLinkReviewComment[],
+    link: DesignLinkReviewLink,
+    work: DesignWorkV1,
+): DesignCommentThread[] {
+    const byId = new Map(comments.map(comment => [comment.id, comment]));
+    const rootOf = (comment: DesignLinkReviewComment) => {
+        let current = comment;
+        for (const seen = new Set<string>(); current.replyTo && byId.has(current.replyTo) && !seen.has(current.id);) {
+            seen.add(current.id);
+            current = byId.get(current.replyTo)!;
+        }
+        return current;
+    };
+    const threads = new Map<string, DesignLinkReviewComment[]>();
+    for (const comment of [...comments].sort((left, right) => left.createdAt - right.createdAt)) {
+        const root = rootOf(comment);
+        threads.set(root.id, [...threads.get(root.id) ?? [], comment]);
+    }
+    return [...threads.entries()].map(([rootId, messages]) => {
+        const pin = messages[0]!.content?.publicReview?.pin;
+        const frame = pin && Object.hasOwn(work.frames, pin.frameId) ? work.frames[pin.frameId] : undefined;
+        const pinned = Boolean(pin && frame && Object.hasOwn(frame.layerTree.nodes, pin.nodeId));
+        const frameTitle = pin ? work.nodes[pin.frameId]?.title ?? 'Frame' : '';
+        return {
+            id: `link:${link.shareId}:${rootId}`,
+            frameId: pin?.frameId ?? '',
+            nodeId: pin?.nodeId ?? '',
+            where: pinned && frame ? `${frameTitle} › ${designLayerName(frame, pin!.nodeId)}` : frameTitle,
+            resolved: false,
+            source: 'link' as const,
+            ...(pinned ? {} : { unpinned: true, ...(pin ? { earlier: true } : {}) }),
+            parent: { kind: 'link-review', ...link, commentId: rootId } satisfies DesignLinkReviewParent,
+            messages: messages.map(message => {
+                const owner = message.author === 'owner';
+                const name = message.content?.publicReview?.name ?? (owner ? 'You' : 'Guest');
+                const text = message.content?.parts.flatMap(part => part.t === 'text' && part.text ? [part.text] : []).join('')
+                    || (owner ? 'Unreadable reply' : 'Unreadable guest comment');
+                return {
+                    id: message.id, text, hidden: message.hidden, ...(message.email ? { email: message.email } : {}),
+                    author: { name, initials: name.split(/\s+/u).slice(0, 2).map(word => word[0]).join('').toUpperCase(),
+                        color: 'var(--dce-accent)', agent: false, relation: owner ? 'Owner' : GUEST_RELATION },
+                    at: new Date(message.createdAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }),
+                };
+            }),
+        };
+    });
+}
+
 function currentHome(context: PluginAccountActionContext): string {
     const serverId = context.accountScope?.serverId;
     if (!serverId) throw new PluginError({ code: 'server_target_mismatch', message: 'Select a Home for Design comments.' });

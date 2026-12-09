@@ -119,6 +119,7 @@ import {
   DesignPresenceStack,
   DesignProposalBanner,
   DesignProposalReview,
+  type DesignCommentModeration,
   type DesignCommentThread,
   type DesignPresenceViewer,
   type DesignProposalReviewItem,
@@ -235,6 +236,8 @@ export type DesignCanvasEditorProps = Readonly<{
   onCreatePage?: () => void | Promise<string | undefined>;
   /** Resolve a comment thread (its Discussion closes). */
   onResolveThread?: (threadId: string) => void;
+  /** Hide, show or delete one guest comment on the Work's preview link. */
+  onModerateComment?: (thread: DesignCommentThread, messageId: string, change: DesignCommentModeration) => void;
   onBack?: () => void;
   /** People in the room, from the pushed presence snapshot (`watchPresence`); never polled. */
   presence?: readonly DesignPresenceViewer[];
@@ -1311,13 +1314,16 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       // Anchored beside its pin, kept inside the canvas; on a phone it is the bottom sheet's body.
       placement={chrome === 'touch' ? 'sheet' : 'anchored'}
       style={chrome === 'touch' ? {} : thread.x < 0 ? { right: 16, top: 16 } : { left: `max(8px, min(${thread.x + 12}px, calc(100% - 388px)))`, top: `max(8px, min(${thread.y}px, calc(100% - 440px)))` }}
-      canAskAgent={Boolean(props.onAskAgent && (openedThread || (chrome === 'touch' && thread.threadId === null)))}
+      // A preview-link thread is the guests' conversation; it is moderated, not handed to an agent or resolved.
+      canAskAgent={Boolean(props.onAskAgent && openedThread?.source !== 'link' && (openedThread || (chrome === 'touch' && thread.threadId === null)))}
       onReply={(text) => props.onComment?.({ frameId: thread.frameId, nodeId: thread.nodeId }, text, openedThread?.parent ?? null)}
       onAskAgent={async (text) => {
         const threadId = await props.onAskAgent?.({ frameId: thread.frameId, nodeId: thread.nodeId }, text, openedThread?.parent ?? null);
         if (threadId) setThread(current => current === thread ? { ...current, threadId } : current);
       }}
-      {...(props.onResolveThread && openedThread ? { onResolve: () => { props.onResolveThread?.(openedThread.id); setThread(null); } } : {})}
+      {...(props.onResolveThread && openedThread && openedThread.source !== 'link' ? { onResolve: () => { props.onResolveThread?.(openedThread.id); setThread(null); } } : {})}
+      {...(props.onModerateComment && openedThread?.source === 'link'
+        ? { onModerate: (messageId: string, change: DesignCommentModeration) => props.onModerateComment?.(openedThread, messageId, change) } : {})}
       onClose={() => setThread(null)}
     />
   ) : null;
@@ -2314,7 +2320,7 @@ function Canvas(props: CanvasProps) {
     function syncOverlays() {
       if (comments !== latest.current.comments) {
         comments = latest.current.comments;
-        pins = comments.filter(comment => !comment.resolved).map(comment => {
+        pins = comments.filter(comment => !comment.resolved && !comment.unpinned).map(comment => {
           const button = document.createElement('button');
           button.type = 'button';
           button.className = 'dce-pin';

@@ -555,6 +555,31 @@ export async function executeDiscussionActionInAccountContext(account: LazyActio
         } })(args);
 }
 
+/**
+ * One Discussion's content codec opened with this Account's own key, for an owner-side producer that writes into a
+ * Discussion it does not post through (a public link's review replies). Null when this device cannot open the key.
+ */
+export async function openDiscussionContentInAccountContext(account: LazyActionAccountContext, discussionId: string, signal?: AbortSignal) {
+    account.assertCurrent();
+    const key = await readMutationKey({ scope: { serverId: account.serverId, accountId: account.accountId },
+        serverIdentityId: account.serverIdentityId, request: (path, init) => account.request(path, init, { retry: 'none' }),
+        encryption: null, availability: 'available', assertCurrent: () => account.assertCurrent(),
+        resolveEncryption: async () => (await account.resolveAccountEncryption(signal)).encryption }, discussionId, signal);
+    account.assertCurrent();
+    if (!key) return null;
+    const context = resourceStoredContentContext(key);
+    return {
+        open: async (content: DiscussionMessageV1['content']) => {
+            const opened = await openSessionStoredContent(context, content);
+            return opened.status === 'ready' ? opened.value : null;
+        },
+        seal: async (value: unknown) => {
+            const sealed = await sealSessionStoredContent(context, StrictJsonValueSchema.parse(value));
+            return sealed.status === 'ready' ? sealed.content : null;
+        },
+    };
+}
+
 export type DiscussionClientOutcome<T> =
     | Readonly<{ kind: 'succeeded'; value: T }>
     | Readonly<{ kind: 'approval_request_created'; artifactId: string; actionId: string }>

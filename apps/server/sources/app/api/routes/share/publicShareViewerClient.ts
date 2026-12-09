@@ -7,7 +7,10 @@ import {
     ArtifactBlobReferenceV1Schema, artifactHtmlBundleFromBodyV1, isArtifactHtmlHeaderV1,
     readSessionDataKeyBundleV0, openAesGcmPayloadWebCrypto, type ArtifactHtmlBundleV1,
     WidgetDefinitionV1StoredSchema, getWidgetSharedInputIssuesV1, isWidgetDefinitionPubliclyRenderableV1, readWidgetDefinitionNetworkOverrideV1, type WidgetDefinitionV1,
+    type PublicShareReviewOpenV1,
 } from "@happier-dev/protocol/sharing/public-viewer";
+import { createPublicShareReviewClient, PUBLIC_SHARE_GUEST_SECRET_HEADER } from './publicShareReviewClient';
+import { mountPublicShareReviewPanel } from './publicShareReviewPanel';
 import { renderArtifactHtmlViewer } from './artifactHtmlViewer';
 import { StoredContentPublicShareVisualReadResponseV1Schema } from '@happier-dev/protocol/sharing/public-viewer';
 import { isSessionSurfaceItemIdentityCorrespondingV1, SessionSurfaceItemV1StoredSchema, type SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board/item';
@@ -31,8 +34,11 @@ export type PublicSessionOpenedMessage = Readonly<{
 }>;
 
 export type PublicShareViewerResult =
-    | { status: "ready"; title: string; text: string; networkOff?: boolean; messages?: readonly PublicSessionOpenedMessage[]; html?: ArtifactHtmlBundleV1; widgetDefinition?: WidgetDefinitionV1; binary?: { bytes: Uint8Array; mime: string }; artifact?: { kind: string; header: ArtifactReadOnlyViewerInputV1['header']; body: ArtifactReadOnlyViewerInputV1['body'] }; encrypted?: boolean; nextBeforeSeq: number | null; messagesAccessToken: string | null }
+    | { status: "ready"; title: string; text: string; networkOff?: boolean; messages?: readonly PublicSessionOpenedMessage[]; html?: ArtifactHtmlBundleV1; widgetDefinition?: WidgetDefinitionV1; binary?: { bytes: Uint8Array; mime: string }; artifact?: { kind: string; header: ArtifactReadOnlyViewerInputV1['header']; body: ArtifactReadOnlyViewerInputV1['body'] }; encrypted?: boolean; review?: PublicShareViewerReview; nextBeforeSeq: number | null; messagesAccessToken: string | null }
     | { status: "invalid_link" | "unavailable" | "invalid_content" | "consent_required" | "network_error" | "metadata_privacy_upgrade_required" };
+
+/** What an admitted Artifact link says about guest comments, with what this visit needs to take part. */
+export type PublicShareViewerReview = Readonly<{ open: PublicShareReviewOpenV1; lookupId: string; fragmentSecret: string; guestSecret: string; consent: boolean }>;
 
 interface ViewerInput {
     location: Pick<Location, "pathname" | "hash" | "origin">;
@@ -40,6 +46,8 @@ interface ViewerInput {
     consent?: boolean;
     beforeSeq?: number;
     messagesAccessToken?: string | null;
+    /** This device's guest secret for a link (see `readPublicShareGuestSecret`); sent on the content read too. */
+    guestSecret?: (lookupId: string) => string;
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -63,11 +71,16 @@ export async function loadPublicShareViewerContent(input: ViewerInput): Promise<
     const url = new URL(`/v1/public-shares/${encodeURIComponent(lookupId)}/content`, input.location.origin);
     if (input.consent) url.searchParams.set("consent", "true");
     if (input.beforeSeq !== undefined) url.searchParams.set("beforeSeq", String(input.beforeSeq));
+    const guestSecret = input.guestSecret?.(lookupId);
+    const headers: Record<string, string> = {
+        ...(input.messagesAccessToken ? { "x-public-share-messages-access-token": input.messagesAccessToken } : {}),
+        ...(guestSecret ? { [PUBLIC_SHARE_GUEST_SECRET_HEADER]: guestSecret } : {}),
+    };
     let response: Response;
     try {
         response = await input.fetch(url.toString(), {
             credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", cache: "no-store",
-            ...(input.messagesAccessToken ? { headers: { "x-public-share-messages-access-token": input.messagesAccessToken } } : {}),
+            ...(Object.keys(headers).length > 0 ? { headers } : {}),
         });
     } catch { return { status: "network_error" }; }
     if (response.status === 503) return { status: "network_error" };
@@ -132,6 +145,8 @@ export async function loadPublicShareViewerContent(input: ViewerInput): Promise<
             const text = typeof body.body === 'string' ? body.body : '';
             return { status: "ready", title: typeof header.title === "string" ? header.title : "Shared Artifact", networkOff: share.networkOff,
                 encrypted: share.encryptionMode === 'e2ee',
+                ...(share.review && guestSecret ? { review: { open: share.review, lookupId, fragmentSecret: secret, guestSecret,
+                    consent: input.consent === true } } : {}),
                 text, ...(html ? { html } : {}), ...(binary ? { binary } : {}),
                 ...(typeof header.kind === 'string' && !html ? { artifact: { kind: header.kind, header,
                     body: binary ? { kind: 'binary', ...binary } : typeof body.body === 'string' ? { kind: 'text', text } : null } } : {}),
@@ -427,6 +442,59 @@ function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessi
 export interface PublicShareViewerRenderOptions {
     delivery?: 'main-origin' | 'isolated-origin';
     loadArtifactViewer?: (kind: string) => Promise<ArtifactReadOnlyViewerV1> | undefined;
+    /** The browser services guest comments use; absent, a link's comments are not offered. */
+    review?: Readonly<{ fetch: typeof fetch; origin: string; storage: Pick<Storage, 'getItem' | 'setItem'> | null;
+        randomBytes: (length: number) => Uint8Array }>;
+}
+
+function renderPublicShareHeader(document: Document, title: HTMLElement, encrypted: boolean): HTMLElement {
+    // One calm header: product, title, and an encryption line only when this link really is end-to-end encrypted.
+    const head = document.createElement('header');
+    head.setAttribute('data-public-share-head', '');
+    const brand = document.createElement('span');
+    brand.setAttribute('data-public-share-brand', '');
+    brand.textContent = 'Happier';
+    head.append(brand, title);
+    if (encrypted) {
+        const encryption = document.createElement('span');
+        encryption.setAttribute('data-public-share-encryption', '');
+        encryption.textContent = 'End-to-end encrypted';
+        head.append(encryption);
+    }
+    return head;
+}
+
+function mountReviewPanel(
+    root: HTMLElement,
+    title: HTMLElement,
+    surface: HTMLElement,
+    encrypted: boolean,
+    reviewed: PublicShareViewerReview,
+    reviewOptions: NonNullable<PublicShareViewerRenderOptions['review']>,
+    controller: AbortController,
+): ArtifactReadOnlyViewerInputV1['review'] {
+    const document = root.ownerDocument;
+    const head = renderPublicShareHeader(document, title, encrypted);
+    const layout = document.createElement('div');
+    layout.setAttribute('data-public-share-review', '');
+    const panel = document.createElement('aside');
+    layout.append(surface, panel);
+    root.replaceChildren(head, layout);
+    return mountPublicShareReviewPanel(panel, {
+        client: createPublicShareReviewClient({
+            ...reviewOptions,
+            lookupId: reviewed.lookupId,
+            guestSecret: reviewed.guestSecret,
+            fragmentSecret: reviewed.fragmentSecret,
+            consent: reviewed.consent,
+            encrypted,
+            review: reviewed.open,
+        }),
+        review: reviewed.open,
+        encrypted,
+        storage: reviewOptions.storage,
+        signal: controller.signal,
+    });
 }
 
 export function renderPublicShareViewer(root: HTMLElement, result: PublicShareViewerResult, action?: () => void, options: PublicShareViewerRenderOptions = {}): void {
@@ -450,7 +518,24 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
             }).catch(() => { if (presentation.active) surface.textContent = 'This visual could not be displayed.'; });
             return;
         }
+        // Guest comments sit beside any Artifact surface (a sheet under it on phones) while the owner keeps them on.
+        const reviewed = result.review && result.review.open.commentMode !== 'off' && options.review ? result.review : null;
+        const mountReviewedSurface = (surface: HTMLElement) => {
+            const controller = new AbortController();
+            const presentation: { controller: AbortController; dispose?: () => void } = { controller };
+            artifactPresentations.set(root, presentation);
+            const review = mountReviewPanel(root, title, surface, result.encrypted === true, reviewed!, options.review!, controller);
+            return { controller, presentation, review };
+        };
         if (result.html) {
+            if (reviewed && options.review) {
+                const surface = document.createElement('div');
+                surface.setAttribute('data-artifact-viewer', '');
+                try { renderArtifactHtmlViewer(surface, result.html, result.title, { networkOff: result.networkOff }); }
+                catch { renderPublicShareViewer(root, { status: 'invalid_content' }); return; }
+                mountReviewedSurface(surface);
+                return;
+            }
             try { renderArtifactHtmlViewer(root, result.html, result.title, { networkOff: result.networkOff }); }
             catch { renderPublicShareViewer(root, { status: 'invalid_content' }); }
             return;
@@ -459,34 +544,27 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
             const { kind, header, body } = result.artifact;
             const viewer = options.loadArtifactViewer?.(kind);
             if (viewer) {
-                // A per-kind viewer fills the page under one calm header: product, title, and an
-                // encryption line only when this link really is end-to-end encrypted.
-                const head = document.createElement('header');
-                head.setAttribute('data-public-share-head', '');
-                const brand = document.createElement('span');
-                brand.setAttribute('data-public-share-brand', '');
-                brand.textContent = 'Happier';
-                head.append(brand, title);
-                if (result.encrypted) {
-                    const encryption = document.createElement('span');
-                    encryption.setAttribute('data-public-share-encryption', '');
-                    encryption.textContent = 'End-to-end encrypted';
-                    head.append(encryption);
-                }
                 const surface = document.createElement('div');
                 surface.setAttribute('data-artifact-viewer', '');
                 surface.textContent = 'Opening preview…';
-                root.replaceChildren(head, surface);
-                const controller = new AbortController();
-                const presentation: { controller: AbortController; dispose?: () => void } = { controller };
-                artifactPresentations.set(root, presentation);
+                let controller: AbortController;
+                let presentation: { controller: AbortController; dispose?: () => void };
+                let review: ArtifactReadOnlyViewerInputV1['review'];
+                if (reviewed && options.review) {
+                    ({ controller, presentation, review } = mountReviewedSurface(surface));
+                } else {
+                    controller = new AbortController();
+                    presentation = { controller };
+                    artifactPresentations.set(root, presentation);
+                    root.replaceChildren(renderPublicShareHeader(document, title, result.encrypted === true), surface);
+                }
                 const fallback = () => {
-                    if (!controller.signal.aborted) renderPublicShareViewer(root, result, action, { delivery: options.delivery });
+                    if (!controller.signal.aborted) renderPublicShareViewer(root, result, action, { delivery: options.delivery, review: options.review });
                 };
                 void viewer.then(module => {
                     if (controller.signal.aborted) return;
                     const dispose = module.mount(surface, { title: result.title, header, body,
-                        networkOff: result.networkOff ?? false, signal: controller.signal });
+                        networkOff: result.networkOff ?? false, signal: controller.signal, ...(review ? { review } : {}) });
                     if (dispose) presentation.dispose = dispose;
                     else fallback();
                 }).catch(fallback);
@@ -505,12 +583,13 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
             download.href = url;
             download.download = result.title;
             download.textContent = 'Download file';
+            let bodyNodes: HTMLElement[];
             if (image) {
                 const preview = document.createElement('img');
                 preview.src = url;
                 preview.alt = result.title;
                 preview.style.cssText = 'max-width:100%;height:auto';
-                root.replaceChildren(title, preview, download);
+                bodyNodes = [preview, download];
             } else if (pdf) {
                 const preview = document.createElement('object');
                 preview.type = 'application/pdf';
@@ -518,15 +597,36 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
                 preview.setAttribute('aria-label', result.title);
                 preview.style.cssText = 'width:100%;height:80vh';
                 preview.textContent = 'Download this PDF to open it if your browser cannot preview it.';
-                root.replaceChildren(title, preview, download);
+                bodyNodes = [preview, download];
             } else {
                 const notice = document.createElement('p');
                 notice.textContent = 'Download this file to open it.';
-                root.replaceChildren(title, notice, download);
+                bodyNodes = [notice, download];
+            }
+            if (reviewed && options.review) {
+                const surface = document.createElement('div');
+                surface.setAttribute('data-artifact-viewer', '');
+                const reading = document.createElement('div');
+                reading.setAttribute('data-public-share-reading', '');
+                reading.append(...bodyNodes);
+                surface.append(reading);
+                mountReviewedSurface(surface);
+            } else {
+                root.replaceChildren(title, ...bodyNodes);
             }
             return;
         }
         content.textContent = result.text || "This shared content is empty.";
+        if (reviewed && options.review) {
+            const surface = document.createElement('div');
+            surface.setAttribute('data-artifact-viewer', '');
+            const reading = document.createElement('div');
+            reading.setAttribute('data-public-share-reading', '');
+            reading.append(content);
+            surface.append(reading);
+            mountReviewedSurface(surface);
+            return;
+        }
     } else {
         title.textContent = "Shared content";
         const copy = {

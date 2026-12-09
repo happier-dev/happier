@@ -17539,7 +17539,7 @@ const Domain_shareSheetTranslations = (() => {
 type ShareSheetTranslations = Shared_shareSheetTranslations.ShareSheetTranslations;
 
 const shareSheetTranslations = { ja: {
-        publicLink: { workflowDescription: "リンクを持つ人は、アカウントなしでこのワークフローを閲覧できます。", workflowGrants: "閲覧専用のワークフロー。", description: "リンクを持つ人は、アカウントなしでこの文書を閲覧できます。", grants: "閲覧専用の文書。", linkLabel: "このドキュメントへのリンク", gone: "このリンクはすでにオフにされたか、置き換えられています。", audit: "アクセス履歴", auditEmpty: "アクセスはまだ記録されていません。", ownerUpdateRequired: "所有者がこのリンクを更新しています", ownerUpdateRequiredDescription: "所有者にHappierを開くよう依頼してから、このリンクをもう一度お試しください。" },
+        publicLink: { comments: { title: "コメント", off: "オフ", viewOnly: "閲覧のみ", open: "オープン", offDescription: "ゲストにはコンテンツのみが表示されます。コメントはあなたの手元に残ります。", viewOnlyDescription: "ゲストはあなたが表示するコメントを読めます。投稿はできません。", openDescription: "ゲストはアカウントなしで、名前を付けてコメントできます。", guestsSee: "ゲストに表示", ownAndReplies: "自分の分 + 返信", everyone: "全員の分", ownAndRepliesDescription: "各ゲストには自分のコメントとあなたの返信が表示されます。", everyoneDescription: "各ゲストには表示中のすべてのコメントが表示されます。", newLinkNeeded: "このリンクはゲストコメント導入前に作成されました。有効にするには新しいリンクを作成してください。", changeFailed: "コメント設定を変更できませんでした" }, workflowDescription: "リンクを持つ人は、アカウントなしでこのワークフローを閲覧できます。", workflowGrants: "閲覧専用のワークフロー。", description: "リンクを持つ人は、アカウントなしでこの文書を閲覧できます。", grants: "閲覧専用の文書。", linkLabel: "このドキュメントへのリンク", gone: "このリンクはすでにオフにされたか、置き換えられています。", audit: "アクセス履歴", auditEmpty: "アクセスはまだ記録されていません。", ownerUpdateRequired: "所有者がこのリンクを更新しています", ownerUpdateRequiredDescription: "所有者にHappierを開くよう依頼してから、このリンクをもう一度お試しください。" },
         suggestions: ({ kind }: Readonly<{ kind: string }>) => `候補: ${kind}`,
         profileAgentsMore: ({ count }: Readonly<{ count: number }>) => `ほか${count}件`,
         whoHasAccess: 'アクセスできるユーザー',

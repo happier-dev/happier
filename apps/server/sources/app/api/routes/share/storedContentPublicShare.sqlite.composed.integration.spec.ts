@@ -174,7 +174,10 @@ describe("stored-content public share owner (real SQLite)", () => {
             expect(page.body).not.toContain('sourceWorkRef');
             expect(page.body).not.toContain('guestSecretHash');
             const ownerPage = await app.inject({ method: 'GET', url: `${settings}/review-comments?artifactId=${artifactId}`, headers: ownerHeaders });
-            expect(ownerPage.json().comments).toEqual(expect.arrayContaining([expect.objectContaining({ id: comment.id, email: { t: 'plain', v: 'ada@example.test' } })]));
+            expect(ownerPage.json().comments).toEqual([
+                expect.objectContaining({ id: ownerReply.json().comment.id, author: 'owner' }),
+                expect.objectContaining({ id: comment.id, author: 'guest', email: { t: 'plain', v: 'ada@example.test' } }),
+            ]);
             const attention = await readDiscussionAttention({ actorAccountId: owner.id, discussionId: ownerPage.json().discussionId,
                 authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user' }) });
             expect(attention).toMatchObject({ ok: true, value: { discussions: [{

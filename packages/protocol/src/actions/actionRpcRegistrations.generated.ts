@@ -103,6 +103,7 @@ export function listActionSpecRpcRegistrations(): readonly ActionSpecRpcRegistra
     ["storage.inventory.read",{"rpcMethod":"storage.inventory.read","mcpToolName":"storage_inventory_read","voiceClientToolName":"storage_inventory_read"}],
     ["artifact.public_link.create",{"rpcMethod":"artifact.public_link.create","mcpToolName":"artifact_public_link_create","voiceClientToolName":"artifact_public_link_create"}],
     ["artifact.public_link.update",{"rpcMethod":"artifact.public_link.update","mcpToolName":"artifact_public_link_update","voiceClientToolName":"artifact_public_link_update"}],
+    ["artifact.public_link.comments.list",{"rpcMethod":"artifact.public_link.comments.list","mcpToolName":"artifact_public_link_comments_list","voiceClientToolName":"artifact_public_link_comments_list"}],
     ["artifact.public_link.comments.set_hidden",{"rpcMethod":"artifact.public_link.comments.set_hidden","mcpToolName":"artifact_public_link_comments_set_hidden","voiceClientToolName":"artifact_public_link_comments_set_hidden"}],
     ["artifact.public_link.comments.delete",{"rpcMethod":"artifact.public_link.comments.delete","mcpToolName":"artifact_public_link_comments_delete","voiceClientToolName":"artifact_public_link_comments_delete"}],
     ["artifact.public_link.comments.reply",{"rpcMethod":"artifact.public_link.comments.reply","mcpToolName":"artifact_public_link_comments_reply","voiceClientToolName":"artifact_public_link_comments_reply"}],

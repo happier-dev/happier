@@ -3,7 +3,7 @@ import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureErr
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { readArtifactPublicNetworkPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import type { ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
-import type { StoredContentPublicShareV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+import type { PublicShareCommentSettingsV1, StoredContentPublicShareV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { createActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
@@ -19,7 +19,7 @@ import { presentSessionAccessFailure } from '@/components/sessions/access/presen
 import { readArtifactPublicNetworkResource, type ArtifactPublicNetworkOpenedV1 } from './artifactPublicNetworkPreparation';
 import { hasSamePublicLinkNetworkPolicy } from '../PublicLinkNetworkConfirmation';
 
-type PublicLinkAction = 'artifact.public_link.create' | 'artifact.public_link.list' | 'artifact.public_link.revoke' | 'artifact.public_link.audit' | 'artifact.get' | 'artifact.update';
+type PublicLinkAction = 'artifact.public_link.create' | 'artifact.public_link.list' | 'artifact.public_link.update' | 'artifact.public_link.revoke' | 'artifact.public_link.audit' | 'artifact.get' | 'artifact.update';
 /** The owner's link was turned off or replaced elsewhere: asking about it again cannot succeed, the current list can. */
 function isPublicLinkGone(error: unknown): boolean {
     return parseActionExecuteFailure(error)?.errorCode === 'public_share_not_found';
@@ -171,6 +171,23 @@ export function useDocumentPublicLinkController(input: Readonly<{
         ArtifactActionOutputSchemasV1['artifact.public_link.revoke'].parse(value);
         apply(null);
     }, [apply, artifactId, audience, isCurrent, request]);
+    /** Guest comment settings change in place: the URL, fragment key and issued bearer stay this sheet's. */
+    const updateComments = React.useCallback(async (settings: PublicShareCommentSettingsV1) => {
+        const current = publication.current;
+        if (!current) return;
+        ++revision.current;
+        const value = await request('artifact.public_link.update', { artifactId, shareId: current.id, ...settings }).catch(async (error: unknown) => {
+            if (isPublicLinkGone(error)) {
+                setGone(true);
+                await refreshRef.current();
+            }
+            throw error;
+        });
+        if (value === null || !isCurrent()) return;
+        const result = ArtifactActionOutputSchemasV1['artifact.public_link.update'].parse(value);
+        publication.current = result.publicShare;
+        apply(result.publicShare);
+    }, [apply, artifactId, isCurrent, request]);
     const listAccessLog = React.useCallback(async () => {
         const current = publication.current;
         if (!current || !isCurrent()) throw new HappyError(t('errors.permissionDenied'), false);
@@ -199,6 +216,6 @@ export function useDocumentPublicLinkController(input: Readonly<{
         return { code: failure.errorCode, message: presentation.reason, retryable: !isPublicLinkGone(error), diagnosticDetail };
     }, []);
     return { ...state, publicationGone: gone && isCurrent(), issue: state.error ? presentFailure(state.failure) : null, presentFailure, networkPolicy, scopeKey, configurationScope: scope, shareUrl: canManage && issued.current?.shareId === state.publication?.id ? issued.current?.url ?? null : null,
-        readOnly: !canManage, pendingApproval: approval.approvalPending, reload, create, remove, listAccessLog,
+        readOnly: !canManage, pendingApproval: approval.approvalPending, reload, create, remove, updateComments, listAccessLog,
         openPendingApproval: () => { if (approval.approvalId) router.push(`/inbox/approvals/${encodeURIComponent(approval.approvalId)}?serverId=${encodeURIComponent(scope.serverId)}`); } };
 }

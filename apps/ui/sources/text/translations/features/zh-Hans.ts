@@ -17479,7 +17479,7 @@ const Domain_shareSheetTranslations = (() => {
 type ShareSheetTranslations = Shared_shareSheetTranslations.ShareSheetTranslations;
 
 const shareSheetTranslations = { 'zh-Hans': {
-        publicLink: { workflowDescription: "任何持有链接的人都可以阅读此工作流，无需账户。", workflowGrants: "只读工作流。", description: "任何持有链接的人都可以阅读此文档，无需账户。", grants: "只读文档。", linkLabel: "此文档的链接", gone: "此链接已被关闭或替换。", audit: "访问记录", auditEmpty: "尚无访问记录。", ownerUpdateRequired: "所有者正在更新此链接", ownerUpdateRequiredDescription: "请让所有者打开 Happier，然后重试此链接。" },
+        publicLink: { comments: { title: "评论", off: "关闭", viewOnly: "仅查看", open: "开放", offDescription: "访客只能看到内容。评论只留给你。", viewOnlyDescription: "访客可以阅读你显示的评论，但不能发表。", openDescription: "访客无需账户，以名字发表评论。", guestsSee: "访客可见", ownAndReplies: "自己的 + 回复", everyone: "所有人的", ownAndRepliesDescription: "每位访客看到自己的评论和你的回复。", everyoneDescription: "每位访客看到所有显示的评论。", newLinkNeeded: "此链接创建于访客评论推出之前。请创建新链接以开启评论。", changeFailed: "无法更改评论设置" }, workflowDescription: "任何持有链接的人都可以阅读此工作流，无需账户。", workflowGrants: "只读工作流。", description: "任何持有链接的人都可以阅读此文档，无需账户。", grants: "只读文档。", linkLabel: "此文档的链接", gone: "此链接已被关闭或替换。", audit: "访问记录", auditEmpty: "尚无访问记录。", ownerUpdateRequired: "所有者正在更新此链接", ownerUpdateRequiredDescription: "请让所有者打开 Happier，然后重试此链接。" },
         suggestions: ({ kind }: Readonly<{ kind: string }>) => `建议：${kind}`,
         profileAgentsMore: ({ count }: Readonly<{ count: number }>) => `另有 ${count} 个`,
         whoHasAccess: '谁有访问权限',

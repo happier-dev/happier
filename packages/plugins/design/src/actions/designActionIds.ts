@@ -20,7 +20,7 @@ export const DESIGN_ACTION_IDS = {
     mixApply: 'mix/apply', mixHandoff: 'mix/handoff',
     commentsList: 'comments/list', commentsReply: 'comments/reply', commentsAskAgent: 'comments/ask-agent',
     proposalsCreate: 'proposals/create', proposalsDecide: 'proposals/decide',
-    previewPublish: 'preview/publish',
+    previewPublish: 'preview/publish', previewList: 'preview/list',
     assetsImport: 'assets/import', assetsAdd: 'assets/add', assetsRemoveBackground: 'assets/remove-background', fontsAdd: 'fonts/add',
     exportCode: 'export/code', exportTokens: 'export/tokens', importFigma: 'import/figma',
     extract: 'sources/extract', systemList: 'system/list', blend: 'system/blend', attach: 'system/attach',

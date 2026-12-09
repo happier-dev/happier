@@ -278,6 +278,7 @@ export async function readOwnerReviewCommentsInTx(tx: Tx, share: NonNullable<Rev
                     viewerAccountId: share.createdByUserId,
                 }),
                 hidden: row.publicReviewHidden,
+                author: row.publicReviewGuestHash ? 'guest' as const : 'owner' as const,
                 ...(row.publicReviewEmail ? { email: PublicShareReviewEmailV1Schema.parse(row.publicReviewEmail) } : {}),
             };
         }),

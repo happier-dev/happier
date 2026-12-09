@@ -1801,6 +1801,22 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `shareId` (text, required): Share id
 - `commentId` (text, required): Comment id
 
+## `artifact.public_link.comments.list`
+
+**Read link comments** — Read, publish and manage ordinary Account Artifacts through their mode-aware store.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `rpc`, `agent`, `mcp`, `voice`, `api`.
+
+### Input guidance
+
+- `artifactId` (text, required): Artifact id
+- `shareId` (text, required): Share id
+- `beforeSeq` (integer): Before seq
+
 ## `artifact.public_link.comments.reply`
 
 **Reply to link comment** — Read, publish and manage ordinary Account Artifacts through their mode-aware store.
@@ -2180,19 +2196,20 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `billing.checkout.open`
 
-**Open checkout** — Open checkout for an offer on this device. Spends money, so agents ask first by default.
+**Open checkout** — Open checkout for an offer in a connected Happier app.
 
 - Safety: `safe`; side effect: `external`.
-- Approval: `none` result; `deferred` flow.
+- Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
 - `offerId` (text, required): Offer
 - `interval` (select, required): Interval
 - `amountMinor` (text): Amount (minor units)
+- `storeProductId` (text): Store product
 - `clientId` (text): Client id
 
 ## `billing.manage.open`
@@ -2203,7 +2220,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -2232,7 +2249,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -6139,6 +6156,20 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `sourceJson` (text, required): Source json
 - `deliveryIntent` (select): Delivery intent
 - `consent` (json, required): Consent
+
+## `dataViews.hosted.remove`
+
+**Remove hosted Data View** — Withdraw Cloud access and erase retained results while keeping the saved view.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `viewArtifactId` (text, required): Saved view
 
 ## `dataViews.hosted.result.read`
 
@@ -11887,6 +11918,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `command` (textarea, required): Command
 - `stdin` (json): JSON input
 - `env` (json): Environment
+- `successExitCodes` (json): Success exit codes
 
 ## `machines.daemon.stop`
 
@@ -16899,6 +16931,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `choice` (json): Execution placement
 - `expectedEffectDigest` (text): Reviewed Script effect — Optional freshness precondition for this exact Script effect. Omit unless you have its reviewed Script digest; a setup or projects.prepare digest is a different value. This field does not grant approval.
 - `memoryDemand` (json): Memory demand
+- `successExitCodes` (json): Success exit codes
 
 ## `projects.service.placement.get`
 
@@ -30411,6 +30444,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `viewRef` (json, required): Pinned Data View
+- `machineId` (text): Machine id — Select the executing Machine when running from a standalone client.
 - `previewTo` (number, required): Preview end (UTC milliseconds)
 - `granularity` (text, required): Period granularity
 - `seasonality` (text, required): Seasonality

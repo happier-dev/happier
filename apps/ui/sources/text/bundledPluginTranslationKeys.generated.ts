@@ -3326,6 +3326,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.posthog.ui.noSessions'
     | 'plugins.posthog.ui.noSessions.description'
     | 'plugins.posthog.ui.observation'
+    | 'plugins.posthog.ui.openSessionInPosthog'
     | 'plugins.posthog.ui.openStack'
     | 'plugins.posthog.ui.partialActivity'
     | 'plugins.posthog.ui.partialSample'
@@ -3378,6 +3379,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.posthog.ui.spread.trend'
     | 'plugins.posthog.ui.spread.users'
     | 'plugins.posthog.ui.spread.window'
+    | 'plugins.posthog.ui.spread.windowSummary'
     | 'plugins.posthog.ui.stackShortened'
     | 'plugins.posthog.ui.stackShortened.description'
     | 'plugins.posthog.ui.story.firstSeen'
@@ -3464,8 +3466,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.sentry.ui.fact.unhandled'
     | 'plugins.sentry.ui.fact.users'
     | 'plugins.sentry.ui.facts'
+    | 'plugins.sentry.ui.frameContextLabel'
     | 'plugins.sentry.ui.framesLabel'
     | 'plugins.sentry.ui.framesOmitted'
+    | 'plugins.sentry.ui.hideFrameContext'
     | 'plugins.sentry.ui.hideSpread'
     | 'plugins.sentry.ui.hideSystemFrames'
     | 'plugins.sentry.ui.hideUserDetails'
@@ -3526,21 +3530,29 @@ export type BundledPluginTranslationKey =
     | 'plugins.sentry.ui.sentryNow'
     | 'plugins.sentry.ui.shortened'
     | 'plugins.sentry.ui.shortened.description'
+    | 'plugins.sentry.ui.showFrameContext'
     | 'plugins.sentry.ui.showSpread'
     | 'plugins.sentry.ui.showSystemFrames'
     | 'plugins.sentry.ui.showUserDetails'
     | 'plugins.sentry.ui.showingSelection'
     | 'plugins.sentry.ui.showingSelectionRecorded'
     | 'plugins.sentry.ui.spread.description'
+    | 'plugins.sentry.ui.spread.toggle14d'
+    | 'plugins.sentry.ui.spread.toggle24h'
     | 'plugins.sentry.ui.spread.trend'
+    | 'plugins.sentry.ui.spread.trend14d'
     | 'plugins.sentry.ui.spread.users'
+    | 'plugins.sentry.ui.spread.volumeSummary'
     | 'plugins.sentry.ui.spread.window'
+    | 'plugins.sentry.ui.spread.window14d'
+    | 'plugins.sentry.ui.spread.windowSelector'
     | 'plugins.sentry.ui.tab.activity'
     | 'plugins.sentry.ui.tab.occurrences'
     | 'plugins.sentry.ui.tab.overview'
     | 'plugins.sentry.ui.tab.release'
     | 'plugins.sentry.ui.tab.stackTrace'
     | 'plugins.sentry.ui.tabsLabel'
+    | 'plugins.sentry.ui.tagDistributionTotal'
     | 'plugins.sentry.ui.tagValues.description'
     | 'plugins.sentry.ui.tagValuesLabel'
     | 'plugins.sentry.ui.tagValuesUnavailable'
@@ -8246,6 +8258,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.posthog.ui.noSessions",
   "plugins.posthog.ui.noSessions.description",
   "plugins.posthog.ui.observation",
+  "plugins.posthog.ui.openSessionInPosthog",
   "plugins.posthog.ui.openStack",
   "plugins.posthog.ui.partialActivity",
   "plugins.posthog.ui.partialSample",
@@ -8298,6 +8311,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.posthog.ui.spread.trend",
   "plugins.posthog.ui.spread.users",
   "plugins.posthog.ui.spread.window",
+  "plugins.posthog.ui.spread.windowSummary",
   "plugins.posthog.ui.stackShortened",
   "plugins.posthog.ui.stackShortened.description",
   "plugins.posthog.ui.story.firstSeen",
@@ -8384,8 +8398,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.sentry.ui.fact.unhandled",
   "plugins.sentry.ui.fact.users",
   "plugins.sentry.ui.facts",
+  "plugins.sentry.ui.frameContextLabel",
   "plugins.sentry.ui.framesLabel",
   "plugins.sentry.ui.framesOmitted",
+  "plugins.sentry.ui.hideFrameContext",
   "plugins.sentry.ui.hideSpread",
   "plugins.sentry.ui.hideSystemFrames",
   "plugins.sentry.ui.hideUserDetails",
@@ -8446,21 +8462,29 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.sentry.ui.sentryNow",
   "plugins.sentry.ui.shortened",
   "plugins.sentry.ui.shortened.description",
+  "plugins.sentry.ui.showFrameContext",
   "plugins.sentry.ui.showSpread",
   "plugins.sentry.ui.showSystemFrames",
   "plugins.sentry.ui.showUserDetails",
   "plugins.sentry.ui.showingSelection",
   "plugins.sentry.ui.showingSelectionRecorded",
   "plugins.sentry.ui.spread.description",
+  "plugins.sentry.ui.spread.toggle14d",
+  "plugins.sentry.ui.spread.toggle24h",
   "plugins.sentry.ui.spread.trend",
+  "plugins.sentry.ui.spread.trend14d",
   "plugins.sentry.ui.spread.users",
+  "plugins.sentry.ui.spread.volumeSummary",
   "plugins.sentry.ui.spread.window",
+  "plugins.sentry.ui.spread.window14d",
+  "plugins.sentry.ui.spread.windowSelector",
   "plugins.sentry.ui.tab.activity",
   "plugins.sentry.ui.tab.occurrences",
   "plugins.sentry.ui.tab.overview",
   "plugins.sentry.ui.tab.release",
   "plugins.sentry.ui.tab.stackTrace",
   "plugins.sentry.ui.tabsLabel",
+  "plugins.sentry.ui.tagDistributionTotal",
   "plugins.sentry.ui.tagValues.description",
   "plugins.sentry.ui.tagValuesLabel",
   "plugins.sentry.ui.tagValuesUnavailable",

@@ -1,16 +1,22 @@
 /// <reference lib="dom" />
 
 import { disposePublicShareViewerContent, loadPublicShareViewerContent, renderPublicShareViewer, type PublicSessionOpenedMessage, type PublicShareViewerRenderOptions } from "./publicShareViewerClient";
+import { readPublicShareGuestSecret } from "./publicShareReviewClient";
 import { loadArtifactViewer } from 'happier:public-artifact-viewers';
 
 const root = document.getElementById("public-share-viewer");
 if (root) {
+    let storage: Storage | null = null;
+    try { storage = globalThis.localStorage; } catch { /* Blocked storage: each visit is a new guest. */ }
+    const randomBytes = (length: number) => globalThis.crypto.getRandomValues(new Uint8Array(length));
     // Only the trusted shell's origin owner can admit native inline PDF. Missing
     // or malformed delivery metadata keeps active files download-only.
     const renderOptions: PublicShareViewerRenderOptions = {
         delivery: root.getAttribute('data-public-share-delivery') === 'isolated-origin' ? 'isolated-origin' : 'main-origin',
         loadArtifactViewer,
+        review: { fetch: globalThis.fetch.bind(globalThis), origin: location.origin, storage, randomBytes },
     };
+    const guestSecret = (lookupId: string) => readPublicShareGuestSecret(storage, lookupId, randomBytes);
     let consent = false;
     let text = "";
     let messages: readonly PublicSessionOpenedMessage[] = [];
@@ -18,7 +24,7 @@ if (root) {
     let current: Extract<Awaited<ReturnType<typeof loadPublicShareViewerContent>>, { status: "ready" }> | null = null;
     const load = async (beforeSeq?: number): Promise<void> => {
         const fragment = location.hash;
-        const result = await loadPublicShareViewerContent({ location, fetch: globalThis.fetch.bind(globalThis), consent, beforeSeq, messagesAccessToken: token });
+        const result = await loadPublicShareViewerContent({ location, fetch: globalThis.fetch.bind(globalThis), consent, beforeSeq, messagesAccessToken: token, guestSecret });
         if (location.hash !== fragment) return;
         if (result.status === "ready") {
             token = result.messagesAccessToken ?? token;

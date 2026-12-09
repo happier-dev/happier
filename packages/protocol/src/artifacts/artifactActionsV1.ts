@@ -10,7 +10,8 @@ export { ArtifactLockedAvailabilityV1Schema, type ArtifactLockedAvailabilityV1 }
 import { StoredContentPublicShareAccessLogResponseV1Schema, StoredContentPublicShareCreateRequestV1Schema, StoredContentPublicShareCreateResponseV1Schema, StoredContentPublicShareV1Schema, StoredContentPublicSharesListResponseV1Schema } from '../sharing/storedContentPublicShareV1.js';
 import { ArtifactPublicShareUpdateRequestV1Schema, ArtifactPublicShareUpdateResponseV1Schema, PublicShareCommentSettingsV1Schema,
   PublicShareReviewOwnerCommentTargetV1Schema, PublicShareReviewOwnerModerationV1Schema,
-  PublicShareReviewOwnerReplyV1Schema, PublicShareReviewMutationResultV1Schema, PublicShareReviewCommentResultV1Schema } from '../sharing/storedContentPublicShareV1.js';
+  PublicShareReviewOwnerReplyV1Schema, PublicShareReviewMutationResultV1Schema, PublicShareReviewCommentResultV1Schema,
+  PublicShareReviewOwnerOpenedCommentsV1Schema } from '../sharing/storedContentPublicShareV1.js';
 import { ArtifactBlobReferenceV1Schema, ArtifactBodyV1Schema, ArtifactRevisionProvenanceV1Schema } from './artifactBinaryV1.js';
 import { ARTIFACT_ACTION_IDS_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from './artifactActionIdsV1.js';
 export { ARTIFACT_ACTION_IDS_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from './artifactActionIdsV1.js';
@@ -301,6 +302,9 @@ export const ArtifactActionInputSchemasV1 = {
   'artifact.public_link.list': ArtifactPublicLinkListInputV1Schema,
   'artifact.public_link.join': z.strictObject({ lookupId: z.string().check(z.minLength(1)) }),
   'artifact.public_link.revoke': ArtifactPublicLinkRevokeInputV1Schema,
+  'artifact.public_link.comments.list': lazyZodSchema(() => z.extend(PublicShareReviewOwnerCommentTargetV1Schema, {
+    shareId: z.string().check(z.minLength(1)), beforeSeq: z.optional(z.number().check(z.int(), z.positive())),
+  })),
   'artifact.public_link.comments.set_hidden': lazyZodSchema(() => z.extend(PublicShareReviewOwnerModerationV1Schema, {
     shareId: z.string().check(z.minLength(1)), commentId: z.string().check(z.minLength(1)),
   })),
@@ -338,6 +342,7 @@ export const ArtifactActionOutputSchemasV1 = {
   'artifact.public_link.join': ArtifactSignedInLinkJoinResultV1Schema,
   'artifact.revisions.trim': ArtifactRevisionTrimResultV1Schema,
   'artifact.public_link.revoke': (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { shareId: z.string().check(z.minLength(1)), revoked: z.literal(true) })),
+  'artifact.public_link.comments.list': lazyZodSchema(() => PublicShareReviewOwnerOpenedCommentsV1Schema),
   'artifact.public_link.comments.set_hidden': lazyZodSchema(() => PublicShareReviewMutationResultV1Schema),
   'artifact.public_link.comments.delete': lazyZodSchema(() => PublicShareReviewMutationResultV1Schema),
   'artifact.public_link.comments.reply': lazyZodSchema(() => PublicShareReviewCommentResultV1Schema),

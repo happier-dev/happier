@@ -523,6 +523,77 @@ describe('hosted Design editor mounted observation', () => {
         expect(disposeDiscussion).toHaveBeenCalledTimes(3);
     });
 
+    it('reads guest comments on the Work’s preview link when Comments opens, replies as the owner and moderates through the link Actions', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
+        const share = { id: 'share-1', subject: { kind: 'artifact', id: 'preview-1' }, expiresAt: null, maxUses: null, useCount: 3,
+            isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', commentMode: 'open' };
+        const guest = { id: 'c1', createdAt: 1, hidden: false, author: 'guest', email: 'jules@example.test', content: { v: 1,
+            parts: [{ t: 'text', text: 'Show the yearly price?' }], publicReview: { name: 'Jules Roche', pin: { frameId: 'pricing-page', nodeId: cta, x: 0.5, y: 0.5 } } } };
+        let comments: unknown[] = [guest];
+        const executeAction = vi.fn(async (id: string, input: unknown) => {
+            if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: 'preview-1' }, { artifactId: 'older-preview' }] };
+            if (id === 'artifact.public_link.list') return { publicShares: [share] };
+            if (id === 'artifact.public_link.comments.list') return { discussionId: 'review', nextBeforeSeq: null, comments };
+            if (id === 'account.profile.get') return { id: 'self', name: 'Mika Tanaka' };
+            if (id === 'artifact.public_link.comments.reply') {
+                comments = [guest, { id: 'r1', replyTo: 'c1', createdAt: 2, hidden: false, author: 'owner',
+                    content: { v: 1, parts: [{ t: 'text', text: 'Adding a toggle.' }], publicReview: { name: 'Mika Tanaka' } } }];
+                return { comment: { id: 'r1' } };
+            }
+            if (id === 'artifact.public_link.comments.set_hidden') {
+                comments = comments.map(comment => ({ ...(comment as object), hidden: (input as { hidden: boolean }).hidden }));
+                return { success: true };
+            }
+            throw new Error(id);
+        });
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => {
+            await act(async () => detach?.());
+            lifetime.abort();
+            host.remove();
+            vi.unstubAllGlobals();
+        });
+        await act(async () => { detach = mountDesignEditor({
+            element: host, executeAction, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
+            opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work }, canEdit: true,
+            onStatus: message => { host.dataset.status = message; },
+        }); });
+        // Mounting reads only the Work's Discussions; the link review is read when the person opens Comments.
+        expect(executeAction.mock.calls.map(([id]) => id)).toEqual([DESIGN_ACTION_IDS.commentsList]);
+        await act(async () => [...host.querySelectorAll('button')].find(button => (button.getAttribute('aria-label') ?? button.textContent)?.includes('Comments'))!.click());
+        expect(host.dataset.status ?? '').toBe('');
+        expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.previewList, { ref: { serverId: 'home', artifactId: 'work' } }, expect.anything());
+        expect(executeAction).toHaveBeenCalledWith('artifact.public_link.comments.list', { artifactId: 'preview-1', shareId: 'share-1' }, expect.anything());
+        expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.list')).toEqual([['artifact.public_link.list', { artifactId: 'preview-1' }, expect.anything()]]);
+        expect(host.querySelector('.dce-cms')?.textContent).toContain('Guest (unverified)');
+        const pin = host.querySelector<HTMLButtonElement>('.dce-pin');
+        expect(pin).not.toBeNull();
+        await act(async () => pin!.click());
+        expect(host.querySelector('.dce-thread')?.textContent).toContain('jules@example.test');
+        const composer = host.querySelector<HTMLInputElement>('.dce-thread input')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(composer, 'Adding a toggle.');
+            composer.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
+        expect(executeAction).toHaveBeenCalledWith('artifact.public_link.comments.reply', {
+            artifactId: 'preview-1', shareId: 'share-1', comment: { localId: expect.any(String), replyTo: 'c1',
+                content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Adding a toggle.' }], publicReview: { name: 'Mika Tanaka' } } } },
+        }, expect.anything());
+        expect(executeAction.mock.calls.some(([id]) => id === DESIGN_ACTION_IDS.commentsReply)).toBe(false);
+        expect(host.querySelector('.dce-thread')?.textContent).toContain('Adding a toggle.');
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Hide from guests"]')!.click());
+        expect(executeAction).toHaveBeenCalledWith('artifact.public_link.comments.set_hidden',
+            { artifactId: 'preview-1', shareId: 'share-1', commentId: 'c1', hidden: true }, expect.anything());
+        expect(host.querySelector('.dce-thread')?.textContent).toContain('Hidden from guests');
+    });
+
     it('a fresh Work gets its first page and frame, then a viewport, through the scene Actions', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');

@@ -38,6 +38,9 @@ import { createArtifactPublicLinkRequest } from '@/sync/api/artifacts/artifactPu
 import { resolvePreferredShareableServerUrl } from '@/sync/domains/server/url/shareableServerUrl';
 import type { HostedWebArtifactBinary } from '@/sync/api/plugins/data/hostedWebArtifactBinary';
 import { prepareScheduledMediaKeyHandoff } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
+import { openDiscussionContentInAccountContext } from '@/sync/api/discussions/discussionActions';
+import { decryptBox } from '@/encryption/libsodium';
+import { decodeBase64 } from '@/encryption/base64';
 
 /** Native view custody stays local to the caller of this exact Artifact Action. */
 export type ArtifactViewCapture = Readonly<{
@@ -167,6 +170,13 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
         },
         onPublicLinkIssued: options?.onPublicLinkIssued,
         request: createArtifactPublicLinkRequest(account),
+        openReviewDiscussion: (discussionId, signal) => openDiscussionContentInAccountContext(account, discussionId, signal),
+        openOwnerBox: async (box, signal) => {
+            const { encryption } = await account.resolveAccountEncryption(signal);
+            account.assertCurrent();
+            const opened = encryption ? decryptBox(decodeBase64(box, 'base64'), encryption.getContentPrivateKey()) : null;
+            return opened ? new TextDecoder().decode(opened) : null;
+        },
     });
     const joinSignedInLink = options?.consumeArtifactSignedInLinkSecret && options.onArtifactSignedInLinkOpened
         ? createArtifactSignedInLinkJoinActionV1({
@@ -376,6 +386,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                 }
                 case 'artifact.public_link.create':
                 case 'artifact.public_link.update':
+                case 'artifact.public_link.comments.list':
                 case 'artifact.public_link.comments.set_hidden':
                 case 'artifact.public_link.comments.delete':
                 case 'artifact.public_link.comments.reply':

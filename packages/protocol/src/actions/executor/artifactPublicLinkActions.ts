@@ -16,7 +16,9 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { buildStoredContentPublicShareUrlV1, generateStoredContentPublicShareMaterialV1, defaultArtifactPublicShareCommentModeV1,
   ArtifactPublicShareUpdateRequestV1Schema, ArtifactPublicShareUpdateResponseV1Schema,
   StoredContentPublicShareCreateRequestV1Schema, StoredContentPublicShareCreateResponseV1Schema,
-  StoredContentPublicSharesListResponseV1Schema } from '../../sharing/storedContentPublicShareV1.js';
+  StoredContentPublicSharesListResponseV1Schema, PublicShareReviewOwnerCommentsV1Schema } from '../../sharing/storedContentPublicShareV1.js';
+import { DiscussionTextMessageContentV1Schema } from '../../discussions/content.js';
+import type { StrictSessionStoredMessageContentEnvelope } from '../../sessions/messages/sessionStoredMessageContent.js';
 import { ArtifactAccessErrorCodeV1Schema, type ArtifactAccessErrorCodeV1 } from '../../artifacts/artifactAccessV1.js';
 import { AccountRecipientEnvelopeUnavailableReasonSchema, type AccountRecipientEnvelopeUnavailableReason } from '../../account/encryptionMode.js';
 
@@ -29,6 +31,14 @@ export type ArtifactPublicLinkKeyholdingResourceV1 = ArtifactSharingResourceV1 &
   htmlBundle?: ArtifactHtmlBundleV1;
 }>;
 export type ArtifactPublicLinkRequestV1 = Readonly<{ method: 'GET' | 'POST' | 'PATCH' | 'DELETE'; path: string; body?: unknown; signal?: AbortSignal }>;
+/**
+ * A link review Discussion's content codec, opened by the keyholding host with the owner's key. `open` returns null
+ * for content this host cannot open; `seal` returns the envelope for the Discussion's own mode.
+ */
+export type ArtifactPublicLinkReviewDiscussionV1 = Readonly<{
+  open(content: StrictSessionStoredMessageContentEnvelope): Promise<unknown | null>;
+  seal(value: unknown): Promise<StrictSessionStoredMessageContentEnvelope | null>;
+}>;
 
 export type ArtifactPublicLinkHttpFailureV1 = Readonly<{
   code: ArtifactAccessErrorCodeV1 | 'public_share_isolation_unavailable' | 'public_share_request_failed'
@@ -160,6 +170,10 @@ export function createArtifactPublicLinkActionsV1(params: Readonly<{
     Promise<Pick<ArtifactPublicLinkIssuedV1, 'lookupId' | 'secret'> | null>;
   onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>;
   shareableServerUrl?: string | null;
+  /** Opens a link's review Discussion for its owner; hosts without Discussion keys leave encrypted content unreadable. */
+  openReviewDiscussion?: (discussionId: string, signal?: AbortSignal) => Promise<ArtifactPublicLinkReviewDiscussionV1 | null>;
+  /** Opens a guest's owner-only email box with the owner's content key; null when it cannot. */
+  openOwnerBox?: (box: string, signal?: AbortSignal) => Promise<string | null>;
 }>) {
   const prepareReviewKeys = async (secret: string, signal?: AbortSignal) => {
     const recipientPublicKey = await params.resolveOwnerContentPublicKey?.(signal);
@@ -181,6 +195,15 @@ export function createArtifactPublicLinkActionsV1(params: Readonly<{
     } finally {
       dataKey.fill(0);
     }
+  };
+  const reviewPath = (shareId: string) => `/v1/public-shares/${encodeURIComponent(shareId)}/review-comments`;
+  const readOwnerReview = async (input: Readonly<{ artifactId: string; shareId: string; beforeSeq?: number; limit?: number }>, signal?: AbortSignal) => {
+    const query = new URLSearchParams({ artifactId: input.artifactId,
+      ...(input.beforeSeq === undefined ? {} : { beforeSeq: String(input.beforeSeq) }),
+      ...(input.limit === undefined ? {} : { limit: String(input.limit) }) });
+    const page = PublicShareReviewOwnerCommentsV1Schema.parse(await params.request({ method: 'GET', path: `${reviewPath(input.shareId)}?${query}`, signal }));
+    signal?.throwIfAborted();
+    return page;
   };
   return async (args: Readonly<{ actionId: ArtifactPublicLinkActionIdV1; input: unknown; signal?: AbortSignal }>): Promise<unknown> => {
     args.signal?.throwIfAborted();
@@ -218,11 +241,34 @@ export function createArtifactPublicLinkActionsV1(params: Readonly<{
       }
       return result;
     }
+    if (args.actionId === 'artifact.public_link.comments.list') {
+      const page = await readOwnerReview(ArtifactActionInputSchemasV1[args.actionId].parse(input), args.signal);
+      const discussion = page.discussionId && page.comments.some(row => row.content.t === 'encrypted')
+        ? await params.openReviewDiscussion?.(page.discussionId, args.signal) ?? null : null;
+      const comments = await Promise.all(page.comments.map(async ({ id, replyTo, createdAt, hidden, author, content, email }) => {
+        const opened = content.t === 'plain' ? content.v : await discussion?.open(content) ?? null;
+        const text = DiscussionTextMessageContentV1Schema.safeParse(opened);
+        const address = email?.t === 'plain' ? email.v : email ? await params.openOwnerBox?.(email.c, args.signal) ?? null : null;
+        return { id, ...(replyTo === undefined ? {} : { replyTo }), createdAt, hidden, author,
+          content: text.success && text.data.publicReview ? text.data : null, ...(address ? { email: address } : {}) };
+      }));
+      args.signal?.throwIfAborted();
+      return ArtifactActionOutputSchemasV1[args.actionId].parse({ discussionId: page.discussionId, nextBeforeSeq: page.nextBeforeSeq, comments });
+    }
     if (args.actionId === 'artifact.public_link.comments.set_hidden' || args.actionId === 'artifact.public_link.comments.delete'
       || args.actionId === 'artifact.public_link.comments.reply') {
       const comment = ArtifactActionInputSchemasV1[args.actionId].parse(input);
       const { shareId, ...body } = comment;
-      const path = `/v1/public-shares/${encodeURIComponent(shareId)}/review-comments`;
+      const path = reviewPath(shareId);
+      // A plain reply is sealed for the link's Discussion by the host that holds its key.
+      if ('comment' in body && body.comment.content.t === 'plain' && params.openReviewDiscussion) {
+        const { discussionId } = await readOwnerReview({ artifactId: body.artifactId, shareId, limit: 1 }, args.signal);
+        const discussion = discussionId ? await params.openReviewDiscussion(discussionId, args.signal) : null;
+        const content = await discussion?.seal(body.comment.content.v);
+        args.signal?.throwIfAborted();
+        if (!content) throw Object.assign(new Error('artifact_encryption_material_unavailable'), { code: 'artifact_encryption_material_unavailable' });
+        if (content.t === 'encrypted') body.comment = { ...body.comment, content };
+      }
       const payload = 'commentId' in body
         ? await params.request({ method: 'hidden' in body ? 'PATCH' : 'DELETE',
           path: `${path}/${encodeURIComponent(body.commentId)}`,

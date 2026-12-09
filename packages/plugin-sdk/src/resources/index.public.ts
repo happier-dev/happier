@@ -20,6 +20,8 @@ export {
     DESIGN_PREVIEW_ARTIFACT_KIND_V1,
     DESIGN_SYSTEM_ARTIFACT_KIND_V1,
     DESIGN_WORK_ARTIFACT_KIND_V1,
+    PublicShareReviewOwnerOpenedCommentsV1Schema,
+    StoredContentPublicSharesListResponseV1Schema,
 } from './artifacts.js';
 export type {
     ArtifactBodyV1,

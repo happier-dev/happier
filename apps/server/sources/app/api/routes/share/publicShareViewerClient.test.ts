@@ -27,14 +27,18 @@ const plain = {
 interface ElementBoundary {
     tag: string; textContent: string | null; click?: () => void;
     ownerDocument: DocumentBoundary;
-    src?: string; srcdoc?: string; data?: string; href?: string; download?: string; type?: string; alt?: string;
+    src?: string; srcdoc?: string; data?: string; href?: string; download?: string; type?: string; alt?: string; title?: string;
+    value: string; hidden: boolean; disabled: boolean;
     style: { cssText: string; minHeight?: string }; attributes: Record<string, string>;
     childNodes: ElementBoundary[];
     append(...children: ElementBoundary[]): void;
     replaceChildren(...children: ElementBoundary[]): void;
     getBoundingClientRect(): { height: number };
     setAttribute(name: string, value: string): void;
-    addEventListener(type: string, callback: () => void): void;
+    hasAttribute(name: string): boolean;
+    toggleAttribute(name: string, force?: boolean): boolean;
+    removeAttribute(name: string): void;
+    addEventListener(type: string, callback: () => void, options?: AddEventListenerOptions | boolean): void;
 }
 // One browser HTTP signature avoids losing URL admission to merged Node overloads in vi.Mock.
 type BrowserFetchBoundary = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -43,17 +47,26 @@ interface DocumentBoundary { getElementById(): RootBoundary; createElement(tag: 
 function createBrowserBoundary(delivery?: string) {
     const elements: ElementBoundary[] = [];
     const document: DocumentBoundary = { getElementById: () => root, createElement: (tag: string): ElementBoundary => ({ tag, textContent: null, ownerDocument: document,
+        value: '', hidden: false, disabled: false,
         style: { cssText: '' }, attributes: {}, childNodes: [],
         append(...children) { this.childNodes.push(...children); },
         replaceChildren(...children) { this.childNodes.splice(0, this.childNodes.length, ...children); },
         getBoundingClientRect() { return { height: 240 }; },
         setAttribute(name, value) { this.attributes[name] = value; },
+        hasAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attributes, name); },
+        toggleAttribute(name, force) {
+            const next = force ?? !this.hasAttribute(name);
+            if (next) this.attributes[name] = '';
+            else delete this.attributes[name];
+            return next;
+        },
+        removeAttribute(name) { delete this.attributes[name]; },
         addEventListener(_type, callback) { this.click = callback; },
     }) };
     const root: RootBoundary = { ownerDocument: document, getAttribute: name => name === 'data-public-share-delivery' ? delivery ?? null : null,
         replaceChildren: (...children: ElementBoundary[]) => { elements.splice(0, elements.length, ...children); },
         append: (element: ElementBoundary) => elements.push(element),
-        set textContent(value: string) { elements.splice(0, elements.length, { tag: "#text", textContent: value, ownerDocument: document, style: { cssText: '' }, attributes: {}, childNodes: [], append() {}, replaceChildren() {}, getBoundingClientRect: () => ({ height: 240 }), setAttribute() {}, addEventListener() {} }); } };
+        set textContent(value: string) { elements.splice(0, elements.length, { tag: "#text", textContent: value, ownerDocument: document, value: '', hidden: false, disabled: false, style: { cssText: '' }, attributes: {}, childNodes: [], append() {}, replaceChildren() {}, getBoundingClientRect: () => ({ height: 240 }), setAttribute() {}, hasAttribute: () => false, toggleAttribute: () => false, removeAttribute() {}, addEventListener() {} }); } };
     return { elements, document, root };
 }
 
@@ -869,6 +882,147 @@ describe("isolated public viewer browser boundary", () => {
         expect(inHead.some(element => element.textContent === 'End-to-end encrypted')).toBe(encrypted);
         await vi.waitFor(() => expect(mount).toHaveBeenCalledOnce());
         expect(elements.some(element => element.attributes['data-artifact-viewer'] !== undefined)).toBe(true);
+    });
+
+    it.each([['plain', false], ['e2ee', true]] as const)('mounts reading content and the guest review panel for a %s Markdown Artifact when comments are open', async (mode, encrypted) => {
+        const key = new Uint8Array(32).fill(11);
+        const reviewKey = new Uint8Array(32).fill(12);
+        const randomBytes = (length: number) => new Uint8Array(length).fill(5);
+        const seal = async (value: unknown) => encodeBase64(await sealSessionDataKeyBundleV0(value, key));
+        const review = {
+            commentMode: 'open' as const,
+            commentVisibility: 'everyone' as const,
+            sealedDiscussionKey: encrypted ? sealPublicShareDataKeyV1({ dataKey: reviewKey, secret, randomBytes }) : null,
+            email: { mode: 'plain' as const },
+        };
+        const header = { title: 'Architecture notes.md', kind: 'markdown' };
+        const body = { body: '# Architecture\n\nGuest comments should work here too.' };
+        const payload = {
+            ...plain,
+            encryptionMode: mode,
+            encryptedDataKey: encrypted ? sealPublicShareDataKeyV1({ dataKey: key, secret, randomBytes }) : null,
+            review,
+            content: {
+                ...plain.content,
+                header: encrypted ? await seal(header) : encodePlainArtifactStoredContent(header),
+                body: encrypted ? await seal(body) : encodePlainArtifactStoredContent(body),
+            },
+        };
+        const contentFetch = vi.fn<BrowserFetchBoundary>().mockResolvedValue(new Response(JSON.stringify(payload)));
+        const result = await loadPublicShareViewerContent({ location, fetch: contentFetch, guestSecret: () => 'g'.repeat(43) });
+        expect(result).toMatchObject({ status: 'ready', encrypted, title: 'Architecture notes.md', review: { open: review } });
+
+        const commentsFetch = vi.fn<BrowserFetchBoundary>().mockResolvedValue(new Response(JSON.stringify({ ...review, comments: [], nextBeforeSeq: null })));
+        const { root, elements } = createBrowserBoundary('isolated-origin');
+        renderPublicShareViewer(root as unknown as HTMLElement, result, undefined, {
+            review: { fetch: commentsFetch, origin: location.origin, storage: null, randomBytes },
+        });
+        const all = attachedElements(elements);
+        const head = elements.find(element => element.attributes['data-public-share-head'] !== undefined);
+        expect(head).toBeDefined();
+        expect(attachedElements(head ? [head] : []).find(element => element.tag === 'h1')?.textContent).toBe('Architecture notes.md');
+        expect(attachedElements(head ? [head] : []).some(element => element.textContent === 'End-to-end encrypted')).toBe(encrypted);
+        expect(all.some(element => element.attributes['data-public-share-review'] !== undefined)).toBe(true);
+        expect(all.some(element => element.attributes['data-public-share-comments'] !== undefined)).toBe(true);
+        const pre = all.find(element => element.tag === 'pre');
+        expect(pre?.textContent).toBe('# Architecture\n\nGuest comments should work here too.');
+        await vi.waitFor(() => expect(commentsFetch).toHaveBeenCalledOnce());
+    });
+
+    it('mounts the sandboxed HTML viewer and the guest review panel when comments are open', async () => {
+        const randomBytes = (length: number) => new Uint8Array(length).fill(6);
+        const review = {
+            commentMode: 'open' as const,
+            commentVisibility: 'everyone' as const,
+            sealedDiscussionKey: null,
+            email: { mode: 'plain' as const },
+        };
+        const htmlBundle = {
+            v: 1,
+            entrypoint: 'index.html',
+            files: {
+                'index.html': { mime: 'text/html', contentBase64: encodeBase64(new TextEncoder().encode('<p>Interactive report</p>')) },
+            },
+        };
+        const payload = {
+            ...plain,
+            review,
+            content: {
+                ...plain.content,
+                header: encodePlainArtifactStoredContent({ kind: 'html', title: 'Quarterly report.html', mime: ARTIFACT_HTML_BUNDLE_MIME_V1 }),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify(htmlBundle) }),
+            },
+        };
+        const contentFetch = vi.fn<BrowserFetchBoundary>().mockResolvedValue(new Response(JSON.stringify(payload)));
+        const result = await loadPublicShareViewerContent({ location, fetch: contentFetch, guestSecret: () => 'g'.repeat(43) });
+        expect(result).toMatchObject({ status: 'ready', title: 'Quarterly report.html', review: { open: review } });
+
+        const commentsFetch = vi.fn<BrowserFetchBoundary>().mockResolvedValue(new Response(JSON.stringify({ ...review, comments: [], nextBeforeSeq: null })));
+        const { root, elements } = createBrowserBoundary('isolated-origin');
+        renderPublicShareViewer(root as unknown as HTMLElement, result, undefined, {
+            review: { fetch: commentsFetch, origin: location.origin, storage: null, randomBytes },
+        });
+        const all = attachedElements(elements);
+        expect(elements.some(element => element.attributes['data-public-share-head'] !== undefined)).toBe(true);
+        expect(all.some(element => element.attributes['data-public-share-review'] !== undefined)).toBe(true);
+        expect(all.some(element => element.attributes['data-public-share-comments'] !== undefined)).toBe(true);
+        const frame = all.find(element => element.tag === 'iframe');
+        expect(frame?.attributes.sandbox).toBe('allow-scripts');
+        expect(frame?.srcdoc).toContain('Interactive report');
+        await vi.waitFor(() => expect(commentsFetch).toHaveBeenCalledOnce());
+    });
+
+    it.each(['markdown', 'html'] as const)('mounts zero review panel and keeps the clean layout for a %s Artifact when commentMode is off', async kind => {
+        const randomBytes = (length: number) => new Uint8Array(length).fill(7);
+        const review = {
+            commentMode: 'off' as const,
+            commentVisibility: 'own_and_replies' as const,
+            sealedDiscussionKey: null,
+            email: { mode: 'plain' as const },
+        };
+        const payload = kind === 'html'
+            ? {
+                ...plain,
+                review,
+                content: {
+                    ...plain.content,
+                    header: encodePlainArtifactStoredContent({ kind: 'html', title: 'Clean report.html', mime: ARTIFACT_HTML_BUNDLE_MIME_V1 }),
+                    body: encodePlainArtifactStoredContent({ body: JSON.stringify({
+                        v: 1,
+                        entrypoint: 'index.html',
+                        files: { 'index.html': { mime: 'text/html', contentBase64: encodeBase64(new TextEncoder().encode('<p>Clean HTML</p>')) } },
+                    }) }),
+                },
+            }
+            : {
+                ...plain,
+                review,
+                content: {
+                    ...plain.content,
+                    header: encodePlainArtifactStoredContent({ kind: 'markdown', title: 'Clean notes.md' }),
+                    body: encodePlainArtifactStoredContent({ body: 'Just reading text.' }),
+                },
+            };
+        const contentFetch = vi.fn<BrowserFetchBoundary>().mockResolvedValue(new Response(JSON.stringify(payload)));
+        const result = await loadPublicShareViewerContent({ location, fetch: contentFetch, guestSecret: () => 'g'.repeat(43) });
+        expect(result).toMatchObject({ status: 'ready', review: { open: review } });
+
+        const commentsFetch = vi.fn<BrowserFetchBoundary>();
+        const { root, elements } = createBrowserBoundary('isolated-origin');
+        renderPublicShareViewer(root as unknown as HTMLElement, result, undefined, {
+            review: { fetch: commentsFetch, origin: location.origin, storage: null, randomBytes },
+        });
+        const all = attachedElements(elements);
+        expect(all.some(element => element.attributes['data-public-share-review'] !== undefined)).toBe(false);
+        expect(all.some(element => element.attributes['data-public-share-comments'] !== undefined)).toBe(false);
+        expect(all.some(element => element.attributes['data-public-share-head'] !== undefined)).toBe(false);
+        expect(commentsFetch).not.toHaveBeenCalled();
+        if (kind === 'html') {
+            expect(elements.map(element => element.tag)).toEqual(['iframe']);
+        } else {
+            expect(elements.map(element => element.tag)).toEqual(['h1', 'pre']);
+            expect(elements[1]?.textContent).toBe('Just reading text.');
+        }
     });
 
     it("renders untrusted content only through text nodes", () => {

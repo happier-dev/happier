@@ -13,9 +13,16 @@ import type { PluginSurfaceActionDispatchOutcome } from '@/components/plugins/su
 import type { useDocumentPublicLinkController } from './useDocumentPublicLinkController';
 import type { DocumentShareKind } from './documentShareAdapter';
 import { describePublicLinkNetworkConsequence } from '@/components/sharing/PublicLinkNetworkConfirmation';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1, type PublicShareCommentSettingsV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
+
+type PublicShareCommentModeV1 = NonNullable<PublicShareCommentSettingsV1['commentMode']>;
+type PublicShareCommentVisibilityV1 = NonNullable<PublicShareCommentSettingsV1['commentVisibility']>;
 
 const styles = StyleSheet.create(theme => ({
     audit: { marginTop: theme.space.s8, gap: theme.space.s8 },
+    comments: { marginTop: theme.space.s8 },
     visit: { ...Typography.mono(), ...ITEM_SUBTITLE_TEXT_METRICS.compact, color: theme.colors.text.secondary },
 }));
 
@@ -66,6 +73,22 @@ export function DocumentPublicLinkSection(props: Readonly<{
             if (mounted.current) setAudit(previous => ({ ...previous, loading: false, failed: true, failure }));
         }
     };
+    const [comments, setComments] = React.useState<{ kind: 'busy' } | { kind: 'failed'; failure: unknown } | null>(null);
+    const changeComments = async (settings: PublicShareCommentSettingsV1) => {
+        if (link.readOnly || comments?.kind === 'busy') return;
+        setComments({ kind: 'busy' });
+        try {
+            await link.updateComments(settings);
+            if (mounted.current) setComments(null);
+        } catch (failure) {
+            if (mounted.current) setComments({ kind: 'failed', failure });
+        }
+    };
+    const commentMode = link.publication?.commentMode ?? 'off';
+    const commentsIssue = comments?.kind === 'failed' ? link.presentFailure(comments.failure, 'recipient') : null;
+    // An encrypted link made before guest comments has no review key; only a new link can carry one.
+    const needsNewLink = comments?.kind === 'failed'
+        && parseActionExecuteFailure(comments.failure)?.errorCode === 'public_share_review_key_required';
     const auditIssue = audit.failed ? link.presentFailure(audit.failure, 'recipient') : null;
     return <View testID={`${idPrefix}document-share-public-link-controls`}>
         <SessionPublicLinkCard key={link.scopeKey} testID={`${idPrefix}document-share-public-link-card`}
@@ -89,6 +112,34 @@ export function DocumentPublicLinkSection(props: Readonly<{
                     label={t('shareSheet.publicLink.audit')} disabled={link.readOnly || audit.loading} busy={audit.loading}
                     onPress={() => { void readAudit(); }} />
             </>} />
+        {link.publication ? <View style={styles.comments}>
+            <SegmentedChoiceItem<PublicShareCommentModeV1> testID={`${idPrefix}document-share-public-link-comments`}
+                testIDPrefix={`${idPrefix}document-share-public-link-comments`} accessoryLayout="stacked"
+                title={t('shareSheet.publicLink.comments.title')} disabled={link.readOnly || comments?.kind === 'busy'}
+                options={[
+                    { id: 'off', label: t('shareSheet.publicLink.comments.off'), description: t('shareSheet.publicLink.comments.offDescription') },
+                    { id: 'view_only', label: t('shareSheet.publicLink.comments.viewOnly'), description: t('shareSheet.publicLink.comments.viewOnlyDescription') },
+                    { id: 'open', label: t('shareSheet.publicLink.comments.open'), description: t('shareSheet.publicLink.comments.openDescription') },
+                ]}
+                value={commentMode} onChange={next => { if (next !== commentMode) void changeComments({ commentMode: next }); }} />
+            {commentMode !== 'off' ? <SegmentedChoiceItem<PublicShareCommentVisibilityV1>
+                testID={`${idPrefix}document-share-public-link-guests-see`} testIDPrefix={`${idPrefix}document-share-public-link-guests-see`}
+                accessoryLayout="stacked" title={t('shareSheet.publicLink.comments.guestsSee')} disabled={link.readOnly || comments?.kind === 'busy'}
+                options={[
+                    { id: 'own_and_replies', label: t('shareSheet.publicLink.comments.ownAndReplies'),
+                        description: t('shareSheet.publicLink.comments.ownAndRepliesDescription') },
+                    { id: 'everyone', label: t('shareSheet.publicLink.comments.everyone'), description: t('shareSheet.publicLink.comments.everyoneDescription') },
+                ]}
+                value={link.publication.commentVisibility ?? DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1}
+                onChange={next => { if (next !== (link.publication?.commentVisibility ?? DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1)) {
+                    void changeComments({ commentVisibility: next });
+                } }} /> : null}
+            {needsNewLink ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-comments-new-link`} size="line" kind="unavailable"
+                title={t('shareSheet.publicLink.comments.newLinkNeeded')} />
+                : commentsIssue ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-comments-failed`} size="line" kind="error"
+                    title={t('shareSheet.publicLink.comments.changeFailed')} reason={commentsIssue.message}
+                    diagnosticCode={commentsIssue.code} diagnosticDetail={commentsIssue.diagnosticDetail} /> : null}
+        </View> : null}
         {link.publication && (audit.failed || audit.rows) ? <View style={styles.audit}>
             {audit.failed ? <SurfaceStateCard size="line" kind="error" title={auditIssue?.message ?? t('session.collaboration.pane.linkLoadFailed')}
                 diagnosticCode={auditIssue?.code} diagnosticDetail={auditIssue?.diagnosticDetail}

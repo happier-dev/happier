@@ -75,6 +75,7 @@ export const ARTIFACT_ACTION_COPY = {
   [STORAGE_INVENTORY_READ_ACTION_ID_V1]: ['Read storage inventory', 'See scoped storage totals and one page of the largest stored items.'],
   'artifact.public_link.create': ['Create document link', 'Create an anonymous or signed-in link to a document.'],
   'artifact.public_link.update': ['Update document link', 'Change the comment settings on an existing public link.'],
+  'artifact.public_link.comments.list': ['Read link comments', 'See guest comments on a public document link, with their owner-only email.'],
   'artifact.public_link.comments.set_hidden': ['Change comment visibility', 'Hide or show a comment on a public document link.'],
   'artifact.public_link.comments.delete': ['Delete link comment', 'Remove a comment from a public document link.'],
   'artifact.public_link.comments.reply': ['Reply to link comment', 'Reply as the owner of the document.'],
@@ -95,7 +96,8 @@ export function isAnsweringClientArtifactExport(input: unknown): boolean {
 export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly<{
   requiredAuthority: 'account_automation';
 }>)[] = lazyActionSpecArray(() => ARTIFACT_ACTION_IDS_V1.map((id): PreNormalizedActionSpec & Readonly<{ requiredAuthority: 'account_automation' }> => {
-  const read = id === 'artifact.get' || id === 'artifact.list' || id === 'artifact.revisions.list' || id === STORAGE_INVENTORY_READ_ACTION_ID_V1 || id === 'artifact.public_link.audit';
+  const read = id === 'artifact.get' || id === 'artifact.list' || id === 'artifact.revisions.list' || id === STORAGE_INVENTORY_READ_ACTION_ID_V1 || id === 'artifact.public_link.audit'
+    || id === 'artifact.public_link.comments.list';
   const voice = id !== 'artifact.export';
   return {
     id, approval: { result: 'required' },
@@ -123,7 +125,9 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
       uiConfirmationForInput: (input: unknown) => !isAnsweringClientArtifactExport(input),
     }, executionPlacements: ['client', 'machine'] as const,
       executionPlacementForInput: (input: unknown) => isAnsweringClientArtifactExport(input) ? 'client' as const : 'machine' as const } : {}),
+    // Guest comments carry owner-only email: the same agent egress default as link activity.
     ...(id === 'artifact.public_link.audit' ? { approvalPolicy: { agentDefault: 'egress' as const } } : {}),
+    ...(id === 'artifact.public_link.comments.list' ? { approvalPolicy: { agentDefault: 'egress' as const, uiConfirmation: 'direct' as const } } : {}),
     // Opening the share sheet reads the document's links; a present-user read is not confirmed.
     ...(id === 'artifact.public_link.list' || id === 'artifact.public_link.join' ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
     // Both create a new private Account document (artifactActionDeps#createDocument).
@@ -133,7 +137,9 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
       ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
     // Save is the person's direct UI decision. Automation keeps the danger default;
     // notice transitions and document access remain enforced by their existing owners.
-    ...(id === 'artifact.update' || id === 'artifact.public_link.update' ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
+    // A person's Send or Hide on a link comment is the confirmation; Delete keeps its irreversible confirm.
+    ...(id === 'artifact.update' || id === 'artifact.public_link.update' || id === 'artifact.public_link.comments.reply'
+      || id === 'artifact.public_link.comments.set_hidden' ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
     title: ARTIFACT_ACTION_COPY[id][0], description: id === 'artifact.export' || id === 'artifact.revisions.trim' || id === STORAGE_INVENTORY_READ_ACTION_ID_V1 ? ARTIFACT_ACTION_COPY[id][1]
       : 'Read, publish and manage ordinary Account Artifacts through their mode-aware store.',
     safety: read ? 'safe' : 'danger', sideEffectClass: read || id === 'artifact.public_link.list' ? 'read' : 'write',

@@ -12,7 +12,8 @@ import { isPluginError, isRecord, type JsonValue } from '@happier-dev/plugin-sdk
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import { ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, PublicShareReviewOwnerOpenedCommentsV1Schema,
+  StoredContentPublicSharesListResponseV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema,
   DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1, type DiscussionReadInputV1 } from '@happier-dev/plugin-sdk/actions';
 
@@ -29,7 +30,8 @@ import {
   designLibrarySystemIds, projectDesignLibraryPlacements, type DesignLibraryPlacement, type DesignLibrarySnapshot,
 } from './editor/designLibraryPlacements.js';
 import { DesignRepoRefSchema, DesignRepoSaveBasisSchema, encodeDesignRepoActionMedia, type DesignRepoRef } from '../actions/designRepoContracts.js';
-import { projectDesignDiscussionMessage, projectDesignDiscussionRead } from '../actions/designCommentActions.js';
+import { isDesignLinkReviewParent, projectDesignDiscussionMessage, projectDesignDiscussionRead, projectDesignLinkReview,
+  type DesignLinkReviewComment, type DesignLinkReviewLink, type DesignLinkReviewParent } from '../actions/designCommentActions.js';
 import type { DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
 import { DESIGN_CODE_EXPORT_FORMATS } from '../artifacts/designExport.js';
 import {
@@ -59,7 +61,8 @@ import {
 } from './editor/DesignCanvasEditor.js';
 import type { DesignFillControls, DesignFillCreateRequest } from './editor/DesignFill.js';
 import { designNextViewports, designWorkWithEffectiveViewports, type DesignFramePlacement } from './editor/designWorkProjection.js';
-import { createDesignPresenceStore, DesignDiscussionDemand, DesignPresenceSource, designPresenceViewers, type DesignPresenceSnapshot } from './editor/designCollaboration.js';
+import { createDesignPresenceStore, DesignDiscussionDemand, DesignPresenceSource, designPresenceViewers,
+  type DesignCommentModeration, type DesignCommentThread, type DesignPresenceSnapshot } from './editor/designCollaboration.js';
 import { DesignMixDraftObserver } from './editor/designEditorParts.js';
 import { designMixApplyInput, type DesignMixPart } from './editor/designNavigation.js';
 import { CopyToRepoForm, readRepoDesignEditor, RepoDesignEditorNotice, type CopyRepoCheckout, type DesignRepoEditorOpened } from './repoDesignEditor.js';
@@ -231,8 +234,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let projected: typeof emptyProjection | undefined = emptyProjection;
   let projectedWork = work;
   let projectedBodyVersion = artifact?.revision.bodyVersion;
-  const discussionDemand = { openThread };
-  const pagedDiscussionDemand = { openThread, loadMore: loadMoreDiscussions };
+  // Guest comments on the Work's newest preview link: read when the comment list opens and after the owner acts on one.
+  let linkReview: readonly { link: DesignLinkReviewLink; comments: readonly DesignLinkReviewComment[] }[] = [];
+  let linkReviewReading = false;
+  let linkReviewInvalidated = false;
+  const linkReviewDemand = artifact && !input.frozenPreview && !input.readOnly ? { openLinkReview } : {};
+  const discussionDemand = { openThread, ...linkReviewDemand };
+  const pagedDiscussionDemand = { openThread, loadMore: loadMoreDiscussions, ...linkReviewDemand };
 
   function projectDiscussion(discussion: Discussion) {
     const { ref, revision } = artifactBasis();
@@ -351,6 +359,70 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return () => { lifetime.abort(); void dispose?.(); };
   }
   function loadMoreDiscussions() { if (cursor) void loadDiscussions(); }
+
+  async function readLinkReview() {
+    const { ref } = artifactBasis();
+    const signal = observationSignal;
+    const listed = await input.executeAction(DESIGN_ACTION_IDS.previewList, { ref }, { signal });
+    const newest = isRecord(listed) && Array.isArray(listed.previews) ? listed.previews[0] : undefined;
+    const artifactId = isRecord(newest) && typeof newest.artifactId === 'string' ? newest.artifactId : null;
+    if (!artifactId) return [];
+    const { publicShares } = StoredContentPublicSharesListResponseV1Schema.parse(
+      await input.executeAction('artifact.public_link.list', { artifactId }, { signal }));
+    const reviews: { link: DesignLinkReviewLink; comments: readonly DesignLinkReviewComment[] }[] = [];
+    for (const share of publicShares) {
+      const page = PublicShareReviewOwnerOpenedCommentsV1Schema.parse(
+        await input.executeAction('artifact.public_link.comments.list', { artifactId, shareId: share.id }, { signal }));
+      if (page.comments.length) reviews.push({ link: { artifactId, shareId: share.id }, comments: page.comments });
+    }
+    return reviews;
+  }
+  function openLinkReview() {
+    if (!root || input.signal.aborted) return;
+    if (linkReviewReading) { linkReviewInvalidated = true; return; }
+    linkReviewReading = true;
+    void readLinkReview().then(reviews => {
+      if (!root || input.signal.aborted) return;
+      linkReview = reviews;
+      projected = undefined;
+      render();
+    }).catch((error: unknown) => {
+      if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'Comments on the preview link could not be read.');
+    }).finally(() => {
+      linkReviewReading = false;
+      if (linkReviewInvalidated) { linkReviewInvalidated = false; openLinkReview(); }
+    });
+  }
+  async function replyOnLink(parent: DesignLinkReviewParent, text: string) {
+    try {
+      // Guests see the name a reply carries; the owner's profile name, else "Owner".
+      const profile = await input.executeAction('account.profile.get', {}, options);
+      const name = !isPluginActionApprovalRequestCreated(profile) && isRecord(profile) && typeof profile.name === 'string' && profile.name.trim()
+        ? profile.name.trim() : 'Owner';
+      const result = await input.executeAction('artifact.public_link.comments.reply', {
+        artifactId: parent.artifactId, shareId: parent.shareId,
+        comment: { localId: globalThis.crypto.randomUUID(), replyTo: parent.commentId,
+          content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text }], publicReview: { name } } } },
+      }, options);
+      if (isPluginActionApprovalRequestCreated(result) || !root || input.signal.aborted) return;
+      input.onStatus('');
+      openLinkReview();
+    } catch (error) {
+      if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The reply was not posted.');
+    }
+  }
+  function moderateLinkComment(thread: DesignCommentThread, commentId: string, change: DesignCommentModeration) {
+    const parent = thread.parent;
+    if (!isDesignLinkReviewParent(parent)) return;
+    const target = { artifactId: parent.artifactId, shareId: parent.shareId, commentId };
+    void input.executeAction(change === 'delete' ? 'artifact.public_link.comments.delete' : 'artifact.public_link.comments.set_hidden',
+      change === 'delete' ? target : { ...target, hidden: change === 'hide' }, options).then(result => {
+      if (isPluginActionApprovalRequestCreated(result) || !root || input.signal.aborted) return;
+      openLinkReview();
+    }).catch((error: unknown) => {
+      if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The comment could not be changed.');
+    });
+  }
   function resolveThread(discussionId: string) {
     void input.executeAction('discussion.archive', { discussionId }, options).then(() => {
       if (!root || input.signal.aborted) return;
@@ -915,7 +987,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
     if (!projected) {
       const projection = Array.from(discussions.values(), discussion => discussion.projection);
-      projected = { comments: projection.flatMap(item => item.thread ? [item.thread] : []), proposals: projection.flatMap(item => item.proposals) };
+      projected = {
+        comments: [...projection.flatMap(item => item.thread ? [item.thread] : []),
+          ...linkReview.flatMap(review => projectDesignLinkReview(review.comments, review.link, work))],
+        proposals: projection.flatMap(item => item.proposals),
+      };
     }
     const body = (
       <DesignDiscussionDemand.Provider value={cursor && !loadingPage ? pagedDiscussionDemand : discussionDemand}>
@@ -1017,7 +1093,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             } : {})}
             {...(artifact ? {
               onResolveThread: resolveThread,
-              onComment: (target: Parameters<typeof nodeRef>[0], text: string, parent: unknown) => comment(DESIGN_ACTION_IDS.commentsReply, target, text, parent, {}),
+              onComment: (target: Parameters<typeof nodeRef>[0], text: string, parent: unknown) => isDesignLinkReviewParent(parent)
+                ? void replyOnLink(parent, text) : comment(DESIGN_ACTION_IDS.commentsReply, target, text, parent, {}),
+              ...(!input.frozenPreview && !input.readOnly ? { onModerateComment: moderateLinkComment } : {}),
               ...(input.sessionId || input.hostApi ? { onAskAgent: askAgent } : {}),
               onMix: mix,
             } : {})}
@@ -1242,6 +1320,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           projectedWork = work;
           projectedBodyVersion = artifact.revision.bodyVersion;
           for (const discussion of discussions.values()) projectDiscussion(discussion);
+          projected = undefined;
         }
         render();
       }

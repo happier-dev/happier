@@ -6,6 +6,7 @@ import { signAccountContentKeyBindingV1 } from '../../crypto/accountContentKeyBi
 import { encodeBase64, decodeBase64 } from '../../crypto/base64.js';
 import { openEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import { openPublicShareDataKeyV1 } from '../../crypto/publicShareEncryptedDataKeyEnvelopeV0.js';
+import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '../../crypto/sessionDataKeyBundleWebCrypto.js';
 import { StoredContentPublicShareV1Schema } from '../../sharing/storedContentPublicShareV1.js';
 import { artifactHtmlBundleFromBodyV1, ARTIFACT_HTML_BUNDLE_MIME_V1 } from '../../artifacts/artifactHtmlV1.js';
 import { getActionSpec } from '../actionSpecs.js';
@@ -132,6 +133,76 @@ describe('keyholding Artifact public-link Actions', () => {
     expect(requests).toEqual([{ method, path: '/v1/public-shares/share-1/review-comments/comment',
       body: { artifactId: 'artifact-1', ...('hidden' in fields ? { hidden: true } : {}) }, signal: undefined }]);
     expect(getActionSpec(actionId).inputSchema.safeParse(input).success).toBe(true);
+  });
+
+  it('lists guest review comments opened for the owner, keeping unreadable rows and owner-only email', async () => {
+    const discussionKey = new Uint8Array(32).fill(7);
+    const sealed = async (value: unknown) => ({ t: 'encrypted' as const, c: encodeBase64(await sealSessionDataKeyBundleV0(value, discussionKey)) });
+    const guest = { v: 1, parts: [{ t: 'text', text: 'Could the Team card show yearly?' }],
+      publicReview: { name: 'Jules Roche', pin: { frameId: 'pricing', nodeId: 'team-card', x: 0.5, y: 0.25 } } };
+    const reply = { v: 1, parts: [{ t: 'text', text: 'Yes, next revision.' }], publicReview: { name: 'Owner' } };
+    const page = { discussionId: 'discussion-1', nextBeforeSeq: null, comments: [
+      { id: 'c3', content: await sealed(reply), replyTo: 'c1', mine: false, createdAt: 30, hidden: false, author: 'owner' },
+      { id: 'c2', content: { t: 'encrypted', c: encodeBase64(new Uint8Array(40).fill(1)) }, mine: false, createdAt: 20, hidden: true, author: 'guest' },
+      { id: 'c1', content: await sealed(guest), mine: false, createdAt: 10, hidden: false, author: 'guest',
+        email: { t: 'encrypted', c: 'Ym94' } },
+    ] };
+    const requests: Array<{ method: string; path: string }> = [];
+    const opened: string[] = [];
+    const execute = createArtifactPublicLinkActionsV1({
+      read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: {}, encryptionMode: 'e2ee', dataKey: new Uint8Array(32) }),
+      randomBytes: length => new Uint8Array(length),
+      request: async request => { requests.push(request); return page; },
+      openReviewDiscussion: async discussionId => {
+        opened.push(discussionId);
+        return {
+          open: async content => {
+            if (content.t === 'plain') return content.v;
+            const result = await openSessionDataKeyBundleV0(decodeBase64(content.c, 'base64'), discussionKey);
+            return result.status === 'authenticated' ? result.value : null;
+          },
+          seal: async value => await sealed(value),
+        };
+      },
+      openOwnerBox: async box => box === 'Ym94' ? 'jules@example.test' : null,
+    });
+    const input = { artifactId: 'artifact-1', shareId: 'share-1' };
+    expect(getActionSpec('artifact.public_link.comments.list').inputSchema.safeParse(input).success).toBe(true);
+    await expect(execute({ actionId: 'artifact.public_link.comments.list', input })).resolves.toEqual({
+      discussionId: 'discussion-1', nextBeforeSeq: null, comments: [
+        { id: 'c3', replyTo: 'c1', createdAt: 30, hidden: false, author: 'owner', content: reply },
+        { id: 'c2', createdAt: 20, hidden: true, author: 'guest', content: null },
+        { id: 'c1', createdAt: 10, hidden: false, author: 'guest', content: guest, email: 'jules@example.test' },
+      ],
+    });
+    expect(requests).toEqual([expect.objectContaining({ method: 'GET',
+      path: '/v1/public-shares/share-1/review-comments?artifactId=artifact-1' })]);
+    expect(opened).toEqual(['discussion-1']);
+  });
+
+  it('seals an owner reply with the link Discussion key the host opens', async () => {
+    const discussionKey = new Uint8Array(32).fill(9);
+    const requests: Array<{ method: string; path: string; body?: unknown }> = [];
+    const execute = createArtifactPublicLinkActionsV1({
+      read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: {}, encryptionMode: 'e2ee', dataKey: new Uint8Array(32) }),
+      randomBytes: length => new Uint8Array(length),
+      request: async request => {
+        requests.push(request);
+        return request.method === 'GET' ? { discussionId: 'discussion-1', nextBeforeSeq: null, comments: [] }
+          : { comment: { id: 'c9', content: (request.body as { comment: { content: unknown } }).comment.content, replyTo: 'c1', mine: false, createdAt: 1 } };
+      },
+      openReviewDiscussion: async discussionId => discussionId === 'discussion-1' ? {
+        open: async () => null,
+        seal: async value => ({ t: 'encrypted' as const, c: encodeBase64(await sealSessionDataKeyBundleV0(value, discussionKey)) }),
+      } : null,
+    });
+    const v = { v: 1, parts: [{ t: 'text', text: 'Thanks' }], publicReview: { name: 'Owner' } };
+    await execute({ actionId: 'artifact.public_link.comments.reply', input: { artifactId: 'artifact-1', shareId: 'share-1',
+      comment: { localId: 'local-1', replyTo: 'c1', content: { t: 'plain', v } } } });
+    const posted = requests.find(request => request.method === 'POST')!.body as { comment: { content: { t: string; c: string } } };
+    expect(posted.comment.content.t).toBe('encrypted');
+    await expect(openSessionDataKeyBundleV0(decodeBase64(posted.comment.content.c, 'base64'), discussionKey))
+      .resolves.toMatchObject({ status: 'authenticated', value: v });
   });
 
   it('returns a complete signed-in link to a person in a callback-free CLI host', async () => {

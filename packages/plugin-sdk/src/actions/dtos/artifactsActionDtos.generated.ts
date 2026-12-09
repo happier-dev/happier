@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_00d26ddc7cdd3350, ActionDtoShape_051f738882fee3e4, ActionDtoShape_13967b31fb9c1bf7, ActionDtoShape_1c744d76b9482129, ActionDtoShape_201313031c7c8e48, ActionDtoShape_25941f1d9398780b, ActionDtoShape_371a5fb2096803df, ActionDtoShape_3c9604df80ad667b, ActionDtoShape_3f3a2f548ec84c5e, ActionDtoShape_43ff8ea337fa3619, ActionDtoShape_52807e1ada1eaa02, ActionDtoShape_58923060484088e1, ActionDtoShape_968a7793d24a089b, ActionDtoShape_c1e23f91831b23bd, ActionDtoShape_cefc2e8b4aea04a0, ActionDtoShape_ebf6710e1667dc4b, ActionDtoShape_ecb7808c9463ba5e } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_00d26ddc7cdd3350, ActionDtoShape_051f738882fee3e4, ActionDtoShape_09d811bade4473f7, ActionDtoShape_13967b31fb9c1bf7, ActionDtoShape_1c744d76b9482129, ActionDtoShape_201313031c7c8e48, ActionDtoShape_371a5fb2096803df, ActionDtoShape_3c9604df80ad667b, ActionDtoShape_3f3a2f548ec84c5e, ActionDtoShape_43ff8ea337fa3619, ActionDtoShape_52807e1ada1eaa02, ActionDtoShape_58923060484088e1, ActionDtoShape_6033b02b4c00ff62, ActionDtoShape_8f09089b2e52a0e8, ActionDtoShape_968a7793d24a089b, ActionDtoShape_c1e23f91831b23bd, ActionDtoShape_cefc2e8b4aea04a0, ActionDtoShape_ebf6710e1667dc4b, ActionDtoShape_ecb7808c9463ba5e } from './pluginActionDtoShapes.generated.js';
 
 export type ArtifactsActionInputById = {
     readonly "artifact.create": {
@@ -93,7 +93,7 @@ export type ArtifactsActionInputById = {
         title?: string | undefined;
         mime?: string | undefined;
         kind?: string | undefined;
-        requestedCapabilities?: ActionDtoShape_25941f1d9398780b;
+        requestedCapabilities?: ActionDtoShape_8f09089b2e52a0e8;
     };
     readonly "artifact.revisions.list": {
         artifactId: string;
@@ -139,6 +139,11 @@ export type ArtifactsActionInputById = {
         };
         commentMode?: 'off' | 'open' | 'view_only' | undefined;
         commentVisibility?: 'everyone' | 'own_and_replies' | undefined;
+    };
+    readonly "artifact.public_link.comments.list": {
+        artifactId: string;
+        shareId: string;
+        beforeSeq?: number | undefined;
     };
     readonly "artifact.public_link.comments.set_hidden": {
         artifactId: string;
@@ -279,6 +284,19 @@ export type ArtifactsActionResultById = {
     readonly "artifact.public_link.update": {
         publicShare: ActionDtoShape_3f3a2f548ec84c5e;
     };
+    readonly "artifact.public_link.comments.list": {
+        discussionId: null | string;
+        nextBeforeSeq: null | number;
+        comments: {
+            id: string;
+            createdAt: number;
+            hidden: boolean;
+            author: 'guest' | 'owner';
+            content: null | ActionDtoShape_6033b02b4c00ff62;
+            replyTo?: string | undefined;
+            email?: string | undefined;
+        }[];
+    };
     readonly "artifact.public_link.comments.set_hidden": {
         success: true;
     };
@@ -292,6 +310,14 @@ export type ArtifactsActionResultById = {
             mine: boolean;
             createdAt: number;
             replyTo?: string | undefined;
+            reactions?: undefined | {
+                targetKind: 'discussion_message' | 'session_message';
+                targetId: string;
+                actorId: string;
+                equalityToken: string;
+                encryptedPayload: ActionDtoShape_09d811bade4473f7;
+                mine: boolean;
+            }[];
         };
     };
     readonly "artifact.public_link.list": {

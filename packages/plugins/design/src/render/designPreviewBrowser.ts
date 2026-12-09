@@ -1,8 +1,8 @@
-import type { ArtifactReadOnlyViewerV1 } from '@happier-dev/plugin-sdk/ui';
+import type { ArtifactReadOnlyViewerV1, ArtifactReviewAnchorV1, ArtifactReviewPinV1 } from '@happier-dev/plugin-sdk/ui';
 
 import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
 import { DESIGN_TARGET_ATTRIBUTE } from '../artifacts/designMarkup.js';
-import { designViewports, frameIdsUnder } from '../ui/editor/designWorkProjection.js';
+import { designLayerName, designViewports, frameIdsUnder } from '../ui/editor/designWorkProjection.js';
 import { designStylesheetDataUri } from '../ui/DesignStylesheet.js';
 import { designBrowserMedia } from './designBrowserMedia.js';
 import { clampDesignZoom, DESIGN_ZOOM_STEP, designZoomText } from './designCanvasStore.js';
@@ -34,6 +34,12 @@ const previewCss = `
 .design-preview__seg[hidden],.design-preview__dv[hidden]{display:none}
 .design-preview__dv{width:1px;height:20px;margin:0 4px;background:var(--line)}
 .design-preview__zoom{min-width:3.5rem;font-variant-numeric:tabular-nums}
+.design-preview__stage[data-commenting]{cursor:crosshair}
+.design-preview__pins{position:absolute;inset:0;pointer-events:none}
+.design-preview__pin{position:absolute;pointer-events:auto;min-width:1.5rem;height:1.5rem;padding:0 .375rem;margin:-1.5rem 0 0;border:0;border-radius:.75rem .75rem .75rem .1875rem;background:var(--bg);color:var(--fg);box-shadow:0 0 0 1.5px var(--fg),0 3px 10px rgba(0,0,0,.16);font:600 .6875rem/1.5rem system-ui,sans-serif;font-variant-numeric:tabular-nums;cursor:pointer;transition:transform .16s ease-out}
+.design-preview__pin[aria-current=true]{background:var(--fg);color:var(--bg);transform:scale(1.12)}
+.design-preview__pin:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){.design-preview__pin{transition:none}}
 @media (max-width:639px){.design-preview__board{padding:24px 16px 96px}.design-preview__toolbar{left:8px;right:8px;bottom:8px;max-width:none;transform:none;gap:2px}.design-preview__toolbar select{max-width:7.5rem}.design-preview__dv,.design-preview__text{display:none}.design-preview__toolbar button{padding:0 .5rem}.design-preview__zoom{min-width:3rem}}
 `;
 
@@ -54,6 +60,7 @@ const ICONS = {
     moon: 'M13.5 9.5A5.5 5.5 0 0 1 6.5 2.5a5.5 5.5 0 1 0 7 7Z',
     minus: 'M3.5 8h9',
     plus: 'M8 3.5v9M3.5 8h9',
+    comment: 'M2.5 3.5h11v7.5h-6l-3.5 2.5v-2.5h-1.5z',
 } as const;
 
 function icon(document: Document, name: keyof typeof ICONS): SVGSVGElement {
@@ -112,7 +119,9 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         frameBox.className = 'design-preview__box';
         const frameHost = document.createElement('div');
         frameHost.className = 'design-preview__frame';
-        frameBox.append(frameHost);
+        const pinLayer = document.createElement('div');
+        pinLayer.className = 'design-preview__pins';
+        frameBox.append(frameHost, pinLayer);
         item.append(label, frameBox);
         board.append(item);
         stage.append(board);
@@ -188,11 +197,29 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
             modeId, id => { modeId = id; drawThemes(); draw(); });
         }
         drawThemes();
+        // The share's review layer: a comment tool while the person may pin, and the pins of the comments it holds.
+        const review = input.review;
+        let commenting = false;
+        let pins: readonly ArtifactReviewPinV1[] = [];
+        if (review?.pick) {
+            const commentText = document.createElement('span');
+            commentText.className = 'design-preview__text';
+            commentText.textContent = 'Comment';
+            const comment = button(toolbar, 'Comment', [icon(document, 'comment'), commentText], () => {
+                commenting = !commenting;
+                if (commenting && playing) play.click();
+                comment.setAttribute('aria-pressed', String(commenting));
+                stage.toggleAttribute('data-commenting', commenting);
+            });
+            comment.setAttribute('data-toggle', '');
+            comment.setAttribute('aria-pressed', 'false');
+        }
         const playText = document.createElement('span');
         playText.className = 'design-preview__text';
         playText.textContent = 'Play';
         const play = button(toolbar, 'Play prototype', [icon(document, 'play'), playText], () => {
             playing = !playing;
+            if (playing && commenting) toolbar.querySelector<HTMLButtonElement>('button[aria-label=Comment]')?.click();
             play.setAttribute('aria-pressed', String(playing));
             stage.toggleAttribute('data-playing', playing);
             draw();
@@ -221,6 +248,47 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
             frameBox.style.height = `${dimensions.height * scale}px`;
             frameHost.style.transform = `scale(${scale})`;
             fit.textContent = designZoomText(scale);
+            placePins();
+        }
+        function anchorElement(anchor: ArtifactReviewAnchorV1) {
+            return anchor.frameId === frameId ? renderer.layerElement(anchor.nodeId) : null;
+        }
+        function placePins() {
+            if (!review) return;
+            const box = frameBox.getBoundingClientRect();
+            pinLayer.replaceChildren(...pins.flatMap(pin => {
+                const element = anchorElement(pin.anchor);
+                if (!element) return [];
+                const rect = element.getBoundingClientRect();
+                const marker = document.createElement('button');
+                marker.type = 'button';
+                marker.className = 'design-preview__pin';
+                marker.textContent = pin.label;
+                marker.setAttribute('aria-label', `Comment ${pin.label}`);
+                if (pin.selected) marker.setAttribute('aria-current', 'true');
+                marker.style.left = `${rect.left - box.left + pin.anchor.x * rect.width}px`;
+                marker.style.top = `${rect.top - box.top + pin.anchor.y * rect.height}px`;
+                marker.addEventListener('click', event => { event.stopPropagation(); review.selectPin(pin.id); }, { signal: input.signal });
+                return [marker];
+            }));
+        }
+        function describeAnchor(anchor: ArtifactReviewAnchorV1): string | null {
+            const frame = work.frames[anchor.frameId];
+            if (!frame || !Object.hasOwn(frame.layerTree.nodes, anchor.nodeId)) return null;
+            const locked = viewports.find(viewport => viewport.id === frame.viewportId);
+            return [work.nodes[anchor.frameId]?.title, locked?.name, designLayerName(frame, anchor.nodeId)].filter(Boolean).join(' · ');
+        }
+        function pick(event: MouseEvent) {
+            if (!commenting || !review?.pick) return false;
+            const frame = work.frames[frameId]!;
+            const nodeId = renderer.layerIdAt(event) ?? frame.layerTree.roots[0];
+            const element = nodeId ? renderer.layerElement(nodeId) : null;
+            if (!nodeId || !element) return true;
+            const rect = element.getBoundingClientRect();
+            const unit = (value: number) => Math.min(1, Math.max(0, Number.isFinite(value) ? value : 0));
+            const anchor = { frameId, nodeId, x: unit((event.clientX - rect.left) / rect.width), y: unit((event.clientY - rect.top) / rect.height) };
+            review.pick(anchor, describeAnchor(anchor) ?? work.nodes[frameId]!.title);
+            return true;
         }
         function draw() {
             const frame = work.frames[frameId]!;
@@ -266,14 +334,14 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
             stage.focus();
         }
         framePicker.addEventListener('change', () => selectFrame(framePicker.value), { signal: input.signal });
-        stage.addEventListener('click', follow, { signal: input.signal });
+        stage.addEventListener('click', event => { if (!pick(event)) follow(event); }, { signal: input.signal });
         stage.addEventListener('keydown', event => {
             if ((event.key === 'Enter' || event.key === ' ') && !event.composedPath().some(node => node instanceof HTMLButtonElement)) follow(event);
         }, { signal: input.signal });
 
         let pan: { pointerId: number; x: number; y: number; left: number; top: number } | undefined;
         stage.addEventListener('pointerdown', event => {
-            if (playing || event.button !== 0 || event.pointerType !== 'mouse') return;
+            if (playing || commenting || event.button !== 0 || event.pointerType !== 'mouse') return;
             pan = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, left: stage.scrollLeft, top: stage.scrollTop };
             stage.setPointerCapture(event.pointerId);
             stage.setAttribute('data-panning', '');
@@ -286,7 +354,16 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         draw();
         const observer = new ResizeObserver(layout);
         observer.observe(stage);
-        return () => { observer.disconnect(); renderer.dispose(); preview.remove(); };
+        const unobserve = review?.observePins(next => { pins = next; placePins(); });
+        review?.connect({
+            describe: describeAnchor,
+            reveal(anchor) {
+                if (!describeAnchor(anchor)) return;
+                if (anchor.frameId !== frameId) selectFrame(anchor.frameId);
+                anchorElement(anchor)?.scrollIntoView({ block: 'center', inline: 'center' });
+            },
+        });
+        return () => { unobserve?.(); observer.disconnect(); renderer.dispose(); preview.remove(); };
     },
 };
 

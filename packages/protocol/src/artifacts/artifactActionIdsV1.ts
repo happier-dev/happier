@@ -11,7 +11,7 @@ export function isArtifactLocalBinaryTransferActionIdV1(actionId: string): boole
 }
 
 export const ARTIFACT_PUBLIC_LINK_REVIEW_ACTION_IDS_V1 = [
-  'artifact.public_link.update', 'artifact.public_link.comments.set_hidden',
+  'artifact.public_link.update', 'artifact.public_link.comments.list', 'artifact.public_link.comments.set_hidden',
   'artifact.public_link.comments.delete', 'artifact.public_link.comments.reply',
 ] as const;
 export type ArtifactPublicLinkReviewActionIdV1 = typeof ARTIFACT_PUBLIC_LINK_REVIEW_ACTION_IDS_V1[number];

@@ -114,17 +114,34 @@ export const PublicShareReviewGuestCommentsV1Schema = lazyZodSchema(() => z.exte
 export const PublicShareReviewCommentResultV1Schema = lazyZodSchema(() => z.strictObject({
   comment: PublicShareReviewCommentV1Schema,
 }));
+/** Who wrote a review comment, decided by the server from the guest and reply-target hashes. */
+export const PublicShareReviewAuthorV1Schema = lazyZodSchema(() => z.enum(['guest', 'owner']));
 export const PublicShareReviewOwnerCommentsV1Schema = lazyZodSchema(() => z.strictObject({
   discussionId: z.nullable(z.string().check(z.minLength(1))),
   nextBeforeSeq: z.nullable(z.number().check(z.int(), z.positive())),
   comments: z.array(z.extend(PublicShareReviewCommentV1Schema, {
-    email: z.optional(PublicShareReviewEmailV1Schema), hidden: z.boolean(),
+    email: z.optional(PublicShareReviewEmailV1Schema), hidden: z.boolean(), author: PublicShareReviewAuthorV1Schema,
   })),
 }));
 export const PublicShareReviewDiscussionHistoryV1Schema = lazyZodSchema(() => z.strictObject({
   discussions: z.array(z.strictObject({ id: z.string().check(z.minLength(1)) })),
   next: z.nullable(z.string().check(z.minLength(1))),
 }));
+/** The owner's list as the keyholding host opens it: `content` is null when this host cannot open or read it. */
+export const PublicShareReviewOwnerOpenedCommentsV1Schema = lazyZodSchema(() => z.strictObject({
+  discussionId: z.nullable(z.string().check(z.minLength(1))),
+  nextBeforeSeq: z.nullable(z.number().check(z.int(), z.positive())),
+  comments: z.array(z.strictObject({
+    id: DiscussionMessageIdSchema,
+    replyTo: z.optional(DiscussionMessageIdSchema),
+    createdAt: z.number().check(z.nonnegative(), z.int()),
+    hidden: z.boolean(),
+    author: PublicShareReviewAuthorV1Schema,
+    content: z.nullable(z.lazy(() => DiscussionTextMessageContentV1Schema)),
+    email: z.optional(z.string().check(z.minLength(1))),
+  })),
+}));
+export type PublicShareReviewOwnerOpenedCommentsV1 = z.infer<typeof PublicShareReviewOwnerOpenedCommentsV1Schema>;
 export type PublicShareReviewCommentV1 = z.infer<typeof PublicShareReviewCommentV1Schema>;
 export type PublicShareReviewCommentInputV1 = z.infer<typeof PublicShareReviewCommentInputV1Schema>;
 export type PublicShareReviewKeyMaterialV1 = z.infer<typeof PublicShareReviewKeyMaterialV1Schema>;

@@ -101,6 +101,7 @@ const host = vi.hoisted(() => ({
     publicAuditError: null as string | null,
     networkAtPublicCreate: [] as unknown[],
     publicDeleteError: null as string | null,
+    publicUpdateError: null as string | null,
     documentUpdates: [] as Array<Readonly<Record<string, unknown>>>,
     documentUpdateGate: null as Promise<void> | null,
     documentUpdateError: null as string | null,
@@ -260,6 +261,12 @@ async function serveHome(): Promise<void> {
                         networkOff: input.networkOff ?? false, createdAt: 1, updatedAt: 1, keyDerivation: input.keyDerivation,
                         ...(signed ? { audience: 'signed_in' as const } : {}) };
                     return Response.json({ publicShare: host.publicShare, viewerOrigin: 'https://document-share-sheet.test' });
+                }
+                if (request.method === 'PATCH') {
+                    if (host.publicUpdateError) return Response.json({ error: host.publicUpdateError }, { status: 409 });
+                    const { artifactId: _artifactId, ...settings } = request.body as Record<string, unknown>;
+                    host.publicShare = { ...host.publicShare!, ...settings, updatedAt: host.publicShare!.updatedAt + 1 };
+                    return Response.json({ publicShare: host.publicShare });
                 }
                 if (request.method === 'DELETE') {
                     if (host.publicDeleteError) return Response.json({ error: host.publicDeleteError }, { status: 403 });
@@ -823,6 +830,7 @@ describe('DocumentShareSheet', () => {
         host.publicAuditError = null;
         host.networkAtPublicCreate = [];
         host.publicDeleteError = null;
+        host.publicUpdateError = null;
         modal.alert.mockClear();
         confirmAction.mockClear();
         showNetworkConfirmation.mockClear();
@@ -1686,6 +1694,46 @@ describe('DocumentShareSheet', () => {
         await settle();
         expect(screen.findByTestId('document-share-public-link-update-preview')).not.toBeNull();
         expect(host.publicRequests.map(request => request.method)).toEqual(['GET']);
+    });
+
+    it('sets guest comments and what guests see on the existing link through the update Action', async () => {
+        host.publicShare = { id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', commentMode: 'open', commentVisibility: 'own_and_replies' };
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
+        await settle();
+        await screen.pressByTestIdAsync('document-share-public-link');
+        await settle();
+        await screen.pressByTestIdAsync('document-share-public-link-guests-see:everyone');
+        await settle();
+        await screen.pressByTestIdAsync('document-share-public-link-comments:view_only');
+        await settle();
+        expect(host.publicRequests.filter(request => request.method === 'PATCH')).toEqual([
+            { method: 'PATCH', body: { artifactId: 'wf-1', commentVisibility: 'everyone' } },
+            { method: 'PATCH', body: { artifactId: 'wf-1', commentMode: 'view_only' } },
+        ]);
+        expect(host.publicShare).toMatchObject({ id: 'existing-share', commentMode: 'view_only', commentVisibility: 'everyone' });
+        await screen.pressByTestIdAsync('document-share-public-link-comments:off');
+        await settle();
+        // With comments off, guests see nothing to choose between.
+        expect(screen.findByTestId('document-share-public-link-guests-see')).toBeNull();
+    });
+
+    it('explains that a link made before guest comments needs a new link, and keeps comments off', async () => {
+        host.publicShare = { id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', commentMode: 'off', commentVisibility: 'own_and_replies' };
+        host.publicUpdateError = 'public_share_review_key_required';
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
+        await settle();
+        await screen.pressByTestIdAsync('document-share-public-link');
+        await settle();
+        await screen.pressByTestIdAsync('document-share-public-link-comments:open');
+        await settle();
+        expect(screen.findByTestId('document-share-public-link-comments-new-link')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('shareSheet.publicLink.comments.newLinkNeeded'));
+        expect(screen.findByTestId('session-public-link-new')).not.toBeNull();
+        expect(host.publicShare).toMatchObject({ commentMode: 'off' });
     });
 
     it('presents a refused access-log read through its closed cause while retaining the public link', async () => {

@@ -4,6 +4,29 @@ export type ArtifactReadOnlyViewerInputV1 = Readonly<{
     body: Readonly<{ kind: 'text'; text: string } | { kind: 'binary'; bytes: Uint8Array; mime: string }> | null;
     networkOff: boolean;
     signal: AbortSignal;
+    /** Present when the share admits review comments; a viewer without anchors may ignore it. */
+    review?: ArtifactReviewLayerV1;
+}>;
+
+/** A point a review comment is pinned to; the viewer that drew the Artifact owns what the ids mean. */
+export type ArtifactReviewAnchorV1 = Readonly<{ frameId: string; nodeId: string; x: number; y: number }>;
+export type ArtifactReviewPinV1 = Readonly<{ id: string; label: string; anchor: ArtifactReviewAnchorV1; selected: boolean }>;
+/** What the viewer can say about an anchor in the version it shows. */
+export type ArtifactReviewAnchorsV1 = Readonly<{
+    /** A readable place ("Pricing · Desktop · Team card"), or null when this version no longer has it. */
+    describe(anchor: ArtifactReviewAnchorV1): string | null;
+    /** Bring the anchored place into view. */
+    reveal(anchor: ArtifactReviewAnchorV1): void;
+}>;
+/** The host's review layer. The host owns the comments; the viewer draws their pins and reports picks. */
+export type ArtifactReviewLayerV1 = Readonly<{
+    /** The viewer can now resolve anchors (called once its content is ready). */
+    connect(anchors: ArtifactReviewAnchorsV1): void;
+    /** Called with the current pins now and on every change; returns its unsubscribe. */
+    observePins(listener: (pins: readonly ArtifactReviewPinV1[]) => void): () => void;
+    selectPin(id: string): void;
+    /** Present while the person may place a new pin: the viewer offers its comment tool and reports the place. */
+    pick?: (anchor: ArtifactReviewAnchorV1, label: string) => void;
 }>;
 
 /** A portable browser presentation of opened Artifact bytes. The host owns authentication and reads. */

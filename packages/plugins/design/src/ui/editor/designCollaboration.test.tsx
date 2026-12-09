@@ -68,6 +68,45 @@ describe('Design collaboration', () => {
         await editor.unmount();
     });
 
+    it('shows preview-link guest comments: pinned when the layer exists, grouped as earlier-version otherwise, moderated by the owner', async () => {
+        const work = createPricingWork();
+        const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
+        const guest = { name: 'Jules Roche', initials: 'JR', color: 'var(--dce-accent)', agent: false, relation: 'Guest (unverified)' };
+        const current: DesignCommentThread = {
+            id: 'link:c1', frameId: 'pricing-page', nodeId: cta, where: 'Pricing › Start a Team', resolved: false, source: 'link',
+            parent: { kind: 'link-review', artifactId: 'preview-1', shareId: 'share-1', commentId: 'c1' },
+            messages: [{ id: 'c1', author: guest, text: 'Show the yearly price?', at: '10:14', email: 'jules@example.test', hidden: false }],
+        };
+        const earlier: DesignCommentThread = {
+            id: 'link:c0', frameId: 'pricing-page', nodeId: 'removed-node', where: 'Pricing', resolved: false, source: 'link',
+            earlier: true, unpinned: true, parent: { kind: 'link-review', artifactId: 'preview-1', shareId: 'share-1', commentId: 'c0' },
+            messages: [{ id: 'c0', author: guest, text: 'The old headline is too long.', at: '09:02', hidden: true }],
+        };
+        const onModerateComment = vi.fn();
+        const onComment = vi.fn();
+        const editor = await mount({ work, comments: [current, earlier], onComment, onAskAgent: vi.fn(), onModerateComment, initialSelection: null });
+        expect(editor.container.querySelectorAll('.dce-pin')).toHaveLength(1);
+        await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-pin')!.click());
+        const popover = editor.container.querySelector('.dce-thread')!;
+        expect(popover.textContent).toContain('Guest (unverified)');
+        expect(popover.textContent).toContain('jules@example.test');
+        expect(editor.button('Ask agent')).toBeUndefined();
+        await act(async () => editor.button('Hide from guests')!.click());
+        expect(onModerateComment).toHaveBeenCalledWith(current, 'c1', 'hide');
+        await act(async () => editor.button('Delete comment')!.click());
+        expect(onModerateComment).toHaveBeenCalledWith(current, 'c1', 'delete');
+        await act(async () => editor.button('Comments')!.click());
+        const list = editor.container.querySelector('.dce-cms')!;
+        expect(list.textContent).toContain('On an earlier version');
+        expect(list.textContent).toContain('The old headline is too long.');
+        const earlierRow = [...list.querySelectorAll<HTMLButtonElement>('.dce-cm')].find(row => row.textContent?.includes('old headline'))!;
+        await act(async () => earlierRow.click());
+        expect(editor.container.querySelector('.dce-thread')?.textContent).toContain('Hidden from guests');
+        await act(async () => editor.button('Show to guests')!.click());
+        expect(onModerateComment).toHaveBeenCalledWith(earlier, 'c0', 'show');
+        await editor.unmount();
+    });
+
     it('reviews a proposal side by side; only an editor can decide, and a stale proposal cannot be accepted', async () => {
         const work = createPricingWork();
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');

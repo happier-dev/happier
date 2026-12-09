@@ -1,0 +1,134 @@
+import { describe, expect, it, vi } from 'vitest';
+import { deriveBoxPublicKeyFromSeed, openBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { encodePlainArtifactStoredContent, sealPublicShareDataKeyV1 } from '@happier-dev/protocol';
+import { decodeBase64, encodeBase64, openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/sharing/public-viewer';
+import { loadPublicShareViewerContent } from './publicShareViewerClient';
+import { createPublicShareReviewClient, PUBLIC_SHARE_GUEST_SECRET_HEADER, readPublicShareGuestSecret } from './publicShareReviewClient';
+
+// One browser HTTP signature keeps URL admission typed (the network is the boundary under test).
+type BrowserFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+const fragmentSecret = 'A'.repeat(43);
+const guestSecret = 'g'.repeat(43);
+const reviewKey = new Uint8Array(32).fill(9);
+const randomBytes = (length: number) => globalThis.crypto.getRandomValues(new Uint8Array(length));
+const ownerSeed = new Uint8Array(32).fill(5);
+const pin = { frameId: 'pricing', nodeId: 'team-card', x: 0.25, y: 0.5 };
+
+function encryptedReview() {
+    return { commentMode: 'open' as const, commentVisibility: 'own_and_replies' as const,
+        sealedDiscussionKey: sealPublicShareDataKeyV1({ dataKey: reviewKey, secret: fragmentSecret, randomBytes }),
+        email: { mode: 'encrypted' as const, publicKey: encodeBase64(deriveBoxPublicKeyFromSeed(ownerSeed)) } };
+}
+function client(review: ReturnType<typeof encryptedReview> | Record<string, unknown>, fetch: BrowserFetch, encrypted = true) {
+    return createPublicShareReviewClient({ origin: 'https://share.example.test', lookupId: 'look up', guestSecret, fragmentSecret,
+        consent: true, encrypted, review: review as ReturnType<typeof encryptedReview>, fetch, randomBytes });
+}
+const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
+
+describe('public share guest review client', () => {
+    it('keeps one random guest secret per link on this device, and still has one when storage is blocked', () => {
+        const saved = new Map<string, string>();
+        const storage = { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => { saved.set(key, value); } };
+        const first = readPublicShareGuestSecret(storage, 'link-a', randomBytes);
+        expect(first).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+        expect(readPublicShareGuestSecret(storage, 'link-a', randomBytes)).toBe(first);
+        expect(readPublicShareGuestSecret(storage, 'link-b', randomBytes)).not.toBe(first);
+        const blocked = { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); } };
+        expect(readPublicShareGuestSecret(blocked, 'link-a', randomBytes)).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+    });
+
+    it('sends the guest secret on the admitted content read and hands the review to the page', async () => {
+        const review = { commentMode: 'open', commentVisibility: 'everyone', sealedDiscussionKey: null, email: { mode: 'plain' } };
+        const fetch = vi.fn<BrowserFetch>().mockResolvedValue(json({
+            subject: { kind: 'artifact', id: 'artifact' }, encryptionMode: 'plain', encryptedDataKey: null, keyDerivation: 'fragment_v1',
+            isConsentRequired: false, review, content: { kind: 'artifact', headerVersion: 1, bodyVersion: 1,
+                header: encodePlainArtifactStoredContent({ title: 'Pricing', kind: 'design_preview.v1' }),
+                body: encodePlainArtifactStoredContent({ body: 'frames' }) },
+        }));
+        const result = await loadPublicShareViewerContent({ location: { origin: 'https://share.example.test', pathname: '/s/lookup',
+            hash: `#k=${fragmentSecret}` }, fetch, guestSecret: lookupId => `${lookupId}:${guestSecret}` });
+        expect(new Headers(fetch.mock.calls[0]![1]?.headers).get(PUBLIC_SHARE_GUEST_SECRET_HEADER)).toBe(`lookup:${guestSecret}`);
+        expect(fetch.mock.calls[0]![1]?.credentials).toBe('omit');
+        expect(result).toMatchObject({ status: 'ready', review: { open: review, lookupId: 'lookup', guestSecret: `lookup:${guestSecret}` } });
+    });
+
+    it('seals an encrypted link’s comment with its review key and the guest email for the owner only', async () => {
+        const fetch = vi.fn<BrowserFetch>(async (_url, init) => {
+            const body = JSON.parse(String(init?.body));
+            return json({ comment: { id: 'comment-1', content: body.content, mine: true, createdAt: 1 } });
+        });
+        const result = await client(encryptedReview(), fetch).post({ text: 'Show yearly prices', name: 'Ada', email: 'ada@example.test', pin });
+        const [url, init] = fetch.mock.calls[0]!;
+        expect(String(url)).toBe('https://share.example.test/v1/public-shares/look%20up/comments?consent=true');
+        expect(new Headers(init?.headers).get(PUBLIC_SHARE_GUEST_SECRET_HEADER)).toBe(guestSecret);
+        expect(init?.credentials).toBe('omit');
+        const body = JSON.parse(String(init?.body));
+        expect(JSON.stringify(body)).not.toContain('Show yearly prices');
+        expect(JSON.stringify(body)).not.toContain('ada@example.test');
+        expect(await openSessionDataKeyBundleV0(decodeBase64(body.content.c), reviewKey)).toEqual({ status: 'authenticated',
+            value: { v: 1, parts: [{ t: 'text', text: 'Show yearly prices' }], publicReview: { name: 'Ada', pin } } });
+        const email = openBoxBundle({ bundle: decodeBase64(body.email.c), recipientSecretKeyOrSeed: ownerSeed });
+        expect(email && new TextDecoder().decode(email)).toBe('ada@example.test');
+        expect(result).toEqual({ ok: true, value: { id: 'comment-1', replyTo: null, mine: true, createdAt: 1,
+            opened: { name: 'Ada', text: 'Show yearly prices', pin } } });
+    });
+
+    it.each([['plain', { t: 'plain', v: 'ada@example.test' }], ['hidden', undefined]] as const)(
+        'follows the link’s %s email mode and never pins or emails a reply', async (mode, email) => {
+            const bodies: Array<Record<string, unknown>> = [];
+            const fetch = vi.fn<BrowserFetch>(async (_url, init) => {
+                const body = JSON.parse(String(init?.body));
+                bodies.push(body);
+                return json({ comment: { id: `c${bodies.length}`, content: body.content, mine: true, createdAt: 1 } });
+            });
+            const reviews = client({ commentMode: 'open', commentVisibility: 'own_and_replies', sealedDiscussionKey: null, email: { mode } }, fetch, false);
+            await reviews.post({ text: 'Top', name: 'Ada', email: 'ada@example.test', pin });
+            await reviews.post({ text: 'Reply', name: 'Ada', email: 'ada@example.test', pin, replyTo: 'c1' });
+            expect(bodies[0]!.email).toEqual(email);
+            expect(bodies[0]!.content).toEqual({ t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Top' }], publicReview: { name: 'Ada', pin } } });
+            expect(bodies[1]).toMatchObject({ replyTo: 'c1', content: { t: 'plain', v: { publicReview: { name: 'Ada' } } } });
+            expect(bodies[1]).not.toHaveProperty('email');
+            expect(JSON.stringify(bodies[1])).not.toContain('team-card');
+        });
+
+    it('opens what this key can read and marks the rest unreadable instead of failing the list', async () => {
+        const readable = encodeBase64(await sealSessionDataKeyBundleV0({ v: 1, parts: [{ t: 'text', text: 'Looks good' }],
+            publicReview: { name: 'Ben' } }, reviewKey));
+        const foreign = encodeBase64(await sealSessionDataKeyBundleV0({ v: 1, parts: [{ t: 'text', text: 'Secret' }],
+            publicReview: { name: 'Eve' } }, new Uint8Array(32).fill(1)));
+        const review = encryptedReview();
+        const fetch = vi.fn<BrowserFetch>().mockResolvedValue(json({ ...review, commentVisibility: 'everyone', nextBeforeSeq: 4, comments: [
+            { id: 'a', content: { t: 'encrypted', c: readable }, mine: false, createdAt: 2 },
+            { id: 'b', content: { t: 'encrypted', c: foreign }, replyTo: 'a', mine: false, createdAt: 3 },
+        ] }));
+        const result = await client(review, fetch).list(9);
+        expect(String(fetch.mock.calls[0]![0])).toContain('beforeSeq=9');
+        expect(result).toMatchObject({ ok: true, value: { nextBeforeSeq: 4, review: { commentVisibility: 'everyone' }, comments: [
+            { id: 'a', replyTo: null, opened: { name: 'Ben', text: 'Looks good', pin: null } },
+            { id: 'b', replyTo: 'a', opened: null },
+        ] } });
+    });
+
+    it('presents closed failures for a turned-off link, a revoked link and an unreachable Home', async () => {
+        const review = encryptedReview();
+        const responses = [json({ error: 'public_share_comments_disabled' }, 403), json({ error: 'not_found' }, 404)];
+        const fetch = vi.fn<BrowserFetch>(async () => {
+            const next = responses.shift();
+            if (!next) throw new TypeError('offline');
+            return next;
+        });
+        const reviews = client(review, fetch);
+        expect(await reviews.post({ text: 'Hi', name: 'Ada' })).toEqual({ ok: false, failure: 'comments_disabled' });
+        expect(await reviews.remove('a')).toEqual({ ok: false, failure: 'unavailable' });
+        expect(await reviews.list()).toEqual({ ok: false, failure: 'network_error' });
+    });
+
+    it('cannot comment on an encrypted link whose review key does not open with this fragment', async () => {
+        const fetch = vi.fn<BrowserFetch>();
+        const reviews = createPublicShareReviewClient({ origin: 'https://share.example.test', lookupId: 'lookup', guestSecret,
+            fragmentSecret: 'B'.repeat(43), consent: false, encrypted: true, review: encryptedReview(), fetch, randomBytes });
+        expect(reviews.readable).toBe(false);
+        expect(await reviews.post({ text: 'Hi', name: 'Ada' })).toEqual({ ok: false, failure: 'invalid' });
+        expect(fetch).not.toHaveBeenCalled();
+    });
+});

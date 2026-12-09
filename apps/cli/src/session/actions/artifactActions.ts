@@ -76,6 +76,7 @@ export function createCliArtifactActions(params: Readonly<{
             ...(resolveAuthorization ? { authorizationHeaders: resolveAuthorization(args.context, args.actionId) } : {}) });
         case 'artifact.public_link.create':
         case 'artifact.public_link.update':
+        case 'artifact.public_link.comments.list':
         case 'artifact.public_link.comments.set_hidden':
         case 'artifact.public_link.comments.delete':
         case 'artifact.public_link.comments.reply':
