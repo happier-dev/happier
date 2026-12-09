@@ -194,7 +194,7 @@ function HubBuiltinSlot(props: SlotProps & Readonly<{
     );
     return (
         <View testID={`home-hub.section.${props.section.id}`} style={definition.card ? styles.card : undefined} {...hover.hoverProps}>
-            {definition.render({ menu, placeholder: props.placeholder, frameStyle, composerSuggestions: props.composerSuggestions,
+            {definition.render({ menu, placeholder: props.placeholder, frameStyle, viewport: props.tracker, composerSuggestions: props.composerSuggestions,
                 onMachineSetupOpenChange: props.onMachineSetupOpenChange,
                 ...(widgetPresentation ? { widgetPresentation } : {}) })}
         </View>

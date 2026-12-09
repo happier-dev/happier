@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { View } from 'react-native';
 
 import { AutomationsLatestRunsSection } from '@/components/automations/home/AutomationsLatestRunsSection';
 import type { IconName } from '@/components/ui/icons/Icon';
@@ -6,6 +7,8 @@ import type { WidgetFrameStyle } from '@/components/widgets/frame/WidgetFrame';
 import { t } from '@/text';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useMeasuredNearViewport, type NearViewportTracker } from '@/components/widgets/nearViewport';
 
 import { HubAttentionSection } from './HubAttentionSection';
 import { useHasHomeArrived } from './homeArrival';
@@ -27,6 +30,7 @@ export type HomeHubBuiltinSection = HomeHubBuiltinDefinition & Readonly<{
         menu: React.ReactNode;
         placeholder: string;
         frameStyle: WidgetFrameStyle;
+        viewport: NearViewportTracker;
         /** How the composer's suggestions stand here: Home decides it once, for the hero and for a moved composer. */
         composerSuggestions: HubComposerSuggestionsPresentation;
         onMachineSetupOpenChange?: (open: boolean) => void;
@@ -44,11 +48,26 @@ const HomeReviewsList = retryableLazy(async () => ({
     default: (await import('@/components/reviews/ReviewsListHost')).ReviewsListHost,
 }));
 
-function HomeReviewsPreview() {
+function HomeReviewsPreview({ viewport }: Readonly<{ viewport: NearViewportTracker }>) {
     const arrived = useHasHomeArrived();
-    return arrived ? <React.Suspense fallback={null}>
-        <HomeReviewsList surface="hub" />
-    </React.Suspense> : null;
+    const presented = useLayoutPresentationActive();
+    const previewRef = React.useRef<View>(null);
+    const [opened, setOpened] = React.useState(false);
+    const id = 'home-hub.section.reviews.preview';
+    const { near, measure } = useMeasuredNearViewport(opened ? null : viewport, previewRef, presented, id);
+    const visible = arrived && presented && near;
+
+    React.useEffect(() => {
+        if (visible && !opened) setOpened(true);
+    }, [visible, opened]);
+
+    // The preview has no rows to measure until it opens. Keep its anchor measurable,
+    // then retain the rendered rows so scrolling away does not collapse the layout.
+    return <View ref={previewRef} collapsable={false} testID={id} onLayout={opened ? undefined : measure} style={{ minHeight: 1 }}>
+        {opened || visible ? <React.Suspense fallback={null}>
+            <HomeReviewsList surface="hub" />
+        </React.Suspense> : null}
+    </View>;
 }
 
 export const HOME_HUB_BUILTIN_SECTIONS: readonly HomeHubBuiltinSection[] = Object.freeze([
@@ -73,8 +92,8 @@ export const HOME_HUB_BUILTIN_SECTIONS: readonly HomeHubBuiltinSection[] = Objec
         ...builtin('reviews'),
         icon: 'check-circle',
         description: () => t('homeSettings.groups.reviews'),
-        render: ({ menu }) => <ItemGroup title={t('homeSettings.groups.reviews')} action={menu} density="compact">
-            <HomeReviewsPreview />
+        render: ({ menu, viewport }) => <ItemGroup title={t('homeSettings.groups.reviews')} action={menu} density="compact">
+            <HomeReviewsPreview viewport={viewport} />
         </ItemGroup>,
     },
     {
