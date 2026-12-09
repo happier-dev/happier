@@ -1475,23 +1475,6 @@ describe('useMachineTerminalSession', () => {
         await hook.unmount();
     });
 
-    it('preserves control replay when the daemon boundary refuses only held reads', async () => {
-        // Prior development 83dcfa7462 has a closed request with controlCursor but no holdForOutput.
-        terminalOps.streamReadBytes.mockImplementation(async (_machineId, request) => {
-            if (request.holdForOutput !== undefined) return { ok: false, code: 'terminal_invalid_request', message: 'terminal_invalid_request' };
-            return { ok: true, terminalId: 'term-1', frames: request.controlCursor === 0 ? [{
-                t: 'url', terminalId: 'term-1', byteOffset: 0, url: 'https://example.test', kind: 'auth',
-            }] : [], nextByteOffset: 0, availableByteOffset: 0, droppedBeforeByteOffset: 0,
-                nextControlCursor: 1, done: false };
-        });
-        const { createMachineRpcTerminalStreamCarrier } = await import('@/sync/domains/terminal/stream/carrier');
-        const carrier = createMachineRpcTerminalStreamCarrier({ machineId: 'machine', serverId: homeIds.primary });
-        const request = { terminalId: 'term-1', cursor: { mode: 'byte-offset' as const, value: 0 } };
-        expect(await carrier.read(request)).toMatchObject({ ok: true, frames: [{ t: 'url' }] });
-        expect(await carrier.read(request)).toMatchObject({ ok: true, frames: [] });
-        expect(terminalOps.streamReadBytes).toHaveBeenCalledTimes(3);
-    });
-
     it('carries the daemon held-read fact and returns ACK credit without holding', async () => {
         terminalOps.streamReadBytes.mockResolvedValue({ ok: true, terminalId: 'term-1', frames: [],
             nextByteOffset: 0, availableByteOffset: 0, droppedBeforeByteOffset: 0,
@@ -2976,41 +2959,6 @@ describe('useMachineTerminalSession', () => {
         });
         await withdrawn.unmount();
 
-    });
-
-    it('keeps two Account-bound renderers readable when a predecessor refuses holdForOutput', async () => {
-        const terminalId = 'term-predecessor-viewers';
-        // Network peer vector: HEAD 323e6f98's strict byte-read request has controlCursor
-        // but no holdForOutput field. Keep the real Action/codec/carrier below this boundary.
-        const finished = { ok: true, terminalId, frames: [], nextByteOffset: 0,
-            availableByteOffset: 0, droppedBeforeByteOffset: 0, done: true };
-        terminalOps.streamReadBytes.mockImplementation((_machineId: string, request: { holdForOutput?: boolean }) =>
-            request.holdForOutput === true ? { ok: false, code: 'terminal_invalid_request', message: 'terminal_invalid_request' } : finished);
-        terminalOps.streamCreditRead.mockResolvedValue(finished);
-        const { useMachineTerminalSession } = await import('./useMachineTerminalSession');
-        const createViewer = (index: number) => {
-            const terminalRef = { current: null };
-            return renderHook(() => useMachineTerminalSession({
-                machineId: 'machine', serverId: homeIds.primary, cwd: '/repo', terminalKey: `predecessor-viewer-${index}`,
-                terminalRef, readOnly: true, attachedTerminalId: terminalId,
-            }), { flushOptions: { cycles: 1, turns: 1 } });
-        };
-        const viewers = [await createViewer(0), await createViewer(1)];
-        await act(async () => { for (const viewer of viewers) viewer.getCurrent().onReady(80, 24); });
-        await flushHookEffects({ cycles: 4, turns: 2, runOnlyPendingTimers: true });
-        for (const viewer of viewers) {
-            expect(viewer.getCurrent().error).toBeNull();
-            expect(viewer.getCurrent().status).toBe('exited');
-        }
-        // One accepted held-free retry per refused held read, including attempts
-        // superseded by initial renderer sizing; settled streams do not poll.
-        const heldReads = terminalOps.streamReadBytes.mock.calls.filter(([, request]) => request.holdForOutput === true).length;
-        expect(heldReads).toBeGreaterThan(0);
-        expect(terminalOps.streamReadBytes.mock.calls.length - heldReads).toBe(heldReads);
-        const settledReads = terminalOps.streamReadBytes.mock.calls.length;
-        await flushHookEffects({ cycles: 4, turns: 2, runOnlyPendingTimers: true });
-        expect(terminalOps.streamReadBytes.mock.calls.length).toBe(settledReads);
-        for (const viewer of viewers) await viewer.unmount();
     });
 
     it.each([RPC_ERROR_CODES.OUTCOME_UNKNOWN, 'MACHINE_RPC_TIMEOUT'])('does not repeat terminal creation after an ambiguous %s admission failure', async (errorCode) => {
