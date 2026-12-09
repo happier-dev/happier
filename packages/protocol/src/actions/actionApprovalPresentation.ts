@@ -552,7 +552,7 @@ export function measureApprovalPostLength(text: string, unit: ApprovalPostLength
   const withoutUrls = text.normalize('NFC').replace(/(?:https?:\/\/|www\.)[^\s<]+/giu, 'x'.repeat(23));
   let length = 0;
   for (const { segment } of postGraphemes.segment(withoutUrls)) {
-    if (/\p{Extended_Pictographic}|\p{Regional_Indicator}|⃣/u.test(segment)) { length += 2; continue; }
+    if (/\p{Extended_Pictographic}|\p{Regional_Indicator}|\u{20E3}/u.test(segment)) { length += 2; continue; }
     for (const char of segment) {
       const point = char.codePointAt(0)!;
       length += point <= 0x10ff || (point >= 0x2000 && point <= 0x200d)
