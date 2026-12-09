@@ -57,9 +57,10 @@ export async function runRoborevReview(
     // owns. The native CLI owns their startup/request deadlines.
     await command('start', ['daemon', 'start'], { descendantDisposition: 'preserve-on-success' });
     input.signal.throwIfAborted();
-    // Quiet is the native no-hook-maintenance path. It also omits the rendered
-    // receipt. In this unique create-run's isolated database, list returns one
-    // top-level review; native listing hides panel members under synthesis.
+    // Quiet skips Git hook installation and omits the enqueue receipt.
+    // Review events still run repository hooks, with global hooks supplied by
+    // this Run's data directory. Native listing hides panel members under the
+    // top-level synthesis job in the isolated database.
     await command('review', ['review', ...input.reviewArgs, '--quiet']);
     const listed = await command('list', ['job', 'list', '--json']);
     let jobs: unknown;

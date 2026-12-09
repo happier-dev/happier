@@ -51,7 +51,7 @@ describe('finite native panel run', () => {
     expect(run.mock.calls[0]?.[1]).toMatchObject({ descendantDisposition: 'preserve-on-success' });
   });
 
-  it('uses native quiet submission to suppress automatic hook maintenance', async () => {
+  it('uses native quiet submission to skip Git hook installation', async () => {
     const { input, run, services } = fixture();
     await runRoborevReview(services, { ...input, env: { ...input.env,
       GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'diff.algorithm', GIT_CONFIG_VALUE_0: 'histogram',
