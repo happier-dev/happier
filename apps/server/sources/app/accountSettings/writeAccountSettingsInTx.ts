@@ -24,12 +24,21 @@ import { getActivePrismaRuntime } from "@/storage/prisma";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 
 import { recordAccountSettingsSnapshotsForWrite } from "./accountSettingsHistoryRepository";
-import { readProfileTransferControlInTx } from '@/app/account/profiles/profileTransferControl';
-import { readProviderConnectionsRowInTx } from '@/app/account/providers/connectionRows';
-import { readMcpServerCatalogRowInTx } from '@/app/account/mcp/serverRows';
-import { readConnectedAccountCatalogRowInTx } from '@/app/account/connectedAccounts/configurationRows';
-import { readConfiguredAgentCatalogRowInTx } from '@/app/account/agents/configuredAgentRows';
-import { openAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { profileTransferDomain, type readProfileTransferControlInTx } from '@/app/account/profiles/profileTransferControl';
+import { providerConnectionsRowDomain } from '@/app/account/providers/connectionRows';
+import { mcpServerCatalogRowDomain } from '@/app/account/mcp/serverRows';
+import { connectedAccountCatalogRowDomain } from '@/app/account/connectedAccounts/configurationRows';
+import { configuredAgentCatalogRowDomain } from '@/app/account/agents/configuredAgentRows';
+import { PROFILE_TRANSFER_ACCOUNT_KV_KEY } from '@/app/kv/accountScopedKv';
+import {
+    readReservedAccountScopedKvRowWithModeInTx,
+    readReservedAccountScopedKvRowsWithModeInTx,
+    type ReservedAccountScopedKvRowDomain,
+} from '@/app/kv/reservedAccountScopedKvRow';
+import { ACP_CATALOG_ACCOUNT_ROW_KEY_V1, openAcpCatalogContentV1, type StoredAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { MCP_SERVER_CATALOG_ACCOUNT_KEY_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { buildConnectedAccountCatalogPhysicalKeyV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { reconcileMachineRecoveryNoticeRequestsInTx } from '@/app/activity/remoteAlerts/submitMachineRemoteAlerts';
 
@@ -162,10 +171,15 @@ export async function writeAccountSettingsInTx(
         && !auth.isSignedCredentialAccountCurrent(currentAccount, input.authenticatedTokenEpoch)) {
         return { status: "authentication_stale" };
     }
-    const profileTransferControl = await readProfileTransferControlInTx(input.tx, { accountId: input.accountId });
+    const mode = currentAccount.currentness.encryptionMode;
+    const profileTransferControl = await readReservedAccountScopedKvRowWithModeInTx(input.tx, {
+        accountId: input.accountId,
+        mode,
+        physicalKey: PROFILE_TRANSFER_ACCOUNT_KV_KEY,
+        domain: profileTransferDomain,
+    });
     const transferRejection = profileTransferAuthorityRejection(profileTransferControl, input.expectedProfileTransferRevision);
     if (transferRejection) return transferRejection;
-    const mode = currentAccount.currentness.encryptionMode;
     if (input.next.kind === "v1" && mode === "plain") {
         return { status: "plain_requires_v2" };
     }
@@ -196,7 +210,16 @@ export async function writeAccountSettingsInTx(
                 ? { t: "encrypted", c: currentAccount.settings }
                 : null;
     if (currentAccount.settingsVersion !== input.expectedVersion) {
-        return readAccountSettingsPublicationConflictInTx(input.tx, { accountId: input.accountId });
+        return {
+            status: "version_mismatch",
+            currentVersion: currentAccount.settingsVersion,
+            currentSettings: input.next.kind === "v1" ? currentAccount.settings || null : currentAccount.settings,
+            currentContent,
+            remoteAlertPolicyStatus: resolveAccountRemoteAlertPolicyCurrentness(
+                currentAccount.remoteAlertPolicy,
+                currentAccount.settingsVersion,
+            ).status,
+        };
     }
 
     const validateSourceAuthority = async (
@@ -215,34 +238,49 @@ export async function writeAccountSettingsInTx(
             const acpSourceChanged = Object.hasOwn(currentSettings, 'acpCatalogSettingsV1') !== Object.hasOwn(nextSettings, 'acpCatalogSettingsV1')
                 || (Object.hasOwn(currentSettings, 'acpCatalogSettingsV1')
                     && !pluginJsonValuesEqual(currentSettings.acpCatalogSettingsV1, nextSettings.acpCatalogSettingsV1));
-            if (acpSourceChanged) {
-                const catalog = await readConfiguredAgentCatalogRowInTx(tx, { accountId: input.accountId });
-                if (catalog.status !== 'present' && catalog.status !== 'deleted' && catalog.status !== 'absent') return { status: 'storage_unavailable' };
-                if (catalog.status === 'present' && catalog.content.t === 'plain'
-                    && openAcpCatalogContentV1({ mode: 'plain', material: null, content: catalog.content }).status !== 'opened') return { status: 'invalid_content' };
-                if (catalog.status !== 'absent' && !isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'acpCatalogSettingsV1')) {
-                    return { status: 'invalid_content' };
+            const providerChanged = !isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'providerSettingsV1');
+            const mcpChanged = !isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'mcpServersSettingsV1');
+            const configurationsChanged = !isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'connectedAccountServiceConfigurationsV1');
+            const purposesChanged = !isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'connectedAccountPurposeBindingsV1');
+
+            const catalogReads: Array<Readonly<{ physicalKey: string; domain: ReservedAccountScopedKvRowDomain<unknown> }>> = [];
+            if (acpSourceChanged) catalogReads.push({ physicalKey: ACP_CATALOG_ACCOUNT_ROW_KEY_V1, domain: configuredAgentCatalogRowDomain as ReservedAccountScopedKvRowDomain<unknown> });
+            if (providerChanged) catalogReads.push({ physicalKey: PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1, domain: providerConnectionsRowDomain as ReservedAccountScopedKvRowDomain<unknown> });
+            if (mcpChanged) catalogReads.push({ physicalKey: MCP_SERVER_CATALOG_ACCOUNT_KEY_V1, domain: mcpServerCatalogRowDomain as ReservedAccountScopedKvRowDomain<unknown> });
+            const configurationsKey = buildConnectedAccountCatalogPhysicalKeyV1('configurations');
+            const purposesKey = buildConnectedAccountCatalogPhysicalKeyV1('purposes');
+            if (configurationsChanged) catalogReads.push({ physicalKey: configurationsKey, domain: connectedAccountCatalogRowDomain('configurations') as ReservedAccountScopedKvRowDomain<unknown> });
+            if (purposesChanged) catalogReads.push({ physicalKey: purposesKey, domain: connectedAccountCatalogRowDomain('purposes') as ReservedAccountScopedKvRowDomain<unknown> });
+
+            if (catalogReads.length > 0) {
+                const catalogs = await readReservedAccountScopedKvRowsWithModeInTx(tx, {
+                    accountId: input.accountId,
+                    mode,
+                    items: catalogReads,
+                });
+                if (acpSourceChanged) {
+                    const catalog = catalogs.get(ACP_CATALOG_ACCOUNT_ROW_KEY_V1)!;
+                    if (catalog.status !== 'present' && catalog.status !== 'deleted' && catalog.status !== 'absent') return { status: 'storage_unavailable' };
+                    if (catalog.status === 'present') {
+                        const content = catalog.envelope as StoredAcpCatalogContentV1;
+                        if (content.t === 'plain' && openAcpCatalogContentV1({ mode: 'plain', material: null, content }).status !== 'opened') {
+                            return { status: 'invalid_content' };
+                        }
+                    }
+                    if (catalog.status !== 'absent' && !isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'acpCatalogSettingsV1')) {
+                        return { status: 'invalid_content' };
+                    }
                 }
-            }
-            if (!isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'providerSettingsV1')) {
-                const catalog = await readProviderConnectionsRowInTx(tx, { accountId: input.accountId });
-                if (catalog.status === 'present' || catalog.status === 'deleted') return { status: 'invalid_content' };
-                if (catalog.status !== 'absent') return { status: 'storage_unavailable' };
-            }
-            if (!isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'mcpServersSettingsV1')) {
-                const catalog = await readMcpServerCatalogRowInTx(tx, { accountId: input.accountId });
-                if (catalog.status === 'present' || catalog.status === 'deleted') return { status: 'invalid_content' };
-                if (catalog.status !== 'absent') return { status: 'storage_unavailable' };
-            }
-            if (!isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'connectedAccountServiceConfigurationsV1')) {
-                const catalog = await readConnectedAccountCatalogRowInTx(tx, { accountId: input.accountId, key: 'configurations' });
-                if (catalog.status === 'present' || catalog.status === 'deleted') return { status: 'invalid_content' };
-                if (catalog.status !== 'absent') return { status: 'storage_unavailable' };
-            }
-            if (!isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'connectedAccountPurposeBindingsV1')) {
-                const catalog = await readConnectedAccountCatalogRowInTx(tx, { accountId: input.accountId, key: 'purposes' });
-                if (catalog.status === 'present' || catalog.status === 'deleted') return { status: 'invalid_content' };
-                if (catalog.status !== 'absent') return { status: 'storage_unavailable' };
+                for (const key of [
+                    ...(providerChanged ? [PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1] : []),
+                    ...(mcpChanged ? [MCP_SERVER_CATALOG_ACCOUNT_KEY_V1] : []),
+                    ...(configurationsChanged ? [configurationsKey] : []),
+                    ...(purposesChanged ? [purposesKey] : []),
+                ]) {
+                    const catalog = catalogs.get(key)!;
+                    if (catalog.status === 'present' || catalog.status === 'deleted') return { status: 'invalid_content' };
+                    if (catalog.status !== 'absent') return { status: 'storage_unavailable' };
+                }
             }
         }
         return null;
@@ -251,7 +289,12 @@ export async function writeAccountSettingsInTx(
     if (sourceRejection) return sourceRejection;
 
     beforeAccountChangePublication(input.tx, [input.accountId], async (tx) => {
-        const currentControl = await readProfileTransferControlInTx(tx, { accountId: input.accountId });
+        const currentControl = await readReservedAccountScopedKvRowWithModeInTx(tx, {
+            accountId: input.accountId,
+            mode,
+            physicalKey: PROFILE_TRANSFER_ACCOUNT_KV_KEY,
+            domain: profileTransferDomain,
+        });
         const rejection = profileTransferAuthorityRejection(currentControl, input.expectedProfileTransferRevision)
             ?? await validateSourceAuthority(tx, currentControl);
         if (rejection) throw new AccountSettingsPublicationConflict(rejection);
@@ -269,9 +312,7 @@ export async function writeAccountSettingsInTx(
                     ? input.next.content.c
                     : null;
     const nextVersion = input.expectedVersion + 1;
-    const previousRemoteAlertPolicy = await input.tx.account.findUnique({
-        where: { id: input.accountId }, select: { remoteAlertPolicy: true },
-    });
+    const previousRemoteAlertPolicy = currentAccount.remoteAlertPolicy;
     const remoteAlertPolicyWrite =
         input.next.kind === "v2"
         && input.next.remoteAlertPolicy !== undefined
@@ -288,7 +329,7 @@ export async function writeAccountSettingsInTx(
     const remoteAlertPolicyStatus = resolveAccountRemoteAlertPolicyCurrentness(
         input.next.kind === 'v2' && input.next.remoteAlertPolicy !== undefined
             ? input.next.remoteAlertPolicy === null ? null : remoteAlertPolicyWrite.remoteAlertPolicy
-            : previousRemoteAlertPolicy?.remoteAlertPolicy,
+            : previousRemoteAlertPolicy,
         nextVersion,
     ).status;
     enqueueAccountChangePublication(input.tx, [input.accountId], async (tx) => {
@@ -329,7 +370,7 @@ export async function writeAccountSettingsInTx(
 
     if (input.next.kind === 'v2' && input.next.remoteAlertPolicy !== undefined) {
         await reconcileMachineRecoveryNoticeRequestsInTx({ tx: input.tx, accountId: input.accountId,
-            previousPolicy: previousRemoteAlertPolicy?.remoteAlertPolicy, nextPolicy: input.next.remoteAlertPolicy });
+            previousPolicy: previousRemoteAlertPolicy, nextPolicy: input.next.remoteAlertPolicy });
     }
 
     // Keep self: predecessor CLI 285ee7c5 apiMachine's changes reader ignores a

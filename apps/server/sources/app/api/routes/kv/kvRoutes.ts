@@ -24,6 +24,27 @@ import { assertAccountJsonKvReadStoredContentMatchesAccount } from "@/app/kv/acc
 import { AccountScopedKvReservedKeyError } from "@/app/kv/accountScopedKv";
 import { log } from "@/utils/logging/log";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import { recordAssembledResponse } from "@/app/api/utils/enableSchemaValidation";
+
+const KvEntry200Schema = z.object({
+    key: z.string(),
+    value: z.string(),
+    version: z.number(),
+});
+const KvGet200Schema = z.nullable(KvEntry200Schema);
+const KvList200Schema = z.object({
+    items: z.array(KvEntry200Schema),
+});
+const KvBulk200Schema = z.object({
+    values: z.array(KvEntry200Schema),
+});
+const KvMutate200Schema = z.object({
+    success: z.literal(true),
+    results: z.array(z.object({
+        key: z.string(),
+        version: z.number(),
+    })),
+});
 
 function containsCurrentAccountJsonKvStoredContent(
     items: ReadonlyArray<Readonly<{ key: string; value: string }>>,
@@ -50,11 +71,7 @@ export function kvRoutes(app: Fastify) {
                 key: z.string()
             }),
             response: {
-                200: z.nullable(z.object({
-                    key: z.string(),
-                    value: z.string(),
-                    version: z.number()
-                })),
+                200: KvGet200Schema,
                 404: z.object({
                     error: z.literal('Key not found')
                 }),
@@ -93,7 +110,7 @@ export function kvRoutes(app: Fastify) {
                 [result],
             );
 
-            return reply.send(result);
+            return reply.send(recordAssembledResponse(KvGet200Schema, result));
         } catch (error) {
             if (error instanceof AccountScopedKvReservedKeyError) {
                 return reply.code(400).send({ error: 'Invalid parameters' });
@@ -119,13 +136,7 @@ export function kvRoutes(app: Fastify) {
                 limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(1000)), 100)
             }),
             response: {
-                200: z.object({
-                    items: z.array(z.object({
-                        key: z.string(),
-                        value: z.string(),
-                        version: z.number()
-                    }))
-                }),
+                200: KvList200Schema,
                 400: z.object({
                     error: z.literal('Invalid parameters')
                 }),
@@ -156,7 +167,7 @@ export function kvRoutes(app: Fastify) {
                 userId,
                 result.items,
             );
-            return reply.send(result);
+            return reply.send(recordAssembledResponse(KvList200Schema, result));
         } catch (error) {
             if (error instanceof AccountScopedKvReservedKeyError) {
                 return reply.code(400).send({ error: 'Invalid parameters' });
@@ -177,13 +188,7 @@ export function kvRoutes(app: Fastify) {
                 keys: z.array(z.string()).check(z.minLength(1), z.maxLength(ACCOUNT_KV_BULK_READ_MAX))
             }),
             response: {
-                200: z.object({
-                    values: z.array(z.object({
-                        key: z.string(),
-                        value: z.string(),
-                        version: z.number()
-                    }))
-                }),
+                200: KvBulk200Schema,
                 400: z.object({
                     error: z.literal('Invalid parameters')
                 }),
@@ -214,7 +219,7 @@ export function kvRoutes(app: Fastify) {
                 userId,
                 result.values,
             );
-            return reply.send(result);
+            return reply.send(recordAssembledResponse(KvBulk200Schema, result));
         } catch (error) {
             if (error instanceof AccountScopedKvReservedKeyError) {
                 return reply.code(400).send({ error: 'Invalid parameters' });
@@ -233,13 +238,7 @@ export function kvRoutes(app: Fastify) {
         schema: {
             body: KvMutationRequestSchema,
             response: {
-                200: z.object({
-                    success: z.literal(true),
-                    results: z.array(z.object({
-                        key: z.string(),
-                        version: z.number()
-                    }))
-                }),
+                200: KvMutate200Schema,
                 409: z.union([AccountScopedWritePolicyChangedResponseSchema, z.object({
                     success: z.literal(false),
                     errors: z.array(z.object({
@@ -285,10 +284,10 @@ export function kvRoutes(app: Fastify) {
                 });
             }
 
-            return reply.send({
+            return reply.send(recordAssembledResponse(KvMutate200Schema, {
                 success: true as const,
-                results: result.results!
-            });
+                results: result.results!,
+            }));
         } catch (error) {
             if (error instanceof AccountScopedKvReservedKeyError) {
                 return reply.code(400).send({ error: 'Invalid parameters' });

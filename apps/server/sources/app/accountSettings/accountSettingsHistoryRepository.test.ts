@@ -39,31 +39,43 @@ function createHistoryTransaction(initialSnapshots: readonly Snapshot[]) {
     let nextId = initialSnapshots.length + 1;
     const accountSettingsSnapshot = {
         createMany: vi.fn(async (input: Readonly<{
-            data: Readonly<{
-                accountId: string;
-                version: number;
-                settingsDbValue: string | null;
-                settingsDbValueBytes?: Uint8Array | null;
-            }>;
+            data:
+                | Readonly<{
+                    accountId: string;
+                    version: number;
+                    settingsDbValue: string | null;
+                    settingsDbValueBytes?: Uint8Array | null;
+                }>
+                | ReadonlyArray<Readonly<{
+                    accountId: string;
+                    version: number;
+                    settingsDbValue: string | null;
+                    settingsDbValueBytes?: Uint8Array | null;
+                }>>;
             skipDuplicates: boolean;
         }>) => {
-            const existing = snapshots.find((snapshot) => (
-                snapshot.accountId === input.data.accountId
-                && snapshot.version === input.data.version
-            ));
-            if (existing && input.skipDuplicates) return { count: 0 };
-            if (existing) throw new Error("Unique snapshot version already exists");
+            const items = Array.isArray(input.data) ? input.data : [input.data];
+            let count = 0;
+            for (const item of items) {
+                const existing = snapshots.find((snapshot) => (
+                    snapshot.accountId === item.accountId
+                    && snapshot.version === item.version
+                ));
+                if (existing && input.skipDuplicates) continue;
+                if (existing) throw new Error("Unique snapshot version already exists");
 
-            const created: Snapshot = {
-                id: `snapshot-${nextId++}`,
-                accountId: input.data.accountId,
-                version: input.data.version,
-                createdAt: new Date(input.data.version),
-                settingsDbValue: input.data.settingsDbValue,
-                settingsDbValueBytes: input.data.settingsDbValueBytes,
-            };
-            snapshots.push(created);
-            return { count: 1 };
+                const created: Snapshot = {
+                    id: `snapshot-${nextId++}`,
+                    accountId: item.accountId,
+                    version: item.version,
+                    createdAt: new Date(item.version),
+                    settingsDbValue: item.settingsDbValue,
+                    settingsDbValueBytes: item.settingsDbValueBytes,
+                };
+                snapshots.push(created);
+                count += 1;
+            }
+            return { count };
         }),
         deleteMany: vi.fn(async (input: Readonly<{
             where: Readonly<{
@@ -160,8 +172,14 @@ describe("Account Settings history repository", () => {
         const tx = { $queryRawUnsafe: async () => [{ id: "account-1" }], $executeRawUnsafe: async () => 1,
             account: { findUnique: async () => ({ publicKey: null, seq: 1, encryptionMode: "plain", contentPublicKey: null,
                 contentPublicKeySig: null, settings: null, settingsVersion: 9 }) },
-            userKVStore: { findUnique: async (input: { where: { accountId_key: { key: string } } }) =>
-                input.where.accountId_key.key === fixture.physicalKey ? row : null },
+            userKVStore: {
+                findUnique: async (input: { where: { accountId_key: { key: string } } }) =>
+                    input.where.accountId_key.key === fixture.physicalKey ? row : null,
+                findMany: async (input: { where: { key: { in: string[] } } }) =>
+                    input.where.key.in.includes(fixture.physicalKey) && row
+                        ? [{ key: fixture.physicalKey, ...row }]
+                        : [],
+            },
             accountSettingsSnapshot: { findUnique: async () => snapshot,
                 updateMany: async (input: { data: { settingsDbValue: string } }) => {
                     snapshot.settingsDbValue = input.data.settingsDbValue; return { count: 1 };
@@ -206,7 +224,7 @@ describe("Account Settings history repository", () => {
         const tx = { $queryRawUnsafe: async () => [{ id: "account-1" }], $executeRawUnsafe: async () => 1,
             account: { findUnique: async () => ({ publicKey: null, seq: 1, encryptionMode: "plain", contentPublicKey: null,
                 contentPublicKeySig: null, settings: null, settingsVersion: 9 }) },
-            userKVStore: { findUnique: async () => null },
+            userKVStore: { findUnique: async () => null, findMany: async () => [] },
             accountSettingsSnapshot: { findUnique: async () => snapshot,
                 updateMany: async (input: { data: { settingsDbValue: string } }) => {
                     snapshot.settingsDbValue = input.data.settingsDbValue; return { count: 1 };
@@ -241,8 +259,12 @@ describe("Account Settings history repository", () => {
         const tx = { $queryRawUnsafe: async () => [{ id: "account-1" }], $executeRawUnsafe: async () => 1,
             account: { findUnique: async () => ({ publicKey: null, seq: 1, encryptionMode: "plain", contentPublicKey: null,
                 contentPublicKeySig: null, settings: null, settingsVersion: 9 }) },
-            userKVStore: { findUnique: async () => null },
-            artifact: { findUnique: async () => retainedArtifact },
+            userKVStore: { findUnique: async () => null, findMany: async () => [] },
+            artifact: {
+                findUnique: async () => retainedArtifact,
+                findMany: async (input: { where: { id: { in: string[] } } }) =>
+                    retainedArtifact && input.where.id.in.includes(retainedArtifact.id) ? [retainedArtifact] : [],
+            },
             accountSettingsSnapshot: { findUnique: async () => snapshot,
                 updateMany: async (input: { data: { settingsDbValue: string } }) => { snapshot.settingsDbValue = input.data.settingsDbValue; return { count: 1 }; } },
         } as unknown as TransactionClient;
@@ -286,12 +308,24 @@ describe("Account Settings history repository", () => {
         const tx = { $queryRawUnsafe: async () => [{ id: "account-1" }], $executeRawUnsafe: async () => 1,
             account: { findUnique: async () => ({ publicKey: null, seq: 1, encryptionMode: "plain", contentPublicKey: null,
                 contentPublicKeySig: null, settings: null, settingsVersion: 9 }) },
-            userKVStore: { findUnique: async (input: { where: { accountId_key: { key: string } } }) => {
-                const key = input.where.accountId_key.key;
-                return key === buildPromptLibraryPhysicalKeyV1("coding")
-                    ? { version: 4, value: new TextEncoder().encode(JSON.stringify({ t: "plain", v: emptyPromptLibraryRecordV1("coding") })) }
-                    : key === buildPromptLibraryPhysicalKeyV1("folders") ? { version: 5, value: null } : null;
-            } },
+            userKVStore: {
+                findUnique: async (input: { where: { accountId_key: { key: string } } }) => {
+                    const key = input.where.accountId_key.key;
+                    return key === buildPromptLibraryPhysicalKeyV1("coding")
+                        ? { version: 4, value: new TextEncoder().encode(JSON.stringify({ t: "plain", v: emptyPromptLibraryRecordV1("coding") })) }
+                        : key === buildPromptLibraryPhysicalKeyV1("folders") ? { version: 5, value: null } : null;
+                },
+                findMany: async (input: { where: { key: { in: string[] } } }) =>
+                    input.where.key.in.flatMap((key): Array<{ key: string; version: number; value: Uint8Array | null }> => {
+                        if (key === buildPromptLibraryPhysicalKeyV1("coding")) {
+                            return [{ key, version: 4, value: new TextEncoder().encode(JSON.stringify({ t: "plain", v: emptyPromptLibraryRecordV1("coding") })) }];
+                        }
+                        if (key === buildPromptLibraryPhysicalKeyV1("folders")) {
+                            return [{ key, version: 5, value: null }];
+                        }
+                        return [];
+                    }),
+            },
             accountSettingsSnapshot: {
                 findUnique: async () => snapshot,
                 updateMany: async (input: { data: { settingsDbValue: string } }) => {
@@ -323,10 +357,20 @@ describe("Account Settings history repository", () => {
         const snapshot = { accountId, version: 1, settingsDbValue: historical, settingsDbValueBytes: null,
             encryptionMode: "e2ee", contentKind: "encrypted" };
         const tx = { $queryRawUnsafe: async () => [{ id: accountId }], $executeRawUnsafe: async () => 1,
-            userKVStore: { findUnique: async () => ({ version: 2, value: new TextEncoder().encode(JSON.stringify(sealProfileTransferContentV1({
-                mode: "e2ee", material: keyMaterial,
-                record: { v: 1, phase: "active", sourceSettingsVersion: 8, migratedLogicalRevision: 1, inventory: [] },
-            }))) }) },
+            userKVStore: {
+                findUnique: async () => ({ version: 2, value: new TextEncoder().encode(JSON.stringify(sealProfileTransferContentV1({
+                    mode: "e2ee", material: keyMaterial,
+                    record: { v: 1, phase: "active", sourceSettingsVersion: 8, migratedLogicalRevision: 1, inventory: [] },
+                }))) }),
+                findMany: async (input: { where: { key: { in: string[] } } }) => input.where.key.in.map((key) => ({
+                    key,
+                    version: 2,
+                    value: new TextEncoder().encode(JSON.stringify(sealProfileTransferContentV1({
+                        mode: "e2ee", material: keyMaterial,
+                        record: { v: 1, phase: "active", sourceSettingsVersion: 8, migratedLogicalRevision: 1, inventory: [] },
+                    }))),
+                })),
+            },
             account: { findUnique: async () => account, findUniqueOrThrow: async () => account },
             accountSettingsSnapshot: { findUnique: async () => snapshot,
                 updateMany: async ({ data }: { data: Partial<typeof snapshot> }) => {
@@ -377,9 +421,18 @@ describe("Account Settings history repository", () => {
         };
         // Persistent database boundary only; the real Account-mode fence and history owner run below it.
         const tx = { $queryRawUnsafe: async () => [{ id: "account-1" }], $executeRawUnsafe: async () => 1,
-            userKVStore: { findUnique: async () => ({ version: 2, value: new TextEncoder().encode(JSON.stringify({ t: "plain", v: {
-                v: 1, phase: "active", sourceSettingsVersion: 8, migratedLogicalRevision: 1, inventory: [],
-            } })) }) },
+            userKVStore: {
+                findUnique: async () => ({ version: 2, value: new TextEncoder().encode(JSON.stringify({ t: "plain", v: {
+                    v: 1, phase: "active", sourceSettingsVersion: 8, migratedLogicalRevision: 1, inventory: [],
+                } })) }),
+                findMany: async (input: { where: { key: { in: string[] } } }) => input.where.key.in.map((key) => ({
+                    key,
+                    version: 2,
+                    value: new TextEncoder().encode(JSON.stringify({ t: "plain", v: {
+                        v: 1, phase: "active", sourceSettingsVersion: 8, migratedLogicalRevision: 1, inventory: [],
+                    } })),
+                })),
+            },
             account: { findUnique: async () => ({ publicKey: null, seq: 1, encryptionMode: "plain", contentPublicKey: null,
                 contentPublicKeySig: null, settings: null, settingsVersion: 9 }) }, accountSettingsSnapshot: snapshotDelegate,
         } as unknown as TransactionClient;

@@ -26,6 +26,25 @@ import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverF
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_HEADER, ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_VALUE, ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { resolveAccountRemoteAlertPolicyCurrentness } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
+import { recordAssembledResponse } from "@/app/api/utils/enableSchemaValidation";
+
+const AccountSettingsV1Get200Schema = z.object({
+    settings: z.nullable(z.string()),
+    settingsVersion: z.number(),
+});
+
+const AccountSettingsV1Update200Schema = z.union([
+    z.object({
+        success: z.literal(true),
+        version: z.number(),
+    }),
+    z.object({
+        success: z.literal(false),
+        error: z.literal('version-mismatch'),
+        currentVersion: z.number(),
+        currentSettings: z.nullable(z.string()),
+    }),
+]);
 
 export function registerAccountSettingsRoutes(app: Fastify): void {
     // Get Account Settings API
@@ -36,10 +55,7 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
         },
         schema: {
             response: {
-                200: z.object({
-                    settings: z.nullable(z.string()),
-                    settingsVersion: z.number()
-                }),
+                200: AccountSettingsV1Get200Schema,
                 400: z.object({ error: z.literal("plain_account_requires_settings_v2") }),
                 503: AccountSettingsStorageUnavailableResponseSchema,
                 500: z.object({
@@ -80,10 +96,10 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
 
             reply.header(ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER,
                 resolveAccountRemoteAlertPolicyCurrentness(user.remoteAlertPolicy, user.settingsVersion).status);
-            return reply.send({
+            return reply.send(recordAssembledResponse(AccountSettingsV1Get200Schema, {
                 settings: user.settings,
-                settingsVersion: user.settingsVersion
-            });
+                settingsVersion: user.settingsVersion,
+            }));
         } catch (error) {
             return reply.code(500).send({ error: 'Failed to get account settings' });
         }
@@ -104,15 +120,7 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                 expectedVersion: z.number().check(z.int(), z.minimum(0))
             }),
             response: {
-                200: z.union([z.object({
-                    success: z.literal(true),
-                    version: z.number()
-                }), z.object({
-                    success: z.literal(false),
-                    error: z.literal('version-mismatch'),
-                    currentVersion: z.number(),
-                    currentSettings: z.nullable(z.string())
-                })]),
+                200: AccountSettingsV1Update200Schema,
                 400: z.object({ error: z.literal("plain_account_requires_settings_v2") }),
                 403: PresentUserRequiredResponseSchema,
                 401: z.object({ error: z.literal("invalid_token") }),
@@ -170,12 +178,12 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
             }
 
             if (result.status === "version_mismatch") {
-                return reply.code(200).send({
+                return reply.code(200).send(recordAssembledResponse(AccountSettingsV1Update200Schema, {
                     success: false,
                     error: 'version-mismatch',
                     currentVersion: result.currentVersion,
-                    currentSettings: result.currentSettings
-                });
+                    currentSettings: result.currentSettings,
+                }));
             }
 
             if (result.status !== "success") {
@@ -185,10 +193,10 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                 });
             }
 
-            return reply.send({
+            return reply.send(recordAssembledResponse(AccountSettingsV1Update200Schema, {
                 success: true,
-                version: result.version
-            });
+                version: result.version,
+            }));
         } catch (error) {
             log({ module: 'api', level: 'error' }, `Failed to update account settings: ${error}`);
             return reply.code(500).send({
@@ -239,17 +247,17 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                 resolveAccountRemoteAlertPolicyCurrentness(user.remoteAlertPolicy, user.settingsVersion).status);
             const mode = currentness.currentness.encryptionMode;
             if (mode === "e2ee") {
-                return reply.send({
-                    content: user.settings ? { t: "encrypted", c: user.settings } : null,
+                return reply.send(recordAssembledResponse(AccountSettingsV2GetResponseSchema, {
+                    content: user.settings ? { t: "encrypted" as const, c: user.settings } : null,
                     version: user.settingsVersion,
-                });
+                }));
             }
 
             const opened = openPlainAccountSettingsDbValue({ accountId: request.userId, dbValue: user.settings });
-            return reply.send({
+            return reply.send(recordAssembledResponse(AccountSettingsV2GetResponseSchema, {
                 content: opened,
                 version: user.settingsVersion,
-            });
+            }));
         } catch (error) {
             const storageUnavailable = resolveAccountSettingsStorageUnavailableRouteError(error);
             if (storageUnavailable) {
@@ -285,7 +293,7 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
         const userId = request.userId;
         const parsedRequest = AccountSettingsV2UpdateRequestSchema.safeParse(request.body);
         if (!parsedRequest.success) {
-            return reply.send({ success: false, error: "invalid", reason: "tooLarge" });
+            return reply.send(recordAssembledResponse(AccountSettingsV2UpdateResponseSchema, { success: false, error: "invalid", reason: "tooLarge" }));
         }
         const { content, expectedVersion, remoteAlertPolicy, expectedProfileTransferRevision } = parsedRequest.data;
         // Keep the Account document write available while Follow is off, but do
@@ -326,18 +334,21 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                 return reply.code(409).send({ error: result.status, currentness: result.currentness });
             }
             if (result.status === "invalid_content") return reply.code(400).send({ error: "invalid-params" });
-            if (result.status === 'profile_transfer_mismatch') return reply.send({ success: false,
-                error: 'profile-transfer-mismatch', currentProfileTransferRevision: result.currentRevision });
+            if (result.status === 'profile_transfer_mismatch') return reply.send(recordAssembledResponse(AccountSettingsV2UpdateResponseSchema, {
+                success: false,
+                error: 'profile-transfer-mismatch',
+                currentProfileTransferRevision: result.currentRevision,
+            }));
             if (result.status === "version_mismatch") {
-                return reply.send({
+                return reply.send(recordAssembledResponse(AccountSettingsV2UpdateResponseSchema, {
                     success: false,
                     error: "version-mismatch",
                     currentVersion: result.currentVersion,
                     currentContent: result.currentContent ?? null,
-                });
+                }));
             }
             if (result.status !== "success") return reply.code(500).send({ error: "internal" });
-            return reply.send({ success: true, version: result.version });
+            return reply.send(recordAssembledResponse(AccountSettingsV2UpdateResponseSchema, { success: true, version: result.version }));
         } catch (error) {
             const storageUnavailable = resolveAccountSettingsStorageUnavailableRouteError(error);
             if (storageUnavailable) {

@@ -33,11 +33,18 @@ export async function feedGet(
         }
     }
 
-    // Fetch items + 1 to determine hasMore
+    // Fetch items + 1 to determine hasMore with exact narrow columns
     const items = await tx.userFeedItem.findMany({
         where,
         orderBy: { counter: 'desc' },
-        take: limit + 1
+        take: limit + 1,
+        select: {
+            id: true,
+            body: true,
+            repeatKey: true,
+            counter: true,
+            createdAt: true,
+        },
     });
 
     // Check if there are more items
@@ -46,9 +53,12 @@ export async function feedGet(
     // Return only requested limit
     return {
         items: items.slice(0, limit).map(item => ({
-            ...item,
+            id: item.id,
+            userId: ctx.uid,
+            body: item.body,
+            repeatKey: item.repeatKey,
             createdAt: item.createdAt.getTime(),
-            cursor: '0-' + item.counter.toString(10)
+            cursor: '0-' + item.counter.toString(10),
         })),
         hasMore
     };

@@ -12,16 +12,26 @@ export async function friendList(ctx: Context): Promise<UserProfile[]> {
                 in: [RelationshipStatus.friend, RelationshipStatus.pending, RelationshipStatus.requested]
             }
         },
-        include: {
+        select: {
+            status: true,
             toUser: {
-                include: {
+                select: {
+                    id: true,
+                    name: true,
+                    firstName: true,
+                    lastName: true,
+                    username: true,
+                    avatar: true,
+                    publicKey: true,
+                    contentPublicKey: true,
+                    contentPublicKeySig: true,
                     AccountIdentity: {
                         select: { provider: true, providerLogin: true, profile: true, showOnProfile: true },
                         orderBy: { provider: "asc" },
                     },
-                }
-            }
-        }
+                },
+            },
+        },
     });
 
     // Build UserProfile objects

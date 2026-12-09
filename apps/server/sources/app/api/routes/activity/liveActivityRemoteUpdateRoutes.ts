@@ -150,20 +150,29 @@ async function recordBackgroundWakeDeliveryResults(params: Readonly<{
         }
     }
 
+    const failedByReason = new Map<string, string[]>();
     for (const failed of failedItems) {
-        await db.accountLiveActivityTarget.update({
-            where: { id: failed.targetId },
-            data: {
-                failureCount: { increment: 1 },
-                lastFailureCode: failed.reason,
-                diagnostics: {
-                    backgroundWake: {
-                        status: "failed",
-                        reason: failed.reason,
+        const ids = failedByReason.get(failed.reason);
+        if (ids) ids.push(failed.targetId);
+        else failedByReason.set(failed.reason, [failed.targetId]);
+    }
+
+    for (const [reason, targetIds] of failedByReason.entries()) {
+        for (const idChunk of portableQueryChunks({ values: targetIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+            await db.accountLiveActivityTarget.updateMany({
+                where: { id: { in: [...idChunk] } },
+                data: {
+                    failureCount: { increment: 1 },
+                    lastFailureCode: reason,
+                    diagnostics: {
+                        backgroundWake: {
+                            status: "failed",
+                            reason,
+                        },
                     },
                 },
-            },
-        });
+            });
+        }
     }
 }
 

@@ -3,6 +3,7 @@ import { projectPublicImageRef } from "@/storage/blob/files";
 import { fetchLinkedProvidersForAccount } from "@/app/auth/providers/linkedProviders";
 import { type Fastify } from "../../types";
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
+import { recordAssembledResponse } from "@/app/api/utils/enableSchemaValidation";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { buildAccountConnectedServicesProjection, type AccountConnectedServicesProjection } from "./connectedServicesProjection";
 import { afterTx, inReadSnapshot, inTx, transactionResult, type Tx } from "@/storage/inTx";
@@ -163,7 +164,11 @@ export function registerAccountProfileRoute(app: Fastify): void {
             });
             return transactionResult(() => updatedName);
         });
-        return reply.send({ name, ...projectAccountNameToLegacyFieldsV1(name), timestamp: Date.now() });
+        return reply.send(recordAssembledResponse(AccountNameUpdateResponseV1Schema, {
+            name,
+            ...projectAccountNameToLegacyFieldsV1(name),
+            timestamp: Date.now(),
+        }));
     });
     app.get('/v1/account/profile', {
         preHandler: app.authenticate,

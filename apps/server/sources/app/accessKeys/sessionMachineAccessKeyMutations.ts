@@ -252,7 +252,11 @@ export async function createSessionMachineAccessKeyInTx(
         return { ok: false, reason: "binding-not-found" };
     }
 
-    if (await readSessionMachineAccessKeyInTx(tx, binding)) {
+    const existing = await tx.accessKey.findUnique({
+        where: { accountId_machineId_sessionId: { ...binding } },
+        select: { dataVersion: true },
+    });
+    if (existing) {
         return { ok: false, reason: "already-exists" };
     }
     if (params.machineEnvelope && !await admitMachineEnvelopeInTx(tx, binding.machineId, params.machineEnvelope)) {
@@ -295,17 +299,6 @@ export async function updateSessionMachineAccessKeyDataInTx(
     const machineState = await readSessionMachineBindingStateInTx(tx, binding);
     if (machineState !== "available") {
         return { ok: false, reason: "not-found" };
-    }
-
-    const current = await readSessionMachineAccessKeyInTx(tx, binding);
-    if (!current) return { ok: false, reason: "not-found" };
-    if (current.dataVersion !== params.expectedVersion) {
-        return {
-            ok: false,
-            reason: "version-mismatch",
-            currentVersion: current.dataVersion,
-            currentData: current.data,
-        };
     }
 
     const { count } = await tx.accessKey.updateMany({

@@ -46,7 +46,7 @@ export type AccountEncryptionTransitionFenceResult = AccountEncryptionTransition
 type AccountEncryptionTransitionFenceWithSettingsVersionResult = AccountEncryptionTransitionFenceFailure
     | (ReadyAccountEncryptionTransitionFence & Readonly<{ account: Readonly<{ settingsVersion: number }> }>);
 export type AccountEncryptionTransitionFenceWithSettingsResult = AccountEncryptionTransitionFenceFailure
-    | (ReadyAccountEncryptionTransitionFence & Readonly<{ account: Readonly<{ settings: string | null; settingsVersion: number; tokenEpoch: number; status: string }> }>);
+    | (ReadyAccountEncryptionTransitionFence & Readonly<{ account: Readonly<{ settings: string | null; settingsVersion: number; tokenEpoch: number; status: string; remoteAlertPolicy: unknown }> }>);
 
 export function acquireAccountEncryptionTransitionFenceInTx(
     tx: Tx,
@@ -85,7 +85,7 @@ export async function acquireAccountEncryptionTransitionFenceInTx(
         accountScopedWriteV2At: true,
     } as const;
     const settingsAccount = options?.includeSettings
-        ? await tx.account.findUnique({ where: { id: accountId }, select: { ...currentnessSelect, settings: true, settingsVersion: true, tokenEpoch: true, status: true } })
+        ? await tx.account.findUnique({ where: { id: accountId }, select: { ...currentnessSelect, settings: true, settingsVersion: true, tokenEpoch: true, status: true, remoteAlertPolicy: true } })
         : undefined;
     const account = settingsAccount !== undefined
         ? settingsAccount
@@ -124,6 +124,7 @@ export async function acquireAccountEncryptionTransitionFenceInTx(
                 settingsVersion: settingsAccount.settingsVersion,
                 tokenEpoch: settingsAccount.tokenEpoch,
                 status: settingsAccount.status,
+                remoteAlertPolicy: settingsAccount.remoteAlertPolicy,
             } : "settingsVersion" in account ? { settingsVersion: account.settingsVersion } : {}),
             currentness: currentness.currentness,
         },

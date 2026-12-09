@@ -16,6 +16,11 @@ import { DeviceRemoteAlertPolicyV1Schema, resolveAccountRemoteAlertPolicyCurrent
 import { redactSentryLogAttributes } from "@/app/monitoring/sentryLogRedaction";
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
+import { recordAssembledResponse } from "@/app/api/utils/enableSchemaValidation";
+
+const PushTokenSuccessResponse200Schema = z.object({
+    success: z.literal(true),
+});
 
 function normalizeClientServerUrl(raw: unknown): string | null {
     const value = typeof raw === "string" ? raw.trim() : "";
@@ -33,14 +38,21 @@ function normalizeClientServerUrl(raw: unknown): string | null {
 
 export function pushRoutes(app: Fastify) {
     app.get(ACCOUNT_ACTIVITY_DELIVERY_PRESENCE_HTTP_PATH_V1, {
-        schema: { response: { 200: AccountActivityDeliveryPresenceV1Schema } },
+        schema: {
+            response: {
+                200: AccountActivityDeliveryPresenceV1Schema,
+                403: z.object({ error: z.enum(['forbidden', 'account_inactive']) }),
+            },
+        },
         preHandler: app.authenticate,
     }, async (request, reply) => {
         if (request.externalActionExecutionAuthorized === true
             || request.authTokenKind !== 'account' && request.authTokenKind !== 'terminal')
             return reply.code(403).send({ error: 'forbidden' });
         const presence = await readAccountDeliveryPresence(request.userId);
-        return presence ? reply.send(presence) : reply.code(403).send({ error: 'account_inactive' });
+        return presence
+            ? reply.send(recordAssembledResponse(AccountActivityDeliveryPresenceV1Schema, presence))
+            : reply.code(403).send({ error: 'account_inactive' });
     });
     // Deliberate plumbing check: exact Account registration, fixed payload, ordinary
     // Home push transport. It changes no alert policy or enrollment state.
@@ -73,9 +85,7 @@ export function pushRoutes(app: Fastify) {
         schema: {
             body: PushTokenRegisterRequestSchema,
             response: {
-                200: z.object({
-                    success: z.literal(true)
-                }),
+                200: PushTokenSuccessResponse200Schema,
                 404: z.object({ error: z.literal('push_token_not_found') }),
                 500: z.object({
                     error: z.literal('Failed to register push token')
@@ -119,7 +129,7 @@ export function pushRoutes(app: Fastify) {
                     return written;
                 });
                 if (result.count === 0) return reply.code(404).send({ error: 'push_token_not_found' });
-                return reply.send({ success: true });
+                return reply.send(recordAssembledResponse(PushTokenSuccessResponse200Schema, { success: true }));
             }
 
             // A registration is bound to the sign-in that last registered it; revoking that
@@ -131,7 +141,7 @@ export function pushRoutes(app: Fastify) {
             });
             if (current && current.signInId === signInId
                 && (clientServerUrl === undefined || current.clientServerUrl === clientServerUrl)) {
-                return reply.send({ success: true });
+                return reply.send(recordAssembledResponse(PushTokenSuccessResponse200Schema, { success: true }));
             }
             const registration = await inTx(async tx => {
                 const row = await tx.accountPushToken.upsert({
@@ -147,7 +157,7 @@ export function pushRoutes(app: Fastify) {
             });
             if (registration.id !== current?.id) forgetAccountActivityBadgeDevice(userId, token);
 
-            return reply.send({ success: true });
+            return reply.send(recordAssembledResponse(PushTokenSuccessResponse200Schema, { success: true }));
         } catch (error) {
             app.log.error({ err: error, userId }, 'Failed to register push token');
             return reply.code(500).send({ error: 'Failed to register push token' });
@@ -161,9 +171,7 @@ export function pushRoutes(app: Fastify) {
                 token: z.string()
             }),
             response: {
-                200: z.object({
-                    success: z.literal(true)
-                }),
+                200: PushTokenSuccessResponse200Schema,
                 500: z.object({
                     error: z.literal('Failed to delete push token')
                 })
@@ -181,7 +189,7 @@ export function pushRoutes(app: Fastify) {
             });
             forgetAccountActivityBadgeDevice(userId, token);
 
-            return reply.send({ success: true });
+            return reply.send(recordAssembledResponse(PushTokenSuccessResponse200Schema, { success: true }));
         } catch (error) {
             app.log.error(redactSentryLogAttributes({ err: error, userId, token }), 'Failed to delete push token');
             return reply.code(500).send({ error: 'Failed to delete push token' });
@@ -202,20 +210,28 @@ export function pushRoutes(app: Fastify) {
         })) return reply.send({ tokens: [], suppressedByFocusedComputer: true });
 
         try {
-            const tokens = await db.accountPushToken.findMany({
-                where: {
-                    accountId: userId
-                },
-                orderBy: {
-                    createdAt: 'desc'
-                }
-            });
-
             const projection = request.query.projectionVersion === 2
                 && isServerFeatureEnabledForRequest("sessions.following", requestHomeEnv);
-            const account = projection ? await db.account.findUniqueOrThrow({
-                where: { id: userId }, select: { settingsVersion: true, remoteAlertPolicy: true },
-            }) : null;
+            const [tokens, account] = await Promise.all([
+                db.accountPushToken.findMany({
+                    where: { accountId: userId },
+                    orderBy: { createdAt: 'desc' },
+                    select: {
+                        id: true,
+                        token: true,
+                        createdAt: true,
+                        updatedAt: true,
+                        clientServerUrl: true,
+                        ...(projection ? { remoteAlerts: true } : {}),
+                    },
+                }),
+                projection
+                    ? db.account.findUniqueOrThrow({
+                        where: { id: userId },
+                        select: { settingsVersion: true, remoteAlertPolicy: true },
+                    })
+                    : Promise.resolve(null),
+            ]);
             return reply.send({
                 ...(account ? { v: 2, accountRemoteAlerts: {
                     settingsVersion: account.settingsVersion,

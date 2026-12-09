@@ -26,6 +26,22 @@ import { buildShareEligibleAccountWhere } from "@/app/teams/shareEligibility";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
+const USER_PROFILE_ACCOUNT_SELECT = {
+    id: true,
+    name: true,
+    firstName: true,
+    lastName: true,
+    username: true,
+    avatar: true,
+    publicKey: true,
+    contentPublicKey: true,
+    contentPublicKeySig: true,
+    AccountIdentity: {
+        select: { provider: true, providerLogin: true, profile: true, showOnProfile: true },
+        orderBy: { provider: "asc" as const },
+    },
+} as const;
+
 export async function userRoutes(app: Fastify) {
     const friendsApp = createServerFeatureGatedRouteApp(app, "social.friends", process.env);
 
@@ -40,11 +56,13 @@ export async function userRoutes(app: Fastify) {
         const [accountPages, relationshipPages] = await Promise.all([
             Promise.all(portableQueryChunks({ values: ids, bindingsPerValue: 1 }).map(chunk => db.account.findMany({
                 where: { id: { in: [...chunk] } },
-                include: { AccountIdentity: { select: { provider: true, providerLogin: true, profile: true, showOnProfile: true },
-                    orderBy: { provider: 'asc' } } },
+                select: USER_PROFILE_ACCOUNT_SELECT,
             }))),
             Promise.all(portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 1 })
-                .map(chunk => db.userRelationship.findMany({ where: { fromUserId: request.userId, toUserId: { in: [...chunk] } } }))),
+                .map(chunk => db.userRelationship.findMany({
+                    where: { fromUserId: request.userId, toUserId: { in: [...chunk] } },
+                    select: { toUserId: true, status: true },
+                }))),
         ]);
         const accounts = accountPages.flat();
         const relationships = new Map(relationshipPages.flat().map(row => [row.toUserId, row.status]));
@@ -74,30 +92,30 @@ export async function userRoutes(app: Fastify) {
     }, async (request, reply) => {
         const { id } = request.params;
 
-        // Fetch user
-        const user = await db.account.findUnique({
-            where: {
-                id: id
-            },
-            include: {
-                AccountIdentity: {
-                    select: { provider: true, providerLogin: true, profile: true, showOnProfile: true },
-                    orderBy: { provider: "asc" },
+        // Fetch user and relationship concurrently with narrow projections (no Account.settings blob).
+        const [user, relationship] = await Promise.all([
+            db.account.findUnique({
+                where: { id },
+                select: {
+                    ...USER_PROFILE_ACCOUNT_SELECT,
+                    encryptionMode: true,
                 },
-            },
-        });
+            }),
+            db.userRelationship.findUnique({
+                where: {
+                    fromUserId_toUserId: {
+                        fromUserId: request.userId,
+                        toUserId: id,
+                    },
+                },
+                select: { status: true },
+            }),
+        ]);
 
         if (!user) {
             return reply.code(404).send({ error: 'User not found' });
         }
 
-        // Resolve relationship status
-        const relationship = await db.userRelationship.findFirst({
-            where: {
-                fromUserId: request.userId,
-                toUserId: id
-            }
-        });
         const status: RelationshipStatusType = relationship?.status || RelationshipStatus.none;
 
         // Build user profile
@@ -189,12 +207,7 @@ export async function userRoutes(app: Fastify) {
                       }
                     : {}),
             },
-            include: {
-                AccountIdentity: {
-                    select: { provider: true, providerLogin: true, profile: true, showOnProfile: true },
-                    orderBy: { provider: "asc" },
-                },
-            },
+            select: USER_PROFILE_ACCOUNT_SELECT,
             take: 11,
             // Username-less colleagues must remain pageable, including equal display names.
             orderBy: collaboration ? [{ id: 'asc' }] : [{ username: 'asc' }, { id: 'asc' }],

@@ -11,7 +11,7 @@ import {
 } from "@/app/auth/methods/registry";
 import { captureHomeAuthenticationAvailabilityInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import {
-    captureTeamAuthenticationPolicyFactsInTx,
+    captureTeamAuthenticationPolicyFactsBatchInTx,
     evaluateCapturedTeamAuthenticationPolicy,
 } from "@/app/auth/entry/resolveTeamAuthenticationPolicy";
 import type { HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
@@ -142,18 +142,20 @@ export async function buildLinkedIdentityManagementProjectionInTx(
         .filter((connection) => allIdentities.some(({ provider }) =>
             provider !== excludedProviderId && provider === connection.providerInstanceId))
         .map((connection) => connection.id);
-    // Capture each active Team's DB-backed policy facts once per snapshot instead
-    // of repeating O(identities x teams) policy queries across removal checks.
+    // Capture every active Team's DB-backed policy facts in one O(1) batched set read
+    // across all restricted Teams instead of O(teams) or O(identities x teams) queries.
     const capturedTeamPolicies = currentAuthenticationMethodIds === null
         ? null
-        : await Promise.all(teamContexts.map(({ team }) =>
-            captureTeamAuthenticationPolicyFactsInTx(tx, {
-                env: input.env,
+        : await captureTeamAuthenticationPolicyFactsBatchInTx(tx, {
+            env: input.env,
+            teams: teamContexts.map(({ team }) => ({
                 teamId: team.id,
                 policy: team.authenticationPolicy,
-                homeAvailability,
-                ...(input.homeGovernancePolicy ? { homeGovernancePolicy: input.homeGovernancePolicy } : {}),
-            })));
+            })),
+            homeAvailability,
+            preloadedInstances: managed,
+            ...(input.homeGovernancePolicy ? { homeGovernancePolicy: input.homeGovernancePolicy } : {}),
+        });
     const currentTeamPolicies = capturedTeamPolicies === null || currentAuthenticationMethodIds === null
         ? null
         : capturedTeamPolicies.map((captured, index) =>
