@@ -3,6 +3,9 @@ import type {
     ExternalSessionsSource,
     PluginSourceCustodyV1,
 } from '@happier-dev/protocol';
+import { readExternalSessionCloudAccountSource } from '@happier-dev/protocol/sessions/external/sourceCatalog';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import type { ExternalSessionCloudReadScope } from './externalSessionCloudReadScope';
 import { activateAgentRuntimeContributionOnDemand } from '@/agent/runtime/registry/activationDemand';
 import { readRegistryCatalogHook } from '@/agent/catalog/runtimeEntry';
 import { createAgentExternalSessionsExecutionSurface } from '@/agent/runtime/registry/agentExternalSessionsExecutionSurface';
@@ -32,6 +35,7 @@ export {
 async function resolveExternalSessionSurfaceOpsAfterDemand(
     agentId: ExternalSessionsAgentId,
     registry: ResolvedExecutablePluginRuntimeRegistry,
+    connectedHttpPurpose?: Parameters<NonNullable<import('@/plugins/runtime/lifecycle/contributions/targetAgents').AgentRuntimeRegistrationLease['bindExternalSessionsHttpPurpose']>>[0],
 ): Promise<ExternalSessionExecutionSurface> {
     const runtimeLease = registry.agentRuntimesByAgentId.get(agentId);
     const retirementSignal = runtimeLease?.retirementSignal;
@@ -46,10 +50,11 @@ async function resolveExternalSessionSurfaceOpsAfterDemand(
             `Missing current external-session Agent operations for ${agentId}`,
         );
     }
-    return createAgentExternalSessionsExecutionSurface(
-        runtimeLease.externalSessions,
-        'unsupported',
-    );
+    const sessions = connectedHttpPurpose
+        ? runtimeLease.bindExternalSessionsHttpPurpose?.(connectedHttpPurpose)
+        : runtimeLease.externalSessions;
+    if (!sessions) throw new ExternalSessionFollowFailureError('agent_unavailable', `Missing connected External Session reader for ${agentId}`);
+    return createAgentExternalSessionsExecutionSurface(sessions, 'unsupported');
 }
 
 export async function resolveExternalSessionSurfaceOps(agentId: ExternalSessionsAgentId): Promise<ExternalSessionExecutionSurface> {
@@ -65,7 +70,7 @@ export async function resolveExternalSessionSurfaceOps(agentId: ExternalSessions
 export async function resolveExternalSessionSourceSurface(
     agentId: ExternalSessionsAgentId,
     source: ExternalSessionsSource,
-    options: Readonly<{ activeServerDir?: string | null }> = {},
+    options: Readonly<{ activeServerDir?: string | null; cloudRead?: ExternalSessionCloudReadScope }> = {},
 ): Promise<
     | Readonly<{
         ok: true;
@@ -126,11 +131,20 @@ export async function resolveExternalSessionSourceSurface(
         if (!currentAgent || !sourceKeyOwner) {
             return { ok: false, code: 'agent_unavailable' };
         }
+        const cloudSource = readExternalSessionCloudAccountSource(materialized.declaration, materialized.source);
+        if (cloudSource && !options.cloudRead) {
+            throw new PluginError({ code: 'plugin_connected_account_binding_out_of_scope' });
+        }
+        const httpPurpose = cloudSource && options.cloudRead
+            ? { purpose: cloudSource.purpose, materialization: cloudSource.materialization,
+                owner: await options.cloudRead.select({ consumer: currentAgent.identity, purpose: cloudSource.purpose, account: cloudSource.ref }) }
+            : undefined;
         let providerOps: ExternalSessionExecutionSurface;
         try {
             providerOps = await resolveExternalSessionSurfaceOpsAfterDemand(
                 agentId,
                 runtimeRegistryLease.registry,
+                httpPurpose,
             );
         } catch {
             return { ok: false, code: 'agent_unavailable' };
@@ -140,9 +154,9 @@ export async function resolveExternalSessionSourceSurface(
             return { ok: false, code: 'agent_unavailable' };
         }
         const agent = runtimeRegistryLease.registry.contributes.agentDefinitionsById.get(agentId);
-        const configuredSettings = agent && await readConfiguredExternalSessionSettings({
+        const configuredSettings = !cloudSource && agent ? await readConfiguredExternalSessionSettings({
             agents: [agent], registry: runtimeRegistryLease.registry, signal: runtimeLease.retirementSignal,
-        });
+        }) : undefined;
         return Object.freeze({
             ok: true,
             source: materialized.source,

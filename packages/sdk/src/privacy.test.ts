@@ -314,6 +314,33 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
     } finally { await client.close(); await server.close(); }
   });
   it.each([
+    { source: { kind: 'cursorCloud', accountId: 'private-cloud-account' }, projectsContent: true },
+    { source: { kind: 'cursorHome' }, projectsContent: false },
+  ] as const)('protects Cursor external-session Browse for $source.kind', async ({ source, projectsContent }) => {
+    const { EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1: actionId } = await import('@happier-dev/protocol/actions/actionIds');
+    const observed: Array<{ hasContentAccess: boolean; cloud: boolean }> = [];
+    const server = await serve({ invoke: ({ binding, request }, response) => {
+      expect(binding.actionId).toBe(actionId);
+      expect(JSON.stringify(request)).not.toContain('private-cloud-account');
+      const opened = openExternalActionRequestV2({
+        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding, material,
+      });
+      expect(opened?.input).toEqual({ machineId: 'machine-1', agentId: 'cursor', source });
+      observed.push({ hasContentAccess: opened?.apiTokenContentAccess !== undefined, cloud: request.externalSessionCloud === true });
+      server.send(response, prepareExternalActionResponseV2({ binding, request, material,
+        executedMachineId: 'machine-1', randomBytes: length => new Uint8Array(length).fill(4),
+        execution: { ok: true, result: { ok: true, candidates: [] } },
+      }).response);
+    } });
+    const client = connect({ endpoint: server.endpoint, token });
+    try {
+      await expect(client.machine('machine-1').actions.sessions.external.listCandidates({ machineId: 'machine-1', agentId: 'cursor', source }))
+        .resolves.toMatchObject({ ok: true, candidates: [] });
+      expect(server.failures).toEqual([]);
+      expect(observed).toEqual([{ hasContentAccess: projectsContent, cloud: projectsContent }]);
+    } finally { await client.close(); await server.close(); }
+  });
+  it.each([
     {
       caseName: 'workflow.run.start',
       actionId: 'workflow.run.start',

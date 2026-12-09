@@ -4092,6 +4092,7 @@
 | `./sessions/external` | `compareExternalSessionCandidatePrecedence` | value | daemon |
 | `./sessions/external` | `createAgentExternalSessionsProducerOverflowFailure` | value | daemon |
 | `./sessions/external` | `createExternalSessionCandidateArrayByteCounter` | value | daemon |
+| `./sessions/external` | `createExternalSessionCandidateMetadataMatcher` | value | any |
 | `./sessions/external` | `createExternalSessionContentMatchSnippet` | value | daemon |
 | `./sessions/external` | `deriveExternalSessionActivity` | value | daemon |
 | `./sessions/external` | `findExternalSessionContentMatchRange` | value | daemon |

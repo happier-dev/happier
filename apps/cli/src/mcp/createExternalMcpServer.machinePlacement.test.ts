@@ -355,6 +355,92 @@ describe('standalone MCP machine placement', () => {
     }
   });
 
+  it.each([false, true])('sends Cursor Cloud Browse from standalone MCP through signed requester custody (foreign receiver: %s)', async (foreign) => {
+    const { encodePlainMachineStoredContent } = await import('@happier-dev/protocol/machines/machineStoredContent');
+    const { openExternalActionRequesterAccountContextV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
+    const nacl = (await import('tweetnacl')).default;
+    const { EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1: actionId } = await import('@happier-dev/protocol/actions/actionIds');
+    const machineId = 'cloud-reader';
+    const custodianAccountId = foreign ? 'installed' : 'requester';
+    const homeId = 'srv_test_home';
+    const installationId = 'reader-installation';
+    const keyPair = nacl.sign.keyPair();
+    const input = { machineId, agentId: 'cursor', source: { kind: 'cursorCloud', accountId: 'selected-by-requester' } };
+    const receipt = { ok: true, candidates: [], nextCursor: 'fixture-cloud-continuation' };
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 0,
+      provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+    const posts: string[] = [];
+    let received: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse> | undefined;
+    const http = createServer(async (request, response) => {
+      response.setHeader('content-type', 'application/json');
+      const path = request.url;
+      if (path === `/v1/machines/${machineId}`) {
+        response.end(JSON.stringify({ machine: { id: machineId, kind: 'persistent', active: true, installationId,
+          installationPublicKey: Buffer.from(keyPair.publicKey).toString('base64'), storageMode: 'plain', managedMachineRef: null,
+          metadata: encodePlainMachineStoredContent({ host: 'fixture', platform: 'linux', happyCliVersion: 'test' }),
+          metadataVersion: 1, daemonState: null, daemonStateVersion: 0, revokedAt: null, replacedByMachineId: null,
+          dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+          access: { custodian: { accountId: custodianAccountId, displayName: 'Receiver' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
+        } }));
+      } else if (path === '/v1/account/encryption') {
+        response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
+      } else if (path === `/v1/actions/${actionId}/execution-authorization` || path === `/v1/actions/${actionId}`) {
+        posts.push(path);
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const carrier = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        if (!carrier.success) { response.statusCode = 400; response.end('{}'); return; }
+        const { envelope, executionAuthorization } = carrier.data;
+        const binding = { accountId: 'requester', custodianAccountId, machineId, installationId, serverIdentityId: homeId,
+          authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain', admittedMachineRole: 'use',
+          actionId, requestId: envelope.requestId, target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) };
+        if (path.endsWith('/execution-authorization')) {
+          response.end(JSON.stringify(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-signed', binding })));
+        } else {
+          received = executionAuthorization;
+          response.end(JSON.stringify({ v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result: receipt } }));
+        }
+      } else { response.statusCode = 404; response.end('{}'); }
+    });
+    http.listen(0, '127.0.0.1'); await once(http, 'listening');
+    const address = http.address();
+    if (!address || typeof address === 'string') throw new Error('Missing Home address');
+    const endpoint = `http://127.0.0.1:${address.port}`;
+    publishAccountPolicy(token, { v: 1, approvalWaivedSurfaces: { [actionId]: ['mcp'] },
+      actions: Object.fromEntries(ACTION_IDS.map(id => [id, { enabled: id === actionId, toolExposureModes: { mcp: 'direct' } }])) });
+    const { mcp } = runWithServerHttpBaseUrl(endpoint, () => createExternalMcpServer({
+      credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
+      machineId: 'other-local-machine', daemonControlTarget: null,
+      serverFeaturesSnapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: {},
+        capabilities: { serverIdentity: { serverIdentityId: homeId } } }) },
+    }));
+    const client = new Client({ name: 'cloud-machine-placement-test', version: '1' });
+    const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await mcp.connect(serverTransport); await client.connect(clientTransport);
+      const result = CallToolResultSchema.parse(await client.callTool({ name: 'sessions_external_candidates_list', arguments: input }));
+      const content = result.content.find(entry => entry.type === 'text');
+      const payload = content?.type === 'text' ? JSON.parse(content.text) : null;
+      if (foreign) {
+        expect(result.isError).toBe(true);
+        expect(payload).toMatchObject({ errorCode: 'requester_account_material_unavailable', effectAttempted: false });
+        expect(JSON.stringify(payload)).not.toContain(input.source.accountId);
+        expect(JSON.stringify(payload)).not.toContain(receipt.nextCursor);
+        expect(posts).toEqual([]);
+        expect(received).toBeUndefined();
+        return;
+      }
+      expect(payload).toEqual(receipt);
+      expect(posts).toEqual([`/v1/actions/${actionId}/execution-authorization`, `/v1/actions/${actionId}`]);
+      if (!received) throw new Error('Standalone MCP did not forward requester custody');
+      expect(openExternalActionRequesterAccountContextV1({ authorization: received, purpose: { kind: 'external_action' },
+        includeInvocation: true, machineId, installationId, serverIdentityId: homeId, installationPrivateKey: keyPair.secretKey,
+      })).toMatchObject({ credentials: { token }, invocation: { surface: 'mcp', caller: { kind: 'host' } } });
+    } finally {
+      await client.close(); await mcp.close();
+      await new Promise<void>(resolve => http.close(() => resolve()));
+    }
+  });
   it('does not advertise a bound-Session presentation command from a standalone host', async () => {
     publishAccountPolicy('test-account', { v: 1,
       actions: Object.fromEntries(ACTION_IDS.map(id => [id, {

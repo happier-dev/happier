@@ -1,0 +1,468 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import fastify from 'fastify';
+import * as undici from 'undici';
+import tweetnacl from 'tweetnacl';
+import { expect, it, vi } from 'vitest';
+import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountProfileV4Schema,
+  sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { reloadConfiguration } from '@/configuration';
+import { registerAccountHomeHttp } from './widgetApproval.testkit';
+import type { RpcHandler } from '@/api/rpc/types';
+
+// Provider HTTP and the Home HTTP adapter are the only substituted boundaries.
+vi.mock('undici', async original => {
+  const runtime = await original<typeof import('undici')>();
+  return { ...runtime, fetch: vi.fn(runtime.fetch) };
+});
+
+it('uses only the admitted requester Connected Account through the daemon External Session Browse Action', async () => {
+  const { admitRequesterAccountActionContext } = await import('@/daemon/sessionEncryption/requesterAccountActionProjection');
+  const { registerMachineExternalSessionsRpcHandlers } = await import('@/api/machine/rpcHandlers.externalSessions');
+  const { createAuthoredAdmittedPluginRuntimeFixture } = await import('@/plugins/testkit/admittedRuntime');
+  const { loadInstalledPlugins } = await import('@/plugins/discovery/load/installed');
+  const { projectLoadedPluginContributes } = await import('@/plugins/projection/registry/fullProjection');
+  const { createResolvedContributionRegistry } = await import('@/plugins/projection/registry/createResolvedContributionRegistry');
+  const { createPersistentTokenGenerator } = await import('privacy-kit');
+  const { EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1,
+    EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } = await import('@happier-dev/protocol/actions/actionIds');
+  const { createSessionRecordFixture, createSessionListResponseFixture } = await import('@/testkit/backends/sessionFixtures');
+  const { StoredSessionOwnerMetadataEnvelopeV1Schema } = await import('@happier-dev/protocol');
+  const { parseActionExecuteFailure } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+  const { createConnectedAccountPurposeBindingOwner } = await import('@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner');
+  const { projectConnectedAccountPurposeBindingOwner } = await import('@/plugins/runtime/composition/connectedAccountAssembly');
+  const { createRequesterCurrentnessSocketHarness } = await import('@/testkit/backends/requesterCurrentnessSocketHarness');
+  const { PLUGIN_MANIFEST: cursorManifest, CURSOR_PLUGIN } = await import('../../../../../packages/plugins/cursor/src/manifest');
+  const { createCursorAgentRuntime, cursorExternalSessionsContribution } =
+    await import('../../../../../packages/plugins/cursor/src/agent/runtime/engine');
+  const { CURSOR_CLOUD_HISTORY_PURPOSE_ID, CURSOR_CLOUD_ORIGIN, CURSOR_CLOUD_SOURCE_KIND } =
+    await import('../../../../../packages/plugins/cursor/src/agent/connectedAccount');
+  const home = await mkdtemp(join(tmpdir(), 'external-sessions-cloud-requester-'));
+  const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL']);
+  const serverHttpBaseUrl = 'http://external-sessions-cloud-home.test';
+  const serverId = 'srv_external-sessions-cloud-home';
+  const accountId = 'cloud-requester';
+  const machineId = 'cloud-history-machine';
+  const custodianAccountId = 'installed-daemon-account';
+  const issuer = await createPersistentTokenGenerator({ service: 'handy', seed: 'cloud-reader-requester-fixture' });
+  const token = await issuer.new({ user: accountId, extras: { tokenEpoch: 0,
+    provenance: { v: 1, kind: 'account', authority: 'present_user' } } });
+  const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+  const installedCredentials = { ...credentials, token: await issuer.new({ user: custodianAccountId,
+    extras: { tokenEpoch: 0, provenance: { v: 1, kind: 'account', authority: 'present_user' } } }) };
+  const { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+    EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } = await import('@happier-dev/protocol/actions/externalActionApi');
+  const { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } =
+    await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
+  const { verifyExternalActionExecutionAuthorizationCurrent } = await import('@/api/externalActionExecutionAuthorization');
+  const installationId = 'fixture-installation';
+  const installation = tweetnacl.sign.keyPair();
+  const patVerifications: string[] = [];
+  const app = fastify();
+  const accountsService = { pluginId: cursorManifest.id, localId: 'cursor-account' };
+  const account = { service: accountsService, accountId: 'controlled-requester-cursor-key' };
+  const foreignAccountId = 'controlled-custodian-cursor-key';
+  const syntheticCredential = 'synthetic-requester-cursor-key';
+  const ownedSessionId = 'controlled-requester-cursor-session';
+  const candidate = { id: ownedSessionId, name: 'Owned conversation', createdAt: '2026-12-09T15:00:00.000Z', updatedAt: '2026-12-09T15:00:01.000Z' };
+  const custodianAccount = { service: accountsService, accountId: foreignAccountId };
+  const purpose = { consumer: { pluginId: cursorManifest.id, localId: 'cursor' }, purpose: CURSOR_CLOUD_HISTORY_PURPOSE_ID };
+  let installedMaterialReads = 0;
+  const unexpectedCustodianEffect = async (): Promise<never> => { throw new Error('Requester Browse attempted an installed Account mutation'); };
+  const installed = projectConnectedAccountPurposeBindingOwner(createConnectedAccountPurposeBindingOwner({
+    store: { read: async () => ({ v: 1, bindings: [{ purpose, target: { kind: 'account', account: custodianAccount } }] }),
+      update: unexpectedCustodianEffect, subscribe: () => ({ dispose() {} }) },
+    credentialOwnerAccountId: custodianAccountId, selectTarget: unexpectedCustodianEffect,
+    resolveTarget: async target => target.kind === 'account' && target.account.accountId === foreignAccountId
+      ? { account: custodianAccount, displayName: 'Installed Account' } : null,
+    materializeAccount: async () => { installedMaterialReads++; return unexpectedCustodianEffect(); },
+    projectTargetAccounts: unexpectedCustodianEffect, assertTargetAccountMaterializable: unexpectedCustodianEffect,
+  }));
+  if (!installed) throw new Error('Installed Connected Account fixture needs ordinary daemon custody');
+  const revisions = { authenticationModeId: 'api-key', revisionSemantics: 'revisioned' as const,
+    credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null };
+  let snapshot = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ...revisions, ref: account,
+    content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain',
+      payload: { v: 1, values: { apiKey: syntheticCredential } }, randomBytes: length => new Uint8Array(length) }),
+    metadata: { scopes: [] } });
+  let restore: (() => void) | undefined;
+  let runtime: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>> | undefined;
+  let currentnessChannel: Awaited<ReturnType<typeof createRequesterCurrentnessSocketHarness>> | undefined;
+  let registration: ReturnType<typeof registerMachineExternalSessionsRpcHandlers> | undefined;
+  let materialReads = 0;
+  let requesterCredentialAvailable = true;
+  const providerPaths: string[] = [];
+  const linkedSessionId = 'controlled-happier-linked-session';
+  let linkedTag: string | null = null;
+  let linkedRow: ReturnType<typeof createSessionRecordFixture> | null = null;
+  let storedIdentity: string | null = null;
+  const conversation = [
+    { id: 'vendor-user-one', type: 'user_message', text: 'Read my first question.' },
+    { id: 'vendor-agent-one', type: 'assistant_message', text: 'First answer.' },
+  ];
+  try {
+    env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: serverId, HAPPIER_SERVER_URL: serverHttpBaseUrl });
+    reloadConfiguration();
+    currentnessChannel = await createRequesterCurrentnessSocketHarness();
+    const homeReads: string[] = [];
+    app.addHook('onResponse', async (request, reply) => {
+      homeReads.push(`${request.method} ${request.url.split('?')[0]} ${reply.statusCode}`);
+    });
+    const features = registerAccountHomeHttp(app, { accountId, serverId,
+      qualifiedCredential: { read: () => snapshot, write: next => { snapshot = next; } } });
+    const qualifiedFeatures = { ...features, features: { ...features.features, connectedServices: { enabled: true } },
+      capabilities: { ...features.capabilities, connectedServices: { qualifiedAccounts: { protocolVersion: 4 } },
+        encryption: { storagePolicy: 'optional', defaultAccountMode: 'plain', allowAccountOptOut: true } } };
+    app.get('/v1/features', async () => qualifiedFeatures);
+    app.get('/v1/features/authenticated', async request => {
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+      return qualifiedFeatures;
+    });
+    app.get('/v2/changes', async () => ({ changes: [], nextCursor: 0 }));
+    const verifyPatRootPath = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1);
+    app.post(verifyPatRootPath, async (request, reply) => {
+      const body = request.body as { binding: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1['binding'] };
+      const tokenHeader = request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER];
+      const signature = request.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
+      const { binding } = body;
+      if (typeof tokenHeader !== 'string' || typeof signature !== 'string'
+          || !verifyExternalActionMachineRequestV1({ authorizationToken: tokenHeader, signature,
+            effectActionId: binding.actionId, target: binding.target, installationId, requestId: binding.requestId,
+            method: 'POST', path: verifyPatRootPath, body, publicKey: installation.publicKey })) return reply.code(403).send({ error: 'invalid_token' });
+      patVerifications.push(binding.requestId);
+      if (binding.requestId.endsWith('-unavailable')) return reply.code(503).send({ error: 'server_unavailable' });
+      if (binding.requestId.endsWith('-forbidden')) return reply.code(403).send({ error: 'action_forbidden', authorizationRefusal: 'verification_purpose' });
+      return { ok: true };
+    });
+    app.get('/v4/connect/qualified/accounts', async () => ({ service: accountsService,
+      accounts: [QualifiedConnectedAccountProfileV4Schema.parse({ ...revisions, ref: account, status: 'connected',
+        configurationReady: true, kind: 'token', expiresAt: null, displayName: 'Requester key', scopes: [] })] }));
+    app.get('/v4/connect/qualified/credential', async (request, reply) => {
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+      materialReads++;
+      if (!requesterCredentialAvailable) return reply.code(404).send({ error: 'connect_credential_not_found' });
+      return snapshot;
+    });
+    app.post('/v2/sessions/lookup-by-tags', async request => {
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+      const body = request.body as { tags: string[]; matchExternalIdentity: boolean };
+      expect(body.matchExternalIdentity).toBe(true);
+      const matched = linkedRow && linkedTag !== null && body.tags.includes(linkedTag);
+      return matched ? { sessions: [linkedRow], externalIdentities: [{
+        sessionId: linkedSessionId, externalIdentityTag: storedIdentity, tagMatched: true,
+      }] } : { sessions: [], externalIdentities: [] };
+    });
+    app.get('/v2/sessions', async () => createSessionListResponseFixture([]));
+    app.get('/v2/sessions/archived', async () => createSessionListResponseFixture([]));
+    app.post('/v1/sessions', async request => {
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+      const body = request.body as { tag: string; sharedMetadata: { ciphertext: string }; ownerMetadata: unknown };
+      expect(body.tag).toBeTruthy();
+      expect(linkedRow).toBeNull();
+      linkedTag = body.tag;
+      linkedRow = createSessionRecordFixture({ id: linkedSessionId, encryptionMode: 'plain', currentStorageState: 'machine_only',
+        metadataLayoutVersion: 1, metadata: body.sharedMetadata.ciphertext,
+        ownerMetadata: StoredSessionOwnerMetadataEnvelopeV1Schema.parse(body.ownerMetadata), share: null });
+      return { created: true, session: linkedRow };
+    });
+    const requesterSessionId = 'requester-session';
+    app.get('/v2/sessions/:sessionId', async request => {
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+      if ((request.params as { sessionId: string }).sessionId === requesterSessionId) {
+        return { session: createSessionRecordFixture({ id: requesterSessionId, encryptionMode: 'plain', share: null }) };
+      }
+      expect(request.params).toEqual({ sessionId: linkedSessionId });
+      return { session: linkedRow };
+    });
+    app.patch('/v2/sessions/:sessionId', async request => {
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+      expect(request.params).toEqual({ sessionId: linkedSessionId });
+      const body = request.body as { externalIdentityTag: string };
+      expect(body.externalIdentityTag).toBe(linkedTag);
+      storedIdentity = body.externalIdentityTag;
+      return { externalIdentity: 'claimed' };
+    });
+    const projectRoot = resolve(import.meta.dirname, '../../../../../packages/plugins/cursor');
+    await registerAuthoredAccountActionRelease(app, accountId, { primary: {
+      manifest: cursorManifest, projectRoot, entryPath: join(projectRoot, 'src/connectedAccounts/account.ts'),
+      artifactId: 'connected-account-authentication', activateExport: 'activate', manifestExport: null,
+    } });
+    await app.ready();
+    restore = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
+    const receive = async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const http = new Request(input, init);
+      const url = new URL(http.url);
+      if (url.origin === serverHttpBaseUrl) {
+        const response = await app.inject({ url: url.pathname + url.search,
+          method: http.method as 'GET' | 'POST' | 'PATCH', headers: Object.fromEntries(http.headers),
+          ...(http.body ? { payload: await http.text() } : {}) });
+        return new Response(response.body || null, { status: response.statusCode,
+          headers: { 'content-type': String(response.headers['content-type'] ?? 'application/json') } });
+      }
+      expect(url.origin).toBe(CURSOR_CLOUD_ORIGIN);
+      expect(http.headers.get('authorization')).toBe('Basic ' + Buffer.from(syntheticCredential + ':').toString('base64'));
+      providerPaths.push(url.pathname);
+      if (url.pathname === '/v1/agents') return Response.json({ items: [candidate] });
+      if (url.pathname === `/v1/agents/${ownedSessionId}`) return Response.json(candidate);
+      expect(url.pathname).toBe(`/v0/agents/${ownedSessionId}/conversation`);
+      return Response.json({ id: ownedSessionId, messages: conversation });
+    };
+    vi.stubGlobal('fetch', vi.fn(receive));
+    const realUndici = await vi.importActual<typeof import('undici')>('undici');
+    vi.mocked(undici.fetch).mockImplementation(async (input, init) => {
+      if (new URL(String(input)).hostname === '127.0.0.1') return await realUndici.fetch(input, init);
+      const response = await receive(String(input), init as RequestInit);
+      return new undici.Response(await response.text(), { status: response.status, headers: response.headers });
+    });
+    const manifest = { ...cursorManifest, entrypoints: { daemon: './daemon.mjs' } };
+    const icon = await readFile(join(projectRoot, 'assets/agent-mark.svg'));
+    runtime = await createAuthoredAdmittedPluginRuntimeFixture({ controller: pluginReloadController, happyHomeDir: home,
+      coldStart: true, runtimeOptions: { connectedAccounts: installed },
+      plugins: [{ manifest, files: {
+        'daemon.mjs': "export { configure } from './agent/runtime/engine.mjs'; export function activate() {}",
+        'agent/runtime/engine.mjs': `
+          export let createCursorAgentRuntime, cursorExternalSessionsContribution;
+          export function configure(factory, history) {
+            createCursorAgentRuntime = factory;
+            cursorExternalSessionsContribution = history;
+          }
+        `,
+        'assets/agent-mark.svg': icon,
+      },
+        instantiateCommittedModule: module => {
+          // Use the fixture's committed module boundary with the real author functions.
+          const configure = module.configure as (factory: typeof createCursorAgentRuntime, history: typeof cursorExternalSessionsContribution) => void;
+          configure(createCursorAgentRuntime, cursorExternalSessionsContribution);
+          return { ...module, activate: CURSOR_PLUGIN.activate };
+        } }],
+      async resolveContributes(happyHomeDir) {
+        return createResolvedContributionRegistry(projectLoadedPluginContributes({
+          loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'first_party',
+        }));
+      },
+    });
+    const cursorDiagnostics = () => (runtime?.registry.pluginDiagnosticsByPluginId[cursorManifest.id] ?? [])
+      .map(item => ({ code: item.code, message: item.message, stage: item.stage }));
+    expect(cursorDiagnostics()).toEqual([]);
+    expect(runtime.registry.contributes.activationTargets.some(target => target.pluginId === cursorManifest.id)).toBe(true);
+    const handlers = new Map<string, RpcHandler>();
+    registration = registerMachineExternalSessionsRpcHandlers({
+      rpcHandlerManager: { registerHandler: (method, handler) => { handlers.set(method, handler); } } as never,
+      machineId,
+    });
+    const actionId = EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1;
+    const execute = registration.hostExternalSessionActionExecutor.execute;
+    const { createHostExternalSessionActionAdapter } = await import('./externalSessions/hostExternalSessionActionTransport');
+    const hostAction = createHostExternalSessionActionAdapter({ credentials: installedCredentials,
+      execute: ({ actionId, input, context, signal }) => execute(actionId, input, {
+        ...context, ...(signal ? { signal } : {}),
+      }) });
+    const invoke = async (id: Parameters<typeof execute>[0], input: unknown,
+      target: typeof machineTarget | { kind: 'session'; sessionId: string }, agent: boolean) => {
+      const requestId = `external-cloud-${agent ? 'agent' : 'person'}-${id}`;
+      const sessionActionOrigin = agent ? { v: 1 as const, caller: { kind: 'session' as const, sessionId: 'requester-session',
+        starterDepth: 0, turnDepth: 0 }, sourceTurnId: 'current-turn', callerPermissionMode: null, requestId } : undefined;
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: requestId, binding: {
+        accountId, custodianAccountId, serverIdentityId: serverId, machineId, installationId: 'fixture-installation',
+        admittedMachineRole: 'use', authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+        actionId: id, requestId, requestEnvelopeDigest: 'a'.repeat(43), target,
+        ...(sessionActionOrigin ? { sessionActionOrigin, sessionActionSource: { machineId, installationId: 'fixture-installation' } } : {}),
+      } });
+      const admitted = await admitRequesterAccountActionContext({ authorization, credentials, serverId,
+        serverIdentityId: serverId, serverHttpBaseUrl, isCurrent: async () => true });
+      if (!admitted) throw new Error('Requester admission fixture did not open Account custody');
+      try {
+        return await hostAction({ actionId: id, input, signal: new AbortController().signal,
+          context: { surface: agent ? 'mcp' : 'ui', externalActionTarget: target,
+            externalActionExecutionAuthorization: admitted.authorization } }).catch(error => {
+          const refusal = parseActionExecuteFailure(error);
+          if (refusal) return refusal;
+          throw error;
+        });
+      } finally { await admitted.dispose(); }
+    };
+    const machineTarget = { kind: 'machine' as const, machineId };
+    for (const agent of [false, true]) {
+      const actionInput = { machineId, agentId: 'cursor', source: { kind: CURSOR_CLOUD_SOURCE_KIND, accountId: account.accountId } };
+      expect(CURSOR_CLOUD_HISTORY_PURPOSE_ID).toBe('cloud-external-history');
+      const outcome = await invoke(actionId, actionInput, machineTarget, agent);
+      expect(outcome).toMatchObject({ ok: true, result: { ok: true, candidates: [{ remoteSessionId: ownedSessionId, title: candidate.name }] } });
+      const effects = { materialReads, count: providerPaths.length };
+      const foreign = { ...actionInput, source: { ...actionInput.source, accountId: foreignAccountId } };
+      await expect(invoke(actionId, foreign, machineTarget, agent)).resolves.toMatchObject({
+        ok: false, errorCode: 'plugin_host_access_resource_not_selected', effectAttempted: false,
+      });
+      await expect(execute(actionId, actionInput, { surface: 'cli', signal: new AbortController().signal }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'plugin_connected_account_binding_out_of_scope', effectAttempted: false });
+      expect({ materialReads, count: providerPaths.length }).toEqual(effects);
+    }
+    const identity = { machineId, agentId: 'cursor', source: { kind: CURSOR_CLOUD_SOURCE_KIND, accountId: account.accountId }, remoteSessionId: ownedSessionId };
+    const pageInput = { ...identity, direction: 'newer' };
+    await expect(invoke(EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, pageInput, machineTarget, true))
+      .resolves.toMatchObject({ ok: false, errorCode: 'candidate_not_found', effectAttempted: false });
+    expect(providerPaths).toEqual(['/v1/agents', '/v1/agents']);
+    expect(materialReads).toBe(2);
+
+    const linked = await invoke('sessions.external.link.ensure', { ...identity, titleHint: candidate.name }, machineTarget, false);
+    expect(linked).toMatchObject({ ok: true, result: { ok: true, sessionId: linkedSessionId, created: true } });
+    const page = await invoke(EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, pageInput, machineTarget, true);
+    expect(page).toMatchObject({ ok: true, result: { ok: true,
+      items: [{ id: 'vendor-user-one' }, { id: 'vendor-agent-one' }] } });
+    if (!page.ok) throw new Error('Missing first history page');
+    const cursor = (page.result as { tailCursor?: string | null }).tailCursor;
+    expect(cursor).toEqual(expect.any(String));
+
+    const sessionReadsBeforeAppend = homeReads.filter(path => path.startsWith('GET /v2/sessions/')).length;
+    conversation.push({ id: 'vendor-user-two', type: 'user_message', text: 'Read my second question.' },
+      { id: 'vendor-agent-two', type: 'assistant_message', text: 'Second answer.' });
+    await expect(invoke(EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, { ...identity, cursor },
+      { kind: 'session', sessionId: linkedSessionId }, true)).resolves.toMatchObject({ ok: true, result: { ok: true, truncated: false,
+      items: [{ id: 'vendor-user-two' }, { id: 'vendor-agent-two' }], nextCursor: expect.any(String) } });
+    expect(homeReads.filter(path => path.startsWith('GET /v2/sessions/'))).toHaveLength(sessionReadsBeforeAppend);
+    const effects = { materialReads, count: providerPaths.length };
+    await expect(invoke(EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, { ...identity, cursor },
+      { kind: 'session', sessionId: 'unrelated-owned-happier-session' }, true))
+      .resolves.toMatchObject({ ok: false, errorCode: 'candidate_not_found', effectAttempted: false });
+    expect({ materialReads, count: providerPaths.length }).toEqual(effects);
+    await expect(invoke(EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID,
+      { ...pageInput, source: { ...identity.source, accountId: foreignAccountId } }, machineTarget, false))
+      .resolves.toMatchObject({ ok: false, errorCode: 'plugin_host_access_resource_not_selected', effectAttempted: false });
+    expect({ materialReads, count: providerPaths.length }).toEqual(effects);
+    expect(providerPaths).toEqual(['/v1/agents', '/v1/agents', `/v1/agents/${ownedSessionId}`,
+      `/v0/agents/${ownedSessionId}/conversation`, `/v0/agents/${ownedSessionId}/conversation`]);
+    expect(materialReads).toBe(5);
+    requesterCredentialAvailable = false;
+    const revoked = await invoke(EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, pageInput, machineTarget, true);
+    expect(revoked).toMatchObject({ ok: false, errorCode: 'credential_unavailable',
+      failureCause: { phase: 'connected_account.http.materialize' }, effectAttempted: false });
+    expect(providerPaths).toHaveLength(5);
+    expect(materialReads).toBe(6);
+    expect(installedMaterialReads).toBe(0);
+
+    const { API_TOKEN_FULL_GRANT_V1 } = await import('@happier-dev/protocol');
+    const { executeExternalAction } = await import('@/daemon/externalActions/executeExternalAction');
+    const { prepareRequesterAccountActionContext } = await import('@/daemon/sessionEncryption/requesterAccountActionProjection');
+    const requesterPatPrincipal = { accountId, principalId: 'cloud-reader-pat', credentialId: 'owned-cloud-reader-pat',
+      grant: API_TOKEN_FULL_GRANT_V1, authority: 'account_automation' as const };
+    const executePat = async (foreign: boolean, probe?: 'unavailable' | 'forbidden') => {
+      const receiverAccountId = foreign ? custodianAccountId : accountId;
+      const requestId = `cloud-pat-${foreign ? 'foreign' : 'owned'}${probe ? `-${probe}` : ''}`;
+      const envelope = { v: 1 as const, requestId, target: machineTarget, input: {
+        machineId, agentId: 'cursor', source: { kind: CURSOR_CLOUD_SOURCE_KIND, accountId: account.accountId },
+      } };
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: requestId, binding: {
+        accountId, principalId: requesterPatPrincipal.principalId, credentialId: requesterPatPrincipal.credentialId,
+        grant: requesterPatPrincipal.grant, custodianAccountId: receiverAccountId, accountEncryptionMode: 'plain',
+        serverIdentityId: serverId, actionId, requestId, machineId, installationId, admittedMachineRole: 'use', target: machineTarget,
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+      } });
+      const executor = { execute: async (id: string, value: unknown, context: Parameters<typeof execute>[2]) => {
+        try { return await execute(id as typeof actionId, value, context); }
+        catch (error) { const result = parseActionExecuteFailure(error); if (result) return result; throw error; }
+      } };
+      return await executeExternalAction({ actionId, envelope, principal: requesterPatPrincipal, executionAuthorization: authorization,
+        currentMachineId: machineId, currentAccountId: receiverAccountId, currentServerId: serverId, currentInstallationId: installationId,
+        isInstallationCurrent: () => true,
+        currentServerHttpBaseUrl: serverHttpBaseUrl, externalActionMachineRequestPrivateKey: installation.secretKey,
+        verifyExecutionAuthorization: async request => verifyExternalActionExecutionAuthorizationCurrent({ ...request,
+          installationId, privateKey: installation.secretKey, serverHttpBaseUrl }), resolveTarget: async () => machineTarget, executor,
+        prepareRequesterAccountContext: request => prepareRequesterAccountActionContext({ ...request, purpose: { kind: 'external_action' },
+          machineId, installationId, installationPrivateKey: installation.secretKey, serverId, serverIdentityId: serverId,
+          serverHttpBaseUrl, ownCredentials: foreign ? installedCredentials : credentials,
+          resolveAuthenticatedOwnAccountId: async () => receiverAccountId, isCurrent: async () => true, createExecutor: () => executor,
+        }),
+      });
+    };
+    requesterCredentialAvailable = true;
+    const foreignPat = await executePat(true);
+    expect.soft(foreignPat).toMatchObject({ kind: 'invalid_request', errorCode: 'requester_account_material_unavailable' });
+    expect(JSON.stringify(foreignPat)).not.toContain(account.accountId);
+    expect(JSON.stringify(foreignPat)).not.toContain(ownedSessionId);
+    expect(materialReads).toBe(6);
+    expect(providerPaths).toHaveLength(5);
+    const ownPat = await executePat(false);
+    expect(ownPat, JSON.stringify({ outcome: ownPat.kind === 'invalid_request' ? ownPat.errorCode
+      : ownPat.response.v === 1 && !ownPat.response.execution.ok ? ownPat.response.execution.errorCode : '', homeReads: homeReads.slice(-10) })).toMatchObject({ kind: 'response', response: { execution: {
+      ok: true, result: { ok: true, candidates: [{ remoteSessionId: ownedSessionId, title: candidate.name }] },
+    } } });
+    expect.soft(await executePat(true, 'unavailable')).toMatchObject({ kind: 'invalid_request',
+      errorCode: 'project_requester_home_unavailable', failureCause: { httpStatus: 503 } });
+    expect.soft(await executePat(true, 'forbidden')).toMatchObject({ kind: 'invalid_request',
+      errorCode: 'action_forbidden', failureCause: { httpStatus: 403 } });
+    expect(patVerifications).toEqual(['cloud-pat-foreign', 'cloud-pat-owned', 'cloud-pat-foreign-unavailable', 'cloud-pat-foreign-forbidden']);
+    expect(materialReads).toBe(7);
+    expect(providerPaths.at(-1)).toBe('/v1/agents');
+    expect(installedMaterialReads).toBe(0);
+
+    const { createSessionDaemonAuthorityFixture } = await import('@/mcp/runtime/sessionDaemonAuthority.testkit');
+    const { createSessionAccountActionExecutor } = await import('@/mcp/runtime/createSessionAccountActionExecutor');
+    const { createDaemonSessionAccountActionExecutor } = await import('@/daemon/agentRuntime/createDaemonSessionAccountActionExecutor');
+    const { createCliActionExecutor } = await import('@/session/actions/createCliActionExecutor');
+    const restricted = createCliActionExecutor({ token: '', sessionId: requesterSessionId, mode: 'plain', ctx: null });
+    let admittedMcp: Awaited<ReturnType<typeof admitRequesterAccountActionContext>>;
+    const executeFromSession = createDaemonSessionAccountActionExecutor({ serverId, serverHttpBaseUrl,
+      token, machineId,
+      // Supply the exact admitted Home root at the authorization transport port.
+      prepareExternalActionAuthorization: async ({ operation, sessionActionOrigin }) => {
+        expect(sessionActionOrigin).toMatchObject({ caller: { sessionId: requesterSessionId }, sourceTurnId: 'host-turn' });
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: operation.requestId, binding: {
+          accountId, custodianAccountId, serverIdentityId: serverId, machineId, installationId,
+          admittedMachineRole: 'use', authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+          actionId, requestId: operation.requestId, requestEnvelopeDigest: 'a'.repeat(43), target: machineTarget,
+          sessionActionOrigin, sessionActionSource: { machineId, installationId },
+        } });
+        admittedMcp = await admitRequesterAccountActionContext({ authorization, credentials, serverId,
+          serverIdentityId: serverId, serverHttpBaseUrl, isCurrent: async () => true });
+        if (!admittedMcp) throw new Error('Requester Session fixture could not open Account custody');
+        return { authorization: admittedMcp.authorization, target: machineTarget };
+      },
+      createExecutor: () => ({ ...restricted, execute: async (id, value, context) => {
+        try { return await hostAction({ actionId: id as typeof actionId, input: value, context: context ?? { surface: 'mcp' } }); }
+        catch (error) { const result = parseActionExecuteFailure(error); if (result) return result; throw error; }
+      } }),
+    });
+    const daemon = await createSessionDaemonAuthorityFixture({ sessionId: requesterSessionId, execute: async operation => {
+      expect(operation).toMatchObject({ actionId, surface: 'mcp', witness: { turnId: 'host-turn', workDepth: 0 } });
+      try { return await executeFromSession(operation, { sessionId: requesterSessionId, isCurrent: async () => true }); }
+      finally { await admittedMcp?.dispose(); }
+    } });
+    try {
+      const mcp = createSessionAccountActionExecutor({ base: restricted, client: { sessionId: requesterSessionId,
+        getServerBinding: () => ({ serverId, serverUrl: serverHttpBaseUrl }),
+        rpcHandlerManager: { invokeLocal: async () => null, registerHandler() {} }, updateMetadata() {},
+        getActiveTurnAdmissionWitness: () => ({ turnId: 'host-turn', inputId: 'host-input', userMessageSeq: 1, userMessageSeqs: [1],
+          agentStartCaller: { kind: 'session', sessionId: requesterSessionId, starterDepth: 0, turnDepth: 0 } }),
+      } });
+      await expect(mcp.execute(actionId, { machineId, agentId: 'cursor', source: identity.source },
+        { surface: 'mcp', actionRequestId: 'internal-cursor-mcp-owned' })).resolves.toMatchObject({
+        ok: true, result: { ok: true, candidates: [{ remoteSessionId: ownedSessionId }] },
+      });
+      const foreign = await mcp.execute(actionId, { machineId, agentId: 'cursor', source: { ...identity.source, accountId: foreignAccountId } },
+        { surface: 'mcp', actionRequestId: 'internal-cursor-mcp-foreign' });
+      expect(foreign).toMatchObject({ ok: false, errorCode: 'plugin_host_access_resource_not_selected', effectAttempted: false });
+      expect(JSON.stringify(foreign)).not.toContain(ownedSessionId);
+      expect(JSON.stringify(foreign)).not.toContain(foreignAccountId);
+      expect(daemon.actionRequestCount).toBe(2);
+      expect(materialReads).toBe(8);
+      expect(providerPaths).toHaveLength(7);
+      expect(installedMaterialReads).toBe(0);
+    } finally { await daemon.close(); }
+  } finally {
+    await registration?.dispose();
+    await runtime?.dispose();
+    restore?.();
+    await currentnessChannel?.close();
+    await app.close();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    env.restore();
+    reloadConfiguration();
+    await rm(home, { recursive: true, force: true });
+  }
+});

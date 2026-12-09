@@ -3,6 +3,7 @@ import type { AgentExternalSessionCandidate, AgentExternalSessionsListCandidates
 import {
   createAgentExternalSessionsProducerOverflowFailure,
   createExternalSessionCandidateArrayByteCounter,
+  createExternalSessionCandidateMetadataMatcher,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import {
   createExternalSessionContentSearchControl,
@@ -47,7 +48,7 @@ const STOP_CONTENT_SCAN = Symbol('STOP_CONTENT_SCAN');
 
 export async function listCursorNativeCandidates(root: CursorNativeSource, request: AgentExternalSessionsListCandidatesRequest): Promise<AgentExternalSessionsResult<AgentExternalSessionsListCandidatesResult>> {
   const query = request.searchTerm ?? ''; const target = request.searchTarget ?? 'metadata';
-  const queryLower = query.toLocaleLowerCase();
+  const matchesMetadata = createExternalSessionCandidateMetadataMatcher(query, 'locale');
   const previous = request.cursor ? decode(request.cursor) : null;
   if (request.cursor && (!previous || previous.homeDir !== root.homeDir || previous.query !== query || previous.target !== target)) {
     return { ok: false, code: 'invalid_request', message: 'Cursor continuation does not match this source/query.' };
@@ -135,7 +136,7 @@ export async function listCursorNativeCandidates(root: CursorNativeSource, reque
           scan.after = item.entry.path;
           continue;
         }
-        if (query && ![candidate.title ?? '', candidate.cwd ?? '', candidate.remoteSessionId].some((text) => text.toLocaleLowerCase().includes(queryLower))) {
+        if (!matchesMetadata(candidate.title, candidate.cwd, candidate.remoteSessionId)) {
           scan.after = item.entry.path;
           continue;
         }

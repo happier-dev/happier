@@ -1,3 +1,4 @@
+import { readExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ArtifactContentReadAdmission, ArtifactFullReadResult } from '@/app/artifacts/artifactAccessService';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { WIDGET_CATALOG_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
@@ -848,6 +849,7 @@ async function resolveExternalActionExecutionMachineAccessInTx(
             ?? (input.executionBinding ? readExternalActionBindingAuthority(input.executionBinding) : undefined),
         sessionActionOrigin: input.sessionActionOrigin ?? input.executionBinding?.sessionActionOrigin,
         executionBinding: input.executionBinding, sessionSpawnAdmission,
+        externalSessionCloud: input.envelope && readExternalSessionCloudActionScopeV1(input.actionId, input.envelope),
         retainDisconnectedDiagnostic: input.retainDisconnectedDiagnostic,
         // These exact inventory reads need the live Agent. Refuse at mint before
         // the requester seals credentials for an installation that cannot answer.

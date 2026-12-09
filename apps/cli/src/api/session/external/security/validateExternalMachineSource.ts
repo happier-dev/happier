@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { configuration } from '@/configuration';
 import { resolveExternalSessionSourceSurface } from '@/session/actions/externalSessions/providerOpsResolution';
 import { ExternalSessionProviderFailureError } from '@/session/external/providerOps';
+import type { ExternalSessionCloudReadScope } from '@/session/actions/externalSessions/externalSessionCloudReadScope';
 
 import {
   admitCallerChosenExternalSessionSourceFields,
@@ -61,10 +62,12 @@ export async function validateExternalMachineSource(params: Readonly<{
   agentId: ExternalSessionsAgentId;
   source: ExternalSessionsSource;
   env: NodeJS.ProcessEnv;
+  cloudRead?: ExternalSessionCloudReadScope;
 }>): Promise<ValidatedExternalMachineSourceResult> {
   const { agentId, source, env } = params;
   const resolved = await resolveExternalSessionSourceSurface(agentId, source, {
     activeServerDir: configuration.activeServerDir,
+    ...(params.cloudRead ? { cloudRead: params.cloudRead } : {}),
   });
   if (!resolved.ok) {
     return {

@@ -1306,6 +1306,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const openPrivateLabel = createCliPrivateLabelActionOpener(params.credentials?.token === params.token ? params.credentials.encryption : null);
   const externalSessionTransportParams = params.credentials ? {
     credentials: params.credentials,
+    dispatchOriginalAccountMachineAction,
     serverId: params.serverId ?? configuration.activeServerId,
     serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
     resolveSessionMachineId: async (sessionId: string, signal?: AbortSignal) => {

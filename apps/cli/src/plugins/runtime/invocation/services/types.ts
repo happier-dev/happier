@@ -232,6 +232,8 @@ export type PluginInvocationServiceBinding = Readonly<{
     exactPurposeBindingSubjectId?: string;
     /** Same requester purpose owner that admitted this operation and produced its subject. */
     connectedAccountsOwner?: import('./connectedAccounts').StablePluginConnectedAccountsOwner;
+    /** Finite requester-selected materialization for the admitted HTTP purpose. */
+    selectedHttpPurposeOwner?: Pick<import('./connectedAccounts').StablePluginConnectedAccountsOwner, 'materialize'>;
     /** Host-private managed bootstrap output observer; not an SDK capability. */
     execOutputObserver?: (output: import('@happier-dev/plugin-sdk/exec').PluginProcessOutput) => void;
     /** Host-private input of an admitted managed `stream` channel; not an SDK capability. */
@@ -270,6 +272,7 @@ export type CreateAgentInvocationServices = (
         exactPurposeBindingSubjectId?: string;
         /** Account owner admitted by the host for this exact operation. */
         connectedAccountsOwner?: import('./connectedAccounts').StablePluginConnectedAccountsOwner;
+        selectedHttpPurposeOwner?: PluginInvocationServiceBinding['selectedHttpPurposeOwner'];
         cwd: string;
         environment?: Readonly<Record<string, string>>;
         /** Host-owned auxiliary callback lifetime; never accepted from plugin input. */

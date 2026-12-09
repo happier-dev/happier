@@ -1,4 +1,5 @@
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
+import { requestsExternalSessionCloudAccountV1 } from '../../../sessions/external/sourceCatalog.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 import { ExternalSessionAttachRequestSchema, ExternalSessionAttachResponseSchema, ExternalSessionBackgroundFollowActionInputV1Schema, ExternalSessionDetachRequestSchema, ExternalSessionDetachResponseSchema, ExternalSessionFollowPolicySetRequestSchema, ExternalSessionLinkEnsureRequestSchema, ExternalSessionLinkEnsureResponseSchema, ExternalSessionCandidateDeleteRequestSchema, ExternalSessionCandidateDeleteResponseSchema, ExternalSessionsCandidatesListRequestSchema, ExternalSessionsCandidatesListResponseSchema, ExternalSessionStatusGetRequestSchema, ExternalSessionStatusActionInputV1Schema, ExternalSessionTranscriptPageRequestSchema, ExternalSessionTranscriptPageResponseSchema, ExternalSessionTranscriptReadAfterRequestSchema, ExternalSessionTranscriptReadAfterResponseSchema, ExternalSessionViewerFollowActionInputV1Schema, ExternalSessionViewerFollowActionResultV1Schema, ExternalSessionViewerUnfollowActionInputV1Schema, ExternalSessionViewerUnfollowActionResultV1Schema } from '../../../sessions/external/daemonRpcV1.js';
@@ -378,6 +379,7 @@ function createExternalSessionActionSpecs() {
     sideEffectClass: 'read',
     outputSchema: ExternalSessionsCandidatesListResponseSchema,
     inputSchema: ExternalSessionsCandidatesListRequestSchema,
+    requesterAccountContentDemandForInput: requestsExternalSessionCloudAccountV1,
     inputHints: {
       description: 'See sessions you started outside Happier that you can bring in.',
       title: 'List external session candidates',
@@ -457,6 +459,7 @@ function createExternalSessionActionSpecs() {
     sideEffectClass: 'write',
     outputSchema: ExternalSessionLinkEnsureResponseSchema,
     inputSchema: ExternalSessionLinkEnsureRequestSchema,
+    requesterAccountContentDemandForInput: requestsExternalSessionCloudAccountV1,
     inputHints: {
       description: 'Link a session you started outside Happier so it shows here.',
       title: 'Ensure external session link',
@@ -646,7 +649,7 @@ function createExternalSessionActionSpecs() {
       mcpToolName: 'sessions_external_transcript_page',
     },
     surfaces: {
-      ui: false,
+      ui: true,
       voice: false,
       agent: true,
       mcp: true,
@@ -656,6 +659,7 @@ function createExternalSessionActionSpecs() {
     sideEffectClass: 'read',
     outputSchema: ExternalSessionTranscriptPageResponseSchema,
     inputSchema: ExternalSessionTranscriptPageRequestSchema,
+    requesterAccountContentDemandForInput: requestsExternalSessionCloudAccountV1,
     inputHints: {
       description: 'Read earlier parts of a session you started outside Happier.',
       title: 'Page external session transcript',
@@ -706,6 +710,7 @@ function createExternalSessionActionSpecs() {
     sideEffectClass: 'read',
     outputSchema: ExternalSessionTranscriptReadAfterResponseSchema,
     inputSchema: ExternalSessionTranscriptReadAfterRequestSchema,
+    requesterAccountContentDemandForInput: requestsExternalSessionCloudAccountV1,
     inputHints: {
       description: 'Read what an outside session has said since a point in its conversation.',
       title: 'Read external session transcript after cursor',

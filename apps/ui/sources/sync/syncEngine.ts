@@ -12844,7 +12844,7 @@ class Sync {
                       remoteSessionId: externalSessionLink.remoteSessionId,
                       source: externalSessionLink.source,
                       direction: 'older',
-                  }, { serverId: this.getExternalSessionServerScope(sessionId), signal }));
+                  }, { serverId: this.getExternalSessionServerScope(sessionId), linkedSessionId: sessionId, signal }));
                   if (!page.ok) {
                       if (shouldContinue()) {
                           storage.getState().setSessionTranscriptLoadIssue(sessionId, {
@@ -12869,7 +12869,7 @@ class Sync {
                       remoteSessionId: externalSessionLink.remoteSessionId,
                       source: externalSessionLink.source,
                       cursor,
-                  }, { serverId: this.getExternalSessionServerScope(sessionId), signal }));
+                  }, { serverId: this.getExternalSessionServerScope(sessionId), linkedSessionId: sessionId, signal }));
                   if (!tail.ok) {
                       if (shouldContinue()) {
                           storage.getState().setSessionTranscriptLoadIssue(sessionId, {
@@ -13070,7 +13070,7 @@ class Sync {
                           remoteSessionId: externalSessionLink.remoteSessionId,
                           source: externalSessionLink.source,
                           cursor: nextCursor,
-                      }, { serverId: this.getExternalSessionServerScope(sessionId), signal }));
+                      }, { serverId: this.getExternalSessionServerScope(sessionId), linkedSessionId: sessionId, signal }));
                       if (!response.ok) {
                           if (shouldContinue()) {
                               storage.getState().setSessionTranscriptLoadIssue(sessionId, {
@@ -13254,7 +13254,7 @@ class Sync {
                           direction: 'older',
                           cursor,
                           ...(requestedLimit !== null ? { maxItems: requestedLimit } : {}),
-                      }, { serverId: this.getExternalSessionServerScope(params.sessionId), signal }));
+                      }, { serverId: this.getExternalSessionServerScope(params.sessionId), linkedSessionId: params.sessionId, signal }));
                       if (!shouldContinue()) {
                           return { loaded: 0, hasMore: knownHasMore ?? true, status: 'not_ready' };
                       }

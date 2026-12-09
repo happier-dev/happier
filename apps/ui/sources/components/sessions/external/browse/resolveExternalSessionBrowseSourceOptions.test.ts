@@ -33,6 +33,42 @@ const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activ
 const { resolveExternalSessionBrowseLockedSource } = await import('./resolveExternalSessionBrowseLockedSourceOption');
 
 describe('qualified accounting source browse admission', () => {
+    it('offers the current requester’s usable Cursor Cloud account with its display name', async () => {
+        const { resolveExternalSessionBrowseSourceOptions } = await externalSessionBrowseModulePromise;
+        const projection = createProjection(['cursor']);
+        const agent = projection.agentsById.cursor!;
+        const service = { pluginId: 'happier.agent.cursor', localId: 'cursor-account' };
+        agent.externalSessions!.sources = [{
+            sourceKind: 'cursorCloud',
+            schema: { fields: [
+                { kind: 'literal', name: 'kind', value: 'cursorCloud' },
+                { kind: 'string', name: 'accountId', min: 1 },
+            ] },
+            key: { segments: [{ kind: 'literal', value: 'cursorCloud' }, { kind: 'field', field: 'accountId' }] },
+            instances: [{ kind: 'qualifiedConnectedAccounts', service, field: 'accountId', authenticationModeId: 'api-key',
+                purpose: 'cloud-external-history', constants: {},
+                materialization: { kind: 'httpHeaders', origin: 'https://api.cursor.com', headerNames: ['authorization'] } }],
+        }];
+        const key = { ref: { service, accountId: 'qualified-key-private-id' }, authenticationModeId: 'api-key',
+            displayName: 'Work history', status: 'connected' as const, configurationReady: true,
+            configurationRevision: null, revisionSemantics: 'legacy_unfenced' as const, credentialRevision: null, scopes: [] };
+        const profile = { connectedServicesV2: [], connectedAccountsV4: [
+            key, { ...key, ref: { service, accountId: 'subscription-id' }, authenticationModeId: 'oauth' },
+            { ...key, ref: { service, accountId: 'disconnected-id' }, status: 'needs_reauth' as const },
+        ] };
+        const source = { kind: 'cursorCloud', accountId: key.ref.accountId };
+        const preferenceKey = connectedServiceProfileKey({
+            serviceId: buildQualifiedPluginContributionKey(service), profileId: key.ref.accountId,
+        });
+        expect(resolveExternalSessionBrowseSourceOptions({ projection, providerId: 'cursor', profile, labelsByKey: {} }))
+            .toMatchObject([{ source, detail: 'cursor account' }]);
+        expect(resolveExternalSessionBrowseSourceOptions({ projection, providerId: 'cursor',
+            profile, labelsByKey: { [preferenceKey]: 'Shared work' } }))
+            .toMatchObject([{ source, detail: 'Shared work' }]);
+        expect(resolveExternalSessionBrowseSourceOptions({ projection, providerId: 'cursor', profile: null, labelsByKey: {} }))
+            .toEqual([]);
+    });
+
     it('distinguishes Kiro CLI V3 history from the retained V1 chat store', async () => {
         const { resolveExternalSessionBrowseSourceOptions } = await externalSessionBrowseModulePromise;
         const [declaration] = PluginContributesV2Schema.parse(KIRO_PLUGIN_MANIFEST.contributes).agents;

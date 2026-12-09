@@ -1,4 +1,5 @@
 export { AGENT_EXTERNAL_SESSION_HOOK_LIMITS } from '../../externalSessionHooks.js';
+export { createExternalSessionCandidateMetadataMatcher } from './candidateMetadata.js';
 export { AGENT_EXTERNAL_SESSION_TAKEOVER_LIMITS } from '../externalSessionTakeover.js';
 export {
     createAgentExternalSessionsProducerOverflowFailure,

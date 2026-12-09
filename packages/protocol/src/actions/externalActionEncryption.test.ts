@@ -47,6 +47,27 @@ const binding = {
 const randomBytes = (length: number) => new Uint8Array(length).fill(2);
 
 describe('whole external Action encryption', () => {
+  it('binds signed cloud Browse admission to the encrypted source while keeping the account reference private', async () => {
+    const { EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1: actionId } = await import('./actionIds.js');
+    const options = { binding: { ...binding, actionId }, material, randomBytes,
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 };
+    const input = { machineId: binding.target.machineId, agentId: 'cursor', source: {
+      kind: 'cursorCloud', accountId: 'owned-connected-account-private-marker',
+    } };
+    const request = sealExternalActionRequestV2({ ...options, input, writePolicy: predecessorPolicy });
+    expect(request).toHaveProperty('externalSessionCloud', true);
+    expect(JSON.stringify(request)).not.toContain('owned-connected-account-private-marker');
+    expect(openExternalActionRequestV2({ ...options, envelope: request })).toEqual({ input });
+    const { externalSessionCloud: _cloudAdmission, ...withoutAdmission } = { ...request, externalSessionCloud: true };
+    expect(openExternalActionRequestV2({ ...options, envelope: withoutAdmission })).toBeNull();
+
+    const localInput = { ...input, source: { kind: 'cursorHome' } };
+    const local = sealExternalActionRequestV2({ ...options, input: localInput, writePolicy: predecessorPolicy });
+    expect(local).not.toHaveProperty('externalSessionCloud');
+    expect(openExternalActionRequestV2({ ...options, envelope: { ...local, externalSessionCloud: true } })).toBeNull();
+    expect(openExternalActionRequestV2({ ...options, envelope: local })).toEqual({ input: localInput });
+  });
+
   it('round-trips an encrypted request and reply after Account key rotation', () => {
     const rotated = {
       ...material,

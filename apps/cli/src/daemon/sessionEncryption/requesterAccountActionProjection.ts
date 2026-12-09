@@ -1008,6 +1008,7 @@ type RequesterSessionInputCustody = RequesterInputCustody & Pick<AdmittedRequest
 export async function prepareInstalledRequesterAccountActionContext(input: Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   purpose: ExternalActionRequesterAccountContextPurposeV1;
+  ownExternalSessionCloudRead?: true;
   machineId: string;
   serverId: string;
   serverHttpBaseUrl: string;
@@ -1121,6 +1122,7 @@ type PrepareRequesterAccountActionContextInput = Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   deploymentChildExecution?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceExecutionV1;
   purpose: ExternalActionRequesterAccountContextPurposeV1;
+  ownExternalSessionCloudRead?: true;
   machineId: string;
   installationId: string;
   installationPrivateKey: Uint8Array;
@@ -1182,7 +1184,7 @@ async function prepareRequesterAccountActionContextWithCustody(
     const recipient = moveRecipient ?? preparation?.controller ?? finiteWake?.target.controller ?? { machineId: root.data.binding.machineId,
       installationId: root.data.binding.installationId };
     if (recipient.machineId !== input.machineId || recipient.installationId !== input.installationId) return refused('requester_preparation_recipient');
-    const ownAccount = isOriginalOwnAccountActionCustody(root.data.binding)
+    const ownAccount = input.ownExternalSessionCloudRead === true || isOriginalOwnAccountActionCustody(root.data.binding)
       || (input.purpose.kind === 'external_action' && (isManagedEnrollmentPolicyChildAccountCustody(root.data.binding)
         || isForwardedOwnAccountSessionResumeCustody(root.data.binding)));
     const custodySessionId = readOriginalRequesterSessionCustodyId(root.data.binding);

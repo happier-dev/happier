@@ -142,7 +142,7 @@ import { MachineSetupPlanInputV1Schema, ManagedEnrollmentInstallationV1Schema, r
 import { projectManagedMachineSetupCreationSourcesV1 } from '@happier-dev/cli-common/machines/managed';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, rebindRequesterAccountActionContext, requesterAccountEncryptionMode, type RequesterAccountAuthorizationHeaders } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { isExternalActionRequestAbort, refuseExternalActionPhase, traceExternalActionInnerStage, runTracedExternalActionInnerStage, readSessionInputAdmissionDiagnostic } from '@/daemon/externalActions/externalActionPhase';
-import { projectExternalActionHandoffAdmissionV1, projectExternalActionRunNowIdempotencyKeyV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionHandoffAdmissionV1, projectExternalActionRunNowIdempotencyKeyV1, projectExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { recordRequesterCurrentnessRefusal, rethrowRequesterHomeReadFailure,
   type RequesterCurrentnessRefusalBranch } from "@/daemon/sessionEncryption/requesterCurrentness";
 import { createHttpStatusError } from '@/api/client/httpStatusError';
@@ -1244,15 +1244,23 @@ async function prepareOriginalAccountAction(
   if (input.target.kind === 'session') {
     const action = ActionIdSchema.safeParse(input.actionId);
     if (!action.success) return fail('target_unavailable', 'dispatch.target_kind');
-    const placement = resolveOriginalAccountActionPlacement(getActionSpec(action.data), input.input, {
+    const spec = getActionSpec(action.data);
+    const placement = resolveOriginalAccountActionPlacement(spec, input.input, {
       actionCaller: input.invocation?.caller, surface: input.invocation?.surface ?? 'cli',
     });
     if (!placement.ok) return placement;
+    if (input.sessionMachineId && spec.originalExecution?.sessionReceiver !== 'linked_source_machine') {
+      return fail('target_unavailable', 'dispatch.target_kind');
+    }
     if (placement.placement !== 'session' && action.data !== SESSION_MESSAGE_SEND_ACTION_ID_V1) {
       return fail('target_unavailable', 'dispatch.target_kind');
     }
+  } else if (input.sessionMachineId) {
+    return fail('target_unavailable', 'dispatch.target_kind');
   }
-  let requiresMachineProof = input.invocation?.caller.kind === 'plugin'
+  const cloudLinkedReceiver = input.sessionMachineId !== undefined
+    && projectExternalSessionCloudActionScopeV1(input.actionId, input.input) === true;
+  let requiresMachineProof = cloudLinkedReceiver || input.invocation?.caller.kind === 'plugin'
     || requiresOriginalAccountInvocationMachineProofV1(input.actionId) && input.invocation !== undefined
     // The online Delete continues a reviewed CLI action. The ordinary relay drops that exact review.
     || input.actionId === SESSION_CHECKOUT_REMOVAL_ACTION_IDS_V1[0] && input.invocation?.presentUserConfirmation !== undefined
@@ -1507,28 +1515,29 @@ async function prepareOriginalAccountAction(
   }));
   // These passive reads already have the exact target and authenticated requester. Join them
   // before interpreting mode/ownership, minting authority or disclosing material.
-  const target = input.target;
-  const needsInventory = target.kind === 'machine' && !input.executeOnRequester && !machines && !workflow && !scopedController && !telemetryRead;
-  const needsInstalled = target.kind === 'machine' && requiresMachineProof && input.serverIdentityId && !workflow && !scopedController && !telemetryRead;
-  const publicationRead = target.kind === 'machine' && needsInventory && needsInstalled
+  const receiverMachineId = input.target.kind === 'machine' ? input.target.machineId
+    : cloudLinkedReceiver ? input.sessionMachineId : undefined;
+  const needsInventory = receiverMachineId && !input.executeOnRequester && !machines && !workflow && !scopedController && !telemetryRead;
+  const needsInstalled = receiverMachineId && requiresMachineProof && input.serverIdentityId && !workflow && !scopedController && !telemetryRead;
+  const publicationRead = receiverMachineId && needsInventory && needsInstalled
     ? phase('installed_machine', () => readExternalActionMachinePublication({ serverHttpBaseUrl: homeUrl,
-      machineId: target.machineId, headers, ...(input.signal ? { signal: input.signal } : {}) })) : undefined;
+      machineId: receiverMachineId, headers, ...(input.signal ? { signal: input.signal } : {}) })) : undefined;
   const [modeRead, inventoryRead, installedRead] = await Promise.allSettled([
     workflowMode ?? (workflowBinding ? (workflowBinding.accountEncryptionMode
       ? { kind: 'resolved' as const, mode: workflowBinding.accountEncryptionMode } : { kind: 'unavailable' as const })
       : phase('account_mode', readAccountMode)),
-    target.kind === 'machine' && needsInventory
+    receiverMachineId && needsInventory
       ? phase('machine_inventory', () => publicationRead
-        ? readCurrentAccountMachineHostFactsFromPublication({ publication: publicationRead, machineId: target.machineId, serverHttpBaseUrl: homeUrl,
+        ? readCurrentAccountMachineHostFactsFromPublication({ publication: publicationRead, machineId: receiverMachineId, serverHttpBaseUrl: homeUrl,
           ...(input.signal ? { signal: input.signal } : {}) })
         : listCurrentAccountMachines({ token: input.credentials.token,
-          credentials: input.credentials, machineIds: [target.machineId], projection: 'hostFacts', serverHttpBaseUrl: homeUrl,
+          credentials: input.credentials, machineIds: [receiverMachineId], projection: 'hostFacts', serverHttpBaseUrl: homeUrl,
           ...(input.signal ? { signal: input.signal } : {}) })) : machines,
-    target.kind === 'machine' && needsInstalled
+    receiverMachineId && needsInstalled
       ? publicationRead ? publicationRead.then(publication => {
-        const installed = projectExternalActionInstalledMachineResult(target.machineId, publication);
+        const installed = projectExternalActionInstalledMachineResult(receiverMachineId, publication);
         return installed.ok ? installed.machine : null;
-      }) : readInstalledPublication(target.machineId) : undefined,
+      }) : readInstalledPublication(receiverMachineId) : undefined,
   ]);
   // Preserve mode refusal/error precedence while settling all passive reads.
   if (modeRead.status === 'rejected') throw modeRead.reason;
@@ -1540,13 +1549,13 @@ async function prepareOriginalAccountAction(
   let machine: CurrentAccountMachineInventoryItem | undefined;
   let foreign = scopedController ? scopedController.custodian.accountId !== accountId : false;
   let linkCarrierDispatch = false;
-  if (input.target.kind === 'machine' && !input.executeOnRequester && !workflow && !scopedController && !telemetryRead) {
+  if (receiverMachineId && !input.executeOnRequester && !workflow && !scopedController && !telemetryRead) {
     const selected = await resolveOriginalAccountMachineTarget({ actionId: input.actionId,
-      machineId: input.target.machineId, machines, accountId, accountMode: mode.mode,
+      machineId: receiverMachineId, machines, accountId, accountMode: mode.mode,
       authenticationKind: kind, authority: input.authority, credentialProvenance: input.credentials.credentialProvenance,
       managedAdmission: Boolean(managedAdmission), isCurrent });
     if (selected.kind === 'refused') {
-      const targetNotFound = Boolean(machines && !machines.some(row => row.id === input.target.machineId));
+      const targetNotFound = Boolean(machines && !machines.some(row => row.id === receiverMachineId));
       if (deploymentReadCarrier && targetNotFound) {
         linkCarrierDispatch = true;
         foreign = true;
@@ -1638,15 +1647,8 @@ async function prepareOriginalAccountAction(
     return input.executeOnRequester.run();
   }
   let body: unknown = envelope;
-  if (input.sessionMachineId) {
-    const action = ActionIdSchema.safeParse(input.actionId);
-    if (input.target.kind !== 'session' || !action.success
-      || getActionSpec(action.data).originalExecution?.sessionReceiver !== 'linked_source_machine') {
-      return fail('target_unavailable', 'dispatch.target_kind');
-    }
-    body = ExternalActionExecutionAuthorizationRequestV1Schema.parse({
-      v: 1, machineId: input.sessionMachineId, envelope,
-    });
+  if (input.sessionMachineId && !cloudLinkedReceiver) {
+    body = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1, machineId: input.sessionMachineId, envelope });
   }
   const access = machine?.access;
   // Sealing the requester's sign-in to a Machine another person holds is
@@ -1745,7 +1747,7 @@ async function prepareOriginalAccountAction(
     const serverIdentityId = input.serverIdentityId;
     if (!serverIdentityId) return homeIdentityUnavailable('dispatch.machine_home_identity');
     const readInstalledMachine = async (observed: CurrentAccountMachineInventoryItem) => {
-      const isOriginalTarget = input.target.kind === 'machine' && observed.id === input.target.machineId && requiresMachineProof;
+      const isOriginalTarget = observed.id === receiverMachineId && requiresMachineProof;
       if (isOriginalTarget && installedRead.status === 'rejected') throw installedRead.reason;
       const installed = isOriginalTarget && installedRead.status === 'fulfilled' ? installedRead.value
         : await readInstalledPublication(observed.id);

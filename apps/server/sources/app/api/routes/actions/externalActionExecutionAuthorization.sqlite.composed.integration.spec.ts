@@ -413,6 +413,126 @@ vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', async importOriginal
 describe("external Action execution authorization", () => {
     let harness: LightSqliteHarness;
 
+    it('admits only signed cloud External Session Browse for a shared Machine requester and their agent Session', async () => {
+        const requester = await createFixture({ qualifiedPat: false });
+        const installed = await createFixture({ qualifiedPat: false });
+        const outside = await createFixture({ qualifiedPat: false });
+        const homeId = await getOrCreateServerIdentityId();
+        const machineId = installed.machine.id;
+        const { EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1: actionId } = await import('@happier-dev/protocol/actions/actionIds');
+        const session = await db.session.create({ data: {
+            accountId: requester.account.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}',
+        } });
+        await db.accessKey.create({ data: { accountId: requester.account.id, machineId: requester.machine.id,
+            sessionId: session.id, data: 'session-source' } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: installed.account.id, machineId,
+            principal: { kind: 'account', accountId: requester.account.id }, level: 'view',
+        }))).toMatchObject({ kind: 'saved' });
+        const presence = createSessionPublisherPresence();
+        const publisher = { data: {} };
+        expect((await presence.registerPublisher({ socket: publisher, binding: {
+            accountId: requester.account.id, machineId: requester.machine.id, sessionId: session.id,
+        }, completeActivitySnapshot: { state: 'active', activeCount: 1 } })).status).toBe('registered');
+        const room = getAccountSessionSocketRoom(requester.account.id, session.id);
+        const io = createSocketRoomDiscoveryHarness(async candidate => candidate === room ? [publisher] : []);
+        const { app } = await createApp(requester.team.id, false, input => resolveCurrentSessionMachineFromServer({ io, presence, ...input }));
+        const mint = async (accountId: string, source: { kind: string; accountId?: string }, caller: 'person' | 'session') => {
+            const requestId = crypto.randomUUID();
+            const token = await auth.createToken(accountId, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId,
+                target: { kind: 'machine', machineId }, input: { machineId, agentId: 'cursor', source } });
+            const origin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId, sourceTurnId: 'cloud-history-turn',
+                callerPermissionMode: 'default', caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 } });
+            const sourceBinding = { machineId: requester.machine.id, installationId: requester.machine.installationId! };
+            const installationProof = signMachineInstallationProof({ privateKey: requester.keyPair.secretKey,
+                payload: { version: 1, accountId: requester.account.id, ...sourceBinding,
+                    externalActionOrigin: { homeId, actionId, requestId,
+                        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin } } });
+            return app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId, envelope,
+                    ...(caller === 'session' ? { installationProof, sessionActionOrigin: origin, sessionActionSource: sourceBinding } : {}) } });
+        };
+        const cloud = { kind: 'cursorCloud', accountId: 'requester-connected-account' };
+        try {
+            for (const caller of ['person', 'session'] as const) {
+                const admission = await mint(requester.account.id, cloud, caller);
+                expect(admission.statusCode, admission.body).toBe(200);
+                expect(ExternalActionExecutionAuthorizationV1Schema.parse(admission.json()).binding).toMatchObject({
+                    accountId: requester.account.id, custodianAccountId: installed.account.id, machineId, actionId,
+                    ...(caller === 'session' ? { sessionActionOrigin: { caller: { sessionId: session.id } } } : {}),
+                });
+                const local = await mint(requester.account.id, { kind: 'cursorHome' }, caller);
+                expect(local.statusCode, local.body).toBe(409);
+                expect(local.json().failureCause).toMatchObject({ errorCode: 'custodian_only' });
+            }
+            expect((await mint(outside.account.id, cloud, 'person')).statusCode).toBe(409);
+            await expect(resolveMachineAdmission({ actorAccountId: requester.account.id, machineId,
+                rpcMethod: RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST })).resolves.toMatchObject({ kind: 'denied', code: 'custodian_only' });
+        } finally { await app.close(); }
+    });
+    it.each([
+        { receiverKind: 'owned', status: 200 },
+        { receiverKind: 'foreign', status: 409, code: 'requester_account_material_unavailable' },
+        { receiverKind: 'owned Home unavailable', status: 503, code: 'project_requester_home_unavailable' },
+        // A daemon relay preserves the nested Home cause on the public 400 transport boundary.
+        { receiverKind: 'owned Home refused', status: 400, code: 'action_forbidden' },
+    ] as const)('authenticates the PAT Cloud Browse and preserves $receiverKind outcome', async scenario => {
+        const foreign = scenario.receiverKind === 'foreign';
+        const refusal = 'code' in scenario ? scenario.code : undefined;
+        const failureCause = scenario.status === 503 || scenario.status === 400 ? {
+            phase: 'external_action.authorization.verify', errorClass: 'RpcError' as const,
+            errorCode: refusal ?? null, httpStatus: scenario.status === 400 ? 403 : 503,
+        } : undefined;
+        const requester = await createFixture({ qualifiedPat: true });
+        const receiver = foreign ? await createFixture({ qualifiedPat: false }) : requester;
+        const machineId = receiver.machine.id;
+        await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date(),
+            operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
+        if (foreign) {
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                actorAccountId: receiver.account.id, machineId,
+                principal: { kind: 'account', accountId: requester.account.id }, level: 'view',
+            }))).toMatchObject({ kind: 'saved' });
+        }
+        const { EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1: actionId } = await import('@happier-dev/protocol/actions/actionIds');
+        const target = { kind: 'machine' as const, machineId };
+        const profile = 'private-requester-cursor-key';
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: crypto.randomUUID(), target,
+            input: { machineId, agentId: 'cursor', source: { kind: 'cursorCloud', accountId: profile } } });
+        const forwarded: ExternalActionDaemonDispatchRequest[] = [];
+        const dispatch = createExternalActionDaemonDispatcher({ io: createSocketRoomDiscoveryHarness(async () => []),
+            forwardRpc: async ({ callParams }) => {
+                const request = callParams as ExternalActionDaemonDispatchRequest;
+                forwarded.push(request);
+                return { ok: true, result: refusal
+                    ? { kind: 'invalid_request', errorCode: refusal, requestId: request.envelope.requestId,
+                        ...(failureCause ? { failureCause } : {}) }
+                    : createExternalActionDaemonDispatchResponse(prepareExternalActionResponseEnvelopeV1({
+                        v: 1, actionId, requestId: request.envelope.requestId,
+                        execution: { ok: true, result: { ok: true, candidates: [] } },
+                    })) };
+            } });
+        const { app } = await createApp(requester.team.id, false, undefined, dispatch, true);
+        try {
+            const response = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`,
+                headers: { authorization: `Bearer ${requester.pat.token}` }, payload: envelope });
+            expect(response.statusCode, response.body).toBe(scenario.status);
+            if (refusal) {
+                expect(response.json()).toEqual({ error: 'invalid_request', code: refusal, requestId: envelope.requestId,
+                    ...(failureCause ? { failureCause } : {}) });
+                expect(response.body).not.toContain(profile);
+            } else {
+                expect(response.json()).toMatchObject({ actionId, requestId: envelope.requestId, execution: { ok: true, result: { ok: true, candidates: [] } } });
+            }
+            expect(forwarded).toHaveLength(1);
+            const authorization = forwarded[0]?.executionAuthorization;
+            expect(authorization?.binding).toMatchObject({ accountId: requester.account.id, custodianAccountId: receiver.account.id,
+                credentialId: requester.pat.tokenId, target, actionId, requestId: envelope.requestId });
+        } finally { await app.close(); }
+    });
+
     it('mints shared Session Vitals through the Machine Action carrier without broadening Machine access', async () => {
         const source = await createFixture({ qualifiedPat: false });
         const target = await createFixture({ qualifiedPat: false });

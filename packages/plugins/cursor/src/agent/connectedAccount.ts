@@ -5,6 +5,9 @@ import { CURSOR_AUTH_TOKEN_ENV, CURSOR_CREDENTIAL_STORE_ENV } from '../connected
 import { resolveCursorResumeAction } from './resume/session.js';
 
 export const CURSOR_NATIVE_PURPOSE_ID = 'cursor-native';
+export const CURSOR_CLOUD_HISTORY_PURPOSE_ID = 'cloud-external-history';
+export const CURSOR_CLOUD_ORIGIN = 'https://api.cursor.com';
+export const CURSOR_CLOUD_SOURCE_KIND = 'cursorCloud';
 
 const CURSOR_CLI_LOGIN = Object.freeze({ methodId: 'cursor_login' });
 

@@ -3,6 +3,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z, z as zodMiniCore0, ZodMiniType as ZodType, ZodMiniType as ZodTypeAny } from '../../zodRuntimePolicy.js';
 
 import { AgentIdV1Schema } from '../../agents/agentIdV1.js';
+import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import {
   GENERATED_EXTERNAL_SESSIONS_SOURCE_DECLARATIONS,
 } from '../../agents/generated/externalSession/sources.js';
@@ -285,6 +286,34 @@ export function parseExternalSessionsSourceForDeclaration(
   if (!envelope.success) return null;
   const parsed = buildExternalSessionSourceSchema(declaration as ExternalSessionSourceDeclaration).safeParse(envelope.data);
   return parsed.success ? parsed.data as ExternalSessionsSource : null;
+}
+
+export function requestsExternalSessionCloudAccountV1(input: unknown): boolean {
+  return input !== null && typeof input === 'object' && 'source' in input
+    && readBuiltInExternalSessionCloudAccountSource(input.source) !== null;
+}
+
+/** Source authentication is declared together with its required exact Account selector. */
+export function readExternalSessionCloudAccountSource(
+  declaration: Pick<PluginBackendExternalSessionSourceDeclarationV1, 'sourceKind' | 'schema' | 'key' | 'instances'>,
+  raw: unknown,
+) {
+  const instance = declaration.instances?.[0];
+  if (instance?.kind !== 'qualifiedConnectedAccounts') return null;
+  const source = parseExternalSessionsSourceForDeclaration(declaration, raw);
+  if (!source) return null;
+  const ref = QualifiedConnectedAccountRefSchema.safeParse({
+    service: instance.service, accountId: source[instance.field],
+  });
+  if (!ref.success) return null;
+  return { source, ref: ref.data, purpose: instance.purpose, materialization: instance.materialization };
+}
+
+/** Home has bundled declarations before the Agent runtime is activated. */
+export function readBuiltInExternalSessionCloudAccountSource(raw: unknown) {
+  if (!raw || typeof raw !== 'object' || !('kind' in raw) || typeof raw.kind !== 'string') return null;
+  const declaration = EXTERNAL_SESSIONS_SOURCE_DECLARATIONS.find(item => item.sourceKind === raw.kind);
+  return declaration ? readExternalSessionCloudAccountSource(declaration, raw) : null;
 }
 
 export function resolveExternalSessionsSourceKeyForDeclaration(

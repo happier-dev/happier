@@ -407,6 +407,7 @@ export async function resolveExternalSessionIndexedTagLookup(params: Readonly<{
 
 export async function ensureExternalSessionLink(params: Readonly<{
   credentials: StoredCredentials;
+  accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
   machineId: string;
   agentId: ExternalSessionsAgentId;
   remoteSessionId: string;
@@ -442,7 +443,7 @@ export async function ensureExternalSessionLink(params: Readonly<{
   const nowMs = params.nowMs ?? (() => Date.now());
   const [externalSessionProviderOps, accountEncryptionCurrentness] = await Promise.all([
     deps.resolveExternalSessionProviderOps(params.agentId),
-    fetchAccountEncryptionCurrentness({
+    params.accountEncryptionCurrentness ?? fetchAccountEncryptionCurrentness({
       credentials: params.credentials, token: params.credentials.token,
       ...(params.signal ? { signal: params.signal } : {}),
     }),

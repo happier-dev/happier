@@ -35,6 +35,71 @@ import type { CapabilitiesDetectRequest } from '@happier-dev/protocol/capabiliti
 
 afterEach(() => vi.restoreAllMocks());
 
+it('sends a linked cloud transcript read with the CLI requester sealed to its exact receiver', async () => {
+  const { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID: actionId } = await import('@happier-dev/protocol/actions/actionIds');
+  const { prepareExternalActionResponseEnvelopeV1 } = await import('@happier-dev/protocol/actions/externalActionApi');
+  const { openExternalActionRequesterAccountContextV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
+  const machineId = 'installed-cloud-reader';
+  const installationId = 'cloud-reader-installation';
+  const serverIdentityId = 'cloud-reader-home';
+  const target = { kind: 'session' as const, sessionId: 'linked-external-session' };
+  const input = { machineId, agentId: 'cursor', source: { kind: 'cursorCloud', accountId: 'selected-connected-account' },
+    remoteSessionId: 'cloud-session', cursor: 'last-page-tail' };
+  const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 0,
+    provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+  const installation = nacl.sign.keyPair();
+  const postUrls: string[] = [];
+  let receivedAuthorization: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse> | undefined;
+  const delta = { ok: true, items: [], nextCursor: 'new-tail', hasMore: false, truncated: false };
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+    expect(path).toBe(`/v1/machines/${machineId}`);
+    return { status: 200, data: { machine: {
+      id: machineId, active: true, installationId, installationPublicKey: Buffer.from(installation.publicKey).toString('base64'),
+      kind: 'persistent', managedMachineRef: null, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+      metadata: encodePlainMachineStoredContent({ host: 'fixture', platform: process.platform, happyCliVersion: '0.0.0-test' }),
+      metadataVersion: 1, daemonState: null, daemonStateVersion: 0, revokedAt: null, replacedByMachineId: null,
+      access: { custodian: { accountId: 'installed', displayName: 'Installed' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
+    } } };
+  });
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    const path = new URL(String(url)).pathname;
+    postUrls.push(path);
+    const parsed = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
+    if (!parsed.success) return { status: 409, data: { error: 'invalid_request', code: 'session_machine_unresolved', requestId: 'cloud-read' } };
+    const { envelope, executionAuthorization } = parsed.data;
+    expect(parsed.data.machineId).toBe(machineId);
+    expect(envelope).toMatchObject({ v: 1, requestId: 'cloud-read', target, input });
+    if (path.endsWith('/execution-authorization')) {
+      const signed = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-signed', binding: {
+        accountId: 'requester', custodianAccountId: 'installed', authentication: { kind: 'account', tokenEpoch: 0 },
+        accountEncryptionMode: 'plain', serverIdentityId, actionId, requestId: 'cloud-read', machineId, installationId,
+        target, admittedMachineRole: 'use', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+      } });
+      return { status: 200, data: signed };
+    }
+    receivedAuthorization = executionAuthorization;
+    return { status: 200, data: prepareExternalActionResponseEnvelopeV1({ v: 1, actionId, requestId: 'cloud-read',
+      execution: { ok: true, result: delta } }).response };
+  });
+  const transport = createCliMachineActionTransport({ credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
+    serverId: 'home', serverIdentityId, serverHttpBaseUrl: 'https://cloud-reader.example.test' });
+  const result = await transport.dispatchOriginalAccountMachineAction({ actionId, machineId, sessionTarget: target, input,
+    context: { surface: 'cli', authority: 'present_user', serverId: 'home', serverIdentityId, actionRequestId: 'cloud-read' },
+  });
+  expect(postUrls[0]).toBe(`/v1/actions/${actionId}/execution-authorization`);
+  expect(result).toEqual({ ok: true, result: delta });
+  expect(receivedAuthorization?.requesterAccountContext).toBeDefined();
+  if (!receivedAuthorization) throw new Error('Home did not receive the signed authorization');
+  expect(openExternalActionRequesterAccountContextV1({
+    authorization: receivedAuthorization, purpose: { kind: 'external_action' }, includeInvocation: true,
+    machineId, installationId, serverIdentityId, installationPrivateKey: installation.secretKey,
+  })).toMatchObject({ credentials: { token }, invocation: { surface: 'cli', caller: { kind: 'host' } } });
+  expect(postUrls).toEqual([`/v1/actions/${actionId}/execution-authorization`, `/v1/actions/${actionId}`]);
+});
+
+
 it.each([
   { runActionId: 'review.new_round', rootActionId: 'review.new_round',
     rootInput: { runId: 'retained-review', target: { kind: 'detached' }, fresh: true } },

@@ -33,6 +33,49 @@ installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 afterEach(() => standardCleanup());
 
+it('reads the Cursor Cloud transcript through the signed Home Action for the viewing Account', async () => {
+    await homes.reset();
+    const serverId = await homes.addHome({ name: 'External history Home', serverUrl: 'https://external-cloud-history.test',
+        serverIdentityId: 'srv_external_cloud_history', accountId: 'reading-account', currentAccount: true, accountEncryptionMode: 'plain' });
+    const machineId = 'installed-cloud-reader';
+    const sessionId = 'linked-happier-session';
+    const source = { kind: 'cursorCloud', accountId: 'selected-connected-account' } as const;
+    const identity = { machineId, agentId: 'cursor' as const, source, remoteSessionId: 'controlled-cursor-cloud-session' };
+    const requests: string[] = [];
+    const exactPage = { ok: true, items: [], nextCursor: null, tailCursor: 'test-tail', hasMore: false, truncated: false };
+    const phase = 'connected_account.http.materialize';
+    const refusal = { errorCode: 'credential_unavailable', error: 'credential_unavailable', effectAttempted: false,
+        failureCause: { phase, errorClass: 'Error', errorCode: 'credential_unavailable', httpStatus: null } };
+    let connected = true;
+    const { EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID: pageId, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID: afterId } =
+        await import('@happier-dev/protocol/actions/actionIds');
+    for (const actionId of [pageId, afterId]) {
+        await answerExternalActionAccountForHome(homes, serverId, { actionId, machineId, sessionId, tokenEpoch: 0,
+            custodian: { accountId: 'installed-account', displayName: 'Installed Account' }, sharedMachineRole: 'use',
+            requesterInvocation: 'required', execute: async (input, call) => {
+                expect(call.authorization.binding).toMatchObject({ accountId: 'reading-account', custodianAccountId: 'installed-account',
+                    target: actionId === pageId ? { kind: 'machine', machineId } : { kind: 'session', sessionId } });
+                expect(call.invocation).toMatchObject({ surface: 'ui', caller: { kind: 'host' } });
+                expect(input).toMatchObject(identity);
+                requests.push(actionId);
+                if (!connected) return refusal;
+                return actionId === pageId ? exactPage : { ok: true, items: [], nextCursor: 'second-tail', hasMore: false, truncated: false };
+            }, failure: result => result === refusal ? refusal : null });
+    }
+    const { machineExternalSessionTranscriptPage, machineExternalSessionTranscriptReadAfter } = await import('../machineExternalSessions');
+    const selected = { serverId, accountId: 'reading-account', linkedSessionId: sessionId };
+    await expect(machineExternalSessionTranscriptPage({ ...identity, direction: 'newer' }, selected)).resolves.toEqual(exactPage);
+    await expect(machineExternalSessionTranscriptReadAfter({ ...identity, cursor: 'test-tail' }, selected)).resolves.toMatchObject({
+        ok: true, nextCursor: 'second-tail',
+    });
+    connected = false;
+    await expect(machineExternalSessionTranscriptReadAfter({ ...identity, cursor: 'second-tail' }, selected)).rejects.toMatchObject({
+        code: 'credential_unavailable', failureCause: { phase }, effectAttempted: false,
+    });
+    expect(requests).toEqual([pageId, afterId, afterId]);
+});
+
+
 async function archiveFixture(originalMachineId?: string, accountNative = false, cold = false, retainedCancelled = false, mode: 'plain' | 'e2ee' = 'plain',
     providerPlugin: Readonly<{ manifest: unknown }> = accountNative ? DAYTONA_PLUGIN : LIMA_PLUGIN) {
     await homes.reset();

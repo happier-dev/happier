@@ -1,3 +1,5 @@
+import { isExternalSessionCloudReadActionIdV1 } from './actionIds.js';
+import { requestsExternalSessionCloudAccountV1 } from '../sessions/external/sourceCatalog.js';
 import { CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 } from '../connect/configurationActionIdsV1.js';
 import { TeamCredentialResourceRefV1Schema } from '../teams/credentials/resourceRefV1.js';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from './actionIdsDatabaseV1.js';
@@ -1058,6 +1060,8 @@ export const ExternalActionRequestEnvelopeV2Schema = lazyZodSchema(() => z.stric
   telemetryCollectorCodec: z.optional(z.literal(true)),
   /** Non-content Browser Session operand; checked against the sealed command on open. */
   browserSessionId: z.optional(ExternalActionTargetIdV1Schema),
+  /** Signed cloud source scope. The exact Account selection stays inside the ciphertext. */
+  externalSessionCloud: z.optional(z.literal(true)),
   /** Declaration-derived pre-effect runtime demand; private operands remain sealed. */
   machineRuntimeDemand: z.optional(z.literal('required')),
   idempotencyKey: z.optional(AutomationManualIdempotencyKeyV1Schema),
@@ -2531,4 +2535,14 @@ export function parseExternalActionDaemonDispatchResult(value: unknown): ParsedE
     } };
     return parseExternalActionDaemonDispatchResultV1(value);
   } catch { return null; }
+}
+
+/** The signed scope declares the source class without exposing the Account selector. */
+export function projectExternalSessionCloudActionScopeV1(actionId: string, input: unknown): true | undefined {
+  return isExternalSessionCloudReadActionIdV1(actionId) && requestsExternalSessionCloudAccountV1(input) ? true : undefined;
+}
+
+export function readExternalSessionCloudActionScopeV1(actionId: string, envelope: ExternalActionRequestEnvelope): true | undefined {
+  if (envelope.v === 1) return projectExternalSessionCloudActionScopeV1(actionId, envelope.input);
+  return isExternalSessionCloudReadActionIdV1(actionId) ? envelope.externalSessionCloud : undefined;
 }

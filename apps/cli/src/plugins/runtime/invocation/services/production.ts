@@ -146,6 +146,7 @@ type PluginOperationServicesInput = Readonly<{
     managedProviderRuntime?: ManagedProviderRuntimeOperationBinding;
     exactPurposeBindingSubjectId?: string;
     connectedAccountsOwner?: StablePluginConnectedAccountsOwner;
+    selectedHttpPurposeOwner?: PluginInvocationServiceBinding['selectedHttpPurposeOwner'];
     assertLaunchCurrent?: (signal: AbortSignal) => Promise<void>;
     resolveExecutable?: ResolvePluginExecutable;
     hostAccessRequests: readonly Readonly<{
@@ -813,7 +814,9 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
                 : { executionRealm: operation.executionRealm }),
         });
         const baseBinding = policy.serviceBinding;
-        const binding = baseBinding;
+        const binding = operation.selectedHttpPurposeOwner
+            ? Object.freeze({ ...baseBinding, selectedHttpPurposeOwner: operation.selectedHttpPurposeOwner })
+            : baseBinding;
         retainResourceGeneration(
             'resources' in operation
                 ? operation.resources

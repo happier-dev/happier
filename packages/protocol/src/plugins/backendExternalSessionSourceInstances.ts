@@ -1,4 +1,8 @@
+import { QualifiedConnectedAccountIdSchema, type QualifiedConnectedAccountRef } from '../connect/qualifiedConnectedAccountPersistence.js';
+import type { QualifiedConnectedAccountProfileV4 } from '../connect/qualifiedConnectedAccountsV4.js';
+import { buildQualifiedPluginContributionKey } from './contributionKey.js';
 import { ConnectedServiceProfileIdSchema } from '../connect/connectedServiceBindings.js';
+import { isConnectedServiceCredentialHealthStatusUsable } from '../connect/connectedServiceSchemas.js';
 import {
   readManagedServiceEndpointUrl,
   type ManagedServiceEndpointUrlRejection,
@@ -26,6 +30,8 @@ export type ExternalSessionSourceInstanceInput = Readonly<{
   field?: string;
   normalization?: string;
   serviceId?: string;
+  service?: QualifiedConnectedAccountRef['service'];
+  authenticationModeId?: string;
   fields?: Readonly<{ serviceId: string; profileId: string }>;
 }>;
 
@@ -54,8 +60,12 @@ export type ExternalSessionSourceConnectedServiceView = Readonly<{
   profiles: readonly ExternalSessionSourceConnectedServiceProfileView[];
 }>;
 
+type ExternalSessionSourceQualifiedAccount = Pick<QualifiedConnectedAccountProfileV4,
+  'ref' | 'status' | 'authenticationModeId' | 'displayName' | 'providerIdentity'>;
+
 export type ExternalSessionSourceInstanceOrigin =
   | Readonly<{ kind: 'default' }>
+  | Readonly<{ kind: 'qualifiedConnectedAccount'; account: ExternalSessionSourceQualifiedAccount }>
   | Readonly<{ kind: 'connectedServiceProfile'; serviceId: string; profileId: string }>
   | Readonly<{ kind: 'agentSetting'; settingId: string; value: string }>;
 
@@ -165,6 +175,7 @@ function readAgentSettingRawValue(params: Readonly<{
 export function materializeExternalSessionSourceInstances(params: Readonly<{
   declaration: ExternalSessionSourceDeclarationInput;
   connectedServices?: readonly ExternalSessionSourceConnectedServiceView[];
+  qualifiedConnectedAccounts?: readonly ExternalSessionSourceQualifiedAccount[];
   agentSettings?: unknown;
   activeServerId?: string | null;
 }>): ExternalSessionSourceInstanceMaterialization {
@@ -252,6 +263,24 @@ export function materializeExternalSessionSourceInstances(params: Readonly<{
       }));
       if (instance.kind === 'agentSettingOverride') {
         materializedDefaultOverride = true;
+      }
+      continue;
+    }
+
+    if (instance.kind === 'qualifiedConnectedAccounts') {
+      const { field, service, authenticationModeId } = instance;
+      if (typeof field !== 'string' || !service || typeof authenticationModeId !== 'string') continue;
+      const serviceKey = buildQualifiedPluginContributionKey(service);
+      for (const account of params.qualifiedConnectedAccounts ?? []) {
+        if (!isConnectedServiceCredentialHealthStatusUsable(account.status) || account.authenticationModeId !== authenticationModeId
+          || buildQualifiedPluginContributionKey(account.ref.service) !== serviceKey) continue;
+        const id = QualifiedConnectedAccountIdSchema.safeParse(account.ref.accountId);
+        if (!id.success) continue;
+        instances.push(Object.freeze({
+          sourceKind,
+          source: Object.freeze({ ...instance.constants, kind: sourceKind, [field]: id.data }),
+          origin: Object.freeze({ kind: 'qualifiedConnectedAccount' as const, account }),
+        }));
       }
       continue;
     }

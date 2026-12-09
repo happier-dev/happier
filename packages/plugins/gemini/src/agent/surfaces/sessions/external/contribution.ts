@@ -8,7 +8,7 @@ import type {
   AgentExternalSessionsContribution, AgentExternalSessionsFailureCode, AgentExternalSessionsInvocation,
   AgentExternalSessionsResult, AgentExternalSessionsTranscriptPage, AgentExternalSessionTranscriptItem,
 } from '@happier-dev/plugin-sdk/sessions/external';
-import { createAgentExternalSessionsProducerOverflowFailure, getAgentExternalSessionsInvocationFailure,
+import { createAgentExternalSessionsProducerOverflowFailure, createExternalSessionCandidateMetadataMatcher, getAgentExternalSessionsInvocationFailure,
   isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionContentSearchControl, discoverAgentAccountingJsonlSource,
   ExternalSessionContentSearchYield, searchExternalSessionContent } from '@happier-dev/plugin-sdk/sessions/file-stores';
@@ -282,7 +282,7 @@ export const geminiExternalSessionsContribution: AgentExternalSessionsContributi
       const source = await resolveGeminiSource(request.source);
       const sourceKey = hash(JSON.stringify(source));
       const query = request.searchTerm ?? '';
-      const lowerQuery = query.toLowerCase();
+      const matchesMetadata = createExternalSessionCandidateMetadataMatcher(query);
       const content = request.searchTarget === 'content';
       const threads = request.includeThreads === true;
       const cursor = request.cursor ? decode(request.cursor) : null;
@@ -356,7 +356,7 @@ export const geminiExternalSessionsContribution: AgentExternalSessionsContributi
               ...(!meta.partial ? { messageCount: meta.messageCount } : {}),
               ...(meta.subagent ? { thread: { kind: 'subagent', parentRemoteSessionId: null } as const } : {}),
             };
-            if (lowerQuery && ![candidate.title, candidate.cwd, candidate.remoteSessionId].some(v => v?.toLowerCase().includes(lowerQuery))) {
+            if (!matchesMetadata(candidate.title, candidate.cwd, candidate.remoteSessionId)) {
               candidate = null;
             }
             if (candidate) {

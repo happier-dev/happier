@@ -1,3 +1,5 @@
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ExternalSessionCloudReadScope } from './externalSessionCloudReadScope';
 import { buildLinkedExternalSessionQualifiedIdentityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { deriveExternalSessionsAutoLinkSourcePolicyIdV1 } from '@happier-dev/protocol/sessions/external/followLifecycleV1';
 import { ExternalSessionCandidateDeleteRequestSchema, ExternalSessionLinkEnsureRequestSchema, ExternalSessionsCandidatesListRequestSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
@@ -29,7 +31,7 @@ import {
 
 export async function executeExternalSessionCandidatesListAction(
     raw: unknown,
-    options: Readonly<{ signal?: AbortSignal; deadlineAtMs?: number; requestStartedAtMs?: number }> = {},
+    options: Readonly<{ signal?: AbortSignal; deadlineAtMs?: number; requestStartedAtMs?: number; cloudRead?: ExternalSessionCloudReadScope }> = {},
 ): Promise<ExternalSessionsCandidatesListResponse> {
     const parsed = ExternalSessionsCandidatesListRequestSchema.safeParse(raw);
     if (!parsed.success) return externalSessionsError('invalid_request') satisfies ExternalSessionsCandidatesListResponse;
@@ -54,6 +56,7 @@ export async function executeExternalSessionCandidatesListAction(
             agentId: parsed.data.agentId,
             source: parsed.data.source,
             env: process.env,
+            ...(options.cloudRead ? { cloudRead: options.cloudRead } : {}),
         });
         if (!validatedSource.ok) {
             return externalSessionsError(validatedSource.errorCode ?? 'invalid_request', validatedSource.error) satisfies ExternalSessionsCandidatesListResponse;
@@ -73,7 +76,7 @@ export async function executeExternalSessionCandidatesListAction(
         }
         const currentAgent = validatedSource.currentAgent;
         const runCandidateQuery = () => executeExternalSessionCandidateQuery({
-            activeServerDir: configuration.activeServerDir,
+            activeServerDir: options.cloudRead ? null : configuration.activeServerDir,
             agentIdentity: currentAgent.identity,
             agentSourceCustody: validatedSource.agentSourceCustody,
             source,
@@ -109,7 +112,7 @@ export async function executeExternalSessionCandidatesListAction(
             ? await validatedSource.candidateLifecycle.runListingRequest(runCandidateQuery)
             : { value: await runCandidateQuery(), negotiatedDeleteSupport: false };
         const res = listing.value;
-        const credentials = await readStoredCredentials().catch(() => null);
+        const credentials = options.cloudRead ? options.cloudRead.credentials : await readStoredCredentials().catch(() => null);
         if (!credentials) {
             return externalSessionsError('agent_unavailable', 'not_authenticated') satisfies ExternalSessionsCandidatesListResponse;
         }
@@ -182,6 +185,7 @@ export async function executeExternalSessionCandidatesListAction(
                 cursorReset: true,
             } satisfies ExternalSessionsCandidatesListResponse;
         }
+        if (parseActionExecuteFailure(error)) throw error;
         const providerFailure = mapExternalSessionProviderFailureToExternalSessionsError(error);
         if (providerFailure) return providerFailure satisfies ExternalSessionsCandidatesListResponse;
         return internalErrorResponse(
@@ -201,6 +205,7 @@ export async function executeExternalSessionLinkEnsureAction(
         requireIndexedTagLookup?: boolean;
         signal?: AbortSignal;
         deadlineAtMs?: number;
+        cloudRead?: ExternalSessionCloudReadScope;
     }> = {},
 ): Promise<ExternalSessionLinkEnsureResponse> {
     const parsed = ExternalSessionLinkEnsureRequestSchema.safeParse(raw);
@@ -211,8 +216,10 @@ export async function executeExternalSessionLinkEnsureAction(
             agentId: parsed.data.agentId,
             source: parsed.data.source,
             env: process.env,
+            ...(options.cloudRead ? { cloudRead: options.cloudRead } : {}),
         });
     } catch (error) {
+        if (parseActionExecuteFailure(error)) throw error;
         const providerFailure = mapExternalSessionProviderFailureToExternalSessionsError(error);
         if (providerFailure) return providerFailure satisfies ExternalSessionLinkEnsureResponse;
         return internalErrorResponse(
@@ -225,7 +232,7 @@ export async function executeExternalSessionLinkEnsureAction(
         return externalSessionsError(validatedSource.errorCode ?? 'invalid_request', validatedSource.error) satisfies ExternalSessionLinkEnsureResponse;
     }
 
-    const credentials = await readStoredCredentials().catch(() => null);
+    const credentials = options.cloudRead ? options.cloudRead.credentials : await readStoredCredentials().catch(() => null);
     if (!credentials) {
         return externalSessionsError('agent_unavailable', 'not_authenticated') satisfies ExternalSessionLinkEnsureResponse;
     }
@@ -233,6 +240,7 @@ export async function executeExternalSessionLinkEnsureAction(
     try {
         const res = await ensureExternalSessionLink({
             credentials,
+            ...(options.cloudRead ? { accountEncryptionCurrentness: options.cloudRead.accountEncryptionCurrentness } : {}),
             machineId: parsed.data.machineId,
             agentId: parsed.data.agentId,
             remoteSessionId: parsed.data.remoteSessionId,
@@ -251,7 +259,7 @@ export async function executeExternalSessionLinkEnsureAction(
             ...(options.indexedTagLookupProof
                 ? { indexedTagLookupProof: options.indexedTagLookupProof }
                 : {}),
-            ...(options.requireIndexedTagLookup === true
+            ...(options.cloudRead || options.requireIndexedTagLookup === true
                 ? { requireIndexedTagLookup: true }
                 : {}),
             ...(options.signal ? { signal: options.signal } : {}),
@@ -274,6 +282,7 @@ export async function executeExternalSessionLinkEnsureAction(
         });
         return { ok: true, sessionId: res.sessionId, created: res.created } satisfies ExternalSessionLinkEnsureResponse;
     } catch (error) {
+        if (parseActionExecuteFailure(error)) throw error;
         const corridorFailure = mapExternalSessionCorridorFailureToExternalSessionsError(error);
         if (corridorFailure) return corridorFailure satisfies ExternalSessionLinkEnsureResponse;
         return internalErrorResponse(

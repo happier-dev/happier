@@ -1,3 +1,6 @@
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ExternalSessionCloudReadScope } from './externalSessionCloudReadScope';
+import { requireRequesterLinkedExternalSession } from './externalSessionCloudReadScope';
 import { ExternalSessionTranscriptPageRequestSchema, ExternalSessionTranscriptReadAfterRequestSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { ExternalSessionRefreshReadDiagnosticsV1Schema, ExternalSessionTranscriptRefreshReadAfterRequestV1Schema, ExternalSessionTranscriptRefreshReadAfterResponseV1Schema, externalSessionTranscriptRefreshBindingsEqualV1 } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
@@ -43,7 +46,7 @@ function logReadAfterDiscontinuity(result: ExternalSessionTranscriptReadAfter, c
 
 export async function executeExternalSessionTranscriptPageAction(
     raw: unknown,
-    context?: Pick<ExternalSessionActionContext, 'transientMediaReadAllowance'>,
+    context?: Pick<ExternalSessionActionContext, 'transientMediaReadAllowance'> & Readonly<{ cloudRead?: ExternalSessionCloudReadScope }>,
 ): Promise<ExternalSessionTranscriptPageResponse> {
     const parsed = ExternalSessionTranscriptPageRequestSchema.safeParse(raw);
     if (!parsed.success) {
@@ -56,8 +59,13 @@ export async function executeExternalSessionTranscriptPageAction(
             agentId: parsed.data.agentId,
             source: parsed.data.source,
             env: process.env,
+            ...(context?.cloudRead ? { cloudRead: context.cloudRead } : {}),
         });
+        if (validatedSource.ok && context?.cloudRead) {
+            await requireRequesterLinkedExternalSession(context.cloudRead, parsed.data, validatedSource);
+        }
     } catch (error) {
+        if (parseActionExecuteFailure(error)) throw error;
         const providerFailure = mapExternalSessionProviderFailureToExternalSessionsError(error);
         if (providerFailure) return providerFailure satisfies ExternalSessionTranscriptPageResponse;
         logExternalSessionTranscriptPageFailure('external_sessions_transcript_source_validation');
@@ -115,6 +123,7 @@ export async function executeExternalSessionTranscriptPageAction(
             transientMediaReadFiles,
         } satisfies ExternalSessionTranscriptPageResponse;
     } catch (error) {
+        if (parseActionExecuteFailure(error)) throw error;
         const providerFailure = mapExternalSessionProviderFailureToExternalSessionsError(error);
         if (providerFailure) return providerFailure satisfies ExternalSessionTranscriptPageResponse;
         logExternalSessionTranscriptPageFailure('external_sessions_transcript_read_failed');
@@ -131,7 +140,7 @@ export async function executeExternalSessionTranscriptReadAfterAction(
     context?: Pick<
         ExternalSessionActionContext,
         'deviceLocalSecretStorage' | 'transientMediaReadAllowance'
-    >,
+    > & Readonly<{ cloudRead?: ExternalSessionCloudReadScope }>,
 ): Promise<ExternalSessionTranscriptReadAfterResponse | ExternalSessionTranscriptRefreshReadAfterResponseV1> {
     const refreshRequest = ExternalSessionTranscriptRefreshReadAfterRequestV1Schema.safeParse(raw);
     if (refreshRequest.success) {
@@ -236,8 +245,13 @@ export async function executeExternalSessionTranscriptReadAfterAction(
             agentId: parsed.data.agentId,
             source: parsed.data.source,
             env: process.env,
+            ...(context?.cloudRead ? { cloudRead: context.cloudRead } : {}),
         });
+        if (validatedSource.ok && context?.cloudRead) {
+            await requireRequesterLinkedExternalSession(context.cloudRead, parsed.data, validatedSource);
+        }
     } catch (error) {
+        if (parseActionExecuteFailure(error)) throw error;
         const providerFailure = mapExternalSessionProviderFailureToExternalSessionsError(error);
         if (providerFailure) return providerFailure satisfies ExternalSessionTranscriptReadAfterResponse;
         return internalErrorResponse(
@@ -335,6 +349,7 @@ export async function executeExternalSessionTranscriptReadAfterAction(
             transientMediaReadFiles: [],
         } satisfies ExternalSessionTranscriptReadAfterResponse;
     } catch (error) {
+        if (parseActionExecuteFailure(error)) throw error;
         const providerFailure = mapExternalSessionProviderFailureToExternalSessionsError(error);
         if (providerFailure) return providerFailure satisfies ExternalSessionTranscriptReadAfterResponse;
         return internalErrorResponse(

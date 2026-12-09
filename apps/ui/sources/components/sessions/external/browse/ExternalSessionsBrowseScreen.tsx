@@ -106,8 +106,11 @@ export type ExternalSessionsBrowseScopeLock = Readonly<{
 
 export type ExternalSessionsBrowseInteraction = 'openSession' | 'pickRemoteSessionId';
 
-const browseSourceProfileKeys = ['connectedServicesV2'] as const;
-const selectBrowseSourceProfile = (profile: AccountProfile) => ({ connectedServicesV2: profile.connectedServicesV2 });
+const browseSourceProfileKeys = ['connectedServicesV2', 'connectedAccountsV4'] as const;
+const selectBrowseSourceProfile = (profile: AccountProfile) => ({
+    connectedServicesV2: profile.connectedServicesV2,
+    connectedAccountsV4: profile.connectedAccountsV4,
+});
 
 const stylesheet = StyleSheet.create((theme: AppTheme) => ({
     root: {
@@ -303,14 +306,14 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
         return resolveExternalSessionBrowseSourceOptions({
             providerId: selectedProviderId,
             machineId: effectiveSelectedMachineId,
-            profile,
+            profile: accountSettingsTargetAvailable ? profile : { connectedServicesV2: profile.connectedServicesV2 },
             labelsByKey,
             agentSettings,
             projection: daemonMergedProjectionInputs?.pluginProjectionV2,
             activeServerId: effectiveSelectedServerId ?? activeServerId,
             interaction,
         });
-    }, [activeServerId, daemonMergedProjectionInputs?.pluginProjectionV2, effectiveSelectedMachineId, effectiveSelectedServerId, interaction, lockScope, lockedProfileScopeMatches, lockedSettingsScopeMatches, profile, props.accountLifetime, selectedProviderId, settingsPending, agentSettings, labelsByKey]);
+    }, [activeServerId, daemonMergedProjectionInputs?.pluginProjectionV2, effectiveSelectedMachineId, effectiveSelectedServerId, interaction, lockScope, lockedProfileScopeMatches, accountSettingsTargetAvailable, profile, props.accountLifetime, selectedProviderId, settingsPending, agentSettings, labelsByKey]);
     const [preferredSourceKey, setPreferredSourceKey] = React.useState<string | null>(null);
     const selectedSourceOption = sourceOptions.find((option) => option.key === preferredSourceKey) ?? sourceOptions[0];
     const selectedSourceKey = selectedSourceOption?.key ?? null;

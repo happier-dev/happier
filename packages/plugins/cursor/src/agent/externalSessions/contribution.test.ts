@@ -48,6 +48,59 @@ async function fixture(options: { flat?: boolean; body?: string } = {}) {
   return { ...native, homeDir, request };
 }
 
+describe('Cursor Cloud inventory', () => {
+  it.each([401, 403])('preserves the Cloud API authorization refusal (%s)', async status => {
+    const request: AgentExternalSessionsListCandidatesRequest = {
+      exec: { run: async () => { throw new Error('Cloud reads only the vendor HTTP boundary'); } } as AgentExternalSessionsListCandidatesRequest['exec'],
+      ripgrep: { run: async () => { throw new Error('Cloud reads only the vendor HTTP boundary'); } },
+      source: { kind: 'cursorCloud', accountId: 'selected-profile' },
+      signal: new AbortController().signal,
+      maxItems: 10,
+      maxSerializedBytes: 16_384,
+      managedEndpointRead: async () => {
+        const response = new Response('private vendor refusal detail', { status });
+        return {
+          ok: response.ok, status: response.status, statusText: response.statusText,
+          headers: Object.fromEntries(response.headers), body: response.body,
+        };
+      },
+    };
+    await expect(contribution.listCandidates(request)).resolves.toEqual({ ok: false, code: 'not_authorized' });
+  });
+
+  it('continues Cursor Cloud metadata search without returning a nonmatching vendor page', async () => {
+    const createdAt = '2026-12-09T10:00:00.000Z';
+    const request: AgentExternalSessionsListCandidatesRequest = {
+      exec: { run: async () => { throw new Error('Cloud reads only the vendor HTTP boundary'); } } as AgentExternalSessionsListCandidatesRequest['exec'],
+      ripgrep: { run: async () => { throw new Error('Cloud reads only the vendor HTTP boundary'); } },
+      source: { kind: 'cursorCloud', accountId: 'selected-profile' },
+      signal: new AbortController().signal,
+      maxItems: 10,
+      maxSerializedBytes: 16_384,
+      searchTarget: 'metadata',
+      searchTerm: 'ISOLATED',
+      async managedEndpointRead({ pathAndQuery }) {
+        const url = new URL(pathAndQuery, 'https://api.cursor.com');
+        expect(url.pathname).toBe('/v1/agents');
+        const candidate = { id: 'bc_first', name: 'An unrelated conversation', createdAt, updatedAt: createdAt };
+        const payload = url.searchParams.get('cursor') === 'opaque-next'
+          ? { items: [{ ...candidate, id: 'bc_older', name: 'Earlier isolated conversation' }] }
+          : { items: [candidate], nextCursor: 'opaque-next' };
+        const response = Response.json(payload);
+        return {
+          ok: response.ok, status: response.status, statusText: response.statusText,
+          headers: Object.fromEntries(response.headers), body: response.body,
+        };
+      },
+    };
+    const first = value(await contribution.listCandidates(request));
+    expect(first).toMatchObject({ candidates: [], nextCursor: 'opaque-next', searchIncomplete: true });
+    const following = value(await contribution.listCandidates({ ...request, cursor: first.nextCursor ?? undefined }));
+    expect(following.candidates.map(item => item.remoteSessionId)).toEqual(['bc_older']);
+    expect(following.nextCursor).toBeNull();
+  });
+});
+
 describe('Cursor native role/content dialect', () => {
 
   it.each(['page', 'follow'] as const)('keeps the scanner malformed UTF-8 diagnostic in %s', async operation => {

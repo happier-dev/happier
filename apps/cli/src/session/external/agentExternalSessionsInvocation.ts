@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod/mini';
 import { AgentLocalHistoryRetentionV1Schema, LocalHistoryRetentionSetResultV1Schema } from '@happier-dev/protocol/storage/localHistoryV1';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { EXTERNAL_SESSIONS_CANDIDATE_PAGE_MAX_ITEMS } from '@happier-dev/protocol/sessions/external/candidatePageLimit';
 
 import { AgentExternalSessionTranscriptRawRecordSchema, ExternalSessionUserProjectionSchema } from '@happier-dev/protocol/sessions/messages/agentExternalSessionTranscriptRawRecord';
@@ -254,7 +255,8 @@ export async function bindAgentExternalSessionsManagedEndpointRead(input: Readon
                 source: input.source,
                 signal: input.signal,
             });
-        } catch {
+        } catch (error) {
+            if (parseActionExecuteFailure(error)) throw error;
             return unavailable;
         }
     };
@@ -1167,6 +1169,8 @@ export async function invokeBoundedExternalSessionsOperation<T>(params: Readonly
     }
 }
 
+const HOST_ACTION_REFUSAL = Symbol('externalSessionHostActionRefusal');
+
 async function invokeBounded<T>(params: Readonly<{
     signal: AbortSignal;
     retirementSignal: AbortSignal;
@@ -1182,10 +1186,20 @@ async function invokeBounded<T>(params: Readonly<{
         ...(params.deadlineAtMs === undefined
             ? {}
             : { deadlineAtMs: params.deadlineAtMs }),
-        operation: params.operation,
+        async operation(signal, deadlineAtMs, retainCleanup) {
+            try {
+                return await params.operation(signal, deadlineAtMs, retainCleanup);
+            } catch (error) {
+                if (!parseActionExecuteFailure(error)) throw error;
+                return { [HOST_ACTION_REFUSAL]: error };
+            }
+        },
     });
     switch (outcome.status) {
         case 'fulfilled':
+            if (outcome.value && typeof outcome.value === 'object' && HOST_ACTION_REFUSAL in outcome.value) {
+                throw outcome.value[HOST_ACTION_REFUSAL];
+            }
             try {
                 return params.parse(outcome.value);
             } catch {

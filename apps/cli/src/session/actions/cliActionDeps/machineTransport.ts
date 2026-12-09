@@ -79,6 +79,8 @@ export type CliOriginalAccountMachineActionDispatch = (input: Readonly<{
     context: ActionExecutorContext;
     signal?: AbortSignal;
     foreignTargetOnly?: true;
+    /** Signed Session routes already resolved the linked Machine for transport placement. */
+    sessionTarget?: Readonly<{ kind: 'session'; sessionId: string }>;
   }>) => Promise<ActionExecuteResult | null>;
 export type CliMachineActionServerScopeCurrent = (input: Readonly<{
     serverId?: string | null;
@@ -144,7 +146,7 @@ export function createCliMachineActionTransport(
     if (caller.kind !== 'host' && caller.kind !== 'plugin') return null;
     const reviewRun = projectReviewNewRoundRunInvocationV1(input.actionId, input.input, context);
     if (reviewRun) input = { ...input, ...reviewRun };
-    const target = { kind: 'machine' as const, machineId: input.machineId };
+    const target = input.sessionTarget ?? { kind: 'machine' as const, machineId: input.machineId };
     const accountId = readAccountIdFromToken(params.credentials.token);
     const serverId = context.serverId ?? params.serverId;
     const serverIdentityId = context.serverIdentityId ?? params.serverIdentityId;
@@ -161,6 +163,7 @@ export function createCliMachineActionTransport(
     }
     return await dispatchOriginalAccountAction({ actionId: input.actionId, input: input.input,
       requestId: context.actionRequestId, target,
+      ...(input.sessionTarget ? { sessionMachineId: input.machineId } : {}),
       credentials: params.credentials, serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
       ...(serverIdentityId ? { serverIdentityId } : {}), authority: invocation.authority, invocation,
       ...(input.foreignTargetOnly ? { foreignTargetOnly: true as const } : {}),

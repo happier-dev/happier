@@ -24,6 +24,8 @@ import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/
 import { createUiActionAutomationPortV1 } from './actionAutomations';
 import { captureAppActionAutomationPresentation } from './actionAutomationSkipNotice';
 import { resolveApprovalReplayRoute } from './approvalReplayRoute';
+import { projectExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { confirmOwnUiRefusal, executeMachineActionAtDaemon, isUiMachineOwnedAdmissionAction as isMachineOwnedAdmissionAction,
   readUiAdmittedActionId as readAdmittedActionId } from './executeMachineActionAtDaemon';
 import { createUiPreparedSessionBirthV1 } from './preparedSessionBirth';
@@ -1374,7 +1376,14 @@ function deferActionPort<T>(create: () => T): () => T {
       sessionId ? { ...readRecord(args.input), sessionId } : args.input,
       accountContext,
     );
-    const sessionTarget = sessionRollback && sessionId ? { kind: 'session' as const, sessionId } : undefined;
+    const cloudReadAfter = args.actionId === EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID
+      && projectExternalSessionCloudActionScopeV1(args.actionId, args.input);
+    const readAfterSessionId = cloudReadAfter
+      ? externalTarget?.kind === 'session' ? externalTarget.sessionId : args.context.defaultSessionId
+      : undefined;
+    if (cloudReadAfter && !readAfterSessionId) return { ok: false, errorCode: 'target_required', error: 'target_required' };
+    const exactSessionId = readAfterSessionId ?? (sessionRollback ? sessionId : undefined);
+    const sessionTarget = exactSessionId ? { kind: 'session' as const, sessionId: exactSessionId } : undefined;
     const address = sessionTarget ?? (externalTarget && !(sessionId && externalTarget.kind === 'session')
       ? externalTarget : { kind: 'machine' as const, machineId });
     const addressedContext = { ...args.context, externalActionTarget: address };

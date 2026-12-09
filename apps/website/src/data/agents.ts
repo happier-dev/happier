@@ -636,6 +636,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         whatItDoes: [
             'Cursor’s command-line agent is a separate binary from the editor: `cursor-agent`, which drives a repository from a terminal and therefore runs perfectly well on a box with no GUI. `happier cursor` starts it under your own Cursor account.',
             'If the reason you are here is "I pay for Cursor and I am not at my desk", that is the whole feature. The agent runs where your repository is; you read it, approve it and steer it from whichever device you are holding.',
+            'In 0.3 development, open External Sessions and select a Cursor API-key Connected Account to find and read the cloud conversations that account can access.',
         ],
         faq: [
             {

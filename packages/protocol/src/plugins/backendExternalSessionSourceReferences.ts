@@ -105,7 +105,7 @@ export function findBackendExternalSessionSourceReferenceIssues(
     for (const fieldName of Object.keys(instance.constants ?? {})) {
       addReferenceIssue(issues, declaredFields, fieldName, ['instances', index, 'constants', fieldName]);
     }
-    if (instance.kind === 'agentSetting' || instance.kind === 'agentSettingOverride') {
+    if (instance.kind === 'agentSetting' || instance.kind === 'agentSettingOverride' || instance.kind === 'qualifiedConnectedAccounts') {
       if (instance.field !== undefined) {
         addReferenceIssue(issues, declaredFields, instance.field, ['instances', index, 'field']);
       }

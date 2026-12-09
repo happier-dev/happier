@@ -14,6 +14,8 @@ import { listCursorNativeCandidates } from './candidates.js';
 import { CURSOR_CLI_SOURCE, cursorCliStoreWatchFiles, discoverCursorCliStores } from './cliStore.js';
 import { findCursorCliStore, isCursorCliStoreCursor, pageCursorCliStoreTranscript, readAfterCursorCliStoreTranscript } from './cliStoreTranscript.js';
 import { describeCursorAppAccountingSource, listCursorAppCandidates, pageCursorAppTranscript, readAfterCursorAppTranscript, resolveCursorAppLinkIdentity, resolveCursorAppStore } from './appStore.js';
+import { CURSOR_CLOUD_SOURCE_KIND } from '../connectedAccount.js';
+import { listCursorCloudCandidates, pageCursorCloudTranscript, readAfterCursorCloudTranscript, resolveCursorCloudIdentity } from './cloud.js';
 
 const ok = <T>(value: T): AgentExternalSessionsResult<T> => ({ ok: true, value });
 async function run<T>(request: AgentExternalSessionsInvocation, work: () => Promise<AgentExternalSessionsResult<T>>): Promise<AgentExternalSessionsResult<T>> {
@@ -128,6 +130,7 @@ type ReadAfterTranscriptValue = Awaited<ReturnType<AgentExternalSessionsContribu
 
 export const cursorExternalSessionsContribution: AgentExternalSessionsContribution = {
   resolveSource(request) { return run(request, async () => {
+    if (request.source.kind === CURSOR_CLOUD_SOURCE_KIND) return ok({ source: request.source });
     // The Cursor app (`cursorApp`) is its own source with its own store and watch resource.
     if (request.source.kind === 'cursorApp') {
       const app = await resolveCursorAppStore(request.source);
@@ -148,70 +151,82 @@ export const cursorExternalSessionsContribution: AgentExternalSessionsContributi
       },
     } });
   }); },
-  listCandidates(request) { return run(request, async () => {
-    if (request.source.kind === 'cursorApp') {
-      const app = await resolveCursorAppStore(request.source);
-      return app ? listCursorAppCandidates(app, request) : { ok: false, code: 'source_invalid' };
-    }
-    const root = await resolveCursorNativeSource(request.source);
-    if (!root) return { ok: false, code: 'source_invalid' };
-    return listCursorNativeCandidates(root, request);
-  }); },
-  resolveLinkIdentity(request) { return run(request, async () => {
-    if (request.source.kind === 'cursorApp') {
-      const app = await resolveCursorAppStore(request.source);
-      return app ? resolveCursorAppLinkIdentity(app, request.remoteSessionId) : { ok: false, code: 'source_invalid' };
-    }
-    const root = await resolveCursorNativeSource(request.source);
-    if (!root) return { ok: false, code: 'source_invalid' };
-    const file = await findFile(root, request.remoteSessionId, request.signal);
-    if (!file) {
-      const store = await findCursorCliStore(root.homeDir, request.remoteSessionId, request.signal);
-      return store ? ok({ source: root.source, remoteSessionId: store.id, linkData: { cursorSource: CURSOR_CLI_SOURCE } })
-        : { ok: false, code: 'candidate_not_found' };
-    }
-    if (!(await readCursorMetadata(file)).supported) return { ok: false, code: 'unsupported' };
-    return ok({ source: root.source, remoteSessionId: file.id, linkData: {} });
-  }); },
+  listCandidates(request) {
+    if (request.source.kind === CURSOR_CLOUD_SOURCE_KIND) return listCursorCloudCandidates(request);
+    return run(request, async () => {
+      if (request.source.kind === 'cursorApp') {
+        const app = await resolveCursorAppStore(request.source);
+        return app ? listCursorAppCandidates(app, request) : { ok: false, code: 'source_invalid' };
+      }
+      const root = await resolveCursorNativeSource(request.source);
+      if (!root) return { ok: false, code: 'source_invalid' };
+      return listCursorNativeCandidates(root, request);
+    });
+  },
+  resolveLinkIdentity(request) {
+    if (request.source.kind === CURSOR_CLOUD_SOURCE_KIND) return resolveCursorCloudIdentity(request);
+    return run(request, async () => {
+      if (request.source.kind === 'cursorApp') {
+        const app = await resolveCursorAppStore(request.source);
+        return app ? resolveCursorAppLinkIdentity(app, request.remoteSessionId) : { ok: false, code: 'source_invalid' };
+      }
+      const root = await resolveCursorNativeSource(request.source);
+      if (!root) return { ok: false, code: 'source_invalid' };
+      const file = await findFile(root, request.remoteSessionId, request.signal);
+      if (!file) {
+        const store = await findCursorCliStore(root.homeDir, request.remoteSessionId, request.signal);
+        return store ? ok({ source: root.source, remoteSessionId: store.id, linkData: { cursorSource: CURSOR_CLI_SOURCE } })
+          : { ok: false, code: 'candidate_not_found' };
+      }
+      if (!(await readCursorMetadata(file)).supported) return { ok: false, code: 'unsupported' };
+      return ok({ source: root.source, remoteSessionId: file.id, linkData: {} });
+    });
+  },
   resolveLinkedIdentity(request) { return cursorExternalSessionsContribution.resolveLinkIdentity(request); },
-  pageTranscript(request) { return run(request, async () => {
-    if (request.source.kind === 'cursorApp') {
-      const app = await resolveCursorAppStore(request.source);
-      return app ? pageCursorAppTranscript(app, request) : { ok: false, code: 'source_invalid' };
-    }
-    const root = await resolveCursorNativeSource(request.source);
-    if (!root) return { ok: false, code: 'source_invalid' };
-    // A cursor names its store; a first page uses the JSONL transcript when one exists, else the CLI store.
-    if (isCursorCliStoreCursor(request.cursor)) return pageCursorCliStoreTranscript(root.homeDir, request);
-    if (request.cursor) return page(root, request);
-    const file = await findFile(root, request.remoteSessionId, request.signal);
-    if (file) return page(root, request, { file });
-    return pageCursorCliStoreTranscript(root.homeDir, request);
-  }); },
-  readAfterTranscript(request) { return run<ReadAfterTranscriptValue>(request, async () => {
-    if (request.source.kind === 'cursorApp') {
-      const app = await resolveCursorAppStore(request.source);
-      return app ? readAfterCursorAppTranscript(app, request) : ok({ outcome: 'source_unavailable' as const });
-    }
-    const root = await resolveCursorNativeSource(request.source);
-    if (!root) return ok({ outcome: 'source_unavailable' as const });
-    if (isCursorCliStoreCursor(request.cursor)) return readAfterCursorCliStoreTranscript(root.homeDir, request);
-    const previous = decodeTranscriptCursor(request.cursor);
-    if (!previous || previous.homeDir !== root.homeDir || previous.id !== request.remoteSessionId) return ok({ outcome: 'gap_or_cursor_expired' as const });
-    const file = await resolveFileFromCursor(root, previous, request.signal);
-    if (!file) return ok({ outcome: 'source_unavailable' as const });
-    const info = await lstat(file.path);
-    if (info.size < previous.witness.size) return ok({ outcome: 'source_replaced' as const });
-    const witness = await cursorFileWitness(file.path, previous.witness.size, request.signal, previous.witness);
-    if (!samePrefix(previous.witness, witness)) return ok({ outcome: 'source_replaced' as const });
-    if (info.size === previous.position) return ok({ outcome: 'already_current' as const });
-    // The prefix is verified above; the existing decoder pages only appended
-    // bytes, and returns a new witness bound to the consumed newline frontier.
-    const forward = await page(root, { ...request, direction: 'newer' }, { file, prefix: witness });
-    if (!forward.ok) return forward.code === 'source_invalid' ? ok({ outcome: 'source_replaced' as const }) : forward;
-    if (!forward.value.tailCursor) return ok({ outcome: 'read_failed' as const });
-    if (decodeTranscriptCursor(forward.value.tailCursor)?.position === previous.position && !forward.value.items.length) return ok({ outcome: 'already_current' as const });
-    return ok({ outcome: 'advanced' as const, items: forward.value.items, nextCursor: forward.value.tailCursor,
-      boundary: file.id, hasMore: forward.value.hasMore ?? false, diagnostics: forward.value.diagnostics });
-  }); },
+  pageTranscript(request) {
+    if (request.source.kind === CURSOR_CLOUD_SOURCE_KIND) return pageCursorCloudTranscript(request);
+    return run(request, async () => {
+      if (request.source.kind === 'cursorApp') {
+        const app = await resolveCursorAppStore(request.source);
+        return app ? pageCursorAppTranscript(app, request) : { ok: false, code: 'source_invalid' };
+      }
+      const root = await resolveCursorNativeSource(request.source);
+      if (!root) return { ok: false, code: 'source_invalid' };
+      // A cursor names its store; a first page uses the JSONL transcript when one exists, else the CLI store.
+      if (isCursorCliStoreCursor(request.cursor)) return pageCursorCliStoreTranscript(root.homeDir, request);
+      if (request.cursor) return page(root, request);
+      const file = await findFile(root, request.remoteSessionId, request.signal);
+      if (file) return page(root, request, { file });
+      return pageCursorCliStoreTranscript(root.homeDir, request);
+    });
+  },
+  readAfterTranscript(request) {
+    if (request.source.kind === CURSOR_CLOUD_SOURCE_KIND) return readAfterCursorCloudTranscript(request);
+    return run<ReadAfterTranscriptValue>(request, async () => {
+      if (request.source.kind === 'cursorApp') {
+        const app = await resolveCursorAppStore(request.source);
+        return app ? readAfterCursorAppTranscript(app, request) : ok({ outcome: 'source_unavailable' as const });
+      }
+      const root = await resolveCursorNativeSource(request.source);
+      if (!root) return ok({ outcome: 'source_unavailable' as const });
+      if (isCursorCliStoreCursor(request.cursor)) return readAfterCursorCliStoreTranscript(root.homeDir, request);
+      const previous = decodeTranscriptCursor(request.cursor);
+      if (!previous || previous.homeDir !== root.homeDir || previous.id !== request.remoteSessionId) return ok({ outcome: 'gap_or_cursor_expired' as const });
+      const file = await resolveFileFromCursor(root, previous, request.signal);
+      if (!file) return ok({ outcome: 'source_unavailable' as const });
+      const info = await lstat(file.path);
+      if (info.size < previous.witness.size) return ok({ outcome: 'source_replaced' as const });
+      const witness = await cursorFileWitness(file.path, previous.witness.size, request.signal, previous.witness);
+      if (!samePrefix(previous.witness, witness)) return ok({ outcome: 'source_replaced' as const });
+      if (info.size === previous.position) return ok({ outcome: 'already_current' as const });
+      // The prefix is verified above; the existing decoder pages only appended
+      // bytes, and returns a new witness bound to the consumed newline frontier.
+      const forward = await page(root, { ...request, direction: 'newer' }, { file, prefix: witness });
+      if (!forward.ok) return forward.code === 'source_invalid' ? ok({ outcome: 'source_replaced' as const }) : forward;
+      if (!forward.value.tailCursor) return ok({ outcome: 'read_failed' as const });
+      if (decodeTranscriptCursor(forward.value.tailCursor)?.position === previous.position && !forward.value.items.length) return ok({ outcome: 'already_current' as const });
+      return ok({ outcome: 'advanced' as const, items: forward.value.items, nextCursor: forward.value.tailCursor,
+        boundary: file.id, hasMore: forward.value.hasMore ?? false, diagnostics: forward.value.diagnostics });
+    });
+  },
 };

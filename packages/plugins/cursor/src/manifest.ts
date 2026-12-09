@@ -8,7 +8,7 @@ import { CURSOR_PREFLIGHT_SESSION_CONTROLS } from './agent/preflight/models.js';
 import { createCursorAgentRuntime } from './agent/runtime/engine.js';
 import { CURSOR_AGENT_SETTINGS_CONTRIBUTION } from './agent/settings.js';
 import { cursorExternalSessionsContribution } from './agent/externalSessions/contribution.js';
-import { CURSOR_CONNECTED_ACCOUNT_LAUNCH, CURSOR_NATIVE_PURPOSE_ID } from './agent/connectedAccount.js';
+import { CURSOR_CLOUD_HISTORY_PURPOSE_ID, CURSOR_CLOUD_ORIGIN, CURSOR_CLOUD_SOURCE_KIND, CURSOR_CONNECTED_ACCOUNT_LAUNCH, CURSOR_NATIVE_PURPOSE_ID } from './agent/connectedAccount.js';
 import { cursorConnectedAccountRuntime, cursorPortableAccountRuntime } from './connectedAccounts/runtime.js';
 
 const {
@@ -42,6 +42,10 @@ export const CURSOR_PLUGIN = definePlugin({
       id: 'cursor-account-network', capability: 'network',
       reason: 'Sign in to the selected Cursor subscription and refresh its credentials.',
       scope: { targets: [{ kind: 'fixedOrigin', origin: 'https://api2.cursor.sh' }], methods: ['GET', 'POST'] },
+    }, {
+      id: 'cursor-cloud-history-network', capability: 'network',
+      reason: 'Read cloud history with the selected Cursor API key.',
+      scope: { targets: [{ kind: 'fixedOrigin', origin: CURSOR_CLOUD_ORIGIN }], methods: ['GET'] },
     }],
     optional: [],
   },
@@ -138,6 +142,9 @@ export const CURSOR_PLUGIN = definePlugin({
         connectedAccounts: [{
           purpose: CURSOR_NATIVE_PURPOSE_ID, service: 'cursor-account', required: false,
           credentialKinds: ['token', 'oauth'], materializationKinds: ['environment'],
+        }, {
+          purpose: CURSOR_CLOUD_HISTORY_PURPOSE_ID, service: 'cursor-account', required: false,
+          credentialKinds: ['token'], materializationKinds: ['httpHeaders'],
         }],
         catalog: {
           acpRegistryIds: [...AGENT_DEFINITION.acpRegistryIds],
@@ -180,6 +187,19 @@ export const CURSOR_PLUGIN = definePlugin({
             ] },
             key: { segments: [{ kind: 'literal', value: 'cursorApp' }, { kind: 'field', field: 'dataDir' }] },
             instances: [{ kind: 'default', constants: {} }],
+          }, {
+            sourceKind: CURSOR_CLOUD_SOURCE_KIND,
+            schema: { fields: [
+              { kind: 'literal', name: 'kind', value: CURSOR_CLOUD_SOURCE_KIND },
+              { kind: 'string', name: 'accountId', min: 1 },
+            ] },
+            key: { segments: [{ kind: 'literal', value: CURSOR_CLOUD_SOURCE_KIND }, { kind: 'field', field: 'accountId' }] },
+            instances: [{
+              kind: 'qualifiedConnectedAccounts', service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' },
+              field: 'accountId', authenticationModeId: 'api-key', purpose: CURSOR_CLOUD_HISTORY_PURPOSE_ID,
+              materialization: { kind: 'httpHeaders', origin: CURSOR_CLOUD_ORIGIN, headerNames: ['authorization'] },
+              constants: {},
+            }],
           }],
         } },
       },

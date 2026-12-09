@@ -1,3 +1,5 @@
+import type { PluginBackendExternalSessionSourceInstanceV1 } from '@happier-dev/protocol';
+
 /** Input facts shared by the single bundled-plugin publisher and its pure renderers. */
 export type PluginManifestSerializerModule = typeof import(
   '../../../src/plugins/manifest/serialize.ts'
@@ -195,39 +197,6 @@ export type ExternalSessionKeySegmentDescriptor =
     when: Readonly<{ field: string; equals: string }>;
   }>;
 
-export type ExternalSessionInstanceConstantDescriptor = string | number | boolean | null;
-
-export type ExternalSessionInstanceDescriptor =
-  | Readonly<{
-    kind: 'default';
-    constants: Readonly<Record<string, ExternalSessionInstanceConstantDescriptor>>;
-  }>
-  | Readonly<{
-    kind: 'connectedServiceProfiles';
-    serviceId: string;
-    constants: Readonly<Record<string, ExternalSessionInstanceConstantDescriptor>>;
-    fields: Readonly<{ serviceId: string; profileId: string }>;
-  }>
-  | Readonly<{
-    kind: 'agentSetting';
-    settingId: string;
-    byServerIdSettingId?: string;
-    field: string;
-    normalization: 'httpOrigin';
-    constants: Readonly<Record<string, ExternalSessionInstanceConstantDescriptor>>;
-  }>
-  | Readonly<{
-    kind: 'agentSettingOverride';
-    settingId: string;
-    byServerIdSettingId?: string;
-    field: string;
-    // Whether a configured source REPLACES the paired default is independent of
-    // how its raw setting value is normalized, exactly as the protocol
-    // declaration schema admits both.
-    normalization: 'httpOrigin' | 'configuredPath';
-    constants: Readonly<Record<string, ExternalSessionInstanceConstantDescriptor>>;
-  }>;
-
 export type ExternalSessionSourceDeclaration = Readonly<{
   agentId: string;
   sourceKind: string;
@@ -238,7 +207,7 @@ export type ExternalSessionSourceDeclaration = Readonly<{
   key: Readonly<{
     segments: readonly ExternalSessionKeySegmentDescriptor[];
   }>;
-  instances?: readonly ExternalSessionInstanceDescriptor[];
+  instances?: readonly PluginBackendExternalSessionSourceInstanceV1[];
 }>;
 
 export type ProtocolExternalSessionSourceProjectionDescriptor = Readonly<{

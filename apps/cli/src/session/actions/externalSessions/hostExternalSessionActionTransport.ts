@@ -2,6 +2,8 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET_ACTION_ID, EXTERNAL_SESSION_STATUS_GET_ACTION_ID, EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalSessionTranscriptReadAfterRequestSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
+import { projectExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { CliOriginalAccountMachineActionDispatch } from '../cliActionDeps/machineTransport';
 import type { StoredCredentials } from '@/persistence';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { resolveExternalActionMachineTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
@@ -28,20 +30,22 @@ export function createHostExternalSessionActionAdapter(params: Readonly<{
     const readAfter = actionId === EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID
       ? ExternalSessionTranscriptReadAfterRequestSchema.parse(input) : null;
     const semantic = readAfter ?? spec.inputSchema.parse(input);
+    const cloud = projectExternalSessionCloudActionScopeV1(actionId, semantic) === true;
     // A linked reference comes from the admitted Session target or a declared
     // selector parsed by the Action schema.
     const request = semantic && typeof semantic === 'object' && 'request' in semantic ? semantic.request : undefined;
     const nestedSessionId = request && typeof request === 'object' && 'sessionId' in request ? request.sessionId : undefined;
     const directSessionId = semantic && typeof semantic === 'object' && 'sessionId' in semantic ? semantic.sessionId : undefined;
     const boundReadAfterSession = readAfter && context.externalActionTarget?.kind === 'session'
-      ? context.externalActionTarget.sessionId : null;
+      ? context.externalActionTarget.sessionId : readAfter && cloud ? context.defaultSessionId ?? null : null;
     const sessionId = boundReadAfterSession ?? (typeof nestedSessionId === 'string' ? nestedSessionId
       : typeof directSessionId === 'string' ? directSessionId : null);
     let transportValue: unknown = semantic;
     let ownerMachineId: string | undefined;
-    if (sessionId && (readAfter || actionId === EXTERNAL_SESSION_STATUS_GET_ACTION_ID || actionId === EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID)) {
-      // Placement has already selected the Session. Resolve its linked source
-      // before a caller-provided native cursor or record reaches the provider.
+    // A signed cloud read consumes the receiving host's exact indexed Link.
+    // Originating callers still resolve the linked Machine for transport placement.
+    if (sessionId && !(cloud && context.externalActionExecutionAuthorization)
+        && (readAfter || actionId === EXTERNAL_SESSION_STATUS_GET_ACTION_ID || actionId === EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID)) {
       const linked = await loadPersistedLinkedExternalSession({ credentials: params.credentials, sessionId,
         ...(readAfter ? { expectedIdentity: readAfter } : {}),
         ...(signal ? { signal } : {}) });
@@ -82,6 +86,7 @@ export function createHostExternalSessionActionTransport(params: Readonly<{
   serverId: string;
   serverHttpBaseUrl: string;
   resolveSessionMachineId: (sessionId: string, signal?: AbortSignal) => Promise<string | null>;
+  dispatchOriginalAccountMachineAction?: CliOriginalAccountMachineActionDispatch;
 }>): HostExternalSessionAction {
   const execute = createHostExternalSessionActionAdapter({ credentials: params.credentials,
     execute: async ({ actionId, input, semanticInput, sessionId, ownerMachineId: linkedMachineId, context, signal }) => {
@@ -92,6 +97,17 @@ export function createHostExternalSessionActionTransport(params: Readonly<{
         ownerMachineId, fallbackMachineId: context.defaultSessionMachineId, context,
       });
       if (target.kind === 'rejected') return target.execution;
+      if (projectExternalSessionCloudActionScopeV1(actionId, semanticInput)) {
+        const sessionTarget = actionId === EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID && sessionId
+          ? { kind: 'session' as const, sessionId } : undefined;
+        if (actionId === EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID && !sessionTarget) {
+          return { ok: false, errorCode: 'target_required', error: 'target_required' };
+        }
+        return await params.dispatchOriginalAccountMachineAction?.({
+          actionId, input: semanticInput, machineId: target.machineId, context,
+          ...(signal ? { signal } : {}), ...(sessionTarget ? { sessionTarget } : {}),
+        }) ?? { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+      }
       const spec = getActionSpec(actionId);
       const method = spec.bindings?.rpcMethod;
       if (!method) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };

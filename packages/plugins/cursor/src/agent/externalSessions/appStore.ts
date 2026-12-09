@@ -11,6 +11,7 @@ import type {
 import {
   createAgentExternalSessionsProducerOverflowFailure,
   createExternalSessionCandidateArrayByteCounter,
+  createExternalSessionCandidateMetadataMatcher,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionUnsupportedTranscriptItem, hashOrderedChatRecordPrefix, isOrderedChatSnapshotTailCurrent, pageOrderedChatRecords, readAfterOrderedChatRecords, verifyOrderedChatRecordPrefix, type OrderedChatRecordSnapshot } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { isRecord } from '@happier-dev/plugin-sdk';
@@ -120,7 +121,7 @@ export async function listCursorAppCandidates(store: CursorAppStore, request: Ag
     ...(partial || next !== null ? { searchIncomplete: true } : {}),
   } });
   if (target === 'content' && query) return result(null);
-  const queryLower = query.toLocaleLowerCase();
+  const matchesMetadata = createExternalSessionCandidateMetadataMatcher(query, 'locale');
   const countCandidateBytes = createExternalSessionCandidateArrayByteCounter<AgentExternalSessionCandidate>(
     (candidate) => Buffer.byteLength(JSON.stringify(candidate), 'utf8'),
   );
@@ -201,7 +202,7 @@ export async function listCursorAppCandidates(store: CursorAppStore, request: Ag
           const workspace = isRecord(header.workspaceIdentifier) && isRecord(header.workspaceIdentifier.uri) ? header.workspaceIdentifier.uri : null;
           const cwd = typeof workspace?.fsPath === 'string' && workspace.fsPath ? workspace.fsPath : undefined;
           const parent = isRecord(header.subagentInfo) && typeof header.subagentInfo.parentComposerId === 'string' ? header.subagentInfo.parentComposerId : null;
-          if (query && ![title ?? '', cwd ?? '', row.composerId].some(text => text.toLocaleLowerCase().includes(queryLower))) continue;
+          if (!matchesMetadata(title, cwd, row.composerId)) continue;
           const state: AppHeadState = { v: 1, kind: 'cursor_app_head', fingerprint: print, messages: count };
           const proposed: AgentExternalSessionCandidate = { remoteSessionId: row.composerId, title: title ?? row.composerId, ...(cwd ? { cwd } : {}),
             createdAtMs: row.createdAt, updatedAtMs: row.recency, ...(row.isArchived ? { archived: true } : {}),

@@ -158,6 +158,7 @@ export const SESSION_STATUS_CLEAR_ACTION_ID_V1 = 'session.status.clear' as const
 export const SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1 = 'session.status.set_progress' as const;
 export const SESSION_TASKS_SET_ACTION_ID_V1 = 'session.tasks.set' as const;
 export const EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1 = 'sessions.external.candidates.list' as const;
+export const EXTERNAL_SESSION_LINK_ENSURE_ACTION_ID_V1 = 'sessions.external.link.ensure' as const;
 export const EXTERNAL_SESSION_CANDIDATE_DELETE_ACTION_ID_V1 = 'sessions.external.candidate.delete' as const;
 export const SCM_REMOTE_PUSH_ACTION_ID_V1 = 'scm.remote.push' as const;
 export const SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1 = 'scm.pullRequest.openOrReuse' as const;
@@ -382,6 +383,14 @@ export const EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID = 'sessions.external.take
 export const EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET_ACTION_ID = 'sessions.external.backgroundFollow.set';
 export const EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID = 'sessions.external.transcript.page';
 export const EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID = 'sessions.external.transcript.readAfter';
+
+/** The signed source-scoped path only supports inventory, Link and linked transcript reads. */
+export function isExternalSessionCloudReadActionIdV1(actionId: string): boolean {
+  return actionId === EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1
+    || actionId === EXTERNAL_SESSION_LINK_ENSURE_ACTION_ID_V1
+    || actionId === EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID
+    || actionId === EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID;
+}
 
 export const WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1 = 'workflow.activity.list';
 

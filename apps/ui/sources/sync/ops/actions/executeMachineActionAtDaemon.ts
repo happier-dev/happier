@@ -1,3 +1,4 @@
+import { projectExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { completeActionResult, settleActionOutput } from '@happier-dev/protocol/actions/actionExecutor';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isSessionSpawnNewActionIdV1, isWorkspaceSyncRelationshipWriteActionId, REVIEW_START_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, hasDeclaredActionDaemonIngress, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
@@ -24,6 +25,7 @@ export function isUiMachineOwnedAdmissionAction(actionId: string, input: unknown
     if (isWorkspaceSyncRelationshipWriteActionId(actionId)) return true;
     const parsed = ActionIdSchema.safeParse(readUiAdmittedActionId(actionId, input));
     if (!parsed.success) return false;
+    if (projectExternalSessionCloudActionScopeV1(parsed.data, input)) return true;
     if (isSessionSpawnNewActionIdV1(parsed.data)) return true;
     if (isDeploymentAccountMachineTransportActionIdV1(parsed.data)) return true;
     if (parsed.data === SESSION_RUNTIME_REFRESH_ACTION_ID_V1) {

@@ -1,4 +1,5 @@
 export { PluginManifestV2LoadSchema } from './load.js';
+export { PluginBackendExternalSessionSourceInstanceV1Schema } from '../backendDefinitionV1.js';
 export {
   compilePluginJsonSchema,
   isValidPluginJsonSchemaValue,

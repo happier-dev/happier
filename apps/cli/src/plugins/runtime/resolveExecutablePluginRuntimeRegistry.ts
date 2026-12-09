@@ -7365,6 +7365,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             ...(agentParams.assertLaunchCurrent ? { assertLaunchCurrent: agentParams.assertLaunchCurrent } : {}),
             ...(exactPurposeBindingSubjectId ? { exactPurposeBindingSubjectId } : {}),
             ...(agentParams.connectedAccountsOwner ? { connectedAccountsOwner: agentParams.connectedAccountsOwner } : {}),
+            ...(agentParams.selectedHttpPurposeOwner ? { selectedHttpPurposeOwner: agentParams.selectedHttpPurposeOwner } : {}),
             ...(agentSystemTools ? { systemTools: agentSystemTools } : {}),
         } };
     }

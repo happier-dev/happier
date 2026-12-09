@@ -30,8 +30,8 @@ import {
     machineExternalSessionOperationDiscard,
     machineExternalSessionFollowPolicySet,
     machineExternalSessionStatusGet,
-    machineExternalSessionTranscriptPage,
-    machineExternalSessionTranscriptReadAfter,
+    callExternalSessionTranscriptPageRpc,
+    callExternalSessionTranscriptReadAfterRpc,
     machineExternalSessionTakeoverStart,
 } from '@/sync/ops/machineExternalSessions';
 import { storage } from '@/sync/domains/state/storage';
@@ -85,9 +85,9 @@ export const executeExternalSessionBrowseAction = async (
             return { ok: true, result };
         }
         case EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID:
-            return { ok: true, result: await machineExternalSessionTranscriptPage(ExternalSessionTranscriptPageRequestSchema.parse(input), options) };
+            return { ok: true, result: await callExternalSessionTranscriptPageRpc(ExternalSessionTranscriptPageRequestSchema.parse(input), options) };
         case EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID:
-            return { ok: true, result: await machineExternalSessionTranscriptReadAfter(ExternalSessionTranscriptReadAfterRequestSchema.parse(input), options) };
+            return { ok: true, result: await callExternalSessionTranscriptReadAfterRpc(ExternalSessionTranscriptReadAfterRequestSchema.parse(input), options) };
         case EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID: {
             const parsed = ExternalSessionTakeoverActionInputV1Schema.parse(input);
             const intent = invocation?.takeoverIntent;

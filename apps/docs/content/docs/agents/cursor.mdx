@@ -65,15 +65,16 @@ The full matrix is on [Agent capabilities](/agents/capabilities).
 
 ## Browse Cursor conversations (0.3 development)
 
-**Browse external sessions** has two Cursor sources:
+**Browse external sessions** offers three Cursor sources:
 
+- **Cursor Cloud** lists conversations available to the Cursor API key you select from this Home's Connected Accounts. Search matches conversation titles and IDs. An existing Conversation Link lets Happier read the saved Cloud transcript. Cursor Cloud uses a read-only history connection.
 - **Cursor CLI** lists conversations from the Cursor Agent CLI (`~/.cursor`).
 - **Cursor app** lists conversations from the Cursor editor. They are read from the app's own storage:
   - macOS: `~/Library/Application Support/Cursor`
   - Linux: `~/.config/Cursor`
   - Windows: `%APPDATA%\Cursor`
 
-Happier reads both read-only and never changes Cursor's files. You can open an app conversation and follow it while the editor keeps writing to it.
+Happier leaves the CLI and editor files unchanged. You can open an app conversation and follow it while the editor keeps writing to it.
 
 Cursor's CLI cannot resume a conversation that started in the app, so Happier never offers to take one over. Instead, an opened app conversation offers **Continue in a new session**. It imports the conversation into Happier if it isn't imported yet, then starts a replay fork: a new Cursor session that begins from this conversation. **Import into Happier** stays available on its own, for keeping or sharing the transcript without continuing it. Continue needs **Enable replay resume** (on by default, in the session resume settings); with it off, only **Import into Happier** is offered.
 

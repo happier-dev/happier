@@ -63,6 +63,7 @@ export function createConnectedAccountPluginHttpPurposeHost(owner: StablePluginC
             const selectedHost = serviceBinding.connectedAccountsOwner ? createHost(serviceBinding.connectedAccountsOwner) : host;
             return selectedHost.bind(seed, serviceBinding.connectedAccountScopes, {
                 exactPurposeBindingSubjectId: serviceBinding.exactPurposeBindingSubjectId,
+                materializationOwner: serviceBinding.selectedHttpPurposeOwner,
             });
         },
         sanitizeFailure,

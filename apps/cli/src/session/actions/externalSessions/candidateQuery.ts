@@ -496,7 +496,7 @@ function invalidCursor(): never {
 }
 
 type ExternalSessionCandidateQueryRequest = Readonly<{
-    activeServerDir: string;
+    activeServerDir: string | null;
     agentIdentity: PluginContributionIdentityV1;
     source: unknown;
     cursor?: string;
@@ -554,19 +554,18 @@ export async function executeExternalSessionCandidateQuery(params: ExternalSessi
         });
     }
     if (params.cursor?.startsWith(RETIRED_INDEX_CURSOR_PREFIX)) invalidCursor();
-    const keys = resolveKeys(
-        params.agentIdentity,
-        params.source,
-        params.agentSourceCustody,
-    );
-    const paths = resolvePaths(params.activeServerDir, keys);
-    const known = await readCandidateRowStateStore(paths.statePath);
+    const activeServerDir = params.activeServerDir;
+    const checkpoint = activeServerDir === null ? null : (() => {
+        const keys = resolveKeys(params.agentIdentity, params.source, params.agentSourceCustody);
+        return { keys, paths: resolvePaths(activeServerDir, keys) };
+    })();
+    const known = checkpoint && await readCandidateRowStateStore(checkpoint.paths.statePath);
     const readCandidateIndexState = (candidate: Readonly<{
         remoteSessionId: string;
         linkData?: StrictJsonObject;
     }>): StrictJsonObject | undefined => {
         try {
-            return known.get(resolveExternalSessionCandidateIdentityKey(candidate));
+            return known?.get(resolveExternalSessionCandidateIdentityKey(candidate));
         } catch {
             return undefined;
         }
@@ -580,7 +579,7 @@ export async function executeExternalSessionCandidateQuery(params: ExternalSessi
             ...(params.searchMode ? { searchMode: params.searchMode } : {}),
             ...(params.searchTarget ? { searchTarget: params.searchTarget } : {}),
             ...(params.includeThreads ? { includeThreads: true } : {}),
-            readCandidateIndexState,
+            ...(checkpoint ? { readCandidateIndexState } : {}),
         });
     } catch (error) {
         if (params.cursor && error instanceof ExternalSessionProviderFailureError && error.code === 'source_invalid') {
@@ -590,9 +589,8 @@ export async function executeExternalSessionCandidateQuery(params: ExternalSessi
     }
     params.signal?.throwIfAborted();
     try {
-        await recordCandidateRowStates({
-            paths,
-            keys,
+        if (checkpoint && known) await recordCandidateRowStates({
+            ...checkpoint,
             candidates: page.candidates,
             known,
             ...(params.readRetainedIndexIdentities ? { readRetainedIndexIdentities: params.readRetainedIndexIdentities } : {}),

@@ -756,6 +756,56 @@ export const GENERATED_EXTERNAL_SESSIONS_SOURCE_DECLARATIONS = [
     "agentId": "cursor",
     "instances": [
       {
+        "authenticationModeId": "api-key",
+        "constants": {},
+        "field": "accountId",
+        "kind": "qualifiedConnectedAccounts",
+        "materialization": {
+          "headerNames": [
+            "authorization"
+          ],
+          "kind": "httpHeaders",
+          "origin": "https://api.cursor.com"
+        },
+        "purpose": "cloud-external-history",
+        "service": {
+          "localId": "cursor-account",
+          "pluginId": "happier.agent.cursor"
+        }
+      }
+    ],
+    "key": {
+      "segments": [
+        {
+          "kind": "literal",
+          "value": "cursorCloud"
+        },
+        {
+          "field": "accountId",
+          "kind": "field"
+        }
+      ]
+    },
+    "schema": {
+      "fields": [
+        {
+          "kind": "literal",
+          "name": "kind",
+          "value": "cursorCloud"
+        },
+        {
+          "kind": "string",
+          "min": 1,
+          "name": "accountId"
+        }
+      ]
+    },
+    "sourceKind": "cursorCloud"
+  },
+  {
+    "agentId": "cursor",
+    "instances": [
+      {
         "constants": {},
         "kind": "default"
       }

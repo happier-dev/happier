@@ -4,7 +4,7 @@ import type { AccountProfile } from '@happier-dev/protocol/account/profile';
 import type { ExternalSessionsAgentId, ExternalSessionsSource } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import type { PluginBackendExternalSessionSourceDeclarationV1 } from '@happier-dev/protocol/plugins/backendDefinitionV1';
 import type { PluginProjectedAgentV2, PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { parseQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { resolveQualifiedConnectedAccountLabel } from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
 
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
@@ -22,6 +22,13 @@ import { resolveCompatibleExternalSessionBrowseLinkSource } from './resolveCompa
 
 /** Presentation input from the scoped catalog, not a live Account Settings root. */
 export type ExternalSessionBrowseLabels = Readonly<Record<string, string | undefined>>;
+
+type ExternalSessionBrowseProfile = Pick<AccountProfile, 'connectedServicesV2'>
+    & Partial<Pick<AccountProfile, 'connectedAccountsV4'>>;
+
+const maskBrowseSourceIdentity: NonNullable<ConnectedAccountNameEntry['presentIdentity']> = identity =>
+    presentConnectedAccountIdentity({ ...identity, hidden: true, label: identity.label ?? null,
+        email: identity.email ?? null, accountId: identity.accountId ?? null });
 
 /** Capture supplies a qualified producer and its admitted source, never a guessed Agent id. */
 export function resolveExternalSessionBrowseTargetForQualifiedSource(params: Readonly<{
@@ -67,7 +74,7 @@ function materializeProjectedSourceOptions(params: Readonly<{
     providerId: string;
     agent: PluginProjectedAgentV2;
     declarations: readonly PluginBackendExternalSessionSourceDeclarationV1[];
-    profile: Pick<AccountProfile, 'connectedServicesV2'> | null | undefined;
+    profile: ExternalSessionBrowseProfile | null | undefined;
     labelsByKey: ExternalSessionBrowseLabels;
     agentSettings?: Readonly<Record<string, unknown>>;
     activeServerId?: string | null;
@@ -85,13 +92,28 @@ function materializeProjectedSourceOptions(params: Readonly<{
         // difference, so both sides share one materializer.
         const materialized = materializeExternalSessionSourceInstances({
             declaration,
-            ...(params.profile ? { connectedServices: params.profile.connectedServicesV2 } : {}),
+            ...(params.profile ? {
+                connectedServices: params.profile.connectedServicesV2,
+                qualifiedConnectedAccounts: params.profile.connectedAccountsV4,
+            } : {}),
             agentSettings: params.agentSettings,
             activeServerId: params.activeServerId ?? null,
         });
         for (const instance of materialized.instances) {
             const source = parseExternalSessionsSourceForDeclaration(declaration, instance.source);
             if (!source) continue;
+            if (instance.origin.kind === 'qualifiedConnectedAccount') {
+                const { account } = instance.origin;
+                const { service, accountId } = account.ref;
+                const key = `${params.providerId}:${declaration.sourceKind}:${buildQualifiedPluginContributionKey(service)}:${accountId}`;
+                connectedAccounts.push({ key, serviceTitle: label, accountId,
+                    userLabel: resolveQualifiedConnectedAccountLabel({ labelsByKey: params.labelsByKey, service, accountId }),
+                    providerDisplayName: account.displayName, email: account.providerIdentity?.email,
+                    providerAccountId: account.providerIdentity?.accountId, presentIdentity: maskBrowseSourceIdentity,
+                });
+                options.push({ key, label, source });
+                continue;
+            }
             if (instance.origin.kind === 'connectedServiceProfile') {
                 const { serviceId, profileId } = instance.origin;
                 const serviceKey = resolveQualifiedConnectedAccountServiceKey(serviceId);
@@ -106,9 +128,7 @@ function materializeProjectedSourceOptions(params: Readonly<{
                     email: profile?.providerEmail, providerAccountId: profile?.providerAccountId,
                     // Source detail is passive identity text, not an account
                     // reveal control. Keep its derived email a private hint.
-                    presentIdentity: identity => presentConnectedAccountIdentity({ ...identity,
-                        hidden: true, label: identity.label ?? null, email: identity.email ?? null,
-                        accountId: identity.accountId ?? null }),
+                    presentIdentity: maskBrowseSourceIdentity,
                 });
                 options.push({
                     key,
@@ -148,7 +168,7 @@ function enrichProjectedSourceOptions(params: Readonly<{
     machineId?: string | null;
     projectedOptions: readonly ExternalSessionBrowseSourceOption[];
     declarations: readonly PluginBackendExternalSessionSourceDeclarationV1[];
-    profile: Pick<AccountProfile, 'connectedServicesV2'> | null | undefined;
+    profile: ExternalSessionBrowseProfile | null | undefined;
     labelsByKey: ExternalSessionBrowseLabels;
 }>): ExternalSessionBrowseSourceOption[] {
     const getSourceOptions = resolveAgentUiBehavior(params.providerId, params.machineId, params.accountScope)
@@ -193,7 +213,7 @@ export function resolveExternalSessionBrowseSourceOptions(params: Readonly<{
      * have published first.
      */
     machineId?: string | null;
-    profile: Pick<AccountProfile, 'connectedServicesV2'> | null | undefined;
+    profile: ExternalSessionBrowseProfile | null | undefined;
     labelsByKey: ExternalSessionBrowseLabels;
     agentSettings?: Readonly<Record<string, unknown>>;
     projection: PluginProjectionV2 | null | undefined;
@@ -218,7 +238,7 @@ export function resolveExternalSessionBrowseSourceOption(params: Readonly<{
     providerId: ExternalSessionsAgentId;
     /** See `resolveExternalSessionBrowseSourceOptions`. */
     machineId?: string | null;
-    profile: Pick<AccountProfile, 'connectedServicesV2'> | null | undefined;
+    profile: ExternalSessionBrowseProfile | null | undefined;
     labelsByKey: ExternalSessionBrowseLabels;
     agentSettings?: Readonly<Record<string, unknown>>;
     projection: PluginProjectionV2 | null | undefined;

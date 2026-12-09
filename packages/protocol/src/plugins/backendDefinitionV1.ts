@@ -9,6 +9,9 @@ import {
 import { BackendSurfaceDeclarationV1Schema } from './backendSurfaceDeclarationV1.js';
 import { findBackendExternalSessionSourceReferenceIssues } from './backendExternalSessionSourceReferences.js';
 import { ConnectedServiceIdSchema } from '../connect/connectedServiceBindings.js';
+import { ConnectedAccountHttpHeadersRequestSchema, ConnectedAccountPurposeIdSchema } from '../connect/connectedAccountPurposes.js';
+import { ConnectedAccountServiceIdentityV1Schema } from '../connect/qualifiedConnectedAccountPersistence.js';
+import { asProtocolZod } from './actions/internalProtocolZodAdapter.js';
 import { MAX_PLUGIN_TRANSCRIPT_SOURCES_PER_CONTRIBUTION } from './contributionLimits.js';
 
 export const PluginBackendLaunchV1Schema = lazyZodSchema(() => z.looseObject({
@@ -147,6 +150,15 @@ export const PluginBackendExternalSessionSourceInstanceV1Schema = lazyZodSchema(
     }),
   }),
   z.strictObject({
+    kind: z.literal('qualifiedConnectedAccounts'),
+    service: asProtocolZod(ConnectedAccountServiceIdentityV1Schema),
+    field: z.string().check(z.trim(), z.minLength(1)),
+    authenticationModeId: z.string().check(z.trim(), z.minLength(1)),
+    purpose: ConnectedAccountPurposeIdSchema,
+    materialization: ConnectedAccountHttpHeadersRequestSchema,
+    constants: z._default(z.record(z.string().check(z.trim(), z.minLength(1)), PluginBackendExternalSessionSourceInstanceConstantV1Schema), {}),
+  }),
+  z.strictObject({
     kind: z.literal('agentSetting'),
     settingId: z.string().check(z.trim(), z.minLength(1)),
     byServerIdSettingId: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -196,7 +208,7 @@ function isStructurallyCompleteExternalSessionSourceInstance(
     return typeof instance.fields?.serviceId === 'string'
       && typeof instance.fields?.profileId === 'string';
   }
-  if (instance.kind === 'agentSetting' || instance.kind === 'agentSettingOverride') {
+  if (instance.kind === 'agentSetting' || instance.kind === 'agentSettingOverride' || instance.kind === 'qualifiedConnectedAccounts') {
     return typeof instance.field === 'string';
   }
   return true;
@@ -293,6 +305,16 @@ export const PluginBackendExternalSessionSourceDeclarationV1Schema = lazyZodSche
     if (instance.kind === 'connectedServiceProfiles') {
       suppliedFields.add(instance.fields.serviceId);
       suppliedFields.add(instance.fields.profileId);
+    }
+    if (instance.kind === 'qualifiedConnectedAccounts') {
+      suppliedFields.add(instance.field);
+      const selector = fieldsByName.get(instance.field);
+      if (declaration.instances?.length !== 1 || selector?.kind !== 'string' || selector.optional || selector.nullish
+          || Object.hasOwn(instance.constants, instance.field)
+          || !declaration.key.segments.some(segment => segment.kind === 'field' && segment.field === instance.field)) {
+        ctx.addIssue({ code: 'custom', path: ['instances', index],
+          message: 'A Connected Account history source keys its single source instance by the required account selector' });
+      }
     }
     if (instance.kind === 'agentSetting' || instance.kind === 'agentSettingOverride') {
       suppliedFields.add(instance.field);

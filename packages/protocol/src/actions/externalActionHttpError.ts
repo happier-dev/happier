@@ -27,6 +27,7 @@ const ExternalActionHttpErrorCodeV1Schema = lazyZodSchema(() => z.enum([
 export type ExternalActionHttpErrorCodeV1 = z.infer<typeof ExternalActionHttpErrorCodeV1Schema>;
 
 const EXTERNAL_ACTION_HTTP_PLACEMENT_ERROR_CODES = [
+  'action_forbidden',
   'credential_scope_denied',
   'source_access_denied',
   'source_changed',
@@ -34,6 +35,7 @@ const EXTERNAL_ACTION_HTTP_PLACEMENT_ERROR_CODES = [
   'target_required',
   'target_not_local',
   'target_unavailable',
+  'requester_account_material_unavailable',
   'session_input_target_update_required',
   // The owner's typed cap refusal: the requester was admitted to ask, and the answer is about their own Preset.
   'preset_limit_reached',
@@ -216,7 +218,7 @@ function isExternalActionHttpAuthenticationErrorCode(
 
 /** Maps a protocol transport failure to its complete HTTP representation. */
 function externalActionHttpErrorStatus(code: ExternalActionHttpErrorCode): 400 | 401 | 403 | 409 | 413 | 500 | 503 {
-  if (code === 'credential_scope_denied' || code === 'source_access_denied' || code === 'present_user_required') return 403;
+  if (code === 'action_forbidden' || code === 'credential_scope_denied' || code === 'source_access_denied' || code === 'present_user_required') return 403;
   if (code === 'invalid_token') return 401;
   if (code === 'auth_unavailable' || code === 'server_unavailable'
     || code === 'database_transaction_conflict_exhausted' || code === 'database_transaction_timeout' || code === 'database_connection_unavailable'
@@ -228,6 +230,7 @@ function externalActionHttpErrorStatus(code: ExternalActionHttpErrorCode): 400 |
     || code === 'source_changed'
     || code === 'target_not_local'
     || code === 'target_unavailable'
+    || code === 'requester_account_material_unavailable'
     || code === 'session_input_target_update_required'
     || code === 'preset_limit_reached'
   ) return 409;

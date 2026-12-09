@@ -3358,7 +3358,10 @@ Auggie, Cursor, and Copilot also register External Sessions source operations in
 conversation stores, and Copilot CLI session events, respectively. Their source
 descriptors declare file watches. Each reader handles native format support for
 the selected source. See [Cursor native conversation stores](plugin-platform.md#cursor-native-conversation-stores-03-development)
-for the separate CLI and App formats.
+for the separate CLI and App formats. The Cursor plugin also declares a
+qualified Connected Account source for Cursor Cloud. Its existing External
+Sessions Actions use the selected requester profile for Browse, Link and
+transcript reads. Native local readers retain their file observation paths.
 
 The host requires an auxiliary registration to offer External Sessions for an
 Agent. Its generic resume and ACP capabilities are independent.

@@ -198,8 +198,6 @@ import type {
   BundledPluginManifestJson,
   BundledPluginPackage,
   BundledVoiceRuntimePlatform,
-  ExternalSessionInstanceConstantDescriptor,
-  ExternalSessionInstanceDescriptor,
   ExternalSessionKeySegmentDescriptor,
   ExternalSessionSchemaFieldDescriptor,
   ExternalSessionSchemaRefinementDescriptor,
@@ -282,7 +280,7 @@ type GeneratorWorkspaceDependencies = Readonly<{
     | 'derivePluginDaemonContributionRegistrationRights'
     | 'ingestPluginManifestV2'
     | 'isDynamicPluginResourceContributionV2'
-  >>;
+  > & Pick<ProtocolManifestWorkspaceModule, 'PluginBackendExternalSessionSourceInstanceV1Schema'>>;
 }>;
 type BundledAgentCatalogDependencies = Readonly<{
   agents: Readonly<Pick<AgentIdsWorkspaceModule, 'AGENT_IDS'>>;
@@ -387,6 +385,7 @@ async function loadGeneratorWorkspaceDependencies(): Promise<GeneratorWorkspaceD
     protocol: Object.freeze({
       BackendSurfaceOperationCatalogV1: protocolBackendSurface.BackendSurfaceOperationCatalogV1,
       ConnectedServiceIdSchema: protocolConnectedService.ConnectedServiceIdSchema,
+      PluginBackendExternalSessionSourceInstanceV1Schema: protocolManifest.PluginBackendExternalSessionSourceInstanceV1Schema,
       buildQualifiedPluginContributionKey:
         protocolContributionIdentity.buildQualifiedPluginContributionKey,
       derivePluginDaemonContributionRegistrationRights:
@@ -4108,83 +4107,11 @@ function readExternalSessionKeySegmentDescriptor(value: unknown, path: string): 
   );
 }
 
-function readExternalSessionInstanceConstants(
-  value: unknown,
-  path: string,
-): Readonly<Record<string, ExternalSessionInstanceConstantDescriptor>> {
-  if (value === undefined) return {};
-  const record = readRequiredRecord(value, path);
-  const constants: Record<string, ExternalSessionInstanceConstantDescriptor> = {};
-  for (const [field, constant] of Object.entries(record)) {
-    if (constant !== null
-      && typeof constant !== 'string'
-      && typeof constant !== 'number'
-      && typeof constant !== 'boolean') {
-      throw new Error(`Invalid external-session source instance at ${path}.${field}: expected scalar constant`);
-    }
-    if (typeof constant === 'number' && !Number.isFinite(constant)) {
-      throw new Error(`Invalid external-session source instance at ${path}.${field}: expected finite number`);
-    }
-    constants[field] = constant;
-  }
-  return constants;
-}
-
-function readExternalSessionInstanceDescriptor(value: unknown, path: string): ExternalSessionInstanceDescriptor {
-  const record = readRequiredRecord(value, path);
-  const kind = readRequiredString(record, 'kind', path);
-  const constants = readExternalSessionInstanceConstants(record.constants, `${path}.constants`);
-  if (kind === 'default') return { kind, constants };
-  if (kind === 'agentSetting' || kind === 'agentSettingOverride') {
-    const byServerIdSettingId = record.byServerIdSettingId;
-    if (byServerIdSettingId !== undefined && typeof byServerIdSettingId !== 'string') {
-      throw new Error(`Invalid external-session source instance at ${path}.byServerIdSettingId: expected string`);
-    }
-    const normalization = readRequiredString(record, 'normalization', path);
-    const acceptedNormalizations = kind === 'agentSetting'
-      ? (['httpOrigin'] as const)
-      : (['httpOrigin', 'configuredPath'] as const);
-    if (!(acceptedNormalizations as readonly string[]).includes(normalization)) {
-      throw new Error(
-        `Invalid external-session source instance at ${path}.normalization: expected ${acceptedNormalizations.join(' or ')}`,
-      );
-    }
-    const base = {
-      settingId: readRequiredString(record, 'settingId', path),
-      ...(byServerIdSettingId ? { byServerIdSettingId } : {}),
-      field: readRequiredString(record, 'field', path),
-      constants,
-    };
-    if (kind === 'agentSetting') {
-      return { ...base, kind, normalization: 'httpOrigin' };
-    }
-    return {
-      ...base,
-      kind,
-      normalization: normalization === 'httpOrigin' ? 'httpOrigin' : 'configuredPath',
-    };
-  }
-  if (kind !== 'connectedServiceProfiles') {
-    throw new Error(
-      `Invalid external-session source instance at ${path}.kind: expected default, connectedServiceProfiles, agentSetting, or agentSettingOverride`,
-    );
-  }
-  const fields = readRequiredRecord(record.fields, `${path}.fields`);
-  return {
-    kind,
-    serviceId: readRequiredString(record, 'serviceId', path),
-    constants,
-    fields: {
-      serviceId: readRequiredString(fields, 'serviceId', `${path}.fields`),
-      profileId: readRequiredString(fields, 'profileId', `${path}.fields`),
-    },
-  };
-}
-
 export function readExternalSessionSourceDeclaration(
   value: JsonValue,
   path: string,
   agentId: string,
+  instanceSchema: ProtocolManifestWorkspaceModule['PluginBackendExternalSessionSourceInstanceV1Schema'],
 ): ExternalSessionSourceDeclaration {
   const record = readRequiredRecord(value, path);
   if (Object.prototype.hasOwnProperty.call(record, 'agentId') || Object.prototype.hasOwnProperty.call(record, 'providerId')) {
@@ -4236,16 +4163,20 @@ export function readExternalSessionSourceDeclaration(
     ...(instances === undefined
       ? {}
       : {
-        instances: instances.map((instance, index) => readExternalSessionInstanceDescriptor(
-          instance,
-          `${path}.instances[${String(index)}]`,
-        )),
+        instances: instances.map((instance, index) => {
+          const parsed = instanceSchema.safeParse(instance);
+          if (!parsed.success) {
+            throw new Error(`Invalid external-session source instance at ${path}.instances[${String(index)}]`, { cause: parsed.error });
+          }
+          return parsed.data;
+        }),
       }),
   };
 }
 
 async function collectProtocolExternalSessionSourceContributions(
   pluginPackages: readonly BundledPluginPackage[],
+  instanceSchema: ProtocolManifestWorkspaceModule['PluginBackendExternalSessionSourceInstanceV1Schema'],
 ): Promise<readonly ProtocolExternalSessionSourceProjectionDescriptor[]> {
   const out: ProtocolExternalSessionSourceProjectionDescriptor[] = [];
   for (const entry of pluginPackages) {
@@ -4275,6 +4206,7 @@ async function collectProtocolExternalSessionSourceContributions(
           rawDeclaration,
           `${entry.pluginPackageId}.${providerId}.surfaces.externalSession.sources[${String(index)}]`,
           canonicalAgentId,
+          instanceSchema,
         );
         out.push({
           agentId: canonicalAgentId,
@@ -4815,6 +4747,7 @@ async function generateBundledPluginEntries(
   );
   const protocolExternalSessionSourceContributions = await collectProtocolExternalSessionSourceContributions(
     pluginPackages,
+    dependencies.protocol.PluginBackendExternalSessionSourceInstanceV1Schema,
   );
 
   const agentUiBehaviorDescriptorSources = collectAgentUiBehaviorDescriptorSources(pluginPackages);

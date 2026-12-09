@@ -1,3 +1,4 @@
+import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginAccountApi } from '@happier-dev/plugin-sdk';
 import type {
   ConnectedAccountPortableRuntime,
@@ -47,7 +48,14 @@ const materialize: NonNullable<ConnectedAccountPortableRuntime['materialize']> =
     const available: Readonly<Record<string, string>> = { [CURSOR_AUTH_TOKEN_ENV]: token, [CURSOR_CREDENTIAL_STORE_ENV]: 'memory' };
     return { kind: 'environment', env: Object.fromEntries(request.keys.filter(key => key in available).map(key => [key, available[key]])) };
   }
-  if (request.kind !== 'environment') throw new Error('Cursor accounts support native environment materialization only');
+  if (request.kind === 'httpHeaders') {
+    if (request.origin !== 'https://api.cursor.com') throw new Error('Cursor Cloud API key origin is unsupported');
+    if (!request.headerNames.some(name => name.toLowerCase() === 'authorization')) return { kind: 'httpHeaders', headers: {} };
+    const apiKey = (await context.credentials.get(API_KEY_CREDENTIAL_KEY, options))?.trim();
+    if (!apiKey) throw new Error('Cursor connected-account API key is unavailable');
+    return { kind: 'httpHeaders', headers: { Authorization: `Basic ${encodeBase64(new TextEncoder().encode(`${apiKey}:`))}` } };
+  }
+  if (request.kind !== 'environment') throw new Error('Unsupported Cursor API key materialization');
   if (!request.keys.includes(CURSOR_API_KEY_ENV)) return { kind: 'environment', env: {} };
   const apiKey = await context.credentials.get(API_KEY_CREDENTIAL_KEY, options);
   const env = materializeCursorAuthEnv({ get: () => apiKey ?? undefined });

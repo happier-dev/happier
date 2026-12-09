@@ -19,7 +19,7 @@ import { ExternalActionActionIdV1Schema, ExternalActionExecutionAuthorizationV1S
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectExternalActionRunNowIdempotencyKeyV1, projectExternalActionApprovalDecisionAdmissionV1,
   projectRegistryAppUpdateAdmissionV1, projectExternalActionManagedAdmissionV1, projectExternalActionManagedAdmissionOperandV1,
-  projectExternalActionContributedActionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+  projectExternalActionContributedActionV1, readExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { projectDeploymentReadAdmissionV1, projectExternalActionDeploymentLinkEnvironmentIdV1,
   projectExternalActionDeploymentMetadataEnvironmentIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -30,6 +30,7 @@ import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/reboot
 import { assertExternalActionResponseSealMaterialV2, openExternalActionRequestV2, prepareExternalActionResponseV2, type ExternalActionEncryptionMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { SIGNED_ROOT_ACTION_OUTPUT_SCHEMAS, PublicActionIdSchema, SignedRootActionIdSchema, isPluginProvenanceOnlyActionId } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecuteResult, ActionExecutorContext, ExternalActionRequestEnvelope, ExternalActionResponseEnvelopeV1, ExternalActionTargetV1, PreparedExternalActionResponseEnvelope, ExternalActionEncryptionBindingV2, ExternalActionExecutionAuthorizationV1, ExternalActionServerPrincipalV1, SignedRootActionId } from '@happier-dev/protocol/actions';
+import type { ExternalActionPreOpenFailureCode } from '@happier-dev/protocol/actions/externalActionHttpError';
 import type { ActionStartDiagnosticV1 } from '@happier-dev/protocol/actions/executor/actionStartDiagnostics';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -150,6 +151,8 @@ export type VerifyExternalActionExecutionAuthorization = (input: Readonly<{
 export type PrepareExternalActionRequesterAccountContext = (input: Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   purpose?: ExternalActionRequesterAccountContextPurposeV1;
+  /** Exact own-Machine Cloud history read selected by the signed Action ingress. */
+  ownExternalSessionCloudRead?: true;
   /** Private SOURCE admission rechecks the installed controller without impersonating the finite worker. */
   verifyWorkspaceSyncPrepareCurrent?: () => Promise<boolean>;
   verifyServiceMoveChildCurrent?: () => Promise<boolean>;
@@ -174,7 +177,7 @@ export type PrepareExternalActionRequesterAccountContext = (input: Readonly<{
 export type ExecuteExternalActionResult = Readonly<
   | {
     kind: 'invalid_request';
-    errorCode: 'invalid_action' | 'invalid_envelope' | 'invalid_encrypted_envelope' | 'encrypted_action_unsupported' | 'request_too_large' | 'target_required' | 'target_unavailable' | 'project_requester_home_unavailable' | 'internal_error' | 'credential_scope_denied' | 'invalid_token' | 'cancelled';
+    errorCode: ExternalActionPreOpenFailureCode;
     requestId?: string;
     failureCause?: ActionFailureCauseV1;
   }
@@ -382,6 +385,23 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
 
   const cancelledBeforeOpen = () => ({ kind: 'invalid_request', errorCode: 'cancelled',
     ...(envelope.data.requestId === undefined ? {} : { requestId: envelope.data.requestId }) } as const);
+  const verifyRootCurrentness = (authorization: ExternalActionExecutionAuthorizationV1, target: ExternalActionTargetV1) =>
+    runExternalActionPhase('effect_root_currentness', input.currentMachineId, () =>
+      input.verifyExecutionAuthorization!({ authorization, effectActionId: actionId.data, target,
+        ...(input.signal ? { signal: input.signal } : {}) }), input.signal);
+  const externalSessionCloudPat = apiTokenPrincipal && executionAuthorization?.success
+    && readExternalSessionCloudActionScopeV1(actionId.data, envelope.data) === true;
+  if (externalSessionCloudPat && executionAuthorization.data.binding.accountId !== executionAuthorization.data.binding.custodianAccountId) {
+    // The full-Account material stays on the requester's Machine. Verify before returning
+    // the content-free refusal, without opening the envelope or selecting a profile.
+    const authorization = executionAuthorization.data;
+    const current = await verifyRootCurrentness(authorization, authorization.binding.target);
+    return { kind: 'invalid_request',
+      errorCode: input.signal?.aborted ? 'cancelled' : current.ok ? 'requester_account_material_unavailable'
+        : current.executionFailure?.errorCode ?? 'invalid_token',
+      ...(!current.ok && current.executionFailure?.failureCause ? { failureCause: current.executionFailure.failureCause } : {}),
+      ...(envelope.data.requestId === undefined ? {} : { requestId: envelope.data.requestId }) };
+  }
   let requesterContext: Awaited<ReturnType<PrepareExternalActionRequesterAccountContext>> = null;
   const managedControllerCodec = executionAuthorization?.success
     && (executionAuthorization.data.binding.accountId !== executionAuthorization.data.binding.custodianAccountId
@@ -463,7 +483,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     }); } catch { /* File diagnostics cannot change custody. */ }
   };
   const prepareOwnAccount = executionAuthorization?.success && input.prepareRequesterAccountContext !== undefined
-    && (isOriginalOwnAccountActionCustody(executionAuthorization.data.binding)
+    && (externalSessionCloudPat || isOriginalOwnAccountActionCustody(executionAuthorization.data.binding)
       || isOriginalSessionInputAccountActionCustody(executionAuthorization.data.binding)
       || isForwardedOwnAccountSessionResumeCustody(executionAuthorization.data.binding)
       || (managedReviewedParent?.actionId === MANAGED_ACQUIRE_ACTION_ID_V1
@@ -483,6 +503,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     trace('requester_prepare.begin');
     const preparedRequester = await runExternalActionPhase('requester_prepare', input.currentMachineId, () =>
       input.prepareRequesterAccountContext!({ authorization,
+        ...(externalSessionCloudPat ? { ownExternalSessionCloudRead: true as const } : {}),
         ...(input.signal ? { signal: input.signal } : {}) }), input.signal);
     trace('requester_prepare.end');
     requesterContext = preparedRequester.ok ? preparedRequester.value : null;
@@ -850,13 +871,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
 
   if (executionAuthorization?.success && !(rootAdmittedTarget && externalActionTargetsEqualV1(rootAdmittedTarget, target))) {
     trace('effect_root_currentness.begin');
-    const current = await runExternalActionPhase('effect_root_currentness', input.currentMachineId, () =>
-      input.verifyExecutionAuthorization!({
-        authorization: executionAuthorization.data,
-        effectActionId: actionId.data,
-        target,
-        ...(input.signal ? { signal: input.signal } : {}),
-      }), input.signal);
+    const current = await verifyRootCurrentness(executionAuthorization.data, target);
     trace('effect_root_currentness.end');
     if (!current.ok || input.signal?.aborted) {
       return prepare({

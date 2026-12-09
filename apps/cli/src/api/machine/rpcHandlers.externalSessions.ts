@@ -1,3 +1,6 @@
+import { projectExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { openExternalSessionCloudReadScope } from '@/session/actions/externalSessions/externalSessionCloudReadScope';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createExternalSessionActionOperationOwner } from '@/session/actions/externalSessions/actionOperationOwner';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -300,133 +303,155 @@ export function createExternalSessionRpcActionExecutor(
     );
     return record?.request.plan === 'takeover' ? record : null;
   };
-  return {
-    execute: async (actionId, input, executionContext) => {
-      executionContext = await captureExternalSessionOperationExecutionContext(actionId, executionContext);
-      const accountAdmission = executionContext?.externalSessionOperationAdmission;
-      switch (actionId) {
-        case 'sessions.external.follow':
-          return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionAttachAction(input, context) };
-        case 'sessions.external.unfollow':
-          return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionDetachAction(input, context) };
-        case 'sessions.external.backgroundFollow.set':
-          return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionFollowPolicySetAction(input, context) };
-        case 'sessions.external.candidates.list':
-          return {
+  async function dispatchExternalSessionAction(
+    actionId: ActionId,
+    input: unknown,
+    executionContext: RpcActionExecutorContext | undefined,
+    cloudRead?: NonNullable<ReturnType<typeof openExternalSessionCloudReadScope>>,
+  ): Promise<ActionExecuteResult> {
+    const accountAdmission = executionContext?.externalSessionOperationAdmission;
+    switch (actionId) {
+      case 'sessions.external.follow':
+        return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionAttachAction(input, context) };
+      case 'sessions.external.unfollow':
+        return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionDetachAction(input, context) };
+      case 'sessions.external.backgroundFollow.set':
+        return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionFollowPolicySetAction(input, context) };
+      case 'sessions.external.candidates.list':
+        return {
+          ok: true,
+          result: await (await import('@/session/actions/externalSessions')).executeExternalSessionCandidatesListAction(
+            input,
+            {
+              ...(executionContext?.signal ? { signal: executionContext.signal } : {}),
+              ...(executionContext?.deadlineAtMs === undefined ? {} : { deadlineAtMs: executionContext.deadlineAtMs }),
+              ...(executionContext?.requestStartedAtMs === undefined ? {} : { requestStartedAtMs: executionContext.requestStartedAtMs }),
+              ...(cloudRead ? { cloudRead } : {}),
+            },
+          ),
+        };
+      case 'sessions.external.candidate.delete':
+        return {
+          ok: true,
+          result: await (await import('@/session/actions/externalSessions')).executeExternalSessionCandidateDeleteAction(
+            input,
+            executionContext?.signal
+              ? { signal: executionContext.signal }
+              : undefined,
+          ),
+        };
+      case 'sessions.external.link.ensure':
+        return {
+          ok: true,
+          result: await (await import('@/session/actions/externalSessions')).executeExternalSessionLinkEnsureAction(
+            input,
+            { ...(executionContext?.signal ? { signal: executionContext.signal } : {}), ...(cloudRead ? { cloudRead } : {}) },
+          ),
+        };
+      case 'sessions.external.status.get':
+        return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionStatusGetAction(input, context) };
+      case 'sessions.external.transcript.page':
+        return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionTranscriptPageAction(input, cloudRead ? { ...context, cloudRead } : context) };
+      case 'sessions.external.transcript.readAfter':
+        return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionTranscriptReadAfterAction(input, cloudRead ? { ...context, cloudRead } : context) };
+      case 'sessions.external.takeover':
+        return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionTakeoverAction(input, context) };
+      case 'sessions.external.takeover.start':
+        return {
+          ok: true,
+          result: await takeoverStart.start(
+            input,
+            executionContext?.signal || accountAdmission
+              ? { ...(accountAdmission ?? {}), ...(executionContext?.signal ? { signal: executionContext.signal } : {}) }
+              : undefined,
+          ),
+        };
+      case 'sessions.external.materialize.start':
+        return materializeStart
+          ? {
             ok: true,
-            result: await (await import('@/session/actions/externalSessions')).executeExternalSessionCandidatesListAction(
-              input,
-              {
-                ...(executionContext?.signal ? { signal: executionContext.signal } : {}),
-                ...(executionContext?.deadlineAtMs === undefined ? {} : { deadlineAtMs: executionContext.deadlineAtMs }),
-                ...(executionContext?.requestStartedAtMs === undefined ? {} : { requestStartedAtMs: executionContext.requestStartedAtMs }),
-              },
-            ),
-          };
-        case 'sessions.external.candidate.delete':
-          return {
-            ok: true,
-            result: await (await import('@/session/actions/externalSessions')).executeExternalSessionCandidateDeleteAction(
-              input,
-              executionContext?.signal
-                ? { signal: executionContext.signal }
-                : undefined,
-            ),
-          };
-        case 'sessions.external.link.ensure':
-          return {
-            ok: true,
-            result: await (await import('@/session/actions/externalSessions')).executeExternalSessionLinkEnsureAction(
-              input,
-              executionContext?.signal
-                ? { signal: executionContext.signal }
-                : undefined,
-            ),
-          };
-        case 'sessions.external.status.get':
-          return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionStatusGetAction(input, context) };
-        case 'sessions.external.transcript.page':
-          return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionTranscriptPageAction(input, context) };
-        case 'sessions.external.transcript.readAfter':
-          return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionTranscriptReadAfterAction(input, context) };
-        case 'sessions.external.takeover':
-          return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionTakeoverAction(input, context) };
-        case 'sessions.external.takeover.start':
-          return {
-            ok: true,
-            result: await takeoverStart.start(
+            result: await materializeStart.start(
               input,
               executionContext?.signal || accountAdmission
-                ? { ...(accountAdmission ?? {}), ...(executionContext?.signal ? { signal: executionContext.signal } : {}) }
+                ? { ...(accountAdmission ? { accountAdmission } : {}), ...(executionContext?.signal ? { signal: executionContext.signal } : {}) }
                 : undefined,
             ),
-          };
-        case 'sessions.external.materialize.start':
-          return materializeStart
-            ? {
-              ok: true,
-              result: await materializeStart.start(
-                input,
-                executionContext?.signal || accountAdmission
-                  ? { ...(accountAdmission ? { accountAdmission } : {}), ...(executionContext?.signal ? { signal: executionContext.signal } : {}) }
-                  : undefined,
-              ),
-            }
-            : unsupportedExternalSessionAction(actionId);
-        case 'sessions.external.operation.status.get':
-          return materialize
-            ? { ok: true, result: await materialize.status(input) }
-            : unsupportedExternalSessionAction(actionId);
-        case 'sessions.external.operation.cancel':
-          return await executeExternalSessionOperationContinuation({
-            actionId,
-            raw: input,
-            record: await readTakeoverOperation(input, accountAdmission) || null,
-            accountAdmission,
-            materialize,
-            takeoverPhaseRunner,
-            externalLinkedTakeoverPhaseRunner,
-            takeoverAdmission,
-          });
-        case 'sessions.external.operation.resume':
-          return await executeExternalSessionOperationContinuation({
-            actionId,
-            raw: input,
-            record: await readTakeoverOperation(input, accountAdmission) || null,
-            accountAdmission,
-            materialize,
-            takeoverPhaseRunner,
-            externalLinkedTakeoverPhaseRunner,
-            takeoverAdmission,
-          });
-        case 'sessions.external.operation.retry':
-          return await executeExternalSessionOperationContinuation({
-            actionId,
-            raw: input,
-            record: await readTakeoverOperation(input, accountAdmission) || null,
-            accountAdmission,
-            materialize,
-            takeoverPhaseRunner,
-            externalLinkedTakeoverPhaseRunner,
-            takeoverAdmission,
-          });
-        case 'sessions.external.operation.discard':
-          return materialize
-            ? { ok: true, result: await materialize.discard(input, accountAdmission ? { accountAdmission } : undefined) }
-            : unsupportedExternalSessionAction(actionId);
-        case 'plugins.sessionHooks.status.get':
-        case 'plugins.sessionHooks.install':
-        case 'plugins.sessionHooks.disable':
-        case 'plugins.sessionHooks.enable':
-        case 'plugins.sessionHooks.uninstall':
-          return sessionHooks
-            ? await sessionHooks.execute(
-              actionId as PluginSessionHookManagementActionId,
-              input,
-            )
-            : unsupportedExternalSessionAction(actionId);
-        default:
-          return unsupportedExternalSessionAction(actionId);
+          }
+          : unsupportedExternalSessionAction(actionId);
+      case 'sessions.external.operation.status.get':
+        return materialize
+          ? { ok: true, result: await materialize.status(input) }
+          : unsupportedExternalSessionAction(actionId);
+      case 'sessions.external.operation.cancel':
+        return await executeExternalSessionOperationContinuation({
+          actionId,
+          raw: input,
+          record: await readTakeoverOperation(input, accountAdmission) || null,
+          accountAdmission,
+          materialize,
+          takeoverPhaseRunner,
+          externalLinkedTakeoverPhaseRunner,
+          takeoverAdmission,
+        });
+      case 'sessions.external.operation.resume':
+        return await executeExternalSessionOperationContinuation({
+          actionId,
+          raw: input,
+          record: await readTakeoverOperation(input, accountAdmission) || null,
+          accountAdmission,
+          materialize,
+          takeoverPhaseRunner,
+          externalLinkedTakeoverPhaseRunner,
+          takeoverAdmission,
+        });
+      case 'sessions.external.operation.retry':
+        return await executeExternalSessionOperationContinuation({
+          actionId,
+          raw: input,
+          record: await readTakeoverOperation(input, accountAdmission) || null,
+          accountAdmission,
+          materialize,
+          takeoverPhaseRunner,
+          externalLinkedTakeoverPhaseRunner,
+          takeoverAdmission,
+        });
+      case 'sessions.external.operation.discard':
+        return materialize
+          ? { ok: true, result: await materialize.discard(input, accountAdmission ? { accountAdmission } : undefined) }
+          : unsupportedExternalSessionAction(actionId);
+      case 'plugins.sessionHooks.status.get':
+      case 'plugins.sessionHooks.install':
+      case 'plugins.sessionHooks.disable':
+      case 'plugins.sessionHooks.enable':
+      case 'plugins.sessionHooks.uninstall':
+        return sessionHooks
+          ? await sessionHooks.execute(
+            actionId as PluginSessionHookManagementActionId,
+            input,
+          )
+          : unsupportedExternalSessionAction(actionId);
+      default:
+        return unsupportedExternalSessionAction(actionId);
+    }
+  }
+  return {
+    execute: async (actionId, input, executionContext) => {
+      const admitted = await captureExternalSessionOperationExecutionContext(actionId, executionContext);
+      const usesCloud = projectExternalSessionCloudActionScopeV1(actionId, input) === true;
+      const cloudRead = usesCloud ? openExternalSessionCloudReadScope({
+        authorization: admitted?.externalActionExecutionAuthorization,
+        signal: admitted?.signal ?? new AbortController().signal,
+      }) : null;
+      if (usesCloud && !cloudRead) return {
+        ok: false, errorCode: 'plugin_connected_account_binding_out_of_scope',
+        error: 'plugin_connected_account_binding_out_of_scope', effectAttempted: false,
+      };
+      if (!cloudRead) return await dispatchExternalSessionAction(actionId, input, admitted);
+      try {
+        return await runWithServerHttpBaseUrl(cloudRead.serverHttpBaseUrl,
+          () => dispatchExternalSessionAction(actionId, input, admitted, cloudRead));
+      } finally {
+        await cloudRead.dispose();
       }
     },
   };

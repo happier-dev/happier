@@ -1,3 +1,4 @@
+import { createExternalSessionConnectedAccountHttpRead } from '@/session/external/externalSessionConnectedAccountHttpRead';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { randomUUID } from 'node:crypto';
 
@@ -183,6 +184,12 @@ export type OccurrenceBoundExternalSessionObservation = Readonly<{
     ): ReturnType<AgentExternalSessionObservationContribution['reconcileResource']>;
 }>;
 
+type ExternalSessionHttpPurpose = Readonly<{
+    owner: NonNullable<Parameters<CreateAgentInvocationServices>[0]['selectedHttpPurposeOwner']>;
+    purpose: string;
+    materialization: Parameters<typeof createExternalSessionConnectedAccountHttpRead>[0]['materialization'];
+}>;
+
 type AgentRuntimeRegistrationLeaseBase = Readonly<{
     pluginId: string;
     pluginVersion: string;
@@ -199,6 +206,7 @@ type AgentRuntimeRegistrationLeaseBase = Readonly<{
     sourceCustody: PluginSourceCustodyV1;
     startupInstructionsVersions?: readonly [1];
     externalSessions?: BoundedAgentExternalSessionsContribution;
+    bindExternalSessionsHttpPurpose?(purpose: ExternalSessionHttpPurpose): BoundedAgentExternalSessionsContribution;
     /**
      * Host-synthesized Agent session-lifecycle controls for a resume-only ACP
      * source. Deliberately outside `externalSessions`: the public External
@@ -1303,6 +1311,7 @@ function createLease(params: Readonly<{
         cwd = process.cwd(),
         auxiliaryNativeOperation?: Parameters<CreateAgentInvocationServices>[0]['auxiliaryNativeOperation'],
         approvalContext?: ActionExecutorContext,
+        selectedHttpPurposeOwner?: Parameters<CreateAgentInvocationServices>[0]['selectedHttpPurposeOwner'],
     ) => (
         await params.createAgentInvocationServices?.({
             pluginId: params.pluginId,
@@ -1313,6 +1322,7 @@ function createLease(params: Readonly<{
             cwd,
             environment: resolveCachedNativeAgentLaunchEnvironmentValues(sessionProcessEnvironment()),
             ...(auxiliaryNativeOperation ? { auxiliaryNativeOperation } : {}),
+            ...(selectedHttpPurposeOwner ? { selectedHttpPurposeOwner } : {}),
             ...(approvalContext ? { approvalContext } : {}),
             providerBindingActive:
                 params.registration.providerBinding !== undefined,
@@ -1388,13 +1398,11 @@ function createLease(params: Readonly<{
             : null;
     const managedEndpointRead = contributionOwnedManagedEndpointRead?.demand
         ?? params.managedEndpointRead;
-    const externalSessions = params.boundedExternalSessions
-        ?? (params.registration.externalSessions
-            ? createBoundedAgentExternalSessionsContribution({
-                contribution: composeAcpExternalHistorySource(params.registration.externalSessions, {
-                    pluginId: params.pluginId,
-                    agentId: params.agentId,
-                }),
+    const externalSessionContribution = params.registration.externalSessions
+        && composeAcpExternalHistorySource(params.registration.externalSessions, { pluginId: params.pluginId, agentId: params.agentId });
+    const bindExternalSessions = externalSessionContribution
+        ? (selectedHttpPurpose?: ExternalSessionHttpPurpose) => createBoundedAgentExternalSessionsContribution({
+                contribution: externalSessionContribution,
                 identity: {
                     pluginId: params.pluginId,
                     agentId: params.agentId,
@@ -1408,19 +1416,26 @@ function createLease(params: Readonly<{
                 },
                 isCurrent: params.isOccurrenceCurrent,
                 retirementSignal: params.retirementSignal,
-                createInvocationExec: async (signal, retainCleanup) => (
-                    (await createInvocationServices(signal, process.cwd(), { retainCleanup })).exec
-                ),
-                ...(params.readAgentAccountSettings && {
+                createInvocationExec: selectedHttpPurpose
+                    ? async () => createUnavailablePluginServices().exec
+                    : async (signal, retainCleanup) =>
+                        (await createInvocationServices(signal, process.cwd(), { retainCleanup })).exec,
+                ...(!selectedHttpPurpose && params.readAgentAccountSettings && {
                     readAccountSettings: signal => params.readAgentAccountSettings!({
                         pluginId: params.pluginId, localAgentId: params.localAgentId, signal,
                     }),
                 }),
-                ...(managedEndpointRead
-                    ? { managedEndpointRead }
-                    : {}),
+                ...(selectedHttpPurpose ? {
+                    managedEndpointRead: async ({ signal }) => createExternalSessionConnectedAccountHttpRead({
+                        http: (await createInvocationServices(signal, process.cwd(), undefined, undefined, selectedHttpPurpose.owner)).http,
+                        purpose: selectedHttpPurpose.purpose,
+                        materialization: selectedHttpPurpose.materialization,
+                        signal,
+                    }),
+                } : managedEndpointRead ? { managedEndpointRead } : {}),
             })
-            : undefined);
+        : undefined;
+    const externalSessions = params.boundedExternalSessions ?? bindExternalSessions?.();
     /**
      * Observation is passive: it runs from persisted policy, with no user
      * asking for anything. Supervising the contribution's *spawn* declaration
@@ -1567,6 +1582,9 @@ function createLease(params: Readonly<{
             : {}),
         ...(externalSessions
             ? { externalSessions }
+            : {}),
+        ...(bindExternalSessions && !params.boundedExternalSessions
+            ? { bindExternalSessionsHttpPurpose: bindExternalSessions }
             : {}),
         ...(externalSessionCandidateLifecycle
             ? { externalSessionCandidateLifecycle }

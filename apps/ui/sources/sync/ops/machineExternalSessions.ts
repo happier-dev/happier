@@ -1,3 +1,7 @@
+import { EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { projectExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { createFrontDoorActionExecute } from './actions/frontDoorRuntimeActionExecutor';
+import { requireActionSuccess } from './actions/actionResult';
 import {
     ExternalSessionOperationActionResponseV1Schema,
     ExternalSessionOperationCancelInputV1Schema,
@@ -459,7 +463,55 @@ export async function machineExternalSessionStatusGet(
     });
 }
 
+type MachineExternalSessionTranscriptOpts = MachineExternalSessionsOpts & Readonly<{ linkedSessionId?: string }>;
+
+const executeExternalSessionTranscriptAction = createFrontDoorActionExecute();
+
+async function runCloudExternalSessionTranscriptAction(
+    actionId: typeof EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID | typeof EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID,
+    input: ExternalSessionTranscriptPageRequest | ExternalSessionTranscriptReadAfterRequest,
+    opts: MachineExternalSessionTranscriptOpts | undefined,
+): Promise<unknown> {
+    const result = await executeExternalSessionTranscriptAction(actionId, input, {
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        ...(opts?.serverId ? { serverId: opts.serverId } : {}),
+        ...(opts?.accountId ? { expectedAccountId: opts.accountId } : {}),
+        ...(opts?.signal ? { signal: opts.signal } : {}),
+        defaultSessionMachineId: input.machineId,
+        ...(opts?.linkedSessionId ? { defaultSessionId: opts.linkedSessionId } : {}),
+        externalActionTarget: actionId === EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID && opts?.linkedSessionId
+            ? { kind: 'session', sessionId: opts.linkedSessionId }
+            : { kind: 'machine', machineId: input.machineId },
+    });
+    requireActionSuccess(result, actionId);
+    return result.result;
+}
+
 export async function machineExternalSessionTranscriptPage(
+    input: ExternalSessionTranscriptPageRequest,
+    opts?: MachineExternalSessionTranscriptOpts,
+): Promise<ExternalSessionTranscriptPageResponse> {
+    if (!projectExternalSessionCloudActionScopeV1(EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, input)) {
+        return callExternalSessionTranscriptPageRpc(input, opts);
+    }
+    return ExternalSessionTranscriptPageResponseSchema.parse(await runCloudExternalSessionTranscriptAction(
+        EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, input, opts,
+    ));
+}
+
+export async function machineExternalSessionTranscriptReadAfter(
+    input: ExternalSessionTranscriptReadAfterRequest,
+    opts?: MachineExternalSessionTranscriptOpts,
+): Promise<ExternalSessionTranscriptReadAfterResponse> {
+    if (!projectExternalSessionCloudActionScopeV1(EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, input)) {
+        return callExternalSessionTranscriptReadAfterRpc(input, opts);
+    }
+    return ExternalSessionTranscriptReadAfterResponseSchema.parse(await runCloudExternalSessionTranscriptAction(
+        EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, input, opts,
+    ));
+}
+
+export async function callExternalSessionTranscriptPageRpc(
     input: ExternalSessionTranscriptPageRequest,
     opts?: MachineExternalSessionsOpts,
 ): Promise<ExternalSessionTranscriptPageResponse> {
@@ -482,7 +534,7 @@ export async function machineExternalSessionTranscriptPage(
     });
 }
 
-export async function machineExternalSessionTranscriptReadAfter(
+export async function callExternalSessionTranscriptReadAfterRpc(
     input: ExternalSessionTranscriptReadAfterRequest,
     opts?: MachineExternalSessionsOpts,
 ): Promise<ExternalSessionTranscriptReadAfterResponse> {

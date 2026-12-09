@@ -23,7 +23,7 @@ import { projectRegistryAppUpdateAdmissionV1 } from '../registries/registryAppUp
 import {
   ExternalActionWorkflowPreparationV1Schema, projectExternalActionWorkflowPreparationTargetV1,
   ExternalActionTargetV1Schema,
-  projectExternalActionPresetPreparationEnvelopeAdmissionV1,
+  projectExternalActionPresetPreparationEnvelopeAdmissionV1, projectExternalSessionCloudActionScopeV1,
   ExternalActionExecutionResultV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionRequestEnvelopeV2Schema,
   ExternalActionResponseEnvelopeV2Schema, EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES,
   EXTERNAL_ACTION_ENCRYPTED_REQUEST_PLAINTEXT_MAX_BYTES_V2,
@@ -202,11 +202,13 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
   const contributedAction = projectExternalActionContributedActionV1(payload.actionId, payload.input);
   const machineRuntimeDemand = params.projectMachineRuntimeDemand(payload.actionId, payload.input, payload.target);
   const browserSessionId = projectExternalActionBrowserSessionIdV1(payload.actionId, payload.input);
+  const externalSessionCloud = projectExternalSessionCloudActionScopeV1(payload.actionId, payload.input);
   // Opt-in keeps every other envelope byte-identical, so receivers that predate this operand still accept it.
   const terminalId = params.terminalSession ? projectExternalActionTerminalSessionEnvelopeIdV1({ actionId: payload.actionId,
     envelope: { v: 1, requestId: payload.requestId, target: payload.target, input: payload.input } }) : undefined;
   const envelope: ExternalActionRequestEnvelopeV2 = { v: 2, requestId: payload.requestId, target: payload.target,
     ...(browserSessionId === undefined ? {} : { browserSessionId }),
+    ...(externalSessionCloud ? { externalSessionCloud } : {}),
     ...(terminalId === undefined ? {} : { terminalId }),
     ...(machineRuntimeDemand ? { machineRuntimeDemand } : {}),
     ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
@@ -290,6 +292,8 @@ export function openExternalActionRequestV2(params: Readonly<{
     phase = 'contributed_action_admission';
     if (!sameStrictJsonValue(projectExternalActionContributedActionV1(decoded.data.actionId, decoded.data.input),
       envelope.contributedAction)) return refused();
+    phase = 'external_session_cloud_binding';
+    if (projectExternalSessionCloudActionScopeV1(decoded.data.actionId, decoded.data.input) !== envelope.externalSessionCloud) return refused();
     phase = 'browser_session_admission';
     if (projectExternalActionBrowserSessionIdV1(decoded.data.actionId, decoded.data.input) !== envelope.browserSessionId) return refused();
     phase = 'terminal_session_admission';

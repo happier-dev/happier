@@ -1,5 +1,6 @@
 import {
   compareExternalSessionCandidatePrecedence,
+  createExternalSessionCandidateMetadataMatcher,
   type AgentExternalSessionCandidate,
   type AgentExternalSessionsManagedEndpointRead,
 } from '@happier-dev/plugin-sdk/sessions/external';
@@ -410,7 +411,7 @@ async function listOpenCodeSessionCandidatesFromSourceCursor(params: Readonly<{
   serverBaseUrl: string | null;
   serverSearch?: string;
   fullSearch: boolean;
-  normalizedSearchTerm: string;
+  matchesMetadata: ReturnType<typeof createExternalSessionCandidateMetadataMatcher>;
   cursor: OpenCodeCandidateSourceTokenCursor | null;
   signal?: AbortSignal;
 }>): Promise<Readonly<{
@@ -435,10 +436,7 @@ async function listOpenCodeSessionCandidatesFromSourceCursor(params: Readonly<{
   }
 
   const selected = params.fullSearch
-    ? sourceCandidates.filter((candidate) => (
-      candidate.remoteSessionId.toLowerCase().includes(params.normalizedSearchTerm)
-      || candidate.title?.toLowerCase().includes(params.normalizedSearchTerm)
-    ))
+    ? sourceCandidates.filter(candidate => params.matchesMetadata(candidate.remoteSessionId, candidate.title))
     : sourceCandidates;
   const scanned = (params.cursor?.scanned ?? 0) + sourceCandidates.length;
   const exhausted = page.items.length < params.limit || page.nextCursor === null;
@@ -532,7 +530,7 @@ export async function listOpenCodeSessionCandidates(params: Readonly<{
       : null;
     const serverSearch = searchTerm && searchMode === 'fast' ? searchTerm : undefined;
     const fullSearch = searchTerm.length > 0 && searchMode === 'full';
-    const normalizedSearchTerm = searchTerm.toLowerCase();
+    const matchesMetadata = createExternalSessionCandidateMetadataMatcher(searchTerm);
     if (params.dialect === 'v2') {
       return await listOpenCodeSessionCandidatesFromSourceCursor({
         client,
@@ -541,7 +539,7 @@ export async function listOpenCodeSessionCandidates(params: Readonly<{
         serverBaseUrl,
         ...(serverSearch ? { serverSearch } : {}),
         fullSearch,
-        normalizedSearchTerm,
+        matchesMetadata,
         cursor: initialCursor?.v === 2 ? initialCursor : null,
         ...(params.signal ? { signal: params.signal } : {}),
       });
@@ -600,11 +598,7 @@ export async function listOpenCodeSessionCandidates(params: Readonly<{
       const candidate = remaining[processedCount];
       if (!candidate) break;
       scanned += 1;
-      if (
-        !fullSearch
-        || candidate.remoteSessionId.toLowerCase().includes(normalizedSearchTerm)
-        || candidate.title?.toLowerCase().includes(normalizedSearchTerm)
-      ) {
+      if (!fullSearch || matchesMetadata(candidate.remoteSessionId, candidate.title)) {
         selected.push(candidate);
       }
       if (fullSearch && selected.length === limit) {

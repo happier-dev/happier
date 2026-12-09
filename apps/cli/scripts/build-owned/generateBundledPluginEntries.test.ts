@@ -1,3 +1,4 @@
+import { PluginBackendExternalSessionSourceInstanceV1Schema } from '@happier-dev/protocol/plugins/manifest';
 import { renderBundledDeclarationAsset } from '../../src/plugins/projection/registry/builtIn/declarationAssets.ts';
 import { readIndexedBundledDeclarationManifest } from '../../src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
@@ -2027,6 +2028,25 @@ writeFileSync(join(output, 'index.d.ts'), 'export declare const fresh: number;\\
 });
 
 describe('readExternalSessionSourceDeclaration', () => {
+  it('preserves the declared Connected Account authentication purpose in the source projection', () => {
+    const accountSource = {
+      kind: 'qualifiedConnectedAccounts',
+      service: { pluginId: 'happier.test.cloud', localId: 'cloud-account' },
+      field: 'accountId',
+      authenticationModeId: 'api-key',
+      purpose: 'cloud-external-history',
+      materialization: { kind: 'httpHeaders', origin: 'https://example.test', headerNames: ['authorization'] },
+      constants: {},
+    };
+    const declaration = readExternalSessionSourceDeclaration({
+      sourceKind: 'cloud',
+      schema: { fields: [{ kind: 'literal', name: 'kind', value: 'cloud' }, { kind: 'string', name: 'accountId', min: 1 }] },
+      key: { segments: [{ kind: 'literal', value: 'cloud' }, { kind: 'field', field: 'accountId' }] },
+      instances: [accountSource],
+    }, 'cloud', 'external-plugin', PluginBackendExternalSessionSourceInstanceV1Schema);
+    expect(declaration.instances).toEqual([accountSource]);
+  });
+
   it('projects every public external-session source-instance kind without narrowing', () => {
     const declaration = readExternalSessionSourceDeclaration({
       sourceKind: 'externalPluginSource',
@@ -2067,7 +2087,7 @@ describe('readExternalSessionSourceDeclaration', () => {
           constants: { location: 'configured' },
         },
       ],
-    }, 'externalPluginSource', 'external-plugin');
+    }, 'externalPluginSource', 'external-plugin', PluginBackendExternalSessionSourceInstanceV1Schema);
 
     expect(declaration).toMatchObject({
       agentId: 'external-plugin',
@@ -2151,7 +2171,7 @@ describe('readExternalSessionSourceDeclaration', () => {
           constants: {},
         },
       ],
-    }, 'externalPluginServer', 'external-plugin');
+    }, 'externalPluginServer', 'external-plugin', PluginBackendExternalSessionSourceInstanceV1Schema);
 
     expect(declaration.instances).toEqual([
       { kind: 'default', constants: {} },

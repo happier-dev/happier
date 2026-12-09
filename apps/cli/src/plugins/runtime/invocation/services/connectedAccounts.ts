@@ -169,6 +169,7 @@ export type StablePluginConnectedAccountsHost = Readonly<{
         scopes: readonly PluginConnectedAccountBindingScope[],
         options?: Readonly<{
             exactPurposeBindingSubjectId?: string;
+            materializationOwner?: Pick<StablePluginConnectedAccountsOwner, 'materialize'>;
         }>,
     ): ConnectedAccountsService;
     /** Synchronously disposes every watch owned by this executable registry occurrenceId. */
@@ -813,6 +814,7 @@ export function createStablePluginConnectedAccountsHost(
                     }
                 },
                 async materialize(purpose, request, options = {}) {
+                    const materializationOwner = bindOptions?.materializationOwner ?? owner;
                     assertCurrent(seed);
                     const requestSnapshot = snapshotMaterializationRequest(request);
                     assertCurrent(seed);
@@ -827,7 +829,7 @@ export function createStablePluginConnectedAccountsHost(
                     let publicValues: readonly string[] = [];
                     assertCurrent(seed);
                     try {
-                        const result = await runTracedExternalActionInnerStage('contributed.connected_account.materialize', () => owner.materialize({
+                        const result = await runTracedExternalActionInnerStage('contributed.connected_account.materialize', () => materializationOwner.materialize({
                             ...authorizedPurpose(seed, scope),
                             ...(recordCurrentCredentialUse
                                 ? { recordOperationCredentialUse: recordCurrentCredentialUse }
