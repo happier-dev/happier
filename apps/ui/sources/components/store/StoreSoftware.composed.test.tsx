@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterAll, afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import sodium from 'libsodium-wrappers';
+import axios from 'axios';
 import { DaemonContributionRegistryProjectionDescribeRequestSchema, DaemonContributionRegistryProjectionDescribeResponseSchema,
     PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { PluginProjectedMachineRecipeEntryV1Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -20,7 +21,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { act, changeTextTestInstance, createMachineFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, changeTextTestInstance, createMachineFixture, createPlainSessionByIdResponseFixture, createSessionFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { observeMachinePresenceForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -531,6 +532,14 @@ it.each([
     await flushHookEffects();
     expect(modes()).toEqual(beforeReview);
     await screen.pressByTestIdAsync('project-deployments.draft.hostSetup.prepare');
+    if (Object.keys(daemonConfig).length === 0) {
+        // An empty merge keeps the current file (af594ecc95a): the effects review settles the host ready, so none is offered.
+        await waitForHomeGovernance(() => expect(modes()).toEqual([undefined, 'effects']));
+        await flushHookEffects();
+        expect(screen.findAllByType(MachineSetupPlanReview)).toHaveLength(0);
+        expect(homes.requests.some(request => request.path === '/v1/actions/machines.setup.apply')).toBe(false);
+        return;
+    }
     await waitForHomeGovernance(() => expect(screen.findAllByType(MachineSetupPlanReview)[0]?.props.prepared).toMatchObject({
         ok: true, input: { targets: [{ sources: [{ kind: 'direct', setup: {
             items: [{ selection: { ref: dockerRef, inputs: { daemonConfig } } }],
@@ -576,6 +585,22 @@ it('prepares one full-target review then submits one public Apply without execut
         const exact = /^\/v1\/machines\/([^/]+)$/.exec(path);
         return exact ? Response.json({ machine: readMachine(decodeURIComponent(exact[1]!)) }) : homes.request(input, init);
     });
+    // The receiving process reads its Home through its own HTTP client; the same Home boundary answers it.
+    const answerReceiverHttp = async (url: string, init?: RequestInit) => {
+        const response = await homes.request(url, init);
+        return { status: response.status, data: await response.json() };
+    };
+    const receiverHttp = [
+        vi.spyOn(axios, 'get').mockImplementation(async (url, config) => answerReceiverHttp(String(url), { headers: config?.headers as HeadersInit })),
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body) => answerReceiverHttp(String(url), { method: 'POST', body: JSON.stringify(body) })),
+        vi.spyOn(axios, 'request').mockImplementation(async config => answerReceiverHttp(String(config.url), { method: config.method?.toUpperCase(),
+            ...(config.data === undefined ? {} : { body: typeof config.data === 'string' ? config.data : JSON.stringify(config.data) }) })),
+    ];
+    onTestFinished(() => { for (const spy of receiverHttp) spy.mockRestore(); });
+    // The agent's requesting Session exists on its Home, as it does for every agent caller.
+    const agentSession = createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'agent-session', encryptionMode: 'plain' }));
+    homes.answer(homeId, '/v2/sessions/agent-session', { body: agentSession });
+    homes.answer(homeId, '/v2/sessions/lookup-by-tags', { body: { sessions: [agentSession.session] } });
     const source = MachineSetupPlanResultV1Schema.parse({ desiredRevision: 4, sources: [
         { kind: 'direct', setup: { scripts: [{ body: 'echo retained\r\n' }] } },
     ], exclusions: [], support: [] });
@@ -726,10 +751,11 @@ it('prepares one full-target review then submits one public Apply without execut
     expect(homes.artifacts(homeId).list()).toHaveLength(0);
     expect(applied).toHaveLength(1);
     expect(applied[0]).toEqual(applyInput);
-    expect(await receiver.execute('machines.setup.apply', applyInput, { surface: 'agent', authority: 'account_automation',
+    const agentApply = await receiver.execute('machines.setup.apply', applyInput, { surface: 'agent', authority: 'account_automation',
         actionCaller: { kind: 'host' }, serverId: homeId, serverIdentityId: target.machine.serverIdentityId,
         runtimeAccountId: 'alice', actionRequestId: 'agent-software-install', defaultSessionId: 'agent-session',
-        defaultSessionMachineId: target.machine.machineId })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+        defaultSessionMachineId: target.machine.machineId });
+    expect(agentApply, JSON.stringify(agentApply)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
     expect(applied).toHaveLength(1);
     expect(applied[0]).toMatchObject({ targets: [{ machineId: 'machine-0' }, { machineId: 'machine-1' }] });
     expect(homes.requests.filter(request => request.path === '/v1/actions/machines.setup.apply')).toHaveLength(1);

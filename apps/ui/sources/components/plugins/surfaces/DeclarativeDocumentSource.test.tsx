@@ -771,13 +771,15 @@ describe('useDeclarativeDocumentSource', () => {
 
         // The baseline remains the declarative LKG while L1's admitted-digest
         // re-sync is pending. This adapter must preserve every Resource fact,
-        // not locally clear the document into a spinner/loading state.
+        // not locally clear the document into a spinner/loading state. A queued
+        // convergence read retains the fresh baseline and its requested pending
+        // kind (22426fb27aa); an explicit refresh (above) is what flips stale.
         expect(readResource).toHaveBeenCalledTimes(2);
         expect(tree.root.findByType('output').props.value).toBe('Live dashboard');
         expect(tree.root.findByType('output').props).toMatchObject({
-            documentPresentation: 'refreshingLkg',
-            freshness: 'stale',
-            pending: 'refresh',
+            documentPresentation: 'fresh',
+            freshness: 'fresh',
+            pending: 'initial',
             subscription: 'live',
             resourceError: undefined,
         });

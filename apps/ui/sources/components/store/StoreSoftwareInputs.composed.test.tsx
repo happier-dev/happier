@@ -1,15 +1,13 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
-import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
 
 installSettingsViewCommonModuleMocks();
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
-const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } =
-    await import('@/sync/domains/scope/serverCredentialAccountScope');
 const { SoftwareInputFields } = await import('./StoreSoftwareInputs');
 const { Modal } = await import('@/modal');
 const { SavedSecretPickerModal } = await import('@/components/ui/forms/valueRefs/SavedSecretPickerModal');
@@ -23,16 +21,14 @@ it('opens recipe Saved Secrets in the captured Home while another Home is active
     const otherServerId = await harness.addHome({ name: 'Other Home', serverUrl: 'https://other-secrets.example.test',
         accountId: 'other-owner', serverIdentityId: 'other-home', currentAccount: true });
     storage.setState({ profileScope: { serverId: otherServerId, accountId: 'other-owner' } });
-    const resolved = await resolveServerCredentialAccountScope(serverId);
-    if (resolved.kind !== 'bound') throw new Error(`Recipe Home is ${resolved.kind}`);
-    const accountLifetime = captureServerCredentialAccountScopeLifetime(resolved);
     const screen = await renderScreen(<SoftwareInputFields fields={[{ path: 'key', title: 'Key', widget: 'select',
         inputType: { hostType: 'savedSecretReference' }, required: true, visible: true, disabled: false }]}
-        draft={{}} onPatch={vi.fn()} testID="recipe-inputs" pickerContext={{ serverId, accountLifetime }} />);
+        draft={{}} onPatch={vi.fn()} testID="recipe-inputs" pickerContext={{ serverId }} />);
     const trigger = screen.findAllByType('Pressable').find(node => String(node.props.accessibilityLabel ?? '').startsWith('Key:'));
     expect(trigger).toBeDefined();
     await act(async () => { void trigger!.props.onPress(); });
-    await flushHookEffects({ cycles: 2 });
+    // The host opens the picker through a lazy import after resolving the Home's own routed Account scope.
+    await vi.waitFor(() => expect(vi.mocked(Modal.show).mock.calls.some(([value]) => value.component === SavedSecretPickerModal)).toBe(true));
     const request = vi.mocked(Modal.show).mock.calls.find(([value]) => value.component === SavedSecretPickerModal)?.[0];
     expect(request?.props).toMatchObject({ scope: { serverId, accountId: 'recipe-owner' } });
     await screen.unmount();
