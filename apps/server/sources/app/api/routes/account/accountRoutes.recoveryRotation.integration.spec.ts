@@ -223,6 +223,16 @@ describe('Account recovery key rotation', () => {
                 authority: 'account_automation', restrictedMachine: scope, extras: { restrictedMachine: scope } });
             expect(verified?.extras).not.toHaveProperty('terminalPairingClaimConsumedV1');
             expect((await claim()).statusCode).toBe(410);
+            const readAsInstallation = (url: string) => app.inject({
+                method: 'GET', url, headers: { authorization: `Bearer ${wire.token}` },
+            });
+            const machinePath = `/v1/machines/${machineId}`;
+            const installationKeyPath = `${machinePath}/installation-data-key`;
+            for (const url of [machinePath, installationKeyPath]) {
+                const pending = await readAsInstallation(url);
+                expect.soft(pending.statusCode, `before registration: ${url}`).toBe(403);
+                expect.soft(pending.json()).toEqual({ error: 'present_user_required' });
+            }
             const forbidden = await app.inject({ method: 'GET', url: '/v1/account/encryption',
                 headers: { authorization: `Bearer ${wire.token}` } });
             expect(forbidden.statusCode).toBe(403);
@@ -261,10 +271,39 @@ describe('Account recovery key rotation', () => {
             const machine = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
             expect(machine).toMatchObject({ accountId: f.accountId, accessClass: 'restricted', installationId,
                 signInId: verified?.signIn?.id, dataEncryptionKey: accountEnvelope, installationDataEncryptionKey: machineEnvelope });
-            const key = await openMachineInstallationDataKeyEnvelopeV1({ envelope: machine.installationDataEncryptionKey!,
-                recipient: { ...scope, accountId: f.accountId }, scope: { purpose: 'machine' }, installationXWing: xwing });
-            expect(key).toEqual(new Uint8Array(machineKey));
             expect((await auth.verifyTokenForRoute(wire.token))?.signIn?.machineId).toBe(machineId);
+
+            const ownDetail = await readAsInstallation(machinePath);
+            expect.soft(ownDetail.statusCode, ownDetail.body).toBe(200);
+            expect.soft(ownDetail.json()).toMatchObject({ machine: { id: machineId, metadata: 'encrypted-metadata' } });
+            const ownKey = await readAsInstallation(installationKeyPath);
+            expect.soft(ownKey.statusCode, ownKey.body).toBe(200);
+            expect.soft(ownKey.json()).toEqual({ installationDataEncryptionKey: encodeBase64(machineEnvelope) });
+            if (ownKey.statusCode === 200) {
+                const { installationDataEncryptionKey } = ownKey.json<{ installationDataEncryptionKey: string }>();
+                const key = await openMachineInstallationDataKeyEnvelopeV1({ envelope: decodeBase64(installationDataEncryptionKey),
+                    recipient: { ...scope, accountId: f.accountId }, scope: { purpose: 'machine' }, installationXWing: xwing });
+                expect(key).toEqual(new Uint8Array(machineKey));
+            }
+
+            const foreignAccount = await db.account.create({ data: { encryptionMode: 'e2ee' } });
+            const [sibling, foreignMachine] = await Promise.all([f.accountId, foreignAccount.id].map(accountId =>
+                db.machine.create({ data: { id: randomUUID(), accountId, metadata: 'encrypted-metadata' } })));
+            for (const otherMachine of [sibling, foreignMachine]) {
+                const otherPath = `/v1/machines/${otherMachine!.id}`;
+                for (const url of [otherPath, `${otherPath}/installation-data-key`]) {
+                    const denied = await readAsInstallation(url);
+                    expect(denied.statusCode, url).toBe(403);
+                    expect(denied.json()).toEqual({ error: 'present_user_required' });
+                }
+            }
+            const accountListPath = '/v1/machines';
+            const accountList = await app.inject({ method: 'GET', url: accountListPath, headers });
+            expect(accountList.statusCode, accountList.body).toBe(200);
+            expect(accountList.json()).toContainEqual(expect.objectContaining({ id: sibling!.id }));
+            const refusedList = await readAsInstallation(accountListPath);
+            expect(refusedList.statusCode).toBe(403);
+            expect(refusedList.json()).toEqual({ error: 'present_user_required' });
             xwing.secretKey.fill(0);
             machineKey.fill(0);
         }, { authentication: 'real' });

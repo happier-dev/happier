@@ -211,6 +211,7 @@ type AuthenticatedRouteRequest = Readonly<{
     headers?: Readonly<Record<string, unknown>>;
     authTokenKind?: unknown;
     authTokenLegacy?: unknown;
+    authMachineId?: string | null;
     authRestrictedMachine?: VerifiedAuthToken["restrictedMachine"];
     userId?: unknown;
     sessionRuntimePrincipal?: VerifiedEphemeralSessionRunnerPrincipal;
@@ -465,9 +466,16 @@ export function isRestrictedAuthTokenDeniedForRoute(
             return request.routeOptions?.config?.allowCommunityIndexPublisherToken !== true;
         case "restricted_machine": {
             const scope = request.authRestrictedMachine;
+            if (!scope) return true;
+            if (request.method === "GET") {
+                const path = request.routeOptions?.url;
+                // Before registration, the signed scope is present but its sign-in has no Machine binding.
+                return (path !== "/v1/machines/:id" && path !== "/v1/machines/:id/installation-data-key")
+                    || request.authMachineId !== scope.machineId || readRecord(request.params)?.id !== scope.machineId;
+            }
             const body = readRecord(request.body);
             return request.routeOptions?.config?.allowRestrictedMachineRegistration !== true
-                || request.method !== "POST" || !scope || body?.id !== scope.machineId || body.installationId !== scope.installationId;
+                || request.method !== "POST" || body?.id !== scope.machineId || body.installationId !== scope.installationId;
         }
         case "ephemeral_session_runner":
             return !isEphemeralSessionRunnerRequestBound(request);
