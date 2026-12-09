@@ -8,7 +8,7 @@ import { SCM_OPERATION_ERROR_CODES as canonicalScmOperationErrorCodes } from './
 import type { ScmRepositoryCloneOutput } from '@happier-dev/protocol/scm/repositoryClone';
 export type { ScmCredentialFreeRepositorySelectorV1, ScmRepositoryCloneInput, ScmRepositoryCloneOutput } from '@happier-dev/protocol/scm/repositoryClone';
 import { ScmRepositoryProvisioningFailureResponseSchema as canonicalProvisioningFailure } from '@happier-dev/protocol/scm';
-import { SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN as canonicalScmWorktreeRemoveAuthorizationToken } from '@happier-dev/protocol/scm/worktrees';
+import { SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN as canonicalScmWorktreeRemoveAuthorizationToken, type ScmWorktreeIncludeSummary } from '@happier-dev/protocol/scm/worktrees';
 import { ProviderRefreshPolicySchema as canonicalScmRefreshPolicySchema } from '@happier-dev/protocol/scm/freshness';
 import { ScmCapabilitiesSchema as canonicalScmCapabilitiesSchema, ScmWorkingSnapshotSchema as canonicalScmWorkingSnapshotSchema } from '@happier-dev/protocol/scm/workingSnapshot';
 import type { ScmHostingRepositoryAuthSummary, ScmHostingRepositoryPublishResponse, ScmHostingRepositorySummary, ScmWorkingSnapshot } from '@happier-dev/protocol/scm';
@@ -870,14 +870,7 @@ export type ScmWorktreeCreateResponse = {
     branchName: string;
     sourceRootPath?: string;
     repositoryRootPath?: string;
-    worktreeInclude?: {
-        copiedPaths: string[];
-        skippedPaths: string[];
-        refusedPaths: {
-            path: string;
-            reason: 'path_traversal' | 'outside_repo_root' | 'symlink' | 'invalid_path' | 'not_regular_file' | 'not_ignored_in_destination';
-        }[];
-    };
+    worktreeInclude?: ScmWorktreeIncludeSummary;
     error?: string;
     errorCode?: ScmOperationErrorCode;
 } | {
