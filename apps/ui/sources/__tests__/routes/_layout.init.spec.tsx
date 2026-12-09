@@ -307,6 +307,8 @@ describe('app/_layout init resilience', () => {
         browser = await (await import('@/dev/testkit/harness/browserRuntimeHarness')).installBrowserRuntimeForTests({
             url: 'https://root.example.test/',
         });
+        // DOM portals are a renderer SDK boundary; retain their real children in this renderer.
+        (await import('@/dev/testkit/mocks/reactDom')).installReactDomPortalBoundaryForTests();
         retainDomOnNative = false;
         loadAsyncMock.mockReset().mockResolvedValue(undefined);
         fromModuleMock.mockReset();
@@ -964,6 +966,7 @@ describe('app/_layout init resilience', () => {
         bootCredentialsState.authenticated = true;
         shellChromeState.isDesktopHost = true;
         const screen = await renderSettledRootLayout();
+        await vi.waitFor(() => expect(screen.findAllByType(components.SidebarNavigator)).toHaveLength(1));
         const navigator = screen.tree.findByType(components.SidebarNavigator);
         const RootLayout = (await importRootLayout()).default;
         for (const isTablet of [false, true]) {
@@ -997,6 +1000,7 @@ describe('app/_layout init resilience', () => {
         desktopWindowBridgeState.getDesktopWindowChromePolicy.mockResolvedValue({ strategy: 'native-macos-traffic-lights' });
 
         const screen = await renderSettledRootLayout();
+        await vi.waitFor(() => expect(screen.findHostByTestId('desktop-narrow-shell-chrome')).toBeTruthy());
 
         expect(screen.findHostByTestId('desktop-narrow-shell-chrome')).toBeTruthy();
         expect(screen.findAllHostsByTestId('desktop-focus-mode-shell-chrome')).toHaveLength(0);

@@ -84,15 +84,15 @@ function connectServerSocketBoundary(socket: Socket, options: Readonly<{ initial
         if (!socket.connected) {
             socket.connected = true;
             for (const listener of socket.listeners('connect')) listener();
-            const scope = socketInitialScopes.get(socket);
+            const scope = socketBoundary.initialScopes.get(socket);
             const auth = socket.auth;
             if (options.initialCurrentness !== false && typeof auth === 'object' && typeof auth.token === 'string'
                 && auth.clientType === 'user-scoped' && auth.clientPurpose === 'sync') {
                 const token = auth.token;
                 queueMicrotask(() => {
                     if (!socket.connected) return;
-                    const witness = scope && socketInitialCurrentness
-                        ? socketInitialCurrentness(scope, token) ?? null
+                    const witness = scope && socketBoundary.initialCurrentness
+                        ? socketBoundary.initialCurrentness(scope, token) ?? null
                         : null;
                     const update = UpdateContainerSchema.parse({ id: 'connect-currentness', seq: 1, createdAt: 1,
                         body: { t: 'update-account', id: parseToken(token), encryptionCurrentness: witness } });
@@ -105,24 +105,47 @@ function connectServerSocketBoundary(socket: Socket, options: Readonly<{ initial
     });
 }
 
-const socketInitialScopes = new WeakMap<Socket, string>();
-let socketInitialCurrentness: ((serverUrl: string, token: string) => unknown) | undefined;
 /** Socket and HTTP fixtures consume the same Home-owned Account fact. */
 export function setSocketInitialCurrentnessBoundary(read: (serverUrl: string, token: string) => unknown): void {
-    socketInitialCurrentness = read;
+    socketBoundary.initialCurrentness = read;
 }
 
 type SocketResponder = Readonly<{ configure: ConfigureSocketBoundary }>;
 type SocketIoClientFactory = (...args: Parameters<typeof import('socket.io-client').io>) => Socket;
-const socketBoundary = vi.hoisted(() => ({
-    configure: undefined as ConfigureSocketBoundary | undefined,
-    responders: new Map<string, SocketResponder>(),
-    realOrigins: new Set<string>(),
-    /** The suite-wide dormant registration stays real until a suite installs this boundary. */
-    installed: false,
-    /** A fixture that serves every dial from its own stub sockets (session operations). */
-    factory: undefined as SocketIoClientFactory | undefined,
-}));
+type ServerSocketBoundaryState = {
+    ownerFile: string | undefined;
+    configure: ConfigureSocketBoundary | undefined;
+    responders: Map<string, SocketResponder>;
+    realOrigins: Set<string>;
+    installed: boolean;
+    factory: SocketIoClientFactory | undefined;
+    initialScopes: WeakMap<Socket, string>;
+    initialCurrentness: ((serverUrl: string, token: string) => unknown) | undefined;
+};
+// Vitest retains mocked SDK consumers across resetModules. Reconfiguration and
+// those retained factories must read the same boundary, including Account facts.
+const socketBoundary = vi.hoisted(() => {
+    const key = Symbol.for('happier.testkit.serverSocketBoundary');
+    const runtime = globalThis as typeof globalThis & {
+        [key: symbol]: ServerSocketBoundaryState | undefined;
+        __vitest_worker__?: { filepath?: string };
+    };
+    // Vitest starts each file with a fresh mock registry, but resetModules keeps
+    // its mocked SDK consumers. Match that existing runner lifetime here.
+    const ownerFile = runtime.__vitest_worker__?.filepath;
+    const previous = runtime[key];
+    if (previous && previous.ownerFile === ownerFile) return previous;
+    return runtime[key] = {
+        ownerFile,
+        configure: undefined,
+        responders: new Map<string, SocketResponder>(),
+        realOrigins: new Set<string>(),
+        installed: false,
+        factory: undefined,
+        initialScopes: new WeakMap<Socket, string>(),
+        initialCurrentness: undefined,
+    };
+});
 let currentRuntimeFetchBoundary: object | undefined;
 
 /** Keep Account restoration real while a composed test owns an actual loopback Socket.IO server. */
@@ -161,7 +184,7 @@ async function createSocketIoClientModuleBoundary(
         if (socketBoundary.factory) return socketBoundary.factory(...args);
         const socket = actual.io(...args);
         if (!isInstalled()) return socket;
-        if (typeof args[0] === 'string') socketInitialScopes.set(socket, args[0]);
+        if (typeof args[0] === 'string') socketBoundary.initialScopes.set(socket, args[0]);
         if (socketBoundary.realOrigins.size > 0 && typeof args[0] === 'string'
             && socketBoundary.realOrigins.has(new URL(args[0]).origin)) return socket;
         // Capture the physical transport principal before a fixture configures

@@ -140,4 +140,20 @@ describe('Socket transport boundary installation', () => {
             localStorage.restore();
         }
     });
+
+    it('reconfigures a retained SDK consumer after the harness module is reset', async () => {
+        installDisconnectedServerSocketBoundary(socket => { socket.auth = { fixture: 'before-reset' }; });
+        const before = io('https://module-reset.test', { autoConnect: false });
+        expect(before.auth).toEqual({ fixture: 'before-reset' });
+        before.disconnect();
+        vi.resetModules();
+        const reloaded = await import('./serverAccountConnectionHarness');
+        reloaded.installDisconnectedServerSocketBoundary(socket => { socket.auth = { fixture: 'after-reset' }; });
+        const after = io('https://module-reset.test', { autoConnect: false });
+        try {
+            expect(after.auth).toEqual({ fixture: 'after-reset' });
+        } finally {
+            after.disconnect();
+        }
+    });
 });
