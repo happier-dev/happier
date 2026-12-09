@@ -191,6 +191,10 @@ export const english = {
         collection_space_membership: 'Collection space membership',
         plugin_collection_sharing: 'Plugin collection sharing',
         saved_secret_sharing: 'Shared secrets',
+        growth_social_posts: 'Scheduled social posts',
+        reports: 'Board reports',
+        community_index: 'Community Store',
+        hosted_data_views: 'Hosted data views',
     },
 } satisfies { actionFamilies: Record<Exclude<ActionIdFamilyV1, 'friends'>, string> };
 

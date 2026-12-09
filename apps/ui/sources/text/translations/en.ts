@@ -3279,6 +3279,8 @@ const enCommon = {
   path: 'Path',
   fileViewer: 'File Viewer',
   loading: 'Loading…',
+  loadMore: 'Load more',
+  confirm: 'Confirm',
   none: '—',
   notProvided: 'Not provided',
   unavailable: 'Unavailable',
@@ -14025,6 +14027,7 @@ const enLocalServices = {
     reviewOutput: 'Review output',
     integrationUnavailable: ({ integration }: { integration: string }) => `Optional integration ${integration} is unavailable.`,
     address: 'Address',
+    useWithoutGitHubAccount: 'Use without a GitHub account',
     addressOpensHere: 'Opens on this phone through Local services',
   },
   runningPrograms: {

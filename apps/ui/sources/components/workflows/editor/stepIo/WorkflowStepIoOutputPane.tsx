@@ -170,9 +170,9 @@ export function WorkflowStepIoOutputPane(
         : undefined;
   const usageLabel = run.state === 'ready' && run.usage
     ? formatWorkflowUsageLabel(run.usage, {
-        tokens: t('workflows.run.usageTokens'),
-        input: t('workflows.run.usageInput'),
-        output: t('workflows.run.usageOutput'),
+        tokens: t('usage.tokens'),
+        input: t('usage.tokenMix.input'),
+        output: t('usage.tokenMix.output'),
       })
     : null;
   const metricParts: string[] = [];

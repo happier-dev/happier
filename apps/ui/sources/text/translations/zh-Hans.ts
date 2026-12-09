@@ -3629,6 +3629,8 @@ export const zhHans: TranslationStructure = {
     fileViewer: "文件查看器",
     loading: "加载中...",
     retry: "重试",
+    confirm: '确认',
+    loadMore: '加载更多',
     or: "或",
     delete: "删除",
     deleted: "已删除",
@@ -12473,6 +12475,7 @@ export const zhHans: TranslationStructure = {
       integrationUnavailable: ({ integration }: { integration: string }) => `可选集成 ${integration} 当前不可用。`,
       address: '地址',
       addressOpensHere: '通过本地服务在此手机上打开',
+      useWithoutGitHubAccount: '无需 GitHub 账户即可使用',
     },
     runningPrograms: {
       disconnectedLastSeen: ({ count, age }: { count: number; age: string }) =>
@@ -22092,8 +22095,8 @@ settingsSession: {
     browseSourceClaudeDefault: "默认 Claude 配置",
     browseSourceOpenCodeDefault: "默认 OpenCode 服务器",
     browseSourceCursorCli: "Cursor CLI",
-    browseSourceKiroCliV3: "Kiro CLI V3",
-    browseSourceKiroCliV1: "Kiro CLI V1",
+    browseSourceKiroCliV3: "Kiro CLI 版本 3",
+    browseSourceKiroCliV1: "Kiro CLI 版本 1",
     browseSourceCursorApp: "Cursor 应用",
     browseCandidates: "可用会话",
     browseNoMachines: "尚无可用于直连会话的机器。",

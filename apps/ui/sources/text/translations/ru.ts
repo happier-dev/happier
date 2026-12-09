@@ -3683,6 +3683,8 @@ export const ru: TranslationStructure = {
     unavailable: "Недоступно",
     dialog: "Диалог",
     retry: "Повторить",
+    confirm: 'Подтвердить',
+    loadMore: 'Загрузить ещё',
     or: "или",
     delete: "Удалить",
     deleted: "Удалено",
@@ -12695,6 +12697,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       integrationUnavailable: ({ integration }: { integration: string }) => `Необязательная интеграция ${integration} недоступна.`,
       address: 'Адрес',
       addressOpensHere: 'Открывается на этом телефоне через Локальные сервисы',
+      useWithoutGitHubAccount: 'Использовать без аккаунта GitHub',
     },
     runningPrograms: {
       disconnectedLastSeen: ({ count, age }: { count: number; age: string }) =>
@@ -22431,8 +22434,8 @@ settingsSession: {
     browseSourceClaudeDefault: "Стандартная конфигурация Claude",
     browseSourceOpenCodeDefault: "Стандартный сервер OpenCode",
     browseSourceCursorCli: "Cursor CLI",
-    browseSourceKiroCliV3: "Kiro CLI V3",
-    browseSourceKiroCliV1: "Kiro CLI V1",
+    browseSourceKiroCliV3: "Kiro CLI, версия 3",
+    browseSourceKiroCliV1: "Kiro CLI, версия 1",
     browseSourceCursorApp: "Приложение Cursor",
     browseCandidates: "Доступные сессии",
     browseNoMachines: "Для прямых сессий пока нет доступных машин.",

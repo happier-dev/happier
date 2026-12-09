@@ -3817,6 +3817,8 @@ export const ja: TranslationStructure = {
     unavailable: "利用不可",
     dialog: "ダイアログ",
     retry: "再試行",
+    confirm: '確認',
+    loadMore: 'さらに読み込む',
     or: "または",
     delete: "削除",
     deleted: "削除済み",
@@ -13139,6 +13141,7 @@ localTailscale: {
       integrationUnavailable: ({ integration }: { integration: string }) => `オプションの連携 ${integration} は利用できません。`,
       address: 'アドレス',
       addressOpensHere: 'ローカルサービス経由でこのスマートフォンで開きます',
+      useWithoutGitHubAccount: 'GitHub アカウントなしで使う',
     },
     runningPrograms: {
       disconnectedLastSeen: ({ count, age }: { count: number; age: string }) =>
@@ -22386,8 +22389,8 @@ settingsSession: {
     browseSourceClaudeDefault: "デフォルトの Claude 設定",
     browseSourceOpenCodeDefault: "デフォルトの OpenCode サーバー",
     browseSourceCursorCli: "Cursor CLI",
-    browseSourceKiroCliV3: "Kiro CLI V3",
-    browseSourceKiroCliV1: "Kiro CLI V1",
+    browseSourceKiroCliV3: "Kiro CLI（バージョン 3）",
+    browseSourceKiroCliV1: "Kiro CLI（バージョン 1）",
     browseSourceCursorApp: "Cursor アプリ",
     browseCandidates: "利用可能なセッション",
     browseNoMachines: "直接セッションに利用できるマシンはまだありません。",
