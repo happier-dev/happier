@@ -45,7 +45,7 @@ describe('published Machine mode authority', async () => {
       creatorVerifierFactCiphertext: sealRunnerMachineContentKeyVerifierFactV1({
         payload: { v: 1, activationId: payload.activationId, machineId: payload.machineId,
           activationSigningPublicKey: encodeBase64(signer.publicKey, 'base64url') },
-        material: currentOnly ? { type: 'rotated', contentRoot } : { type: 'dataKey', machineKey },
+        material: currentOnly ? { type: 'contentRoot', contentRoot } : { type: 'dataKey', machineKey },
         writeRule: currentOnly ? 'current' : 'predecessor',
         randomBytes,
       }),
