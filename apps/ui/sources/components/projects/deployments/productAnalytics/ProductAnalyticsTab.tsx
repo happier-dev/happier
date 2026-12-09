@@ -4,6 +4,7 @@ import { createCoalescedScheduler, type CoalescedScheduler } from '@happier-dev/
 
 import { useMachineServiceResource, type MachineResourceClientFactory } from '@/components/machines/resources/useMachineServiceResource';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { NativeCacheFileShareResult } from '@/sync/runtime/files/nativeCacheFileSink';
 import type { TelemetryCaptureReads } from '../telemetryCaptureReads';
 import { telemetryCaptureFailure } from '../telemetryCaptureReads';
 import type { ProductBreakdownSegment } from './ProductBreakdownCard';
@@ -32,7 +33,7 @@ import {
   saveProductFunnel,
 } from './productAnalyticsReads';
 
-async function deliverProductExportFile(fileName: string, content: string, mimeType: string): Promise<void> {
+async function deliverProductExportFile(fileName: string, content: string, mimeType: string): Promise<NativeCacheFileShareResult['status']> {
   if (Platform.OS === 'web') {
     if (
       typeof document === 'undefined'
@@ -40,7 +41,7 @@ async function deliverProductExportFile(fileName: string, content: string, mimeT
       || typeof URL === 'undefined'
       || typeof URL.createObjectURL !== 'function'
     ) {
-      return;
+      return 'unavailable';
     }
     const objectUrl = URL.createObjectURL(new Blob([content], { type: mimeType }));
     try {
@@ -57,17 +58,18 @@ async function deliverProductExportFile(fileName: string, content: string, mimeT
       throw error;
     }
     setTimeout(() => URL.revokeObjectURL(objectUrl), 1_000);
-    return;
+    return 'shared';
   }
   const { createNativeCacheFileSink, shareNativeCacheFile } = await import('@/sync/runtime/files/nativeCacheFileSink');
   const sink = await createNativeCacheFileSink({ directoryName: 'happier-downloads', fileName });
-  if (!sink.ok) return;
+  if (!sink.ok) return 'unavailable';
   let retainCacheFile = false;
   try {
     await sink.writeBytes(new TextEncoder().encode(content));
     await sink.close();
     const shared = await shareNativeCacheFile({ fileUri: sink.fileUri, name: fileName, mimeType });
-    retainCacheFile = shared.retainCacheFile;
+    if (shared.status === 'shared') retainCacheFile = shared.retainCacheFile;
+    return shared.status;
   } finally {
     if (!retainCacheFile) await sink.cleanup();
   }
@@ -267,14 +269,15 @@ export function ProductAnalyticsTab(
       const since = until - windowMs;
       const exported = await exportProductEvents(reads, { since, until, format });
       const content = exported.format === 'ndjson' ? exported.ndjson : JSON.stringify(exported.events, null, 2);
-      const count = exported.format === 'ndjson'
-        ? (exported.ndjson.trim() ? exported.ndjson.trim().split('\n').length : 0)
-        : exported.events.length;
       const slug = props.environmentName.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || 'environment';
       const fileName = `product-events-${slug}.${exported.format === 'ndjson' ? 'jsonl' : 'json'}`;
       const mimeType = exported.format === 'ndjson' ? 'application/x-ndjson;charset=utf-8' : 'application/json;charset=utf-8';
-      await deliverProductExportFile(fileName, content, mimeType);
-      return { count, hasMore: exported.hasMore };
+      const status = await deliverProductExportFile(fileName, content, mimeType);
+      if (status !== 'shared') return { status };
+      const count = exported.format === 'ndjson'
+        ? (exported.ndjson.trim() ? exported.ndjson.trim().split('\n').length : 0)
+        : exported.events.length;
+      return { status, count, hasMore: exported.hasMore };
     },
     [reads, read, windowMs, props.environmentName],
   );

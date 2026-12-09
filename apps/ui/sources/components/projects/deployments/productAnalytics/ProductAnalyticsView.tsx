@@ -107,7 +107,10 @@ export type ProductAnalyticsViewProps = Readonly<{
   /** Measures another of the Environment's named funnels. */
   onSelectFunnel?: (funnelId: string) => void;
   /** `telemetry.events.export` for the active window; null where export is unavailable. */
-  onExportEvents?: ((format: 'ndjson' | 'json') => Promise<Readonly<{ count: number; hasMore: boolean }>>) | null;
+  onExportEvents?: ((format: 'ndjson' | 'json') => Promise<
+    Readonly<{ status: 'shared'; count: number; hasMore: boolean }>
+    | Readonly<{ status: 'unavailable' | 'canceled' }>
+  >) | null;
   /** `telemetry.events.delete-actor` for one actorId; null where destructive actions are disallowed. */
   onDeleteActor?: ((actorId: string) => Promise<Readonly<{ deleted: number }>>) | null;
   /** `telemetry.events.retention`, read beside the page so it never holds the rest of the page. */
@@ -154,6 +157,12 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
         setActionBusy(true);
         try {
           const result = await onExportEvents('ndjson');
+          if (result.status !== 'shared') {
+            if (result.status === 'unavailable') {
+              Modal.alert(t('deploymentTelemetry.product.actions.exportFailed'));
+            }
+            return;
+          }
           Modal.alert(
             t('deploymentTelemetry.product.actions.exportTitle'),
             result.hasMore

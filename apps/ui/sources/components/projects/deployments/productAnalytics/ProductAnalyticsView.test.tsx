@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { invokeTestInstanceHandler } from '@/dev/testkit/render/renderScreen';
+import { t } from '@/text';
 
 const viewport = vi.hoisted(() => ({
   width: 1440,
@@ -9,12 +10,27 @@ const viewport = vi.hoisted(() => ({
   scale: 1,
   fontScale: 1,
 }));
-vi.mock('react-native', async () =>
-  (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+const nativeExport = vi.hoisted(() => ({
+  os: 'web' as 'web' | 'ios',
+  isShareAvailable: vi.fn(),
+  share: vi.fn(),
+}));
+const cache = await vi.hoisted(async () =>
+  (await import('@/dev/testkit/mocks/expoFileSystem')).createExpoFileSystemFileMock(),
+);
+vi.mock('expo-file-system', () => cache.module);
+vi.mock('expo-sharing', () => ({ isAvailableAsync: nativeExport.isShareAvailable }));
+vi.mock('react-native', async () => {
+  const base = await (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
     useWindowDimensions: () => viewport,
     Dimensions: { get: () => viewport },
-  }),
-);
+  });
+  return {
+    ...base,
+    Platform: { ...base.Platform, get OS() { return nativeExport.os; } },
+    Share: { share: nativeExport.share, sharedAction: 'shared', dismissedAction: 'dismissed' },
+  };
+});
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );
@@ -655,9 +671,16 @@ describe('ProductAnalyticsView', () => {
     expect(screen.findAll(node => node.props.testID === `${TEST_ID}.unavailable` && node.props.diagnosticCode === 'analytics_store_unavailable')).not.toHaveLength(0);
   });
 
-  it('exports events for the active window through TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1', async () => {
+  it.each(['shared', 'sink failed', 'sharing unavailable', 'canceled'] as const)('reports the native export outcome when %s', async (outcome) => {
     const { reads, calls } = productReads();
     const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
+    const cachePath = cache.module.Paths.cache;
+    if (outcome === 'sink failed') cache.module.Paths.cache = '';
+    nativeExport.isShareAvailable.mockResolvedValue(outcome !== 'sharing unavailable');
+    nativeExport.share.mockImplementation(async ({ url }: { url: string }) => {
+      expect(cache.files.get(url)).toBeDefined();
+      return { action: outcome === 'canceled' ? 'dismissed' : 'shared' };
+    });
     modal.spies.alert.mockClear();
     try {
       const screen = await renderScreen(productTab(reads));
@@ -670,11 +693,13 @@ describe('ProductAnalyticsView', () => {
       });
       expect(screen.findByTestId(`${root}.more.export`)).not.toBeNull();
 
+      nativeExport.os = 'ios';
       await act(async () => {
         screen.pressByTestId(`${root}.more.export`);
       });
       await vi.waitFor(() => {
         expect(calls.filter((call) => call.actionId === database.TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1)).toHaveLength(1);
+        expect(screen.findByTestId(`${root}.more`)?.props.disabled).toBe(false);
       });
       expect(calls.find((call) => call.actionId === database.TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1)?.input).toEqual(
         expect.objectContaining({
@@ -685,8 +710,23 @@ describe('ProductAnalyticsView', () => {
           format: 'ndjson',
         }),
       );
-      expect(modal.spies.alert).toHaveBeenCalledTimes(1);
+      if (outcome === 'shared') {
+        expect(modal.spies.alert.mock.calls).toEqual([[
+          t('deploymentTelemetry.product.actions.exportTitle'),
+          t('deploymentTelemetry.product.actions.exportComplete', { count: 2 }),
+        ]]);
+      } else if (outcome === 'canceled') {
+        expect(modal.spies.alert).not.toHaveBeenCalled();
+      } else {
+        expect(modal.spies.alert.mock.calls).toEqual([[t('deploymentTelemetry.product.actions.exportFailed')]]);
+      }
+      expect(nativeExport.share).toHaveBeenCalledTimes(outcome === 'shared' || outcome === 'canceled' ? 1 : 0);
+      expect(cache.files.size).toBe(0);
     } finally {
+      nativeExport.os = 'web';
+      nativeExport.share.mockReset();
+      nativeExport.isShareAvailable.mockReset();
+      cache.module.Paths.cache = cachePath;
       now.mockRestore();
     }
   });
