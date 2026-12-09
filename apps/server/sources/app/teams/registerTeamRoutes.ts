@@ -101,6 +101,7 @@ export function registerTeamRoutes(
     // admins see; members are told that much, never shown each other's use.
     teamsApp.post(homeDomainActionPathForMethod(TEAM_USAGE_GET_ACTION_ID_V1, 'POST'), {
         preHandler: app.authenticate, attachValidation: true,
+        config: { allowAdmittedRemoteMcpAction: true },
         schema: { body: TeamRefInputV1Schema,
             response: { 200: TeamUsageResponseV1Schema, ...TEAM_ERROR_RESPONSES } },
     }, async (request, reply) => {

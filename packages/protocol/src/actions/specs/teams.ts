@@ -785,6 +785,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
   homeDomainActionRow({
     id: TEAM_SEATS_GET_ACTION_ID_V1, approval: { result: 'required' },
     mcp: true,
+    mcpToolName: 'teams_seats_get',
     title: 'Get Team seats',
     description: 'Read Team seats and billing as a Team owner.',
     safety: 'safe',
@@ -797,6 +798,8 @@ function createTeamActionSpecs(): TeamActionSpecs {
   }),
   homeDomainActionRow({
     id: TEAM_BILLING_CANCEL_ACTION_ID_V1,
+    mcp: true,
+    mcpToolName: 'teams_billing_cancel',
     title: 'Cancel Team subscription',
     description: 'Stop renewal of a Team subscription at the end of the paid period as a Team owner.',
     approval: { result: 'required', flow: 'deferred' },
@@ -814,6 +817,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     approval: { result: 'required', flow: 'deferred' },
     approvalPolicy: { uiConfirmation: 'direct' },
     mcp: true,
+    mcpToolName: 'teams_seat_requests_decide',
     title: 'Decide Team seat request',
     description: 'Approve or reject one queued Team seat request as the Team billing owner.',
     safety: 'danger',
@@ -831,6 +835,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
   homeDomainActionRow({
     id: TEAM_USAGE_GET_ACTION_ID_V1, approval: { result: 'required' },
     mcp: true,
+    mcpToolName: 'teams_usage_get',
     title: 'Get Team usage',
     description: 'Read the Team plan use this month, pooled and by member, as a Team admin.',
     safety: 'safe',

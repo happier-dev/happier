@@ -36541,6 +36541,14 @@ export type ActionDtoShape_9f4062a731b5e597 = [
 export type ActionDtoShape_9f5518891e0a1128 = [
     undefined | ActionDtoShape_577974c70ffdb183[]
 ][0];
+export type ActionDtoShape_9f5997fce354ce61 = [
+    {
+        monthKey: string;
+        category: string;
+        amountCents: number;
+        currency: string;
+    }
+][0];
 export type ActionDtoShape_9f620bbad680cdd9 = [
     {
         status: 'accepted';

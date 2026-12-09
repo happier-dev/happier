@@ -2087,6 +2087,12 @@ export type GeneratedActions = Readonly<{
       readonly resync: (input: PublicActionInputById["home.billing.resync"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.billing.resync">>;
     }> ;
     readonly economics: Readonly<{
+      readonly csv: Readonly<{
+        readonly export: (input: PublicActionInputById["home.economics.csv.export"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.economics.csv.export">>;
+      }> ;
+      readonly overview: Readonly<{
+        readonly read: (input: PublicActionInputById["home.economics.overview.read"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.economics.overview.read">>;
+      }> ;
       readonly period: Readonly<{
         readonly read: (input: PublicActionInputById["home.economics.period.read"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.economics.period.read">>;
       }> ;
@@ -5432,6 +5438,12 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         resync: (input: PublicActionInputById["home.billing.resync"], options?: ActionExecutionOptions) => execute("home.billing.resync", input, options),
       },
       economics: {
+        csv: {
+          export: (input: PublicActionInputById["home.economics.csv.export"], options?: ActionExecutionOptions) => execute("home.economics.csv.export", input, options),
+        },
+        overview: {
+          read: (input: PublicActionInputById["home.economics.overview.read"], options?: ActionExecutionOptions) => execute("home.economics.overview.read", input, options),
+        },
         period: {
           read: (input: PublicActionInputById["home.economics.period.read"], options?: ActionExecutionOptions) => execute("home.economics.period.read", input, options),
         },

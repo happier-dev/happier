@@ -1,3 +1,4 @@
+import { HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1, HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1 } from '@happier-dev/protocol/home/governance';
 import { HomeEconomicsCsvV1Schema, HomeEconomicsOverviewInputV1Schema, HomeEconomicsOverviewV1Schema,
     HomeEconomicsPeriodInputV1Schema, HomeEconomicsPeriodV1Schema, HomeEconomicsRatesApplyInputV1Schema,
     HomeEconomicsRatesReadInputV1Schema, HomeEconomicsRatesV1Schema } from '@happier-dev/protocol/home/economics';
@@ -43,10 +44,11 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
         return await reply.send(await readOperatorEconomicsPeriod(access.env,
             request.body.fromDay, request.body.toDay, request.body.accountId));
     });
-    app.post('/v1/home/economics/overview', {
+    app.post(homeDomainActionPathForMethod(HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1, 'POST'), {
         preHandler: [app.authenticate], attachValidation: true,
         schema: { body: HomeEconomicsOverviewInputV1Schema,
-            response: { 200: HomeEconomicsOverviewV1Schema, ...responses } }, config,
+            response: { 200: HomeEconomicsOverviewV1Schema, ...responses } },
+        config: { ...config, allowAdmittedRemoteMcpAction: true },
     }, async (request, reply) => {
         if (request.validationError || request.body.toDay <= request.body.fromDay) {
             return await reply.code(400).send({ error: 'invalid_home_input' });
@@ -55,10 +57,11 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
         if (access.status !== 200) return await reply.code(access.status).send({ error: access.error });
         return await reply.send(await readOperatorEconomicsOverview(access.env, request.body.fromDay, request.body.toDay));
     });
-    app.post('/v1/home/economics/csv', {
+    app.post(homeDomainActionPathForMethod(HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1, 'POST'), {
         preHandler: [app.authenticate], attachValidation: true,
         schema: { body: HomeEconomicsOverviewInputV1Schema,
-            response: { 200: HomeEconomicsCsvV1Schema, ...responses } }, config,
+            response: { 200: HomeEconomicsCsvV1Schema, ...responses } },
+        config: { ...config, allowAdmittedRemoteMcpAction: true },
     }, async (request, reply) => {
         if (request.validationError || request.body.toDay <= request.body.fromDay) {
             return await reply.code(400).send({ error: 'invalid_home_input' });

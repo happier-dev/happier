@@ -1,3 +1,4 @@
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
@@ -27,6 +28,10 @@ import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
 import { registerExternalActionRoutes } from "@/app/api/routes/actions/registerExternalActionRoutes";
+import { registerHomeEconomicsRoutes } from "@/app/economics/homeEconomicsRoutes";
+import { registerTeamRoutes } from "@/app/teams/registerTeamRoutes";
+import { registerTeamBillingRoutes } from "@/app/billing/registerTeamBillingRoutes";
+import { createPolarClient } from "@/app/billing/polarClient";
 import { registerCommunityIndexRoutes } from "@/app/api/routes/communityIndex/registerCommunityIndexRoutes";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -68,6 +73,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
 
     afterEach(async () => {
         vi.restoreAllMocks();
+        vi.unstubAllEnvs();
         harness.resetEnv();
     });
 
@@ -219,6 +225,115 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                     expect(byName.has(boundToolName), `${boundToolName} in tools/list`).toBe(true);
                 }
             }
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("reads Economics overview and CSV through MCP for the Home owner only", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain", homeRole: "owner" } });
+        const admin = await db.account.create({ data: { encryptionMode: "plain", homeRole: "admin" } });
+        const app = createComposedParityApp();
+        registerHomeEconomicsRoutes(app, { HAPPIER_PLANS__CONFIG: "cloud" });
+        await app.ready();
+        try {
+            for (const account of [owner, admin]) {
+                const pat = await auth.createApiToken({
+                    accountId: account.id, tokenId: crypto.randomUUID(),
+                    label: await preparePlainAccountApiTokenLabel(account.id, "Economics parity"),
+                });
+                for (const [name, shape] of [
+                    ["home_economics_overview_read", { revenue: [] }],
+                    ["home_economics_csv_export", { fileName: "economics-2026-02-01-to-2026-03-01.csv", csv: expect.any(String) }],
+                ] as const) {
+                    const response = await app.inject({
+                        method: "POST", url: "/mcp", headers: { authorization: `Bearer ${pat.token}` },
+                        payload: { jsonrpc: "2.0", id: 1, method: "tools/call",
+                            params: { name, arguments: { fromDay: "2026-02-01", toDay: "2026-03-01" } } },
+                    });
+                    expect(response.statusCode, response.body).toBe(200);
+                    const result = response.json().result;
+                    expect(result, response.body).toBeDefined();
+                    expect(JSON.parse(result.content[0].text)).toMatchObject(
+                        account.id === owner.id ? shape : { errorCode: "home_governance_forbidden" },
+                    );
+                }
+                const raw = await app.inject({ method: "POST", url: "/v1/home/economics/overview",
+                    headers: { authorization: `Bearer ${pat.token}` },
+                    payload: { fromDay: "2026-02-01", toDay: "2026-03-01" } });
+                expect(raw.statusCode).toBe(403);
+            }
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("publishes Team billing Actions with role checks and approval through MCP", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const member = await db.account.create({ data: { encryptionMode: "plain" } });
+        const team = await db.team.create({ data: { name: "Team billing parity", memberships: { create: [
+            { accountId: owner.id, role: "owner" }, { accountId: member.id, role: "member" },
+        ] } } });
+        const env = {
+            POLAR_ACCESS_TOKEN: "polar_oat_team_parity_fixture",
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                ...HAPPIER_CLOUD_PLANS_CONFIG_V1,
+                teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: crypto.randomUUID(), seatPrices: [] },
+            }),
+            HAPPIER_FEATURE_PLANS__ENABLED: "1",
+            HAPPIER_FEATURE_TEAMS__ENABLED: "1",
+        };
+        for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+        const fetchPolar = vi.fn<typeof fetch>();
+        const polar = createPolarClient({ accessToken: env.POLAR_ACCESS_TOKEN, webhookSecret: null, baseUrl: "https://api.polar.sh" }, fetchPolar);
+        const app = createComposedParityApp();
+        registerTeamRoutes(app, env);
+        registerTeamBillingRoutes(app, { env, polar, canVerifyCheckout: false });
+        await app.ready();
+        try {
+            for (const account of [owner, member]) {
+                const pat = await auth.createApiToken({
+                    accountId: account.id, tokenId: crypto.randomUUID(),
+                    label: await preparePlainAccountApiTokenLabel(account.id, "Team billing parity"),
+                });
+                const headers = { authorization: `Bearer ${pat.token}` };
+                const mcp = async (method: string, params?: object) => {
+                    const response = await app.inject({ method: "POST", url: "/mcp", headers,
+                        payload: { jsonrpc: "2.0", id: 1, method, params } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    const result = response.json().result;
+                    expect(result, response.body).toBeDefined();
+                    return result;
+                };
+                const call = async (name: string, args: object) => JSON.parse(
+                    (await mcp("tools/call", { name, arguments: { v: 1, ...args } })).content[0].text,
+                );
+                if (account.id === owner.id) {
+                    const listed = (await mcp("tools/list")).tools;
+                    for (const [name, readOnly] of [
+                        ["teams_seats_get", true], ["teams_usage_get", true],
+                        ["teams_billing_cancel", false], ["teams_seat_requests_decide", false],
+                    ] as const) {
+                        const tool = listed.find((entry: { name: string }) => entry.name === name);
+                        expect(tool, name).toMatchObject({ annotations: { readOnlyHint: readOnly, destructiveHint: !readOnly } });
+                    }
+                    expect(await call("teams_seats_get", { teamId: team.id })).toMatchObject({ paidSeats: 0 });
+                    expect(await call("teams_usage_get", { teamId: team.id })).toMatchObject({
+                        quota: { meters: expect.any(Array) }, members: [],
+                    });
+                    expect(await call("teams_billing_cancel", { teamId: team.id })).toMatchObject({ errorCode: "approval_required" });
+                    expect(await call("teams_seat_requests_decide", {
+                        teamId: team.id, requestId: "seat-request", decision: "approve",
+                    })).toMatchObject({ errorCode: "approval_required" });
+                    const raw = await app.inject({ method: "POST", url: "/v1/teams/billing/seats", headers,
+                        payload: { v: 1, teamId: team.id } });
+                    expect(raw.statusCode).toBe(403);
+                } else {
+                    expect(await call("teams_seats_get", { teamId: team.id })).toMatchObject({ errorCode: "team_forbidden" });
+                    expect(await call("teams_usage_get", { teamId: team.id })).toMatchObject({ errorCode: "team_forbidden" });
+                }
+            }
+            expect(fetchPolar).not.toHaveBeenCalled();
         } finally {
             await app.close();
         }

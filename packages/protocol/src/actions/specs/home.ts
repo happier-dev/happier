@@ -79,7 +79,9 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { homeAccountApprovalReferenceForField, homeDomainActionRow, homeDomainApprovalField as approvalField } from './homeDomainRow.js';
 import { HomePublicProfileModerationInputV1Schema, HomePublicProfileModerationResultV1Schema } from '../../home/governance/publicProfiles.js';
-import { HomeEconomicsPeriodInputV1Schema, HomeEconomicsPeriodV1Schema, HomeEconomicsRatesApplyInputV1Schema,
+import { HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1, HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1 } from '../../home/governance/actionIdsV1.js';
+import { HomeEconomicsCsvV1Schema, HomeEconomicsOverviewInputV1Schema, HomeEconomicsOverviewV1Schema,
+  HomeEconomicsPeriodInputV1Schema, HomeEconomicsPeriodV1Schema, HomeEconomicsRatesApplyInputV1Schema,
   HomeEconomicsRatesReadInputV1Schema, HomeEconomicsRatesV1Schema } from '../../home/economics.js';
 import { HomePlansEditorReadInputV1Schema, HomePlansEditorReadV1Schema, HomePlansEditorPreviewInputV1Schema,
   HomePlansEditorPreviewV1Schema, HomePlansEditorApplyInputV1Schema } from '../../home/governance/plansEditor.js';
@@ -257,6 +259,22 @@ function createHomeGovernanceActionSpecs() {
     safety: 'safe', sideEffectClass: 'read',
     cliPath: ['home', 'billing', 'people', 'get'], path: '/v1/home/billing/people/get',
     inputSchema: HomeBillingPersonGetInputV1Schema, outputSchema: HomeBillingPersonGetResultV1Schema,
+  }),
+  homeDomainActionRow({
+    id: HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1, approval: { result: 'required' },
+    title: 'Read Home Economics overview',
+    description: 'Read Home-wide revenue and cost totals for a selected period as a Home owner.',
+    safety: 'safe', sideEffectClass: 'read',
+    cliPath: ['home', 'economics', 'overview', 'read'], path: '/v1/home/economics/overview',
+    inputSchema: HomeEconomicsOverviewInputV1Schema, outputSchema: HomeEconomicsOverviewV1Schema,
+  }),
+  homeDomainActionRow({
+    id: HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1, approval: { result: 'required' },
+    title: 'Export Home Economics CSV',
+    description: 'Export the Home’s revenue and costs for a selected period as a Home owner.',
+    safety: 'safe', sideEffectClass: 'read',
+    cliPath: ['home', 'economics', 'csv', 'export'], path: '/v1/home/economics/csv',
+    inputSchema: HomeEconomicsOverviewInputV1Schema, outputSchema: HomeEconomicsCsvV1Schema,
   }),
   homeDomainActionRow({
     id: 'home.economics.period.read', approval: { result: 'required' },

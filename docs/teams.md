@@ -395,6 +395,11 @@ The daily billing worker discovers missed first payments through the configured
 Polar Team product and reconciles each matching Team. An archived Team goes
 through the existing durable cancellation path.
 
+In unreleased 0.3 source, a scoped MCP credential can read seats as the Team billing
+owner and pooled usage as a Team administrator. A seat decision or a cancellation
+requested through MCP requires the person's approval before the Home updates billing.
+The Home checks the Team role when the Action runs.
+
 A request to add or promote a paid member creates `TeamSeatRequest`. With
 `autoApproveSeats` off by default, the billing owner approves it; approval keeps
 the person pending until the existing Polar subscription confirms the increased

@@ -214,6 +214,7 @@ export function enableAuthentication(app: Fastify) {
             };
             if (isRestrictedAuthTokenDeniedForRoute({
                 ...request,
+                externalActionExecutionAuthorized: request.routeOptions.config.allowAdmittedRemoteMcpAction === true,
                 routeOptions: routeOptionsWithInternalMcp,
             })) {
                 const error = request.routeOptions?.config?.allowAccountDirectoryToken === true

@@ -83,6 +83,7 @@ export function registerTeamBillingRoutes(
     const teams = createTeamRouteApp(app, { env: input.env });
     teams.post(homeDomainActionPathForMethod(TEAM_BILLING_CANCEL_ACTION_ID_V1, "POST"), {
         preHandler: app.authenticate,
+        config: { allowAdmittedRemoteMcpAction: true },
         attachValidation: true,
         schema: {
             body: TeamRefInputV1Schema,
@@ -135,6 +136,7 @@ export function registerTeamBillingRoutes(
     });
     teams.post(homeDomainActionPathForMethod(TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, "POST"), {
         preHandler: app.authenticate,
+        config: { allowAdmittedRemoteMcpAction: true },
         attachValidation: true,
         schema: {
             body: TeamSeatRequestDecisionInputV1Schema,
@@ -185,6 +187,7 @@ export function registerTeamBillingRoutes(
     });
     teams.post(homeDomainActionPathForMethod(TEAM_SEATS_GET_ACTION_ID_V1, "POST"), {
         preHandler: app.authenticate,
+        config: { allowAdmittedRemoteMcpAction: true },
         attachValidation: true,
         schema: {
             body: TeamRefInputV1Schema,

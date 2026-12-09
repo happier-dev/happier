@@ -11,10 +11,15 @@
  * The ids live in the domain rather than beside the rows so the shared Action id
  * registry can consume them without importing the Action spec module.
  */
+export const HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1 = 'home.economics.overview.read';
+export const HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1 = 'home.economics.csv.export';
+
 export const HOME_GOVERNANCE_EXTERNAL_MCP_READ_ACTION_IDS_V1 = [
   'home.billing.people.list',
   'home.billing.people.get',
   'home.billing.queue.list',
+  HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1,
+  HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1,
   'home.economics.period.read',
   'home.economics.rates.read',
   'home.plans.editor.read',
