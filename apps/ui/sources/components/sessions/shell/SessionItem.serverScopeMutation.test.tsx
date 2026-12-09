@@ -4,7 +4,6 @@ import { act } from 'react-test-renderer';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createMachineFixture, createPlainAccountEncryptionCurrentnessFixture, createRootLayoutFeaturesResponse, createSessionFixture, pressTestInstanceAsync, renderScreen as renderCanonicalScreen, standardCleanup } from '@/dev/testkit';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -57,25 +56,21 @@ let rejectFirstArchive = false;
 
 const modalAlertSpy = vi.hoisted(() => vi.fn<IModal['alert']>());
 
-vi.mock('@/modal', async () => {
-    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-    return createModalModuleMock({ confirmResult: true,
-        spies: { alert: modalAlertSpy, confirm: modalConfirmSpy },
-    }).module;
-});
-
 installSessionShellCommonModuleMocks({
     reactNative: async () => {
-        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-        return createReactNativeWebMock({
-            Platform: {
-                OS: 'ios',
-            },
-        });
+        const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
+        return createReactNativeNativeMock({ platformOS: 'ios' });
     },
     text: async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock({ translate: (key) => key });
+        const realText = await vi.importActual<typeof import('@/text')>('@/text');
+        return { ...createTextModuleMock(), t: realText.t, tLoose: realText.tLoose };
+    },
+    modal: async () => {
+        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+        return createModalModuleMock({ confirmResult: true,
+            spies: { alert: modalAlertSpy, confirm: modalConfirmSpy },
+        }).module;
     },
     storage: async (importOriginal) => importOriginal(),
 });
@@ -86,8 +81,13 @@ vi.doUnmock('@/hooks/session/useDraft');
 vi.doUnmock('@/agents/registry/registryUiBehavior');
 // Real menu dependencies retain Socket consumers, so install the SDK boundary first.
 const network = await installSessionOpsNetworkBoundary();
+const { formatHappierDataBytes } = await import('@happier-dev/plugin-ui/presentation');
+const { createMachineFixture, createPlainAccountEncryptionCurrentnessFixture, createRootLayoutFeaturesResponse, createSessionFixture, pressTestInstanceAsync, renderScreen: renderCanonicalScreen, standardCleanup } = await import('@/dev/testkit');
 const { getSessionStatus } = await import('@/utils/sessions/sessionUtils');
+const { t } = await import('@/text');
 await loadSyncSingletonForTests();
+// Settle the real Action graph before exercising menu callbacks that return void.
+await import('@/sync/ops/actions/defaultActionExecutor');
 const { storage } = await import('@/sync/domains/state/storage');
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 let previousState: ReturnType<typeof storage.getState>;
@@ -310,7 +310,7 @@ describe('SessionItem server-scoped mutations', () => {
             url: `${account!.home.serverUrl}/v1/sessions/sess_archived_delete`, method: 'DELETE',
             token: `Bearer ${account!.credentials.token}`, body: null,
         }]));
-        expect(modalConfirmSpy).toHaveBeenCalledWith('sessionInfo.deleteSession', expect.any(String), expect.objectContaining({ destructive: true }));
+        expect(modalConfirmSpy).toHaveBeenCalledWith(t('sessionInfo.deleteSession'), expect.any(String), expect.objectContaining({ destructive: true }));
         expect(modalAlertSpy).not.toHaveBeenCalled();
     });
 
@@ -360,8 +360,8 @@ describe('SessionItem server-scoped mutations', () => {
             session={createSessionFixture({ id: sessionId, active: false, activeAt: 0, presence: 0, archivedAt: 42 })}
             serverId="server_native_delete" selected={false} compact={false}
         />, { nativeDelete: { serverIdentityId, boundary } });
-        // The current row's native menu fixture cannot expose Delete. Exercise the real shared
-        // owner and HTTP boundary; header, row and Info display this exact HappyError.message.
+        // Inspect the typed failure through the real shared owner and HTTP boundary;
+        // header, row and Info display this exact HappyError.message.
         const { createSessionActionTarget } = await import('@/components/sessions/actions/sessionActionContext');
         const { executeSessionAction } = await import('@/components/sessions/actions/sessionActionExecution');
         const session = storage.getState().sessions[sessionId]!;
@@ -373,9 +373,11 @@ describe('SessionItem server-scoped mutations', () => {
         expect(failure.code).toBe('quota_exceeded');
         expect(failure.message).toContain(budget === 'document' ? 'Too large to save' : 'Artifact storage is full');
         expect(failure.message).toContain(budget === 'document' ? 'each artifact can hold up to' : 'versions included');
+        const used = formatHappierDataBytes(2048, { kind: 'storage' });
+        const limit = formatHappierDataBytes(1024, { kind: 'storage' });
         expect(failure.message).toContain(budget === 'document'
-            ? 'This would be 2.05 KB; each artifact can hold up to 1.02 KB.'
-            : '2.05 KB of 1.02 KB used');
+            ? `This would be ${used}; each artifact can hold up to ${limit}.`
+            : `${used} of ${limit} used`);
         expect(failure.message).not.toContain('Your edits are still here');
         if (budget === 'document') {
             const { describeArtifactQuota } = await import('@/components/artifacts/ArtifactQuotaNotice');
@@ -399,7 +401,7 @@ describe('SessionItem server-scoped mutations', () => {
 
         await openRowMenu(screen, sessionId);
         await pressRowMenuAction(screen, SESSION_ACTION_DELETE_ID);
-        await vi.waitFor(() => expect(modalAlertSpy).toHaveBeenCalledWith('common.error', error, expect.any(Array)));
+        await vi.waitFor(() => expect(modalAlertSpy).toHaveBeenCalledWith(t('common.error'), error, expect.any(Array)));
         expect(mutationOrder).toEqual(['delete']);
         expect(storage.getState().sessions[sessionId]).toBeDefined();
     });
@@ -429,8 +431,8 @@ describe('SessionItem server-scoped mutations', () => {
         modalConfirmSpy.mockResolvedValueOnce(false);
         await openRowMenu(screen, 'sess_archived_managed');
         await pressRowMenuAction(screen, SESSION_ACTION_DELETE_ID);
-        await vi.waitFor(() => expect(modalConfirmSpy).toHaveBeenCalledWith('sessionInfo.deleteSession',
-            expect.stringContaining('sessionDirectoryRecovery.offlineDelete'), expect.objectContaining({ destructive: true })));
+        await vi.waitFor(() => expect(modalConfirmSpy).toHaveBeenCalledWith(t('sessionInfo.deleteSession'),
+            expect.stringContaining(t('sessionDirectoryRecovery.offlineDelete', { machine: 'tester.local' })), expect.objectContaining({ destructive: true })));
         expect(mutationRequests.filter(request => request.method === 'DELETE')).toEqual([]);
     });
 
