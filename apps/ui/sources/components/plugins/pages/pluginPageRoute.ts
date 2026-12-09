@@ -6,6 +6,18 @@ import { buildDeploymentEnvironmentHref } from '@/components/projects/deployment
 import type { PluginUiHostApiSurfaceTargetV1 } from '@happier-dev/protocol/plugins/ui';
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { resolveWebappUrlFromServerUrl } from '@/sync/domains/server/url/resolveWebappUrlFromServerUrl';
+import {
+    APP_PAGE_MACHINE_SEGMENT,
+    buildPluginAppPageRoutePath,
+    PLUGIN_APP_PAGE_ROUTE_PREFIX,
+    type PluginAppPageMachineQualifier,
+} from './pluginAppPageRoutePath';
+
+export {
+    buildPluginAppPageRoutePath,
+    PLUGIN_APP_PAGE_ROUTE_PREFIX,
+    type PluginAppPageMachineQualifier,
+} from './pluginAppPageRoutePath';
 
 /** Use a host-issued page route and a Home address; the browser resolves its own Account. */
 export function buildPluginPageWebRecoveryUrl(routePath: string, serverUrl: string): string | null {
@@ -40,15 +52,6 @@ export function parsePluginProjectPageRoutePath(href: string): Readonly<{
         return subPath === null ? null : { workspaceRefId, pluginId, localId, subPath };
     } catch { return null; }
 }
-
-export const PLUGIN_APP_PAGE_ROUTE_PREFIX = '/plugins';
-const APP_PAGE_MACHINE_SEGMENT = '~run-on';
-
-export type PluginAppPageMachineQualifier = Readonly<{
-    serverId: string;
-    machineId: string;
-    installationId: string;
-}>;
 
 /** Split the host's Machine qualifier from the path the plugin owns. */
 export function readPluginAppPageLocation(subPath: string | null): Readonly<{
@@ -163,23 +166,6 @@ export function appendPluginPageRouteSubPath(routePath: string, subPath: string)
     const [root, query] = routePath.split('?', 2);
     const path = normalized ? `${root}/${normalized.split('/').map(encodeURIComponent).join('/')}` : root!;
     return query ? `${path}?${query}` : path;
-}
-
-/** The host owns the prefix and encodes each plugin-local identity/location segment. */
-export function buildPluginAppPageRoutePath(input: Readonly<{
-    pluginId: string; localId: string; subPath?: string;
-    machine?: PluginAppPageMachineQualifier | null;
-    /** The page's own declared view the location presents (`replacePageLocation` `view`), when not the page itself. */
-    view?: string | null;
-}>): string {
-    const root = `${PLUGIN_APP_PAGE_ROUTE_PREFIX}/${encodeURIComponent(input.pluginId)}/${encodeURIComponent(input.localId)}`;
-    const normalized = input.subPath === undefined ? '' : (normalizePluginUiSubPathV1(input.subPath) ?? '');
-    const segments = input.machine
-        ? [APP_PAGE_MACHINE_SEGMENT, input.machine.serverId, input.machine.machineId, input.machine.installationId]
-        : [];
-    if (normalized) segments.push(...normalized.split('/'));
-    const path = segments.length === 0 ? root : `${root}/${segments.map(encodeURIComponent).join('/')}`;
-    return input.view == null || input.view === input.localId ? path : `${path}?view=${encodeURIComponent(input.view)}`;
 }
 
 /** The declared view an app-page route names in its `view` query, or `null`. The page resolves it against its views. */

@@ -4,15 +4,12 @@ import { Platform } from 'react-native';
 import { shallow } from 'zustand/shallow';
 import { ModalConfig, type ModalShowConfig, ModalContextValue, ModalType, type CustomModalConfig } from './types';
 import { Modal } from './ModalManager';
-import { WebAlertModal } from './components/WebAlertModal';
-import { WebPromptModal } from './components/WebPromptModal';
-import { CustomModal } from './components/CustomModal';
+import { ModalDialogHost } from './ModalDialogHost';
 import { resolveCustomModalPresentation } from './components/customModalChrome';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { OverlayPortalHost, OverlayPortalProvider } from '@/components/ui/popover';
+import { OverlayPortalHost, OverlayPortalProvider } from '@/components/ui/popover/OverlayPortal';
 import { readDocumentFocusReturnTarget } from '@/keyboard/focusReturn';
 import { MODAL_Z_INDEX, MODAL_Z_INDEX_STEP, SCREEN_OVERLAY_Z_INDEX } from '@/components/ui/overlays/overlayLayers';
-import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { ModalContentIdProvider, useModalContentId, VisibleModalIdContext } from './context/ModalContentIdContext';
 import { ModalCoveredProvider } from './context/ModalCoveredContext';
 import { ModalRoutePresentationContext } from './context/ModalRoutePresentationContext';
@@ -79,15 +76,6 @@ export function useOptionalModal() {
 /** Returns only the top visible dialog kind; modal content remains host-private. */
 export function useVisibleModalKind(): ModalType | null {
     return useContext(VisibleModalKindContext);
-}
-
-function HostedCustomModal({ config, hideModal, ...props }: Omit<React.ComponentProps<typeof CustomModal>, 'onClose'> & Readonly<{
-    hideModal: (id: string) => void;
-}>) {
-    // Updating a dependent picker must not change its parent's injected close callback.
-    // Otherwise the parent content rerenders and can publish fresh picker props back to this host.
-    const onClose = useCallback(() => hideModal(config.id), [config.id, hideModal]);
-    return <CustomModal {...props} config={config} onClose={onClose} />;
 }
 
 function ModalEntryPresentation({ id, suspended, willNavigate, children }: React.PropsWithChildren<Readonly<{
@@ -371,94 +359,22 @@ export function ModalProvider({ active = true, children }: ModalProviderProps) {
                         : state.modals.slice(0, index).filter((under) => under.type === 'custom' && under.webPlacement === 'top'
                             && under.visible && !isSuspended(under, routeHref)).length;
 
-                    const renderModal = () => {
-                        if (modal.type === 'alert') {
-                            return (
-                                <WebAlertModal
-                                    key={modal.id}
-                                    config={modal}
-                                    onClose={() => {
-                                        Modal.resolveAlert(modal.id);
-                                        hideModal(modal.id);
-                                    }}
-                                    showBackdrop={showBackdrop}
-                                    visible={modal.visible}
-                                    onExited={() => removeModalNow(modal.id)}
-                                    zIndexBase={modalZIndexBase}
-                                />
-                            );
-                        }
-
-                        if (modal.type === 'confirm') {
-                            return (
-                                <WebAlertModal
-                                    key={modal.id}
-                                    config={modal}
-                                    onClose={() => {
-                                        Modal.resolveConfirm(modal.id, false);
-                                        hideModal(modal.id);
-                                    }}
-                                    onConfirm={(confirmed, checked) => {
-                                        Modal.resolveConfirm(modal.id, confirmed, checked);
-                                        hideModal(modal.id);
-                                    }}
-                                    showBackdrop={showBackdrop}
-                                    visible={modal.visible}
-                                    onExited={() => removeModalNow(modal.id)}
-                                    zIndexBase={modalZIndexBase}
-                                />
-                            );
-                        }
-
-                        if (modal.type === 'prompt') {
-                            return (
-                                <WebPromptModal
-                                    key={modal.id}
-                                    config={modal}
-                                    onClose={() => {
-                                        Modal.resolvePrompt(modal.id, null);
-                                        hideModal(modal.id);
-                                    }}
-                                    onConfirm={(value) => {
-                                        Modal.resolvePrompt(modal.id, value);
-                                        hideModal(modal.id);
-                                    }}
-                                    showBackdrop={showBackdrop}
-                                    visible={modal.visible}
-                                    onExited={() => removeModalNow(modal.id)}
-                                    zIndexBase={modalZIndexBase}
-                                />
-                            );
-                        }
-
-                        if (modal.type === 'custom') {
-                            return (
-                                <PluginSurfaceFocusEligibilityProvider
-                                    active={active && modal.visible && index === topVisibleIndex}
-                                    presentationActive={active && modal.visible && !suspended}
-                                    currentUiContextActive={active && modal.visible && index === topVisibleIndex}
-                                >
-                                <HostedCustomModal
-                                    key={modal.id}
-                                    config={modal}
-                                    hideModal={hideModal}
-                                    showBackdrop={showBackdrop}
-                                    visible={modal.visible}
-                                    onExited={() => removeModalNow(modal.id)}
-                                    zIndexBase={modalZIndexBase}
-                                    topPlacementDepth={topPlacementDepth}
-                                />
-                                </PluginSurfaceFocusEligibilityProvider>
-                            );
-                        }
-
-                        return null;
-                    };
                     // A dialog with another one in front of it is covered: its shell goes inert until the front one closes.
                     return <ModalContentIdProvider key={modal.id} id={modal.id}>
                         <ModalCoveredProvider covered={modal.visible && index < topVisibleIndex}>
                             <ModalEntryPresentation id={modal.id} suspended={suspended} willNavigate={willNavigate}>
-                                {renderModal()}
+                                <ModalDialogHost
+                                    modal={modal}
+                                    active={active}
+                                    index={index}
+                                    topVisibleIndex={topVisibleIndex}
+                                    suspended={suspended}
+                                    showBackdrop={showBackdrop}
+                                    modalZIndexBase={modalZIndexBase}
+                                    topPlacementDepth={topPlacementDepth}
+                                    hideModal={hideModal}
+                                    removeModalNow={removeModalNow}
+                                />
                             </ModalEntryPresentation>
                         </ModalCoveredProvider>
                     </ModalContentIdProvider>;

@@ -1,3 +1,4 @@
+import type { HomeCredentialMutationEvent } from '@/auth/storage/tokenStorage';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 
@@ -83,4 +84,17 @@ export function subscribeAppliedActiveServerRuntimeAvailability(listener: (avail
 export function subscribeApplyingActiveServer(listener: (serverId: string, generation: number) => void): () => void {
     applyingActiveServerListeners.add(listener);
     return () => { applyingActiveServerListeners.delete(listener); };
+}
+
+type RetireAppliedAuthorityHandler = (event: HomeCredentialMutationEvent) => boolean;
+let registeredRetireHandler: RetireAppliedAuthorityHandler | null = null;
+
+/** Registers the connection manager's synchronous authority-retirement handler once loaded. */
+export function registerAppliedActiveServerCredentialAuthorityRetirer(handler: RetireAppliedAuthorityHandler): void {
+    registeredRetireHandler = handler;
+}
+
+/** Retires applied authority synchronously if the connection manager has loaded; false before any Home is applied. */
+export function retireAppliedActiveServerCredentialAuthorityIfLoaded(event: HomeCredentialMutationEvent): boolean {
+    return registeredRetireHandler ? registeredRetireHandler(event) : false;
 }

@@ -1,4 +1,4 @@
-import { parseAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { parseAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { parseTokenPayload } from '@/utils/auth/parseToken';
 

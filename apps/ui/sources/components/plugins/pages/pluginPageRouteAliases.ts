@@ -3,7 +3,7 @@ import type { PluginUiSurfaceBindingV1 } from '@happier-dev/protocol/plugins/ui'
 import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { createWorkspaceRouteMatcher } from '@/components/appShell/workspace/workspaceRouteMatch';
-import { buildPluginAppPageRoutePath } from './pluginPageRoute';
+import { buildPluginAppPageRoutePath } from './pluginAppPageRoutePath';
 
 type RouteParams = Readonly<Record<string, string | string[] | undefined>>;
 type PageAliasSource = Readonly<{

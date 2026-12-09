@@ -1,5 +1,4 @@
 import type { SupportedLanguage } from './_all';
-import { loadLocaleBundle } from './localeBundleLoaders';
 import { en } from './translations/en';
 import { BUNDLED_PLUGIN_TRANSLATIONS as englishPlugins } from './bundledPluginTranslations/en.generated';
 
@@ -28,7 +27,7 @@ export function preloadLocaleBundle(language: SupportedLanguage): Promise<void> 
     if (language === 'en' || bundles.has(language)) return Promise.resolve();
     const existing = pending.get(language);
     if (existing) return existing;
-    const operation = loadLocaleBundle(language).then((bundle) => { bundles.set(language, bundle); }).finally(() => { pending.delete(language); });
+    const operation = import('./localeBundleLoaders').then(({ loadLocaleBundle }) => loadLocaleBundle(language)).then((bundle) => { bundles.set(language, bundle); }).finally(() => { pending.delete(language); });
     pending.set(language, operation);
     return operation;
 }

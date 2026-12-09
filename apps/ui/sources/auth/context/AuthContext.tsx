@@ -4,15 +4,10 @@ export { getCurrentAuth, setCurrentAuth } from './currentAuth';
 import { readCredentialAuthorityKind, type CredentialAuthorityKind } from './credentialAuthority';
 import { TokenStorage, areCredentialsEqual, replayHomeCredentialMutation, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { lastSignInMethodState, onboardingAuthHistoryState } from '@/sync/domains/state/onboardingUiState';
-import { forgetPluginAccountAvailabilityArtifacts } from '@/sync/domains/plugins/availability/projection';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { parseToken } from '@/utils/auth/parseToken';
-import { getStorage } from '@/sync/domains/state/storageStore';
-import { trackLogout } from '@/track';
-import { resetCrashReportsOnLogout } from '@/utils/system/sentry';
 import { getActiveServerHomeCarrier, getActiveServerSnapshot, subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
-import { exchangeLegacyHomeCredentialOnce } from '@/auth/flows/legacyHomeCredentialExchange';
 import {
     areServerProfileIdentifiersEquivalent,
     listServerProfiles,
@@ -20,27 +15,16 @@ import {
     resolveUniqueServerProfileByUrl,
 } from '@/sync/domains/server/serverProfiles';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
-import {
-    disconnectActiveServerConnectionIfCurrent,
-    resolveCredentialsForActiveServer,
-    retireAppliedActiveServerCredentialAuthorityIfChanged,
-    switchConnectionToActiveServer,
-} from '@/sync/runtime/orchestration/connectionManager';
-import { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } from '@/sync/runtime/orchestration/concurrentSessionCache';
+import { retireAppliedActiveServerCredentialAuthorityIfLoaded } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { subscribeAuthCredentialsInvalidation } from '@/sync/runtime/orchestration/authCredentialsInvalidation';
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import {
-    guardAccountEncryptionFirstKeyCredentialMutation,
-    isAccountEncryptionFirstKeyCredentialPersistenceAuthorized,
-    type AccountEncryptionFirstKeyCredentialPersistenceOptions,
-    type AccountEncryptionFirstKeyRecoveryHandle,
+import type {
+    AccountEncryptionFirstKeyCredentialPersistenceOptions,
+    AccountEncryptionFirstKeyRecoveryHandle,
 } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
 import { loadExpoPushTokensToUnregister } from '@/sync/domains/state/pushTokenRegistration';
-import { unregisterPushTokenForHomeBestEffort } from '@/sync/engine/account/syncAccount';
-import { revokeCurrentHomeSignIn } from '@/sync/api/account/revokeCurrentHomeSignIn';
 import { listenDesktopAccountAuthActions, requestAdmittedDesktopLogout, type DesktopAccountCredentialMutationNotice } from '@/desktop/window/accountWindowAuthBoundary';
-import { openDesktopCredentialJourneyInMain } from '@/auth/flows/accountCredentialJourney';
 import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { desktopHostKind, getDesktopHostWindowLabel, listenDesktopHostEvent } from '@/utils/platform/desktopHost';
@@ -194,16 +178,21 @@ export function AuthProvider({ children, initialCredentials }: { children: React
     const loginSyncServerKeyRef = React.useRef<string | null>(null);
 
     const refreshFromActiveServer = React.useCallback(async () => {
+        const { switchConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
         const nextCredentials = await switchConnectionToActiveServer();
         if (nextCredentials) {
             // A released 0.2 bearer is upgraded once; its stored write re-enters this refresh.
             const active = getActiveServerSnapshot();
             const homeCarrier = getActiveServerHomeCarrier();
-            fireAndForget(exchangeLegacyHomeCredentialOnce({
-                serverUrl: active.serverUrl, serverId: active.serverId,
-                ...(active.runtimeOrigin ? { runtimeOrigin: active.runtimeOrigin } : {}),
-                ...(homeCarrier ? { homeCarrier } : {}),
-            }, nextCredentials), { tag: 'AuthContext.refreshFromActiveServer.legacyCredentialExchange' });
+            fireAndForget(
+                import('@/auth/flows/legacyHomeCredentialExchange').then(({ exchangeLegacyHomeCredentialOnce }) =>
+                    exchangeLegacyHomeCredentialOnce({
+                        serverUrl: active.serverUrl, serverId: active.serverId,
+                        ...(active.runtimeOrigin ? { runtimeOrigin: active.runtimeOrigin } : {}),
+                        ...(homeCarrier ? { homeCarrier } : {}),
+                    }, nextCredentials)),
+                { tag: 'AuthContext.refreshFromActiveServer.legacyCredentialExchange' },
+            );
         }
         if (!nextCredentials) {
             const activeServerKey = resolveActiveServerKey(getActiveServerSnapshot());
@@ -225,6 +214,10 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             serverUrl: initiatingHome.serverUrl,
             ...(archiveServerId ? { serverId: archiveServerId } : {}),
         };
+        const {
+            guardAccountEncryptionFirstKeyCredentialMutation,
+            isAccountEncryptionFirstKeyCredentialPersistenceAuthorized,
+        } = await import('@/sync/ops/account/accountEncryptionFirstKeyExternalAuth');
         if (
             !isAccountEncryptionFirstKeyCredentialPersistenceAuthorized(
                 options,
@@ -275,6 +268,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             throw new Error('Stored credential changed during authentication');
         }
         if (retirePendingArchives && archiveServerId) {
+            const { getStorage } = await import('@/sync/domains/state/storageStore');
             getStorage().getState().clearSessionArchiveOperations(archiveServerId);
         }
         // Device history survives every scoped Home or Account logout.
@@ -294,6 +288,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
         if (!isSameServerTarget(target, getActiveServerSnapshot())) {
             return { kind: 'completed' };
         }
+        const { resolveCredentialsForActiveServer, switchConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
         const publishedCredentials = !('secret' in effectiveCredentials) && !effectiveCredentials.refreshCredential
             ? await resolveCredentialsForActiveServer(getActiveServerSnapshot()) ?? effectiveCredentials
             : effectiveCredentials;
@@ -334,6 +329,23 @@ export function AuthProvider({ children, initialCredentials }: { children: React
     );
 
     const applyAdmittedLogout = React.useCallback(async (admission: AdmittedAuthLogout): Promise<CompletedAuthCredentialLifecycle> => {
+        const [
+            { getStorage },
+            { trackLogout },
+            { resetCrashReportsOnLogout },
+            { forgetPluginAccountAvailabilityArtifacts },
+            { revokeCurrentHomeSignIn },
+            { unregisterPushTokenForHomeBestEffort },
+            { switchConnectionToActiveServer },
+        ] = await Promise.all([
+            import('@/sync/domains/state/storageStore'),
+            import('@/track'),
+            import('@/utils/system/sentry'),
+            import('@/sync/domains/plugins/availability/projection'),
+            import('@/sync/api/account/revokeCurrentHomeSignIn'),
+            import('@/sync/engine/account/syncAccount'),
+            import('@/sync/runtime/orchestration/connectionManager'),
+        ]);
         const { options, activeServer, forgottenScope, archiveServerId } = admission;
         const logoutTarget = options?.target;
         const activeServerId = String(activeServer.serverId ?? '').trim();
@@ -483,6 +495,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
         // removes only the active Home's credential, so only that Home's retained
         // first-key custody blocks it; forgetting every credential (or a logout
         // with no addressable active Home) stays guarded by custody on any Home.
+        const { guardAccountEncryptionFirstKeyCredentialMutation } = await import('@/sync/ops/account/accountEncryptionFirstKeyExternalAuth');
         const guard =
             await guardAccountEncryptionFirstKeyCredentialMutation(
                 options?.scope === 'all-credentials' || !activeServerUrl
@@ -540,6 +553,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             return homeSignOut ? { homeSignOut } : {};
         }, credentialJourney: async data => {
             if (disposed) return;
+            const { openDesktopCredentialJourneyInMain } = await import('@/auth/flows/accountCredentialJourney');
             await openDesktopCredentialJourneyInMain(data, refreshFromActiveServer);
         } }).then(dispose => {
             if (disposed) dispose();
@@ -589,7 +603,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
 
     useEffect(() => {
         return subscribeHomeCredentialChange(event => {
-            const changed = retireAppliedActiveServerCredentialAuthorityIfChanged(event);
+            const changed = retireAppliedActiveServerCredentialAuthorityIfLoaded(event);
             if (!areServerProfileIdentifiersEquivalent(event.serverId, getActiveServerSnapshot().serverId)) return;
             if (changed) {
                 fireAndForget(refreshFromActiveServer(), { tag: 'AuthContext.homeCredentialsChanged.refreshFromActiveServer' });
@@ -623,6 +637,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
                 === 'first_key_recovery_required'
             ) {
                 fireAndForget((async () => {
+                    const { disconnectActiveServerConnectionIfCurrent } = await import('@/sync/runtime/orchestration/connectionManager');
                     const disconnected = await disconnectActiveServerConnectionIfCurrent({
                         serverId: event.serverId,
                         serverUrl: event.serverUrl,
@@ -653,9 +668,19 @@ export function AuthProvider({ children, initialCredentials }: { children: React
 /** Mount after supplied-Home admission, independently of the focused Home's auth. */
 export function ConcurrentSessionCacheRuntime({ children }: { children: ReactNode }) {
     useEffect(() => {
-        startConcurrentSessionCacheSync();
+        let disposed = false;
+        let stop: (() => void) | undefined;
+        fireAndForget(
+            import('@/sync/runtime/orchestration/concurrentSessionCache').then((module) => {
+                if (disposed) return;
+                module.startConcurrentSessionCacheSync();
+                stop = module.stopConcurrentSessionCacheSync;
+            }),
+            { tag: 'AuthContext.ConcurrentSessionCacheRuntime.start' },
+        );
         return () => {
-            stopConcurrentSessionCacheSync();
+            disposed = true;
+            stop?.();
         };
     }, []);
 

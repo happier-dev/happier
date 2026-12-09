@@ -43,6 +43,7 @@ import {
     publishAppliedActiveServerRuntimeAvailability,
     publishAppliedActiveServerSnapshot,
     publishApplyingActiveServerId,
+    registerAppliedActiveServerCredentialAuthorityRetirer,
 } from './appliedActiveServerRuntime';
 
 export {
@@ -175,6 +176,8 @@ export function retireAppliedActiveServerCredentialAuthorityIfChanged(event: Hom
     abortServerFetches();
     return true;
 }
+
+registerAppliedActiveServerCredentialAuthorityRetirer(retireAppliedActiveServerCredentialAuthorityIfChanged);
 
 /**
  * Whether the focused runtime is applied and available with exactly these credentials on this
