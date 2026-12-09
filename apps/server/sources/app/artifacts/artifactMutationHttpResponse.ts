@@ -20,8 +20,8 @@ import type { ArtifactKindWriteBatchInputV1, ArtifactKindWriteBatchResponseV1 } 
 import type { ApprovalTranscriptVisualPublicationV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 
 export type ArtifactHttpMutationResult = Awaited<ReturnType<typeof createArtifactHttpMutation | typeof updateArtifactHttpMutation>>;
-export type ArtifactCreateHttpInput = Readonly<{ id: string; idScope?: ArtifactIdScopeV1; kind?: string; reviewMetadata?: ReviewMetadataWriteV1; header: string; body: string; dataEncryptionKey: string; provenance?: string | null; provenanceDataEncryptionKey?: string | null; blob?: ArtifactBlobWriteInput; memoryDecisionSource?: CoordinationMessageRefV1 } & Partial<ApprovalArtifactQueryHintsV1>>;
-export type ArtifactUpdateHttpInput = Readonly<{ updateOperationId?: string; transcriptVisualPublication?: ApprovalTranscriptVisualPublicationV1; kind?: string; reviewMetadata?: ReviewMetadataWriteV1; header?: string; expectedHeaderVersion?: number; body?: string; expectedBodyVersion?: number; provenance?: string | null; provenanceDataEncryptionKey?: string | null; blob?: ArtifactBlobWriteInput | null; memoryDecisionSource?: CoordinationMessageRefV1 } & Partial<ApprovalArtifactQueryHintsV1>>;
+export type ArtifactCreateHttpInput = Readonly<{ id: string; idScope?: ArtifactIdScopeV1; kind?: string; reviewMetadata?: ReviewMetadataWriteV1; header: string; body: string; dataEncryptionKey: string; provenance?: string | null; provenanceDataEncryptionKey?: string | null; expectedOwnerContentPublicKeyFingerprint?: string; blob?: ArtifactBlobWriteInput; memoryDecisionSource?: CoordinationMessageRefV1 } & Partial<ApprovalArtifactQueryHintsV1>>;
+export type ArtifactUpdateHttpInput = Readonly<{ updateOperationId?: string; transcriptVisualPublication?: ApprovalTranscriptVisualPublicationV1; kind?: string; reviewMetadata?: ReviewMetadataWriteV1; header?: string; expectedHeaderVersion?: number; body?: string; expectedBodyVersion?: number; provenance?: string | null; provenanceDataEncryptionKey?: string | null; expectedOwnerContentPublicKeyFingerprint?: string; blob?: ArtifactBlobWriteInput | null; memoryDecisionSource?: CoordinationMessageRefV1 } & Partial<ApprovalArtifactQueryHintsV1>>;
 
 export function readArtifactPrivateStorageHttpRefusal(error: unknown) {
     return error instanceof PrivateStorageUnavailableError
@@ -101,6 +101,7 @@ export async function createArtifactHttpMutation(userId: string, input: Artifact
                 dataEncryptionKey: privacyKit.decodeBase64(dataEncryptionKey),
                 provenance: input.provenance == null ? undefined : privacyKit.decodeBase64(input.provenance),
                 provenanceDataEncryptionKey: input.provenanceDataEncryptionKey == null ? undefined : privacyKit.decodeBase64(input.provenanceDataEncryptionKey),
+                expectedOwnerContentPublicKeyFingerprint: input.expectedOwnerContentPublicKeyFingerprint,
                 blob,
                 memoryDecisionSource: input.memoryDecisionSource, authentication, writerAuthTokenKind,
             });
@@ -192,6 +193,7 @@ export async function updateArtifactHttpMutation(userId: string, artifactId: str
                 body: bodyParam,
                 provenance: input.provenance == null ? undefined : privacyKit.decodeBase64(input.provenance),
                 provenanceDataEncryptionKey: input.provenanceDataEncryptionKey == null ? undefined : privacyKit.decodeBase64(input.provenanceDataEncryptionKey),
+                expectedOwnerContentPublicKeyFingerprint: input.expectedOwnerContentPublicKeyFingerprint,
                 blob,
                 memoryDecisionSource: input.memoryDecisionSource, authentication, writerAuthTokenKind,
             });

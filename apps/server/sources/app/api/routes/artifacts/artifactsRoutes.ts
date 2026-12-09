@@ -1,3 +1,4 @@
+import { ContentPublicKeyFingerprintSchema } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
 import { createArtifactHttpMutation, updateArtifactHintsBatchHttpMutation, updateArtifactHttpMutation } from '@/app/artifacts/artifactMutationHttpResponse';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
@@ -287,6 +288,7 @@ export function artifactsRoutes(app: Fastify) {
             params: revisionParams,
             body: z.strictObject({ header: z.string(), body: z.optional(z.string()), kind: z.optional(ArtifactStoredKindV1Schema),
                 provenance: z.optional(z.nullable(z.string())), provenanceDataEncryptionKey: z.optional(z.nullable(z.string())),
+                expectedOwnerContentPublicKeyFingerprint: z.optional(ContentPublicKeyFingerprintSchema),
                 expectedHeaderVersion: z.number().check(z.int(), z.minimum(1)), expectedBodyVersion: z.number().check(z.int(), z.minimum(1)) }),
             response: {
                 200: z.union([
@@ -308,6 +310,7 @@ export function artifactsRoutes(app: Fastify) {
             ...(request.body.body !== undefined ? { body: privacyKit.decodeBase64(request.body.body) } : {}),
             ...(request.body.provenance == null ? {} : { provenance: privacyKit.decodeBase64(request.body.provenance) }),
             ...(request.body.provenanceDataEncryptionKey == null ? {} : { provenanceDataEncryptionKey: privacyKit.decodeBase64(request.body.provenanceDataEncryptionKey) }),
+            expectedOwnerContentPublicKeyFingerprint: request.body.expectedOwnerContentPublicKeyFingerprint,
             expectedRevision: { headerVersion: request.body.expectedHeaderVersion,
                 bodyVersion: request.body.expectedBodyVersion } });
         if (!result.ok) {

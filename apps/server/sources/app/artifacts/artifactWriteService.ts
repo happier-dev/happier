@@ -32,12 +32,14 @@ import { acquireAccountChangePublicationLocksInTx, afterAccountChangePublication
 import { readArtifactKindsV1 } from '@happier-dev/protocol/changes';
 import {
     deriveAccountEncryptionCurrentnessFromRow,
+    readCurrentAccountResourceRecipientsInTx,
 } from "@/app/encryption/accountContentKeyAdmission";
 import type { AccountEncryptionMigrateArtifactsDirective } from '@happier-dev/protocol/account/encryptionMigrate';
 import { ArtifactRecipientKeyEnvelopesV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactBlobReferenceV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { canWriteClassicalRecipientEnvelopeSetInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { isLegacyEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
@@ -285,6 +287,22 @@ function artifactBytesEqual(
 
 function nullableArtifactBytesEqual(left: Uint8Array | null | undefined, right: Uint8Array | null | undefined): boolean {
     return left == null || right == null ? left == null && right == null : artifactBytesEqual(left, right);
+}
+
+async function admitArtifactOwnerRecipientInTx(tx: Tx, input: Readonly<{
+    ownerAccountId: string;
+    expectedOwnerContentPublicKeyFingerprint?: string;
+    dataEncryptionKey: Uint8Array;
+    provenanceDataEncryptionKey?: Uint8Array | null;
+}>): Promise<boolean> {
+    if (!input.expectedOwnerContentPublicKeyFingerprint
+        || readEncryptedDataKeyEnvelopeV1Tag(input.dataEncryptionKey) !== ENCRYPTED_DATA_KEY_OTHER_TAG
+        || (input.provenanceDataEncryptionKey != null
+            && readEncryptedDataKeyEnvelopeV1Tag(input.provenanceDataEncryptionKey) !== ENCRYPTED_DATA_KEY_OTHER_TAG)) {
+        return false;
+    }
+    const current = (await readCurrentAccountResourceRecipientsInTx(tx, [input.ownerAccountId])).get(input.ownerAccountId);
+    return current?.recipient.bindingFingerprint === input.expectedOwnerContentPublicKeyFingerprint;
 }
 
 function hasClassicalArtifactOwnerEnvelope(params: Readonly<{
@@ -841,6 +859,7 @@ export async function createArtifact(params: {
     dataEncryptionKey: Uint8Array;
     provenance?: Uint8Array;
     provenanceDataEncryptionKey?: Uint8Array;
+    expectedOwnerContentPublicKeyFingerprint?: string;
     blob?: ArtifactBlobWriteInput;
     /** Verified credential kind of this write; Session consent records admit only a person (F-7). */
     writerAuthTokenKind?: unknown;
@@ -884,6 +903,7 @@ export async function createArtifact(params: {
             dataEncryptionKey,
             provenance: params.provenance,
             provenanceDataEncryptionKey: params.provenanceDataEncryptionKey,
+            expectedOwnerContentPublicKeyFingerprint: params.expectedOwnerContentPublicKeyFingerprint,
             memoryDecisionSource: params.memoryDecisionSource, authentication: params.authentication,
             blob: params.blob, preparedBlob, writerAuthTokenKind: params.writerAuthTokenKind,
         }), { transactionClass: "artifact-create" });
@@ -930,6 +950,7 @@ type CreateArtifactTxParams = {
     dataEncryptionKey: Uint8Array;
     provenance?: Uint8Array;
     provenanceDataEncryptionKey?: Uint8Array;
+    expectedOwnerContentPublicKeyFingerprint?: string;
     blob?: ArtifactBlobWriteInput;
     preparedBlob?: PreparedArtifactBlobWrite;
     /**
@@ -1107,6 +1128,11 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
             encryptionMode: mode }) });
     if (decisionFailure) return { ok: false, error: decisionFailure };
 
+    const requiresRecipient = pqcWriterActivationEnabled && mode === 'e2ee' && !params.homeSealedNotice;
+    const accountRecipientAdmitted = requiresRecipient
+        && await admitArtifactOwnerRecipientInTx(tx, { ...params, ownerAccountId: params.actorUserId });
+    if (requiresRecipient && !accountRecipientAdmitted) return { ok: false, error: 'invalid-params' };
+
     if (
         !artifactStoredContentMatchesAccountMode({
         mode,
@@ -1115,13 +1141,9 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
         dataEncryptionKey: params.dataEncryptionKey,
         kind: params.kind,
         homeSealedNotice: params.homeSealedNotice,
+        accountRecipientAdmitted,
     })
     ) {
-        return { ok: false, error: "invalid-params" };
-    }
-
-    if (pqcWriterActivationEnabled && mode === "e2ee" && hasClassicalArtifactOwnerEnvelope(params)
-        && !await canWriteClassicalRecipientEnvelopeSetInTx(tx, [params.actorUserId])) {
         return { ok: false, error: "invalid-params" };
     }
 
@@ -1139,7 +1161,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
     if (params.provenanceDataEncryptionKey && !params.provenance) return { ok: false, error: 'invalid-params' };
     if (!artifactProvenanceMatchesAccountMode({ mode,
         artifactId: params.artifactId, bodyVersion: 1, provenance: params.provenance,
-        provenanceDataEncryptionKey: params.provenanceDataEncryptionKey })) return { ok: false, error: "invalid-params" };
+        provenanceDataEncryptionKey: params.provenanceDataEncryptionKey, accountRecipientAdmitted })) return { ok: false, error: "invalid-params" };
     const storedProvenance = params.provenance == null ? null : plain
         ? storePlainArtifactDbBytes({ accountId: params.actorUserId, artifactId: params.artifactId, field: "provenance", content: params.provenance })
         : params.provenance;
@@ -1312,6 +1334,7 @@ export async function updateArtifact(params: {
     body?: { bytes: Uint8Array; expectedVersion: number };
     provenance?: Uint8Array;
     provenanceDataEncryptionKey?: Uint8Array;
+    expectedOwnerContentPublicKeyFingerprint?: string;
     blob?: ArtifactBlobWriteInput | null;
     /** Verified credential kind of this write; Session consent records admit only a person (F-7). */
     writerAuthTokenKind?: unknown;
@@ -1379,6 +1402,7 @@ export async function updateArtifact(params: {
                 body,
                 provenance: params.provenance,
                 provenanceDataEncryptionKey: params.provenanceDataEncryptionKey,
+                expectedOwnerContentPublicKeyFingerprint: params.expectedOwnerContentPublicKeyFingerprint,
                 memoryDecisionSource: params.memoryDecisionSource, authentication: params.authentication,
                 blob: params.blob, preparedBlob, writerAuthTokenKind: params.writerAuthTokenKind,
             });
@@ -1434,6 +1458,7 @@ type ArtifactUpdateParams = {
     body?: { bytes: Uint8Array; expectedVersion: number };
     provenance?: Uint8Array;
     provenanceDataEncryptionKey?: Uint8Array;
+    expectedOwnerContentPublicKeyFingerprint?: string;
     expectedRevision?: Readonly<{ headerVersion: number; bodyVersion: number }>;
     blob?: ArtifactBlobWriteInput | null;
     preparedBlob?: PreparedArtifactBlobWrite;
@@ -1769,15 +1794,17 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     if (params.provenanceDataEncryptionKey && !params.provenance) return { ok: false, error: 'invalid-params' };
     if (params.provenanceDataEncryptionKey && current.provenanceDataEncryptionKey
         && !artifactBytesEqual(params.provenanceDataEncryptionKey, current.provenanceDataEncryptionKey)) return { ok: false, error: "invalid-params" };
+    const initializesProtectedProvenance = pqcWriterActivationEnabled && mode === 'e2ee'
+        && !current.provenanceDataEncryptionKey && params.provenanceDataEncryptionKey !== undefined;
+    if (initializesProtectedProvenance && params.provenanceDataEncryptionKey && !await admitArtifactOwnerRecipientInTx(tx, {
+        ownerAccountId, expectedOwnerContentPublicKeyFingerprint: params.expectedOwnerContentPublicKeyFingerprint,
+        dataEncryptionKey: params.provenanceDataEncryptionKey,
+    })) return { ok: false, error: 'invalid-params' };
     if (!artifactProvenanceMatchesAccountMode({ mode,
         artifactId: current.id, bodyVersion: params.body ? params.body.expectedVersion + 1 : current.bodyVersion,
-        provenance: params.body ? params.provenance : null, provenanceDataEncryptionKey })) return { ok: false, error: "invalid-params" };
-
-    if (pqcWriterActivationEnabled && mode === "e2ee" && !current.provenanceDataEncryptionKey && params.provenanceDataEncryptionKey
-        && isLegacyEncryptedDataKeyEnvelopeV1(params.provenanceDataEncryptionKey)
-        && !await canWriteClassicalRecipientEnvelopeSetInTx(tx, [ownerAccountId])) {
-        return { ok: false, error: "invalid-params" };
-    }
+        provenance: params.body ? params.provenance : null, provenanceDataEncryptionKey,
+        accountRecipientAdmitted: initializesProtectedProvenance || current.provenanceDataEncryptionKey !== null,
+    })) return { ok: false, error: "invalid-params" };
 
     const updateData: {
         lastUpdateOperation: string | null;

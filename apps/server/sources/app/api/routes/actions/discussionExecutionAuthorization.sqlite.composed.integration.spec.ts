@@ -41,6 +41,10 @@ import { createPresentUserSessionAccessAuthentication } from '@/app/session/acce
 import { DiscussionListInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { createSignedDiscussionHttpFixture as fixture, createSignedDiscussionModelBirthFixture } from './discussionExecutionAuthorization.testkit';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import tweetnacl from 'tweetnacl';
 import { sealExternalActionRequestV2, openExternalActionRequestV2, prepareExternalActionResponseV2,
     openExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -1117,8 +1121,9 @@ describe('signed Account Discussion HTTP admission', () => {
     it('admits native Session E2EE preparation and refuses creation without available recipient keys', async () => {
         const f = await fixture();
         try {
-            const contentKeys = tweetnacl.box.keyPair();
-            await db.account.update({ where: { id: f.account.id }, data: {
+            const actor = pqcWriterActivationEnabled ? await createRotatedE2eeAccount({ existingAccountId: f.account.id, seed: 217 }) : null;
+            const contentKeys = actor?.retiredContent ?? tweetnacl.box.keyPair();
+            if (!actor) await db.account.update({ where: { id: f.account.id }, data: {
                 encryptionMode: 'e2ee', ...createSignedAccountContentBinding(contentKeys.publicKey),
             } });
             const machineKey = createMachineDataEncryptionKeyV1({ material: { type: 'dataKey', machineKey: contentKeys.secretKey },
@@ -1158,13 +1163,24 @@ describe('signed Account Discussion HTTP admission', () => {
                 authorization, effectActionId: actionId, target, installationId: f.machine.installationId!,
                 method, path, ...(body === undefined ? {} : { body }), privateKey: f.keyPair.secretKey,
             });
-            const path = '/v1/account/encryption/currentness';
+            const path = ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1;
             const person = await f.app.inject({ method: 'GET', url: path, headers: { authorization: `Bearer ${f.presentUserToken}` } });
             expect(person.statusCode).toBe(200);
             const observed = await f.app.inject({ method: 'GET', url: path, headers: headers('GET', path) });
             expect(observed.statusCode, observed.body).toBe(200);
             expect(observed.json()).toMatchObject({ mode: 'e2ee', recipientEnvelopeReadiness: { status: 'available' } });
             expect(observed.json()).toEqual(person.json());
+            if (actor) {
+                const other = await createRotatedE2eeAccount({ seed: 218 });
+                const projection = observed.json();
+                expect((await resolveVerifiedResourceRecipientV1({ ...projection, homeId: serverId, accountId: actor.accountId }))?.recipientAccountId)
+                    .toBe(actor.accountId);
+                expect(await resolveVerifiedResourceRecipientV1({ ...projection, homeId: serverId, accountId: other.accountId })).toBeNull();
+                const foreignPath = `${path}?accountId=${encodeURIComponent(other.accountId)}`;
+                const foreign = await f.app.inject({ method: 'GET', url: foreignPath, headers: headers('GET', foreignPath) });
+                expect(foreign.body).not.toContain(Buffer.from(other.currentRecipient.publicKey).toString('base64url'));
+                return;
+            }
             const recoveryPath = `${DISCUSSION_HTTP_PATHS_V1.collection}?creationLocalId=native-reviewed-create&state=active`;
             const recovery = await f.app.inject({ method: 'GET', url: recoveryPath, headers: headers('GET', recoveryPath) });
             expect(recovery.statusCode).toBe(200);

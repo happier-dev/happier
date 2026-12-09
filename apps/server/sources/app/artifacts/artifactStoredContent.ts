@@ -37,8 +37,12 @@ type ArtifactProvenanceModeParams = Readonly<{
     provenance: Uint8Array | null | undefined; provenanceDataEncryptionKey: Uint8Array | null | undefined;
 }>;
 
-export function artifactProvenanceMatchesAccountMode(params: ArtifactProvenanceModeParams): boolean {
-    return provenanceMatchesAccountMode(params, ArtifactPrivateRevisionMetadataV1Schema, isLegacyEncryptedDataKeyEnvelopeV1);
+export function artifactProvenanceMatchesAccountMode(params: ArtifactProvenanceModeParams & Readonly<{
+    accountRecipientAdmitted?: boolean;
+}>): boolean {
+    return provenanceMatchesAccountMode(params, ArtifactPrivateRevisionMetadataV1Schema, envelope =>
+        isLegacyEncryptedDataKeyEnvelopeV1(envelope) || (params.accountRecipientAdmitted === true
+            && readEncryptedDataKeyEnvelopeV1Tag(envelope) === ENCRYPTED_DATA_KEY_OTHER_TAG));
 }
 
 /** Persisted metadata projects known fields, but keeps the same mode and revision checks. */
@@ -99,6 +103,8 @@ export function artifactStoredContentMatchesAccountMode(params: Readonly<{
     kind?: string | null;
     /** Internal authority supplied by the Account notice writer. */
     homeSealedNotice?: true;
+    /** Set only after recipient admission or when comparing an exact retained owner envelope. */
+    accountRecipientAdmitted?: boolean;
 }>): boolean {
     const plain = isPlainArtifactDataKeyBytes(params.dataEncryptionKey);
     if ((params.mode === "plain") !== plain) return false;
@@ -114,7 +120,8 @@ export function artifactStoredContentMatchesAccountMode(params: Readonly<{
         const homeSealedNotice = params.homeSealedNotice === true
             && ownerTag === ENCRYPTED_DATA_KEY_OTHER_TAG
             && decodeArtifactKindV1(params.kind).kindHint === ACCOUNT_NOTICE_ARTIFACT_KIND_V1;
-        if (ownerTag !== ENCRYPTED_DATA_KEY_LEGACY_TAG && ownerTag !== ENCRYPTED_DATA_KEY_SELF_TAG && !homeSealedNotice) return false;
+        const currentAccount = ownerTag === ENCRYPTED_DATA_KEY_OTHER_TAG && params.accountRecipientAdmitted === true;
+        if (ownerTag !== ENCRYPTED_DATA_KEY_LEGACY_TAG && ownerTag !== ENCRYPTED_DATA_KEY_SELF_TAG && !homeSealedNotice && !currentAccount) return false;
     }
     return !isPlainStoredContent(params.header) && !isPlainStoredContent(params.body);
 }

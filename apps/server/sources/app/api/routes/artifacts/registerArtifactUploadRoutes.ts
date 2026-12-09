@@ -125,14 +125,16 @@ export function registerArtifactUploadRoutes(app: Fastify): void {
                                             ? await createArtifactHttpMutation(request.userId, { id: destination.artifactId,
                                                 kind: destination.artifactKind,
                                                 header: destination.header, body: destination.body, dataEncryptionKey: destination.dataEncryptionKey, blob,
-                                                provenance: destination.provenance, provenanceDataEncryptionKey: destination.provenanceDataEncryptionKey },
+                                                provenance: destination.provenance, provenanceDataEncryptionKey: destination.provenanceDataEncryptionKey,
+                                                expectedOwnerContentPublicKeyFingerprint: destination.expectedOwnerContentPublicKeyFingerprint },
                                                 authentication, undefined, request.authTokenKind)
                                             : await updateArtifactHttpMutation(request.userId, destination.artifactId, {
                                                 updateOperationId: destination.updateOperationId,
                                                 kind: destination.artifactKind,
                                                 header: destination.header, expectedHeaderVersion: destination.expectedHeaderVersion,
                                                 body: destination.body, expectedBodyVersion: destination.expectedBodyVersion, blob,
-                                                provenance: destination.provenance, provenanceDataEncryptionKey: destination.provenanceDataEncryptionKey },
+                                                provenance: destination.provenance, provenanceDataEncryptionKey: destination.provenanceDataEncryptionKey,
+                                                expectedOwnerContentPublicKeyFingerprint: destination.expectedOwnerContentPublicKeyFingerprint },
                                                 authentication, undefined, request.authTokenKind);
                                     }
                                     return { success: true, path: destination.artifactId, sizeBytes, result };

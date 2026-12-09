@@ -114,6 +114,7 @@ export async function restoreArtifactBodyRevision(input: Readonly<{
     body?: Uint8Array;
     provenance?: Uint8Array;
     provenanceDataEncryptionKey?: Uint8Array;
+    expectedOwnerContentPublicKeyFingerprint?: string;
     expectedRevision: Readonly<{ headerVersion: number; bodyVersion: number }>;
 }>): Promise<UpdateArtifactResult> {
     try {
@@ -143,6 +144,7 @@ export async function restoreArtifactBodyRevision(input: Readonly<{
                 kind: input.kind,
                 expectedRevision: input.expectedRevision, authentication: input.authentication,
                 provenance: input.provenance, provenanceDataEncryptionKey: input.provenanceDataEncryptionKey,
+                expectedOwnerContentPublicKeyFingerprint: input.expectedOwnerContentPublicKeyFingerprint,
                 header: { bytes: input.header, expectedVersion: input.expectedRevision.headerVersion },
                 body: { bytes: input.body ?? bytes, expectedVersion: input.expectedRevision.bodyVersion }, restoredBlobId: revision.blobId });
         }, { transactionClass: "artifact-restore" });

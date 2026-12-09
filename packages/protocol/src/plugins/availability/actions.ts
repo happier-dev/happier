@@ -1,3 +1,4 @@
+import { ContentPublicKeyFingerprintSchema } from '../../machines/identity/contentPublicKeyFingerprint.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID, PLUGIN_PROJECT_SCOPE_SET_ACTION_ID } from '../../actions/pluginAccountAdministrationActionIds.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -356,6 +357,7 @@ export const PluginAvailabilityArtifactCreateEnvelopeV1Schema = lazyZodSchema(()
   header: Base64BytesSchema,
   body: Base64BytesSchema,
   dataEncryptionKey: Base64BytesSchema,
+  expectedOwnerContentPublicKeyFingerprint: z.optional(asProtocolZod(ContentPublicKeyFingerprintSchema)),
 }));
 export type PluginAvailabilityArtifactCreateEnvelopeV1 = z.infer<typeof PluginAvailabilityArtifactCreateEnvelopeV1Schema>;
 

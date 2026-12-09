@@ -20,6 +20,12 @@ import { registerArtifactUploadRoutes } from './registerArtifactUploadRoutes';
 import { artifactUpdateHandler } from '@/app/api/socket/artifactUpdateHandler';
 import { createFakeSocket, getSocketHandler } from '../../testkit/socketHarness';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { inReadSnapshot } from '@/storage/inTx';
 
 const { emitUpdate, randomKeyNaked } =
     vi.hoisted(() => ({
@@ -260,6 +266,47 @@ describe("artifactsRoutes (AccountChange integration)", () => {
         }));
         return account.seq;
     }
+
+    it.runIf(pqcWriterActivationEnabled)('creates Artifact content and provenance for the exact current Account recipient', async () => {
+        const owner = await createRotatedE2eeAccount({ seed: 231 });
+        const foreign = await createRotatedE2eeAccount({ seed: 232 });
+        const recipients = await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [owner.accountId, foreign.accountId]));
+        const current = recipients.get(owner.accountId)!.recipient;
+        const id = crypto.randomUUID();
+        const header = { title: 'Private note' };
+        const contentKey = new Uint8Array(32).fill(71);
+        const provenanceKey = new Uint8Array(32).fill(72);
+        const encode = async (value: unknown, key: Uint8Array) =>
+            Buffer.from(await sealSessionDataKeyBundleV0(value, key)).toString('base64');
+        const ownerEnvelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: current },
+            purpose: 'artifact', dataKey: contentKey, randomBytes: tweetnacl.randomBytes });
+        const privateEnvelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: current },
+            purpose: 'artifact-provenance', dataKey: provenanceKey, randomBytes: tweetnacl.randomBytes });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const payload = {
+                id, kind: deriveArtifactStoredKindV1(header), header: await encode(header, contentKey),
+                body: await encode({ body: 'Private note body' }, contentKey),
+                dataEncryptionKey: ownerEnvelope.encryptedDataKey,
+                provenance: await encode({ v: 1, artifactId: id, bodyVersion: 1 }, provenanceKey),
+                provenanceDataEncryptionKey: privateEnvelope.encryptedDataKey,
+                expectedOwnerContentPublicKeyFingerprint: current.bindingFingerprint,
+            };
+            const headers = { 'x-test-user-id': owner.accountId, ...currentStoredContentHeaders };
+            const create = (override: Partial<typeof payload> = {}) => app.inject({ method: 'POST', url: '/v1/artifacts',
+                headers, payload: { ...payload, ...override } });
+            const written = await create();
+            expect(written.statusCode, written.body).toBe(200);
+            const read = await app.inject({ method: 'GET', url: `/v1/artifacts/${id}`, headers });
+            expect(read.statusCode, read.body).toBe(200);
+            expect(read.json()).toMatchObject({ dataEncryptionKey: ownerEnvelope.encryptedDataKey,
+                provenanceDataEncryptionKey: privateEnvelope.encryptedDataKey });
+            const refusedId = crypto.randomUUID();
+            const stale = await create({ id: refusedId,
+                expectedOwnerContentPublicKeyFingerprint: recipients.get(foreign.accountId)!.recipient.bindingFingerprint });
+            expect(stale.statusCode, stale.body).toBe(400);
+            expect(await db.artifact.findUnique({ where: { id: refusedId } })).toBeNull();
+        });
+    });
 
     // Q1 theme delivery: inactive clients receive the existing bodyless change,
     // while the writer's acknowledgement and ordinary document events stay intact.

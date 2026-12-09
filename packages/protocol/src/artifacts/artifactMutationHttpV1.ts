@@ -1,3 +1,4 @@
+import { ContentPublicKeyFingerprintSchema } from '../machines/identity/contentPublicKeyFingerprint.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ArtifactCreateIdV1Schema } from './artifactIdV1.js';
@@ -33,6 +34,7 @@ export function createArtifactCreateHttpInputV1Schema<const RequiresMemoryDecisi
         memoryDecisionSource: (input.requiresMemoryDecisionSource ? CoordinationMessageRefV1Schema : z.optional(z.never())) as MemoryDecisionSourceSchema<RequiresMemoryDecisionSource>,
         provenance: z.optional(z.nullable(z.string())),
         provenanceDataEncryptionKey: z.optional(z.nullable(z.string())),
+        expectedOwnerContentPublicKeyFingerprint: z.optional(ContentPublicKeyFingerprintSchema),
     }).check(z.refine(value => input.requiresBlob ? value.blob !== undefined : value.blob === undefined)));
 }
 
@@ -58,6 +60,7 @@ export function createArtifactUpdateHttpInputV1Schema<const RequiresMemoryDecisi
         expectedBodyVersion: z.optional(z.number().check(z.int(), z.minimum(0))),
         provenance: z.optional(z.nullable(z.string())),
         provenanceDataEncryptionKey: z.optional(z.nullable(z.string())),
+        expectedOwnerContentPublicKeyFingerprint: z.optional(ContentPublicKeyFingerprintSchema),
         blob: z.optional(z.nullable(ArtifactBlobWriteV1Schema)),
         // TypeScript cannot correlate the runtime branch with a generic boolean.
         memoryDecisionSource: (input.requiresMemoryDecisionSource

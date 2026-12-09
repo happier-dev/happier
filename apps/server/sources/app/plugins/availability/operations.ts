@@ -970,11 +970,13 @@ async function isStoredHostedArtifactRejoin(input: Readonly<{
         || !artifactStoredContentMatchesAccountMode({
             mode: currentness.currentness.encryptionMode,
             ...input.envelope,
+            accountRecipientAdmitted: true,
         })
         || !artifactStoredContentMatchesAccountMode({
             mode: currentness.currentness.encryptionMode,
             ...opened,
             dataEncryptionKey: input.link.artifact.dataEncryptionKey,
+            accountRecipientAdmitted: true,
         })
     ) return false;
     if (input.link.artifactId === input.artifactId) {
@@ -2868,6 +2870,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                 header: artifact.header,
                 body: artifact.body,
                 dataEncryptionKey: artifact.dataEncryptionKey,
+                expectedOwnerContentPublicKeyFingerprint: input.artifact.expectedOwnerContentPublicKeyFingerprint,
                 markChanged: async (artifactId) => {
                     await tx.accountPluginUiArtifact.create({
                         data: {
@@ -3127,6 +3130,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                 header: envelope.header,
                 body: envelope.body,
                 dataEncryptionKey: envelope.dataEncryptionKey,
+                expectedOwnerContentPublicKeyFingerprint: input.artifact.expectedOwnerContentPublicKeyFingerprint,
                 markChanged: async (artifactId) => {
                     const linked = await tx.accountPluginRelease.updateMany({
                         where: {

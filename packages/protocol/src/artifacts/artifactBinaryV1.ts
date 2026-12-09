@@ -1,3 +1,4 @@
+import { ContentPublicKeyFingerprintSchema } from '../machines/identity/contentPublicKeyFingerprint.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -105,13 +106,15 @@ export const ArtifactBlobUploadInitV1Schema = lazyZodSchema(() => z.discriminate
   z.strictObject({ kind: z.literal('create'), ...uploadIdentity, artifactId: ArtifactCreateIdV1Schema,
     artifactKind: z.optional(ArtifactStoredKindV1Schema),
     header: z.string(), body: z.string(), dataEncryptionKey: z.string(),
-    provenance: z.optional(z.nullable(z.string())), provenanceDataEncryptionKey: z.optional(z.nullable(z.string())) }),
+    provenance: z.optional(z.nullable(z.string())), provenanceDataEncryptionKey: z.optional(z.nullable(z.string())),
+    expectedOwnerContentPublicKeyFingerprint: z.optional(ContentPublicKeyFingerprintSchema) }),
   z.strictObject({ kind: z.literal('update'), ...uploadIdentity,
     updateOperationId: z.optional(z.string().check(z.uuid())),
     artifactKind: z.optional(ArtifactStoredKindV1Schema),
     header: z.optional(z.string()), expectedHeaderVersion: z.optional(z.number().check(z.int(), z.nonnegative())),
     body: z.string(), expectedBodyVersion: z.number().check(z.int(), z.nonnegative()),
-    provenance: z.optional(z.nullable(z.string())), provenanceDataEncryptionKey: z.optional(z.nullable(z.string())) }),
+    provenance: z.optional(z.nullable(z.string())), provenanceDataEncryptionKey: z.optional(z.nullable(z.string())),
+    expectedOwnerContentPublicKeyFingerprint: z.optional(ContentPublicKeyFingerprintSchema) }),
   z.strictObject({ kind: z.literal('encryption-conversion'), ...uploadIdentity, artifactId: ArtifactCreateIdV1Schema }),
   z.strictObject({ ...CanvasEditAcceptTransportInputV1Schema.shape, kind: z.literal('canvas-proposal-accept'), ...uploadIdentity,
     preparation: CanvasEditPreparationV1Schema }).check(z.refine(
