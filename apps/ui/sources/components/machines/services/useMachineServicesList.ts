@@ -5,7 +5,7 @@ import { retryServerCredentialAccountScope } from '@/sync/domains/scope/serverCr
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { hasRetainedMachineServiceResource, useMachineServiceResource } from '@/components/machines/resources/useMachineServiceResource';
 import type { MachineServicesListState } from './useMachineServices';
-import { machineServicesListProjection } from './machineServicesListProjection';
+import { machineServicesListProjection, type MachineServiceNativeConflicts } from './machineServicesListProjection';
 
 type ListReference = Extract<PluginUiHostReadReferenceV1, { hostRead: 'machines.services.list' }>;
 type ListQuery = Readonly<ListReference['input'] & { active: boolean }>;
@@ -24,7 +24,8 @@ export function useMachineServicesList(input: ListQuery) {
 
 /** Allows a surface that already admitted its Account scope to consume the same list Resource. */
 export function useAdmittedMachineServicesList(input: ListQuery | null, lifetime: ServerAccountScopeLifetime | null, resolving = false):
-    MachineServicesListState & Readonly<{ firstInventoryCount: number | null; coverage: 'managed_services' | null; refresh(): Promise<void> }> {
+    MachineServicesListState & Readonly<{ firstInventoryCount: number | null; coverage: 'managed_services' | null;
+        nativeConflicts: MachineServiceNativeConflicts | null; refresh(): Promise<void> }> {
     const { serverId, machineId, environmentId, composeService, preflight } = input ?? {};
     const active = input?.active ?? false;
     const unfilteredReference = React.useMemo<ListReference | null>(() => serverId === undefined || machineId === undefined ? null : ({
@@ -54,6 +55,7 @@ export function useAdmittedMachineServicesList(input: ListQuery | null, lifetime
         rows,
         firstInventoryCount: value?.firstInventoryCount ?? null,
         coverage: value?.kind === 'snapshot' ? value.coverage ?? null : null,
+        nativeConflicts: value?.kind === 'snapshot' ? value.nativeConflicts ?? null : null,
         unavailable: value?.kind === 'unavailable' ? value.reason
             : active && !lifetime && !resolving ? 'admission_unavailable' : null,
         readAt,

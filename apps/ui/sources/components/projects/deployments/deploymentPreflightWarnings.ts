@@ -89,6 +89,7 @@ export async function readDeploymentAddDeclaredInputs(
     const text = (value: unknown) => typeof value === 'string' ? value : null;
     const declarations = record(source.services) ? source.services : {};
     const published = new Set<number>();
+    const nativeTcpPorts = new Set<number>();
     const names = new Set<string>();
     // Compose uses an empty selector for all services. An Add to an existing Environment reviews only new services.
     const existing = new Set(existingServices);
@@ -100,14 +101,21 @@ export async function readDeploymentAddDeclaredInputs(
             if (typeof port === 'string' || typeof port === 'number') {
                 if (typeof port === 'string') {
                     const literal = readLiteralShortPublishedPort(port);
-                    if (literal !== null) published.add(literal);
+                    if (literal !== null) {
+                        published.add(literal);
+                        if (!/\/(?:udp|sctp)$/iu.test(port.trim())) nativeTcpPorts.add(literal);
+                    }
                 }
                 ports.push(port);
                 continue;
             }
             if (!record(port)) continue;
             const literal = readLiteralComposePort(port.published);
-            if (literal !== null) published.add(literal);
+            if (literal !== null) {
+                published.add(literal);
+                const protocol = text(port.protocol);
+                if (protocol === null || protocol.toLowerCase() === 'tcp') nativeTcpPorts.add(literal);
+            }
             ports.push({ target: scalar(port.target), published: scalar(port.published),
                 bindAddress: text(port.host_ip), protocol: text(port.protocol) });
         }
@@ -116,6 +124,7 @@ export async function readDeploymentAddDeclaredInputs(
         return { service, name, ports };
     });
     return { services: selected, query: { ports: [...published], nativeNames: [],
+        ...(published.size !== nativeTcpPorts.size ? { nativeTcpPorts: [...nativeTcpPorts] } : {}),
         ...(names.size > 0 ? { displayNames: [...names] } : {}) }, unresolved: true };
 }
 

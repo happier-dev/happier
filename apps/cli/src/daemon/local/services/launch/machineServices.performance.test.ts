@@ -5,6 +5,7 @@ import { buildAccountIdentitiesChangeV1, type ChangeEntry } from '@happier-dev/p
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createHash } from 'node:crypto';
+import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { MachineServicesDetailResultV1Schema, MachineServicesListResultV1Schema,
     type MachineMetadataFieldReadV1, type MachineServiceWatchV1 } from '@happier-dev/protocol';
@@ -32,12 +33,40 @@ import type { RpcHandler } from '@/api/rpc/types';
 import * as persistence from '@/persistence';
 
 describe('Machine Services exact demand cost', () => {
+    it.skipIf(process.platform !== 'linux')('reports an unmanaged TCP listener only when the exact advisory query includes its port', async () => {
+        const fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
+        const listener = createServer();
+        const target = { serverId: 'home', machineId: 'machine' };
+        const runtime = createMachineServicesRuntime({ target,
+            readMetadata: () => ({ status: 'ready', metadataVersion: 1,
+                metadata: { serviceWatchesV1: { v: 1, watches: [] } } }),
+            captureMetadataPort() { throw new Error('Preflight cannot write metadata'); } });
+        try {
+            await new Promise<void>((resolve, reject) => {
+                listener.once('error', reject);
+                listener.listen(0, '127.0.0.1', resolve);
+            });
+            const address = listener.address();
+            if (!address || typeof address === 'string') throw new Error('Expected TCP address');
+            const list = (ports: number[]) => runtime.execute({ actionId: 'machines.services.list',
+                input: { ...target, preflight: { ports, nativeNames: [] } },
+                context: { surface: 'cli', authority: 'present_user' }, canReadEnvironments: async () => new Set() });
+            expect(await list([address.port])).toEqual({ kind: 'snapshot', services: [], coverage: 'managed_services',
+                nativeConflicts: { ports: [address.port], names: [] } });
+            expect(await list([])).toEqual({ kind: 'snapshot', services: [], coverage: 'managed_services' });
+        } finally {
+            await new Promise<void>(resolve => listener.close(() => resolve()));
+            await runtime.dispose();
+            await fixture.dispose();
+        }
+    });
+
     it('reads saved Home identity once for a minute of alias accounting and excludes foreign handles', async () => {
         const fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
         const target = { serverId: 'srv_accounting_home', machineId: 'machine' };
         const runtime = createMachineServicesRuntime({ target, readMetadata: () => ({ status: 'unavailable' }),
             captureMetadataPort() { throw new Error('Accounting cannot write metadata'); } });
-        const savedSettings = await persistence.readSettings();
+        const savedSettings = await persistence.readSettingsWithServerProfileObservations();
         const profile = (id: string, homeServerIdentityId: string) => {
             const serverUrl = `https://${id}.example.test`;
             return { id, name: id, serverUrl, webappUrl: serverUrl, createdAt: 1, updatedAt: 1,
@@ -46,7 +75,7 @@ describe('Machine Services exact demand cost', () => {
                     endpoints: [{ kind: 'https' as const, url: serverUrl }] } };
         };
         // Supply one saved settings snapshot at the filesystem boundary and count reads of it.
-        const readSettings = vi.spyOn(persistence, 'readSettings').mockResolvedValue({ ...savedSettings, servers: {
+        const readSettings = vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue({ ...savedSettings, servers: {
             local: profile('local', target.serverId), foreign: profile('foreign', 'srv_accounting_foreign'),
         } });
         const statsCommands: string[][] = [];

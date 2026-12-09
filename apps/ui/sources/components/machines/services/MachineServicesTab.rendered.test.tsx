@@ -1597,6 +1597,22 @@ describe('Add a machine → done step (#5; UI refinements ruling 2026-11-13 08:0
 });
 
 describe('Add review → declared ports (#4)', () => {
+    it('warns for exact Machine listener and container-name facts without a managed service row', async () => {
+        const selections: unknown[] = [];
+        answerResource({ kind: 'snapshot', services: [], coverage: 'managed_services',
+            nativeConflicts: { ports: [7720], names: ['search-incumbent'] } },
+        'machines.services.list', (value, reference) => { selections.push(reference.input); return value; });
+        const { DeploymentAddPortsFacts } = await import('@/components/approvals/DeploymentAddPortsFacts');
+        const document = 'services: { search: { image: nginx, container_name: search-incumbent, ports: ["7720:80", "7721:80/udp"] } }';
+        const screen = await renderScreen(<DeploymentAddPortsFacts document={document} services={['search']}
+            serverId={serverId} machineId={machineId} testID="ports" />);
+        try {
+            await vi.waitFor(async () => { await flushHookEffects(); expect(screen.findByTestId('ports.clash')).not.toBeNull(); });
+            expect(selections).toContainEqual(expect.objectContaining({ preflight: { ports: [7720, 7721], nativeTcpPorts: [7720],
+                nativeNames: [], displayNames: ['search-incumbent'] } }));
+        } finally { await screen.unmount(); }
+    });
+
     it('lists what each service declares, names a managed service already on a declared port, and leaves the rest to first start', async () => {
         const selections: unknown[] = [];
         answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [service('meili-old', { port: 7700 })] }),

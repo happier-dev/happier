@@ -18,7 +18,7 @@ import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/run
 import { preserveUnconfirmedNativeProcess } from '@/plugins/runtime/lifecycle/contributions/targetProjectNativeAdapters';
 import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId, selectServerProfileHomeIdentityMatches } from '@/server/serverProfiles';
 import { createMachineServiceRowProjection, projectMachineServiceName } from './machineServiceRowProjection';
-import { createMachineServicePreflightMatcher, projectMachineServicePreflightRow } from './machineServicePreflightSelection';
+import { createMachineServicePreflightMatcher, projectMachineServicePreflightRow, readMachineServicePreflightNativeMatches } from './machineServicePreflightSelection';
 import { selectVisibleMachineProjectServices, type MachineServiceDisclosureRequest } from './machineServiceDisclosure';
 import { machineServiceAdmissionFailure } from './machineServiceFailure';
 
@@ -410,6 +410,15 @@ export function createMachineServicesRuntime(input: Readonly<{
                 let environmentObservationUnavailable: ActionExecuteFailure | undefined;
                 const matchesPreflight = createMachineServicePreflightMatcher(preflight);
                 const observation = request.actionId === 'machines.services.list' ? request.context.machineServicesListResource?.observation : undefined;
+                let nativeMatches: Awaited<ReturnType<typeof readMachineServicePreflightNativeMatches>> | undefined;
+                const listSnapshot = (services: MachineServiceRowV1[]): MachineServicesListResultV1 => {
+                    if (!preflight) return { kind: 'snapshot', services };
+                    const ports = nativeMatches?.ports.filter(port => !services.some(service => service.port === port)) ?? [];
+                    const names = nativeMatches?.names.filter(name => !services.some(service => service.name === name
+                        || service.native?.displayName === name || service.nativeInstance?.nativeResourceId === name)) ?? [];
+                    return { kind: 'snapshot', services, coverage: 'managed_services',
+                        ...(ports.length || names.length ? { nativeConflicts: { ports, names } } : {}) };
+                };
                 let activatePush: (() => void) | undefined;
                 if (observation) {
                     const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
@@ -435,12 +444,7 @@ export function createMachineServicesRuntime(input: Readonly<{
                                     const next = await projectServices({ ...request, signal: pushSignal }, serviceId, selection);
                                     if (isClosed()) return;
                                     projection = next;
-                                    const snapshot: MachineServicesListResultV1 = {
-                                        kind: 'snapshot',
-                                        services: next.rows,
-                                        ...(preflight ? { coverage: 'managed_services' as const } : {}),
-                                    };
-                                    await observation.emit(snapshot, 'pages');
+                                    await observation.emit(listSnapshot(next.rows), 'pages');
                                 }
                             } catch {
                                 if (!isClosed() && lastFallbackDigest) observation.invalidate(lastFallbackDigest);
@@ -551,9 +555,13 @@ export function createMachineServicesRuntime(input: Readonly<{
                     } finally { await lease.release(); }
                 }
                 projection ??= await projectServices(request, serviceId, selection);
+                if (preflight && !environmentId) {
+                    // This point-in-time advisory observation is reused by managed-row pushes. Refresh reads it anew.
+                    nativeMatches = await readMachineServicePreflightNativeMatches(preflight,
+                        AbortSignal.any([lifetime.signal, ...[request.signal, observation?.signal].filter(signal => signal !== undefined)]));
+                }
                 activatePush?.();
-                if (request.actionId === 'machines.services.list') result = { kind: 'snapshot', services: projection.rows,
-                    ...(preflight ? { coverage: 'managed_services' as const } : {}) };
+                if (request.actionId === 'machines.services.list') result = listSnapshot(projection.rows);
                 else {
                     const service = projection.rows.find(row => row.serviceId === serviceId);
                     const expectedGeneration = 'expectedGeneration' in parsed.data ? parsed.data.expectedGeneration : undefined;

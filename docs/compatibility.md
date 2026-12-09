@@ -1962,10 +1962,13 @@ The inspected scoped-clean `../0.2` frontier
 
 The closed `machines.services.list` input accepts optional `preflight` selectors
 for published ports, adapter-qualified native resource names, and exact names of
-readable managed service rows. Name matches are advisory and use the same
-Machine and Environment disclosure rules as the other selectors. Selected
-snapshots carry optional `coverage: 'managed_services'`; omission is unknown,
-never proof of whole-Machine clearance. Protocol, daemon and app readers refresh
+readable managed service rows. Add review can narrow its native listener query to
+the TCP subset when a declaration also publishes other protocols. A Machine-scoped
+selected snapshot can carry exact positive `nativeConflicts` for queried TCP ports
+and Docker container names outside the visible managed matches. The daemon samples
+these native facts on demand and retains them during managed-service updates to
+that snapshot. `coverage: 'managed_services'` describes the managed rows. The
+native matches do not establish whole-Machine clearance. Protocol, daemon and app readers refresh
 together under the unpublished 0.3 direct cut. Earlier strict development readers
 reject the new fields; selectors are not safely ignorable. Existing requests and
 snapshots remain accepted, with no persistence, wire epoch or authority change.

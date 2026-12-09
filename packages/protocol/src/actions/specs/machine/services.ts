@@ -82,9 +82,11 @@ export const MachineServiceDiscoveryCandidateV1Schema = lazyZodSchema(() => z.st
 export type MachineServiceDiscoveryCandidateV1 = z.infer<typeof MachineServiceDiscoveryCandidateV1Schema>;
 export const MachineServicesListInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...machineTarget(), environmentId: z.optional(id()), composeService: z.optional(id()),
-  /** Advisory exact query over retained managed-service facts, never a Machine-wide clearance. */
+  /** Advisory exact query over managed-service and available Machine-native facts. */
   preflight: z.optional(z.strictObject({
     ports: z.array(LocalServiceEndpointV1Schema.shape.port),
+    /** TCP subset when the reviewed published ports include other protocols. */
+    nativeTcpPorts: z.optional(z.array(LocalServiceEndpointV1Schema.shape.port)),
     nativeNames: z.array(z.pick(MachineServiceWatchV1Schema, { adapter: true, nativeResourceId: true })),
     displayNames: z.optional(z.array(MachineServiceRowV1Schema.shape.name)),
   })),
@@ -106,7 +108,11 @@ export type MachineServiceWatchInputV1 = z.infer<typeof MachineServiceWatchInput
 export type MachineServiceUnwatchInputV1 = z.infer<typeof MachineServiceUnwatchInputV1Schema>;
 export const MachineServicesListResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('snapshot'), services: z.array(MachineServiceRowV1Schema),
-    coverage: z.optional(z.literal('managed_services')) }), unavailable,
+    coverage: z.optional(z.literal('managed_services')),
+    /** Exact positive matches outside the retained rows, with no negative coverage claim. */
+    nativeConflicts: z.optional(z.strictObject({
+      ports: z.array(LocalServiceEndpointV1Schema.shape.port), names: z.array(MachineServiceRowV1Schema.shape.name),
+    })), }), unavailable,
 ]));
 export const MachineServicesDiscoveryResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('snapshot'), candidates: z.array(MachineServiceDiscoveryCandidateV1Schema),

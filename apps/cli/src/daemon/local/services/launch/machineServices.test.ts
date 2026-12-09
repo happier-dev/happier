@@ -806,7 +806,7 @@ describe('Machine service watch front door', () => {
             await writeFile(nativeState, JSON.stringify({ ...JSON.parse(await readFile(nativeState, 'utf8')), phase: 'running' }));
             await watchedHandle.inspectCurrentOccurrence();
             expect(await nextResource({ ...servicesRequest, waitMs: DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS }, resourceContext))
-                .toMatchObject({ ok: true, status: 'event', event: { kind: 'invalidated' } });
+                .toMatchObject({ ok: true, status: 'event', event: { kind: 'pages' } });
             expect.soft(listReads(), 'a changed producer fact needs no speculative list read').toBe(beforeEqualObservations);
             const servicesRead = DaemonPluginUiResourceReadResponseSchema.parse(await readResource({ machineId: target.machineId, resource: servicesResource }, resourceContext));
             if (!servicesRead.ok) throw new Error('Expected admitted pushed Services snapshot');

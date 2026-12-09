@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import type { MachineServiceNativeConflicts } from '@/components/machines/services/machineServicesListProjection';
 import { useMachineServicesList } from '@/components/machines/services/useMachineServicesList';
 import {
   readDeploymentAddDeclaredInputs,
@@ -16,7 +17,7 @@ type DeclaredPort = DeploymentDeclaredAddInputs['services'][number]['ports'][num
 
 /**
  * What an app being added declares about its ports and names (SOS-GAP-PREFLIGHT #4), read from the reviewed
- * definition without evaluating it, and matches in the target Machine's retained managed services inventory.
+ * definition without evaluating it, with exact matches from the target Machine's advisory Services read.
  */
 export function DeploymentAddPortsFacts(props: Readonly<{
   document: string;
@@ -67,10 +68,10 @@ function DeclaredServiceMatches(props: Readonly<{
 }>) {
   const list = useMachineServicesList({ serverId: props.serverId, machineId: props.machineId, active: true, preflight: props.query });
   const machine = useServerScopedMachineLabel(props.serverId, props.machineId) ?? t('projects.deployments.aMachine');
-  if (list.rows && list.rows.length > 0) {
+  if (list.rows?.length || list.nativeConflicts) {
     return <DeploymentAddServiceMatches machine={machine} names={Boolean(props.query.displayNames?.length)}
       ports={props.query.ports} displayNames={props.query.displayNames}
-      rows={list.rows} testID={`${props.testID}.clash`} />;
+      rows={list.rows ?? []} nativeConflicts={list.nativeConflicts} testID={`${props.testID}.clash`} />;
   }
   if (list.unavailable || list.error) {
     return (
@@ -88,6 +89,7 @@ export function DeploymentAddServiceMatches(props: Readonly<{
   names: boolean;
   ports?: readonly number[];
   displayNames?: readonly string[];
+  nativeConflicts?: MachineServiceNativeConflicts | null;
   rows: readonly Readonly<{
     name: string;
     port?: number | null;
@@ -98,11 +100,17 @@ export function DeploymentAddServiceMatches(props: Readonly<{
 }>) {
   const queriedPorts = props.ports !== undefined ? new Set(props.ports) : null;
   const queriedNames = props.displayNames?.length ? new Set(props.displayNames) : null;
+  const includesNames = (props.names && props.rows.length > 0) || Boolean(props.nativeConflicts?.names.length);
+  const nativePoints = [
+    ...(props.nativeConflicts?.names ?? []),
+    ...(props.nativeConflicts?.ports ?? []).map(String),
+  ].map(code => [{ code }]);
   return <AttentionBanner testID={props.testID} tone="warning"
-    title={props.names ? t('projects.deployments.addNameOrPortClash', { machine: props.machine })
+    title={includesNames ? t('projects.deployments.addNameOrPortClash', { machine: props.machine })
       : t('projects.deployments.addPortsClash', { machine: props.machine })}
-    description={props.names ? t('projects.deployments.addNameOrPortClashBody') : t('projects.deployments.addPortsClashBody')}
-    points={props.rows.map((row) => {
+    description={props.rows.length === 0 ? undefined
+      : props.names ? t('projects.deployments.addNameOrPortClashBody') : t('projects.deployments.addPortsClashBody')}
+    points={[...props.rows.map((row) => {
       const matchedPort = row.port != null && (queriedPorts === null || queriedPorts.has(row.port))
         ? String(row.port) : null;
       const nativeCandidates = [row.native?.displayName, row.nativeInstance?.nativeResourceId]
@@ -114,7 +122,7 @@ export function DeploymentAddServiceMatches(props: Readonly<{
       if (matchedName) parts.push(' · ', { code: matchedName });
       if (matchedPort) parts.push(' · ', { code: matchedPort });
       return parts;
-    })} />;
+    }), ...nativePoints]} />;
 }
 
 /** A port exactly as declared: short forms verbatim, long forms as `[address:]published:target[/protocol]`. */
