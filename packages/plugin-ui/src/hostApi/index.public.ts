@@ -39,6 +39,7 @@ export { useWidgetAreaPort, type PluginUiWidgetAreaPortV1 } from './widgetArea.p
 export { useHostDatabaseWorkbench, type HostDatabaseWorkbench, type HostDatabaseActivityResource, type HostDatabaseLastLook, type WorktreeServiceDatabaseTarget } from './databaseWorkbench.public.js';
 export { useHostDeploymentInsights, type DeploymentInsightsPresentation } from './deploymentInsights.public.js';
 export { useProjectRepositoryCatalogChanges } from './projectRepositoryCatalog.public.js';
+export { resolveCollectionShownFields } from '../components/collectionColumnChoice.js';
 
 export {
   usePluginHostApi,

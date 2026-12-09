@@ -10,6 +10,7 @@ import {
   type CollectionRowActions,
   type HappierCollectionModel,
 } from '@happier-dev/plugin-ui';
+import { resolveCollectionShownFields } from '@happier-dev/plugin-ui/hostApi';
 import {
   HAPPIER_PAGE_METRICS,
   HappierColumnEdgeContext,
@@ -467,14 +468,9 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
   }, [router, serverId]);
 
   const showColumns = !phone && (measuredWidth === null || measuredWidth >= 520);
-  const allowedColumnKeys = React.useMemo(
-    () => (props.shownColumnKeys ? new Set(props.shownColumnKeys) : null),
-    [props.shownColumnKeys],
-  );
   const candidateColumns = React.useMemo(
-    () => contributed.columns.filter((column) =>
-      allowedColumnKeys ? allowedColumnKeys.has(column.key) : !('defaultHidden' in column && column.defaultHidden === true)),
-    [allowedColumnKeys, contributed.columns],
+    () => resolveCollectionShownFields(contributed.columns, props.shownColumnKeys ?? null),
+    [contributed.columns, props.shownColumnKeys],
   );
   const visibleColumns = React.useMemo(() => {
     if (!showColumns) return EMPTY_COLUMNS;

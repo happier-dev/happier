@@ -67,6 +67,23 @@ it('keeps Machine What runs here independent of the Apps column preference', asy
   }
 });
 
+it('draws Services Apps columns in the saved order', async () => {
+  const items: EnvironmentItem[] = [
+    { environment: createDeploymentEnvironmentHeaderV1({ id: 'ordered-app', serverId: 'services' }),
+      title: 'Ordered app', currentDeployment: createDeploymentReceiptHeaderV1({ state: 'succeeded' }) },
+  ];
+  storage.setState({ settings: settingsParse({ collectionColumnPreferencesV1: {
+    [SERVICES_APPS_COLLECTION_ID]: { orderedIds: ['state', 'lastDeploy', 'runsOn'], placements: {} },
+  } }) });
+  const screen = await renderScreen(<AllDeploymentsGroups items={items} serverId="services" lifetime={null}
+    columns={{ collectionId: SERVICES_APPS_COLLECTION_ID }} />);
+
+  const prefix = 'all-deployments.row.ordered-app:column:';
+  const columns = screen.findAll(node => typeof node.type === 'string'
+    && typeof node.props.testID === 'string' && node.props.testID.startsWith(prefix));
+  expect(columns.map(node => node.props.testID.slice(prefix.length))).toEqual(['state', 'lastDeploy', 'runsOn']);
+});
+
 it('subscribes to extension declarations only when the Environment rows opt in', async () => {
   const items: EnvironmentItem[] = [
     { environment: createDeploymentEnvironmentHeaderV1({ id: 'machine-app', serverId: 'services' }), title: 'Machine app' },
