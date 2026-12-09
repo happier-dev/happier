@@ -1,4 +1,4 @@
-import axios, { type AxiosInstance, type AxiosRequestConfig, type AxiosRequestTransformer, type AxiosResponse } from 'axios';
+import axios, { type AxiosHeaders, type AxiosInstance, type AxiosRequestConfig, type AxiosRequestTransformer, type AxiosResponse } from 'axios';
 import { assertCredentialRequestRedirectAllowed, CREDENTIAL_REQUEST_REDIRECT_POLICY, CredentialRequestRedirectError,
   resolveCredentialRequestRedirect } from '@happier-dev/cli-common/homeTarget';
 import { createHttpStatusError, isAuthenticationStatus, readHttpStatus } from './httpStatusError';
@@ -17,6 +17,15 @@ function carriesExecutionAuthorization(value: unknown): boolean {
   return typeof value === 'string' && value.length > 0;
 }
 
+function readLogicalJsonBody(data: unknown, headers: AxiosHeaders): unknown {
+  if (typeof data !== 'string' || !/^application\/json\b/iu.test(String(headers.getContentType() ?? ''))) return data;
+  try {
+    return JSON.parse(data) as unknown;
+  } catch {
+    return data;
+  }
+}
+
 function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | undefined) {
   installAxiosProxySupport({ axios, env: process.env });
   const attribution = config?.headers && Object.keys(config.headers).some(key => key.toLowerCase() === REQUEST_ORIGIN_HEADER)
@@ -32,8 +41,9 @@ function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | undefi
     const logicalMethod = (this.method ?? 'get').toLowerCase();
     executionProof = carriesExecutionAuthorization(headers.get(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER)) ? 'header' : false;
     if (!['get', 'post', 'put', 'patch', 'delete'].includes(logicalMethod)) return data;
+    // A caller may hand over JSON bytes its own serializer produced; the proof signed their value.
     const frame = encodeExternalActionHttpBodyV1(Object.fromEntries(
-      EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1.map(header => [header, headers.get(header)])), data);
+      EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1.map(header => [header, headers.get(header)])), readLogicalJsonBody(data, headers));
     if (frame === null) return data;
     if (executionProof) executionProof = 'body';
     for (const header of EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1) headers.delete(header);
@@ -45,7 +55,8 @@ function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | undefi
     headers.set(EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, logicalMethod === 'get' ? EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1 : 'v1');
     headers.setContentType('application/json', true);
     hasSecretBody = true;
-    return frame;
+    // The frame is this transport's wire body; serialize it here rather than rely on caller transforms.
+    return JSON.stringify(frame);
   };
   const scopedConfig: AxiosRequestConfig = {
     ...config,

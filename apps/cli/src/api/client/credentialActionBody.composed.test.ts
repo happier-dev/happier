@@ -365,3 +365,51 @@ it('keeps a redirected 401 unsigned after the redirect drops the Action proof', 
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
 });
+
+it('frames a signed read and a pre-serialized signed mutation when the caller opts out of Axios body transforms', async () => {
+  // Account Data sends bytes its own serializer already produced (`transformRequest: []`).
+  const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43));
+  const target = { kind: 'machine' as const, machineId: 'controller' };
+  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-invoke-root', binding: {
+    accountId: 'owner', custodianAccountId: 'owner', serverIdentityId: 'home', machineId: target.machineId,
+    installationId: 'installed-controller', actionId: 'action.invoke', authentication: { kind: 'account', tokenEpoch: 1 },
+    accountEncryptionMode: 'e2ee', requestId: 'invoke-request', requestEnvelopeDigest: 'a'.repeat(43), target,
+  } });
+  const received: Array<{ method?: string; url?: string; frame: unknown }> = [];
+  const server = createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    received.push({ method: request.method, url: request.url, frame: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
+    response.writeHead(200, { 'content-type': 'application/json' }).end('{"status":"absent"}');
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing listener');
+  const sign = (method: string, path: string, body?: unknown) => createExternalActionAuthorizedRequestHeaders({ authorization,
+    effectActionId: authorization.binding.actionId, target, installationId: authorization.binding.installationId,
+    privateKey: keys.secretKey, method, path, ...(body === undefined ? {} : { body }) });
+  const verify = (method: string, path: string, frame: unknown) => {
+    const decoded = decodeExternalActionHttpBodyV1(frame);
+    return verifyExternalActionMachineRequestV1({ authorizationToken: authorization.token, effectActionId: 'action.invoke',
+      target, installationId: authorization.binding.installationId, requestId: authorization.binding.requestId, method, path,
+      ...(decoded?.body === undefined ? {} : { body: decoded.body }), publicKey: keys.publicKey,
+      signature: decoded?.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] ?? '' });
+  };
+  const options = { proxy: false as const, transformRequest: [], validateStatus: () => true };
+  const kvPath = '/v1/account/plugin-storage/happier.telemetry';
+  const queryPath = '/v1/plugins/data/query';
+  const query = { pluginId: 'happier.database', collectionId: 'saved-queries', prefix: [], order: 'asc', limit: 10 };
+  try {
+    await expect(axios.get(`http://127.0.0.1:${address.port}${kvPath}`, { ...options,
+      headers: { ...sign('GET', kvPath), 'Content-Type': 'application/json' } })).resolves.toMatchObject({ status: 200 });
+    await expect(axios.post(`http://127.0.0.1:${address.port}${queryPath}`, JSON.stringify(query), { ...options,
+      headers: { ...sign('POST', queryPath, query), 'Content-Type': 'application/json' } })).resolves.toMatchObject({ status: 200 });
+    expect(received.map(request => `${request.method} ${request.url}`)).toEqual([`POST ${kvPath}`, `POST ${queryPath}`]);
+    expect(decodeExternalActionHttpBodyV1(received[1]!.frame)?.body).toEqual(query);
+    expect(verify('GET', kvPath, received[0]!.frame)).toBe(true);
+    expect(verify('POST', queryPath, received[1]!.frame)).toBe(true);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});
