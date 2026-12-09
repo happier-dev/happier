@@ -95,6 +95,7 @@ import { resolveProjectNativeAdapter } from '@/plugins/runtime/lifecycle/contrib
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { createPluginInvocationLifetime } from '@/plugins/runtime/invocation/lifetime';
 import { createProductionPluginInvocationServiceOwners } from '@/plugins/runtime/invocation/services/production';
+import { createAccountPluginDataStorageHost } from '@/plugins/runtime/context/accountPluginDataStorage';
 import { resolveManifestHostAccessRequestsForQualifiedContribution } from '@/plugins/runtime/hostAccess/manifestRequests';
 import { pixiPlugin, pixiRuntime, pixiAdapter, importedPixiToolchain } from '../../../../../../../packages/plugin-sdk/fixtures/external-targeted-packages/project-native-source';
 import * as processTreeBoundary from '@/processes/terminate/terminateProcessTree';
@@ -1280,6 +1281,45 @@ describe('accepted Project Service declaration starter', () => {
         const started = await f.routes.startTarget!(request, f.ingress, { ...f.context, nativeServiceStartApproval: review });
         expect(started).toMatchObject({ status: 'succeeded', currentTarget: { workspaceId: f.workspace.id } });
         expect(f.owner.listProjectServices()[0]?.snapshot().state).toBe('running');
+    });
+
+    it('can read the admitted Account preference while preparing a reviewed Service Start', async () => {
+        const f = await fixture();
+        const storage = createAccountPluginDataStorageHost({
+            contracts: [],
+            readCredentials: async () => f.runtime.credentials!,
+            isCurrentAccount: () => true,
+            resolveAccountScopeKey: () => 'fixture-home:owner',
+            resolveBaseUrl: () => 'https://home.example',
+            resolveAccountEncryptionCurrentness: async () => ({ mode: 'plain', version: 1,
+                signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }),
+            http: {
+                async get() {
+                    return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain',
+                        v: { v: 1, values: { capture: { version: 1, value: true } } } } } };
+                },
+                async post() { throw new Error('Service Start should only read the preference'); },
+            },
+        });
+        let preference: unknown;
+        let readFailure: unknown;
+        f.setServiceLaunchEnvironmentContribution(async (launch, context) => {
+            try {
+                if (!context || !launch.requester) throw new Error('Service Start did not carry its requester');
+                const account = storage.bind({ pluginId: 'fixture.capture', occurrenceId: '1', signal: context.signal,
+                    requester: { accountId: launch.requester.accountId, approvalContext: context }, isOccurrenceCurrent: () => true });
+                const entry = await account?.kv.get('capture');
+                preference = entry && !('deleted' in entry) ? entry.value : undefined;
+            } catch (error) {
+                readFailure = error;
+            }
+            return [];
+        });
+        const review = await f.selectStart();
+        expect(await f.routes.startTarget!({ ...f.request, expectedEffectDigest: review.reviewedEffectDigest }, f.ingress, f.context))
+            .toMatchObject({ status: 'succeeded' });
+        expect(readFailure).toBeUndefined();
+        expect(preference).toBe(true);
     });
 
     it('prepares an agent-shaped Service Action with the resolved declaration in its approval', async () => {
