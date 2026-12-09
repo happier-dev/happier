@@ -37,16 +37,23 @@ describe('managed provider effect host', () => {
             expect.anything());
         expect(reports).toHaveBeenCalledOnce();
     });
-    it('settles after three unknown observations without acquiring again', async () => {
+    it('recovers the original sandbox after repeated unknown observations without acquiring again', async () => {
         const acquire = vi.fn(async () => ({ kind: 'bound', resource: nativeRef({ sandboxId: 'duplicate' }) }));
         const unknown = { kind: 'unknown', recovery: { reference: 'managed-1', reason: 'native_result_unknown' } } as const;
-        const reconcile = vi.fn(async () => unknown);
+        const bound = { kind: 'bound', resource: nativeRef({ sandboxId: 'retained' }) } as const;
+        let observations = 0;
+        const reconcile = vi.fn(async () => ++observations <= 3 ? unknown : bound);
         const reports = vi.fn(reportResult);
         const plugin: Parameters<typeof runManagedMachineProviderSandboxProvision>[0]['plugin'] = {
             manifest: { id: policy.pluginId, contributes: { machineProvisioners: [{ id: policy.localId,
                 actions: { acquire: 'acquire' }, reconciliation: { action: 'reconcile' },
                 bootstrapTransport: { kind: 'native', exec: 'exec' } }] } },
-            activateAccount(api) { api.actions.register('acquire', acquire); api.actions.register('reconcile', reconcile); },
+            activateAccount(api) {
+                api.actions.register('acquire', acquire);
+                api.actions.register('reconcile', reconcile);
+                api.actions.register('exec', async () => ({ stdoutBase64: encodeBase64(new TextEncoder().encode(
+                    encodeBase64(new Uint8Array(32).fill(13), 'base64url')), 'base64'), termination: { observed: { exitCode: 0 } } }));
+            },
         };
         vi.useFakeTimers();
         try {
@@ -56,10 +63,10 @@ describe('managed provider effect host', () => {
                 managedId: 'managed-1', requestId: 'original-request', recoverUnreportedSubmission: true,
             })]);
             await vi.runAllTimersAsync();
-            expect(await settled).toMatchObject([{ status: 'rejected', reason: { code: 'provider_unavailable' } }]);
+            expect(await settled).toMatchObject([{ status: 'fulfilled', value: { nativeResource: { sandboxId: 'retained' } } }]);
             expect(acquire).not.toHaveBeenCalled();
-            expect(reconcile).toHaveBeenCalledTimes(3);
-            expect(reports.mock.calls).toEqual([[unknown]]);
+            expect(reconcile).toHaveBeenCalledTimes(4);
+            expect(reports.mock.calls).toEqual([[unknown], [bound]]);
         } finally { vi.useRealTimers(); }
     });
     it('spends a purpose capture only on its exact origin and method and refuses redirects', async () => {

@@ -10,6 +10,7 @@ import {
 } from "./automationChangePublisher";
 import { occupiesAutomationRuleSlot } from "./automationRunClaimEligibility";
 import { automationRunItemSelect } from "./automationPersistenceSelect";
+import { emitHostedPresetWake } from './automationScheduleWake';
 import { decodeAutomationRunCause, projectAutomationOriginRun } from "./automationRunCauseCodec";
 import { advanceAutomationScheduleCursorAfterTerminalRunTx } from "./automationRunQueueService";
 import { getSessionReviewProjectionIdForRun, invalidateSessionReviewProjectionForRunInTx } from "./sessionReviewProjectionInvalidation";
@@ -172,6 +173,7 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
         await publishQueuedAutomationRuleMachineWakesInTx(params.tx, { accountId: params.accountId, automationId: run.automationId, cursor });
     }
     afterTx(params.tx, () => {
+        if (previousState === 'queued') emitHostedPresetWake({ kind: 'run-stopped', runId: params.runId });
         emitAutomationRunTransition({
             accountId: params.accountId,
             run: run as AutomationRunItem,

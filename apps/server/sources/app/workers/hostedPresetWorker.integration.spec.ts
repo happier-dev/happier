@@ -17,6 +17,7 @@ import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-de
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerTermsAcceptanceRoutes } from '@/app/legal/termsAcceptanceRoutes';
+import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
 import { db } from '@/storage/db';
@@ -383,7 +384,7 @@ it('drains past an older non-hosted window and a full page of failed hosted jobs
     }
 });
 
-it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 'unresolved-exhausted', 'orphaned-bootstrap', 'terms-required', 'terms-consented', 'account-erasure', 'provider-refused', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'pool-disabled', 'pool-enabled-without-lease'] as const)(
+it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 'unresolved-late', 'unresolved-cancelled', 'orphaned-bootstrap', 'terms-required', 'terms-consented', 'account-erasure', 'provider-refused', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'pool-disabled', 'pool-enabled-without-lease'] as const)(
     'uses the bundled E2B provider with a %s Saved Secret binding', async scenario => {
         delete process.env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL;
         if (scenario === 'pool-enabled-without-lease') process.env.HAPPIER_CLOUD_SANDBOX_POOL_ENABLED = 'true';
@@ -453,7 +454,9 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
                 expect(accepted.statusCode, accepted.body).toBe(200);
             } finally { await legal.close(); }
         }
-        if (scenario === 'unreported' || scenario === 'unresolved-transient' || scenario === 'unresolved-exhausted') {
+        const recoverSubmitted = scenario === 'unreported' || scenario === 'unresolved-transient'
+            || scenario === 'unresolved-late' || scenario === 'unresolved-cancelled';
+        if (recoverSubmitted) {
             const job = await transactions.inReadSnapshot(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
                 homeId, requesterAccountId: account.id, requestId: admitted.run.id, presetId,
             }));
@@ -490,6 +493,10 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
             return Buffer.concat([header, bytes]);
         };
         let recoverReads = 0;
+        let acquireRequests = 0;
+        const recoveryEntered = deferred();
+        const releaseRecovery = deferred();
+        let recoverySignal: AbortSignal | undefined;
         let deleted = false;
         let refuseDelete = scenario === 'account-erasure' || scenario === 'orphaned-bootstrap' || scenario === 'retention-delete';
         const fakeE2bFetch = vi.fn<typeof fetch>(async (url, init) => {
@@ -497,16 +504,23 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
             calls.push(location.href);
             if (deleted && location.origin === 'https://api.e2b.app' && location.pathname === '/v2/sandboxes'
                 && init?.method === 'GET') return Response.json([]);
-            if ((scenario === 'unreported' || scenario === 'unresolved-transient' || scenario === 'unresolved-exhausted') && location.origin === 'https://api.e2b.app'
+            if (recoverSubmitted && location.origin === 'https://api.e2b.app'
                 && location.pathname === '/v2/sandboxes' && init?.method === 'GET') {
                 recoverReads++;
-                if (scenario === 'unresolved-exhausted' && recoverReads <= 3
+                if (scenario === 'unresolved-cancelled' && recoverReads === 1) {
+                    recoverySignal = init.signal ?? undefined;
+                    recoveryEntered.resolve();
+                    await releaseRecovery.promise;
+                    return Response.json([]);
+                }
+                if (scenario === 'unresolved-late' && recoverReads <= 3
                     || scenario === 'unresolved-transient' && recoverReads === 1) return Response.json([]);
                 const row = await db.managedMachine.findFirstOrThrow({ where: { presetId }, select: { id: true } });
                 return Response.json([{ sandboxID: 'sandbox-1', metadata: { 'happier-managed-id': row.id } }]);
             }
             if (location.origin === 'https://api.e2b.app' && location.pathname === '/v2/sandboxes'
                 && init?.method === 'POST') {
+                acquireRequests++;
                 expect(new Headers(init.headers).get('x-api-key')).toBe(secret);
                 expect(JSON.parse(new TextDecoder().decode(init.body as Uint8Array)).templateID).toBe('base');
                 if (scenario === 'provider-refused') return new Response(null, { status: 403 });
@@ -569,6 +583,39 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
         } });
         let competingWorker: ReturnType<typeof startHostedPresetWorker> | undefined;
         try {
+            if (scenario === 'unresolved-cancelled') {
+                await Promise.race([recoveryEntered.promise, worker.settled()]);
+                expect(recoverySignal).toBeDefined();
+                const api = createAuthenticatedTestApp();
+                registerAutomationV3Routes(api);
+                try {
+                    const cancel = { method: 'POST' as const, url: `/v3/automations/runs/${admitted.run.id}/cancel` };
+                    const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+                    const refused = await api.inject({ ...cancel, headers: { 'x-test-user-id': other.id } });
+                    expect(refused.statusCode, refused.body).toBe(404);
+                    expect(recoverySignal?.aborted).toBe(false);
+                    const response = await api.inject({ ...cancel, headers: { 'x-test-user-id': account.id } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.json()).toMatchObject({ run: { state: 'cancelled' } });
+                } finally { await api.close(); }
+                expect(recoverySignal?.aborted).toBe(true);
+                releaseRecovery.resolve();
+                await worker.settled();
+                expect(recoverReads).toBe(1);
+                expect(await db.automationRunAssignment.count({ where: { runId: admitted.run.id } })).toBe(0);
+                const machine = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+                expect(machine).toMatchObject({ allocation: 'may-exist', enrolledMachineId: null });
+                await worker.stop();
+                const restarted = startHostedPresetWorker({ redisEnabled: false, fetch: fakeE2bFetch, onError });
+                try {
+                    await restarted.settled();
+                    expect(deleted).toBe(true);
+                    expect(await db.managedMachine.findUniqueOrThrow({ where: { id: machine.id } }))
+                        .toMatchObject({ allocation: 'confirmed-absent', creationState: 'canceled' });
+                    expect(acquireRequests).toBe(0);
+                } finally { await restarted.stop(); }
+                return;
+            }
             if (scenario === 'concurrent') {
                 await vi.waitFor(() => {
                     expect(allocationAtBootstrap).toMatchObject({ t: 'plain', v: { nativeResult: { kind: 'bound' } } });
@@ -587,42 +634,24 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
                 return;
             }
             await worker.settled();
-            if (scenario === 'unresolved-exhausted' || scenario === 'orphaned-bootstrap') {
+            if (scenario === 'orphaned-bootstrap') {
                 const run = await db.automationRun.findUniqueOrThrow({
                     where: { id: admitted.run.id }, include: { assignments: true },
                 });
                 const machine = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
                 expect(run).toMatchObject({ state: 'failed', errorCode: 'provider_unavailable', assignments: [] });
                 expect(machine.enrolledMachineId).toBeNull();
-                if (scenario === 'unresolved-exhausted') {
-                    expect(recoverReads).toBe(3);
-                    expect(machine.allocation).toBe('may-exist');
-                    expect(deleted).toBe(false);
-                    expect(calls.filter(url => url === 'https://api.e2b.app/v2/sandboxes')).toHaveLength(0);
-                    await worker.stop();
-                    const restarted = startHostedPresetWorker({ redisEnabled: false, fetch: fakeE2bFetch, onError });
-                    try {
-                        await restarted.settled();
-                        expect(recoverReads).toBe(4);
-                        expect(calls.filter(url => url === 'https://api.e2b.app/v2/sandboxes')).toHaveLength(0);
-                        expect(deleted).toBe(true);
-                        expect(await db.managedMachine.findUniqueOrThrow({ where: { id: machine.id } }))
-                            .toMatchObject({ allocation: 'confirmed-absent', creationState: 'canceled',
-                                desired: 'delete', desiredWhen: 'now' });
-                    } finally { await restarted.stop(); }
-                } else {
-                    expect(deleted).toBe(false);
-                    expect(machine.allocation).toBe('bound');
-                    await worker.stop();
-                    refuseDelete = false;
-                    const restarted = startHostedPresetWorker({ redisEnabled: false, fetch: fakeE2bFetch, onError });
-                    try {
-                        await restarted.settled();
-                        expect(deleted).toBe(true);
-                        expect(await db.managedMachine.findUniqueOrThrow({ where: { id: machine.id } }))
-                            .toMatchObject({ allocation: 'confirmed-absent' });
-                    } finally { await restarted.stop(); }
-                }
+                expect(deleted).toBe(false);
+                expect(machine.allocation).toBe('bound');
+                await worker.stop();
+                refuseDelete = false;
+                const restarted = startHostedPresetWorker({ redisEnabled: false, fetch: fakeE2bFetch, onError });
+                try {
+                    await restarted.settled();
+                    expect(deleted).toBe(true);
+                    expect(await db.managedMachine.findUniqueOrThrow({ where: { id: machine.id } }))
+                        .toMatchObject({ allocation: 'confirmed-absent' });
+                } finally { await restarted.stop(); }
                 return;
             }
             if (scenario === 'terms-required') {
@@ -684,10 +713,10 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
                 expect(await db.automationRunAssignment.count({ where: { runId: admitted.run.id } })).toBe(0);
                 return;
             }
-            if (scenario === 'unresolved-transient') {
-                expect(recoverReads).toBe(2);
+            if (scenario === 'unresolved-transient' || scenario === 'unresolved-late') {
+                expect(recoverReads).toBe(scenario === 'unresolved-late' ? 4 : 2);
                 expect(await db.automationRunAssignment.count({ where: { runId: admitted.run.id } })).toBe(1);
-                expect(calls.filter(url => url === 'https://api.e2b.app/v2/sandboxes')).toHaveLength(0);
+                expect(acquireRequests).toBe(0);
             }
             if (scenario === 'unreported') {
                 expect(calls.filter(url => new URL(url).pathname === '/v2/sandboxes')).toHaveLength(1);
@@ -743,7 +772,7 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
                 } finally { await restarted.stop(); }
                 return;
             }
-            if (scenario !== 'consented' && scenario !== 'unreported' && scenario !== 'unresolved-transient'
+            if (scenario !== 'consented' && !recoverSubmitted
                 && scenario !== 'edited-after-admission') {
                 expect(onError).toHaveBeenCalledWith(expect.objectContaining({
                     code: scenario === 'pool-disabled' || scenario === 'pool-enabled-without-lease'
@@ -758,7 +787,7 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
             }
             const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id },
                 include: { assignments: true } });
-            if (scenario !== 'unreported' && scenario !== 'unresolved-transient')
+            if (!recoverSubmitted)
                 expect(calls).toContain('https://api.e2b.app/v2/sandboxes');
             expect(run.assignments).toHaveLength(1);
             const enrolled = await db.machine.findFirstOrThrow({ where: { accountId: account.id } });
@@ -776,9 +805,10 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
             expect(readStoredOpaquePresetLaunch(row.launch).content).toMatchObject({
                 t: 'plain', v: { nativeResult: { kind: 'bound', resource: { value: { sandboxId: 'sandbox-1' } } } },
             });
-            if (scenario !== 'unreported' && scenario !== 'unresolved-transient')
+            if (!recoverSubmitted)
                 expect(calls).toContain('https://api.e2b.app/v2/sandboxes');
         } finally {
+            releaseRecovery.resolve();
             releaseInterruptedBootstrap.resolve();
             await Promise.all([worker.stop(), competingWorker?.stop()]);
             if (guestHome) await rm(guestHome, { recursive: true, force: true });
@@ -1029,6 +1059,10 @@ it('delivers remote Redis wakes once and ignores this process publisher', async 
         connection.emit('message', 'happier:hosted-preset:wake', JSON.stringify({ publisherId: randomUUID(), hint: machineHint }));
         expect(wake).toHaveBeenCalledTimes(4);
         expect(wake).toHaveBeenLastCalledWith(machineHint);
+        const stoppedHint = { kind: 'run-stopped', runId: randomUUID() } satisfies NonNullable<Parameters<typeof emitHostedPresetWake>[0]>;
+        connection.emit('message', 'happier:hosted-preset:wake', JSON.stringify({ publisherId: randomUUID(), hint: stoppedHint }));
+        expect(wake).toHaveBeenCalledTimes(5);
+        expect(wake).toHaveBeenLastCalledWith(stoppedHint);
     } finally { unsubscribe(); }
     expect(connection.disconnect).toHaveBeenCalledTimes(1);
 });

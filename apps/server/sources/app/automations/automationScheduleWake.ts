@@ -28,7 +28,8 @@ export function subscribeAutomationReplyHandoffWake(listener: AutomationSchedule
     return () => replyHandoffListeners.delete(listener);
 }
 
-export type HostedPresetWakeHint = Readonly<{ kind: 'machine'; machineId: string }>;
+export type HostedPresetWakeHint = Readonly<{ kind: 'machine'; machineId: string }>
+    | Readonly<{ kind: 'run-stopped'; runId: string }>;
 type HostedPresetWakeListener = (hint?: HostedPresetWakeHint) => void;
 const hostedPresetListeners = new Set<HostedPresetWakeListener>();
 const hostedPresetRedisListeners = new Map<HostedPresetWakeListener, ((available: boolean) => void) | undefined>();
@@ -99,6 +100,12 @@ export function subscribeHostedPresetWake(listener: HostedPresetWakeListener, op
                         && 'kind' in parsed.hint && parsed.hint.kind === 'machine'
                         && 'machineId' in parsed.hint && typeof parsed.hint.machineId === 'string') {
                         wakeHostedPresetRedisListeners({ kind: 'machine', machineId: parsed.hint.machineId });
+                        return;
+                    }
+                    if (parsed && typeof parsed === 'object' && 'hint' in parsed
+                        && parsed.hint && typeof parsed.hint === 'object' && 'kind' in parsed.hint
+                        && parsed.hint.kind === 'run-stopped' && 'runId' in parsed.hint && typeof parsed.hint.runId === 'string') {
+                        wakeHostedPresetRedisListeners({ kind: 'run-stopped', runId: parsed.hint.runId });
                         return;
                     }
                 } catch { /* Older publishers send only their UUID. */ }

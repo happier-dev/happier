@@ -3952,8 +3952,7 @@ export async function cancelWorkflowRunTx(
             stoppedByMachineOwner: params.cause === WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1,
         });
         if (!cancelled) throw new WorkflowRunServiceError("currentness_conflict");
-        return { run: await projectRunInTx(tx, { ...current, ...cancelled }),
-            intent: "cancelled" as const };
+        return { row: { ...current, ...cancelled }, intent: "cancelled" as const };
     }
     const deliveryBefore = await resolveOriginDeliverySignalFromRowTx(tx, params.accountId, params.runId, current);
     const beforeRootAdmission = current.workflowInvocations.length === 0
@@ -3974,10 +3973,10 @@ export async function cancelWorkflowRunTx(
         && isMachineReachableV1({ machine: serializeMachinePresence(machine), nowMs: now.getTime() });
     const cleanupOffline = mayHaveCleanup && !cleanupOnline;
     if (params.whenCleanupOffline && (machineId !== params.machineId || !cleanupOffline || root?.lifecycle !== "cancel_requested")) {
-        return { run: await projectRunInTx(tx, current), intent: "cancel_requested" as const };
+        return { row: current, intent: "cancel_requested" as const };
     }
     if (cleanupOnline && root.lifecycle === "cancel_requested") {
-        return { run: await projectRunInTx(tx, current), intent: "cancel_requested" as const };
+        return { row: current, intent: "cancel_requested" as const };
     }
     const expiredClaim = !immediate && !permanentTargetLoss && isWorkerLeaseExpired(current.leaseExpiresAt, now);
     const requeueCleanup = cleanupOnline && (immediate || expiredClaim || current.state === "interrupted");
@@ -4067,7 +4066,8 @@ export async function cancelWorkflowRunTx(
         ? undefined
         : reconciledDelivery.invocationAttention ? new Set([params.runId]) : new Set<string>();
     return {
-        run: await projectRunInTx(tx, row as WorkflowRunProjectionRow, params.accountId, invocationAttention),
+        row: row as WorkflowRunProjectionRow,
+        invocationAttention,
         intent: settlesNow ? "cancelled" as const : "cancel_requested" as const,
     };
 }
@@ -4108,8 +4108,10 @@ export async function cancelWorkflowRun({ accountId, runId, expectedRevision, li
     return await inTx(async (tx) => {
         const access = await resolveEditableWorkflowRunAccessTx(tx, { actorAccountId: accountId, runId });
         const accountEncryptionMode = await loadAccountModeTx(tx, access.ownerAccountId, runId);
-        return await cancelWorkflowRunTx(tx, { accountId: access.ownerAccountId, runId, expectedRevision, accountEncryptionMode,
+        const stopped = await cancelWorkflowRunTx(tx, { accountId: access.ownerAccountId, runId, expectedRevision, accountEncryptionMode,
             lifecyclePoolSelections });
+        return { run: await projectRunInTx(tx, stopped.row, access.ownerAccountId,
+            'invocationAttention' in stopped ? stopped.invocationAttention : undefined), intent: stopped.intent };
     }, workflowRunCancellationTransaction);
 }
 

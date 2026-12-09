@@ -1,5 +1,5 @@
 import tweetnacl from 'tweetnacl';
-import { HostedPresetRecoveryExhausted, openHostedProvider, openManagedMachineProviderEffectHost, runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
+import { openHostedProvider, openManagedMachineProviderEffectHost, runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -424,7 +424,7 @@ export function startHostedPresetWorker(options: Readonly<{
     ));
 
     type Candidate = Awaited<ReturnType<typeof readHostedPresetAutomationRunJobsInTx>>['jobs'][number];
-    const jobs = new Map<string, Promise<void>>();
+    const jobs = new Map<string, { controller: AbortController; completion: Promise<void> }>();
 
     function scheduleRecovery(): void {
         const needsRemoteWakeFallback = !redisAvailable
@@ -448,21 +448,21 @@ export function startHostedPresetWorker(options: Readonly<{
         }
     }
 
-    async function processJob(homeId: string, candidate: Candidate): Promise<void> {
+    async function processJob(homeId: string, candidate: Candidate, signal: AbortSignal): Promise<void> {
         let managedId: string | undefined;
         try {
             const job = await inReadSnapshot(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
                 homeId, requesterAccountId: candidate.requesterAccountId,
                 requestId: candidate.runId, presetId: candidate.presetId,
             }));
-            if (controller.signal.aborted) return;
+            if (signal.aborted) return;
             const admitted = await admitHostedPresetSandbox({ job });
             managedId = admitted.machine.id;
-            if (controller.signal.aborted) return;
+            if (signal.aborted) return;
             const provisioned = await provisionSandbox({ job, managed: admitted.machine,
                 ...('presetContent' in admitted ? { presetContent: admitted.presetContent } : {}),
-                signal: controller.signal });
-            if (controller.signal.aborted) return;
+                signal });
+            if (signal.aborted) return;
             await inTx(async tx => {
                 const enrolled = await enrollHostedPresetSandboxInTx(tx, {
                     job, managedId: admitted.machine.id, ...provisioned,
@@ -474,9 +474,10 @@ export function startHostedPresetWorker(options: Readonly<{
             });
             wake();
         } catch (error) {
+            if (signal.aborted) return;
             onError(error);
             const errorCode = error instanceof HostedTermsOptInRequiredError ? 'terms_acceptance_required'
-                : error instanceof HostedPresetRecoveryExhausted || error instanceof ManagedMachineNativeRefusal
+                : error instanceof ManagedMachineNativeRefusal
                     || (error instanceof ManagedMachineError && error.code === 'preset_not_found') ? error.code : undefined;
             if (errorCode) {
                 try {
@@ -486,9 +487,8 @@ export function startHostedPresetWorker(options: Readonly<{
                         where: { revision: candidate.revision, claimedByMachineId: null, assignments: { none: {} } },
                         now: new Date(),
                     }));
-                    if (failed.changed && managedId && (error instanceof HostedPresetRecoveryExhausted
-                        || await reapHostedPresetOrphans({ homeId, managedId,
-                            signal: controller.signal, fetch: options.fetch ?? fetch }, onError))) {
+                    if (failed.changed && managedId && await reapHostedPresetOrphans({ homeId, managedId,
+                        signal: controller.signal, fetch: options.fetch ?? fetch }, onError)) {
                         retryPending = true;
                         scheduleRecovery();
                     }
@@ -517,8 +517,10 @@ export function startHostedPresetWorker(options: Readonly<{
                 for (const candidate of page.jobs) {
                     if (controller.signal.aborted) return;
                     if (jobs.has(candidate.runId)) continue;
-                    const job = processJob(homeId, candidate).finally(() => { jobs.delete(candidate.runId); });
-                    jobs.set(candidate.runId, job);
+                    const jobController = new AbortController();
+                    const signal = AbortSignal.any([controller.signal, jobController.signal]);
+                    const completion = processJob(homeId, candidate, signal).finally(() => { jobs.delete(candidate.runId); });
+                    jobs.set(candidate.runId, { controller: jobController, completion });
                 }
                 after = page.next;
             } while (after && !controller.signal.aborted);
@@ -538,6 +540,15 @@ export function startHostedPresetWorker(options: Readonly<{
 
     function wake(hint?: HostedPresetWakeHint): void {
         if (controller.signal.aborted) return;
+        if (hint?.kind === 'run-stopped') {
+            const job = jobs.get(hint.runId);
+            if (job) {
+                job.controller.abort();
+                retryPending = true;
+                scheduleRecovery();
+            }
+            return;
+        }
         if (hint?.kind === 'machine') changedMachineIds.add(hint.machineId);
         else jobWakePending = true;
         dirty = true;
@@ -561,7 +572,7 @@ export function startHostedPresetWorker(options: Readonly<{
 
     async function settled(): Promise<void> {
         while (active || jobs.size > 0) {
-            await Promise.all([active, ...jobs.values()]);
+            await Promise.all([active, ...Array.from(jobs.values(), job => job.completion)]);
         }
     }
 

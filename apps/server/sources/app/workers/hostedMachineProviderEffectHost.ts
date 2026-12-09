@@ -65,12 +65,6 @@ type Provider = Readonly<{ manifest: Readonly<{ id: string; contributes: Readonl
         bootstrapTransport?: Readonly<{ kind: string; exec: string }> }>[] }> }>;
     activateAccount: (api: PluginAccountApi, target?: Readonly<{ artifactId: string; exportName: string }>) => void }>;
 
-/** An inconclusive native lookup exhausted this Run's finite recovery attempt. */
-export class HostedPresetRecoveryExhausted extends Error {
-    readonly code = 'provider_unavailable';
-    constructor() { super('provider_unavailable'); }
-}
-
 export function openManagedMachineProviderEffectHost(input: Policy & Readonly<{
     plugin: Provider; pluginId: string; localId: string; bindMaterializer(context: PluginInvocationContext): Materialize;
     signal: AbortSignal; fetch: typeof fetch;
@@ -149,12 +143,10 @@ export async function runManagedMachineProviderSandboxProvision(input: Policy & 
         ? await recoverByCorrelation(input.retainedResult)
         : input.retainedResult ?? await report(await invoke(provisioner.actions.acquire,
             { managedId: input.managedId, launch: input.choices, finiteRun: true }));
-    let unresolvedObservations = 0;
     while (result.kind === 'pending' || result.kind === 'unknown') {
         if (result.kind === 'unknown') {
             // The provider may have created the resource. Reconcile only; a
             // repeated acquire could create a second billable sandbox.
-            if (++unresolvedObservations === 3) throw new HostedPresetRecoveryExhausted();
             await context.services.machineProvisioners.waitForNativeObservation();
             result = await recoverByCorrelation(result);
         } else {
