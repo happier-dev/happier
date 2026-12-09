@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { cmd, fail, info, ok, warn } from '@happier-dev/cli-common/output';
 
@@ -47,5 +47,20 @@ describe('styles palette', () => {
     expect(glyph.success()).toBe(ok());
     expect(glyph.info()).toBe(info());
     expect(code('happier doctor repair')).toBe(cmd('happier doctor repair'));
+  });
+});
+
+describe('compactHomePath', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    { home: '/home/me', path: '/home/me/link/../workspace' },
+    { home: 'C:\\Users\\me', path: 'C:/Users/me\\link/../workspace' },
+    { home: '/home/me/link/..', path: '/home/me/workspace' },
+  ])('preserves $path when a parent segment makes home-relative display ambiguous', ({ home, path }) => {
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
+
+    expect(compactHomePath(path)).toBe(path);
   });
 });

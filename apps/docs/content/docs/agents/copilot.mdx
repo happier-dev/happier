@@ -43,7 +43,10 @@ Happier currently detects Copilot auth from:
 - `COPILOT_GITHUB_TOKEN`
 - `GH_TOKEN`
 - `GITHUB_TOKEN`
-- the local GitHub CLI auth state when available
+- a native account recorded by `copilot login`, including an alternate `COPILOT_HOME`
+- an authenticated GitHub CLI on the selected machine, using `gh` from `PATH` when available or Happier's managed installation otherwise
+
+A native Copilot account can appear signed in even when GitHub CLI is absent. The status shows local credential availability. Copilot still checks access to the selected account when starting a session.
 
 For the shared user guide, see [Agent authentication](/agents/provider-authentication).
 

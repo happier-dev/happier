@@ -715,6 +715,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       // transport resolver also serves readonly session/list and stays passive.
       const finalized = await authorizeResolvedAgentNativeExecLaunchForHost(dependencies.exec, {
         command: launch.command, args: launch.args, cwd: request.cwd,
+        systemToolExecutable: launch.systemToolExecutable,
         requiredFiles,
         env: environment,
         release: releaseResolvedTransport,

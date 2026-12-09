@@ -12,7 +12,10 @@ function terminal() {
     resume() { return this; }, pause() { return this; },
   });
   const written: Buffer[] = [];
-  const stdout = Object.assign(new EventEmitter(), { columns: 100, rows: 30, write(chunk: Buffer) { written.push(Buffer.from(chunk)); return true; } });
+  const stdout = Object.assign(new EventEmitter(), {
+    columns: 100, rows: 30,
+    write(chunk: Buffer): boolean { written.push(Buffer.from(chunk)); return true; },
+  });
   const stderr = { lines: [] as string[], write(line: string) { this.lines.push(line); return true; } };
   return { stdin, stdout, stderr, written };
 }
@@ -92,7 +95,172 @@ describe('runPtyAttach', () => {
     const code = await runPtyAttach({ sessionId: 's-1' }, { call: async () => ({ ok: false, code: 'agent_terminal_unavailable', message: 'none' }),
       stdin: io.stdin as never, stdout: io.stdout as never, stderr: io.stderr });
     expect(code).toBe(1);
-    expect(io.stdin.rawModes).toEqual([]);
+    expect(io.stdin.isRaw).toBe(false);
     expect(io.stderr.lines.join('')).toContain('try again');
+  });
+
+  it('displays the Agent output without letting a split ConPTY resize command resize the viewer', async () => {
+    const io = terminal();
+    const chunks = ['\u001b[31mhello\u001b', '[8;29;', '100t\u001b[0m\r\n', '\u001b[2Jdone'];
+    let seq = 0;
+    let offset = 0;
+    const code = await runPtyAttach({ sessionId: 's-1' }, {
+      stdin: io.stdin as never, stdout: io.stdout as never, stderr: io.stderr,
+      call: async (op) => {
+        if (op === 'open') return { ok: true, terminalId: 't-1', byteOffset: 0 };
+        if (op !== 'read') return { ok: true };
+        const bytes = Buffer.from(chunks[seq]!);
+        const byteOffset = offset;
+        offset += bytes.length;
+        return { ok: true, terminalId: 't-1', nextByteOffset: offset, availableByteOffset: offset,
+          droppedBeforeByteOffset: 0, done: seq + 1 === chunks.length,
+          frames: [{ t: 'bytes', terminalId: 't-1', seq: seq++, byteOffset,
+            byteLength: bytes.length, encoding: 'base64', data: bytes.toString('base64') }] };
+      },
+    });
+
+    expect(code).toBe(0);
+    expect(Buffer.concat(io.written).toString()).toBe('\u001b[31mhello\u001b[0m\r\n\u001b[2Jdone');
+  });
+
+  it('sends split UTF-8 input intact and waits for it before detaching', async () => {
+    const io = terminal();
+    io.stdout.rows = 2;
+    const writes: string[] = [];
+    let acknowledge!: () => void;
+    const acknowledgement = new Promise<void>(resolve => { acknowledge = resolve; });
+    const attached = runPtyAttach({ sessionId: 's-1' }, {
+      stdin: io.stdin as never, stdout: io.stdout as never, stderr: io.stderr,
+      call: async (op, request, signal) => {
+        if (op === 'open') return { ok: true, terminalId: 't-1', byteOffset: 0 };
+        if (op === 'read') return await new Promise(resolve => signal?.addEventListener('abort', resolve));
+        if (op === 'input') {
+          const event = (request as { event: { t: string; text?: string } }).event;
+          if (event.t === 'text') {
+            await acknowledgement;
+            writes.push(event.text!);
+          }
+        }
+        if (op === 'detach') writes.push('detached');
+        return { ok: true };
+      },
+    });
+    await Promise.resolve();
+    const input = Buffer.from('🌧');
+    io.stdin.emit('data', input.subarray(0, 2));
+    io.stdin.emit('data', Buffer.concat([input.subarray(2), Buffer.from('\u001d')]));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    acknowledge();
+    await expect(attached).resolves.toBe(0);
+    expect(writes).toEqual(['🌧', 'detached']);
+  });
+
+  it.each([
+    ['open', 0, '\u001d'],
+    ['input', 0, '\u001d'],
+    ['open', 130, '\u0003'],
+  ] as const)('lets the viewer cancel while %s is waiting for a reply (exit %i)', async (waitingOp, exitCode, key) => {
+    const io = terminal();
+    let startRequest!: () => void;
+    const requestStarted = new Promise<void>(resolve => { startRequest = resolve; });
+    let releaseRequest!: () => void;
+    const requestReply = new Promise<void>(resolve => { releaseRequest = resolve; });
+    let requestSignal: AbortSignal | undefined;
+    let outcome: number | undefined;
+    const attached = runPtyAttach({ sessionId: 's-1' }, {
+      stdin: io.stdin as never, stdout: io.stdout as never, stderr: io.stderr,
+      call: async (op, _request, signal) => {
+        if (op === waitingOp) {
+          requestSignal = signal;
+          startRequest();
+          await requestReply;
+        }
+        if (op === 'open') return { ok: true, terminalId: 't-1', byteOffset: 0 };
+        if (op === 'read') return await new Promise(resolve => signal?.addEventListener('abort', resolve));
+        return { ok: true };
+      },
+    }).then(code => { outcome = code; });
+    await requestStarted;
+    try {
+      io.stdin.emit('data', Buffer.from(key));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(outcome).toBe(exitCode);
+      expect(requestSignal?.aborted).toBe(true);
+      expect(io.stdin.rawModes).toEqual([true, false]);
+    } finally {
+      releaseRequest();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      io.stdin.emit('data', Buffer.from('\u001d'));
+      await attached;
+    }
+  });
+
+  it('restores the console and displays a resize refusal even when the Agent has no output', async () => {
+    const io = terminal();
+    const attached = runPtyAttach({ sessionId: 's-1' }, {
+      stdin: io.stdin as never, stdout: io.stdout as never, stderr: io.stderr,
+      call: async (op, _request, signal) => {
+        if (op === 'open') return { ok: true, terminalId: 't-1', byteOffset: 0 };
+        if (op === 'read') return await new Promise(resolve => signal?.addEventListener('abort', resolve));
+        if (op === 'input') return { ok: false, code: 'terminal_resize_failed', message: 'resize refused' };
+        return { ok: true };
+      },
+    });
+    // Let the old implementation escape its idle read so RED points at the swallowed refusal.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    io.stdin.emit('data', Buffer.from('\u001d'));
+    await expect(attached).resolves.toBe(1);
+    expect(io.stderr.lines.join('')).toContain('resize refused');
+    expect(io.stdin.rawModes).toEqual([true, false]);
+  });
+
+  it.each([
+    [{ t: 'gap', droppedBeforeByteOffset: 11, nextAvailableByteOffset: 11 }, 'attach again'],
+    [{ t: 'legacyOnly', provider: 'windows-conpty', reason: 'byte output unavailable' }, 'byte output unavailable'],
+  ])('reports %j before writing bytes that cannot reconstruct the screen', async (frame, message) => {
+    const io = terminal();
+    const code = await runPtyAttach({ sessionId: 's-1' }, {
+      stdin: io.stdin as never, stdout: io.stdout as never, stderr: io.stderr,
+      call: async op => {
+        if (op === 'open') return { ok: true, terminalId: 't-1', byteOffset: 0 };
+        if (op === 'read') return { ok: true, nextByteOffset: 12, done: true, frames: [
+          frame,
+          { t: 'bytes', data: Buffer.from('x').toString('base64') },
+        ] };
+        return { ok: true };
+      },
+    });
+    expect(code).toBe(1);
+    expect(io.stderr.lines.join('')).toContain(message);
+    expect(io.written).toEqual([]);
+  });
+
+  it('pauses held reads while the local terminal drains its output buffer', async () => {
+    const io = terminal();
+    const write = io.stdout.write;
+    io.stdout.write = chunk => { write(chunk); return false; };
+    let reads = 0;
+    const attached = runPtyAttach({ sessionId: 's-1' }, {
+      stdin: io.stdin as never, stdout: io.stdout as never, stderr: io.stderr,
+      call: async op => {
+        if (op === 'open') return { ok: true, terminalId: 't-1', byteOffset: 0 };
+        if (op === 'read') {
+          reads += 1;
+          return reads === 1 ? { ok: true, nextByteOffset: 1, done: false, frames: [
+            { t: 'bytes', data: Buffer.from('x').toString('base64') },
+          ] } : { ok: true, nextByteOffset: 1, done: true, frames: [] };
+        }
+        return { ok: true };
+      },
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    try {
+      expect(reads).toBe(1);
+      expect(Buffer.concat(io.written).toString()).toBe('x');
+    } finally {
+      io.stdout.emit('drain');
+      await attached;
+    }
+    expect(reads).toBe(2);
   });
 });

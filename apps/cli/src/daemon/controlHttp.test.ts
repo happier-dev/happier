@@ -5,10 +5,12 @@ import { once } from 'node:events';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { runInHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createDeferred } from '@/testkit/async/deferred';
+import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 import { buildDaemonControlHttpHeaders, daemonPost } from './controlHttp';
 import { deriveConnectedServiceRunMaterializeToken } from './connectedServices/runs/capabilityToken';
 import { recoverExecutionRunConnectedServiceRuntimeFailure } from './controlClient';
+import { SESSION_AGENT_TERMINAL_PATH } from './sessionAgentTerminalRoute';
 import * as persistence from '@/persistence';
 
 let envScope = createEnvKeyScope(['HAPPIER_TOKEN', 'HAPPIER_DAEMON_HTTP_TIMEOUT']);
@@ -279,7 +281,14 @@ describe('daemon control HTTP authentication', () => {
 
   it('preserves structured HTTP refusals and scopes run-materialization authority', async () => {
     const observedTokens: Array<string | undefined> = [];
+    const terminalRefusal = { ok: false, code: 'unsupported_daemon_version', message: 'Update the Happier daemon' };
     const server = createServer((request, response) => {
+      if (request.url === SESSION_AGENT_TERMINAL_PATH) {
+        response.statusCode = 501;
+        response.setHeader('content-type', 'application/json');
+        response.end(JSON.stringify(terminalRefusal));
+        return;
+      }
       observedTokens.push(request.headers['x-happier-daemon-token'] as string | undefined);
       response.statusCode = 409;
       response.setHeader('content-type', 'application/json');
@@ -295,9 +304,32 @@ describe('daemon control HTTP authentication', () => {
       await expect(daemonPost('/existing-control', {}, { target })).resolves.toEqual(expected);
       await expect(daemonPost('/connected-service-run/materialize', {}, { target, authScope: 'connected-service-run-materialize' })).resolves.toEqual(expected);
       expect(observedTokens).toEqual(['control-token', deriveConnectedServiceRunMaterializeToken('control-token')]);
+      await expect(daemonPost(SESSION_AGENT_TERMINAL_PATH, { op: 'open' }, { target })).resolves.toEqual(terminalRefusal);
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('carries the Session RPC refusal through the real attach control route during a runner restart', async () => {
+    const { startDaemonControlServer } = await import('./controlServer');
+    const missingRunner = new RpcError('RPC method not available', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
+    const controlToken = 'terminal-test-control';
+    const control = await startDaemonControlServer({
+      getChildren: () => [], machineId: 'test-machine', controlToken,
+      stopSession: async () => ({ status: 'not_found' }),
+      spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
+      requestShutdown: () => {}, onHappySessionWebhook: () => {},
+      // The runner transport reports the refusal while its Session handler is absent.
+      handleSessionAgentTerminal: async () => { throw missingRunner; },
+    });
+    try {
+      const target = { httpPort: control.port, pid: process.pid, controlToken };
+      await expect(daemonPost(SESSION_AGENT_TERMINAL_PATH, {
+        sessionId: 's-1', op: 'open', request: { viewerId: 'viewer' },
+      }, { target })).resolves.toEqual({ ok: false, code: missingRunner.rpcErrorCode, message: missingRunner.message });
+    } finally {
+      await control.stop();
     }
   });
 });

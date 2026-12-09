@@ -46,6 +46,9 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { createStablePluginStorageService } from '@/plugins/runtime/context/storage';
 import { createPublicAcpManagedDependencies, createPublicAcpSystemTools, resolveAcpTransportLaunch } from '@/agent/acp/runtime/launch/acpTransportLaunch';
+import { createPublicAcpSession } from '@/agent/acp/runtime/publicSession/createPublicAcpSession';
+import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
+import { ghBinPath } from '@happier-dev/cli-common/agents';
 import {
     createPluginInvocationServicesFromDescriptors,
     createUnavailablePluginServices,
@@ -85,7 +88,7 @@ import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secret
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { PluginInvocationServicesSeed } from '@/plugins/runtime/invocation/services/types';
 
 const binding = createAgentSessionRunnerFactoryBinding({
@@ -2209,6 +2212,74 @@ describe('runner daemon PluginServices host', () => {
                 toolId: 'native-cli', cwd: '/workspace/session', preferredPath: '/selected/native-cli' }));
             expect(operations).toEqual(['plugin_services.prepare_v1', 'plugin_exec.system_tools.resolve_v1']);
         } finally { lifetime.abort(); await host.dispose(); }
+    });
+
+    it.skipIf(process.platform === 'win32')('keeps managed GitHub CLI reachable in a runner ACP Project session', async () => {
+        await withTempDir('runner-acp-managed-gh-', async cwd => {
+            const projectPath = join(cwd, 'project-bin');
+            const managedRoot = join(cwd, 'managed');
+            const gh = ghBinPath({ HAPPIER_MANAGED_TOOLS_ROOT: managedRoot });
+            await mkdir(dirname(gh), { recursive: true });
+            await mkdir(projectPath);
+            await writeFile(gh, '#!/bin/sh\nprintf "fixture-token\\n"\n', { mode: 0o755 });
+            const capture = join(cwd, 'github-token');
+            const script = writeAcpTestAgentScript({ dir: cwd, fileName: 'agent.mjs', source: `
+                import { spawnSync } from 'node:child_process';
+                import { writeFileSync } from 'node:fs';
+                import { createInterface } from 'node:readline';
+                for await (const line of createInterface({ input: process.stdin })) {
+                    const call = JSON.parse(line);
+                    if (call.id === undefined) continue;
+                    if (call.method === 'session/new') {
+                        const gh = spawnSync('gh', ['auth', 'token'], { encoding: 'utf8' });
+                        writeFileSync(${JSON.stringify(capture)}, gh.stdout ?? String(gh.error?.code));
+                    }
+                    const result = call.method === 'initialize' ? { protocolVersion: 1, agentCapabilities: {} }
+                        : call.method === 'session/new' ? { sessionId: 'native-session' } : {};
+                    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: call.id, result }) + '\\n');
+                }
+            ` });
+            const unavailable = createUnavailablePluginServices();
+            const lifetime = new AbortController();
+            const exec = createStablePluginExecService({ signal: lifetime.signal, isOccurrenceCurrent: () => true,
+                resolveExecutable: async () => { throw new Error('Expected the Agent CLI grant'); }, resolvePath: async () => cwd,
+                systemTools: { async resolve() { return {
+                    grantId: 'copilot-cli-grant', toolId: 'copilot-cli', displayName: 'Copilot CLI', source: 'system',
+                    executablePath: process.execPath, githubCliFallback: {},
+                    launch: { kind: 'binary', executablePath: process.execPath, args: [script] },
+                }; } },
+            });
+            const services: PluginServices = { ...unavailable, exec,
+                availability: id => id === 'exec' ? { status: 'available' } : unavailable.availability(id) };
+            const host = createRunnerDaemonPluginServicesHost({ async createInvocation() {
+                return { services, resourceDescriptors: {},
+                    prepareAgentNativeLaunch: async () => ({ projectLaunch: { status: 'ready', reviewedEffectDigest: 'fixture',
+                        launchEnvironment: { PATH: projectPath }, toolchain: { selection: { kind: 'host' }, platform: process.platform,
+                            io: { resolveTool: async () => null, run: async () => { throw new Error('Expected the host toolchain'); } } } } }),
+                    subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
+                    dispose() {}, authorizeOperation: () => true, executeCurrentGlobalAction: services.actions.execute,
+                    currentGlobalMcp: services.mcp, currentGlobalExternalSessions: services.sessions.external };
+            } });
+            vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', managedRoot);
+            try {
+                const runner = await prepareRunnerDaemonPluginServices({ invocationId: 'runner-copilot-acp', signal: lifetime.signal,
+                    local: unavailable, readActiveTurnAdmissionWitness: () => witness,
+                    dispatch: async (operation, options) => decodeRunnerDaemonPluginServiceWireValueV1((await host.dispatch({
+                        ...direct, operation: RunnerDaemonPluginServiceOperationV1Schema.parse(operation), signal: options?.signal,
+                    })).value),
+                });
+                const runtime = await createPublicAcpSession({ kind: 'create', sessionId: 'session', cwd },
+                    { transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'copilot-cli' } } }, {
+                        pluginId: 'fixture.plugin', agentId: 'copilot', signal: lifetime.signal, isCurrent: () => true, exec: runner.exec,
+                        systemTools: createPublicAcpSystemTools(runner.exec, 'fixture.plugin'),
+                        interactions: { async request() { throw new Error('Unexpected interaction'); } },
+                        media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
+                        models: { bind: () => ({ dispose() {} }) }, modes: { bind: () => ({ dispose() {} }) },
+                    });
+                try { expect(await readFile(capture, 'utf8')).toBe('fixture-token\n'); }
+                finally { await runtime.dispose(); }
+            } finally { vi.unstubAllEnvs(); lifetime.abort(); await host.dispose(); }
+        });
     });
 
     it.each(['transport', 'invocation', 'native-wrapper'] as const)('releases runner ACP and native executable resolutions with their owning %s', async owner => {

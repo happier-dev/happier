@@ -13,13 +13,13 @@ import { withHerdrApi } from '@/integrations/herdr/herdrApi.testkit';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { observePublishedTerminalHostAttachments, readTerminalHostAttachmentInfo, writeTerminalAttachmentInfo, writeTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { resolveTerminalHostRealizedMode } from '@/terminal/runtime/terminalMetadata';
 import { retireExactTerminalControlServiceability } from './retireTerminalControlServiceability';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createDaemonPluginDevelopmentRootsOwner } from '@/plugins/daemon/developmentRoots';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 
 import {
-  resolveDisconnectedTerminalMode,
   resolveDisconnectedTerminalHostResumeGate,
   resolveTrackedSessionTerminalHostExitCandidate,
   shouldRetainTrackedTerminalHostExitMarker,
@@ -228,17 +228,17 @@ describe('disconnected terminal-host supervision', () => {
     });
   });
   it('derives the terminal mode from exact host identity without duplicating platform rules', () => {
-    expect(resolveDisconnectedTerminalMode({
+    expect(resolveTerminalHostRealizedMode({
       terminal: undefined,
       hostKind: 'tmux',
       attachmentId: 'attachment-tmux',
     })).toBe('tmux');
-    expect(resolveDisconnectedTerminalMode({
+    expect(resolveTerminalHostRealizedMode({
       terminal: undefined,
       hostKind: 'herdr',
       attachmentId: 'attachment-herdr',
     })).toBe('herdr');
-    expect(resolveDisconnectedTerminalMode({
+    expect(resolveTerminalHostRealizedMode({
       terminal: {
         mode: 'windows_terminal',
         controlServiceabilityV1: {
@@ -252,12 +252,12 @@ describe('disconnected terminal-host supervision', () => {
       attachmentId: 'attachment-windows',
     })).toBe('windows_terminal');
     // A holder-terminal Session (POSIX pty or Windows ConPTY) records realized mode `pty`.
-    expect(resolveDisconnectedTerminalMode({
+    expect(resolveTerminalHostRealizedMode({
       terminal: { mode: 'pty', pty: { host: 'holder' } },
       hostKind: 'pty',
       attachmentId: 'attachment-holder',
     })).toBe('pty');
-    expect(resolveDisconnectedTerminalMode({
+    expect(resolveTerminalHostRealizedMode({
       terminal: {
         mode: 'windows_console',
         controlServiceabilityV1: {

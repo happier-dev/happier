@@ -1,5 +1,6 @@
 import { hostname } from 'node:os';
 
+import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createPlainSessionOwnerMetadataEnvelopeV1,
@@ -9,11 +10,11 @@ import {
 import type { BackendExecutionSurfaces } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { AnyTerminalRuntimeOps } from '@/agent/terminalRuntime/providers/types';
 import type { AttachSurfaceV1 } from '@happier-dev/agents';
-import type { Credentials, Settings } from '@/persistence';
+import type { Credentials, TokenOnlyCredentials } from '@/persistence';
 import { AccountSettingsEncryptionMaterialUnavailableError } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { AccountSettingsStaleError } from '@/settings/accountSettings/accountSettingsRefreshError';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 import { handleAttachCommand } from './attach';
 
@@ -21,7 +22,6 @@ const {
   resolveBackendExecutionSurfaces,
   createMockBackendExecutionSurfaces,
   bootstrapAccountSettingsContext,
-  fetchAccountEncryptionCurrentness,
 } = vi.hoisted(() => {
   const createMockBackendExecutionSurfaces = (backendId: string | null | undefined): BackendExecutionSurfaces => {
     if (backendId === 'opencode') {
@@ -69,7 +69,6 @@ const {
     resolveBackendExecutionSurfaces,
     createMockBackendExecutionSurfaces,
     bootstrapAccountSettingsContext: vi.fn(),
-    fetchAccountEncryptionCurrentness: vi.fn(),
   };
 });
 
@@ -80,12 +79,11 @@ vi.mock('@/agent/runtime/registry/engineRegistry', () => ({
 vi.mock('@/settings/accountSettings/bootstrapAccountSettingsContext', () => ({
   bootstrapAccountSettingsContext,
 }));
-vi.mock('@/api/client/connectedServiceCredentialApi', () => ({
-  fetchAccountEncryptionCurrentness,
-}));
+vi.mock('axios');
 
 describe('happier attach', () => {
   const localMachineId = 'machine-local';
+  const credentials: TokenOnlyCredentials = { token: 'token-1', encryption: null };
   const previousManagedServerStatePath = process.env.HAPPIER_OPENCODE_SERVER_STATE_PATH;
   const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
     throw new Error(`process.exit(${code ?? 0})`);
@@ -94,12 +92,9 @@ describe('happier attach', () => {
   beforeEach(() => {
     exitSpy.mockClear();
     bootstrapAccountSettingsContext.mockResolvedValue({ settings: {} });
-    fetchAccountEncryptionCurrentness.mockReset().mockResolvedValue({
-      mode: 'plain',
-      version: 1,
-      signingKeyFingerprint: null,
-      contentKeyFingerprint: null,
-      updatedAt: 1,
+    vi.mocked(axios.get).mockReset().mockResolvedValue({
+      status: 200,
+      data: createAccountEncryptionCurrentnessFixture({ version: 1, updatedAt: 1 }),
     });
   });
 
@@ -115,10 +110,6 @@ describe('happier attach', () => {
   });
 
   it('rejects explicit tmux attach for sessions from another machine', async () => {
-    const credentials: Credentials = {
-      token: 'token-1',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
-    };
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const rawSession = createSessionRecordFixture({
       id: 'sid_remote_tmux_1',
@@ -230,10 +221,6 @@ describe('happier attach', () => {
   });
 
   it('allows explicit remote provider attach when machine ownership is missing', async () => {
-    const credentials: Credentials = {
-      token: 'token-1',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
-    };
     const rawSession = createSessionRecordFixture({
       id: 'sid_opencode_missing_machine_1',
       active: true,
@@ -266,10 +253,6 @@ describe('happier attach', () => {
   });
 
   it.each([0, 7])('dispatches provider-native attach through the generic backend execution surface when no custom runner is supplied (surface exit code %i)', async (surfaceExitCode) => {
-    const credentials: Credentials = {
-      token: 'token-1',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
-    };
     const rawSession = createSessionRecordFixture({
       id: 'sid_opencode_generic_attach_1',
       active: true,
@@ -320,10 +303,6 @@ describe('happier attach', () => {
   });
 
   it('passes the resolved attach backend id to direct provider attach when configured backend ownership differs from the agent id', async () => {
-    const credentials: Credentials = {
-      token: 'token-1',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
-    };
     const rawSession = createSessionRecordFixture({
       id: 'sid_plugin_attach_backend_1',
       active: true,
@@ -376,10 +355,6 @@ describe('happier attach', () => {
   });
 
   it('allows explicit local OpenCode attach after machine id drift when a local attachment marker exists', async () => {
-    const credentials: Credentials = {
-      token: 'token-1',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
-    };
     const rawSession = createSessionRecordFixture({
       id: 'sid_opencode_local_marker_1',
       active: true,
@@ -419,10 +394,6 @@ describe('happier attach', () => {
   });
 
   it('shows local rows plus probeable remote provider rows in interactive attach', async () => {
-    const credentials: Credentials = {
-      token: 'token-1',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
-    };
     const fetchSessionsPageFn = vi.fn(async ({ activeOnly = false }: { activeOnly?: boolean } = {}) => ({
       sessions: [
         createSessionRecordFixture({
@@ -572,16 +543,13 @@ describe('happier attach', () => {
     expect(fetchSessionsPageFn).toHaveBeenCalledWith(expect.objectContaining({ activeOnly: true }));
     expect(runTmuxAttachFn).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sid_attachable_1' }));
     expect(resolveBackendExecutionSurfaces).toHaveBeenCalled();
-    expect(fetchAccountEncryptionCurrentness).toHaveBeenCalledOnce();
+    expect(vi.mocked(axios.get).mock.calls.filter(([url]) =>
+      new URL(url).pathname === '/v1/account/encryption/currentness')).toHaveLength(1);
     expect(readCredentialsFn).toHaveBeenCalledOnce();
     expect(readActiveMachineIdFn).toHaveBeenCalledOnce();
   });
 
   it('uses host comparison to show likely local sessions when the current machine id is unavailable', async () => {
-    const credentials: Credentials = {
-      token: 'token-1',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
-    };
     const localHost = hostname().replace(/\.(local|lan|localdomain)$/i, '');
     const rawSession = createSessionRecordFixture({
       id: 'sid_host_fallback_1',
@@ -627,10 +595,6 @@ describe('happier attach', () => {
   });
 
   it('uses account settings when explaining interactive outside-tmux attach rows', async () => {
-    const credentials: Credentials = {
-      token: 'token-1',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
-    };
     bootstrapAccountSettingsContext.mockResolvedValueOnce({
       settings: {
         sessionUseTmux: true,
@@ -682,10 +646,6 @@ describe('happier attach', () => {
   });
 
   it('does not fetch or open a terminal when interactive discovery is empty', async () => {
-    const credentials: Credentials = {
-      token: 'token-1',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
-    };
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const selectAttachableSessionIdFn = vi.fn(async () => ({ type: 'none' as const }));
 
@@ -714,10 +674,6 @@ describe('happier attach', () => {
   });
 
   it('rejects a non-attachable plain session without opening a terminal', async () => {
-    const credentials: Credentials = {
-      token: 'token-1',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
-    };
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const rawSession = createSessionRecordFixture({
       id: 'sid_plain_codex_1',
@@ -757,6 +713,7 @@ describe('happier attach', () => {
     const credentials: Credentials = {
       token: 'token-layout1-owner',
       encryption: { type: 'legacy', secret },
+      accountE2eeCustody: 'historical',
     };
     const ownerMetadata = SessionOwnerMetadataV1Schema.parse({
       v: 1,
@@ -817,10 +774,6 @@ describe('happier attach', () => {
   });
 
   it('dispatches provider-native attach for provider-attach local-control sessions', async () => {
-    const credentials: Credentials = {
-      token: 'token-1',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
-    };
     const rawSession = createSessionRecordFixture({
       id: 'sid_opencode_1',
       active: true,
@@ -862,10 +815,6 @@ describe('happier attach', () => {
   });
 
   it('reports failure when an independent provider attach exits non-zero', async () => {
-    const credentials: Credentials = {
-      token: 'token-1',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
-    };
     const rawSession = createSessionRecordFixture({
       id: 'sid_opencode_publish_fail_1',
       active: true,
@@ -893,10 +842,6 @@ describe('happier attach', () => {
   });
 
   it('uses local terminal attachment info for tmux-backed attach on the current machine', async () => {
-    const credentials: Credentials = {
-      token: 'token-1',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
-    };
     const rawSession = createSessionRecordFixture({
       id: 'sid_claude_1',
       active: true,
@@ -949,10 +894,6 @@ describe('happier attach', () => {
   });
 
   it('attaches to the owned Herdr terminal instead of starting another provider client', async () => {
-    const credentials: Credentials = {
-      token: 'token-1',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
-    };
     const terminal = {
       mode: 'herdr' as const,
       requested: 'herdr' as const,
@@ -985,9 +926,6 @@ describe('happier attach', () => {
   });
 
   it('dispatches a Zellij-hosted session through terminal attach', async () => {
-    const credentials: Credentials = {
-      token: 'token-1', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
-    };
     const terminal = {
       mode: 'zellij' as const,
       requested: 'zellij' as const,
@@ -1015,10 +953,6 @@ describe('happier attach', () => {
   });
 
   it('requests a remote-control banner refresh when attaching to daemon-started tmux sessions', async () => {
-    const credentials: Credentials = {
-      token: 'token-1',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
-    };
     const rawSession = createSessionRecordFixture({
       id: 'sid_daemon_claude_1',
       active: true,
@@ -1101,10 +1035,6 @@ describe('happier attach', () => {
   });
 
   it('dispatches Windows Terminal host attach for windows terminal metadata', async () => {
-    const credentials: Credentials = {
-      token: 'token-1',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
-    };
     const rawSession = createSessionRecordFixture({
       id: 'sid_windows_1',
       active: true,
@@ -1159,10 +1089,6 @@ describe('happier attach', () => {
 
   it('fails with a not-attachable error for hidden Windows sessions', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const credentials: Credentials = {
-      token: 'token-1',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
-    };
     const rawSession = createSessionRecordFixture({
       id: 'sid_windows_hidden_1',
       active: true,

@@ -1261,6 +1261,7 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         ...OperationBaseSchema,
         ...OptionalWitnessSchema,
         phase: z.optional(z.enum(['admit', 'resolved'])),
+        systemToolResolutionId: z.optional(BoundedIdSchema),
         agentLaunchKind: z.enum(HOST_AGENT_ISOLATION_LAUNCH_KINDS),
         sessionMcpContext: z.optional(SessionMcpLocalContextSchema),
         mcpLaunchMaterial: z.optional(McpLaunchMaterialSchema),
@@ -1283,7 +1284,7 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         // Keep the existing object discriminator used by operation declaration
         // readers. The phase refines this one private operation, not its kind.
         if (operation.phase === 'admit') {
-            for (const field of ['launch', 'sessionMcpContext', 'mcpLaunchMaterial'] as const) {
+            for (const field of ['launch', 'sessionMcpContext', 'mcpLaunchMaterial', 'systemToolResolutionId'] as const) {
                 if (Object.prototype.hasOwnProperty.call(operation, field)) context.addIssue({
                     code: 'custom', path: [field], message: 'Admission accepts no launch material',
                 });

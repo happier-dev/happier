@@ -2,6 +2,7 @@ import {
   SessionAgentTerminalDetachRequestSchema,
   SessionAgentTerminalInputRequestSchema,
   SessionAgentTerminalOpenRequestSchema,
+  type SessionAgentTerminalOpenResponse,
   TerminalStreamReadRequestSchema,
   TerminalStreamReadResponseSchema,
 } from '@happier-dev/protocol/terminal';
@@ -13,12 +14,13 @@ import { byteStreamHoldEndsAtMs, readByteStreamHeld } from '@/terminal/pty/byteS
 import type { TerminalPtySessionManager } from '@/terminal/pty/sessions';
 import type { SessionRuntimeControls } from './sessionControls';
 
-type Refusal = Readonly<{ ok: false; code: string; message: string }>;
+type Refusal = Extract<SessionAgentTerminalOpenResponse, { ok: false }>;
 
 const refusal = (code: string, message: string): Refusal => ({ ok: false, code, message });
 const invalidRequest = () => refusal('terminal_invalid_request', 'Invalid Agent terminal request');
-/** The Session's Agent is not on a live PTY terminal host in this process (another host, ended, or not started yet). */
+/** No Agent terminal is currently known in this process for the Session. */
 const unavailable = () => refusal('agent_terminal_unavailable', 'This Session has no live Agent terminal to attach to');
+const ended = () => refusal('agent_terminal_ended', 'This Session’s Agent terminal has ended');
 
 /**
  * `happier attach` viewers of this Session's Agent terminal, served from the process's one PTY
@@ -33,27 +35,31 @@ export function registerSessionAgentTerminalHandlers(rpc: RpcHandlerRegistrar, o
 }>): void {
   const terminals = opts.terminals ?? getAgentTerminalSessionManager;
   const owned = (terminalId: string) => terminals().get(terminalId)?.sessionId === opts.sessionId;
-  const findLiveTerminal = () => terminals().list().find(entry => entry.sessionId === opts.sessionId && !entry.ended);
+  const findTerminal = () => {
+    const matches = terminals().list().filter(entry => entry.sessionId === opts.sessionId);
+    return matches.find(entry => !entry.ended) ?? matches[0];
+  };
 
   rpc.registerHandler(SESSION_RPC_METHODS.SESSION_AGENT_TERMINAL_OPEN, async (raw: unknown, context) => {
     if (!SessionAgentTerminalOpenRequestSchema.safeParse(raw).success) return invalidRequest();
     let openPresentation = opts.sessionRuntimeControls?.openAgentTerminalPresentation;
-    let terminal = !openPresentation ? findLiveTerminal() : undefined;
+    let terminal = !openPresentation ? findTerminal() : undefined;
     // The daemon may acknowledge Session birth before the runner installs
     // its controls. Join that owner's readiness with the original viewer call.
     if (!openPresentation && !terminal && await opts.waitForSessionRuntimeControls?.(context?.signal)) {
       openPresentation = opts.sessionRuntimeControls?.openAgentTerminalPresentation;
-      if (!openPresentation) terminal = findLiveTerminal();
+      if (!openPresentation) terminal = findTerminal();
     }
     if (openPresentation) {
       const presentation = await openPresentation(context?.signal);
-      if (!presentation) return unavailable();
+      if (!presentation) return findTerminal()?.ended ? ended() : unavailable();
       terminal = terminals().get(presentation.terminalId);
-      if (!terminal || terminal.ended || terminal.sessionId !== opts.sessionId) return unavailable();
+      if (!terminal || terminal.sessionId !== opts.sessionId) return unavailable();
       // The live end before starting a fresh presenter is zero.
-      if (presentation.fresh) return { ok: true as const, terminalId: terminal.terminalId, byteOffset: 0 };
+      if (presentation.fresh && !terminal.ended) return { ok: true as const, terminalId: terminal.terminalId, byteOffset: 0 };
     }
     if (!terminal) return unavailable();
+    if (terminal.ended) return ended();
     const end = terminals().readByteStream({ terminalId: terminal.terminalId, byteOffset: Number.MAX_SAFE_INTEGER, creditBytes: 0 });
     if (!end.ok) return unavailable();
     return { ok: true as const, terminalId: terminal.terminalId, byteOffset: end.nextByteOffset };

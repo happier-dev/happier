@@ -42,10 +42,8 @@ import { resolveSessionRuntimeSnapshot } from './runtimeSnapshot/resolveSessionR
 import { resolveReattachedRunnerAgentInvocationContext } from './trackedSessionFromMarker';
 import { extractResumeIdFromCommand } from './extractResumeIdFromCommand';
 import { readTerminalHostAttachmentState } from '@/terminal/attachment/terminalAttachmentInfo';
-import {
-  resolveDisconnectedTerminalMode,
-  type DisconnectedTerminalHostCandidate,
-} from './disconnectedTerminalHostSupervision';
+import { resolveTerminalHostRealizedMode } from '@/terminal/runtime/terminalMetadata';
+import type { DisconnectedTerminalHostCandidate } from './disconnectedTerminalHostSupervision';
 import {
   PersistedProviderResumeBindingError,
   readPersistedProviderResumeState,
@@ -718,7 +716,7 @@ export async function reattachTrackedSessionsFromMarkers(params: Readonly<{
           continue;
         }
         if (attachmentState.status === 'present' && attachmentState.info.version === 2) {
-          const terminalMode = resolveDisconnectedTerminalMode({
+          const terminalMode = resolveTerminalHostRealizedMode({
             terminal: marker.metadata?.terminal,
             hostKind: attachmentState.info.handle.kind,
             attachmentId: attachmentState.info.attachmentId,

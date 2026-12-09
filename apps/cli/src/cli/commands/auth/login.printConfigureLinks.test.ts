@@ -267,7 +267,7 @@ describe('happier auth login', () => {
     }
   });
 
-  it('recognizes a valid token-only credential as authenticated', async () => {
+  it('recognizes a valid token-only credential without showing approval guidance', async () => {
     readStoredCredentialsMock.mockResolvedValue({
       token: 'plain-token',
       encryption: null,
@@ -280,11 +280,13 @@ describe('happier auth login', () => {
 
     try {
       const { handleAuthLogin } = await import('./login');
-      await handleAuthLogin([]);
+      await handleAuthLogin(['--wait-timeout', '300']);
 
       expect(validateStoredAuthTokenAgainstActiveServerMock).toHaveBeenCalledWith('plain-token');
       expect(authAndSetupMachineIfNeededMock).not.toHaveBeenCalled();
-      expect(consoleSpy.mock.calls.flat().join('\n')).toContain('Already authenticated');
+      const output = consoleSpy.mock.calls.flat().join('\n');
+      expect(output).toContain('Already authenticated');
+      expect(output).not.toMatch(/wait.*300 seconds|approval link/iu);
     } finally {
       consoleSpy.mockRestore();
     }

@@ -1,4 +1,5 @@
 import { stat } from 'node:fs/promises';
+import { readCurrentCatalogHook } from '@/agent/catalog/runtimeEntry';
 import { resolveConfiguredNativeHomePath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 
 import { detectNativeAgentCliAuthStatus } from './detectNativeAgentCliAuthStatus';
@@ -42,6 +43,11 @@ export async function readHeldNativeAgentCliAuthStatus(params: Parameters<typeof
   /** Launch admission needs a probe that can decide for the effective child. */
   forLaunch?: true;
 }>): Promise<CliAuthStatus | null> {
+  if (params.forLaunch && params.authSpec === undefined) {
+    return await readCurrentCatalogHook(params.agentId, async (entry) =>
+      readHeldNativeAgentCliAuthStatus({ ...params, authSpec: await entry.getCliAuthSpec?.() ?? null })
+    ).catch(() => null);
+  }
   if (params.authSpec?.observesLocalCredentials) {
     return params.forLaunch ? null : await detectNativeAgentCliAuthStatus(params);
   }

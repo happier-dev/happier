@@ -494,8 +494,8 @@ import {
 } from '../sessions/stopSessionContract';
 import { waitForExistingSessionExitIfStopRequested } from '../sessions/waitForExistingSessionExitIfStopRequested';
 import { observePlannedRunnerRetirement, waitForTrackedRunnerProcessesExit } from '../sessions/waitForTrackedRunnerProcessesExit';
+import { resolveTerminalHostRealizedMode } from '@/terminal/runtime/terminalMetadata';
 import {
-  resolveDisconnectedTerminalMode,
   resolveDisconnectedTerminalHostResumeGate,
   superviseDisconnectedTerminalHostCandidate,
   resolveTrackedSessionTerminalHostExitCandidate,
@@ -7844,8 +7844,9 @@ export async function startDaemonSessionControlRuntime(
         const terminalMode =
           attachmentInfo?.version === 3 &&
           attachmentInfo.attachmentId === borrowedAttachmentId
-            ? resolveDisconnectedTerminalMode({
-                terminal,
+            ? resolveTerminalHostRealizedMode({
+                terminal: trackedSession.happySessionMetadataFromLocalWebhook?.terminal,
+                launchedTerminal: trackedSession.hostedTerminal,
                 hostKind: attachmentInfo.handle.kind,
                 attachmentId: borrowedAttachmentId,
               })
@@ -15367,7 +15368,7 @@ export async function startDaemonSessionControlRuntime(
         });
       },
       // `happier attach` on a Holder-PTY Session: the Session's own RPC, served by the process
-      // holding its holder connection (the local channel on POSIX, the server on Windows).
+      // holding its holder connection. The Session RPC router selects the transport.
       handleSessionAgentTerminal: async ({ sessionId, op, request }, signal) =>
         await withSessionAccountContext(sessionId, async accountContext =>
           await withSessionAccountHome(accountContext, async () => {

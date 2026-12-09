@@ -69,6 +69,7 @@ import {
     issueAgentNativeLaunchQualifierForHost,
     resolveNativeExecutableForHost,
     resolvePluginExecSystemToolForHost,
+    type HostResolvedSystemToolExecutable,
     type HostAgentNativeLaunchPreparation,
     type HostAuthorizedPluginExecLaunch,
 } from '@/plugins/runtime/invocation/services/exec';
@@ -194,8 +195,7 @@ type Invocation = {
     readonly subscriptions: Map<string, Subscription>;
     readonly storageTransactions:
         Map<string, StorageTransactionState>;
-    readonly systemToolResolutions:
-        Map<string, ManagedExecutableRef>;
+    readonly systemToolResolutions: Map<string, HostResolvedSystemToolExecutable>;
     readonly execAuthorizations:
         Map<string, HostAuthorizedPluginExecLaunch>;
     readonly authorizeOperation: (
@@ -2887,13 +2887,11 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                         ...operationOptions,
                     });
                 const resolutionId = randomUUID();
-                invocation.systemToolResolutions.set(
-                    resolutionId,
-                    resolved.executable,
-                );
-                const { command, args, env, ...publicResult } = resolved;
+                invocation.systemToolResolutions.set(resolutionId, resolved);
+                const { command, args, env, readGithubCliFallback: _readGithubCliFallback, requiresNativeSystemToolGrant, ...publicResult } = resolved;
                 return result(operation, {
                     resolutionId,
+                    ...(requiresNativeSystemToolGrant ? { requiresNativeSystemToolGrant } : {}),
                     result: publicResult,
                     launch: { command, args: args ?? [], env: env ?? {} },
                 });
@@ -2951,8 +2949,17 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     // this guard narrows its optional tuple at the consumer.
                     if (!operation.launch) return fail('plugin_exec_native_launch_unavailable', 'Resolved native launch tuple is unavailable');
                     const { stdin, ...resolved } = operation.launch;
+                    let githubCliFallback: ReturnType<NonNullable<HostResolvedSystemToolExecutable['readGithubCliFallback']>>;
+                    if (operation.systemToolResolutionId) {
+                        const tool = invocation.systemToolResolutions.get(operation.systemToolResolutionId);
+                        if (!tool?.readGithubCliFallback) {
+                            return fail('plugin_exec_system_tool_resolution_invalid', 'System-tool resolution is unavailable or does not match the launch');
+                        }
+                        githubCliFallback = tool.readGithubCliFallback(resolved);
+                    }
                     launch = await authorizeResolvedProjectExecLaunchForHost({
-                        launch: { ...resolved, ...(stdin === undefined ? {} : { stdin: new Uint8Array(Buffer.from(stdin, 'base64')) }) },
+                        launch: { ...resolved, githubCliFallback,
+                            ...(stdin === undefined ? {} : { stdin: new Uint8Array(Buffer.from(stdin, 'base64')) }) },
                         prepareAgentNativeLaunch, signal: preparationSignal,
                         agentIsolation,
                         agentNativeLaunch: nativeLaunch && !finiteRun,
@@ -2970,7 +2977,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                         );
                     if (
                         !resolved
-                        || !sameExecutable(resolved, executable)
+                        || !sameExecutable(resolved.executable, executable)
                     ) {
                         return fail(
                             'plugin_exec_system_tool_resolution_invalid',
@@ -2979,7 +2986,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     }
                     // A resolution is scoped to this invocation and cleared with it. The
                     // same exact tool may legitimately serve probes and the eventual launch.
-                    executable = resolved;
+                    executable = resolved.executable;
                 }
                 const {
                     stdin,

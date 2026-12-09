@@ -30,7 +30,7 @@ import type { ProcessBirthWitness } from '@/daemon/processIdentity';
 import type { RpcLocalActionContext } from '@/api/rpc/types';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { AgentRuntimeRunnerBootstrapV1 } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
-import { createLocalSessionRpcAgent } from './localSessionRpcAgent';
+import { createLocalSessionRpcAgent, LOCAL_SESSION_RPC_SERVER_KEEP_ALIVE_TIMEOUT_MS } from './localSessionRpcAgent';
 
 /**
  * Same-machine Session RPC channel.
@@ -368,7 +368,7 @@ async function startIngress(): Promise<Ingress> {
       endpointPath: directory ? join(directory, ENDPOINT_SOCKET_NAME) : `\\\\.\\pipe\\happier-session-rpc-${randomBytes(16).toString('hex')}`,
       windowsPipePrefix: 'happier-session-rpc-',
     });
-    const server = createServer();
+    const server = createServer({ keepAliveTimeout: LOCAL_SESSION_RPC_SERVER_KEEP_ALIVE_TIMEOUT_MS });
     const current: Ingress = { server, endpoint, directory, targets: new Map(), sockets: new Set() };
     // Kernel-proven peer of each accepted connection (SO_PEERCRED / LOCAL_PEERPID+LOCAL_PEERCRED via
     // the shipped process-custody helper), observed once per connection before HTTP parsing starts.

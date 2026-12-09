@@ -1,4 +1,5 @@
 import chalk from 'chalk';
+import { posix, win32 } from 'node:path';
 import { cmd, fail, info, ok, warn } from '@happier-dev/cli-common/output';
 import { resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
 
@@ -129,7 +130,16 @@ export function compactHomePath(absolutePath: string | null | undefined): string
   const p = String(absolutePath ?? '').trim();
   if (!p) return p;
   const home = resolveHomeDirFromEnvironment();
-  if (home && p.startsWith(home + '/')) return `~${p.slice(home.length)}`;
-  if (home && p === home) return '~';
-  return p;
+  const windowsPath = process.platform === 'win32' || (win32.isAbsolute(home) && !posix.isAbsolute(home));
+  const path = windowsPath ? win32 : posix;
+  if (!path.isAbsolute(p)) return p;
+
+  // relative() collapses parent segments, which can resolve differently after a symlink.
+  const segmentSeparator = windowsPath ? /[\\/]/ : '/';
+  if (p.split(segmentSeparator).includes('..') || home.split(segmentSeparator).includes('..')) return p;
+
+  const relativePath = path.relative(home, p);
+  if (!relativePath) return '~';
+  if (relativePath === '..' || relativePath.startsWith(`..${path.sep}`) || path.isAbsolute(relativePath)) return p;
+  return `~/${windowsPath ? relativePath.replaceAll('\\', '/') : relativePath}`;
 }

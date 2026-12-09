@@ -1,6 +1,5 @@
 import type { TerminalHostAdapter, TerminalHostHandle } from '@happier-dev/agents';
 
-import type { Metadata } from '@/api/types';
 import { probeTerminalHostForRecovery } from '@/integrations/terminal/host/recoveryLiveness';
 import {
   readTerminalHostAttachmentInfo as readDefaultTerminalHostAttachmentInfo,
@@ -12,7 +11,8 @@ import {
 import { executeTerminalHostDisposition } from '@/terminal/attachment/terminalHostDisposition';
 import { readTerminalClientProcessState } from '@/terminal/host/terminalClientCustody';
 import { logger } from '@/ui/logger';
-import { isHostedTerminalMode, terminalModesRealizedByHostKind, type TerminalMode } from '@/terminal/runtime/terminalConfig';
+import type { TerminalMode } from '@/terminal/runtime/terminalConfig';
+import { resolveTerminalHostRealizedMode } from '@/terminal/runtime/terminalMetadata';
 
 import { removeSessionMarker as removeDefaultSessionMarker } from '../sessionRegistry';
 import type { SessionRunnerServiceabilityProbe } from './isSessionRunnerActive';
@@ -120,8 +120,9 @@ export async function resolveTrackedSessionTerminalHostExitCandidate(input: Read
     }
     return null;
   }
-  const terminalMode = resolveDisconnectedTerminalMode({
-    terminal, hostKind: attachmentInfo.handle.kind, attachmentId: attachmentInfo.attachmentId,
+  const terminalMode = resolveTerminalHostRealizedMode({
+    terminal: tracked.happySessionMetadataFromLocalWebhook?.terminal, launchedTerminal: tracked.hostedTerminal,
+    hostKind: attachmentInfo.handle.kind, attachmentId: attachmentInfo.attachmentId,
   });
   if (!terminalMode) throw new Error('terminal_host_mode_unresolved_after_runner_exit');
   return { sessionId, trackingKey: tracked.trackingKey, pid: input.pid, happyHomeDir: input.happyHomeDir,
@@ -154,8 +155,8 @@ export async function superviseTrackedOptionalTerminalPresentation(input: Readon
   if (!input.isCurrent()) return;
   if (attachment?.version === 3 && attachment.nativeClientProcess) {
     if (await readTerminalClientProcessState(attachment.nativeClientProcess) !== 'dead' || !input.isCurrent()) return;
-    const terminalMode = resolveDisconnectedTerminalMode({
-      terminal: input.tracked.happySessionMetadataFromLocalWebhook?.terminal ?? input.tracked.hostedTerminal,
+    const terminalMode = resolveTerminalHostRealizedMode({
+      terminal: input.tracked.happySessionMetadataFromLocalWebhook?.terminal, launchedTerminal: input.tracked.hostedTerminal,
       hostKind: attachment.handle.kind, attachmentId: attachment.attachmentId,
     });
     if (!terminalMode) return;
@@ -193,20 +194,6 @@ export async function superviseTrackedOptionalTerminalPresentation(input: Readon
       return await input.retireExactTerminalControlServiceability(fact);
     },
   }, attachment);
-}
-
-export function resolveDisconnectedTerminalMode(input: Readonly<{
-  terminal: Metadata['terminal'] | undefined;
-  hostKind: DisconnectedTerminalHostCandidate['handle']['kind'];
-  attachmentId: string;
-}>): TerminalMode | null {
-  if (input.hostKind === 'tmux' || input.hostKind === 'zellij' || input.hostKind === 'herdr') return input.hostKind;
-  const evidenceAttachmentId = input.terminal?.controlServiceabilityV1?.attachmentId;
-  if (typeof evidenceAttachmentId === 'string' && evidenceAttachmentId !== input.attachmentId) {
-    return null;
-  }
-  const mode = input.terminal?.mode;
-  return isHostedTerminalMode(mode) && terminalModesRealizedByHostKind(input.hostKind).includes(mode) ? mode : null;
 }
 
 /**

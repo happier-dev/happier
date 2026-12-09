@@ -9,6 +9,7 @@ export function projectNativeAgentCliRuntimeDescriptor(params: Readonly<{ agentI
         id: params.agentId,
         title: readAgentCommandTitle(params),
         binaryName: executable.binaryName,
+        ...(params.cli.auth.githubCliFallback ? { usesGithubCliFallback: true as const } : {}),
         ...(executable.alternativeBinaryNames ? { alternativeBinaryNames: Object.freeze([...executable.alternativeBinaryNames]) } : {}),
         ...(executable.alternativeBinaryFallbackEnabledEnvVar ? { alternativeBinaryFallbackEnabledEnvVar: executable.alternativeBinaryFallbackEnabledEnvVar } : {}),
         ...(executable.knownUserBinDirSuffixes === null ? { knownUserBinDirSuffixes: null } : executable.knownUserBinDirSuffixes ? { knownUserBinDirSuffixes: Object.freeze([...executable.knownUserBinDirSuffixes]) } : {}),
