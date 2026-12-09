@@ -14,8 +14,10 @@ import { projectMachineManagedPresence, describeMachinePresenceLine } from '@/ut
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 
 installMachinesSettingsCommonModuleMocks();
-// Collect the real component graph before the per-test deadline starts.
+// Collect the real component graph before the per-test deadline starts, including the Action
+// executor the preset read imports lazily on first dispatch (about 5 s cold under Vitest).
 await import('./SessionIsolationOutcomeLine');
+await import('@/sync/ops/actions/defaultActionExecutor');
 
 import { describeSessionIsolationOutcome, type SessionIsolationOutcomeInput } from './sessionIsolationOutcome';
 
