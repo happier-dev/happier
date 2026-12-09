@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { isDeepStrictEqual } from 'node:util';
 import { ManagedMachinePresetAccountEncryptionMigrationInventoryV1Schema, ManagedMachinePresetCreateInputV1Schema, ManagedMachinePresetRecipientCensusInputV1Schema, ManagedMachinePresetUpdateInputV1Schema, ManagedMachinePresetV1Schema, type AccountEncryptionMigrateManagedMachinePresetsDirectiveV1, type ManagedMachinePresetAccountEncryptionMigrationInventoryV1, type ManagedMachinePresetV1, type ManagedMachinePresetCreateInputV1, type ManagedMachinePresetRecipientCensusInputV1, type ManagedMachinePresetRecipientCensusResultV1, type ManagedMachinePresetUpdateInputV1, type ManagedMachinePresetRevisionInputV1, type ManagedMachinePresetGetInputV1, type ManagedMachinePresetListInputV1, type ManagedMachinePresetGetResultV1, type ManagedMachinePresetListResultV1, type PresetMutationResultV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { isManagedResizeActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { readHostedPresetLaunchRefusalV1 } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { ManagedOpaqueMachineSetupStateV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ProviderObservationV1Schema, projectManagedOpaquePresetObservationV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
@@ -1377,6 +1378,8 @@ export async function hasMachinePresetAcquireCapacityInTx(tx: Tx, input: Readonl
 /** C50 calls this inside its admission transaction, before inserting the resource row. */
 export async function resolveMachinePresetForAcquireInTx(tx: Tx, params: PresetContext & Readonly<{
     homeId: string; id: string; revision?: number;
+    /** A Home controller has no recipient for an Account's private preset content. */
+    hosted?: true;
     /** Preflight/proof reads omit capacity; the inserting admission always enforces it. */
     checkCapacity?: boolean;
     /** Machine-policy admission may select the installed custodian's Account-owned preset. */
@@ -1427,6 +1430,10 @@ export async function resolveMachinePresetForAcquireInTx(tx: Tx, params: PresetC
     if (!preset.controller) {
         if (preset.owner.kind !== 'account' || preset.owner.accountId !== params.accountId) {
             return { kind: 'refused', code: 'invalid_request' };
+        }
+        if (params.hosted) {
+            const refusal = readHostedPresetLaunchRefusalV1(preset.contentEncryptionMode);
+            if (refusal) throw new ManagedMachineError(refusal);
         }
         requirePresetCustodianRecipient(preset, preset.owner.accountId);
         return { kind: 'ready', preset, delegated: false, custodianAccountId: preset.owner.accountId, presetContent };

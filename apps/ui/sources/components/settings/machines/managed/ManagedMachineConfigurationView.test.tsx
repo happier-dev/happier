@@ -562,9 +562,19 @@ describe('mounted managed configurator', () => {
       expect(onUse.mock.calls[1]![0]).toMatchObject({ archiveEffect: 'keep' });
     } finally { await screen.unmount(); }
   });
-  it('as the one-off flow\'s second step, says why the Home can\'t start it once, in the footer, when the Home is chosen (lab o-2cloud)', async () => {
-    const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://one-off-home.example',
-      serverIdentityId: 'srv_one_off_home', accountId: 'owner', currentAccount: true });
+  it.each(['plain', 'e2ee'] as const)('explains hosted launch availability for a %s Account (lab o-2cloud)', async accountEncryptionMode => {
+    const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const { createAccountEncryptionCurrentnessFixtureForCredentials } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+    const credentials = accountEncryptionMode === 'e2ee' ? {
+      token: createAccountTokenForTests('owner', { currentAccount: true }),
+      secret: encodeBase64(new Uint8Array(32).fill(24), 'base64url'),
+    } : undefined;
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: `https://one-off-home-${accountEncryptionMode}.example`,
+      serverIdentityId: `srv_one_off_home_${accountEncryptionMode}`, accountId: 'owner', currentAccount: true,
+      accountEncryptionMode, credentials });
+    if (credentials) harness.answer(serverId, '/v1/account/encryption/currentness', {
+      body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
+    });
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: 'host', installationId: 'installation' })]);
     // The Home is offered only for a kind a hosted controller can start (REREVIEW-E-1208 #3).
     const sandbox = { ...provisioner, descriptor: { ...provisioner.descriptor, kindTitle: 'Sandbox', hostedController: true } };
@@ -572,16 +582,21 @@ describe('mounted managed configurator', () => {
       ['machines.provisioners.list', { controller: defaultController, provisioners: [sandbox] }],
       ['machines.provisioners.check', { available: false, status: 'The provider refused this size' }],
       ['machines.provisioners.options', createManagedCpuOptionsFixture([{ id: 'small', title: 'Small', cpu: 2 }])],
-    ] as const) await answerProvisionerAction(serverId, `/v1/actions/${actionId}`, { select: value => {
-      const request = readProvisionerRequest(value);
-      return { body: { v: 1, actionId, requestId: request.requestId, execution: { ok: true, result } } };
-    } });
+    ] as const) await answerExternalActionAccountForHome(harness, serverId, {
+      ...defaultController, actionId, tokenEpoch: 0, execute: () => result,
+    });
     const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
     const { LookedAfterByField } = await import('@happier-dev/plugin-ui/components');
     const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
       provisioner={buildQualifiedPluginContributionKey(sandbox.contribution)} initialController={defaultController}
       onUse={vi.fn()} startsSession sheetFooter={vi.fn()} flowHeading={() => undefined} onCancel={vi.fn()} />);
     try {
+      if (accountEncryptionMode === 'e2ee') {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.flow.hosted_launch_requires_plain_preset')).not.toBeNull());
+        expect(screen.tree.findByType(LookedAfterByField).props.offer.kind).toBe('unavailable');
+        expect(screen.tree.findByType(LookedAfterByField).props.value).toEqual({ kind: 'machine', machineId: defaultController.machineId });
+        return;
+      }
       await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.unavailable')).not.toBeNull());
       await act(async () => { screen.tree.findByType(LookedAfterByField).props.onChange({ kind: 'home' }); });
       await flushHookEffects();

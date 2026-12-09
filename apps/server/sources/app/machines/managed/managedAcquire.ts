@@ -237,6 +237,7 @@ Promise<ManagedAcquireAdmissionResult> {
                     ...(custodianPolicyPreset ? { accountId: params.custodianAccountId, accountOwned: true }
                         : { accountId: params.requesterAccountId, authentication: params.authentication }),
                     ...request.input.selection, boundController: review.controller,
+                    ...(params.hostedPreset ? { hosted: true } : {}),
                     ...(request.reuseIdle ? { checkCapacity: false } : {}) });
                 if (selected.kind === "conflict") throw new ManagedMachineError("request_conflict");
                 if (selected.kind === "refused") throw new ManagedMachineError(selected.code);

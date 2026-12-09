@@ -1034,6 +1034,7 @@ export const managedMachinesEn = {
         openMachine: "Open machine",
     },
     managedOneOff: {
+        hostedLaunchRequiresPlainPreset: "Cloud launch needs a Plain preset. Choose one of your machines for an end-to-end encrypted preset.",
         whereTitle: "Where should this Session run?",
         whereSubtitle: "A new machine, just for this Session. Presets skip this step.",
         cloudTitle: "In the cloud",

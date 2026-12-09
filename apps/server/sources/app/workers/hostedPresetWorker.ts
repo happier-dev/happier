@@ -3,6 +3,7 @@ import { openHostedProvider, openManagedMachineProviderEffectHost, runManagedMac
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcquireResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { randomBytes } from 'node:crypto';
@@ -936,7 +937,8 @@ export function startHostedPresetWorker(options: Readonly<{
             const errorCode = error instanceof HostedTermsOptInRequiredError ? 'terms_acceptance_required'
                 : error instanceof SandboxCreditError ? error.code
                 : error instanceof ManagedMachineNativeRefusal
-                    || (error instanceof ManagedMachineError && error.code === 'preset_not_found') ? error.code : undefined;
+                    || (error instanceof ManagedMachineError
+                        && (error.code === 'preset_not_found' || error.code === HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET)) ? error.code : undefined;
             if (errorCode) {
                 try {
                     const failed = await inTx(tx => failAutomationRunWithoutContentInTx({

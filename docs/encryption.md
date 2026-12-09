@@ -2181,6 +2181,12 @@ If the modes differ, Save refuses `account_mode_mismatch` before sealing. For an
 E2EE Account, the host seals the draft before Save review with a fresh key for a
 new or formerly Plain row, or the incumbent-authenticating replacement for an
 E2EE row. The Save request then carries only the sealed carrier.
+
+In the 0.3 alpha, Happier Cloud requires a Plain preset to launch a Machine.
+Hosted admission returns `hosted_launch_requires_plain_preset` for an E2EE
+preset. A person's own Machine can launch the encrypted preset as its keyholding
+controller.
+
 An agent reads the E2EE presets its person can open in the UI, including Team
 presets. For `machines.presets.get` and `machines.presets.list`, Home admits the
 read and returns the sealed carrier. The keyholding CLI host selects the

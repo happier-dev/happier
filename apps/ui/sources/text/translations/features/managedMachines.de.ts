@@ -1023,6 +1023,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         openMachine: "Maschine öffnen",
     },
     managedOneOff: {
+        hostedLaunchRequiresPlainPreset: "Für den Cloud-Start ist eine Vorlage im Plain-Modus nötig. Wähle für eine Ende-zu-Ende-verschlüsselte Vorlage eine deiner Maschinen.",
         whereTitle: "Wo soll diese Session laufen?",
         whereSubtitle: "Eine neue Maschine, nur für diese Session. Mit Vorlagen entfällt dieser Schritt.",
         cloudTitle: "In der Cloud",

@@ -1023,6 +1023,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         openMachine: "Abrir máquina",
     },
     managedOneOff: {
+        hostedLaunchRequiresPlainPreset: "Para iniciar en la nube necesitas un ajuste preestablecido en modo sin cifrado de extremo a extremo. Elige una de tus máquinas para usar un ajuste preestablecido cifrado de extremo a extremo.",
         whereTitle: "¿Dónde debe ejecutarse esta Session?",
         whereSubtitle: "Una máquina nueva, solo para esta Session. Los preajustes se saltan este paso.",
         cloudTitle: "En la nube",

@@ -711,6 +711,7 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
         homeId: input.homeId,
         id: input.presetId,
         checkCapacity: false,
+        hosted: true,
     });
     if (selected.kind !== 'ready' || selected.preset.controller !== undefined || selected.custodianAccountId !== input.requesterAccountId) {
         return null;

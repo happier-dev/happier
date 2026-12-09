@@ -1023,6 +1023,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         openMachine: "開啟機器",
     },
     managedOneOff: {
+        hostedLaunchRequiresPlainPreset: "在雲端啟動需要未使用端對端加密的預設。若要使用端對端加密的預設，請選擇你自己的機器。",
         whereTitle: "這個 Session 要在哪裡執行？",
         whereSubtitle: "一台新機器，只給這個 Session 使用。使用預設可略過此步驟。",
         cloudTitle: "雲端",

@@ -12,7 +12,7 @@ import { readMachineInstallationRecipientInTx } from '@/app/encryption/accountRe
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
-import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { ManagedMachinePresetStoredContentV1Schema, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
@@ -166,6 +166,31 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
         const admitted = await admitHostedPresetSandbox({ job });
         expect((await db.managedMachine.findUniqueOrThrow({ where: { id: admitted.machine.id } })).bootstrapCredentialRef)
             .toEqual({ kind: 'shared_resource', ...hostedProviderSecretRef });
+    });
+
+    it('refuses Home launch of an encrypted preset before creating a Managed Machine', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const presetId = randomUUID();
+        await createRealLaunchablePreset(account.id, presetId);
+        const row = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } });
+        const preset = readStoredOpaquePresetLaunch(row.launch);
+        if (preset.content.t !== 'plain') throw new Error('Expected plain fixture');
+        const { publicKey } = tweetnacl.box.keyPair();
+        const sealed = sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee', content: preset.content.v, randomBytes,
+            recipientCensus: [{ account: { kind: 'account', accountId: account.id, name: null, firstName: null, lastName: null, username: null, avatarUrl: null },
+                envelopeStatus: 'missing', readiness: { status: 'available', contentPublicKey: encodeBase64(publicKey),
+                    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) } }],
+        });
+        await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'e2ee' } });
+        await db.managedMachinePreset.update({ where: { id: presetId }, data: { launch: storeOpaquePresetLaunch({
+            contentEncryptionMode: 'e2ee', content: sealed.content, recipients: [...sealed.recipients],
+        }) } });
+        const job = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+            homeId, presetId, requesterAccountId: account.id, requestId: randomUUID(),
+        }));
+
+        await expect(admitHostedPresetSandbox({ job })).rejects.toMatchObject({ code: 'hosted_launch_requires_plain_preset' });
+        expect(await db.managedMachine.count({ where: { custodianAccountId: account.id } })).toBe(0);
     });
 
     it('seals hosted Machine content for E2EE and refuses inconsistent or plaintext input', async () => {

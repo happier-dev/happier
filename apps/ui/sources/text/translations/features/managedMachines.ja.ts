@@ -1023,6 +1023,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         openMachine: "マシンを開く",
     },
     managedOneOff: {
+        hostedLaunchRequiresPlainPreset: "クラウドで起動するには、エンドツーエンド暗号化を使用しないプリセットが必要です。暗号化されたプリセットを使うには、自分のマシンを選んでください。",
         whereTitle: "この Session をどこで実行しますか？",
         whereSubtitle: "この Session 専用の新しいマシンです。プリセットならこの手順は不要です。",
         cloudTitle: "クラウド",

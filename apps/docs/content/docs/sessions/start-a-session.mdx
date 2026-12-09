@@ -146,6 +146,10 @@ Happier keeps the same start workflow across desktop, web, and mobile while adap
 
 ### Choose code for a cloud session
 
+In the 0.3 alpha, launching a Machine through Happier Cloud requires a Plain
+preset. To launch an end-to-end encrypted preset, choose your own Machine under
+**Managed from**.
+
 For a cloud Machine or managed pool preset, open **Code** to choose a saved Project, a repository from a connected GitHub account or an accessible Home or Team GitHub App installation, or paste a repository address. Choose the branch in the same picker; it starts on the repository's default branch. You can also choose **No folder**. A local folder that is not a repository uses **Copy once** from the Machine holding it; its measured size appears during transfer.
 
 Happier prepares the selected repository on the cloud target when you send. Sessions on shared and cloud Machines use separate worktrees by default, so simultaneous agents have separate folders. When the retained Machine and repository are verified for reuse, Happier fetches the existing clone for the new worktree. On your own Machine, the current folder remains the default; when another session is working there, **Use its own worktree** offers a one-tap separate checkout. **Same folder** remains available.

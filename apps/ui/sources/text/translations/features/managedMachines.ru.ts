@@ -1024,6 +1024,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         openMachine: "Открыть машину",
     },
     managedOneOff: {
+        hostedLaunchRequiresPlainPreset: "Для запуска в облаке нужен пресет без сквозного шифрования. Чтобы использовать пресет со сквозным шифрованием, выберите одну из своих машин.",
         whereTitle: "Где запустить эту Session?",
         whereSubtitle: "Новая машина только для этой Session. С пресетами этот шаг не нужен.",
         cloudTitle: "В облаке",

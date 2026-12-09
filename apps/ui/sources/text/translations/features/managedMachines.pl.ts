@@ -1024,6 +1024,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         openMachine: "Otwórz maszynę",
     },
     managedOneOff: {
+        hostedLaunchRequiresPlainPreset: "Uruchomienie w chmurze wymaga ustawienia wstępnego bez szyfrowania od końca do końca. Aby użyć szyfrowanego ustawienia, wybierz jedną ze swoich maszyn.",
         whereTitle: "Gdzie ma działać ta Session?",
         whereSubtitle: "Nowa maszyna, tylko dla tej Session. Szablony pomijają ten krok.",
         cloudTitle: "W chmurze",

@@ -1023,6 +1023,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         openMachine: "Obre la màquina",
     },
     managedOneOff: {
+        hostedLaunchRequiresPlainPreset: "Per iniciar al núvol cal un preajust en mode sense xifratge d’extrem a extrem. Tria una de les teves màquines per fer servir un preajust xifrat d’extrem a extrem.",
         whereTitle: "On s’ha d’executar aquesta Session?",
         whereSubtitle: "Una màquina nova, només per a aquesta Session. Els predefinits se salten aquest pas.",
         cloudTitle: "Al núvol",

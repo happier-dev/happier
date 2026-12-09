@@ -1023,6 +1023,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         openMachine: "Apri macchina",
     },
     managedOneOff: {
+        hostedLaunchRequiresPlainPreset: "Per l’avvio nel cloud serve una preimpostazione senza crittografia end-to-end. Scegli una delle tue macchine per usare una preimpostazione con crittografia end-to-end.",
         whereTitle: "Dove deve essere eseguita questa Session?",
         whereSubtitle: "Una nuova macchina, solo per questa Session. I preset saltano questo passaggio.",
         cloudTitle: "Nel cloud",

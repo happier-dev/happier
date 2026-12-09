@@ -1,5 +1,6 @@
 import { t } from '@/text';
 import { VERCEL_RESOURCE_STOPPED_CODE } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
 
 /**
@@ -13,6 +14,7 @@ export function describeManagedAcquisitionRefusal(code: string): string | null {
         case 'controller_unavailable': return t('managedMachines.controller.requiredUnnamed');
         case 'credential_unavailable': return t('session.startFailure.cause.credential_unavailable');
         case 'provider_unavailable': return t('session.startFailure.cause.provider_unavailable');
+        case HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET: return t('managedOneOff.hostedLaunchRequiresPlainPreset');
         case 'controller_retired': return t('session.startFailure.cause.controller_retired');
         case 'request_conflict': return t('session.startFailure.cause.request_conflict');
         case 'intent_changed': return t('session.startFailure.cause.intent_changed');

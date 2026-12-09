@@ -1,4 +1,5 @@
 import { isLimaPreparedDefaultV1, readManagedMachinePresetPreparationPreferenceV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
+import { readHostedPresetLaunchRefusalV1 } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { buildManagedMachineAcquireInput, runManagedMachineCreation } from './managedMachineCreation';
 import * as React from 'react';
@@ -7,8 +8,9 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
-import { describeManagedActionFailureDiagnostic, describeManagedNativeFailureDiagnostic, describeManagedPresetKeyPending } from './managedNativeFailurePresentation';
+import { describeManagedActionFailureDiagnostic, describeManagedNativeFailureDiagnostic, describeManagedPresetAvailabilityFailure, describeManagedPresetKeyPending } from './managedNativeFailurePresentation';
 import { randomUUID } from '@/platform/randomUUID';
+import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surfaces/pluginSurfaceContext';
 import type { OpenedMachinePresetActionOutputV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 type PresetMutationResultV1 = OpenedMachinePresetActionOutputV1<'machines.presets.update'>;
 import { hasOpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
@@ -281,7 +283,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const [flowMoreOpen, setFlowMoreOpen] = React.useState(false);
     const [flowSavesPreset, setFlowSavesPreset] = React.useState(false);
     // "Managed from" Happier Cloud (Always-On's hosted controller) instead of one of the person's machines.
-    const [flowHosted, setFlowHosted] = React.useState(false);
+    const [flowHostedRequested, setFlowHosted] = React.useState(false);
     const [repairFailure, setRepairFailure] = React.useState<Readonly<{
         target: ProvisionerRepairTarget; outcome: ManagedProvisionerRepairFailure;
     }> | null>(null);
@@ -528,7 +530,15 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const homeName = resolveHomeDisplayLabel(getServerProfileById(props.serverId), props.serverId);
     // "Managed from" offers the Home only for a kind a hosted controller can start (its declaration says so) and only
     // when the Home offers Always-On; otherwise that choice could never start it (REREVIEW-E-1208 #3).
-    const flowHomeOffer = useAlwaysOnOffer(homeName, { enabled: !!flowHeading && !props.presetOnly && provisioner?.descriptor.hostedController === true });
+    const hasHostedLaunchOption = !!flowHeading && !props.presetOnly && !accountAcquire && !pooledDraft
+        && provisioner?.descriptor.hostedController === true;
+    const hostedAccountMode = usePluginSurfaceAccountEncryptionMode({
+        accountLifetime: hasHostedLaunchOption && !preset ? catalog.binding : null,
+    });
+    const hostedMode = preset?.contentEncryptionMode ?? (hostedAccountMode.status === 'ready' ? hostedAccountMode.mode : null);
+    const hostedLaunchRefusal = hasHostedLaunchOption ? readHostedPresetLaunchRefusalV1(hostedMode) : null;
+    const flowHomeOffer = useAlwaysOnOffer(homeName, { enabled: hasHostedLaunchOption && hostedMode === 'plain' });
+    const flowHosted = flowHostedRequested && hasHostedLaunchOption && hostedMode === 'plain';
     // None of your machines can run it and the Home can't start it: the step says so once and leads to Connect a machine.
     const needsMachine = !!flowHeading && !!props.onConnectMachine && !props.presetOnly && !accountAcquire && !pooledDraft
         && !delegatedPreset && scope.machineList === 'settled' && !scope.hasCandidates && flowHomeOffer.kind === 'unavailable';
@@ -1689,6 +1699,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 formSize={formSized ? {} : undefined} fields={{ before, size: sizeCells, image: imageCells, location: locationCells, after }}
                 onChange={(dimension, id) => setDraft(current => current ? selectManagedConfiguratorDimension(current, dimension, id, optionsInput.kind === 'ready' ? optionsInput.schema : undefined) : current)} />
                 : <ManagedFlowFields cells={[...before, ...imageCells, ...locationCells, ...after]} />}
+            {hostedLaunchRefusal ? <ManagedFlowFactLine glyph="lock" testID={`managed-config.flow.${hostedLaunchRefusal}`}
+                text={describeManagedPresetAvailabilityFailure(hostedLaunchRefusal)} /> : null}
             {homeCaretaker ? <ManagedFlowHostedToken homeName={homeName} providerName={title} machineName={draft.name} /> : null}
             {accountAcquire ? <ManagedFlowFactLine testID="managed-config.flow.no-controller" text={billedAccount
                 ? t('managedOneOff.noMachineNeeded', { account: billedAccount, provider: title })

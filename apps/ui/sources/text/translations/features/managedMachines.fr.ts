@@ -1023,6 +1023,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         openMachine: "Ouvrir la machine",
     },
     managedOneOff: {
+        hostedLaunchRequiresPlainPreset: "Le lancement dans le cloud nécessite un préréglage sans chiffrement de bout en bout. Pour utiliser un préréglage chiffré de bout en bout, choisis une de tes machines.",
         whereTitle: "Où cette Session doit-elle s’exécuter ?",
         whereSubtitle: "Une nouvelle machine, rien que pour cette Session. Les préréglages sautent cette étape.",
         cloudTitle: "Dans le cloud",

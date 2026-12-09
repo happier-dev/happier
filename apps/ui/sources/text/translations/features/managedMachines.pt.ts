@@ -1023,6 +1023,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         openMachine: "Abrir máquina",
     },
     managedOneOff: {
+        hostedLaunchRequiresPlainPreset: "Para iniciar na nuvem, precisas de uma predefinição sem encriptação de ponta a ponta. Escolhe uma das tuas máquinas para usar uma predefinição com encriptação de ponta a ponta.",
         whereTitle: "Onde esta Session deve ser executada?",
         whereSubtitle: "Uma máquina nova, só para esta Session. As predefinições pulam esta etapa.",
         cloudTitle: "Na nuvem",
