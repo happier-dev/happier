@@ -160,6 +160,7 @@ export async function executeExternalSessionFollowPolicySetAction(
             credentials,
             rawSession,
             accountEncryptionMode: persisted.session.accountEncryptionMode,
+            persistedSession: persisted.session,
             machineId: request.machineId,
             expectedIdentity: {
                 agentId: request.agentId,

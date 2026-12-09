@@ -47,7 +47,7 @@ export type HostedPresetSandboxProvisioner = (input: Readonly<{
 
 const hostedLifecyclePageSize = 32;
 
-function readHostedLifecyclePage(homeId: string, after?: string, machineId?: string) {
+function readHostedLifecyclePage(homeId: string, after?: string, machineIds?: readonly string[]) {
     return db.managedMachine.findMany({
         where: { homeId, presetId: { not: null }, controllerMachineId: null, controllerInstallationId: null,
             creationState: 'active', archivedAt: null, allocation: 'bound',
@@ -56,7 +56,10 @@ function readHostedLifecyclePage(homeId: string, after?: string, machineId?: str
                 { desired: 'stop', retention: jsonPathEquals(['effect'], 'delete') },
                 { desired: 'delete', desiredWhen: 'now' },
             ],
-            enrolledMachineId: machineId ?? { not: null }, ...(after ? { id: { gt: after } } : {}) },
+            enrolledMachineId: machineIds
+                ? (machineIds.length === 1 ? machineIds[0] : { in: [...machineIds] })
+                : { not: null },
+            ...(after ? { id: { gt: after } } : {}) },
         orderBy: { id: 'asc' }, take: hostedLifecyclePageSize,
         select: { id: true, homeId: true, custodianAccountId: true, admittedActionRequestId: true,
             launch: true, bootstrapCredentialRef: true, retention: true, createdAt: true,
@@ -203,7 +206,7 @@ async function reapHostedPresetOrphans(input: Readonly<{
 
 async function runHostedLifecycleSweep(input: Readonly<{
     homeId: string; signal: AbortSignal; fetch: typeof fetch;
-    machineId?: string;
+    machineIds?: readonly string[];
     nextRenewAt: Map<string, number>; retryDelayMs: number;
     onError(error: unknown): void;
 }>): Promise<number | undefined> {
@@ -215,12 +218,18 @@ async function runHostedLifecycleSweep(input: Readonly<{
     const seen = new Set<string>();
     let after: string | undefined;
     do {
-        const page = await readHostedLifecyclePage(input.homeId, after, input.machineId);
-        await Promise.all(page.map(async row => {
+        const page = await readHostedLifecyclePage(input.homeId, after, input.machineIds);
+        const now = Date.now();
+        type RowPlan = {
+            row: HostedLifecycleRow;
+            decision: { kind: 'delete' } | ReturnType<typeof decideHostedMachineLifecycle>;
+        };
+        const plans: RowPlan[] = [];
+        const deleteIds: string[] = [];
+        for (const row of page) {
             seen.add(row.id);
-            if (!row.enrolledMachine || input.signal.aborted) return;
+            if (!row.enrolledMachine || input.signal.aborted) continue;
             try {
-                const now = Date.now();
                 const retention = RetentionV1Schema.parse(row.retention);
                 const machine = row.enrolledMachine;
                 const activity = machine.managedActivityKind === 'idle' && machine.managedActivityIdleSince
@@ -231,11 +240,27 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     : decideHostedMachineLifecycle({ now, createdAt: row.createdAt.getTime(),
                         active: machine.active, lastActiveAt: machine.lastActiveAt?.getTime() ?? null,
                         activity, retention, presenceTimeoutMs });
+                plans.push({ row, decision });
+                if (decision.kind === 'delete') deleteIds.push(row.id);
+            } catch (error) {
+                input.onError(error);
+                consider(Date.now() + input.retryDelayMs);
+            }
+        }
+        const deleteRowsById = deleteIds.length > 0
+            ? new Map((await db.managedMachine.findMany({
+                where: { id: { in: deleteIds }, allocation: 'bound', archivedAt: null },
+            })).map(current => [current.id, current] as const))
+            : null;
+        await Promise.all(plans.map(async ({ row, decision }) => {
+            if (input.signal.aborted) return;
+            try {
                 if (decision.kind === 'delete') {
-                    const current = await db.managedMachine.findUnique({
-                        where: { id: row.id, intentRevision: row.intentRevision, allocation: 'bound', archivedAt: null },
-                    });
-                    if (current && !await destroyHostedPresetMachine(current, input)) consider(now + input.retryDelayMs);
+                    const current = deleteRowsById?.get(row.id);
+                    if (current && current.intentRevision === row.intentRevision
+                        && !await destroyHostedPresetMachine(current, input)) {
+                        consider(now + input.retryDelayMs);
+                    }
                     input.nextRenewAt.delete(row.id);
                     return;
                 }
@@ -270,7 +295,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
         }));
         after = page.length === hostedLifecyclePageSize ? page.at(-1)?.id : undefined;
     } while (after && !input.signal.aborted);
-    if (!input.machineId) for (const id of input.nextRenewAt.keys()) if (!seen.has(id)) input.nextRenewAt.delete(id);
+    if (!input.machineIds) for (const id of input.nextRenewAt.keys()) if (!seen.has(id)) input.nextRenewAt.delete(id);
     return earliest;
 }
 
@@ -497,15 +522,13 @@ export function startHostedPresetWorker(options: Readonly<{
             } while (after && !controller.signal.aborted);
         }
         }
-        for (const machineId of machineIds) {
-        }
         if (scanLifecycle) {
             retryPending = await reapHostedPresetOrphans({ homeId, signal: controller.signal,
                 fetch: options.fetch ?? fetch }, onError) || retryPending;
             lifecycleNextAt = await runHostedLifecycleSweep({ homeId, signal: controller.signal,
                 fetch: options.fetch ?? fetch, nextRenewAt, retryDelayMs: recoveryDelayMs, onError });
-        } else for (const machineId of machineIds) {
-            const nextAt = await runHostedLifecycleSweep({ homeId, machineId, signal: controller.signal,
+        } else if (machineIds.length > 0) {
+            const nextAt = await runHostedLifecycleSweep({ homeId, machineIds, signal: controller.signal,
                 fetch: options.fetch ?? fetch, nextRenewAt, retryDelayMs: recoveryDelayMs, onError });
             if (nextAt !== undefined && (lifecycleNextAt === undefined || nextAt < lifecycleNextAt)) lifecycleNextAt = nextAt;
         }

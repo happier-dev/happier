@@ -48,7 +48,8 @@ export function createModalPreparationClient(client: ModalClient): ModalPreparat
           ...(beforeTimestamp === undefined ? {} : { beforeTimestamp }) };
         const page = await (client.profile.sandboxV2 ? client.cpClient.sandboxListV2(request) : client.cpClient.sandboxList(request));
         if (!page.sandboxes.length) return;
-        for (const sandbox of page.sandboxes) yield await client.sandboxes.fromId(sandbox.id);
+        const resolved = await Promise.all(page.sandboxes.map(sandbox => client.sandboxes.fromId(sandbox.id)));
+        for (const sandbox of resolved) yield sandbox;
         beforeTimestamp = page.sandboxes[page.sandboxes.length - 1]!.createdAt;
       }
     } };

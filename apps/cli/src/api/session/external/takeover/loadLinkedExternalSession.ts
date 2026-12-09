@@ -444,12 +444,21 @@ export async function loadLinkedExternalSessionFromRaw(params: Readonly<{
   accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
   machineId?: string;
   expectedIdentity?: ExpectedCurrentExternalSessionLinkIdentity;
+  persistedSession?: PersistedLinkedExternalSession;
 }>, deps: LoadLinkedExternalSessionDeps = {}): Promise<
   | Readonly<{ ok: true; session: LoadedLinkedExternalSession }>
   | Readonly<{ ok: false; errorCode: 'invalid_request' | 'agent_unavailable'; error: string }>
 > {
   const rawSession = params.rawSession;
-  const inspected = inspectPersistedLinkedExternalSessionFromRaw(params);
+  const inspected = params.persistedSession && params.persistedSession.rawSession === rawSession
+    ? {
+        ok: true as const,
+        metadata: params.persistedSession.metadata,
+        linkedMetadataResolution: { ok: true as const } as ReturnType<typeof resolveLinkedExternalSessionMetadataV1>,
+        historyImportResolution: { state: 'not_found' as const } as ReturnType<typeof resolveExternalHistoryImportV1FromMetadata>,
+        direct: readNonAuthoritativeLinkedExternalSessionV1FromMetadata(params.persistedSession.metadata),
+      }
+    : inspectPersistedLinkedExternalSessionFromRaw(params);
   if (!inspected.ok) return inspected;
   const {
     direct,
