@@ -35,10 +35,7 @@ export const parseVercelModels: ProviderCatalogParser = (body) => {
     const id = providerCatalogFields.requiredString(row, 'id');
     if (!id.trim()) throw new TypeError('Gateway language model requires an id');
     const name = providerCatalogFields.optionalString(row, 'name');
-    const context = row.context_window;
-    if (context !== undefined && (typeof context !== 'number' || !Number.isSafeInteger(context) || context <= 0)) {
-      throw new TypeError('Gateway context window must be a positive integer');
-    }
+    const context = providerCatalogFields.contextWindowTokens(row, 'context_window', 'reject');
     const tags = row.tags === undefined ? [] : strings(row.tags);
     const advertisedEfforts = new Set<string>();
     let hasReasoningControl = false;

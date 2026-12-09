@@ -17,7 +17,7 @@ export const parseCloudflareAccountCatalog: ProviderCatalogFormatParser = input 
     if (providerCatalogFields.requiredString(row, 'task') !== 'Text Generation') return [];
     const id = providerCatalogFields.requiredString(row, 'model_id');
     const name = providerCatalogFields.optionalString(row, 'name');
-    const contextWindowTokens = providerCatalogFields.contextLengthTokens(row);
+    const contextWindowTokens = providerCatalogFields.contextWindowTokens(row, 'context_length');
     return [{ id, ...(name === undefined ? {} : { name }),
       ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }) }];
   });

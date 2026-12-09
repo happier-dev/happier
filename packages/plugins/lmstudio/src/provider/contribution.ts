@@ -117,7 +117,7 @@ export const parseLmStudioModels: ProviderCatalogParser = (input) => {
     if (type !== undefined && type !== 'llm') throw new TypeError('Unrecognized LM Studio model type');
     const id = providerCatalogFields.requiredString(row, 'key');
     const name = providerCatalogFields.optionalString(row, 'display_name');
-    const contextWindow = providerCatalogFields.optionalData(row, 'max_context_length');
+    const contextWindow = providerCatalogFields.contextWindowTokens(row, 'max_context_length');
     const capabilities = providerCatalogFields.optionalData(row, 'capabilities');
     const trainedForToolUse = providerCatalogFields.optionalData(capabilities, 'trained_for_tool_use') === true;
     const reasoning = providerCatalogFields.optionalData(capabilities, 'reasoning');
@@ -143,8 +143,7 @@ export const parseLmStudioModels: ProviderCatalogParser = (input) => {
     return [{
       id,
       ...(name === undefined ? {} : { name }),
-      ...(typeof contextWindow === 'number' && Number.isSafeInteger(contextWindow) && contextWindow > 0
-        ? { contextWindowTokens: contextWindow } : {}),
+      ...(contextWindow === undefined ? {} : { contextWindowTokens: contextWindow }),
       ...(trainedForToolUse || modelOptions.length > 0 ? { capabilities: {
         ...(trainedForToolUse ? { toolRoundTrips: 'supported' as const } : {}),
         ...(modelOptions.length ? { reasoningControls: 'supported' as const } : {}),

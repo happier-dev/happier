@@ -1,5 +1,4 @@
 import { providerCatalogFields } from './fields.js';
-import { ProviderModelDescriptorV1Schema } from '../../models/descriptor.js';
 import type { ProviderCatalogProbeModelV1 } from './merge.js';
 import {
   PROVIDER_REASONING_EFFORT_LEVELS_V1,
@@ -41,11 +40,7 @@ function optionalOwnContextWindowTokens(value: unknown): number | undefined {
   if (!descriptor.enumerable || !('value' in descriptor)) {
     throw new TypeError('Provider model max_input_tokens must be a positive bounded integer');
   }
-  try {
-    return ProviderModelDescriptorV1Schema.shape.contextWindowTokens.parse(descriptor.value);
-  } catch {
-    throw new TypeError('Provider model max_input_tokens must be a positive bounded integer');
-  }
+  return providerCatalogFields.contextWindowTokens(value, 'max_input_tokens', 'reject');
 }
 
 function readAnthropicEffortCapability(value: unknown): Readonly<{

@@ -41,7 +41,7 @@ function parseOpenAiModels(input: unknown): ParsedProviderCatalogResponse {
     models: normalizeModels(rows.map((row) => {
       const id = providerCatalogFields.requiredString(row, 'id');
       const name = providerCatalogFields.optionalString(row, 'name');
-      const contextWindowTokens = providerCatalogFields.contextLengthTokens(row);
+      const contextWindowTokens = providerCatalogFields.contextWindowTokens(row, 'context_length');
       // OpenRouter exposes the author and canonical slug explicitly. Plain OpenAI-compatible
       // ids are opaque, even if they also happen to contain a slash.
       const canonicalSlug = Object.getOwnPropertyDescriptor(row, 'canonical_slug');

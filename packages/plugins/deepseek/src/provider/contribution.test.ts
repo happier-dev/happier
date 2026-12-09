@@ -43,6 +43,7 @@ describe('DEEPSEEK_PROVIDER_CONTRIBUTION', () => {
         effort: { value: { supported_levels: ['max'], default_level: 'max' } },
       });
       expect(parse({ data: [model] }).models).toEqual([{ id: 'deepseek-flash' }]);
+      expect(() => parse({ data: [{ id: 'deepseek-flash', context_window: 100_000_001 }] })).toThrow(TypeError);
     } finally { await kit.dispose(); }
   });
 

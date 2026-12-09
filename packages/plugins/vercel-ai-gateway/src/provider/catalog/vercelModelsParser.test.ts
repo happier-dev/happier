@@ -25,17 +25,20 @@ describe('Vercel AI Gateway catalog', () => {
 
   it('rejects malformed catalog framing and language rows rather than silently emptying the catalog', () => {
     for (const body of [{}, { data: null }, { data: [{ type: 'language' }] },
-      { data: [{ type: 'language', id: 'broken', context_window: -1 }] }]) {
+      { data: [{ type: 'language', id: 'broken', context_window: -1 }] },
+      { data: [{ type: 'language', id: 'broken', context_window: 100_000_001 }] }]) {
       expect(() => parseVercelModels(body)).toThrow(TypeError);
     }
     expect(parseVercelModels({ data: [] }).models).toEqual([]);
   });
 
-  it('accepts only decoded own data for the catalog envelope and display names', () => {
+  it('reads only decoded own data for the catalog envelope, display names and context windows', () => {
     let reads = 0;
     expect(() => parseVercelModels({ get data() { reads++; return []; } })).toThrow(TypeError);
     expect(() => parseVercelModels({ data: [{ id: 'vendor/language', type: 'language', get name() { reads++; return 'Alias'; } }] }))
       .toThrow(TypeError);
+    expect(parseVercelModels({ data: [{ id: 'vendor/language', type: 'language', get context_window() { reads++; return 128_000; } }] })
+      .models[0]?.contextWindowTokens).toBeUndefined();
     expect(reads).toBe(0);
   });
 

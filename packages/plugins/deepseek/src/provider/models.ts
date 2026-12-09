@@ -14,10 +14,7 @@ export const parseDeepSeekModels: ProviderCatalogParser = (body) => {
   return {
     models: models.map((model, index) => {
       const row = rows[index];
-      const contextWindow = providerCatalogFields.optionalData(row, 'context_window');
-      if (contextWindow !== undefined && (typeof contextWindow !== 'number' || !Number.isSafeInteger(contextWindow) || contextWindow < 1)) {
-        throw new TypeError('DeepSeek model context window must be a positive integer');
-      }
+      const contextWindow = providerCatalogFields.contextWindowTokens(row, 'context_window', 'reject');
       const effort = providerCatalogFields.optionalData(row, 'effort');
       if (effort === undefined) {
         return { ...model, ...(contextWindow === undefined ? {} : { contextWindowTokens: contextWindow }) };

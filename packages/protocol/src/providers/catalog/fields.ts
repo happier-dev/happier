@@ -42,10 +42,12 @@ function requiredString(value: unknown, key: string): string {
   return output;
 }
 
-function contextLengthTokens(value: unknown): number | undefined {
-  const parsed = ProviderModelSourceDescriptorV1Schema.shape.contextWindowTokens.safeParse(optionalData(value, 'context_length'));
-  return parsed.success ? parsed.data : undefined;
+function contextWindowTokens(value: unknown, key: string, invalid: 'omit' | 'reject' = 'omit'): number | undefined {
+  const parsed = ProviderModelSourceDescriptorV1Schema.shape.contextWindowTokens.safeParse(optionalData(value, key));
+  if (parsed.success) return parsed.data;
+  if (invalid === 'reject') throw new TypeError(`Provider model ${key} must be a positive bounded integer`);
+  return undefined;
 }
 
 /** Read decoded Provider catalog fields without reading inherited or accessor properties. */
-export const providerCatalogFields = { requiredData, array, optionalData, optionalString, requiredString, contextLengthTokens } as const;
+export const providerCatalogFields = { requiredData, array, optionalData, optionalString, requiredString, contextWindowTokens } as const;
