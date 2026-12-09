@@ -445,6 +445,91 @@ describe('Backup Vault B2 admission', () => {
         expect(objects.size).toBe(0);
     });
 
+    it('keeps Account erasure pending when a B2 response body stalls and completes on retry', async () => {
+        await markBackupVaultAttached(accountId);
+        const timeout = vi.spyOn(AbortSignal, 'timeout');
+        let deadline: AbortController;
+        timeout.mockImplementation(() => {
+            deadline = new AbortController();
+            return deadline.signal;
+        });
+        let stall = true;
+        vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path.endsWith('/b2_authorize_account')) return Response.json({ accountId: 'operator-account',
+                apiInfo: { storageApi: { apiUrl: 'https://api001.backblazeb2.com' } }, authorizationToken: 'operator-token' });
+            if (path.endsWith('/b2_list_keys')) return Response.json({ keys: [] });
+            if (path.endsWith('/b2_list_file_versions')) {
+                if (!stall || !init?.signal) return Response.json({ files: [] });
+                const signal = init.signal;
+                return new Response(new ReadableStream({
+                    start(controller) {
+                        signal.addEventListener('abort', () => controller.error(signal.reason), { once: true });
+                    },
+                    pull() { deadline.abort(new DOMException('Timed out', 'TimeoutError')); },
+                }));
+            }
+            throw new Error(`unexpected B2 operation: ${path}`);
+        }));
+        try {
+            expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'disabled_pending_completion' });
+            expect(await db.account.findUnique({ where: { id: accountId } })).not.toBeNull();
+            stall = false;
+            expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'deleted' });
+        } finally {
+            timeout.mockRestore();
+        }
+    });
+
+    it('finishes pending Account erasure before measuring another Account’s Vault storage', async () => {
+        await markBackupVaultAttached(accountId);
+        await markBackupVaultAttached(otherId);
+        const costRead = Promise.withResolvers<void>();
+        const finishCostRead = Promise.withResolvers<void>();
+        let erasureReady = false;
+        vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path.endsWith('/b2_authorize_account')) return Response.json({ accountId: 'operator-account',
+                apiInfo: { storageApi: { apiUrl: 'https://api001.backblazeb2.com' } }, authorizationToken: 'operator-token' });
+            if (path.endsWith('/b2_list_keys')) return Response.json({ keys: [] });
+            if (path.endsWith('/b2_list_file_versions')) {
+                const { prefix } = JSON.parse(String(init?.body));
+                if (prefix === `accounts/${otherId}/vault/`) {
+                    costRead.resolve();
+                    await finishCostRead.promise;
+                    return Response.json({ files: [{ fileName: `${prefix}config`, fileId: 'cost-config',
+                        action: 'upload', contentLength: 1 }] });
+                }
+                return erasureReady ? Response.json({ files: [] }) : new Response('{}', { status: 503 });
+            }
+            throw new Error(`unexpected B2 operation: ${path}`);
+        }));
+        expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'disabled_pending_completion' });
+        erasureReady = true;
+        const worker = startRetentionWorker({ readEnv: async () => ({
+            ...process.env,
+            HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1),
+            HAPPIER_COST_RATES__CONFIG: JSON.stringify({ v: 1, voice: { inputPerMillionTokens: 2,
+                cachedInputPerMillionTokens: 0.5, outputPerMillionTokens: 8, sttPerMinute: 0.2,
+                ttsPerMillionCharacters: 10 }, storageUsdPerGiBMonth: 1 }),
+        }) });
+        const dayKey = new Date().toISOString().slice(0, 10);
+        try {
+            await costRead.promise;
+            expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
+        } finally {
+            worker.stop();
+            finishCostRead.resolve();
+            await expect.poll(() => db.accountDailyCostRollup.findUnique({
+                where: { accountId_dayKey: { accountId: otherId, dayKey } },
+            })).toMatchObject({ vaultBytes: 1n });
+            await expect.poll(() => db.globalLock.findUnique({
+                where: { key: 'server.retention.sweep' }, select: { key: true },
+            })).toBeNull();
+            await db.simpleCache.deleteMany({ where: { key: `backup-vault.b2-attached.v1:${otherId}` } });
+        }
+    });
+
     it('keeps a lapsed Vault read-only for 30 days before deleting its B2 prefix', async () => {
         await markBackupVaultAttached(accountId);
         await inTx(tx => writeVerifiedAccountBackupVaultInTx(tx, accountId, {

@@ -14,6 +14,9 @@ const B2ConfigSchema = z.strictObject({
 
 export type BackupVaultB2Config = z.infer<typeof B2ConfigSchema>;
 
+// B2 SDK's standard HTTP request budget. These calls list and delete metadata and never copy files.
+const b2RequestTimeoutMs = 128_000;
+
 /** A missing or malformed operator setup cannot grant a vault destination. */
 export function readBackupVaultB2Config(env: NodeJS.ProcessEnv): BackupVaultB2Config | null {
     const raw = env.HAPPIER_BACKUP_VAULT__B2;
@@ -54,28 +57,28 @@ export function backupVaultPrefix(accountId: string, generation?: string): strin
 
 /** B2 Native API v4 boundary; it never handles the restic repository password. */
 export async function openBackupVaultB2(config: BackupVaultB2Config, fetchImpl: typeof fetch = fetch, signal?: AbortSignal) {
-    signal?.throwIfAborted();
-    const auth = AuthorizeSchema.parse(await (async () => {
-        const response = await fetchImpl('https://api.backblazeb2.com/b2api/v4/b2_authorize_account', {
-            signal,
-            headers: { authorization: `Basic ${Buffer.from(`${config.applicationKeyId}:${config.applicationKey}`).toString('base64')}` },
+    const request = async (url: string, init: RequestInit, errorCode: string): Promise<unknown> => {
+        signal?.throwIfAborted();
+        const deadline = AbortSignal.timeout(b2RequestTimeoutMs);
+        const response = await fetchImpl(url, {
+            ...init,
+            signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
         });
-        if (!response.ok) throw new Error('backup_vault_b2_authorization_failed');
+        if (!response.ok) throw new Error(errorCode);
         return response.json();
-    })());
+    };
+    const auth = AuthorizeSchema.parse(await request('https://api.backblazeb2.com/b2api/v4/b2_authorize_account', {
+        headers: { authorization: `Basic ${Buffer.from(`${config.applicationKeyId}:${config.applicationKey}`).toString('base64')}` },
+    }, 'backup_vault_b2_authorization_failed'));
     const apiUrl = new URL(auth.apiInfo.storageApi.apiUrl);
     if (apiUrl.protocol !== 'https:' || !apiUrl.hostname.endsWith('.backblazeb2.com') || apiUrl.pathname !== '/') {
         throw new Error('backup_vault_b2_api_url_invalid');
     }
-    const call = async (method: string, body: Record<string, unknown>) => {
-        signal?.throwIfAborted();
-        const response = await fetchImpl(new URL(`/b2api/v4/${method}`, apiUrl).href, {
+    const call = (method: string, body: Record<string, unknown>) =>
+        request(new URL(`/b2api/v4/${method}`, apiUrl).href, {
             method: 'POST', headers: { authorization: auth.authorizationToken, 'content-type': 'application/json' },
-            body: JSON.stringify(body), signal,
-        });
-        if (!response.ok) throw new Error(`backup_vault_b2_${method}_failed`);
-        return await response.json() as unknown;
-    };
+            body: JSON.stringify(body),
+        }, `backup_vault_b2_${method}_failed`);
     const listVersions = async (prefix: string, startFileName: string | null, startFileId: string | null) =>
         FileVersionsSchema.parse(await call('b2_list_file_versions', {
             bucketId: config.bucketId, prefix,
