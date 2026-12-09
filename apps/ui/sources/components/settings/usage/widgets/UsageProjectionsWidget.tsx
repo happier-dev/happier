@@ -68,10 +68,16 @@ import {
 import { readUsagePersonalPaceTarget, selectUsageWindowsAboveTarget } from './plans/usagePacingTarget';
 import { UsageDailyQuotaHistory } from './plans/UsageDailyQuotaHistory';
 import { formatMoment } from '@/utils/datetime/formatMoment';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { isQuotaReadingExpired } from '@/sync/domains/connectedServices/accountUsage/quotaReadingExpiry';
+
+const FULL_DEPLETION_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+  dateStyle: 'full',
+  timeStyle: 'long',
+});
 
 /** Below this width a meter stacks its name over the bar and the projection beneath it. */
 const STACKED_BELOW_PX = 460;
@@ -240,7 +246,8 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
     return expired.size > 0 ? projection.accounts.map(account => expired.get(account) ?? account) : projection.accounts;
   }, [agingReaders, projection.accounts, freshnessNowMs]);
   // The tightest headline can only be the chart's default while it still has a pace.
-  const tightest = projection.tightest && accounts.includes(projection.tightest.account) ? projection.tightest : null;
+  const tightest = projection.tightest && (accounts === projection.accounts || accounts.includes(projection.tightest.account))
+    ? projection.tightest : null;
   // Settled once every first read has answered; a re-read keeps the last reading (and its pace) in place, so a refresh
   // never swaps a drawn chart for "no pace yet" and back (R6 #4: 534 → 184 → 590 on a cold Overview).
   const projectionReading = React.useMemo(() => accounts === projection.accounts ? projection.projectionReading
@@ -664,7 +671,7 @@ function ProjectionHeadline(props: Readonly<{ window: UsagePlanWindow; nowMs: nu
   const projectedPercent = Math.round(pace.projectedUsedFraction * 100);
   const value = runsOut ? formatMoment(pace.depletesAtMs!, props.nowMs) : `~${projectedPercent}%`;
   const label = t(runsOut ? 'usage.board.plans.projectionRunsOutLabel' : 'usage.board.plans.projectionUsedAtReset');
-  const exact = runsOut ? new Intl.DateTimeFormat(getPreferredLanguage(), { dateStyle: 'full', timeStyle: 'long' }).format(pace.depletesAtMs!)
+  const exact = runsOut ? formatWithCachedDateTimeFormatter(pace.depletesAtMs!, getPreferredLanguage(), FULL_DEPLETION_TIME_OPTIONS)
     : formatHappierDataExactShare(pace.projectedUsedFraction, getPreferredLanguage());
   const hasExactTooltip = runsOut || exact !== `${projectedPercent}%` || exactBasis !== basis;
   // "~60% at reset" reads as one phrase beside the figure (lab p2burn B1); a run-out time keeps its label above it.

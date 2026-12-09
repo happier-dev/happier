@@ -113,6 +113,47 @@ export type ScopedUsageEventDbRow = Readonly<{
     contextWindowTokens: number | null;
 }>;
 
+export const SCOPED_USAGE_EVENT_DB_ROW_SELECT = {
+    id: true,
+    sessionId: true,
+    observedAt: true,
+    createdAt: true,
+    agentId: true,
+    backendMode: true,
+    modelId: true,
+    projectKey: true,
+    workspaceId: true,
+    machineId: true,
+    source: true,
+    scope: true,
+    isCumulative: true,
+    turnId: true,
+    externalKey: true,
+    requestCount: true,
+    teamCredentialResourceId: true,
+    teamCredentialActorAccountId: true,
+    teamCredentialExternalApiKeyId: true,
+    teamCredentialSourceCredentialId: true,
+    brokerMachineId: true,
+    credentialDeliveryMode: true,
+    metadata: true,
+    inputTokens: true,
+    outputTokens: true,
+    reasoningTokens: true,
+    cacheReadTokens: true,
+    cacheWriteTokens: true,
+    totalTokens: true,
+    reportedCostUsd: true,
+    estimatedCostUsd: true,
+    invoiceCostUsd: true,
+    billingContext: true,
+    costSource: true,
+    currency: true,
+    costBreakdown: true,
+    contextUsedTokens: true,
+    contextWindowTokens: true,
+} as const;
+
 type UsageEvidenceField = 'id' | 'sessionId' | 'observedAt' | 'createdAt' | 'agentId' | 'backendMode'
     | 'modelId' | 'projectKey' | 'workspaceId' | 'machineId' | 'source' | 'metadata' | 'scope' | 'isCumulative'
     | 'teamCredentialResourceId' | 'teamCredentialActorAccountId' | 'teamCredentialExternalApiKeyId'
@@ -131,9 +172,10 @@ function normalizeScopedUsageMetadata(value: unknown, admittedEvidence?: ScopedU
     // Copy diagnostics without re-reading the already admitted accounting fields.
     let projectedMetadata: Record<string, unknown> | undefined;
     if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
-        const diagnostics = Object.keys(metadata).filter(key => key !== 'usageAccounting' && key !== 'accountingSubject');
-        if (diagnostics.length) {
-            projectedMetadata = Object.fromEntries(diagnostics.map(key => [key, Reflect.get(metadata, key)]));
+        for (const key in metadata) {
+            if (!Object.prototype.hasOwnProperty.call(metadata, key)
+                || key === 'usageAccounting' || key === 'accountingSubject') continue;
+            (projectedMetadata ??= {})[key] = Reflect.get(metadata, key);
         }
     }
     if (accounting) (projectedMetadata ??= {}).usageAccounting = accounting;

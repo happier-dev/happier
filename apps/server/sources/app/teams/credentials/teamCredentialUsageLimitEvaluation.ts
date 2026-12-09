@@ -10,7 +10,12 @@ import { resolveUsageBucketBounds as resolveBucketBounds } from '@happier-dev/pr
 import { resolveUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
 import type { UsageObservationTokens } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resolveScopedUsageContributions } from '@/app/usage/query/resolveScopedUsageContributions';
-import { toScopedUsageEventRow } from '@/app/usage/query/scopedUsageEventRow';
+import {
+    createScopedUsageEvidenceRowNormalizer,
+    SCOPED_USAGE_EVENT_DB_ROW_SELECT,
+    toScopedUsageEventRowWithEvidence,
+    type ScopedUsageEventDbRow,
+} from '@/app/usage/query/scopedUsageEventRow';
 import { resolveEffectiveUsageCostUsd } from '@/app/usage/query/resolveUsageCostMode';
 import { TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE } from '@/app/usage/usageSourceClassifier';
 import {
@@ -18,6 +23,18 @@ import {
 } from '@/app/teams/groups/effectiveGroupMembership';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+
+export const TEAM_CREDENTIAL_USAGE_LIMIT_SELECT = {
+    id: true,
+    resourceId: true,
+    subjectKind: true,
+    subjectId: true,
+    period: true,
+    metric: true,
+    maximum: true,
+    enabled: true,
+    createdAt: true,
+} as const;
 
 export type TeamCredentialUsageLimitRow = Readonly<{
     id: string;
@@ -108,6 +125,14 @@ function readMetric(event: TeamCredentialUsageLimitEvent, metric: TeamCredential
     return event.effectiveCostUsd;
 }
 
+function compositeKey2(a: string, b: string): string {
+    return `${a.length}:${a}|${b}`;
+}
+
+function compositeKey3(a: string, b: string, c: string): string {
+    return `${a.length}:${a}|${b.length}:${b}|${c}`;
+}
+
 function buildExternalAdmissionCorrelationKey(row: Readonly<{
     teamCredentialResourceId?: string | null;
     teamCredentialActorAccountId?: string | null;
@@ -120,35 +145,31 @@ function buildExternalAdmissionCorrelationKey(row: Readonly<{
         || !row.teamCredentialExternalApiKeyId
         || !row.externalKey
     ) return null;
-    return JSON.stringify([
-        row.teamCredentialResourceId,
-        row.teamCredentialActorAccountId,
-        row.teamCredentialExternalApiKeyId,
-        row.externalKey,
-    ]);
+    return `${row.teamCredentialResourceId.length}:${row.teamCredentialResourceId}|${row.teamCredentialActorAccountId.length}:${row.teamCredentialActorAccountId}|${row.teamCredentialExternalApiKeyId.length}:${row.teamCredentialExternalApiKeyId}|${row.externalKey}`;
 }
 
 export type TeamCredentialUsageLimitMeasurement = Readonly<{ recorded: number; measurementUnavailable: boolean }>;
 
-export function measureTeamCredentialUsageLimit(input: Readonly<{
+function measureTeamCredentialUsageLimitWithBounds(input: Readonly<{
     limit: TeamCredentialUsageLimitRow;
     events: readonly TeamCredentialUsageLimitEvent[];
     actorAccountId: string;
-    now: Date;
+    bounds: ReturnType<typeof resolveBucketBounds>;
 }>): TeamCredentialUsageLimitMeasurement {
     const limit = input.limit;
-    const bounds = resolveBucketBounds(periodToGranularity(limit.period), input.now.getTime(), 0);
-    const startMs = Math.max(bounds.bucketStartMs, limit.createdAt.getTime());
+    const limitCreatedAtMs = limit.createdAt.getTime();
+    const startMs = Math.max(input.bounds.bucketStartMs, limitCreatedAtMs);
+    const endMs = input.bounds.bucketEndMs;
     let recorded = 0;
     let measurementUnavailable = false;
     for (const event of input.events) {
-        if (!isEventInLimitScope(event, limit, input.actorAccountId, startMs, bounds.bucketEndMs)) continue;
+        if (!isEventInLimitScope(event, limit, input.actorAccountId, startMs, endMs)) continue;
         const observedAt = event.observedAt.getTime();
-        if (observedAt < startMs || observedAt >= bounds.bucketEndMs) continue;
+        if (observedAt < startMs || observedAt >= endMs) continue;
         if (
             limit.metric !== 'inference_requests'
             && event.turnStartedAtMs !== null
-            && event.turnStartedAtMs < limit.createdAt.getTime()
+            && event.turnStartedAtMs < limitCreatedAtMs
         ) continue;
         const value = readMetric(event, limit.metric);
         if (value === null) {
@@ -158,6 +179,21 @@ export function measureTeamCredentialUsageLimit(input: Readonly<{
         if (Number.isFinite(value) && value >= 0) recorded += value;
     }
     return { recorded, measurementUnavailable };
+}
+
+export function measureTeamCredentialUsageLimit(input: Readonly<{
+    limit: TeamCredentialUsageLimitRow;
+    events: readonly TeamCredentialUsageLimitEvent[];
+    actorAccountId: string;
+    now: Date;
+}>): TeamCredentialUsageLimitMeasurement {
+    const bounds = resolveBucketBounds(periodToGranularity(input.limit.period), input.now.getTime(), 0);
+    return measureTeamCredentialUsageLimitWithBounds({
+        limit: input.limit,
+        events: input.events,
+        actorAccountId: input.actorAccountId,
+        bounds,
+    });
 }
 
 export function selectApplicableTeamCredentialUsageLimits(input: Readonly<{
@@ -194,6 +230,15 @@ export function evaluateTeamCredentialUsageLimits(input: Readonly<{
     const applied: TeamCredentialUsageLimitDecision[] = [];
     const denied: TeamCredentialUsageLimitDecision[] = [];
     const unavailable: { limitId: string; metric: 'cost_usd'; reason: 'cost_limit_unavailable' }[] = [];
+    const nowMs = input.now.getTime();
+    let dayBounds: ReturnType<typeof resolveBucketBounds> | undefined;
+    let weekBounds: ReturnType<typeof resolveBucketBounds> | undefined;
+    let monthBounds: ReturnType<typeof resolveBucketBounds> | undefined;
+    const getBounds = (period: TeamCredentialUsageLimitPeriodV1) => {
+        if (period === 'day') return dayBounds ??= resolveBucketBounds('day', nowMs, 0);
+        if (period === 'week') return weekBounds ??= resolveBucketBounds('week', nowMs, 0);
+        return monthBounds ??= resolveBucketBounds('month', nowMs, 0);
+    };
     for (const limit of applicable) {
         const maximum = parseMaximum(limit.maximum);
         if (maximum === null) {
@@ -206,9 +251,9 @@ export function evaluateTeamCredentialUsageLimits(input: Readonly<{
             });
             continue;
         }
-        const bounds = resolveBucketBounds(periodToGranularity(limit.period), input.now.getTime(), 0);
+        const bounds = getBounds(limit.period);
         const { recorded, measurementUnavailable } = input.measurements?.get(limit.id)
-            ?? measureTeamCredentialUsageLimit({ limit, events: input.events, actorAccountId: input.actorAccountId, now: input.now });
+            ?? measureTeamCredentialUsageLimitWithBounds({ limit, events: input.events, actorAccountId: input.actorAccountId, bounds });
         if (measurementUnavailable && limit.metric === 'cost_usd') {
             unavailable.push({ limitId: limit.id, metric: 'cost_usd', reason: 'cost_limit_unavailable' });
             continue;
@@ -237,17 +282,34 @@ export function canonicalUsageLimitMaximum(value: string, metric: TeamCredential
     return trimmed;
 }
 
+let cachedValidLimitEnums: Readonly<{
+    subjectKinds: ReadonlySet<string>;
+    periods: ReadonlySet<string>;
+    metrics: ReadonlySet<string>;
+}> | undefined;
+
+function getValidLimitEnums() {
+    return cachedValidLimitEnums ??= {
+        subjectKinds: new Set<string>(TeamCredentialUsageLimitSubjectKindV1Schema.options),
+        periods: new Set<string>(TeamCredentialUsageLimitPeriodV1Schema.options),
+        metrics: new Set<string>(TeamCredentialUsageLimitMetricV1Schema.options),
+    };
+}
+
 export function parseUsageLimitRows(
     limits: readonly TeamCredentialUsageLimitInputRow[],
 ): TeamCredentialUsageLimitRow[] {
+    const { subjectKinds, periods, metrics } = getValidLimitEnums();
     return limits.map((limit) => {
-        const subjectKind = TeamCredentialUsageLimitSubjectKindV1Schema.safeParse(limit.subjectKind);
-        const period = TeamCredentialUsageLimitPeriodV1Schema.safeParse(limit.period);
-        const metric = TeamCredentialUsageLimitMetricV1Schema.safeParse(limit.metric);
-        if (!subjectKind.success || !period.success || !metric.success) {
+        if (!subjectKinds.has(limit.subjectKind) || !periods.has(limit.period) || !metrics.has(limit.metric)) {
             throw new Error(`invalid Team credential usage limit row: ${limit.id}`);
         }
-        return { ...limit, subjectKind: subjectKind.data, period: period.data, metric: metric.data };
+        return {
+            ...limit,
+            subjectKind: limit.subjectKind as TeamCredentialUsageLimitSubjectKindV1,
+            period: limit.period as TeamCredentialUsageLimitPeriodV1,
+            metric: limit.metric as TeamCredentialUsageLimitMetricV1,
+        };
     });
 }
 
@@ -295,11 +357,12 @@ export async function evaluateResourcesFromDatabaseInTx(
     const sourceEnd = input.sourceEndMs === undefined ? input.now : new Date(input.sourceEndMs);
     // Read each set within its SQL bind budget. Prisma includes LIMIT and OFFSET
     // in addition to the timestamp predicates.
-    const resourceRowsById = new Map<string, Awaited<ReturnType<typeof tx.usageEvent.findMany>>[number]>();
+    const resourceRowsById = new Map<string, ScopedUsageEventDbRow>();
     for (const ids of portableQueryChunks({ values: resourceIds, bindingsPerValue: 1, fixedBindings: 4 })) {
         const candidates = await tx.usageEvent.findMany({
             where: { teamCredentialResourceId: { in: [...ids] },
                 observedAt: { gte: new Date(earliestStartMs), lte: sourceEnd } },
+            select: SCOPED_USAGE_EVENT_DB_ROW_SELECT,
         });
         for (const row of candidates) {
             if (row.teamCredentialResourceId !== null
@@ -311,21 +374,28 @@ export async function evaluateResourcesFromDatabaseInTx(
     const resourceRows = [...resourceRowsById.values()];
     const sessionIds = [...new Set(resourceRows.flatMap((row) => row.sessionId ? [row.sessionId] : []))];
     const replayRowsById = new Map(resourceRowsById);
-    for (const ids of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 3 })) {
-        const rows = await tx.usageEvent.findMany({
-            where: { sessionId: { in: [...ids] }, observedAt: { lte: sourceEnd } },
-        });
-        for (const row of rows) replayRowsById.set(row.id, row);
-    }
-    const groupRows = [];
-    for (const ids of portableQueryChunks({
-        values: [...resourceRowsById.keys()], bindingsPerValue: 1, fixedBindings: 2,
-    })) {
-        groupRows.push(...await tx.usageEventTeamCredentialGroupAttribution.findMany({
-            where: { usageEventId: { in: [...ids] } },
-            select: { usageEventId: true, teamGroupId: true },
-        }));
-    }
+    const groupRows: Array<{ usageEventId: string; teamGroupId: string }> = [];
+    await Promise.all([
+        (async () => {
+            for (const ids of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+                const rows = await tx.usageEvent.findMany({
+                    where: { sessionId: { in: [...ids] }, observedAt: { lte: sourceEnd } },
+                    select: SCOPED_USAGE_EVENT_DB_ROW_SELECT,
+                });
+                for (const row of rows) replayRowsById.set(row.id, row);
+            }
+        })(),
+        (async () => {
+            for (const ids of portableQueryChunks({
+                values: [...resourceRowsById.keys()], bindingsPerValue: 1, fixedBindings: 2,
+            })) {
+                groupRows.push(...await tx.usageEventTeamCredentialGroupAttribution.findMany({
+                    where: { usageEventId: { in: [...ids] } },
+                    select: { usageEventId: true, teamGroupId: true },
+                }));
+            }
+        })(),
+    ]);
     const groupAdmissionsByEventId = new Map<string, Map<string, number>>();
     for (const row of groupRows) {
         const usageEvent = resourceRowsById.get(row.usageEventId);
@@ -343,8 +413,8 @@ export async function evaluateResourcesFromDatabaseInTx(
     for (const row of resourceRows) {
         const eventAdmissions = groupAdmissionsByEventId.get(row.id);
         if (!eventAdmissions) continue;
-        if (row.sessionId && row.turnId) {
-            const key = JSON.stringify([row.sessionId, row.turnId, row.teamCredentialResourceId]);
+        if (row.sessionId && row.turnId && row.teamCredentialResourceId) {
+            const key = compositeKey3(row.sessionId, row.turnId, row.teamCredentialResourceId);
             const turnAdmissions = groupAdmissionsByTurn.get(key) ?? new Map<string, Set<number>>();
             for (const [groupId, observedAtMs] of eventAdmissions) {
                 const observedAtValues = turnAdmissions.get(groupId) ?? new Set<number>();
@@ -364,12 +434,18 @@ export async function evaluateResourcesFromDatabaseInTx(
         }
         groupAdmissionsByExternalCorrelation.set(externalCorrelationKey, externalAdmissions);
     }
-    const { bucketAttributions } = resolveScopedUsageContributions([...replayRowsById.values()].map(toScopedUsageEventRow));
-    const turnReferences = [...new Map(bucketAttributions.flatMap((row) => (
-        row.sessionId && row.turnId
-            ? [[JSON.stringify([row.sessionId, row.turnId]), { sessionId: row.sessionId, turnId: row.turnId }] as const]
-            : []
-    ))).values()];
+    const normalizeEvidence = createScopedUsageEvidenceRowNormalizer();
+    const { bucketAttributions } = resolveScopedUsageContributions(
+        [...replayRowsById.values()].map((row) => toScopedUsageEventRowWithEvidence(row, normalizeEvidence(row))),
+    );
+    const turnReferenceMap = new Map<string, { sessionId: string; turnId: string }>();
+    for (const row of bucketAttributions) {
+        if (row.sessionId && row.turnId) {
+            const key = compositeKey2(row.sessionId, row.turnId);
+            if (!turnReferenceMap.has(key)) turnReferenceMap.set(key, { sessionId: row.sessionId, turnId: row.turnId });
+        }
+    }
+    const turnReferences = [...turnReferenceMap.values()];
     const turnStartedAtByKey = new Map<string, number>();
     for (const references of portableQueryChunks({ values: turnReferences, bindingsPerValue: 2, fixedBindings: 2 })) {
         const turns = await tx.sessionTurn.findMany({
@@ -377,29 +453,45 @@ export async function evaluateResourcesFromDatabaseInTx(
             select: { sessionId: true, turnId: true, startedAt: true },
         });
         for (const turn of turns) {
-            turnStartedAtByKey.set(JSON.stringify([turn.sessionId, turn.turnId]), Number(turn.startedAt));
+            turnStartedAtByKey.set(compositeKey2(turn.sessionId, turn.turnId), Number(turn.startedAt));
         }
     }
-    const events: TeamCredentialUsageLimitEvent[] = bucketAttributions.map((row) => {
-        const directlyAttributedAdmissions = row.contributingEventIds.flatMap((id) => (
-            [...(groupAdmissionsByEventId.get(id) ?? [])]
-        ));
+    const events: TeamCredentialUsageLimitEvent[] = [];
+    const eventsByResourceId = new Map<string, TeamCredentialUsageLimitEvent[]>();
+    for (const row of bucketAttributions) {
         const turnAdmissions = row.sessionId && row.turnId && row.teamCredentialResourceId
-            ? groupAdmissionsByTurn.get(JSON.stringify([row.sessionId, row.turnId, row.teamCredentialResourceId]))
+            ? groupAdmissionsByTurn.get(compositeKey3(row.sessionId, row.turnId, row.teamCredentialResourceId))
             : undefined;
-        const externalAdmissions = groupAdmissionsByExternalCorrelation.get(
-            buildExternalAdmissionCorrelationKey(row) ?? '',
-        );
-        const groupAdmissions = new Map<string, { groupId: string; observedAtMs: number }>();
-        for (const [groupId, observedAtMs] of directlyAttributedAdmissions) {
-            groupAdmissions.set(JSON.stringify([groupId, observedAtMs]), { groupId, observedAtMs });
-        }
-        for (const [groupId, observedAtValues] of [...(turnAdmissions ?? []), ...(externalAdmissions ?? [])]) {
-            for (const observedAtMs of observedAtValues) {
-                groupAdmissions.set(JSON.stringify([groupId, observedAtMs]), { groupId, observedAtMs });
+        const externalKey = buildExternalAdmissionCorrelationKey(row);
+        const externalAdmissions = externalKey ? groupAdmissionsByExternalCorrelation.get(externalKey) : undefined;
+        let groupAdmissionsList: Readonly<{ groupId: string; observedAtMs: number }>[] = [];
+        let groupAdmissions: Map<string, { groupId: string; observedAtMs: number }> | undefined;
+        for (const id of row.contributingEventIds) {
+            const direct = groupAdmissionsByEventId.get(id);
+            if (!direct) continue;
+            groupAdmissions ??= new Map();
+            for (const [groupId, observedAtMs] of direct) {
+                groupAdmissions.set(`${groupId.length}:${groupId}|${observedAtMs}`, { groupId, observedAtMs });
             }
         }
-        return {
+        if (turnAdmissions) {
+            groupAdmissions ??= new Map();
+            for (const [groupId, observedAtValues] of turnAdmissions) {
+                for (const observedAtMs of observedAtValues) {
+                    groupAdmissions.set(`${groupId.length}:${groupId}|${observedAtMs}`, { groupId, observedAtMs });
+                }
+            }
+        }
+        if (externalAdmissions) {
+            groupAdmissions ??= new Map();
+            for (const [groupId, observedAtValues] of externalAdmissions) {
+                for (const observedAtMs of observedAtValues) {
+                    groupAdmissions.set(`${groupId.length}:${groupId}|${observedAtMs}`, { groupId, observedAtMs });
+                }
+            }
+        }
+        if (groupAdmissions) groupAdmissionsList = [...groupAdmissions.values()];
+        const event: TeamCredentialUsageLimitEvent = {
             id: row.id,
             observedAt: row.observedAt,
             resourceId: row.teamCredentialResourceId ?? null,
@@ -410,16 +502,26 @@ export async function evaluateResourcesFromDatabaseInTx(
             effectiveCostUsd: row.cost.costSource === 'none' ? null : resolveEffectiveUsageCostUsd(row.cost, 'auto'),
             costMeasurementExpected: row.source !== TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE,
             deliveryMode: row.credentialDeliveryMode ?? null,
-            groupAdmissions: [...groupAdmissions.values()],
+            groupAdmissions: groupAdmissionsList,
             turnStartedAtMs: row.sessionId && row.turnId
-                ? turnStartedAtByKey.get(JSON.stringify([row.sessionId, row.turnId])) ?? null
+                ? turnStartedAtByKey.get(compositeKey2(row.sessionId, row.turnId)) ?? null
                 : null,
         };
-    });
+        events.push(event);
+        if (event.resourceId !== null) {
+            let bucket = eventsByResourceId.get(event.resourceId);
+            if (!bucket) {
+                bucket = [];
+                eventsByResourceId.set(event.resourceId, bucket);
+            }
+            bucket.push(event);
+        }
+    }
     for (const request of requestsWithLimits) {
+        const scopedToResource = request.limits.every((limit) => limit.resourceId === request.resourceId);
         results.set(request.resultKey ?? request.resourceId, evaluateTeamCredentialUsageLimits({
             limits: request.limits,
-            events,
+            events: scopedToResource ? (eventsByResourceId.get(request.resourceId) ?? []) : events,
             actorAccountId: request.actorAccountId,
             currentGroupIds: request.currentGroupIds,
             includeAllSubjects: request.includeAllSubjects,
@@ -444,6 +546,7 @@ export async function loadTeamCredentialUsageAdmissionRequestsInTx(
         }),
         tx.teamCredentialUsageLimit.findMany({
             where: { resourceId: { in: resourceIds }, enabled: true },
+            select: TEAM_CREDENTIAL_USAGE_LIMIT_SELECT,
             orderBy: { createdAt: 'asc' },
         }),
     ]);

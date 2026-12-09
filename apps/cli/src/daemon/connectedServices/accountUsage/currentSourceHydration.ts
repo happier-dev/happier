@@ -65,34 +65,28 @@ export type ConnectedServiceCurrentSourceHydrationResult = Readonly<{
   }>;
 }>;
 
+const storedAccountServiceRefSchema = createProtocolStoredReadSchema(QualifiedConnectedAccountServiceRefSchema);
+const storedAccountProfileSchema = createStoredReadSchema(QualifiedConnectedAccountProfileV4Schema);
+const storedAccountGroupSchema = createStoredReadSchema(QualifiedConnectedAccountGroupV4Schema);
+const storedUsageSourceSchema = createStoredReadSchema(QualifiedConnectedServiceUsageSourceV4Schema);
+
 function sameQualifiedService(
-  leftInput: QualifiedConnectedAccountServiceRef,
-  rightInput: QualifiedConnectedAccountServiceRef,
+  left: QualifiedConnectedAccountServiceRef,
+  right: QualifiedConnectedAccountServiceRef,
 ): boolean {
-  const left = QualifiedConnectedAccountServiceRefSchema.parse(leftInput);
-  const right = QualifiedConnectedAccountServiceRefSchema.parse(rightInput);
   return left.pluginId === right.pluginId && left.localId === right.localId;
 }
 
 function buildQualifiedUsageSourceKey(
-  sourceInput: QualifiedConnectedServiceUsageSourceV4,
+  source: QualifiedConnectedServiceUsageSourceV4,
 ): string {
-  const source = QualifiedConnectedServiceUsageSourceV4Schema.parse(sourceInput);
-  return source.bindingKind === 'account'
-    ? JSON.stringify([
-      source.ref.service.pluginId,
-      source.ref.service.localId,
-      source.ref.accountId,
-      'account',
-    ])
-    : JSON.stringify([
-      source.ref.service.pluginId,
-      source.ref.service.localId,
-      source.ref.accountId,
-      'group_member',
-      source.groupId,
-      source.groupGeneration ?? null,
-    ]);
+  const { pluginId, localId } = source.ref.service;
+  const accountId = source.ref.accountId;
+  if (source.bindingKind === 'account') {
+    return `a|${pluginId.length}:${pluginId}|${localId.length}:${localId}|${accountId.length}:${accountId}`;
+  }
+  const gen = source.groupGeneration === undefined ? 'n' : String(source.groupGeneration);
+  return `g|${pluginId.length}:${pluginId}|${localId.length}:${localId}|${accountId.length}:${accountId}|${source.groupId.length}:${source.groupId}|${gen}`;
 }
 
 function sourcePairsMatch(
@@ -116,7 +110,7 @@ function buildCurrentSources(input: Readonly<{
   const qualifiedService = QualifiedConnectedAccountServiceRefSchema.parse(
     input.qualifiedService,
   );
-  const accountsService = createProtocolStoredReadSchema(QualifiedConnectedAccountServiceRefSchema).parse(
+  const accountsService = storedAccountServiceRefSchema.parse(
     input.accounts.service,
   );
   if (!sameQualifiedService(accountsService, qualifiedService)) {
@@ -124,24 +118,24 @@ function buildCurrentSources(input: Readonly<{
   }
   const sources: QualifiedConnectedServiceUsageSourceV4[] = [];
   for (const rawAccount of input.accounts.accounts) {
-    const account = createStoredReadSchema(QualifiedConnectedAccountProfileV4Schema).parse(rawAccount);
+    const account = storedAccountProfileSchema.parse(rawAccount);
     if (!sameQualifiedService(account.ref.service, qualifiedService)) {
       throw new Error('Qualified connected-account profile inventory is inconsistent');
     }
-    sources.push(QualifiedConnectedServiceUsageSourceV4Schema.parse({
+    sources.push({
       ref: account.ref,
       bindingKind: 'account',
-    }));
+    });
   }
 
   for (const rawGroup of input.groups.groups) {
-    const group = createStoredReadSchema(QualifiedConnectedAccountGroupV4Schema).parse(rawGroup);
+    const group = storedAccountGroupSchema.parse(rawGroup);
     if (!sameQualifiedService(group.ref.service, qualifiedService)) {
       throw new Error('Qualified connected-account group inventory returned a mismatched service');
     }
     for (const member of group.members) {
       if (!member.enabled || !isOwnedQualifiedConnectedAccountGroupMemberV4(member)) continue;
-      sources.push(QualifiedConnectedServiceUsageSourceV4Schema.parse({
+      sources.push({
         ref: {
           service: qualifiedService,
           accountId: member.connectedAccountId,
@@ -149,14 +143,14 @@ function buildCurrentSources(input: Readonly<{
         bindingKind: 'group_member',
         groupId: group.ref.groupId,
         groupGeneration: group.generation,
-      }));
+      });
     }
   }
   return sources;
 }
 
 function qualifiedAccountKey(ref: QualifiedConnectedAccountRef): string {
-  return JSON.stringify([ref.service.pluginId, ref.service.localId, ref.accountId]);
+  return `${ref.service.pluginId.length}:${ref.service.pluginId}|${ref.service.localId.length}:${ref.service.localId}|${ref.accountId}`;
 }
 
 async function listCurrentSources(input: Readonly<{
@@ -267,8 +261,8 @@ function resolutionMatches(
   second: SourceResolution,
 ): boolean {
   return second !== null
-    && buildQualifiedUsageSourceKey(createStoredReadSchema(QualifiedConnectedServiceUsageSourceV4Schema).parse(first.source))
-      === buildQualifiedUsageSourceKey(createStoredReadSchema(QualifiedConnectedServiceUsageSourceV4Schema).parse(second.source))
+    && buildQualifiedUsageSourceKey(storedUsageSourceSchema.parse(first.source))
+      === buildQualifiedUsageSourceKey(storedUsageSourceSchema.parse(second.source))
     && first.recordId === second.recordId
     && first.providerAccountId.trim() === second.providerAccountId.trim();
 }
@@ -344,14 +338,23 @@ export async function hydrateProviderAccountUsageStoreFromConnectedServiceInvent
     }
   }
   input.signal?.throwIfAborted();
+  const sourcesByRecordId = new Map<ProviderAccountUsageRecordId, ConnectedServiceUsageSourceV1[]>();
   for (const disposition of hydration.dispositions) {
     if (disposition.status === 'ownership_unproven') input.store.removeSource(disposition.source);
+    if (disposition.recordId) {
+      let list = sourcesByRecordId.get(disposition.recordId);
+      if (!list) {
+        list = [];
+        sourcesByRecordId.set(disposition.recordId, list);
+      }
+      list.push(disposition.source);
+    }
   }
   for (const recordId of hydration.hydratedRecordIds) {
     const snapshot = stagingStore.resolveRecordId(recordId);
     if (!snapshot) throw new Error('Provider-account usage hydration staging record is missing');
     input.store.recordSnapshot(snapshot, {
-      sources: hydration.dispositions.flatMap((item) => item.recordId === recordId ? [item.source] : []),
+      sources: sourcesByRecordId.get(recordId) ?? [],
     });
   }
   return {

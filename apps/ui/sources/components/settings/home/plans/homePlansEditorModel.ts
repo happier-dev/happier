@@ -13,7 +13,11 @@ import {
   type PlanFactId,
 } from '@/components/plans/planSurfaceCopy';
 import { t } from '@/text';
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import {
+  formatWithCachedDateTimeFormatter,
+  formatWithCachedNumberFormatter,
+  getCachedNumberFormatter,
+} from '@/utils/datetime/cachedIntlFormatters';
 
 /**
  * The Home → Plans editor as data: which limits have a row, what each cell holds and says, what a staged draft would
@@ -329,20 +333,41 @@ export function buildHomePlansFields(
   };
 }
 
+const STORAGE_NUMBER_OPTIONS: Intl.NumberFormatOptions = Object.freeze({
+  maximumFractionDigits: 3,
+});
+const localeSeparatorsCache = new Map<
+  string,
+  Readonly<{ group: string; decimal: string }>
+>();
+
+function getLocaleSeparators(
+  locale: string | undefined,
+): Readonly<{ group: string; decimal: string }> {
+  const key = locale ?? '';
+  const cached = localeSeparatorsCache.get(key);
+  if (cached) return cached;
+  let group = ',';
+  let decimal = '.';
+  for (const part of getCachedNumberFormatter(locale).formatToParts(12345.6)) {
+    if (part.type === 'group') group = part.value;
+    else if (part.type === 'decimal') decimal = part.value;
+  }
+  const entry = Object.freeze({ group, decimal });
+  if (localeSeparatorsCache.size >= 32) {
+    const oldest = localeSeparatorsCache.keys().next().value;
+    if (oldest !== undefined) localeSeparatorsCache.delete(oldest);
+  }
+  localeSeparatorsCache.set(key, entry);
+  return entry;
+}
+
 function groupSeparator(locale: string | undefined): string {
-  return (
-    new Intl.NumberFormat(locale)
-      .formatToParts(12345.6)
-      .find((part) => part.type === 'group')?.value ?? ','
-  );
+  return getLocaleSeparators(locale).group;
 }
 
 function decimalSeparator(locale: string | undefined): string {
-  return (
-    new Intl.NumberFormat(locale)
-      .formatToParts(1.5)
-      .find((part) => part.type === 'decimal')?.value ?? '.'
-  );
+  return getLocaleSeparators(locale).decimal;
 }
 
 /** A field's number as it stands in the field: grouped, storage in GB. Null has no number. */
@@ -352,10 +377,12 @@ function formatFieldNumber(
   locale: string | undefined,
 ): string {
   return kind === 'storage'
-    ? new Intl.NumberFormat(locale, { maximumFractionDigits: 3 }).format(
+    ? formatWithCachedNumberFormatter(
         value / GIGABYTE,
+        locale,
+        STORAGE_NUMBER_OPTIONS,
       )
-    : new Intl.NumberFormat(locale).format(value);
+    : formatWithCachedNumberFormatter(value, locale);
 }
 
 /** What was typed, as the Home's unit; null when it is not a number the field can mean. */

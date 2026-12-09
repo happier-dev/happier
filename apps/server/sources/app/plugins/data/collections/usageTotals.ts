@@ -1,6 +1,7 @@
 import { encodePluginCollectionIndexTuplePrefixV1, getPluginCollectionScalarKindV1, type NormalizedPluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readMaterializedPluginCollectionContract } from './contracts';
 import { measurePluginCollectionStoredRowEncodedBytes, PluginCollectionQuotaCensusInconsistencyError } from './storedRowUsage';
 import type { PluginCollectionAccountUsage, PluginCollectionPersistedContractForQuota, PluginCollectionUsage, PluginCollectionPrefixQuotaPolicy } from './quota';
@@ -211,23 +212,53 @@ export function derivePluginCollectionMutationUsage(input: Readonly<{
 export async function readPluginCollectionIndexUsageTransitionInTx(input: Readonly<{
     tx: Tx; accountId: string; delta: PluginCollectionUsageDelta; policies?: readonly PluginCollectionPrefixQuotaPolicy[];
 }>): Promise<readonly PluginCollectionIndexUsageTransition[]> {
-    const stateIds = [...new Set([...input.delta.before.indexEntries, ...input.delta.after.indexEntries].map(entry => entry.indexStateId))];
+    const beforeByStateId = new Map<string, Uint8Array[]>();
+    const afterByStateId = new Map<string, Uint8Array[]>();
+    const stateIdSet = new Set<string>();
+    for (const entry of input.delta.before.indexEntries) {
+        const sid = entry.indexStateId;
+        stateIdSet.add(sid);
+        let list = beforeByStateId.get(sid);
+        if (!list) {
+            list = [];
+            beforeByStateId.set(sid, list);
+        }
+        list.push(entry.encodedSortKey);
+    }
+    for (const entry of input.delta.after.indexEntries) {
+        const sid = entry.indexStateId;
+        stateIdSet.add(sid);
+        let list = afterByStateId.get(sid);
+        if (!list) {
+            list = [];
+            afterByStateId.set(sid, list);
+        }
+        list.push(entry.encodedSortKey);
+    }
+    const stateIds = [...stateIdSet];
     const policies = (input.policies ?? []).filter(policy => (policy.quota?.maxRowsByIndexPrefix?.length ?? 0) > 0);
     if (stateIds.length === 0 && policies.length === 0) return [];
     const states = await input.tx.pluginCollectionIndexState.findMany({ where: { accountId: input.accountId, OR: [
         { id: { in: stateIds } }, ...policies.map(policy => ({ pluginId: policy.pluginId, collectionId: policy.collectionId,
             contractDigest: policy.contractDigest, indexId: { in: policy.quota!.maxRowsByIndexPrefix!.map(prefix => prefix.indexId) } })),
     ] }, include: { contract: true } });
+    const prefixesByContractId = new Map<string, readonly PluginCollectionDeclaredQuotaPrefix[]>();
     return states.map(state => {
-        const prefixes = resolvePluginCollectionDeclaredQuotaPrefixes({ contract: readMaterializedPluginCollectionContract(state.contract) })
-            .filter(prefix => prefix.indexId === state.indexId);
+        let contractPrefixes = prefixesByContractId.get(state.contractId);
+        if (!contractPrefixes) {
+            contractPrefixes = resolvePluginCollectionDeclaredQuotaPrefixes({ contract: readMaterializedPluginCollectionContract(state.contract) });
+            prefixesByContractId.set(state.contractId, contractPrefixes);
+        }
+        const prefixes = contractPrefixes.filter(prefix => prefix.indexId === state.indexId);
+        const beforeKeys = beforeByStateId.get(state.id);
+        const afterKeys = afterByStateId.get(state.id);
         const beforePrefixCounts: Record<string, number> = {};
         const afterPrefixCounts: Record<string, number> = {};
         let changed = false;
         for (const prefix of prefixes) {
             let delta = 0;
-            for (const entry of input.delta.before.indexEntries) if (entry.indexStateId === state.id && startsWith(entry.encodedSortKey, prefix.encodedPrefix)) delta -= 1;
-            for (const entry of input.delta.after.indexEntries) if (entry.indexStateId === state.id && startsWith(entry.encodedSortKey, prefix.encodedPrefix)) delta += 1;
+            if (beforeKeys) for (const encodedSortKey of beforeKeys) if (startsWith(encodedSortKey, prefix.encodedPrefix)) delta -= 1;
+            if (afterKeys) for (const encodedSortKey of afterKeys) if (startsWith(encodedSortKey, prefix.encodedPrefix)) delta += 1;
             beforePrefixCounts[prefix.key] = readPluginCollectionQuotaPrefixCount(state.quotaPrefixCounts, prefix.key);
             afterPrefixCounts[prefix.key] = beforePrefixCounts[prefix.key]! + delta;
             changed ||= delta !== 0;
@@ -274,9 +305,20 @@ export async function applyPluginCollectionUsageDeltaInTx(input: Readonly<{
 export async function readPluginCollectionMutationUsageInTx(input: Readonly<{
     tx: Tx; accountId: string; changedRows: PluginCollectionUsageSnapshot;
 }>): Promise<PluginCollectionAccountUsage> {
-    const account = await input.tx.account.findUniqueOrThrow({ where: { id: input.accountId }, select: { pluginCollectionRows: true, pluginCollectionEncodedBytes: true } });
-    const stored = await input.tx.pluginCollectionUsage.findMany({ where: { accountId: input.accountId } });
-    const membership = await input.tx.pluginCollectionContractUsage.findMany({ where: { accountId: input.accountId, rows: { gt: 0n } }, include: { contract: true } });
+    const [account, stored, membership] = await Promise.all([
+        input.tx.account.findUniqueOrThrow({
+            where: { id: input.accountId },
+            select: { pluginCollectionRows: true, pluginCollectionEncodedBytes: true },
+        }),
+        input.tx.pluginCollectionUsage.findMany({
+            where: { accountId: input.accountId },
+            select: { pluginId: true, collectionId: true, rows: true, encodedBytes: true },
+        }),
+        input.tx.pluginCollectionContractUsage.findMany({
+            where: { accountId: input.accountId, rows: { gt: 0n } },
+            select: { contractId: true, contract: true },
+        }),
+    ]);
     const rowMaps = rowMapsForSnapshot(input.changedRows);
     const collections = new Map<string, PluginCollectionUsage>(stored.map(value => {
         const key = collectionKey(value.pluginId, value.collectionId);
@@ -293,8 +335,14 @@ type PluginCollectionIndexUsageScope = Readonly<{
 async function readIndexUsageSummariesInTx(input: PluginCollectionIndexUsageScope) {
     if (input.indexStateIds.length === 0) return [];
     const states = await input.tx.pluginCollectionIndexState.findMany({ where: { accountId: input.accountId, id: { in: [...input.indexStateIds] } }, include: { contract: true } });
+    const prefixesByContractId = new Map<string, readonly PluginCollectionDeclaredQuotaPrefix[]>();
     return states.map(state => {
-        const prefixes = resolvePluginCollectionDeclaredQuotaPrefixes({ contract: readMaterializedPluginCollectionContract(state.contract) }).filter(prefix => prefix.indexId === state.indexId);
+        let contractPrefixes = prefixesByContractId.get(state.contractId);
+        if (!contractPrefixes) {
+            contractPrefixes = resolvePluginCollectionDeclaredQuotaPrefixes({ contract: readMaterializedPluginCollectionContract(state.contract) });
+            prefixesByContractId.set(state.contractId, contractPrefixes);
+        }
+        const prefixes = contractPrefixes.filter(prefix => prefix.indexId === state.indexId);
         const counts: Record<string, number> = Object.fromEntries(prefixes.map(prefix => [prefix.key, 0]));
         return { id: state.id, previousCounts: state.quotaPrefixCounts, prefixes, counts };
     });
@@ -315,11 +363,29 @@ export async function resetPluginCollectionIndexUsageInTx(input: PluginCollectio
 
 /** One-shot rebuild only: replace declared-prefix summaries from actual stored entries. */
 export async function refreshPluginCollectionIndexUsageInTx(input: PluginCollectionIndexUsageScope): Promise<void> {
-    for (const summary of await readIndexUsageSummariesInTx(input)) {
+    const summaries = await readIndexUsageSummariesInTx(input);
+    const summaryById = new Map<string, (typeof summaries)[number]>();
+    const activeStateIds: string[] = [];
+    for (const summary of summaries) {
         if (summary.prefixes.length > 0) {
-            const entries = await input.tx.pluginCollectionIndexEntry.findMany({ where: { indexStateId: summary.id }, select: { encodedSortKey: true } });
-            for (const entry of entries) for (const prefix of summary.prefixes) if (startsWith(entry.encodedSortKey, prefix.encodedPrefix)) summary.counts[prefix.key]! += 1;
+            summaryById.set(summary.id, summary);
+            activeStateIds.push(summary.id);
         }
+    }
+    for (const ids of portableQueryChunks({ values: activeStateIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const entries = await input.tx.pluginCollectionIndexEntry.findMany({
+            where: { indexStateId: { in: [...ids] } },
+            select: { indexStateId: true, encodedSortKey: true },
+        });
+        for (const entry of entries) {
+            const summary = summaryById.get(entry.indexStateId);
+            if (!summary) continue;
+            for (const prefix of summary.prefixes) {
+                if (startsWith(entry.encodedSortKey, prefix.encodedPrefix)) summary.counts[prefix.key]! += 1;
+            }
+        }
+    }
+    for (const summary of summaries) {
         await publishIndexUsageSummaryInTx(input.tx, summary);
     }
 }

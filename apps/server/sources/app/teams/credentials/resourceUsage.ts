@@ -3,9 +3,6 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import { createHash } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import {
-    TeamCredentialUsageLimitMetricV1Schema,
-    TeamCredentialUsageLimitPeriodV1Schema,
-    TeamCredentialUsageLimitSubjectKindV1Schema,
     TeamCredentialUsageQueryResultV1Schema,
     canReadTeamCredentialUsageBreakdownV1,
     decodeTeamKeysetCursorV1,
@@ -24,9 +21,14 @@ import type { TeamOperationAuthenticationContext } from '../actorContext';
 import { SESSION_ACCESS_SESSION_BATCH_SIZE } from '@/app/session/access/sessionAccess';
 import { authorizeTeamCredentialUsageSubjectInTx } from './resourceUsageSubject';
 import { resolveScopedUsageContributions, type ScopedUsageContribution, type ScopedUsageEventRow } from '@/app/usage/query/resolveScopedUsageContributions';
-import { toScopedUsageEventRow } from '@/app/usage/query/scopedUsageEventRow';
+import {
+    createScopedUsageEvidenceRowNormalizer,
+    SCOPED_USAGE_EVENT_DB_ROW_SELECT,
+    toScopedUsageEventRowWithEvidence,
+} from '@/app/usage/query/scopedUsageEventRow';
 import { resolveUsageBucketBounds as resolveBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
-import { projectTeamCredentialUsageLimitsInTx, type TeamCredentialUsageLimitRow } from './teamCredentialUsageLimits';
+import { projectTeamCredentialUsageLimitsInTx } from './teamCredentialUsageLimits';
+import { parseUsageLimitRows, TEAM_CREDENTIAL_USAGE_LIMIT_SELECT } from './teamCredentialUsageLimitEvaluation';
 import { resolveEffectiveSessionAccessWhere } from '@/app/session/access/sessionAccessWhere';
 import { isSessionTranscriptShareable, SESSION_TRANSCRIPT_PUBLICATION_SELECT } from '@/app/session/sessionTranscriptPublicationPolicy';
 import { resolveEffectiveTeamGroupIdsForAccountInTx } from '../groups/effectiveGroupMembership';
@@ -84,24 +86,19 @@ function aggregate(rows: readonly ScopedUsageContribution[], costMode: UsageCost
     };
 }
 
+function encodeCoveragePart(value: string | null | undefined): string {
+    if (value === undefined) return 'u';
+    if (value === null) return 'n';
+    return `s${value.length}:${value}`;
+}
+
 function externalCoverageKey(row: ScopedUsageEventRow): string {
-    // JSON arrays collapse undefined to null. The matching fields distinguish
-    // absent and stored null values, and none of them can be a boolean.
-    const { externalKey, teamCredentialExternalApiKeyId, teamCredentialActorAccountId } = row;
-    return JSON.stringify([
-        externalKey === undefined ? false : externalKey,
-        teamCredentialExternalApiKeyId === undefined ? false : teamCredentialExternalApiKeyId,
-        teamCredentialActorAccountId === undefined ? false : teamCredentialActorAccountId,
-    ]);
+    // Distinguish absent (undefined), stored null, and arbitrary strings without JSON.stringify churn.
+    return `${encodeCoveragePart(row.externalKey)}|${encodeCoveragePart(row.teamCredentialExternalApiKeyId)}|${encodeCoveragePart(row.teamCredentialActorAccountId)}`;
 }
 
 function agentCoverageKey(row: ScopedUsageEventRow): string {
-    const { sessionId, turnId, teamCredentialResourceId, teamCredentialActorAccountId } = row;
-    return JSON.stringify([
-        sessionId, turnId,
-        teamCredentialResourceId === undefined ? false : teamCredentialResourceId,
-        teamCredentialActorAccountId === undefined ? false : teamCredentialActorAccountId,
-    ]);
+    return `${encodeCoveragePart(row.sessionId)}|${encodeCoveragePart(row.turnId)}|${encodeCoveragePart(row.teamCredentialResourceId)}|${encodeCoveragePart(row.teamCredentialActorAccountId)}`;
 }
 
 function externalTerminalMeasurement(row: ScopedUsageEventRow): 'reported' | 'unavailable' {
@@ -207,17 +204,21 @@ function buildSeries(
     granularity: TeamCredentialUsageQueryInputV1['granularity'],
     costMode: UsageCostMode,
 ) {
-    const buckets = new Map<number, ScopedUsageContribution[]>();
+    const buckets = new Map<number, { bucketEndMs: number; rows: ScopedUsageContribution[] }>();
     for (const row of rows) {
         const bounds = resolveBucketBounds(granularity, row.observedAt.getTime(), 0);
-        const bucket = buckets.get(bounds.bucketStartMs) ?? [];
-        bucket.push(row);
-        buckets.set(bounds.bucketStartMs, bucket);
+        let bucket = buckets.get(bounds.bucketStartMs);
+        if (!bucket) {
+            bucket = { bucketEndMs: bounds.bucketEndMs, rows: [] };
+            buckets.set(bounds.bucketStartMs, bucket);
+        }
+        bucket.rows.push(row);
     }
-    return [...buckets.entries()].sort(([left], [right]) => left - right).map(([bucketStartMs, bucketRows]) => {
-        const { bucketEndMs } = resolveBucketBounds(granularity, bucketStartMs, 0);
-        return { bucketStartMs, bucketEndMs, totals: aggregate(bucketRows, costMode) };
-    });
+    return [...buckets.entries()].sort(([left], [right]) => left - right).map(([bucketStartMs, bucket]) => ({
+        bucketStartMs,
+        bucketEndMs: bucket.bucketEndMs,
+        totals: aggregate(bucket.rows, costMode),
+    }));
 }
 
 /**
@@ -317,17 +318,22 @@ export async function queryTeamCredentialUsage(
             observedAt: { gte: new Date(input.startMs), lte: new Date(input.endMs) },
             ...(auth.manager ? {} : { teamCredentialActorAccountId: accountId }),
         } satisfies Prisma.UsageEventWhereInput));
-        const rangeRows = (await Promise.all(resourceWheres.map(where => tx.usageEvent.findMany({
-            where: { ...where, sessionId: null },
-            orderBy: [{ observedAt: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
-        })))).flat();
-        // Relational Session selection keeps the parameter set independent of
-        // the number of Sessions. Its own read has no competing range OR arm.
-        const histories = await Promise.all(resourceWheres.map(resourceWhere => tx.usageEvent.findMany({
-            where: { session: { usageEvents: { some: resourceWhere } },
-                observedAt: { lte: new Date(input.endMs) } },
-            orderBy: [{ observedAt: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
-        })));
+        const [rangeBatches, histories] = await Promise.all([
+            Promise.all(resourceWheres.map(where => tx.usageEvent.findMany({
+                where: { ...where, sessionId: null },
+                select: SCOPED_USAGE_EVENT_DB_ROW_SELECT,
+                orderBy: [{ observedAt: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+            }))),
+            // Relational Session selection keeps the parameter set independent of
+            // the number of Sessions. Its own read has no competing range OR arm.
+            Promise.all(resourceWheres.map(resourceWhere => tx.usageEvent.findMany({
+                where: { session: { usageEvents: { some: resourceWhere } },
+                    observedAt: { lte: new Date(input.endMs) } },
+                select: SCOPED_USAGE_EVENT_DB_ROW_SELECT,
+                orderBy: [{ observedAt: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+            }))),
+        ]);
+        const rangeRows = rangeBatches.flat();
         // The scoped contribution owner decides replay order, including equal-
         // clock runtime witnesses. This layer only removes repeated DB rows.
         const corridorRows = [...new Map([...rangeRows, ...histories.flat()].map(row => [row.id, row] as const)).values()];
@@ -335,7 +341,8 @@ export async function queryTeamCredentialUsage(
             'teamCredentialResourceId' | 'observedAt' | 'teamCredentialActorAccountId'>) => inSubject(row.teamCredentialResourceId)
             && row.observedAt.getTime() >= input.startMs && row.observedAt.getTime() <= input.endMs
             && (auth.manager || row.teamCredentialActorAccountId === accountId);
-        const scopedRows = corridorRows.map(toScopedUsageEventRow);
+        const normalizeEvidence = createScopedUsageEvidenceRowNormalizer();
+        const scopedRows = corridorRows.map(row => toScopedUsageEventRowWithEvidence(row, normalizeEvidence(row)));
         const rows = scopedRows.filter(inRange);
         const { bucketAttributions } = resolveScopedUsageContributions(scopedRows);
         const totalContributions = bucketAttributions.filter(inRange);
@@ -377,11 +384,18 @@ export async function queryTeamCredentialUsage(
                 groups.set(key, current);
                 return groups;
             }, new Map<string, ScopedUsageContribution[]>()).entries())
-                .map(([key, group]) => ({ key, totals: aggregate(group, costMode) }))
-                .sort((left, right) => compareUsageMeasurementsDescending(resolveUsageMeasuredTokens(left.totals.tokens).total,
-                    resolveUsageMeasuredTokens(right.totals.tokens).total)
+                .map(([key, group]) => {
+                    const groupTotals = aggregate(group, costMode);
+                    return {
+                        key,
+                        totals: groupTotals,
+                        measuredTokens: resolveUsageMeasuredTokens(groupTotals.tokens).total,
+                    };
+                })
+                .sort((left, right) => compareUsageMeasurementsDescending(left.measuredTokens, right.measuredTokens)
                     || right.totals.requestCount - left.totals.requestCount
                     || left.key.localeCompare(right.key))
+                .map(({ key, totals: groupTotals }) => ({ key, totals: groupTotals }))
             : undefined;
         const cursorQueryKey = usageBreakdownCursorQueryKey(input);
         const decodedCursor = input.cursor ? decodeTeamKeysetCursorV1(input.cursor, cursorQueryKey) : null;
@@ -413,7 +427,11 @@ export async function queryTeamCredentialUsage(
         });
         const resourceId = input.resourceId;
         const serializedLimits = resourceId === undefined ? [] : await (async () => {
-            const limits = await tx.teamCredentialUsageLimit.findMany({ where: { resourceId, ...(auth.manager ? {} : { enabled: true }) }, orderBy: { createdAt: 'asc' } });
+            const limits = await tx.teamCredentialUsageLimit.findMany({
+                where: { resourceId, ...(auth.manager ? {} : { enabled: true }) },
+                select: TEAM_CREDENTIAL_USAGE_LIMIT_SELECT,
+                orderBy: { createdAt: 'asc' },
+            });
             const visibleLimits = auth.manager ? limits : await (async () => {
                 const groupIds = new Set(await resolveEffectiveTeamGroupIdsForAccountInTx(tx, {
                     teamId: auth.resource.teamId,
@@ -424,12 +442,7 @@ export async function queryTeamCredentialUsage(
                     || (limit.subjectKind === 'team_member' && limit.subjectId === accountId)
                     || (limit.subjectKind === 'team_group' && groupIds.has(limit.subjectId)));
             })();
-            const typedVisibleLimits: readonly TeamCredentialUsageLimitRow[] = visibleLimits.map((limit) => ({
-                ...limit,
-                subjectKind: TeamCredentialUsageLimitSubjectKindV1Schema.parse(limit.subjectKind),
-                period: TeamCredentialUsageLimitPeriodV1Schema.parse(limit.period),
-                metric: TeamCredentialUsageLimitMetricV1Schema.parse(limit.metric),
-            }));
+            const typedVisibleLimits = parseUsageLimitRows(visibleLimits);
             const limitEvaluation = await projectTeamCredentialUsageLimitsInTx(tx, {
                 resourceId,
                 actorAccountId: accountId,

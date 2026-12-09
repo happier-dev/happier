@@ -16,6 +16,7 @@ import {
 import type { HomePlans } from '@/sync/api/home/apiHomePlans';
 import { showsHostedPrices } from '@/sync/domains/purchases/purchaseFlow';
 import { getPreferredLanguage, t } from '@/text';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import {
   formatHomeBillingDay,
@@ -160,10 +161,12 @@ export function homeBillingFacts(
     ? homeBillingRenewingPayer(person)
     : null;
   // What the Home lists for the payer's plan (a store's own price may differ by region).
-  const price = payer
-    ? homeBillingPlanChoices(plans, locale).find(
-        (plan) => plan.id === payer.planId,
-      )?.price
+  const payerPlan = payer && plans && showsHostedPrices()
+    ? plans.plans.find((plan) => plan.id === payer.planId)
+    : null;
+  const payerPrice = payerPlan ? monthlyPrice(payerPlan) : null;
+  const price = payerPrice
+    ? formatMinorAmount(payerPrice.amountMinor, payerPrice.currency, locale)
     : null;
   if (price) facts.push(t('homeGovernance.billing.sheets.perMonth', { price }));
   if (effective.endsAt !== null) {
@@ -228,8 +231,11 @@ export function homeBillingCancelTarget(
   return null;
 }
 
+const BILLING_NUMBER_OPTIONS: Intl.NumberFormatOptions = Object.freeze({
+  maximumFractionDigits: 1,
+});
 const NUMBER = (value: number, locale: string) =>
-  new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(value);
+  formatWithCachedNumberFormatter(value, locale, BILLING_NUMBER_OPTIONS);
 
 /** A reset's meter in words ("Inbound events"); one this client does not know reads "a limit". */
 export function homeBillingMeterLabel(meter: string): string {

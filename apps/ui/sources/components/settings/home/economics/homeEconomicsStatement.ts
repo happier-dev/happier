@@ -2,7 +2,10 @@ import type { HomeEconomicsOverviewV1 } from '@happier-dev/protocol/home/economi
 
 import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
 import { getPreferredLanguage, t } from '@/text';
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import {
+  formatWithCachedDateTimeFormatter,
+  getCachedNumberFormatter,
+} from '@/utils/datetime/cachedIntlFormatters';
 
 /**
  * Economics › one month's statement, read from the owner Overview totals. Every
@@ -141,6 +144,15 @@ function sumBy<T>(rows: readonly T[], read: (row: T) => number): number {
   return rows.reduce((total, row) => total + read(row), 0);
 }
 
+const PERCENT_ONE_DECIMAL_OPTIONS: Intl.NumberFormatOptions = Object.freeze({
+  style: 'percent',
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+});
+const WHOLE_PERCENT_OPTIONS: Intl.NumberFormatOptions = Object.freeze({
+  style: 'percent',
+});
+
 export function buildHomeEconomicsStatement(
   period: HomeEconomicsOverviewV1,
   locale = getPreferredLanguage(),
@@ -151,13 +163,9 @@ export function buildHomeEconomicsStatement(
     cents === 0 ? money(0, currency) : `−${money(Math.abs(cents), currency)}`;
   const signed = (cents: number) =>
     cents < 0 ? `−${money(-cents)}` : money(cents);
-  const percent = new Intl.NumberFormat(locale, {
-    style: 'percent',
-    minimumFractionDigits: 1,
-    maximumFractionDigits: 1,
-  });
+  const percent = getCachedNumberFormatter(locale, PERCENT_ONE_DECIMAL_OPTIONS);
   // The whole itself reads "100%", as a statement prints it; every share keeps one decimal so the column lines up.
-  const wholePercent = new Intl.NumberFormat(locale, { style: 'percent' });
+  const wholePercent = getCachedNumberFormatter(locale, WHOLE_PERCENT_OPTIONS);
   const pct = (part: number, whole: number) =>
     whole > 0
       ? (part === whole ? wholePercent : percent).format(part / whole).replace('-', '−')

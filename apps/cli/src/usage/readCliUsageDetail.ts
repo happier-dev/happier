@@ -46,26 +46,41 @@ export async function readCliUsageDetail(input: Readonly<{
     signal?: AbortSignal;
     resolveHeaders: (request: Readonly<{ method: 'GET' | 'POST'; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
 }>) {
-    const accounting = new Map(input.accounting.map(row => [getUsageQueryKey(row.query), row.value?.contributions]));
-    const membership = new Map(input.accounting.map(row => [getUsageQueryKey(row.query), readUsageAccountingSessionMembership(row.value)]));
+    const queryKeyCache = new Map<UsageQuery, string>();
+    const queryKeyOf = (query: UsageQuery): string => {
+        let key = queryKeyCache.get(query);
+        if (key === undefined) {
+            key = getUsageQueryKey(query);
+            queryKeyCache.set(query, key);
+        }
+        return key;
+    };
+    const accounting = new Map<string, NonNullable<UsageAccountingSourceSnapshot['value']>['contributions'] | undefined>();
+    const membership = new Map<string, ReturnType<typeof readUsageAccountingSessionMembership>>();
+    for (const row of input.accounting) {
+        const key = queryKeyOf(row.query);
+        accounting.set(key, row.value?.contributions);
+        membership.set(key, readUsageAccountingSessionMembership(row.value));
+    }
     const admitted = input.allowPrivateRead && input.accountEncryptionMode !== null;
     const accountActivityFailure = input.allowPrivateRead && !admitted && input.accountStorageErrorCode !== undefined
         ? { errorCode: input.accountStorageErrorCode } : undefined;
     const evidenceQueries = input.queries.filter(query => query.includeSessionEvidence);
     const workQueries = input.queries.filter(query => query.includeWorkEvidence);
-    const plans: (UsageSessionEvidenceRequest['requests'][number] & { evidence: boolean })[] = [];
+    const plans: (UsageSessionEvidenceRequest['requests'][number] & { evidence: boolean; queryKey: string })[] = [];
     for (const query of input.queries) {
-        const contributions = accounting.get(getUsageQueryKey(query));
-        const sessionMembership = membership.get(getUsageQueryKey(query));
+        const key = queryKeyOf(query);
+        const contributions = accounting.get(key);
+        const sessionMembership = membership.get(key);
         const admittedTurns = sessionMembership?.turns;
         const sessionIds = query.includeSessionEvidence
             ? selectUsageQueryWorkEvidenceSessionIds({ query, normalizeAgentRoutingId: normalizeBundledAgentRoutingId, sessions: [], contributions, sessionMembership }) : [];
         if (query.includeSessionEvidence && usageQueryNeedsSessionCandidates(query)) {
-            plans.push({ query, evidence: true });
+            plans.push({ query, evidence: true, queryKey: key });
         }
         if (sessionIds.length) {
             // Current metadata discovery cannot replace accounting's historical admission.
-            plans.push({ query, sessionIds: [...sessionIds], evidence: true });
+            plans.push({ query, sessionIds: [...sessionIds], evidence: true, queryKey: key });
         }
         const workIds = query.includeWorkEvidence ? [...new Set(admittedTurns?.map(row => row.sessionId) ?? contributions
             ?.flatMap(row => row.sessionId !== null && row.turnId !== null ? [row.sessionId] : []) ?? [])] : [];
@@ -73,9 +88,10 @@ export async function readCliUsageDetail(input: Readonly<{
         const missingWorkIds = workIds.filter(id => !evidenceIds.has(id));
         // A separate positional request supplies SCM metadata without widening
         // the evidence query's server-selected historical Session membership.
-        if (missingWorkIds.length) plans.push({ query, sessionIds: missingWorkIds, evidence: false });
+        if (missingWorkIds.length) plans.push({ query, sessionIds: missingWorkIds, evidence: false, queryKey: key });
     }
-    const idsByQuery = new Map(evidenceQueries.map(query => [getUsageQueryKey(query), [] as string[]]));
+    const idSetsByQuery = new Map(evidenceQueries.map(query => [queryKeyOf(query), new Set<string>()]));
+    const idsByQuery = new Map<string, string[]>();
     let parts: UsageSessionEvidenceResponse['results'] = [];
     type Detail = {
         readonly session: OpenedUsageSession;
@@ -105,7 +121,7 @@ export async function readCliUsageDetail(input: Readonly<{
         try {
             input.signal?.throwIfAborted();
             const body = UsageSessionEvidenceRequestSchema.parse({ nowMs: input.nowMs,
-                requests: plans.map(({ evidence: _evidence, ...request }) => request) });
+                requests: plans.map(({ evidence: _evidence, queryKey: _queryKey, ...request }) => request) });
             const headers = input.resolveHeaders({ method: 'POST', path: USAGE_SESSION_EVIDENCE_PATH, body });
             if (!headers) throw createExternalActionHeaderRefusalError();
             const response = await axios.post<Readable>(`${input.serverHttpBaseUrl}${USAGE_SESSION_EVIDENCE_PATH}`, body, {
@@ -163,10 +179,15 @@ export async function readCliUsageDetail(input: Readonly<{
                 }
                 for (const id of request.sessionIds) expected.add(id);
                 if (plan.evidence) {
-                    const key = getUsageQueryKey(plan.query);
-                    idsByQuery.set(key, [...new Set([...(idsByQuery.get(key) ?? []), ...request.sessionIds])]);
+                    let targetSet = idSetsByQuery.get(plan.queryKey);
+                    if (!targetSet) {
+                        targetSet = new Set();
+                        idSetsByQuery.set(plan.queryKey, targetSet);
+                    }
+                    for (const id of request.sessionIds) targetSet.add(id);
                 }
             });
+            for (const [key, idSet] of idSetsByQuery) idsByQuery.set(key, [...idSet]);
             for (const part of value.results) {
                 if (!expected.delete(part.sessionId) || !part.detail
                     || part.detail.status === 200 && part.detail.body.session.id !== part.sessionId
@@ -190,7 +211,7 @@ export async function readCliUsageDetail(input: Readonly<{
     }
     const intervalSessionIds = new Set([...idsByQuery.values()].flat());
     const transcriptSessionIds = new Set(evidenceQueries.filter(query => query.includeTranscriptEvidence)
-        .flatMap(query => idsByQuery.get(getUsageQueryKey(query)) ?? []));
+        .flatMap(query => idsByQuery.get(queryKeyOf(query)) ?? []));
     for (const part of parts) {
         const sessionId = part.sessionId;
         const includeTurns = intervalSessionIds.has(sessionId);
@@ -314,7 +335,7 @@ export async function readCliUsageDetail(input: Readonly<{
     const remedySessionIds = new Set<string>();
     const openedByQuery = new Map<string, readonly Detail[]>();
     for (const query of input.queries) {
-        const key = getUsageQueryKey(query);
+        const key = queryKeyOf(query);
         const candidates = query.includeSessionEvidence ? idsByQuery.get(key) ?? [] : [...sessions.keys()];
         const ids = selectUsageQueryWorkEvidenceSessionIds({ query, normalizeAgentRoutingId: normalizeBundledAgentRoutingId,
             selectedSessionIds: candidates,
@@ -353,7 +374,7 @@ export async function readCliUsageDetail(input: Readonly<{
     input.signal?.throwIfAborted();
     const howYouWorkProgress = new Map<string, { pending: boolean; sources: readonly UsageQuerySourceState[] }>();
     const howYouWork = evidenceQueries.map(query => {
-        const key = getUsageQueryKey(query);
+        const key = queryKeyOf(query);
         const ids = idsByQuery.get(key) ?? [];
         const contributions = accounting.get(key);
         const sessionMembership = membership.get(key);

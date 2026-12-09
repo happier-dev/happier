@@ -410,13 +410,31 @@ function finishAmounts(amounts: Iterable<AmountAccumulator>, basis: UsageWorkAmo
   }
 }
 
+function usageWorkProviderKey(providerId: string, machineId: string | null): string {
+  return machineId === null ? `${providerId.length}:${providerId}|n` : `${providerId.length}:${providerId}|s${machineId}`;
+}
+
+function usageWorkBranchEvidenceKey(commitSha: string, checkpointCommitSha: string, repositoryKey: string): string {
+  return `${commitSha.length}:${commitSha}|${checkpointCommitSha.length}:${checkpointCommitSha}|${repositoryKey}`;
+}
+
+function usageWorkMoneyBasisKey(moneyBasis: UsageWorkMoneyBasis | null): string {
+  return moneyBasis === null ? 'null' : `${moneyBasis.kind.length}:${moneyBasis.kind}|${moneyBasis.currency}`;
+}
+
+function usageWorkMomentKey(moment: Readonly<{ kind: 'checkpoint' | 'commit'; sha: string; atMs: number }>): string {
+  return `${moment.kind}|${moment.sha.length}:${moment.sha}|${moment.atMs}`;
+}
+
 type Marks = { agents: Set<string>; providers: Map<string, UsageWorkProvider> };
 const newMarks = (): Marks => ({ agents: new Set(), providers: new Map() });
 function witness(marks: Marks, contribution: UsageWorkAllocation['contribution']): void {
   if (contribution.agentId) marks.agents.add(contribution.agentId);
   if (contribution.providerId) {
-    const provider = { providerId: contribution.providerId, machineId: contribution.machineId };
-    marks.providers.set(JSON.stringify(provider), provider);
+    const key = usageWorkProviderKey(contribution.providerId, contribution.machineId);
+    if (!marks.providers.has(key)) {
+      marks.providers.set(key, { providerId: contribution.providerId, machineId: contribution.machineId });
+    }
   }
 }
 const identities = (marks: Marks): UsageWorkIdentities => ({
@@ -440,10 +458,13 @@ export function partitionUsageWorkMoneyRows<Row extends MoneyDisplay>(rows: read
   const groups = new Map<string, { key: string; moneyBasis: UsageWorkMoneyBasis | null; rows: Row[] }>();
   for (const row of rows) {
     const moneyBasis = metric === 'cost' ? row.moneyBasis : null;
-    const key = JSON.stringify(moneyBasis);
-    const group = groups.get(key) ?? { key, moneyBasis, rows: [] };
+    const key = usageWorkMoneyBasisKey(moneyBasis);
+    let group = groups.get(key);
+    if (!group) {
+      group = { key, moneyBasis, rows: [] };
+      groups.set(key, group);
+    }
     group.rows.push(row);
-    groups.set(key, group);
   }
   return [...groups.values()];
 }
@@ -490,10 +511,10 @@ function groupBranches(allocations: UsageWorkProjection['branchAllocations'], ba
         if (!branchEvidenceKeys) {
           branchEvidenceKeys = new Set();
           for (const branchWitness of allocation.evidence) {
-            branchEvidenceKeys.add(JSON.stringify([branchWitness.commitSha, branchWitness.checkpointCommitSha, branchWitness.repositoryKey]));
+            branchEvidenceKeys.add(usageWorkBranchEvidenceKey(branchWitness.commitSha, branchWitness.checkpointCommitSha, branchWitness.repositoryKey));
           }
         }
-        if (branchEvidenceKeys.has(JSON.stringify([witness.commitSha, witness.checkpointCommitSha, witness.branchRepositoryKey]))) {
+        if (branchEvidenceKeys.has(usageWorkBranchEvidenceKey(witness.commitSha, witness.checkpointCommitSha, witness.branchRepositoryKey))) {
           row.linkedPullRequests.set(JSON.stringify(witness.pullRequest), witness.pullRequest);
         }
       }
@@ -614,8 +635,9 @@ export function summarizeUsageWork(
     if (contribution.sessionId) project.sessions.add(contribution.sessionId);
     if (contribution.machineId) project.machines.add(contribution.machineId);
     if (contribution.agentId) project.agents.add(contribution.agentId);
+    const providerKey = contribution.providerId ? usageWorkProviderKey(contribution.providerId, contribution.machineId) : null;
     const provider = contribution.providerId ? { providerId: contribution.providerId, machineId: contribution.machineId } : null;
-    if (provider) project.providers.set(JSON.stringify(provider), provider);
+    if (provider && providerKey && !project.providers.has(providerKey)) project.providers.set(providerKey, provider);
     projectRows.set(projectKey, project);
     if (contribution.sessionId) {
       const session = sessionRows.get(contribution.sessionId) ?? {
@@ -631,7 +653,7 @@ export function summarizeUsageWork(
       accumulate(session.amount, row, basis, hasReportedTotalScope, admittedSelection);
       recordSessionIdentity(session, contribution);
       if (contribution.agentId) session.agents.add(contribution.agentId);
-      if (provider) session.providers.set(JSON.stringify(provider), provider);
+      if (provider && providerKey && !session.providers.has(providerKey)) session.providers.set(providerKey, provider);
       session.witnessed ||= row.evidence.length > 0;
       if (row.outcome) session.outcomes.set(row.outcome.key, row.outcome);
       if (row.reason !== 'allocated') session.reasons.add(row.reason);
@@ -827,7 +849,7 @@ function groupUsageWorkTurns(
       checkpoints: unique(parts.flatMap(part => part.checkpoints)),
       commits: unique(parts.flatMap(part => part.commits)),
       branches: unique(parts.flatMap(part => part.branches)),
-      moments: [...new Map(parts.flatMap(part => part.moments).map(moment => [JSON.stringify(moment), moment])).values()],
+      moments: [...new Map(parts.flatMap(part => part.moments).map(moment => [usageWorkMomentKey(moment), moment])).values()],
       retainedChanges: [...new Map(parts.flatMap(part => part.retainedChanges).map(change => [JSON.stringify(change), change])).values()],
     }];
   });
@@ -839,12 +861,21 @@ export function summarizeUsageWorkSession(
   basis: UsageWorkAmount,
   sessionId: string,
 ): UsageWorkSessionAutopsy {
-  const work = readUsageWorkAllocations(graph, contributions);
-  const branchByContribution = new Map(work.branchAllocations.map((row) => [row.contribution.id, row]));
+  const sessionAllocations: UsageWorkAllocation[] = [];
+  const allocations = new Map<string, UsageWorkAllocation>();
+  const branchByContribution = new Map<string, UsageWorkBranchAllocation>();
+  for (let index = 0; index < graph.allocations.length; index++) {
+    const contribution = contributions[index]!;
+    if (contribution.sessionId !== sessionId) continue;
+    const row: UsageWorkAllocation = { ...graph.allocations[index]!, contribution };
+    sessionAllocations.push(row);
+    allocations.set(contribution.id, row);
+    const branchRow = graph.branchAllocations[index];
+    if (branchRow) branchByContribution.set(contribution.id, { ...branchRow, contribution });
+  }
   const marks = newMarks();
   const outcomes = new Map<string, UsageWorkOutcome>();
-  const contributionRows = work.allocations
-    .filter((row) => row.contribution.sessionId === sessionId)
+  const contributionRows = sessionAllocations
     .map((row): UsageWorkTurnRow => {
       const branch = branchByContribution.get(row.contribution.id);
       const evidence = [...row.evidence, ...(branch?.evidence ?? [])];
@@ -871,12 +902,11 @@ export function summarizeUsageWorkSession(
           ...(item.checkpointCommittedAtMs === undefined ? [] : [{ kind: 'checkpoint' as const,
             sha: item.checkpointCommitSha, atMs: item.checkpointCommittedAtMs }]),
           ...(item.committedAtMs === undefined ? [] : [{ kind: 'commit' as const, sha: item.commitSha, atMs: item.committedAtMs }]),
-        ]).map(moment => [JSON.stringify(moment), moment])).values()],
+        ]).map(moment => [usageWorkMomentKey(moment), moment])).values()],
         retainedChanges: retainedChanges(evidence),
       };
     })
     .sort((left, right) => left.observedAtMs - right.observedAtMs || left.contributionId.localeCompare(right.contributionId));
-  const allocations = new Map(work.allocations.map(row => [row.contribution.id, row]));
   let hasReportedTotalScope = false;
   let costAccumulator = createUsageCostPartitionAccumulator(createEmptyUsageCost(), basis.costBasis, createEmptyUsageCost);
   const cumulativeRows: UsageWorkAllocation['contribution'][] = [];
