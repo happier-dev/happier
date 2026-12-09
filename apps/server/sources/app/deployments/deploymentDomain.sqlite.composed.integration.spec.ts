@@ -1093,4 +1093,52 @@ describe('public Domain storage and native custody', () => {
             expect((await db.deploymentDomain.findUniqueOrThrow({ where: { id: input.domainId } })).deletedAt).toBeNull();
         });
     });
+
+    it('publishes runtime activeDeploymentId on domain mutations so preview receipt status wakes once domain activates', async () => {
+        const f = await fixture();
+        const activeDeployment = await db.deployment.create({ data: {
+            environmentId: f.environment.id, targetLinkId: f.target.id, state: 'succeeded', operation: 'deploy',
+            requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(), requestedByAccountId: f.owner.id,
+            ...await f.content('deployment-receipt.v1'),
+        } });
+        await db.deploymentTargetLink.update({ where: { id: f.target.id }, data: { state: 'deployed', activeDeploymentId: activeDeployment.id } });
+        const domainId = crypto.randomUUID();
+        const url = `/v1/deployments/environments/${f.environment.id}`;
+        const headers = { 'x-test-user-id': f.owner.id };
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const added = DeploymentDomainMutationResultV1Schema.parse((await app.inject({ method: 'POST', url: `${url}/domains`, headers,
+                payload: { serverId, domainId, environmentId: f.environment.id, expectedRevision: 1, targetLinkId: f.target.id,
+                    expectedTargetLinkRevision: 1, requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(),
+                    requestId: crypto.randomUUID(), placements: [{
+                        machineId: f.machine.id, installationId: f.machine.installationId!,
+                        nativeServer: 'public', listener: 'public', dockerEngineId: 'domain-engine',
+                    }], ...await f.content('deployment-domain.v1') } })).json());
+            expect(added.ok).toBe(true);
+            const afterCreate = await db.accountChange.findFirst({
+                where: { accountId: f.owner.id, kind: 'account', entityId: { startsWith: `deployment-receipt:${f.environment.id}:` } },
+                orderBy: { cursor: 'desc' },
+            });
+            expect(afterCreate?.hint).toMatchObject({ deployment: { environmentId: f.environment.id, deploymentId: activeDeployment.id } });
+
+            const observation: DeploymentDomainObservationBodyV1 = {
+                capture: added.domain.placements[0]!, state: 'active', publicHttpsVerified: true,
+            };
+            const transitioned = DeploymentDomainMutationResultV1Schema.parse((await app.inject({
+                method: 'POST', url: `${url}/domains/${domainId}/transitions`, headers,
+                payload: { serverId, environmentId: f.environment.id, domainId, expectedDomainRevision: 1, observations: [{
+                    ...observation, proof: signMachineInstallationProof({
+                        payload: deploymentDomainObservationProofPayloadV1({ expectedDomainRevision: 1, observation }),
+                        privateKey: f.key.secretKey,
+                    }),
+                }] },
+            })).json());
+            expect(transitioned).toMatchObject({ ok: true, domain: { state: 'active' } });
+            const afterTransition = await db.accountChange.findFirst({
+                where: { accountId: f.owner.id, kind: 'account', entityId: { startsWith: `deployment-receipt:${f.environment.id}:` } },
+                orderBy: { cursor: 'desc' },
+            });
+            expect(afterTransition?.hint).toMatchObject({ deployment: { environmentId: f.environment.id, deploymentId: activeDeployment.id } });
+            expect(afterTransition?.cursor).toBeGreaterThan(afterCreate!.cursor);
+        });
+    });
 });

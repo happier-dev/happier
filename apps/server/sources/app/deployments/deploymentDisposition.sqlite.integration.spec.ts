@@ -127,7 +127,7 @@ it.each(['unlink', 'delete'] as const)('allows record-only %s after the owner re
         .toMatchObject({ state: 'detached', detachedAt: expect.any(Date) });
 });
 
-it('refuses explicit detach when the revoked Machine belongs to another Account', async () => {
+it.each(['unlink', 'delete'] as const)('allows explicit detach (%s) when a shared Machine owned by another Account is revoked', async action => {
     const f = await fixture();
     await db.machine.update({ where: { id: f.machine.id }, data: { accountId: f.foreign.id } });
     await db.userRelationship.create({ data: { fromUserId: f.foreign.id, toUserId: f.owner.id, status: 'friend' } });
@@ -135,12 +135,38 @@ it('refuses explicit detach when the revoked Machine belongs to another Account'
         accessLevel: 'admin', createdByAccountId: f.foreign.id } });
     const active = await f.receipt('succeeded');
     await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { state: 'deployed', activeDeploymentId: active.id } });
-    expect(await inTx(tx => unlinkDeploymentTargetInTx(tx, f.owner.id, f.input)))
-        .toMatchObject({ error: 'deployment_teardown_required' });
+    const dispose = (actorAccountId: string, detachKeepRunning: boolean) => inTx(tx => action === 'unlink'
+        ? unlinkDeploymentTargetInTx(tx, actorAccountId, { ...f.input, detachKeepRunning })
+        : deleteDeploymentEnvironmentInTx(tx, actorAccountId, { ...f.base, detachKeepRunning }));
+    expect(await dispose(f.owner.id, false)).toMatchObject({ error: 'deployment_teardown_required' });
     await db.machine.update({ where: { id: f.machine.id }, data: { revokedAt: new Date(), active: false } });
-    expect(await inTx(tx => unlinkDeploymentTargetInTx(tx, f.owner.id, { ...f.input, detachKeepRunning: true })))
-        .toMatchObject({ error: 'deployment_access_denied' });
-    expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: f.link.id } })).toMatchObject({ detachedAt: null });
+    expect(await dispose(f.reader.id, true)).toMatchObject({ error: 'deployment_access_denied' });
+    expect(await dispose(f.owner.id, false)).toMatchObject({ error: 'deployment_access_denied' });
+    expect(await dispose(f.owner.id, true)).toMatchObject({ ok: true, detached: true });
+    expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: f.link.id } }))
+        .toMatchObject({ state: 'detached', detachedAt: expect.any(Date) });
+});
+
+it.each(['unlink', 'delete'] as const)('allows explicit detach (%s) on a Team-owned Source when a bound Machine is revoked while still admitting non-revoked Machines', async action => {
+    const f = await fixture(true);
+    const nonRevokedKeys = nacl.sign.keyPair();
+    const nonRevokedMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: f.foreign.id,
+        ...publishedMachine, installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(nonRevokedKeys.publicKey) } });
+    await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: f.team!.id, accessLevel: 'view', createdByAccountId: f.foreign.id }),
+        accessLevel: 'view', machineId: nonRevokedMachine.id } });
+    await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { buildMachineId: nonRevokedMachine.id } });
+    await db.machine.update({ where: { id: f.machine.id }, data: { revokedAt: new Date(), active: false } });
+    const dispose = (actorAccountId: string, detachKeepRunning: boolean) => inTx(tx => action === 'unlink'
+        ? unlinkDeploymentTargetInTx(tx, actorAccountId, { ...f.input, detachKeepRunning })
+        : deleteDeploymentEnvironmentInTx(tx, actorAccountId, { ...f.base, detachKeepRunning }));
+    // Non-revoked build Machine without manage access still fails normal admission.
+    expect(await dispose(f.owner.id, true)).toMatchObject({ error: 'deployment_access_denied' });
+    // Granting manage access on the non-revoked build Machine allows detach despite the revoked runtime/controller Machine.
+    await db.machineGrant.updateMany({ where: { machineId: nonRevokedMachine.id, teamId: f.team!.id }, data: { accessLevel: 'admin' } });
+    expect(await dispose(f.owner.id, false)).toMatchObject({ error: 'machine_unavailable' });
+    expect(await dispose(f.owner.id, true)).toMatchObject({ ok: true, detached: true });
+    expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: f.link.id } }))
+        .toMatchObject({ state: 'detached', detachedAt: expect.any(Date) });
 });
 
 it.each(['queued', 'running'])('refuses %s dependent receipt even for explicit detach', async state => {

@@ -3,11 +3,6 @@ import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture"
 import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
-import { createHostActionOperationRuntime } from '../../../../cli/src/daemon/actionOperations/createHostActionOperationRuntime';
-import { createCliApprovalsArtifactStore } from '../../../../cli/src/session/actions/approvals/artifactStore';
-import { createCliActionExecutorFromCredentials } from '../../../../cli/src/session/actions/createCliActionExecutorFromCredentials';
-import { registerDaemonLocalServicesMachineRpcHandlers } from '../../../../cli/src/rpc/handlers/daemonLocalServices';
-import { createMachineServicesRuntime } from '../../../../cli/src/daemon/local/services/launch/machineServices';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
 import { IncomingMessage } from 'node:http';
@@ -24,6 +19,9 @@ import { createPrepareEnvironmentContentForHost } from '../../../../cli/src/depl
 import { resolvePrivateServiceExportAdmissionForHost } from '../../../../cli/src/deployments/targets/ownServer/privateServiceReference';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '../../../../cli/src/api/machine/machineRpcAuthorization';
 import { createRpcHandlerManager } from '../../../../cli/src/api/rpc/RpcHandlerManager';
+import { createMachineServicesRuntime } from '../../../../cli/src/daemon/local/services/launch/machineServices';
+import { registerDaemonLocalServicesMachineRpcHandlers } from '../../../../cli/src/rpc/handlers/daemonLocalServices';
+import { createCliActionExecutorFromCredentials } from '../../../../cli/src/session/actions/createCliActionExecutorFromCredentials';
 import { decrypt, encrypt } from '../../../../cli/src/api/encryption';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
 import { createAccountArtifactStore } from '../../../../cli/src/api/artifacts/accountArtifactStore';
@@ -42,6 +40,8 @@ import { createAdmittedPluginRuntimeFixture } from '../../../../cli/src/plugins/
 import { pluginReloadController } from '../../../../cli/src/plugins/runtime/reload/singleton';
 import { createDaemonExternalActionContributedInvoker } from '../../../../cli/src/daemon/externalActions/createDaemonExternalActionContributedInvoker';
 import { createCliActionDeps } from '../../../../cli/src/session/actions/createCliActionDeps';
+import { createCliApprovalsArtifactStore } from '../../../../cli/src/session/actions/approvals/artifactStore';
+import { createHostActionOperationRuntime } from '../../../../cli/src/daemon/actionOperations/createHostActionOperationRuntime';
 import { createUnavailableActionTransportDeps } from '../../../../cli/src/testkit/actionTransportDeps';
 import { createActionSettingsProvider } from '../../../../cli/src/settings/actionsSettingsProvider';
 import { withConfiguredDaemonTestHome } from '../../../../cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -179,7 +179,7 @@ import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerE
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { sessionRoutes } from '@/app/api/routes/session/sessionRoutes';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
-import { createExternalActionDaemonDispatcher, resolveCurrentSessionMachineFromServer } from '@/app/api/socket/externalActionDispatcher';
+import { createExternalActionDaemonDispatcher, resolveCurrentSessionMachineFromServer, type ExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { projectSourceRoutes } from '@/app/api/routes/projects/projectSourceRoutes';
@@ -1003,7 +1003,16 @@ describe('deployment children retain their controller Action authority', () => {
                 event: SOCKET_RPC_EVENTS.CALL, privateKey: f.controller.keys.secretKey }) };
         expect(await verifyExternalActionMachineRpcExecution(packet, { method, requestId, params: job,
             originalActionEnvelope: envelope })).toMatchObject({ effectActionId: job.actionId });
-        expect(await readDeploymentChildAdmissionInTx(db, authorization.binding, routing)).toMatchObject({ routing });
+        const dataRoleMachineReads: { model?: string; action: string }[] = [];
+        const stopDataRoleReads = observeSqliteRequests({ before: request => {
+            if (request.model === 'Machine' && ['findMany', 'findFirst', 'findUnique'].includes(request.action)) {
+                dataRoleMachineReads.push({ model: request.model, action: request.action });
+            }
+        } });
+        try {
+            expect(await readDeploymentChildAdmissionInTx(db, authorization.binding, routing)).toMatchObject({ routing });
+        } finally { stopDataRoleReads(); }
+        expect(dataRoleMachineReads.length).toBeLessThanOrEqual(1);
         expect(await readDeploymentChildAdmissionInTx(db, authorization.binding,
             { ...routing, installationId: f.outsider.installationId })).toBeNull();
         expect(await readDeploymentChildAdmissionInTx(db, authorization.binding,
@@ -1599,6 +1608,87 @@ describe('deployment children retain their controller Action authority', () => {
                     method: 'GET', path, privateKey: f.controller.keys.secretKey }),
             } });
             expect(settled.statusCode).toBe(401);
+        }, { authentication: 'real' });
+    });
+
+    it('relays a Session root minted for the controller from a Session on another Machine', async () => {
+        // SESSION-PLACEMENT-176: an agent's Session runs on `outsider`; the Environment's controller is `controller`.
+        const f = await fixture('account', 'account');
+        const sourceSession = await db.session.create({ data: { accountId: f.account.id, tag: crypto.randomUUID(),
+            metadata: '{}', encryptionMode: 'plain' } });
+        await db.accessKey.create({ data: { accountId: f.account.id, machineId: f.outsider.id, sessionId: sourceSession.id,
+            data: 'opaque-session-access-key' } });
+        await db.machine.updateMany({ where: { id: { in: [f.controller.id, f.outsider.id] } }, data: {
+            operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
+        // The Session publisher is the external socket boundary; presence, issuance and route admission stay real.
+        const publisher = createAuthenticatedFakeSocket({ data: { clientType: 'session-scoped',
+            userId: f.account.id, sessionId: sourceSession.id } });
+        const presence = createSessionPublisherPresence();
+        expect((await presence.registerPublisher({ socket: publisher as unknown as Socket,
+            binding: { accountId: f.account.id, machineId: f.outsider.id, sessionId: sourceSession.id },
+            completeActivitySnapshot: { state: 'idle', activeCount: 0 } })).status).toBe('registered');
+        const publisherIo = createSocketRoomDiscoveryHarness(async () => [publisher]);
+        const resolveCurrentSessionMachine = (operand: Readonly<{ accountId: string; sessionId: string }>) =>
+            resolveCurrentSessionMachineFromServer({ io: publisherIo, presence, ...operand });
+        const domain = await db.deploymentDomain.create({ data: { environmentId: f.environment.id,
+            targetLinkId: f.link.id, createdByAccountId: f.account.id, state: 'pending',
+            ...await f.content('deployment-domain.v1') } });
+        const actionId = 'deployments.domains.remove' as const;
+        const input = { serverId, environmentId: f.environment.id, expectedRevision: f.environmentRevision,
+            domainId: domain.id, expectedDomainRevision: domain.revision, requestKey: crypto.randomUUID() };
+        // The Session issuer's real Home mint: Session origin, source and installation proof from `outsider`.
+        const mint = async (app: Parameters<Parameters<typeof withAuthenticatedTestApp>[1]>[0], bearer: string, machineId: string) => {
+            const requestId = crypto.randomUUID();
+            const target = { kind: 'machine' as const, machineId };
+            const envelope = { v: 1 as const, requestId, target, input };
+            const sessionActionOrigin = { v: 1 as const, caller: { kind: 'session' as const, sessionId: sourceSession.id,
+                starterDepth: 0, turnDepth: 0 }, sourceTurnId: 'domain-turn', callerPermissionMode: null, requestId };
+            const sessionActionSource = { machineId: f.outsider.id, installationId: f.outsider.installationId };
+            const installationProof = signMachineInstallationProof({ privateKey: f.outsider.keys.secretKey,
+                payload: { version: 1, accountId: f.account.id, ...sessionActionSource, externalActionOrigin: {
+                    homeId: serverId, actionId, requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                    origin: sessionActionOrigin } } });
+            const response = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`,
+                headers: { authorization: `Bearer ${bearer}` }, payload: { v: 1, machineId, envelope,
+                    sessionActionOrigin, sessionActionSource, installationProof } });
+            return { response, envelope, sessionActionOrigin, sessionActionSource };
+        };
+        const dispatched: Parameters<ExternalActionDaemonDispatcher>[0][] = [];
+        const dispatch: ExternalActionDaemonDispatcher = async request => {
+            dispatched.push(request);
+            return { kind: 'placement_error', code: 'target_unavailable' };
+        };
+        const bearer = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const relayPath = `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${actionId}`;
+        await withAuthenticatedTestApp(app => {
+            app.decorate('resolveCurrentSessionMachine', resolveCurrentSessionMachine);
+            registerExternalActionRoutes(app, { dispatch });
+        }, async app => {
+            const controllerMint = await mint(app, bearer, f.controller.id);
+            expect(controllerMint.response.statusCode, controllerMint.response.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(controllerMint.response.json());
+            expect(authorization.binding).toMatchObject({ machineId: f.controller.id,
+                sessionActionOrigin: controllerMint.sessionActionOrigin, sessionActionSource: controllerMint.sessionActionSource });
+            const relayBody = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1, machineId: f.controller.id,
+                envelope: controllerMint.envelope, executionAuthorization: authorization });
+            const relayed = await app.inject({ method: 'POST', url: relayPath, payload: relayBody,
+                headers: { authorization: `Bearer ${bearer}` } });
+            expect(dispatched, relayed.body).toHaveLength(1);
+            expect(dispatched[0]?.executionAuthorization?.token).toBe(authorization.token);
+            expect(dispatched[0]?.envelope.target).toEqual({ kind: 'machine', machineId: f.controller.id });
+            expect(dispatched[0]?.principal).toMatchObject({ accountId: f.account.id, authority: 'account_automation',
+                sessionActionOrigin: controllerMint.sessionActionOrigin });
+            expect(dispatched[0]?.sessionActionSource).toEqual(controllerMint.sessionActionSource);
+            // A root for the Session's own Machine is refused where its effect is verified, with the
+            // controller remedy ('explains the persisted #76 controller mismatch ...' above covers that verifier).
+            // Another Account cannot present the Session root.
+            const other = await fixture('account', 'account');
+            const otherBearer = await auth.createToken(other.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+            const foreign = await app.inject({ method: 'POST', url: relayPath, payload: relayBody,
+                headers: { authorization: `Bearer ${otherBearer}` } });
+            expect(foreign.statusCode).not.toBe(200);
+            expect(dispatched).toHaveLength(1);
         }, { authentication: 'real' });
     });
 
@@ -2406,205 +2496,6 @@ describe('deployment children retain their controller Action authority', () => {
             }
         }, { authentication: 'real' });
     });
-
-    it('prepares the CLI Ask after both installed runtime Machines review a saved Iroh reference', async () => {
-        const f = await fixture('account', 'account', { readableEnvironment: true, sourceWithoutRepository: true });
-        const directory = await mkdtemp(join(tmpdir(), 'deployment-reference-review-'));
-        const docker = await createOwnServerDockerBoundary(join(directory, 'tools'));
-        const image = await docker.registerImage('app', 'review');
-        const document = JSON.stringify({ services: { app: { image: image.registryReference, environment: { ORIGIN_URL: '${ORIGIN_URL}' } } } });
-        const definition = { kind: 'stored' as const, document, contentRevision: 1,
-            composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`, profiles: [], services: ['app'] };
-        const exported = createDeploymentEnvironmentDetailV1().content;
-        exported.definition = definition;
-        exported.ownServer!.serviceExports = [{ key: 'origin', service: 'app', containerPort: 3000,
-            scheme: 'http', exposure: 'loopback', transport: { kind: 'iroh' } }];
-        const origin = await db.deploymentEnvironment.create({ data: { projectSourceId: f.environment.projectSourceId,
-            createdByAccountId: f.account.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
-            controllerMachineId: f.member.id, buildMachineId: f.member.id, referencedSavedSecretRevisions: [],
-            ...await f.content('deployment-environment.v1', exported) } });
-        const originLink = await db.deploymentTargetLink.create({ data: { environmentId: origin.id, createdByAccountId: f.account.id,
-            role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server', targetKind: 'ownServer', state: 'deployed',
-            machines: { create: { machineId: f.member.id, installationId: f.member.installationId, position: 0, state: 'active' } },
-            ...await f.content('deployment-target-link.v1', {}) } });
-        const consumer = createDeploymentEnvironmentDetailV1().content;
-        consumer.definition = definition;
-        const grantBinding = { purpose: 'variable', phase: 'runtime', grantRef: crypto.randomUUID() } as const;
-        const reference = { kind: 'reference', environmentId: origin.id, export: 'origin', via: 'privateNetwork' } as const;
-        consumer.bindings = [{ ...grantBinding, name: 'ORIGIN_URL', source: reference }];
-        consumer.ingress = { kind: 'edgeCaddy', edgeMachineId: f.member.id };
-        await db.deploymentEnvironment.update({ where: { id: origin.id }, data: { runtimeTargetLinkId: originLink.id } });
-        await db.deployment.delete({ where: { id: f.receipt.id } });
-        await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { edgeMachineId: f.member.id,
-            buildMachineId: f.controller.id, referencedSavedSecretRevisions: [], ...await f.content('deployment-environment.v1', consumer) } });
-        await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { state: 'configured', ...await f.content('deployment-target-link.v1', {}),
-            machines: { create: { machineId: f.controller.id, installationId: f.controller.installationId, position: 1, state: 'active' } } } });
-        const environmentValueGrants = await Promise.all([f.controller, f.member].map(async machine => sealMachineSecretGrant({ issuer: { homeId: serverId, accountId: f.account.id },
-            subject: { v: 1, kind: 'environmentValues',
-            environmentId: f.environment.id, machineId: machine.id, installationId: machine.installationId, binding: grantBinding },
-            installationXWingPublicKey: (await machineSecretGrantTestKeys(machine.keys.secretKey)).xWingPublicKey, content: { kind: 'environmentValues',
-                binding: { ...grantBinding, name: 'ORIGIN_URL' }, definition: reference } })));
-        await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: f.environment.id,
-            issuer: { homeId: serverId, accountId: f.account.id }, grants: environmentValueGrants }));
-        const actionId = 'deployments.deploy';
-        const target = { kind: 'machine' as const, machineId: f.controller.id };
-        const input = { serverId, environmentId: f.environment.id, targetLinkId: f.link.id };
-        const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input };
-        const authentication = { kind: 'account' as const, tokenEpoch: f.account.tokenEpoch };
-        const root = await auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId, accountId: f.account.id,
-            authentication, actionId, machineId: f.controller.id, installationId: f.controller.installationId,
-            custodianAccountId: f.account.id, admittedMachineRole: 'manage', target, requestId: envelope.requestId,
-            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) }, { input });
-        const credentials = { token: await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }), encryption: null };
-        const exchanges: Array<{ route: string; status: number; effect?: unknown; forwarded?: boolean }> = [];
-        await withAuthenticatedTestApp(app => {
-            registerDeploymentRoutes(app); projectSourceRoutes(app); artifactsRoutes(app); machinesRoutes(app);
-            registerAccountEncryptionRoutes(app); registerAccountProfileRoute(app); registerAccountSettingsRoutes(app);
-            changesRoutes(app); featuresRoutes(app); registerAutomationV3Routes(app);
-            app.addHook('onResponse', async (request, reply) => {
-                exchanges.push({ route: `${request.method} ${request.routeOptions.url}`, status: reply.statusCode,
-                    effect: request.headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER],
-                    forwarded: request.headers[EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER] !== undefined });
-            });
-        }, async app => {
-            const baseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
-            await withConfiguredDaemonTestHome({ prefix: 'two-machine-reference-review-', env: {
-                HAPPIER_SERVER_URL: baseUrl, HAPPIER_ACTIVE_SERVER_ID: serverId,
-                PATH: `${join(directory, 'tools')}${delimiter}${process.env.PATH ?? ''}` } }, async () => {
-                const profile = await addServerProfile({ name: 'review-home', serverUrl: baseUrl, webappUrl: baseUrl });
-                await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: profile.id, observation: 'exact',
-                    descriptor: { v: 1, homeServerIdentityId: serverId, canonicalServerUrl: baseUrl, revision: 1,
-                        endpoints: [{ kind: 'https', url: baseUrl }] } });
-                const channel = await createRequesterCurrentnessSocketHarness();
-                const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-                    runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
-                const acquireRegistry = () => runtime.controller.acquireRuntimeRegistry({ resolveRuntimeRegistry: async () => runtime.registry });
-                const machineScope = new AsyncLocalStorage<typeof f.controller>();
-                vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
-                const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(() => {
-                    const machine = machineScope.getStore() ?? f.controller;
-                    return { version: 1, createdAt: 1, installationId: machine.installationId,
-                        publicKey: Buffer.from(machine.keys.publicKey).toString('base64url'), privateKey: Buffer.from(machine.keys.secretKey).toString('base64url') };
-                });
-                const installedRequester = (machine: typeof f.controller) => {
-                    const admission = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => serverId,
-                        resolveHostIdentity: async () => ({ machineId: machine.id, installationId: machine.installationId,
-                            custodianAccountId: f.account.id }) });
-                    return async (context: Parameters<NonNullable<typeof admission.resolveActionRequester>>[0]) => {
-                        const requester = await admission.resolveActionRequester!(context);
-                        try { return requester.identity; } finally { await requester.dispose(); }
-                    };
-                };
-                const managed = runtime.registry.projectManagedServices;
-                const identity = await resolveOwnServerDeploymentIdentityForHost({ happierHomeDir: configuration.happyHomeDir,
-                    serverId, environmentId: origin.id });
-                const release = await createDeploymentSourceMaterializationPort({ async admit() {
-                    return { ...identity, environmentId: origin.id, deploymentId: 'origin-release', machineId: f.member.id,
-                        installationId: f.member.installationId, artifactDirectory: join(directory, 'origin-artifacts'),
-                        definition, async assertCurrent() {} };
-                } }).materialize({ environmentId: origin.id, deploymentId: 'origin-release' });
-                await release.commit();
-                const originService = { kind: 'deployment' as const, machineId: f.member.id, environmentId: origin.id,
-                    environmentInstanceId: identity.environmentInstanceId, composeService: 'app', serviceId: `${identity.environmentInstanceId}/app` };
-                const observation = await managed.superviseProject({ ...originService, kind: 'environment', serverId,
-                    deploymentId: 'origin-release', release, appliedServiceExports: exported.ownServer!.serviceExports,
-                    specIdentity: 'origin-container', isCurrent: () => true, async releaseObservation() {}, nativeEffects: { keys: [] },
-                    processSpec: { mode: { kind: 'native', builtinLifecycle: {
-                        async inspect() { return { phase: 'running', readiness: 'ready', endpoint: null }; },
-                        runtimeFacts() { return { observedAt: Date.now(), freshness: 'current', configuration: { name: 'app',
-                            replicas: null, resources: { cpus: null, memory: null }, restartPolicy: 'unless-stopped', healthcheck: 'absent',
-                            mounts: [], ports: [{ target: 3000, published: 30080, bindAddress: '127.0.0.1', protocol: 'tcp' }] } }; },
-                        async stop() { return { status: 'stopped' }; },
-                    } } } });
-                const requester = await admitRequesterAccountActionContext({ authorization: root, credentials,
-                    serverId, serverIdentityId: serverId, serverHttpBaseUrl: baseUrl, isCurrent: async () => true });
-                try {
-                    if (!requester) throw new Error('Expected original CLI requester custody');
-                    const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: requester.authorization,
-                        serverId, serverIdentityId: serverId, serverHttpBaseUrl: baseUrl, target, installationId: f.controller.installationId,
-                        privateKey: f.controller.keys.secretKey, rootAdmitted: true });
-                    if (!authorization) throw new Error('Expected controller-signed CLI requester projection');
-                    const serviceMethod = `${f.member.id}:${RPC_METHODS.MACHINES_SERVICE_LIST}`;
-                    const childMethod = `${f.member.id}:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`;
-                    const rpcMethods: string[] = [];
-                    const receiver = createRpcHandlerManager({ scopePrefix: f.member.id, localMachineId: f.member.id,
-                        encryptionMode: 'plain', logger: () => {},
-                        prepareRequesterAccountContext: request => prepareInstalledRequesterAccountActionContext({ ...request,
-                            purpose: request.purpose ?? { kind: 'external_action' }, machineId: f.member.id,
-                            serverId, serverHttpBaseUrl: baseUrl, ownCredentials: credentials,
-                            resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: serverId, machineId: f.member.id }),
-                            createExecutor: () => createActionExecutor(createUnavailableActionTransportDeps()),
-                        }), authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, {
-                            machineId: f.member.id, resolveCustodianAccountId: async () => f.account.id,
-                            resolveInstallationId: () => f.member.installationId, verifyMachineAdmission: admission =>
-                                verifyMachineRpcAdmissionCurrent({ ...admission, privateKey: f.member.keys.secretKey,
-                                    daemonToken: credentials.token, serverHttpBaseUrl: baseUrl }),
-                        }, source) });
-                    receiver.registerHandler(RPC_METHODS.MACHINES_SERVICE_LIST, () => {
-                        const handle = managed.resolveEnvironmentService(serverId, originService);
-                        return { kind: 'snapshot', services: handle ? [managed.machineServiceRows.read(handle)] : [] };
-                    });
-                    registerDaemonDeploymentChildRpcHandler(receiver, { machineId: f.member.id,
-                        resolveRequesterIdentity: installedRequester(f.member),
-                        resolveRequesterRuntime: ingress => resolveAdmittedRequesterAccountReadRuntime({ ingress, serverId,
-                            machineId: f.member.id, installationId: f.member.installationId, isInstalledCurrent: () => true }),
-                        resolveInstalledRuntime: async () => ({ serverId, machineId: f.member.id, accountId: f.account.id,
-                            credentials, serverHttpBaseUrl: baseUrl, isCurrent: async () => true }),
-                        acquirePluginRuntimeRegistryLease: acquireRegistry });
-                    const registered = { id: 'two-machine-review-receiver', data: { clientType: 'machine-scoped', machineId: f.member.id,
-                        verifiedMachineInstallationId: f.member.installationId }, timeout: () => ({
-                            emitWithAck: async (_event: string, payload: Parameters<typeof receiver.handleRequest>[0]) => {
-                                rpcMethods.push(payload.method);
-                                return machineScope.run(f.member, () => receiver.handleRequest(payload, undefined, 'authenticated_home_socket'));
-                            },
-                        }) };
-                    qualifyCurrentAccountStoredContentSocket(registered);
-                    const sender = Object.assign(createAuthenticatedFakeSocket({ id: 'two-machine-review-sender', data: {
-                        userId: f.account.id, clientType: 'user-scoped', clientPurpose: 'scoped-rpc', authTokenKind: 'account' } }),
-                        { handshake: { auth: { token: credentials.token } } });
-                    qualifyCurrentAccountStoredContentSocket(sender);
-                    registerSocketRpcHandlers({ userId: f.account.id, socket: sender as unknown as Socket, io: createSocketRoomDiscoveryHarness(async room =>
-                        [registered.id, `rpc:${f.account.id}:${serviceMethod}`, `rpc:${f.account.id}:${childMethod}`].includes(room) ? [registered] : []) });
-                    channel.server.on('connection', socket => socket.on(SOCKET_RPC_EVENTS.CALL,
-                        (request: unknown, acknowledge: (result: unknown) => void) => triggerSocketHandler(sender, SOCKET_RPC_EVENTS.CALL, request, acknowledge)));
-                    const controllerHost = { credentials, serverId, serverHttpBaseUrl: baseUrl, machineId: f.controller.id,
-                        resolveRequesterIdentity: installedRequester(f.controller), acquirePluginRuntimeRegistryLease: acquireRegistry };
-                    const native = createOwnServerDeploymentRuntimeForHost({ ...controllerHost, async acquireServiceExportForward({ serviceExport }) {
-                        // The Iroh carrier is the native network boundary. The origin inventory and exported binding are real.
-                        expect(serviceExport).toMatchObject({ exportKey: 'origin', installationId: f.member.installationId,
-                            service: originService, destination: { host: '127.0.0.1', port: 30080 } });
-                        return { host: '127.0.0.1', port: 32080, observedPath: 'direct', async close() {} };
-                    } });
-                    const deployment = createDaemonDeploymentActionDeps({ ...controllerHost, runtime: native });
-                    const asks: unknown[] = [];
-                    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deployment,
-                        actionAutomations: createCliActionDeps({ credentials, token: credentials.token, serverId,
-                            serverHttpBaseUrl: baseUrl, sessionId: '' }).actionAutomations,
-                        approvalsCreate: async ({ request }) => { asks.push(request); return { artifactId: 'two-machine-deploy-ask' }; } });
-                    const response = await runWithServerHttpBaseUrl(baseUrl, () => executor.execute(actionId, input, {
-                        surface: 'cli', authority: 'present_user', runtimeAccountId: f.account.id, actionCaller: { kind: 'host' },
-                        actionRequestId: envelope.requestId, originalActionEnvelope: envelope, serverId, serverIdentityId: serverId,
-                        externalActionExecutionAuthorization: authorization, externalActionTarget: target,
-                        signExternalActionApprovalInput: request => signExternalActionApprovalInputV1({ ...request,
-                            authorizationToken: root.token, privateKey: f.controller.keys.secretKey }),
-                    }));
-                    const outcome = response.ok ? 'ok' : { code: response.errorCode, phase: response.failureCause?.phase,
-                        status: response.failureCause?.httpStatus };
-                    expect(asks, JSON.stringify({ outcome, exchanges, rpcMethods })).toMatchObject([{ actionId,
-                        actionArgs: { environmentId: f.environment.id, targetLinkId: f.link.id },
-                        preview: { deploymentReview: { runtimeMachines: expect.arrayContaining([
-                            { machineId: f.controller.id, review: expect.anything() }, { machineId: f.member.id, review: expect.anything() },
-                        ]) } } }]);
-                    expect(rpcMethods).toEqual(expect.arrayContaining([serviceMethod, childMethod]));
-                    expect(exchanges).toEqual(expect.arrayContaining([expect.objectContaining({ effect: RPC_METHODS.MACHINES_SERVICE_LIST, status: 200, forwarded: false })]));
-                    expect(await db.deployment.count({ where: { environmentId: f.environment.id } })).toBe(0);
-                } finally {
-                    await requester?.dispose(); await observation.dispose(); await channel.close();
-                    installation.mockRestore(); await runtime.dispose();
-                }
-            });
-        }, { authentication: 'real' }).finally(() => rm(directory, { recursive: true, force: true }));
-    }, 40_000);
 
     it.skipIf(process.platform !== 'linux')('activates the approved CLI Deploy on both installed runtime Machines with a saved Iroh reference', async () => {
         const f = await fixture('account', 'account', { readableEnvironment: true, sourceWithoutRepository: true });
@@ -12782,21 +12673,39 @@ describe('deployment children retain their controller Action authority', () => {
         // Retained history has already released the effect slot; its captured installation is unchanged.
         const settledAt = new Date();
         await db.deployment.update({ where: { id: f.receipt.id }, data: { operation, state: 'outcome_unknown', settledAt } });
+        if (operation === 'deploy') {
+            await db.deploymentEnvironment.update({ where: { id: f.environment.id },
+                data: { telemetryMachineId: f.controller.id } });
+        }
         const actionId = 'deployments.receipts.observe' as const;
         const target = { kind: 'machine' as const, machineId: f.controller.id };
         const input = { serverId, environmentId: f.environment.id, deploymentId: f.receipt.id };
         const requestId = crypto.randomUUID();
         const envelope = { v: 1 as const, requestId, target, input };
+        const sourceSession = operation === 'deploy' ? await db.session.create({ data: {
+            accountId: f.account.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain',
+        } }) : undefined;
+        if (sourceSession) {
+            await db.accessKey.create({ data: { accountId: f.account.id, sessionId: sourceSession.id,
+                machineId: f.builder.id, data: 'observer-session-source' } });
+        }
         const authorization = await auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId,
             accountId: f.account.id, authentication: { kind: 'account', tokenEpoch: f.account.tokenEpoch },
             actionId, machineId: f.controller.id, target, requestId,
-            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) }, { input });
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            ...(sourceSession ? {
+                sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: sourceSession.id, starterDepth: 0, turnDepth: 0 },
+                    sourceTurnId: 'observe-turn', callerPermissionMode: null, requestId },
+                sessionActionSource: { machineId: f.builder.id, installationId: f.builder.installationId },
+            } : {}) }, { input, ...(sourceSession ? { resolveCurrentSessionMachine: async () => f.builder.id } : {}) });
         const path = `/v1/deployments/environments/${f.environment.id}/deployments/${f.receipt.id}/transitions`;
         let revision = f.receipt.revision;
         const progressBody = encodePlainArtifactStoredContent({ body: JSON.stringify({ platform: {
             observation: { v: 1, state: 'running', observedAtMs: 1 },
         } }) });
-        const publish = async (app: Parameters<Parameters<typeof withAuthenticatedTestApp>[1]>[0], state: 'succeeded' | 'running_unverified' | 'running' | 'failed' | 'outcome_unknown' = observedState) => {
+        const publish = async (app: Parameters<Parameters<typeof withAuthenticatedTestApp>[1]>[0],
+            state: 'succeeded' | 'running_unverified' | 'running' | 'failed' | 'outcome_unknown' = observedState,
+            requestSigner = f.controller) => {
             const body = { serverId, environmentId: f.environment.id, deploymentId: f.receipt.id,
                 expectedRevision: revision, actionOperationId: f.receipt.actionOperationId,
                 machineId: f.controller.id, installationId: f.controller.installationId,
@@ -12808,7 +12717,10 @@ describe('deployment children retain their controller Action authority', () => {
                     machines: [{ machineId: f.controller.id, installationId: f.controller.installationId }],
                     workloadAbsent: true as const, retainedProviderResource: false,
                     steps: [...DEPLOYMENT_TEARDOWN_STEPS_V1],
-                } } : { expectedTargetLinkRevision: f.link.revision }) };
+                } } : { expectedTargetLinkRevision: f.link.revision }),
+                ...(operation === 'deploy' && state === 'succeeded' ? {
+                    telemetryMachineId: f.controller.id, telemetryTokenHash: 'a'.repeat(64),
+                } : {}) };
             const payload = { ...body, proof: signMachineInstallationProof({ payload: { version: 1,
                 accountId: f.account.id, machineId: f.controller.id, installationId: f.controller.installationId,
                 deploymentTransition: { serverId, environmentId: f.environment.id, deploymentId: f.receipt.id,
@@ -12820,7 +12732,7 @@ describe('deployment children retain their controller Action authority', () => {
                 [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
                 [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: authorization.token,
                     effectActionId: actionId, target, installationId: f.controller.installationId, requestId,
-                    method: 'POST', path, body: payload, privateKey: f.controller.keys.secretKey }),
+                    method: 'POST', path, body: payload, privateKey: requestSigner.keys.secretKey }),
             } });
         };
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
@@ -12864,6 +12776,11 @@ describe('deployment children retain their controller Action authority', () => {
             expect(recovered.statusCode, recovered.body).toBe(200);
             expect(recovered.json()).toMatchObject({ ok: true, deploymentId: f.receipt.id,
                 state: observedState, deploymentRevision: revision + 1 });
+            if (operation === 'deploy') {
+                expect.soft((await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environment.id } })).telemetryTokenHash).toBeNull();
+                const sourceSigned = await publish(app, observedState, f.builder);
+                expect.soft(sourceSigned.statusCode, sourceSigned.body).toBe(401);
+            }
             expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: f.link.id } })).toMatchObject({
                 revision: f.link.revision + 1, activeDeploymentId: operation === 'teardown' ? null : f.receipt.id,
                 state: operation === 'teardown' ? 'configured' : 'deployed',

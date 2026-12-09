@@ -21,7 +21,7 @@ import { admitDeploymentMachinesInTx, canDeployDeploymentEnvironment, canPromote
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, readCreatedDeploymentEnvironmentIdInTx } from './deploymentEnvironmentService';
 import { admitDeploymentStoredContentInTx } from './deploymentStoredContent';
-import { resolveMachineAdmissionInTx, resourceContentMatchesMode } from '@/app/machines/machineAccess';
+import { resolveMachineAdmissionInTx, resolveMachineAdmissionsWithPrincipalAccessInTx, resourceContentMatchesMode } from '@/app/machines/machineAccess';
 import { readDeploymentAcceptedExecution, readAcceptedDeploymentReceiptInTx } from './deploymentAcceptedExecution';
 import { readProjectSourceCustodyInTx, readProjectSourcesCustodyInTx } from '@/app/projects/sources/projectSourceService';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
@@ -118,15 +118,22 @@ export async function readDeploymentChildAdmissionInTx(tx: Tx, binding: External
             actionId: deploymentActionIds.DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, environmentId: routing.input.environmentId,
             deploymentId: routing.deploymentId,
             targetLinkId: routing.targetLinkId, machineId: routing.machineId, installationId: routing.installationId });
-        if (!selected?.ok || !(await admitDeploymentMachinesInTx(tx, loaded.admission.owner, [
-            { machineId: binding.machineId, installationId: binding.installationId, role: 'controller' },
-            { machineId: routing.machineId, installationId: routing.installationId, role: 'target' },
-        ])).ok) return null;
+        if (!selected?.ok) return null;
+        const { principalAccess, admissions } = await resolveMachineAdmissionsWithPrincipalAccessInTx(tx, {
+            actorAccountId: binding.accountId,
+            principal: loaded.admission.owner,
+            machineIds: [binding.machineId, routing.machineId],
+            requiredRole: 'use',
+        });
+        const controller = admissions.get(binding.machineId);
+        const destination = admissions.get(routing.machineId);
+        if (!principalAccess.get(binding.machineId) || !principalAccess.get(routing.machineId)
+            || controller?.kind !== 'admitted' || controller.installationId !== binding.installationId
+            || destination?.kind !== 'admitted' || destination.installationId !== routing.installationId) {
+            return null;
+        }
         if (routing.candidateContent && await admitDeploymentStoredContentInTx(tx, binding.accountId,
             loaded.admission.owner, routing.candidateContent, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, 'read')) return null;
-        const destination = await resolveMachineAdmissionInTx(tx, { actorAccountId: binding.accountId,
-            machineId: routing.machineId, requiredRole: 'use' });
-        if (destination.kind !== 'admitted' || destination.installationId !== routing.installationId) return null;
         const { kind: _kind, ...destinationCodecAdmission } = destination;
         return { binding, routing, destinationCodecAdmission };
     }

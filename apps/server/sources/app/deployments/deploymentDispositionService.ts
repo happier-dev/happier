@@ -236,7 +236,7 @@ async function admitDispositionMachinesInTx(tx: Tx, actorAccountId: string, load
     const { row, admission: { owner } } = loaded;
     const machines = projectDeploymentDefinitionMachines(row, activeLinks);
     const machineInstallations = new Map<string, string | null>();
-    if (!detachKeepRunning || owner.kind !== 'account' || owner.accountId !== actorAccountId) {
+    if (!detachKeepRunning) {
         const admitted = await admitDeploymentDefinitionMachinesWithResultInTx(tx, actorAccountId, owner, machines);
         if (!admitted.ok) return admitted;
         for (const [id, admission] of admitted.admissions) {
@@ -244,13 +244,14 @@ async function admitDispositionMachinesInTx(tx: Tx, actorAccountId: string, load
         }
         return { ok: true, installations: machineInstallations };
     }
-    // Explicit detach only releases Home's records. A Source owner can release
-    // their own revoked placements even though those Machines cannot admit work.
+    // Explicit detach only releases Home's records. An admitted Source manager
+    // can release revoked placements on this disposition target even though those
+    // Machines cannot admit work, while non-revoked Machines still require admission.
     const revoked = new Set<string>();
     const machineIds = [...new Set(machines.map(machine => machine.machineId))];
-    for (const ids of portableQueryChunks({ values: machineIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+    for (const ids of portableQueryChunks({ values: machineIds, bindingsPerValue: 1 })) {
         const rows = await tx.machine.findMany({ where: {
-            id: { in: [...ids] }, accountId: actorAccountId, revokedAt: { not: null },
+            id: { in: [...ids] }, revokedAt: { not: null },
         }, select: { id: true, installationId: true } });
         for (const machine of rows) {
             revoked.add(machine.id);
