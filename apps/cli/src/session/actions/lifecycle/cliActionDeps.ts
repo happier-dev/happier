@@ -5,6 +5,7 @@ import type { ResolvedSessionTransport } from '../cliActionDeps/types';
 import type { CliActionDepsParams, CurrentMachineControlIdentity } from '../cliActionDeps/types';
 import { rejectUndispatchedSessionAgentTransition } from '@happier-dev/protocol/sessions/agentTransitionEffectStage';
 import { SessionAgentTransitionSelectionV1Schema } from '@happier-dev/protocol/sessions/agentTransition';
+import type { SessionRollbackRpcParams } from '@happier-dev/protocol/sessions/rollback';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { readAgentStartCallerWorkDepthV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { isPermissionModeGrantedV1, resolveEffectiveApiTokenPermissionModeV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -221,7 +222,7 @@ export function createCliSessionLifecycleActionDeps(
     sessionRollback: async ({ sessionId, target, signal }) => await callResolvedSessionRpc(
       sessionId,
       SESSION_RPC_METHODS.SESSION_ROLLBACK,
-      { sessionId, ...(target ? { target } : {}) },
+      { v: 1, target: target ?? { type: 'latest_turn' } } satisfies SessionRollbackRpcParams,
       signal,
     ),
     checkpointCodeRollback: async ({ request, signal }) => await callResolvedSessionRpc(

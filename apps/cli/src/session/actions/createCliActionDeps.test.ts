@@ -33,6 +33,7 @@ import { configuration } from '@/configuration';
 import { createMutagenChangeWaitBoundary } from '@/workspaces/sync/transport/workspaceSyncBrokerClient.testkit';
 import { createAuthenticationHttpStatusError } from '@/api/client/httpStatusError';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SessionRollbackRpcParamsSchema } from '@happier-dev/protocol/sessions/rollback';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
@@ -6068,6 +6069,12 @@ describe('createCliActionDeps session lifecycle bindings', () => {
   it('routes rollback and checkpoint actions through the canonical live Session RPC owner', async () => {
     resolveSession(true);
     callSessionRpc.mockResolvedValue({ ok: true });
+    callSessionRpc.mockImplementationOnce(async ({ request }) => {
+      const parsed = SessionRollbackRpcParamsSchema.safeParse(request);
+      return parsed.success
+        ? { ok: true, target: parsed.data.target }
+        : { ok: false, errorCode: 'invalid_request', errorMessage: 'Invalid params' };
+    });
     const signal = new AbortController().signal;
     const deps = createDeps();
     const checkpointRequest = {
@@ -6099,7 +6106,11 @@ describe('createCliActionDeps session lifecycle bindings', () => {
       codeOnlyTranscriptDivergenceConfirmed: true,
     };
 
-    await deps.sessionRollback({ sessionId: 'session-1', target: { type: 'latest_turn' }, signal });
+    const target = { type: 'before_user_message', userMessageSeq: 42 } as const;
+    await expect(deps.sessionRollback({ sessionId: 'session-1', target, signal })).resolves.toEqual({
+      ok: true,
+      target,
+    });
     await deps.checkpointCodeRollback?.({ request: codeRollbackRequest, signal });
     await deps.sessionCheckpoint?.({ request: checkpointRequest, signal });
     await deps.sessionRestore?.({ request: restoreRequest, signal });
@@ -6111,7 +6122,7 @@ describe('createCliActionDeps session lifecycle bindings', () => {
     }))).toEqual([
       {
         method: `session-1:${SESSION_RPC_METHODS.SESSION_ROLLBACK}`,
-        request: { sessionId: 'session-1', target: { type: 'latest_turn' } },
+        request: { v: 1, target },
         signal,
       },
       {
