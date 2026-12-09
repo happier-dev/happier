@@ -57,6 +57,9 @@ import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAut
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { readSubAgentToolSidechainId } from '@happier-dev/protocol/tools/v2';
+import { normalizeRawMessages } from '@happier-dev/session-core/raw';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import { deriveSubAgentSidechainSubagents } from '@happier-dev/session-core/transcript';
 import { applyAcpBackendUpsertV1 } from '@happier-dev/protocol/acp/catalog/catalogMutationsV1';
 import { openAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import {
@@ -97,6 +100,7 @@ import { createAgentSessionTurnInvariant } from '@/agent/runtime/session/turn/ag
 import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 } from '@happier-dev/protocol/runtime/agentSessionLimitsV1';
 import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
+import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
 import { TranscriptRawAgentContentV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { waitForCondition } from '@/testkit/async/waitFor';
@@ -6667,7 +6671,7 @@ describe('createPublicAcpSession', () => {
         const second = exactAddress('devin-child-two');
         expect(events).toContainEqual(expect.objectContaining({
           kind: 'tool-call', toolName: 'SubAgent', toolCallId: 'devin-child-one',
-          input: expect.objectContaining({ prompt: 'Read one line', sidechainId: first, nativeChildControl: { stop: true } }),
+          input: expect.objectContaining({ prompt: 'Read one line', sidechainId: first }),
         }));
         expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'live devin-child-one', sidechainId: first }));
         expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'live devin-child-two', sidechainId: second }));
@@ -6685,10 +6689,24 @@ describe('createPublicAcpSession', () => {
         const stop = { kind: 'stop' } as const;
         const stopReceipt = path.join(dir, 'devin-stop.json');
         expect(await session.controlNativeSubagent?.({ toolId: exactAddress('foreign'), command: stop })).toEqual({ status: 'not_running' });
+        expect(await session.controlNativeSubagent?.({ toolId: 'devin-child-one', command: stop })).toEqual({ status: 'not_running' });
         expect(events).not.toContainEqual(expect.objectContaining({ kind: 'tool-call', toolCallId: 'foreign', toolName: 'SubAgent' }));
         expect(await session.controlNativeSubagent?.({ toolId: first, command: { kind: 'steer', text: 'Do something else' } })).toEqual({ status: 'unsupported' });
         expect(existsSync(stopReceipt)).toBe(false);
-        expect(await session.controlNativeSubagent?.({ toolId: first, command: stop })).toEqual({ status: 'requested' });
+        const launch = events.find(event => event.kind === 'tool-call' && event.toolCallId === 'devin-child-one');
+        if (launch?.kind !== 'tool-call') throw new Error('Expected the first Devin child launch');
+        const { messages } = reducer(createReducer(), normalizeRawMessages([{
+          id: 'devin-launch-transcript-row', localId: first, createdAt: 1,
+          raw: buildAcpAgentMessageEnvelope({ provider: 'devin', body: {
+            type: 'tool-call', callId: launch.toolCallId, name: launch.toolName, input: launch.input, id: first,
+          } }),
+        }]));
+        const [child] = deriveSubAgentSidechainSubagents({ messages });
+        expect(child?.capabilities.canStop).toBe(true);
+        expect(child?.transcript.toolId).toBe('devin-child-one');
+        const toolId = child?.transcript.nativeControlToolId;
+        if (!toolId) throw new Error('Expected a Stop operand in the child roster');
+        expect(await session.controlNativeSubagent?.({ toolId, command: stop })).toEqual({ status: 'requested' });
         expect(JSON.parse(readFileSync(stopReceipt, 'utf8'))).toEqual({ sessionId: 'provider-created', agentId: 'devin-child-one' });
         await writeFile(path.join(dir, 'devin-release'), '');
         await collectUntil(events, 'turn-complete');

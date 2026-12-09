@@ -34,7 +34,7 @@ export function useSessionSubagentActions(params: Readonly<{
     const { subagent, sessionId } = params;
     const exactServerId = params.serverId?.trim() || null;
     const runId = subagent.runRef?.runId?.trim() || null;
-    const nativeToolId = subagent.kind === 'subagent_sidechain' ? subagent.transcript?.toolId ?? null : null;
+    const nativeToolId = subagent.kind === 'subagent_sidechain' ? subagent.transcript.nativeControlToolId ?? null : null;
     const teammate = subagent.recipient?.kind === 'agent_team_member' ? subagent.recipient : null;
     const pendingRef = React.useRef(false);
     const actionExecution = useMountedActionExecution(exactServerId);

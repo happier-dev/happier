@@ -1246,16 +1246,19 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       }
       const isSubagentLaunch = !childContainer && isGenericSubAgentToolName(canonicalizeToolNameV2({ protocol: 'acp', toolName }));
       const sidechainId = isSubagentLaunch ? parentLaunchSidechainId(turnId, message.callId) : null;
-      let canStop = false;
+      let stopToolId: string | undefined;
       if (isSubagentLaunch && (attributeSubagentToolCall || subagent?.kind === 'launch')) {
-        canStop = subagent?.kind === 'launch' && !message.lateUpdate
+        const canStop = subagent?.kind === 'launch' && !message.lateUpdate
           && nativeChildActivity?.canStop(backend.getAgentCapabilities()) === true;
+        if (canStop && 'sessionId' in request) {
+          stopToolId = sidechainId ?? createAcpToolIdentity({
+            sessionId: request.sessionId, turnId, sidechainId: null, toolCallId: message.callId,
+          }).callLocalId;
+        }
         subagentLaunches.set(message.callId, {
           sidechainId: sidechainId ?? message.callId,
           turnId,
-          ...(canStop && 'sessionId' in request ? { stopToolId: sidechainId ?? createAcpToolIdentity({
-            sessionId: request.sessionId, turnId, sidechainId: null, toolCallId: message.callId,
-          }).callLocalId } : {}),
+          ...(stopToolId ? { stopToolId } : {}),
         });
       }
       publish({
@@ -1265,10 +1268,10 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         toolName,
         input: childContainer && isRecord(input.data)
           ? { ...input.data, _acp: { ...(isRecord(input.data._acp) ? input.data._acp : {}), nativeChildContainer: true } }
-          : isRecord(input.data) && (sidechainId || canStop) ? {
+          : isRecord(input.data) && (sidechainId || stopToolId) ? {
             ...input.data,
             ...(sidechainId ? { sidechainId } : {}),
-            ...(canStop ? { nativeChildControl: { stop: true } } : {}),
+            ...(stopToolId ? { nativeChildControl: { stop: true, toolId: stopToolId } } : {}),
           } : input.data,
       }, message);
       publishChildObservations(message, origin);

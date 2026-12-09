@@ -32,6 +32,8 @@ export type SessionSubagent = Readonly<{
         sidechainId?: string;
         toolMessageRouteId?: string;
         toolId?: string;
+        /** Opaque runtime address for the native child control Action. */
+        nativeControlToolId?: string;
     }>;
     runRef?: SessionSubagentRunRef;
     recipient: ParticipantRecipientV1 | null;

@@ -97,6 +97,7 @@ export function deriveSubAgentSidechainSubagents(params: Readonly<{
         const control = toolId && status === 'running'
             ? NativeSubagentControlCapabilitiesV1Schema.safeParse(readSubAgentToolResultRecord(toolMessage.tool.input)?.nativeChildControl)
             : null;
+        const stopToolId = control?.success && control.data.stop ? (control.data.toolId ?? toolId) : null;
         subagents.set(id, { message: toolMessage, subagent: {
             id,
             kind: 'subagent_sidechain',
@@ -110,12 +111,13 @@ export function deriveSubAgentSidechainSubagents(params: Readonly<{
                 sidechainId,
                 toolMessageRouteId: toolMessageRouteId ?? toolMessage.id,
                 ...(toolId ? { toolId } : {}),
+                ...(stopToolId ? { nativeControlToolId: stopToolId } : {}),
             },
             recipient: null,
             capabilities: {
                 canOpen: true,
                 canSend: false,
-                canStop: control?.success === true && control.data.stop === true,
+                canStop: stopToolId !== null,
                 canLaunchChild: false,
                 canDelete: false,
                 canOpenAdvancedRun: false,

@@ -14,6 +14,7 @@ import { NonBlankOpaqueIdentifierSchema } from '../../strings/opaqueIdentifier.j
 export const NativeSubagentControlCapabilitiesV1Schema = lazyZodSchema(() => z.strictObject({
   stop: z.optional(z.literal(true)),
   steer: z.optional(z.literal(true)),
+  toolId: z.optional(NonBlankOpaqueIdentifierSchema),
 }));
 export type NativeSubagentControlCapabilitiesV1 = z.infer<typeof NativeSubagentControlCapabilitiesV1Schema>;
 
