@@ -393,7 +393,7 @@ export type AgentAcpRuntimeDefinition = Readonly<{
       | { kind: 'jsonOutput'; isSourceUnavailable?(response: JsonValue): boolean }
       | {
           kind: 'jsonStream';
-          buildRequest(requestId: string): JsonValue;
+          request: Readonly<Record<string, JsonValue>>;
           isSourceUnavailable?(stderr: string, sourceProviderSessionId: string): boolean;
         }
       | {

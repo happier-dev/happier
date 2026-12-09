@@ -2406,6 +2406,7 @@
 | `./exec/protocol-clients` | `ProtocolClientsService` | type | daemon |
 | `./exec/protocol-clients` | `classifyJsonRpcSubmissionFailure` | value | any |
 | `./exec/protocol-clients` | `createJsonRpcApplicationError` | value | any |
+| `./exec/protocol-clients` | `createJsonStreamCommandClient` | value | daemon |
 | `./exec/protocol-clients` | `readJsonRpcApplicationRejection` | value | any |
 | `./fs` | `CONNECTED_ACCOUNT_NATIVE_HOME_STATE_FILES` | value | daemon |
 | `./fs` | `ConnectedAccountNativeHomeState` | type | daemon |

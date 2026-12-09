@@ -14,5 +14,6 @@ export type { PluginProtocolClientKind } from '../protocol-clients.js';
 export type { PluginProtocolClientSpec } from '../protocol-clients.js';
 export type { PluginProtocolClientSpecByKind } from '../protocol-clients.js';
 export type { ProtocolClientsService } from '../protocol-clients.js';
+export { createJsonStreamCommandClient } from '../jsonStreamCommands.js';
 export { createJsonRpcApplicationError, readJsonRpcApplicationRejection, classifyJsonRpcSubmissionFailure } from '../protocol-clients.js';
 export type { JsonRpcApplicationError, JsonRpcApplicationRejectionDetails } from '../protocol-clients.js';

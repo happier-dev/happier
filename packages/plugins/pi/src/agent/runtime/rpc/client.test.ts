@@ -32,12 +32,17 @@ function processResult(
   };
 }
 
-function createHarness(write: (value: JsonValue) => Promise<void>, isOpeningSession = false) {
+function createHarness(
+  write: (value: JsonValue) => Promise<void>,
+  isOpeningSession = false,
+  closed?: Promise<void>,
+) {
   const terminal = deferred<PluginProcessResult>();
   const wait = vi.fn(() => terminal.promise);
   const handle: PluginProtocolClientHandle<'jsonStream'> = {
     client: {
       write,
+      ...(closed ? { closed } : {}),
       subscribe: () => ({ dispose() {} }),
       async dispose() {},
     },
@@ -202,6 +207,27 @@ describe('createPiJsonStreamRpcClient', () => {
 
     await expect(request).rejects.toBe(writeError);
     expect(harness.wait).toHaveBeenCalledOnce();
+  });
+
+  it('uses the captured vendor diagnostic when the stream reports exit before process settlement', async () => {
+    const streamClosed = deferred<void>();
+    const writeStarted = deferred<void>();
+    const writeResult = deferred<void>();
+    const harness = createHarness(async () => {
+      writeStarted.resolve();
+      await writeResult.promise;
+    }, false, streamClosed.promise);
+
+    const request = harness.client.send({ type: 'get_state' }, 60_000);
+    const observed = expect(request).rejects.toThrow(/exit code 24.*native diagnostic/u);
+    await writeStarted.promise;
+    const streamExit = new PluginError({ code: 'PLUGIN_EXEC_CLIENT_EXITED', message: 'Plugin exec client exited' });
+    streamClosed.reject(streamExit);
+    writeResult.reject(streamExit);
+    await Promise.resolve();
+    harness.terminal.resolve(processResult({ kind: 'exit', exitCode: 24 }, 'native diagnostic'));
+
+    await observed;
   });
 
   it('consumes an already-observed terminal when an in-flight write later succeeds', async () => {

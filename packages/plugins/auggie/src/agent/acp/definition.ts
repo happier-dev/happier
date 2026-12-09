@@ -28,7 +28,7 @@ export const AUGGIE_ACP_RUNTIME_DEFINITION = Object.freeze({
         }
         return ['--fork', source, '--mode', 'rpc'];
       },
-      buildRequest: id => ({ type: 'get_state', id }),
+      request: { type: 'get_state' },
       readProviderSessionId(response) {
         return isRecord(response) && response.command === 'get_state' && response.success === true
           && isRecord(response.data) && typeof response.data.sessionId === 'string'

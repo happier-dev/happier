@@ -1,12 +1,10 @@
-import { randomUUID } from 'node:crypto';
-
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
-import { isRecord, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeDefinition } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
+import { createJsonStreamCommandClient } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 
 import { logger } from '@/ui/logger';
-import { PluginExecClientError } from '@/plugins/runtime/exec/errors';
 import { DEFAULT_JSON_STREAM_MAX_FRAME_BYTES } from '@/plugins/runtime/exec/jsonStream';
 
 type ForkCommand = NonNullable<NonNullable<AgentAcpRuntimeDefinition['history']>['forkCommand']>;
@@ -42,35 +40,25 @@ export async function requestAcpProcessFork(params: Readonly<{
     }
   }
   if (command.kind === 'jsonStream') {
-    const requestId = randomUUID();
-    const request = command.buildRequest(requestId);
     const peer = await exec.clients.spawn({
       kind: 'jsonStream', launch, maxFrameBytes: DEFAULT_JSON_STREAM_MAX_FRAME_BYTES,
     }, options);
-    const exited = async (): Promise<never> => {
-      const { termination, stderr, stderrTruncated } = await peer.wait();
-      if (termination.requestedBy.kind === 'none' && termination.observed.kind === 'exit'
-        && termination.observed.exitCode !== 0 && !stderrTruncated
-        && command.isSourceUnavailable?.(new TextDecoder().decode(stderr), sourceProviderSessionId)) {
-        throw sourceUnavailable();
-      }
-      throw new Error('The native fork process exited without a child session response');
-    };
-    let subscription: ReturnType<typeof peer.client.subscribe> | undefined;
+    const channel = createJsonStreamCommandClient({
+      handle: peer,
+      readExitError({ termination, stderr, stderrTruncated }) {
+        if (termination.requestedBy.kind === 'none' && termination.observed.kind === 'exit'
+          && termination.observed.exitCode !== 0 && !stderrTruncated
+          && command.isSourceUnavailable?.(new TextDecoder().decode(stderr), sourceProviderSessionId)) {
+          return sourceUnavailable();
+        }
+        return new Error('The native fork process exited without a child session response');
+      },
+    });
     try {
-      const response = new Promise<JsonValue>(resolve => {
-        subscription = peer.client.subscribe(frame => {
-          if (isRecord(frame) && frame.type === 'response' && frame.id === requestId) resolve(frame);
-        });
-      });
-      const written = peer.client.write(request).catch(async (error: unknown) => {
-        if (error instanceof PluginExecClientError && error.code === 'PLUGIN_EXEC_CLIENT_DISPOSED') return await exited();
-        throw error;
-      });
-      const responseAfterWrite = written.then(() => response);
-      return await Promise.race([responseAfterWrite, peer.client.closed?.then(exited) ?? exited()]);
+      return await channel.request(command.request);
     } finally {
-      await subscription?.dispose();
+      await Promise.resolve().then(() => channel.dispose())
+        .catch(() => logger.warn('[ACP] Failed to release the native fork command channel'));
       await peer.dispose().catch(() => logger.warn('[ACP] Failed to release the native fork process'));
     }
   }

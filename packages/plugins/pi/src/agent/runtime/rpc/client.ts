@@ -1,14 +1,12 @@
-import { randomUUID } from 'node:crypto';
-
 import {
   redactBugReportSensitiveText,
   trimBugReportTextToMaxBytes,
 } from '@happier-dev/plugin-sdk';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
-import type { PluginProtocolClientHandle } from '@happier-dev/plugin-sdk/exec/protocol-clients';
+import { createJsonStreamCommandClient, type PluginProtocolClientHandle } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 
-import type { PiRpcCommand, PiRpcCommandWithoutId, PiRpcResponse } from './types.js';
+import type { PiRpcCommandWithoutId, PiRpcResponse } from './types.js';
 
 type PiJsonStreamRpcClientParams = Readonly<{
   handle: PluginProtocolClientHandle<'jsonStream'>;
@@ -120,153 +118,41 @@ function createPiProcessExit(result: PluginProcessResult, openingSession: boolea
   });
 }
 
-function isCleanStreamEofWriteFailure(error: unknown): boolean {
-  return typeof error === 'object'
-    && error !== null
-    && 'code' in error
-    && error.code === 'PLUGIN_EXEC_CLIENT_DISPOSED'
-    && error instanceof Error
-    && error.message === 'Plugin exec client stream is closed';
-}
-
 export function createPiJsonStreamRpcClient(params: PiJsonStreamRpcClientParams): PiJsonStreamRpcClient {
-  type PendingPhase = 'writing' | 'awaiting_response' | 'yielded_to_terminal';
-  type PendingEntry = {
-    phase: PendingPhase;
-    resolve(response: PiRpcResponse): void;
-    reject(error: Error): void;
-  };
-  const pending = new Map<string, PendingEntry>();
-  const removePending = (id: string) => {
-    const entry = pending.get(id);
-    if (entry) pending.delete(id);
-    return entry;
-  };
   const exitListeners = new Set<(result: PiJsonStreamRpcExit) => void>();
   let terminal: PiJsonStreamRpcExit | null = null;
-  const readTerminal = (): PiJsonStreamRpcExit | null => terminal;
-
-  const rejectAllPending = (error: Error) => {
-    const entries = [...pending.values()];
-    pending.clear();
-    for (const entry of entries) entry.reject(error);
-  };
-
-  const rejectTerminalEligiblePending = (error: Error) => {
-    for (const [id, entry] of pending) {
-      if (entry.phase === 'writing') continue;
-      pending.delete(id);
-      entry.reject(error);
-    }
-  };
-
-  void params.handle.wait().then((result) => {
-    terminal ??= createPiProcessExit(result, params.isOpeningSession?.() === true);
-    rejectTerminalEligiblePending(terminal.error);
-    const listeners = [...exitListeners];
-    exitListeners.clear();
-    for (const listener of listeners) {
-      try {
-        listener(terminal);
-      } catch {
-        // One runtime listener cannot prevent pending request settlement.
+  const commands = createJsonStreamCommandClient({
+    handle: params.handle,
+    readExitError(result) {
+      terminal = createPiProcessExit(result, params.isOpeningSession?.() === true);
+      return terminal.error;
+    },
+    onExit() {
+      if (!terminal) return;
+      const listeners = [...exitListeners];
+      exitListeners.clear();
+      for (const listener of listeners) {
+        try {
+          listener(terminal);
+        } catch {
+          // One runtime listener cannot prevent pending request settlement.
+        }
       }
-    }
-  }, (error) => {
-    rejectAllPending(error instanceof Error ? error : new Error(String(error)));
-  });
-
-  const subscription = params.handle.client.subscribe((record) => {
-    if (!isRecord(record)) return;
-    const response = readResponse(record);
-    if (!response) {
-      params.onEvent?.(record);
-      return;
-    }
-    const id = typeof response.id === 'string' ? response.id : null;
-    if (!id) return;
-    if (response.success) {
-      removePending(id)?.resolve(response);
-    } else {
-      removePending(id)?.reject(new PiRpcNegativeAcknowledgementError(response.error ?? 'Pi RPC command failed'));
-    }
+    },
+    ...(params.onEvent ? { onEvent: params.onEvent } : {}),
   });
 
   return {
     async send(command, responseTimeout = 30_000) {
-      const existingTerminal = readTerminal();
-      if (existingTerminal) {
-        throw existingTerminal.error;
-      }
-      const timeoutMs = typeof responseTimeout === 'number'
-        ? responseTimeout
-        : responseTimeout.afterMs;
-      const id = randomUUID();
-      const payload: PiRpcCommand = { ...command, id } as PiRpcCommand;
-      let scheduleResponseTimeout = (): void => undefined;
-      const response = new Promise<PiRpcResponse>((resolve, reject) => {
-        let timeout: ReturnType<typeof setTimeout> | undefined;
-        const clearPendingTimeout = () => {
-          if (timeout) clearTimeout(timeout);
-          timeout = undefined;
-        };
-        if (pending.has(id)) {
-          reject(new Error(`Pi RPC request id is already pending: ${id}`));
-          return;
-        }
-        pending.set(id, {
-          phase: 'writing',
-          resolve: (value) => {
-            clearPendingTimeout();
-            resolve(value);
-          },
-          reject: (error) => {
-            clearPendingTimeout();
-            reject(error);
-          },
-        });
-        const dispose = () => pending.delete(id);
-        scheduleResponseTimeout = () => {
-          if (!pending.has(id)) return;
-          timeout = setTimeout(() => {
-            timeout = undefined;
-            if (
-              typeof responseTimeout !== 'number'
-              && responseTimeout.deferWhile()
-            ) {
-              scheduleResponseTimeout();
-              return;
-            }
-            if (dispose()) reject(new Error(`Pi ${command.type} command timed out`));
-          }, timeoutMs);
-          timeout.unref?.();
-        };
+      const value = await commands.request(command, {
+        afterMs: typeof responseTimeout === 'number' ? responseTimeout : responseTimeout.afterMs,
+        errorMessage: `Pi ${command.type} command timed out`,
+        ...(typeof responseTimeout === 'number' ? {} : { deferWhile: responseTimeout.deferWhile }),
       });
-      try {
-        await params.handle.client.write(payload);
-      } catch (error) {
-        if (isCleanStreamEofWriteFailure(error)) {
-          const entry = pending.get(id);
-          if (entry) {
-            entry.phase = 'yielded_to_terminal';
-            const observedTerminal = readTerminal();
-            if (observedTerminal) removePending(id)?.reject(observedTerminal.error);
-            else scheduleResponseTimeout();
-          }
-          return await response;
-        }
-        const failure = error instanceof Error ? error : new Error(String(error));
-        removePending(id)?.reject(failure);
-        return await response;
-      }
-      const entry = pending.get(id);
-      if (entry) {
-        entry.phase = 'awaiting_response';
-        const observedTerminal = readTerminal();
-        if (observedTerminal) removePending(id)?.reject(observedTerminal.error);
-        else scheduleResponseTimeout();
-      }
-      return await response;
+      const response = isRecord(value) ? readResponse(value) : null;
+      if (!response) throw new Error('Pi RPC returned an invalid response');
+      if (!response.success) throw new PiRpcNegativeAcknowledgementError(response.error ?? 'Pi RPC command failed');
+      return response;
     },
     async write(record) {
       await params.handle.client.write(record);
@@ -297,9 +183,7 @@ export function createPiJsonStreamRpcClient(params: PiJsonStreamRpcClientParams)
       };
     },
     async dispose() {
-      subscription.dispose();
-      const error = terminal?.error ?? new Error('Pi RPC client disposed');
-      rejectAllPending(error);
+      await commands.dispose();
       await params.handle.dispose();
     },
   };
