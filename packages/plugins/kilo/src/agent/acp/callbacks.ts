@@ -8,26 +8,45 @@ import type {
 
 import { buildKiloOpenCodePermissionEnv } from '../permissions/kiloPermissionPolicy.js';
 
+const MCP_TOOL_SUFFIX_REGEX = /^[a-zA-Z0-9-]+$/;
+
 export function buildKiloAcpToolNameResolver(
   request: Pick<AgentSessionOpenRequest, 'mcpServers'>,
 ): AgentAcpToolNameResolver {
-  const keys = Object.keys(request.mcpServers ?? {});
+  const entriesByHead = new Map<string, Array<Readonly<{ key: string; prefix: string }>>>();
+  for (const key of Object.keys(request.mcpServers ?? {})) {
+    const prefix = `${sanitizeOpenCodeStyleMcpName(key)}_`;
+    const head = prefix.slice(0, prefix.indexOf('_'));
+    let bucket = entriesByHead.get(head);
+    if (!bucket) {
+      bucket = [];
+      entriesByHead.set(head, bucket);
+    }
+    bucket.push({ key, prefix });
+  }
   return ({ toolName, input }) => {
     const acp = input._acp !== null && typeof input._acp === 'object' ? input._acp as Readonly<Record<string, unknown>> : undefined;
     for (const name of [toolName, acp?.title]) {
       if (typeof name !== 'string') continue;
-      const matches = keys.filter((key) => name.startsWith(`${sanitizeOpenCodeStyleMcpName(key)}_`));
-      if (matches.length === 0) continue;
-      if (matches.length !== 1) throw new Error('Kilo MCP server identity is ambiguous');
-      const key = matches[0]!;
+      const sep = name.indexOf('_');
+      if (sep < 0) continue;
+      const bucket = entriesByHead.get(name.slice(0, sep));
+      if (!bucket) continue;
+      let matched: Readonly<{ key: string; prefix: string }> | undefined;
+      for (const entry of bucket) {
+        if (!name.startsWith(entry.prefix)) continue;
+        if (matched !== undefined) throw new Error('Kilo MCP server identity is ambiguous');
+        matched = entry;
+      }
+      if (!matched) continue;
       // Happier binding names are fixed by its Action owner, which already
       // recognizes the native prefix without treating it as third-party policy.
-      if (key === 'happier') return name;
-      const suffix = name.slice(sanitizeOpenCodeStyleMcpName(key).length + 1);
+      if (matched.key === 'happier') return name;
+      const suffix = name.slice(matched.prefix.length);
       // A native underscore could be a raw underscore, dot, slash or another
       // replaced character. A birth policy is not a complete tool inventory.
-      if (!/^[a-zA-Z0-9-]+$/.test(suffix)) throw new Error('Kilo MCP tool identity is lossy');
-      return formatMcpToolWireNameV1(key, suffix);
+      if (!MCP_TOOL_SUFFIX_REGEX.test(suffix)) throw new Error('Kilo MCP tool identity is lossy');
+      return formatMcpToolWireNameV1(matched.key, suffix);
     }
     return toolName;
   };

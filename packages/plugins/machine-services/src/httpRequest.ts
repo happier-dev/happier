@@ -5,6 +5,9 @@ import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defin
 
 const methods = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] as const satisfies readonly HttpMethod[];
 const [firstMethod, secondMethod, ...remainingMethods] = methods;
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_DECODER = new TextDecoder();
+const SECRET_READ_CONCURRENCY = 6;
 
 export const httpRequestInput = defineProtocolObject({
     destination: defineProtocolString({ pattern: '^https?://' }),
@@ -42,19 +45,29 @@ export const httpRequestActions = {
         ] },
         async run(input: unknown, context: PluginInvocationContext) {
             const draft = httpRequestInput.parse(input);
+            const draftHeaders = draft.headers ?? [];
+            const resolvedValues = new Array<string>(draftHeaders.length);
+            let nextIndex = 0;
+            await Promise.all(Array.from({ length: Math.min(SECRET_READ_CONCURRENCY, draftHeaders.length) }, async () => {
+                while (nextIndex < draftHeaders.length) {
+                    const index = nextIndex++;
+                    const header = draftHeaders[index]!;
+                    resolvedValues[index] = await context.services.secrets.readSavedSecret(header.secret.ref,
+                        { resourceRevision: header.secret.resourceRevision, signal: context.signal });
+                }
+            }));
             const headers: Record<string, string> = Object.create(null);
-            for (const header of draft.headers ?? []) {
-                headers[header.name] = await context.services.secrets.readSavedSecret(header.secret.ref,
-                    { resourceRevision: header.secret.resourceRevision, signal: context.signal });
+            for (let i = 0; i < draftHeaders.length; i++) {
+                headers[draftHeaders[i]!.name] = resolvedValues[i]!;
             }
             const startedAt = performance.now();
             // No local budget: the HTTP service bounds the body and the invoking
             // Action/Workflow lifetime owns cancellation and timeout.
             const response = await context.services.http.request({ url: draft.destination, method: draft.method satisfies HttpMethod,
                 headers, redirect: 'manual',
-                ...(draft.body === undefined ? {} : { body: new TextEncoder().encode(draft.body) }),
+                ...(draft.body === undefined ? {} : { body: UTF8_ENCODER.encode(draft.body) }),
             }, { signal: context.signal });
-            const result = { statusCode: response.status, bodyExcerpt: new TextDecoder().decode(response.body),
+            const result = { statusCode: response.status, bodyExcerpt: UTF8_DECODER.decode(response.body),
                 durationMs: performance.now() - startedAt };
             if (response.status < 200 || response.status >= 300) {
                 throw new PluginError({ code: 'http_response_failed', message: 'The destination returned a non-success HTTP status.',

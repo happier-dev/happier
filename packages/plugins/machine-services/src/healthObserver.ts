@@ -26,6 +26,7 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
     host?: BackgroundServiceContext['services']['events']['host'],
     pluginEvents?: BackgroundServiceContext['services']['events']['plugin']): PluginCheckpointedEventSourceAdapterV1<HealthCheckSourceConfigV1, Candidate> {
     const live = new Map<string, { basis: string; source: HealthCheckSourceConfigV1;
+        checksById: Map<string, HealthCheckSourceConfigV1['checks'][number]>;
         due: Map<string, number | null>; failures: Map<string, number>; pendingChecks: Set<string>; monitorResults: Map<string, string>;
         stored?: { version: number | 'absent'; value: Cursor } }>();
     let syncSubscriptions: (() => void) | undefined;
@@ -44,7 +45,11 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
                 sourceConfig: source, materialization: context.materialization ?? null });
             let state = live.get(definition.sourceInstanceId);
             if (state?.basis !== basis) {
-                state = { basis, source, due: new Map(), failures: new Map(), pendingChecks: new Set(), monitorResults: new Map() };
+                const checksById = new Map<string, HealthCheckSourceConfigV1['checks'][number]>();
+                for (const check of source.checks) {
+                    if (!checksById.has(check.checkId)) checksById.set(check.checkId, check);
+                }
+                state = { basis, source, checksById, due: new Map(), failures: new Map(), pendingChecks: new Set(), monitorResults: new Map() };
                 live.set(definition.sourceInstanceId, state);
                 syncSubscriptions?.();
             }
@@ -83,8 +88,12 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
                 let transitionsChanged = false;
                 // Current results settle independently of transition admission and alert thresholds.
                 const currentChecks = new Map((previous.current?.checks ?? []).map(value => [value.checkId, value]));
-                for (const observation of results) currentChecks.set(observation.checkId,
-                    retainHealthResult(currentChecks.get(observation.checkId), observation.checkId, observation.result));
+                const resultsByCheckId = new Map<string, (typeof results)[number]>();
+                for (const observation of results) {
+                    if (!resultsByCheckId.has(observation.checkId)) resultsByCheckId.set(observation.checkId, observation);
+                    currentChecks.set(observation.checkId,
+                        retainHealthResult(currentChecks.get(observation.checkId), observation.checkId, observation.result));
+                }
                 const current = healthResultProjectionSchema.parse({ v: 1,
                     members: definitions.map(member => ({ automationId: member.automationId, triggerId: member.triggerId,
                         triggerRevision: member.triggerRevision, sourceSelectorId: member.sourceSelectorId })),
@@ -100,7 +109,7 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
                 const deferredMonitorChecks: string[] = [];
                 for (const check of selected) {
                     const identity = check.checkId;
-                    const observation = results.find(value => value.checkId === check.checkId);
+                    const observation = resultsByCheckId.get(identity);
                     // Named heartbeat liveness reuses this due loop: null before
                     // the first ping; one true age deadline; person-chosen period
                     // observations until D5 settles, then null until a receipt or
@@ -187,13 +196,22 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
                 }
             }
             const { cursor, version, pending, replaying, baselineChanged } = settled;
+            const recoveredRefsMap = new Map<string, (typeof definitions)[number]['eventRef']>();
+            const failedRefsMap = new Map<string, (typeof definitions)[number]['eventRef']>();
+            if (pending.length) {
+                for (const member of definitions) {
+                    const id = member.eventRef.localId;
+                    if (id === HEALTH_CHECK_RECOVERED_EVENT || id === HEALTH_STATUS_EVENT) recoveredRefsMap.set(id, member.eventRef);
+                    if (id === HEALTH_CHECK_FAILED_EVENT || id === HEALTH_STATUS_EVENT) failedRefsMap.set(id, member.eventRef);
+                }
+            }
+            const recoveredRefs = [...recoveredRefsMap.values()];
+            const failedRefs = [...failedRefsMap.values()];
             const observations = pending.flatMap(value => {
-                const localId = value.result.status === 'up' ? HEALTH_CHECK_RECOVERED_EVENT : HEALTH_CHECK_FAILED_EVENT;
                 // The incumbent health-status enrollment remains readable. All
                 // subscriptions share this producer, probe and occurrence cursor.
-                const subscribed = new Map(definitions.filter(member => member.eventRef.localId === localId
-                    || member.eventRef.localId === HEALTH_STATUS_EVENT).map(member => [member.eventRef.localId, member.eventRef]));
-                return [...subscribed.values()].map(eventRef => ({ eventRef,
+                const subscribedRefs = value.result.status === 'up' ? recoveredRefs : failedRefs;
+                return subscribedRefs.map(eventRef => ({ eventRef,
                     sourceInstanceId: definition.sourceInstanceId, sourceContractVersion: definition.sourceContractVersion,
                     occurrenceId: computeCanonicalDomainSeparatedDigest('happier.health.transition.v1',
                         [definition.sourceInstanceId, basis, value.checkId, String(value.ordinal), value.result.status]),
@@ -203,10 +221,15 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
                         transition: value.result.status === 'up' ? 'recovered' : 'failed', observedAt: value.result.observedAt }),
                 }));
             });
-            const deadlines = source.checks.map(check => due.has(check.checkId) ? due.get(check.checkId) : time + check.periodMs)
-                .filter((value): value is number => typeof value === 'number');
+            let minDeadline: number | null = null;
+            if (!pendingChecks.size) {
+                for (const check of source.checks) {
+                    const value = due.has(check.checkId) ? due.get(check.checkId) : time + check.periodMs;
+                    if (typeof value === 'number' && (minDeadline === null || value < minDeadline)) minDeadline = value;
+                }
+            }
             return { observations, complete: true,
-                nextEligibleAt: pendingChecks.size ? time : deadlines.length ? Math.min(...deadlines) : null,
+                nextEligibleAt: pendingChecks.size ? time : minDeadline,
                 ...(baselineChanged || pending.length ? { checkpoint: { key, expectedVersion: version, value: cursor } } : {}),
             };
         },
@@ -244,8 +267,8 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
             }, async event => {
                 const hint = monitorObserved.parse(event.payload);
                 const state = live.get(hint.sourceInstanceId);
-                const check = state?.source.checks.find(value => value.checkId === hint.checkId
-                    && isMonitorCheck(value) && value.kind.localId === kind);
+                const candidate = state?.checksById.get(hint.checkId);
+                const check = candidate && isMonitorCheck(candidate) && candidate.kind.localId === kind ? candidate : undefined;
                 const config = check?.config;
                 if (!state || !config || typeof config !== 'object' || Array.isArray(config)
                     || config.webhookEndpointId !== hint.webhookEndpointId) return;
@@ -255,7 +278,8 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
             const listenHeartbeat = () => host?.subscribe({ eventId: '@happier/health-check/heartbeat-received', scope: { kind: 'account' } }, async event => {
                 const receipt = event.payload;
                 const state = live.get(receipt.sourceInstanceId);
-                const check = state?.source.checks.find(value => value.checkId === receipt.checkId && value.kind.localId === 'heartbeat');
+                const candidate = state?.checksById.get(receipt.checkId);
+                const check = candidate && candidate.kind.localId === 'heartbeat' ? candidate : undefined;
                 const config = check?.config;
                 if (!state || !config || typeof config !== 'object' || Array.isArray(config)
                     || config.webhookEndpointId !== receipt.webhookEndpointId) return;

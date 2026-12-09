@@ -8,6 +8,8 @@ import { monitorDefinitions, monitorKinds, type MonitorKind } from './monitorDef
 import { MACHINE_SERVICES_PLUGIN_ID } from './healthSetup.js';
 import { normalizeGatusInput, normalizeUptimeKumaInput } from './monitorInputs.js';
 
+const UTF8_DECODER_FATAL = new TextDecoder('utf-8', { fatal: true });
+const EMIT_CONCURRENCY = 6;
 const retainedSchema = defineProtocolObject({ basis: defineProtocolString(), deliveryId: defineProtocolString(),
     receivedAt: defineProtocolNumber({ integer: true, minimum: 0 }), result: HealthCheckResultV1ProtocolSchema }, { policy: 'closed' });
 const keyFor = (source: string, check: string) => `health-monitor:${computeCanonicalDomainSeparatedDigest('happier.health.monitor.v1', [source, check])}`;
@@ -60,7 +62,7 @@ const receiveAction = (kind: MonitorKind) => ({
         if (input.verified.verifier !== 'capabilityUrl_v1' || input.endpoint.webhookContribution.pluginId !== MACHINE_SERVICES_PLUGIN_ID
             || input.endpoint.webhookContribution.localId !== definition.webhookContributionId || !input.endpoint.webhookEndpointId) return settled('ignored');
         let body: unknown;
-        try { body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(decodePluginWebhookActionRawBody(input))); }
+        try { body = JSON.parse(UTF8_DECODER_FATAL.decode(decodePluginWebhookActionRawBody(input))); }
         catch { return settled('ignored'); }
         const normalized = (kind === 'uptime-kuma' ? normalizeUptimeKumaInput : normalizeGatusInput)(body, input.delivery.receivedAtMs);
         if (!normalized) return settled('ignored');
@@ -75,28 +77,55 @@ const receiveAction = (kind: MonitorKind) => ({
         if (!selected.length) return settled('ignored');
         const kv = requireAccountStorage(context, { code: 'health_check_storage_unavailable', message: 'Health status storage is unavailable' }).kv;
         const basis = basisFor(source);
+        const uniqueChecks: typeof selected = [];
+        const seenCheckIds = new Set<string>();
         for (const check of selected) {
-            const accepted = await kv.transaction(async store => {
-                const key = keyFor(input.endpoint.sourceInstanceId, check.checkId);
-                const entry = await store.get(key, { signal: context.signal });
+            if (!seenCheckIds.has(check.checkId)) {
+                seenCheckIds.add(check.checkId);
+                uniqueChecks.push(check);
+            }
+        }
+        const acceptedCheckIds = await kv.transaction(async store => {
+            const keys = uniqueChecks.map(check => keyFor(input.endpoint.sourceInstanceId, check.checkId));
+            const entries = await Promise.all(keys.map(key => store.get(key, { signal: context.signal })));
+            const accepted: string[] = [];
+            const writes: Promise<unknown>[] = [];
+            for (let i = 0; i < uniqueChecks.length; i++) {
+                const check = uniqueChecks[i]!;
+                const key = keys[i]!;
+                const entry = entries[i] ?? null;
                 const previous = entry && !('deleted' in entry) ? retainedSchema.parse(entry.value) : null;
                 if (previous?.basis === basis) {
                     // Re-emit the wake after an interrupted emit; the observer owns result dedupe.
-                    if (previous.deliveryId === input.delivery.deliveryId) return true;
+                    if (previous.deliveryId === input.delivery.deliveryId) {
+                        accepted.push(check.checkId);
+                        continue;
+                    }
                     if (previous.receivedAt > input.delivery.receivedAtMs
                         || previous.result.observedAt > normalized.result.observedAt
-                        || previous.result.observedAt === normalized.result.observedAt && previous.result.status === normalized.result.status) return false;
+                        || previous.result.observedAt === normalized.result.observedAt && previous.result.status === normalized.result.status) {
+                        continue;
+                    }
                 }
-                await store.set(key, { basis, deliveryId: input.delivery.deliveryId,
+                writes.push(store.set(key, { basis, deliveryId: input.delivery.deliveryId,
                     receivedAt: input.delivery.receivedAtMs, result: normalized.result },
-                    { expectedVersion: entry?.version ?? 'absent', signal: context.signal });
-                return true;
-            }, { signal: context.signal });
-            if (accepted) await context.services.events.plugin.emit(definition.observedEventId, {
-                sourceInstanceId: input.endpoint.sourceInstanceId, checkId: check.checkId,
-                webhookEndpointId: input.endpoint.webhookEndpointId,
-            }, { signal: context.signal });
-        }
+                    { expectedVersion: entry?.version ?? 'absent', signal: context.signal }));
+                accepted.push(check.checkId);
+            }
+            if (writes.length) await Promise.all(writes);
+            return accepted;
+        }, { signal: context.signal });
+        const webhookEndpointId = input.endpoint.webhookEndpointId;
+        let nextEmit = 0;
+        await Promise.all(Array.from({ length: Math.min(EMIT_CONCURRENCY, acceptedCheckIds.length) }, async () => {
+            while (nextEmit < acceptedCheckIds.length) {
+                const checkId = acceptedCheckIds[nextEmit++]!;
+                await context.services.events.plugin.emit(definition.observedEventId, {
+                    sourceInstanceId: input.endpoint.sourceInstanceId, checkId,
+                    webhookEndpointId,
+                }, { signal: context.signal });
+            }
+        }));
         return settled('accepted');
     },
 });

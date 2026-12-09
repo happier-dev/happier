@@ -20,6 +20,7 @@ export function projectDigitalOceanOptions(facts: NativeOptions): MachineProvisi
     readMachineProvisionerCredentialRefusal(facts.status), facts.nativeCause);
   const images = facts.images.filter(supportsBootstrap);
   const regionIds = new Set(facts.regions.map(region => region.slug));
+  const regionSizeSets = new Map(facts.regions.map(region => [region.slug, new Set(region.sizes)]));
   // DigitalOcean identifies Droplets as amd64 hosts in its native platform contract:
   // https://docs.digitalocean.com/products/container-registry/how-to/pull-mirror-images/
   return { base: { launch: {}, guestPlatform: 'linux', nativeFacts: { preparationGuest: {
@@ -50,9 +51,17 @@ export function projectDigitalOceanOptions(facts: NativeOptions): MachineProvisi
       },
     })), duration: [],
   }, constraints: [
-    ...facts.sizes.map(size => ({ when: { dimension: 'size' as const, optionIds: [size.slug] },
-      requires: { dimension: 'location' as const, optionIds: facts.regions
-        .filter(region => size.regions.includes(region.slug) && region.sizes.includes(size.slug)).map(region => region.slug) } })),
+    ...facts.sizes.map(size => {
+      const sizeRegions = new Set(size.regions);
+      const optionIds: string[] = [];
+      for (const region of facts.regions) {
+        if (sizeRegions.has(region.slug) && regionSizeSets.get(region.slug)?.has(size.slug)) {
+          optionIds.push(region.slug);
+        }
+      }
+      return { when: { dimension: 'size' as const, optionIds: [size.slug] },
+        requires: { dimension: 'location' as const, optionIds } };
+    }),
     ...images.map(image => ({ when: { dimension: 'image' as const, optionIds: [String(image.id)] },
       requires: { dimension: 'location' as const, optionIds: image.regions.filter(region => regionIds.has(region)) } })),
   ] };

@@ -48,14 +48,52 @@ export type SavedHealthTransitionCheckpoint = Readonly<{ savedSource: string; se
     processed: ReadonlyMap<string, HealthTransitionCursor | undefined> }>;
 type Listener = { seen: ReadonlyMap<string, string>; pendingKeys: Set<string>; nativeSourceInstanceId?: string; scopedKey?: string };
 
+const WAKE_CONCURRENCY = 8;
+
+async function wakeBounded(ids: readonly string[], wake: (sourceInstanceId?: string) => Promise<void>): Promise<void> {
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(WAKE_CONCURRENCY, ids.length) }, async () => {
+        while (next < ids.length) await wake(ids[next++]!);
+    }));
+}
+
+function addToIndex(index: Map<string, Set<string>>, key: string, id: string): void {
+    let bucket = index.get(key);
+    if (!bucket) { bucket = new Set(); index.set(key, bucket); }
+    bucket.add(id);
+}
+
+function removeFromIndex(index: Map<string, Set<string>>, key: string, id: string): void {
+    const bucket = index.get(key);
+    if (!bucket) return;
+    bucket.delete(id);
+    if (bucket.size === 0) index.delete(key);
+}
+
 /** One demanded Account health reader shared by selector groups. The saved
  * probe checkpoint remains the transition authority; this reader never probes. */
 export function createSavedHealthTransitionReader(host?: BackgroundServiceContext['services']['events']['host']) {
     const rows = new Map<string, HealthTransitionCursor>();
+    const keysByNativeSourceId = new Map<string, Set<string>>();
     const changedKeys = new Set<string>();
     const listeners = new Map<string, Listener>();
+    const wildcardListeners = new Set<string>();
+    const listenersByNativeSourceId = new Map<string, Set<string>>();
+    const listenersByScopedKey = new Map<string, Set<string>>();
     let fullRead = true;
     let syncSubscriptions: (() => void) | undefined;
+    const unindexListener = (id: string, listener: Listener) => {
+        wildcardListeners.delete(id);
+        if (listener.nativeSourceInstanceId) removeFromIndex(listenersByNativeSourceId, listener.nativeSourceInstanceId, id);
+        if (listener.scopedKey) removeFromIndex(listenersByScopedKey, listener.scopedKey, id);
+    };
+    const indexListener = (id: string, listener: Listener) => {
+        if (!listener.nativeSourceInstanceId) wildcardListeners.add(id);
+        else {
+            addToIndex(listenersByNativeSourceId, listener.nativeSourceInstanceId, id);
+            if (listener.scopedKey) addToIndex(listenersByScopedKey, listener.scopedKey, id);
+        }
+    };
     const save = (checkpoint: SavedHealthTransitionCheckpoint) => {
         const state = listeners.get(checkpoint.savedSource);
         if (state) {
@@ -67,40 +105,57 @@ export function createSavedHealthTransitionReader(host?: BackgroundServiceContex
         async observe(context: BackgroundServiceContext, definition: PluginCheckpointedEventSourceDefinitionV1, source: SavedHealthTransitionSource) {
             const kv = requireAccountStorage(context, { code: 'health_check_storage_unavailable', message: 'Health status storage is unavailable' }).kv;
             const scopedKey = source.nativeSourceInstanceId ? healthResultCheckpointKey(source.nativeSourceInstanceId) : undefined;
-            const state = listeners.get(definition.sourceInstanceId) ?? {
-                seen: new Map<string, string>(),
-                pendingKeys: new Set(
-                    source.nativeSourceInstanceId
-                        ? [...rows.entries()]
-                            .filter(([key, row]) => key === scopedKey || row.source?.sourceInstanceId === source.nativeSourceInstanceId)
-                            .map(([key]) => key)
-                        : rows.keys(),
-                ),
-                nativeSourceInstanceId: source.nativeSourceInstanceId,
-                scopedKey,
-            };
+            const existing = listeners.get(definition.sourceInstanceId);
+            const state: Listener = existing ?? (() => {
+                const pendingKeys = new Set<string>();
+                if (source.nativeSourceInstanceId) {
+                    if (scopedKey && rows.has(scopedKey)) pendingKeys.add(scopedKey);
+                    const matching = keysByNativeSourceId.get(source.nativeSourceInstanceId);
+                    if (matching) for (const key of matching) pendingKeys.add(key);
+                } else {
+                    for (const key of rows.keys()) pendingKeys.add(key);
+                }
+                return {
+                    seen: new Map<string, string>(),
+                    pendingKeys,
+                    nativeSourceInstanceId: source.nativeSourceInstanceId,
+                    scopedKey,
+                };
+            })();
+            if (existing) unindexListener(definition.sourceInstanceId, existing);
             state.nativeSourceInstanceId = source.nativeSourceInstanceId;
             state.scopedKey = scopedKey;
             listeners.set(definition.sourceInstanceId, state);
+            indexListener(definition.sourceInstanceId, state);
             syncSubscriptions?.();
             const apply = (key: string, value: unknown) => {
                 const previousSourceId = rows.get(key)?.source?.sourceInstanceId;
                 const parsed = healthTransitionCursorStoredSchema.safeParse(value);
-                if (parsed.success && parsed.data.source) rows.set(key, parsed.data);
-                else rows.delete(key);
                 const nextSourceId = parsed.success ? parsed.data.source?.sourceInstanceId : undefined;
-                for (const listener of listeners.values()) {
-                    if (!listener.nativeSourceInstanceId
-                        || listener.scopedKey === key
-                        || nextSourceId === listener.nativeSourceInstanceId
-                        || previousSourceId === listener.nativeSourceInstanceId) {
-                        listener.pendingKeys.add(key);
-                    }
+                if (previousSourceId && previousSourceId !== nextSourceId) {
+                    removeFromIndex(keysByNativeSourceId, previousSourceId, key);
+                }
+                if (parsed.success && parsed.data.source) {
+                    rows.set(key, parsed.data);
+                    if (nextSourceId) addToIndex(keysByNativeSourceId, nextSourceId, key);
+                } else {
+                    rows.delete(key);
+                }
+                const markBucket = (bucket: ReadonlySet<string> | undefined) => {
+                    if (!bucket) return;
+                    for (const id of bucket) listeners.get(id)?.pendingKeys.add(key);
+                };
+                markBucket(wildcardListeners);
+                markBucket(listenersByScopedKey.get(key));
+                if (nextSourceId) markBucket(listenersByNativeSourceId.get(nextSourceId));
+                if (previousSourceId && previousSourceId !== nextSourceId) {
+                    markBucket(listenersByNativeSourceId.get(previousSourceId));
                 }
             };
             if (fullRead) {
                 fullRead = false;
                 rows.clear();
+                keysByNativeSourceId.clear();
                 const keysAtStart = [...changedKeys];
                 for (const key of keysAtStart) changedKeys.delete(key);
                 try {
@@ -164,21 +219,18 @@ export function createSavedHealthTransitionReader(host?: BackgroundServiceContex
         save,
         retire(definitions: readonly PluginCheckpointedEventSourceDefinitionV1[]) {
             const active = new Set(definitions.filter(definition => savedHealthTransitionSourceSchema.safeParse(definition.sourceConfig).success).map(definition => definition.sourceInstanceId));
-            for (const id of listeners.keys()) if (!active.has(id)) listeners.delete(id);
-            if (!active.size) { rows.clear(); changedKeys.clear(); fullRead = true; }
+            for (const [id, listener] of listeners) {
+                if (!active.has(id)) {
+                    unindexListener(id, listener);
+                    listeners.delete(id);
+                }
+            }
+            if (!active.size) { rows.clear(); keysByNativeSourceId.clear(); changedKeys.clear(); fullRead = true; }
             syncSubscriptions?.();
         },
         subscribeWake(wake: (sourceInstanceId?: string) => Promise<void>) {
             let account: { dispose(): void } | undefined;
             let reconnect: { dispose(): void } | undefined;
-            const listenerMatchesKeys = (listener: Listener, keys: ReadonlySet<string>) => {
-                if (!listener.nativeSourceInstanceId) return true;
-                if (listener.scopedKey && keys.has(listener.scopedKey)) return true;
-                for (const key of keys) {
-                    if (rows.get(key)?.source?.sourceInstanceId === listener.nativeSourceInstanceId) return true;
-                }
-                return false;
-            };
             const onAccount = async (event: HostEventEnvelope<'@happier/account/entities-invalidated'>) => {
                 if (!listeners.size) return;
                 let wakeAll = false;
@@ -194,16 +246,26 @@ export function createSavedHealthTransitionReader(host?: BackgroundServiceContex
                     }
                 }
                 if (!wakeAll && invalidatedKeys.size === 0) return;
-                for (const [id, listener] of listeners) {
-                    if (wakeAll || listenerMatchesKeys(listener, invalidatedKeys)) {
-                        await wake(id);
+                if (wakeAll) {
+                    await wakeBounded([...listeners.keys()], wake);
+                    return;
+                }
+                const matched = new Set<string>(wildcardListeners);
+                for (const key of invalidatedKeys) {
+                    const scoped = listenersByScopedKey.get(key);
+                    if (scoped) for (const id of scoped) matched.add(id);
+                    const nativeId = rows.get(key)?.source?.sourceInstanceId;
+                    if (nativeId) {
+                        const byNative = listenersByNativeSourceId.get(nativeId);
+                        if (byNative) for (const id of byNative) matched.add(id);
                     }
                 }
+                if (matched.size > 0) await wakeBounded([...matched], wake);
             };
             const onSourceInvalidation = async (event: HostEventEnvelope<'@happier/automation/event-sources-invalidated'>) => {
                 if (!listeners.size || event.payload.pluginIds && !event.payload.pluginIds.includes(MACHINE_SERVICES_PLUGIN_ID)) return;
                 fullRead = true;
-                for (const id of listeners.keys()) await wake(id);
+                await wakeBounded([...listeners.keys()], wake);
             };
             syncSubscriptions = () => {
                 if (!listeners.size) { account?.dispose(); reconnect?.dispose(); account = undefined; reconnect = undefined; }

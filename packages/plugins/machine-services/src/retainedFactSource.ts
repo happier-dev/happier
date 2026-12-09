@@ -3,6 +3,8 @@ import type { PluginEventObservationV1 } from '@happier-dev/plugin-sdk/events';
 import type { ProtocolComposableSchema, ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 import type { BackgroundServiceContext, PluginCheckpointedEventSourceAdapterV1 } from '@happier-dev/plugin-sdk/background-services';
 
+const WAKE_CONCURRENCY = 8;
+
 type State = { basis: string; entityId: string; dirty: boolean; observations: PluginEventObservationV1[] | null };
 /** Finite reads of retained owner facts. The shared SDK runner owns admission,
  * source lifecycle and replay; a committed row hint selects only its consumer. */
@@ -15,6 +17,18 @@ export function createRetainedFactEventSource<Source extends ProtocolJsonValue>(
     now: () => number;
 }): PluginCheckpointedEventSourceAdapterV1<Source, State> {
     const states = new Map<string, State>();
+    const statesByEntityId = new Map<string, Set<string>>();
+    const indexState = (sourceInstanceId: string, entityId: string) => {
+        let bucket = statesByEntityId.get(entityId);
+        if (!bucket) { bucket = new Set(); statesByEntityId.set(entityId, bucket); }
+        bucket.add(sourceInstanceId);
+    };
+    const unindexState = (sourceInstanceId: string, entityId: string) => {
+        const bucket = statesByEntityId.get(entityId);
+        if (!bucket) return;
+        bucket.delete(sourceInstanceId);
+        if (bucket.size === 0) statesByEntityId.delete(entityId);
+    };
     return {
         decode(definition) {
             if (definition.eventRef.localId !== params.eventId) return null;
@@ -25,8 +39,10 @@ export function createRetainedFactEventSource<Source extends ProtocolJsonValue>(
             const basis = createCanonicalJsonSigningInput(source);
             let state = states.get(definition.sourceInstanceId);
             if (!state || state.basis !== basis) {
+                if (state) unindexState(definition.sourceInstanceId, state.entityId);
                 state = { basis, entityId: params.entityId(source), dirty: true, observations: null };
                 states.set(definition.sourceInstanceId, state);
+                indexState(definition.sourceInstanceId, state.entityId);
             }
             if (state.observations === null) {
                 state.observations = [];
@@ -47,13 +63,34 @@ export function createRetainedFactEventSource<Source extends ProtocolJsonValue>(
         retryAt() { return null; },
         async retire({ definitions }) {
             const current = new Set(definitions.map(definition => definition.sourceInstanceId));
-            for (const id of states.keys()) if (!current.has(id)) states.delete(id);
+            for (const [id, state] of states) {
+                if (!current.has(id)) {
+                    unindexState(id, state.entityId);
+                    states.delete(id);
+                }
+            }
             return { complete: true };
         },
         subscribeWake(wake) {
             const rows = params.host.subscribe({ eventId: '@happier/account/entities-invalidated', scope: { kind: 'account' } }, async event => {
-                const changed = new Set(event.payload.entityIds);
-                for (const [id, state] of states) if (changed.has(state.entityId)) { state.dirty = true; await wake(id); }
+                const toWake = new Set<string>();
+                for (const entityId of event.payload.entityIds) {
+                    const bucket = statesByEntityId.get(entityId);
+                    if (!bucket) continue;
+                    for (const id of bucket) {
+                        const state = states.get(id);
+                        if (state) {
+                            state.dirty = true;
+                            toWake.add(id);
+                        }
+                    }
+                }
+                if (toWake.size === 0) return;
+                const ids = [...toWake];
+                let next = 0;
+                await Promise.all(Array.from({ length: Math.min(WAKE_CONCURRENCY, ids.length) }, async () => {
+                    while (next < ids.length) await wake(ids[next++]!);
+                }));
             });
             const reconnect = params.host.subscribe({ eventId: '@happier/automation/event-sources-invalidated', scope: { kind: 'account' } }, async event => {
                 if (event.payload.reason !== 'reconnect') return;

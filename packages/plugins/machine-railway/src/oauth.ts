@@ -18,6 +18,7 @@ import { createRailwayProjectOperations, RAILWAY_ORIGIN } from '@happier-dev/rai
 import { nativeFetch } from './requestAuth.js';
 
 const tokenUrl = RAILWAY_ORIGIN + '/oauth/token';
+const UTF8_DECODER = new TextDecoder();
 type Context = ConnectedAccountAuthenticationContext | ConnectedAccountReadContext;
 type Failure = Extract<ConnectedAccountAuthCompletionResult, { status: 'rejected' | 'unavailable' | 'outcomeUnknown' }>;
 type Identity = { subject: string; displayName: string; email: string | null };
@@ -51,7 +52,7 @@ function text(value: unknown): value is string {
 
 function bodyOf(body: Uint8Array): Record<string, unknown> | null {
   try {
-    const value: unknown = JSON.parse(new TextDecoder().decode(body));
+    const value: unknown = JSON.parse(UTF8_DECODER.decode(body));
     return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
   } catch { return null; }
 }
@@ -90,15 +91,19 @@ async function exchange(context: Context, form: URLSearchParams, signal: AbortSi
 }
 
 async function stage(store: ConnectedAccountCredentialStore, grant: Awaited<ReturnType<typeof exchange>>, signal: AbortSignal) {
-  await store.set('token', grant.token, { signal });
-  await store.set('refreshToken', grant.refreshToken, { signal });
-  await store.set('expiresAtMs', String(grant.expiresAt), { signal });
+  await Promise.all([
+    store.set('token', grant.token, { signal }),
+    store.set('refreshToken', grant.refreshToken, { signal }),
+    store.set('expiresAtMs', String(grant.expiresAt), { signal }),
+  ]);
 }
 
 async function retainedIdentity(store: Pick<ConnectedAccountCredentialStore, 'get'>, signal: AbortSignal): Promise<Identity> {
-  const subject = await store.get('subject', { signal });
-  const displayName = await store.get('displayName', { signal });
-  const email = await store.get('email', { signal });
+  const [subject, displayName, email] = await Promise.all([
+    store.get('subject', { signal }),
+    store.get('displayName', { signal }),
+    store.get('email', { signal }),
+  ]);
   if (!text(subject) || !text(displayName)) throw new GrantFailure(reconnect);
   return { subject, displayName, email };
 }
@@ -169,12 +174,18 @@ export const railwayOAuthMode: Extract<ConnectedAccountAuthenticationModeRuntime
       const clientId = await store.get('oauthClientId', { signal });
       if (!text(clientId) || !input.pkceVerifier) return reconnect;
       const grant = await exchange(context, buildOAuthAuthorizationCodeForm(input, clientId), signal);
-      const identity = await identify(context, grant.token, signal);
-      const selection = await selectConfiguration(context, grant.token, signal);
-      await stage(store, grant, signal);
-      await store.set('subject', identity.subject, { signal });
-      await store.set('displayName', identity.displayName, { signal });
-      if (identity.email) await store.set('email', identity.email, { signal });
+      const identifyPromise = identify(context, grant.token, signal);
+      const selectionPromise = selectConfiguration(context, grant.token, signal);
+      identifyPromise.catch(() => {});
+      selectionPromise.catch(() => {});
+      const identity = await identifyPromise;
+      const selection = await selectionPromise;
+      await Promise.all([
+        stage(store, grant, signal),
+        store.set('subject', identity.subject, { signal }),
+        store.set('displayName', identity.displayName, { signal }),
+        ...(identity.email ? [store.set('email', identity.email, { signal })] : []),
+      ]);
       return selection.status !== 'chosen' ? selection : connected(identity, selection.workspaceId, grant.expiresAt);
     } catch (error) { return failure(error, signal); }
   },
@@ -182,8 +193,11 @@ export const railwayOAuthMode: Extract<ConnectedAccountAuthenticationModeRuntime
     const signal = signalOf(context, options);
     try {
       const store = context.attemptCredentials;
-      const token = await store.get('token', { signal });
-      const expiresAt = Number(await store.get('expiresAtMs', { signal }));
+      const [token, expiresAtRaw] = await Promise.all([
+        store.get('token', { signal }),
+        store.get('expiresAtMs', { signal }),
+      ]);
+      const expiresAt = Number(expiresAtRaw);
       if (!text(token) || !(expiresAt > Date.now())) return reconnect;
       const selection = await selectConfiguration(context, token, signal);
       if (selection.status !== 'chosen') return selection;
@@ -212,10 +226,15 @@ export async function railwayOAuthStatus(context: ConnectedAccountReadContext, o
 export const refreshRailwayOAuth: ConnectedAccountRuntime['refresh'] = async (context, options) => {
   const signal = signalOf(context, options);
   try {
-    const clientId = await context.credentials.get('oauthClientId', { signal });
-    const refreshToken = await context.credentials.get('refreshToken', { signal });
-    if (!text(clientId) || !text(refreshToken)) throw new GrantFailure(reconnect);
-    const identity = await retainedIdentity(context.credentials, signal);
+    const [clientId, refreshToken, subject, displayName, email] = await Promise.all([
+      context.credentials.get('oauthClientId', { signal }),
+      context.credentials.get('refreshToken', { signal }),
+      context.credentials.get('subject', { signal }),
+      context.credentials.get('displayName', { signal }),
+      context.credentials.get('email', { signal }),
+    ]);
+    if (!text(clientId) || !text(refreshToken) || !text(subject) || !text(displayName)) throw new GrantFailure(reconnect);
+    const identity: Identity = { subject, displayName, email };
     const grant = await exchange(context, new URLSearchParams({
       grant_type: 'refresh_token', client_id: clientId, refresh_token: refreshToken,
     }), signal, refreshToken);

@@ -180,6 +180,15 @@ export function projectMachineServiceObservationForSource(payload: MachineServic
     return observation ? { ...observation, sourceInstanceId: definition.sourceInstanceId } : null;
 }
 
+const WAKE_CONCURRENCY = 8;
+
+async function wakeBounded(ids: readonly string[], wake: (sourceInstanceId?: string) => Promise<void>): Promise<void> {
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(WAKE_CONCURRENCY, ids.length) }, async () => {
+        while (next < ids.length) await wake(ids[next++]!);
+    }));
+}
+
 type State = { source: Source; event: EventId; pending: PluginEventObservationV1[];
     latest: Map<string, { occurrenceId: string; occurredAt: number }> };
 /** Observe already-decided live facts. The SDK runner owns admission and dedupe.
@@ -187,12 +196,25 @@ type State = { source: Source; event: EventId; pending: PluginEventObservationV1
 export function createMachineOutcomeEventSourceAdapter(host: BackgroundServiceContext['services']['events']['host'],
     now: () => number = Date.now, completionContext?: PluginInvocationContext): PluginCheckpointedEventSourceAdapterV1<Source, { state: State; count: number }> {
     const states = new Map<string, State>();
+    const statesByServerEvent = new Map<string, Set<string>>();
     const summaries = createMachineOutcomeSummaryReader(host);
-    const enqueue = (state: State, payload: MachineServiceObservationV1, sourceInstanceId: string): boolean => {
-        const fact = projectFact(payload);
-        if (!fact || !matchesSource(fact, state.source, state.event)) return false;
-        const observation = projectMachineServiceObservation(payload, now());
-        if (!observation) return false;
+    const bucketKey = (serverId: string, event: EventId) => `${serverId}\0${event}`;
+    const indexState = (sourceInstanceId: string, state: State) => {
+        const key = bucketKey(state.source.serverId, state.event);
+        let bucket = statesByServerEvent.get(key);
+        if (!bucket) { bucket = new Set(); statesByServerEvent.set(key, bucket); }
+        bucket.add(sourceInstanceId);
+    };
+    const unindexState = (sourceInstanceId: string, state: State) => {
+        const key = bucketKey(state.source.serverId, state.event);
+        const bucket = statesByServerEvent.get(key);
+        if (!bucket) return;
+        bucket.delete(sourceInstanceId);
+        if (bucket.size === 0) statesByServerEvent.delete(key);
+    };
+    const enqueuePrepared = (state: State, payload: MachineServiceObservationV1,
+        fact: NonNullable<ReturnType<typeof projectFact>>, observation: PluginEventObservationV1, sourceInstanceId: string): boolean => {
+        if (!matchesSource(fact, state.source, state.event)) return false;
         if (payload.kind === 'backup' || payload.kind === 'pressure') {
             const address = machineOutcomeSummaryAddress(payload);
             const key = address.key + ':' + address.slot;
@@ -203,17 +225,36 @@ export function createMachineOutcomeEventSourceAdapter(host: BackgroundServiceCo
         state.pending.push({ ...observation, sourceInstanceId });
         return true;
     };
+    const enqueue = (state: State, payload: MachineServiceObservationV1, sourceInstanceId: string): boolean => {
+        const fact = projectFact(payload);
+        if (!fact || !matchesSource(fact, state.source, state.event)) return false;
+        const observation = projectMachineServiceObservation(payload, now());
+        if (!observation) return false;
+        return enqueuePrepared(state, payload, fact, observation, sourceInstanceId);
+    };
     return {
         decode: decodeSource,
         async observe({ context, definition, source }) {
             let state = states.get(definition.sourceInstanceId);
+            let sourceFilterChanged = false;
             if (!state) {
                 state = { source, event: definition.eventRef.localId as EventId, pending: [], latest: new Map() };
                 states.set(definition.sourceInstanceId, state);
+                indexState(definition.sourceInstanceId, state);
+                sourceFilterChanged = true;
+            } else if (state.source.serverId !== source.serverId || state.source.machineId !== source.machineId
+                || state.source.environmentId !== source.environmentId) {
+                unindexState(definition.sourceInstanceId, state);
+                state.source = source;
+                indexState(definition.sourceInstanceId, state);
+                sourceFilterChanged = true;
+            } else {
+                state.source = source;
             }
-            state.source = source;
-            if (usesRetainedSummary(state.event)) for (const payload of await summaries.read(context, source.serverId, definition.sourceInstanceId)) {
-                enqueue(state, payload, definition.sourceInstanceId);
+            if (usesRetainedSummary(state.event)) {
+                for (const payload of await summaries.readPending(context, source.serverId, definition.sourceInstanceId, sourceFilterChanged)) {
+                    enqueue(state, payload, definition.sourceInstanceId);
+                }
             }
             return { observations: [...state.pending], checkpoint: { state, count: state.pending.length }, complete: true, nextEligibleAt: null };
         },
@@ -221,7 +262,12 @@ export function createMachineOutcomeEventSourceAdapter(host: BackgroundServiceCo
         retryAt() { return null; },
         async retire({ definitions }) {
             const current = new Set(definitions.map(definition => definition.sourceInstanceId));
-            for (const id of states.keys()) if (!current.has(id)) states.delete(id);
+            for (const [id, state] of states) {
+                if (!current.has(id)) {
+                    unindexState(id, state);
+                    states.delete(id);
+                }
+            }
             summaries.retire(definitions);
             return { complete: true };
         },
@@ -238,8 +284,16 @@ export function createMachineOutcomeEventSourceAdapter(host: BackgroundServiceCo
                         await admitNativeActionCompletionObservation(completionContext, observation);
                     }
                 } catch (error) { completionError = error; }
-                for (const [sourceInstanceId, state] of states) {
-                    if (enqueue(state, payload, sourceInstanceId)) await wake(sourceInstanceId);
+                const candidates = statesByServerEvent.get(bucketKey(fact.serverId, fact.event));
+                if (candidates) {
+                    const toWake: string[] = [];
+                    for (const sourceInstanceId of candidates) {
+                        const state = states.get(sourceInstanceId);
+                        if (state && enqueuePrepared(state, payload, fact, observation, sourceInstanceId)) {
+                            toWake.push(sourceInstanceId);
+                        }
+                    }
+                    if (toWake.length) await wakeBounded(toWake, wake);
                 }
                 if (completionError !== undefined) throw completionError;
             });
