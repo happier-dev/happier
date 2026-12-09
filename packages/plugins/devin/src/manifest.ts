@@ -77,6 +77,7 @@ export const DEVIN_PLUGIN = definePlugin({
           }, {
             id: DEVIN_PERSONAL_ACCESS_TOKEN_MODE, kind: 'manual', title: 'Personal access token', outcomeReconciliation: 'none',
             secretCredentialKeys: [...DEVIN_SECRET_CREDENTIAL_KEYS],
+            credentialFieldKeys: { [DEVIN_PERSONAL_ACCESS_TOKEN_KEY]: DEVIN_PERSONAL_ACCESS_TOKEN_KEY },
             setup: {
               url: 'https://docs.devin.ai/api-reference/personal-access-tokens',
               checklist: ['Create a personal access token in Devin under Settings → Devin API → PATs.'],

@@ -1,12 +1,19 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { listConnectedAccountSecretCredentialKeysV1 } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
 import type { ConnectedAccountAuthenticationContext, ConnectedAccountReadContext, ConnectedAccountCredentialStore } from '@happier-dev/plugin-sdk/connected-accounts';
 import { describe, expect, it, vi } from 'vitest';
 import { PLUGIN_MANIFEST } from './manifest.js';
 import { activate } from './activate.js';
 
 describe('CodeRabbit vendor-owned manual login and selected native home', () => {
+  it('admits a Saved Secret for the Agentic API key mode', () => {
+    const service = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.find(candidate => candidate.id === 'coderabbit-account');
+    const mode = service?.authentication?.modes.find(candidate => candidate.id === 'api-key');
+    expect(listConnectedAccountSecretCredentialKeysV1(mode).get('apiKey')).toBe('apiKey');
+  });
+
   it.each(['connected', 'vendor-refused', 'launch-failed', 'launch-threw'] as const)(
     'keeps the Agentic API key inside the login boundary when %s',
     async scenario => {

@@ -58,6 +58,7 @@ export const CODERABBIT_PLUGIN = definePlugin({
         }, {
           id: 'api-key', kind: 'manual', title: 'Agentic API key', apiKey: true,
           outcomeReconciliation: 'none', secretCredentialKeys: [CODERABBIT_NATIVE_AUTH_CONTENT_KEY, 'apiKey'],
+          credentialFieldKeys: { apiKey: 'apiKey' },
           setup: { url: 'https://docs.coderabbit.ai/cli/headless-cli-integration',
             checklist: ['Choose the region where you created the Agentic API key. Processes on the selected Machine may see the key while CodeRabbit signs in.'] },
           fields: [codeRabbitRegionField, { id: 'apiKey', title: 'Agentic API key',

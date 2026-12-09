@@ -4,6 +4,7 @@ import type { ConnectedAccountAuthenticationContext, ConnectedAccountRuntime } f
 import { activate } from '../activate.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 import { applyProjectedCredentialKindRestrictions } from '../../../../agents/src/connectedServices/sessionOptions.js';
+import { listConnectedAccountSecretCredentialKeysV1 } from '../../../../protocol/src/connect/pluginConnectedAccountAuthenticationV2.js';
 
 function store() {
   const values = new Map<string, string>();
@@ -39,6 +40,8 @@ describe('Devin connected account through registered plugin', () => {
       id: 'personal-access-token', kind: 'manual', secretCredentialKeys: expect.arrayContaining(['personalAccessToken']),
       fields: [expect.objectContaining({ id: 'personalAccessToken', secret: true })],
     }));
+    const descriptor = declaration?.authentication?.modes.find(candidate => candidate.id === 'personal-access-token');
+    expect(listConnectedAccountSecretCredentialKeysV1(descriptor).get('personalAccessToken')).toBe('personalAccessToken');
     const mode = owner.authentication.modes['personal-access-token'];
     if (mode?.kind !== 'manual') throw new Error('Missing personal access token mode');
     const { ctx, credentials, requests } = context(200, undefined, { user_id: 'devin-user' });
