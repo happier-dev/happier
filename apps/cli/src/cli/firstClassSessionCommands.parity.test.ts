@@ -1,3 +1,4 @@
+import { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -13,7 +14,6 @@ const {
   createCliActionExecutor,
   createCliActionExecutorFromCredentials,
   readStoredCredentials,
-  readAgentCatalogSnapshot,
   fetchSessionById,
   fetchAccountEncryptionCurrentness,
   ensureCliActionPolicySettings,
@@ -35,7 +35,6 @@ const {
       };
     }),
     readStoredCredentials: vi.fn(),
-    readAgentCatalogSnapshot: vi.fn(),
     fetchSessionById: vi.fn(),
     fetchAccountEncryptionCurrentness: vi.fn(),
     ensureCliActionPolicySettings: vi.fn(),
@@ -58,10 +57,6 @@ vi.mock('@/persistence', async (importOriginal) => {
     readStoredCredentials,
   };
 });
-
-vi.mock('@/agent/catalog/snapshot', () => ({
-  readAgentCatalogSnapshot,
-}));
 
 vi.mock('@/session/transport/http/sessionsHttp', () => ({
   fetchSessionById,
@@ -88,6 +83,8 @@ vi.mock('@/configuration', async (importOriginal) => {
 
 import { FIRST_CLASS_SESSION_COMMANDS } from './firstClassSessionCommands';
 import { handleSessionCliCommand } from './commands/session';
+// Settle the workflow's source graph during collection so the parity case measures dispatch.
+import './commands/session/create';
 
 const sessionId = 'c012345678901234567890123';
 const credentials = {
@@ -129,14 +126,14 @@ function actionResult(actionId: string): unknown {
     case 'session.spawn_new':
       return {
         ok: true,
-        result: {
+        result: projectSessionSpawnNewActionResultV1({
           type: 'success',
           sessionId,
           disposition: 'created',
           executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
           organizationPlacement: { folderId: null, tagIds: [] },
           initialInput: { status: 'notRequested' },
-        },
+        }),
       };
     case 'session.list':
       return { ok: true, result: { sessions: [], nextCursor: null, hasNext: false } };
@@ -239,15 +236,6 @@ describe('first-class session command parity', () => {
     readStoredCredentials.mockReset();
     readStoredCredentials.mockResolvedValue(credentials);
     await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
-    readAgentCatalogSnapshot.mockReset();
-    readAgentCatalogSnapshot.mockReturnValue({
-      agentDefinitionsById: new Map([
-        ['claude', {
-          id: 'claude',
-          identity: { pluginId: 'happier.agent.claude', localId: 'claude' },
-        }],
-      ]),
-    });
     fetchSessionById.mockReset();
     fetchSessionById.mockResolvedValue({ id: sessionId, encryptionMode: 'plain', dataEncryptionKey: null });
     fetchAccountEncryptionCurrentness.mockReset();
@@ -260,7 +248,7 @@ describe('first-class session command parity', () => {
     {
       command: 'spawn',
       nestedPath: ['create'],
-      args: ['--path', '/tmp/project', '--agent', 'agent:claude', '--spawn-attempt-id', 'spawn-1', '--json'],
+      args: ['--path', '/tmp/project', '--agent', 'agent:happier.agent.claude/claude', '--spawn-attempt-id', 'spawn-1', '--json'],
     },
     { command: 'list', nestedPath: ['list'], args: ['--json'] },
     { command: 'send', nestedPath: ['send'], args: [sessionId, 'Hello', '--local-id', 'local-1', '--json'] },
@@ -279,7 +267,7 @@ describe('first-class session command parity', () => {
     expect(nested.stdout).toBe(firstClass.stdout);
     expect(nested.stderr).toBe(firstClass.stderr);
     expect(nested.exitCode).toBe(firstClass.exitCode);
-    expect(nested.exitCode).toBe(0);
+    expect(nested.exitCode, nested.stdout).toBe(0);
     expect(nested.factoryCredentials).toHaveLength(1);
     expect(firstClass.factoryCredentials).toHaveLength(1);
     expect(nested.factoryCredentials[0]).toBe(credentials);
