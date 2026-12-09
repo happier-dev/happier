@@ -757,7 +757,7 @@ function normalizeColor(color: string): string {
 }
 
 describe('a host sentence about a part that cannot run now', () => {
-  it('is said once, in the failure state of the part that failed, with that state\'s own action; other content stays', () => {
+  it('keeps held content and the typed read failure with one host sentence and one Retry', () => {
     const claims: string[] = [];
     const notice = { sentence: 'This operation is unavailable on Studio Mac.', claim: (id: string) => {
       claims.push(id);
@@ -767,18 +767,23 @@ describe('a host sentence about a part that cannot run now', () => {
     const mount = mountSurface(
       <PluginUiSurfaceNoticeContext.Provider value={notice}>
         <Status tone="success" label="Account rows" />
-        <ErrorState title="The latest entries could not be read" details="host_api_method_unavailable:readResource" onRetry={() => { retried += 1; }} />
+        <ErrorState title="The latest entries could not be read" details="target_unavailable" onRetry={() => { retried += 1; }} />
       </PluginUiSurfaceNoticeContext.Provider>,
     );
     const text = mount.container.textContent ?? '';
     expect(text).toContain('Account rows');
     expect(text.split('This operation is unavailable on Studio Mac.')).toHaveLength(2);
     expect(text).not.toContain('could not be read');
-    expect(text).not.toContain('host_api_method_unavailable');
+    expect(text).not.toContain('target_unavailable');
     expect(claims).toHaveLength(1);
-    const buttons = mount.container.querySelectorAll('[role="button"]');
-    expect(buttons).toHaveLength(1);
-    act(() => { (buttons[0] as HTMLElement).click(); });
+    const buttons = Array.from(mount.container.querySelectorAll<HTMLElement>('[role="button"]'));
+    const details = buttons.find(button => button.textContent === 'Details');
+    expect(details).toBeDefined();
+    act(() => { details!.click(); });
+    expect(mount.container.textContent).toContain('target_unavailable');
+    const retryButtons = buttons.filter(button => button.textContent === 'Retry');
+    expect(retryButtons).toHaveLength(1);
+    act(() => { retryButtons[0]!.click(); });
     expect(retried).toBe(1);
     mount.unmount();
     expect(claims).toHaveLength(0);

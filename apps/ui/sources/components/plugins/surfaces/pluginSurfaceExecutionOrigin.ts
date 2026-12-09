@@ -14,7 +14,7 @@ import { readPluginUiContributionSupplies } from '@/sync/domains/plugins/ui/proj
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { mountedPluginUiSections, pluginUiSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { getPluginExecutionOriginCandidateOrigin, type PluginExecutionOriginContextualTarget } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
+import { getPluginExecutionOriginCandidateOrigin, type PluginExecutionOriginContextualTarget, type PluginMachineOriginRejectionReasonV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { resolvePluginUiProjectionContributionId } from '@/sync/domains/plugins/ui/projectionRefs';
 import { readSelectedPluginUiResourceCapability } from '@/sync/domains/plugins/ui/resourceCapability';
 import type { PluginUiHostApiSurfaceTargetV1 } from '@happier-dev/protocol/plugins/ui';
@@ -25,6 +25,11 @@ import { publishMachineContributionRegistryProjectionInvalidation } from '@/sync
 
 function record(value: unknown): Readonly<Record<string, unknown>> | null {
     return value && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : null;
+}
+
+function isMachinePresentationTransportWithdrawal(reason: PluginMachineOriginRejectionReasonV1 | 'no_materialization' | undefined): boolean {
+    return reason === 'offline' || reason === 'stale' || reason === 'home_unreachable'
+        || reason === 'daemon_unavailable' || reason === 'daemon_invalid_response';
 }
 
 type PluginSurfaceMachineDemandInput = Readonly<{
@@ -186,8 +191,7 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
         ? selection.candidates.find(candidate => arePluginMachineExecutionOriginsEqual(
             getPluginExecutionOriginCandidateOrigin(candidate), previous.supply.executionOrigin!,
         )) : null;
-    const sourceNotReady = offlineCandidate?.validation.kind === 'rejected'
-        && offlineCandidate.validation.reason === 'source_not_ready';
+    const previousOriginRefusal = offlineCandidate?.validation.kind === 'rejected' ? offlineCandidate.validation.reason : undefined;
     const hasPreviousPresentation = params.enabled && accountLifetime?.isCurrent() === true
         && previous?.accountLifetime === accountLifetime && previous.entryId === params.entry?.id;
     const exactInstallation = contextualTarget?.installationId;
@@ -205,18 +209,17 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
         && (!presented || selection.loading && selection.state.kind === 'selectionRequired' && selection.canExecute);
     const confirmsPreviousOrigin = previous?.supply.executionOrigin != null && (!selection.selectedOrigin
         || arePluginMachineExecutionOriginsEqual(selection.selectedOrigin, previous.supply.executionOrigin));
-    const previousOriginTemporarilyUnavailable = offlineCandidate?.validation.kind === 'rejected'
-        && (offlineCandidate.validation.reason === 'offline' || offlineCandidate.validation.reason === 'stale'
-            || offlineCandidate.validation.reason === 'home_unreachable' || offlineCandidate.validation.reason === 'daemon_unavailable'
-            || offlineCandidate.validation.reason === 'daemon_invalid_response' || sourceNotReady);
+    const previousOriginTemporarilyUnavailable = previousOriginRefusal === 'source_not_ready'
+        || isMachinePresentationTransportWithdrawal(previousOriginRefusal);
     const canRetainSupply = hasPreviousPresentation && holdsContextualInstallation
         && confirmsPreviousOrigin && previousOriginTemporarilyUnavailable;
-    // The exact installation's Account renderer can keep its document even
-    // when the daemon's contribution is absent from the projection. Keep the
-    // source identity separately from a supply that can admit execution.
+    // The offline census can outlast the runtime supply for this exact
+    // installation. Use its scoped refusal to retain presentation only.
     const machinePresentationOrigin = hasSameExactPresentation && readPluginUiAccountExecutableOrigin(params.entry)
         && !selection.contextualTargetRefusal && confirmsPreviousOrigin
-        && (selection.state.kind === 'selected' || selection.loading || previousOriginTemporarilyUnavailable)
+        && (selection.state.kind === 'selected' || selection.loading || previousOriginTemporarilyUnavailable
+            || (selection.state.kind === 'unavailable' && selection.state.candidates.every(candidate => 'materialization' in candidate)
+                && selection.state.reasons.length > 0 && selection.state.reasons.every(isMachinePresentationTransportWithdrawal)))
         ? previous.supply.executionOrigin : null;
     const retainedSupply = keepExactPresentation || canRetainSupply ? readPluginUiContributionSupplies(params.entry).find(supply => (
         matchesPreviousSupply(supply)

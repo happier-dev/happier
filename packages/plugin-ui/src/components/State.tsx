@@ -596,7 +596,8 @@ function SurfaceStateAdapterView(authored: SurfaceStateProps & Readonly<{ action
     ...authored, kind: 'unavailable' as const, size: quietActions ? authoredSize : 'line' as const, title: hostSentence, titleKey: undefined,
     ...(hostAction === null ? { action: undefined, actionSlot: undefined }
       : hostAction ? { action: { label: hostAction.label, onPress: hostAction.onPress }, actionSlot: undefined } : {}),
-    description: undefined, descriptionKey: undefined, note: undefined, noteKey: undefined, details: undefined, icon: undefined,
+    description: undefined, descriptionKey: undefined, note: undefined, noteKey: undefined, icon: undefined,
+    details: authored.kind === 'loading' ? undefined : authored.details,
     body: undefined, live: undefined, actionCaption: undefined, secondaryAction: undefined, learnMore: undefined,
     alternative: undefined,
   };
