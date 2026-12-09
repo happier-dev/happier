@@ -43,8 +43,7 @@ it('starts an outline flash when its trigger crosses to the UI runtime', async (
     await renderScreen(<CaptureFlash />);
     if (!flash) throw new Error('Flash hook did not render');
 
-    // Use the installed SDK's real UI-side unpacker. Its native bridge supplies the
-    // RemoteFunction category for ordinary JS callbacks; worklet metadata takes precedence.
+    // Use the installed SDK's real UI-side worklet unpacker and initializer.
     const workletsRoot = dirname(appRequire.resolve('react-native-worklets/package.json'));
     const unpackerFile = join(workletsRoot, 'src/memory/valueUnpacker.native.ts');
     const unpacker = transformSync(readFileSync(unpackerFile, 'utf8'), {
@@ -56,11 +55,12 @@ it('starts an outline flash when its trigger crosses to the UI runtime', async (
     });
     if (!unpacker?.code) throw new Error('Could not compile the installed UI unpacker');
     // This VM is the external UI runtime boundary; the SDK performs reconstruction itself.
+    // Worklets' generated nested factories use React Native's global alias.
     const unpack = runInNewContext(
-        `${unpacker.code}\n__installUnpacker(); globalThis.__valueUnpacker;`,
+        `globalThis.global = globalThis;\n${unpacker.code}\nexports.installValueUnpacker(); globalThis.__valueUnpacker;`,
         { exports: {} },
-    ) as (value: unknown, category: string) => () => void;
-    const uiTrigger = unpack(flash.trigger, 'RemoteFunction');
+    ) as (value: unknown) => () => void;
+    const uiTrigger = unpack(flash.trigger);
     uiTrigger();
     expect(flash.progress.value).toBe(1);
 });
