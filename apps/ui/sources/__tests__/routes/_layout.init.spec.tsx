@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { IDBFactory } from 'fake-indexeddb';
+import 'fake-indexeddb/auto';
 import { PUSH_NOTIFICATION_ANDROID_CHANNEL_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
 import type { RenderScreenResult } from '@/dev/testkit';
 import type {
@@ -151,7 +151,8 @@ vi.mock('@expo/vector-icons', async () => {
         Ionicons: Object.assign((props: Record<string, unknown>) => React.createElement('Icon', props), { font: ioniconsFontMock }) };
 });
 
-vi.mock('@/utils/platform/desktopHost', () => ({
+vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
+    ...await importOriginal<typeof import('@/utils/platform/desktopHost')>(),
     isDesktopHost: () => shellChromeState.isDesktopHost,
     desktopHostKind: () => shellChromeState.isDesktopHost ? 'tauri' : null,
     invokeDesktopHost: vi.fn(async (command: string, args?: Readonly<Record<string, unknown>>) => {
@@ -303,7 +304,6 @@ describe('app/_layout init resilience', () => {
             url: 'https://root.example.test/',
         });
         retainDomOnNative = false;
-        vi.stubGlobal('indexedDB', new IDBFactory());
         loadAsyncMock.mockReset().mockResolvedValue(undefined);
         fromModuleMock.mockReset();
         fixtureReady = false;
@@ -415,12 +415,13 @@ describe('app/_layout init resilience', () => {
     });
 
     async function loadRootComponents() {
-        const [crash, currentUi, actions, realtime, voice, sidebar, favicon, updates, summary, analytics, drag] = await Promise.all([
+        const [crash, currentUi, actions, realtime, voice, voiceHost, sidebar, favicon, updates, summary, analytics, drag] = await Promise.all([
             import('@/components/appShell/AppCrashRecoveryBoundary'),
             import('@/components/appShell/currentUiContext/CurrentUiContextProvider'),
             import('@/components/appShell/runtime/ClientActionReverseRuntime'),
             import('@/realtime/RealtimeProvider'),
             import('@/voice/session/VoiceSessionRuntime'),
+            import('@/voice/session/VoiceSessionRuntimeHost'),
             import('@/components/navigation/shell/SidebarNavigator'),
             import('@/components/web/FaviconPermissionIndicator'),
             import('@/components/updates/UpdatesPopoverButton'),
@@ -433,7 +434,8 @@ describe('app/_layout init resilience', () => {
             CurrentUiContextProvider: currentUi.CurrentUiContextProvider,
             ClientActionReverseRuntime: actions.ClientActionReverseRuntime,
             RealtimeProvider: realtime.RealtimeProvider,
-            VoiceSessionRuntime: voice.VoiceSessionRuntime,
+            VoiceSessionRuntime: Reflect.get(voice.VoiceSessionRuntime, 'type'),
+            VoiceSessionRuntimeHost: voiceHost.VoiceSessionRuntimeHost,
             UpdatesSummaryProvider: summary.UpdatesSummaryProvider,
             SettingsAnalyticsRuntime: analytics.SettingsAnalyticsRuntime,
             // React's host renderer exposes the inner type of simple memo components.
@@ -617,13 +619,27 @@ describe('app/_layout init resilience', () => {
     });
 
     for (const platform of ['web', 'ios', 'android'] as const) {
-        it(`mounts the realtime voice runtime beneath the one AppShell current UI provider on ${platform}`, async () => {
+        it(`keeps voice dormant until demanded beneath the one AppShell current UI provider on ${platform}`, async () => {
             mockedPlatformOS = platform;
             const screen = await renderSettledRootLayout();
 
             const currentUiProvider = screen.findByType(components.CurrentUiContextProvider);
             expect(currentUiProvider.findAllByType(components.RealtimeProvider)).toHaveLength(1);
-            expect(currentUiProvider.findAllByType(components.VoiceSessionRuntime)).toHaveLength(1);
+            expect(currentUiProvider.findAllByType(components.VoiceSessionRuntimeHost)).toHaveLength(1);
+            expect(currentUiProvider.findAllByType(components.VoiceSessionRuntime)).toHaveLength(0);
+
+            const { acquireVoiceProviderRuntimeDemand } = await import('@/voice/session/voiceProviderRuntimeDemand');
+            const abort = new AbortController();
+            try {
+                await React.act(async () => {
+                    acquireVoiceProviderRuntimeDemand('test.voice/root-layout', abort.signal);
+                });
+                await vi.waitFor(() => {
+                    expect(currentUiProvider.findAllByType(components.VoiceSessionRuntime)).toHaveLength(1);
+                });
+            } finally {
+                await React.act(async () => { abort.abort(); });
+            }
         });
     }
 
@@ -790,12 +806,27 @@ describe('app/_layout init resilience', () => {
 
     it('shows the Loading mark on a native cold start while boot is still pending', async () => {
         mockedPlatformOS = 'ios';
-
-        const screen = await renderRootLayout();
-
-        // The splash hands over to this mark as soon as it draws, so boot is never a frozen poster.
-        expect(screen.findAllByTestId('app-boot-loading')).not.toHaveLength(0);
-        expect(screen.findAllByType(components.SidebarNavigator)).toHaveLength(0);
+        await prepareRootFixture();
+        // A real keychain read is mandatory; optional font registration never holds boot.
+        const secureStore = await import('expo-secure-store');
+        const read = secureStore.getItemAsync;
+        let release!: () => void;
+        const pending = new Promise<void>(resolve => { release = resolve; });
+        vi.spyOn(secureStore, 'getItemAsync').mockImplementation(async (...args) => {
+            await pending;
+            return read(...args);
+        });
+        try {
+            const screen = await renderRootLayout();
+            // The splash hands over to this mark as soon as it draws, so boot is never a frozen poster.
+            expect(screen.findAllByTestId('app-boot-loading')).not.toHaveLength(0);
+            expect(screen.findAllByType(components.SidebarNavigator)).toHaveLength(0);
+            await React.act(async () => { release(); });
+            await vi.waitFor(() => expect(screen.findAllByType(components.SidebarNavigator)).toHaveLength(1));
+            expect(screen.findAllByTestId('app-boot-loading')).toHaveLength(0);
+        } finally {
+            await React.act(async () => { release(); });
+        }
     });
 
     it('preloads both FontAwesome and Ionicons icon fonts on native', async () => {

@@ -5,6 +5,14 @@ export async function installBrowserRuntimeForTests(options: Readonly<{ url: str
     const { JSDOM } = await import('jsdom');
     const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: options.url, pretendToBeVisual: true });
     const { window } = dom;
+    const indexedDb = await import('fake-indexeddb');
+    // JSDOM has no IndexedDB. Install the SDK's complete constructor family
+    // beside a fresh database factory, matching both browser access forms.
+    const indexedDbGlobals = {
+        ...Object.fromEntries(Object.entries(indexedDb).filter(([name]) => name.startsWith('IDB'))),
+        indexedDB: new indexedDb.IDBFactory(),
+    };
+    Object.assign(window, indexedDbGlobals);
     // JSDOM cannot navigate to another document. Replace only its native
     // Location.assign port, leaving the actual Window/Document and URL reader intact.
     let restoreNavigation: (() => void) | null = null;
@@ -22,6 +30,7 @@ export async function installBrowserRuntimeForTests(options: Readonly<{ url: str
     }
     if (options.userAgent) Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: options.userAgent });
     const globals = {
+        ...indexedDbGlobals,
         window,
         document: window.document,
         location: window.location,

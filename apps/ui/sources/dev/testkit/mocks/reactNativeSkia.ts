@@ -12,9 +12,29 @@ export function createReactNativeSkiaMock() {
         ColorType: { RGBA_8888: 'rgba' },
         Skia: {
             Data: {
+                fromBase64: (base64: string) => ({ base64, dispose: () => undefined }),
                 fromBytes: (bytes: Uint8Array) => ({ bytes, dispose: () => undefined }),
                 fromURI: async (uri: string) => ({ uri, dispose: () => undefined }),
             },
+            // Font rasterization is a native port; the real glyph atlas callback
+            // still owns its layout, draw loop, pixel extraction and disposal.
+            Typeface: { MakeFreeTypeFaceFromData: () => ({ dispose: () => undefined }) },
+            Font: () => ({
+                getMetrics: () => ({ ascent: 0, descent: 0 }),
+                getGlyphIDs: (text: string) => Array.from(text, (_character, index) => index),
+                getGlyphWidths: (glyphs: readonly number[]) => glyphs.map(() => 0),
+                dispose: () => undefined,
+            }),
+            Paint: () => ({ setAntiAlias() {}, setColor() {}, dispose() {} }),
+            Surface: { Make: (width: number, height: number) => ({
+                getCanvas: () => ({ drawText() {} }),
+                flush() {},
+                makeImageSnapshot: () => ({
+                    readPixels: () => new Uint8Array(width * height * 4),
+                    dispose() {},
+                }),
+                dispose() {},
+            }) },
             Image: {
                 MakeImage: () => ({ dispose: () => undefined }),
                 MakeImageFromEncoded: (data: unknown) => data == null ? null : ({ data, dispose: () => undefined }),

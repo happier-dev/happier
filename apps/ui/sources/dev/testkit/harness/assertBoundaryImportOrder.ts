@@ -1,5 +1,10 @@
 type CachedModule = Readonly<{ exports?: unknown; importers?: ReadonlySet<string> }>;
-const boundaryOriginals = new WeakSet<object>();
+// Vitest retains external SDK namespaces across resetModules, so their recorded
+// provenance must survive the reload of this testkit module too. Exact-object
+// membership still rejects a newly loaded namespace that bypassed the boundary.
+const boundaryOriginalsKey = Symbol.for('happier.testkit.boundaryImportOriginals');
+const runtime = globalThis as typeof globalThis & { [boundaryOriginalsKey]?: WeakSet<object> };
+const boundaryOriginals = runtime[boundaryOriginalsKey] ??= new WeakSet<object>();
 
 /** Preserve importOriginal provenance when Vitest evicts a re-registered mock. */
 export function recordBoundaryImportOriginal(module: object): void {
