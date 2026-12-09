@@ -247,6 +247,35 @@ describe("authRoutes (API-token management) (integration)", () => {
         }
     });
 
+    it("does not grant child API-token issuance to a Restricted installation", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const signIn = await db.accountSignIn.create({ data: { accountId: account.id, kind: "terminal" } });
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        await db.machine.create({ data: {
+            id: machineId, accountId: account.id, signInId: signIn.id, installationId,
+            accessClass: "restricted", metadata: "{}",
+        } });
+        const restricted = await auth.createToken(account.id, {
+            restrictedMachine: { v: 1, homeId: await getOrCreateServerIdentityId(), machineId, installationId },
+        }, { kind: "restricted_machine", authority: "account_automation", signIn: { existing: signIn.id } });
+        const tokenId = randomUUID();
+        const app = createTestApp();
+        try {
+            const response = await app.inject({ method: "POST", url: "/v1/auth/api-tokens/children/create",
+                headers: bearer(restricted), payload: { tokenId,
+                    label: await preparePlainAccountApiTokenLabel(account.id, "Child"),
+                    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                    grant: { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: [machineId] } },
+                } });
+            expect(response.statusCode, response.body).toBe(403);
+            expect(response.json()).toEqual({ error: "present_user_required" });
+            expect(await db.accountApiToken.findUnique({ where: { id: tokenId } })).toBeNull();
+        } finally {
+            await app.close();
+        }
+    });
+
     it("discovers all Session targets in one socket census when minting a child token", async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const machineId = randomUUID();

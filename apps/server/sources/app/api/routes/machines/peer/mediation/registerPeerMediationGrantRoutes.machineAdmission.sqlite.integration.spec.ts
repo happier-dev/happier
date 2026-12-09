@@ -5,6 +5,7 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodePlainMachineStoredCo
 import { auth } from '@/app/auth/auth';
 import { FEATURE_ENV_KEYS } from '@/app/features/catalog/featureEnvSchema';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createRouteTestBuilder } from '../../../../testkit/routeTestBuilder';
@@ -88,6 +89,16 @@ describe('Peer grant current Machine admission (real SQLite)', () => {
                 expect(await mint(person)).toMatchObject({ ok: true });
                 await db.machine.update({ where: { id: caller.id }, data: { driveReach: { kind: 'any' } } });
                 expect(await mint(machineToken)).toMatchObject({ ok: true });
+
+                await db.machine.update({ where: { id: caller.id }, data: { accessClass: 'restricted' } });
+                const installedBearer = await auth.createToken(account.id, {
+                    restrictedMachine: { v: 1, homeId: await getOrCreateServerIdentityId(),
+                        machineId: caller.id, installationId: caller.installationId! },
+                }, { kind: 'restricted_machine', authority: 'account_automation', signIn: { existing: signInId } });
+                const refused = await app.inject({ method: 'POST', url: '/v1/machines/peer/mediation/route-grants',
+                    headers: { authorization: `Bearer ${installedBearer}` }, payload: requests[flow] });
+                expect(refused.statusCode, refused.body).toBe(403);
+                expect(refused.json()).toEqual({ error: 'present_user_required' });
             } finally {
                 await app.close();
             }
