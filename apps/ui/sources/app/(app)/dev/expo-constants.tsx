@@ -1,8 +1,6 @@
 import React, { useState } from 'react';
 import { View, Text, ScrollView, Pressable, Platform, NativeModules } from 'react-native';
 import { Stack } from 'expo-router';
-import Constants from 'expo-constants';
-import * as Updates from 'expo-updates';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -107,6 +105,8 @@ function JsonViewer({ title, data, defaultExpanded = false }: JsonViewerProps) {
 }
 
 export default function ExpoConstantsScreen() {
+    const Constants = (require('expo-constants') as typeof import('expo-constants')).default;
+    const Updates = require('expo-updates') as typeof import('expo-updates');
     // Get ExponentConstants native module directly
     const ExponentConstants = requireOptionalNativeModule('ExponentConstants');
     const ExpoUpdates = requireOptionalNativeModule('ExpoUpdates');

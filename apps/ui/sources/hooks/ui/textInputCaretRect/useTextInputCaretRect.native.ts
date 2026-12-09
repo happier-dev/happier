@@ -44,6 +44,7 @@ export function useTextInputCaretRect(input: UseTextInputCaretRectInput): CaretR
     const { inputRef, enabled = true } = input;
 
     const [rect, setRect] = React.useState<CaretRect | null>(null);
+    const lastRectRef = React.useRef<CaretRect | null>(null);
 
     // Generation counter to guard against stale async measureInWindow callbacks.
     const generationRef = React.useRef(0);
@@ -71,10 +72,21 @@ export function useTextInputCaretRect(input: UseTextInputCaretRectInput): CaretR
                 // Stale callback guard: if generation has changed, discard.
                 if (gen !== generationRef.current) return;
 
-                setRect(computeNativeCaretRect(
+                const next = computeNativeCaretRect(
                     { x: ax, y: ay },
                     selection,
-                ));
+                );
+                const prev = lastRectRef.current;
+                if (
+                    prev
+                    && prev.left === next.left
+                    && prev.top === next.top
+                    && prev.height === next.height
+                ) {
+                    return;
+                }
+                lastRectRef.current = next;
+                setRect(next);
             });
         },
         [inputRef],
@@ -98,6 +110,7 @@ export function useTextInputCaretRect(input: UseTextInputCaretRectInput): CaretR
     React.useEffect(() => {
         if (!enabled) {
             generationRef.current += 1;
+            lastRectRef.current = null;
             setRect(null);
         }
 

@@ -158,9 +158,20 @@ export function useCompanionNativePanGesture<TDragState = never>(
     const targetX = useSharedValue(params.initialPoint.x);
     const targetY = useSharedValue(params.initialPoint.y);
     const dragProgress = useSharedValue(0);
+    const lastPublishedDragState = useSharedValue<TDragState | null>(null);
     const [point, setPoint] = React.useState<CompanionPoint>(params.initialPoint);
     const [dragState, setDragState] = React.useState<TDragState | null>(null);
     const suppressNextPressRef = React.useRef(false);
+    const callbacksRef = React.useRef({
+        onDragStateChange: params.onDragStateChange,
+        onPositionChange: params.onPositionChange,
+        onDragRelease: params.onDragRelease,
+    });
+    callbacksRef.current = {
+        onDragStateChange: params.onDragStateChange,
+        onPositionChange: params.onPositionChange,
+        onDragRelease: params.onDragRelease,
+    };
     const enabled = params.enabled !== false;
     const admissionKeyRef = React.useRef(params.admissionKey);
 
@@ -209,20 +220,20 @@ export function useCompanionNativePanGesture<TDragState = never>(
 
     const publishDragState = React.useCallback((nextState: TDragState | null) => {
         setDragState(nextState);
-        params.onDragStateChange?.(nextState);
-    }, [params]);
+        callbacksRef.current.onDragStateChange?.(nextState);
+    }, []);
 
     const commitPosition = React.useCallback((nextPoint: CompanionPoint) => {
-        params.onPositionChange?.({ point: nextPoint });
-    }, [params]);
+        callbacksRef.current.onPositionChange?.({ point: nextPoint });
+    }, []);
 
     const publishRelease = React.useCallback((
         velocityX: number,
         velocityY: number,
         target: CompanionPoint,
     ) => {
-        params.onDragRelease?.({ velocityX, velocityY, target });
-    }, [params]);
+        callbacksRef.current.onDragRelease?.({ velocityX, velocityY, target });
+    }, []);
 
     const markSuppressNextPress = React.useCallback(() => {
         suppressNextPressRef.current = true;
@@ -319,7 +330,10 @@ export function useCompanionNativePanGesture<TDragState = never>(
                 && Math.abs(translationX) >= COMPANION_NATIVE_PAN_DRAG_THRESHOLD_PT
             ) {
                 const nextDragState = resolveDragState(translationX);
-                if (nextDragState !== null) runOnJS(publishDragState)(nextDragState);
+                if (nextDragState !== null && nextDragState !== lastPublishedDragState.value) {
+                    lastPublishedDragState.value = nextDragState;
+                    runOnJS(publishDragState)(nextDragState);
+                }
             }
         })
         .onEnd((event: NativePanEvent, success = true) => {
@@ -345,7 +359,10 @@ export function useCompanionNativePanGesture<TDragState = never>(
             dragProgress.value = snapMotion
                 ? 0
                 : withTiming(0, { duration: COMPANION_DRAG_LIFT_OUT_MS });
-            if (resolveDragState) runOnJS(publishDragState)(null);
+            if (resolveDragState && lastPublishedDragState.value !== null) {
+                lastPublishedDragState.value = null;
+                runOnJS(publishDragState)(null);
+            }
         }), [
             continuousPosition,
             dragPoint,
@@ -354,6 +371,7 @@ export function useCompanionNativePanGesture<TDragState = never>(
             ended,
             dragProgress,
             ignored,
+            lastPublishedDragState,
             moved,
             params.bounds,
             params.canStartAt,

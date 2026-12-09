@@ -6,12 +6,12 @@ import { Typography } from '@/constants/Typography';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import Constants from 'expo-constants';
 import { useIsTablet, getDeviceType, calculateDeviceDimensions, useHeaderHeight } from '@/utils/platform/responsive';
 import { layout } from '@/components/ui/layout/layout';
 import { isRunningOnMac } from '@/utils/platform/platform';
 
 export default function DeviceInfo() {
+    const Constants = (require('expo-constants') as typeof import('expo-constants')).default;
     const insets = useSafeAreaInsets();
     const { width, height } = Dimensions.get('window');
     const screenDimensions = Dimensions.get('screen');

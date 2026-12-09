@@ -21,6 +21,7 @@ export type ScrubRowLayout = Readonly<{
  * after the last cell clamp to the edges. Returns null for an empty row.
  */
 export function resolveScrubIndex(x: number, layout: ScrubRowLayout): number | null {
+    'worklet';
     if (layout.count <= 0 || layout.cellPx <= 0) {
         return null;
     }
@@ -40,6 +41,7 @@ export type ScrubCenters = Readonly<{ centers: readonly number[] }>;
 
 /** The cell whose centre is nearest to `x`; null for an empty row. */
 export function resolveScrubIndexAt(x: number, row: ScrubCenters): number | null {
+    'worklet';
     let nearest: number | null = null;
     for (let index = 0; index < row.centers.length; index += 1) {
         if (nearest === null || Math.abs(row.centers[index]! - x) < Math.abs(row.centers[nearest]! - x)) nearest = index;

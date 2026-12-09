@@ -168,6 +168,7 @@ export function EntityFlatReorderList(props: Readonly<{
     const nativeBounds = React.useRef<WindowBounds | null>(null);
     const pointerY = useSharedValue<number | null>(null);
     const isActive = useSharedValue(false);
+    const isCarrying = useSharedValue(false);
     const viewportTopY = useSharedValue(0);
     const viewportHeight = useSharedValue(0);
     const scrollOffsetY = useSharedValue(0);
@@ -202,8 +203,15 @@ export function EntityFlatReorderList(props: Readonly<{
     const getBounds = React.useCallback(() => readWindowBounds(node.current) ?? nativeBounds.current, []);
     React.useEffect(() => { void measure(); }, [measure, props.scrollOffsetY, props.viewportHeightPx, props.contentHeightPx]);
     const scrollMetrics = props.scrollMetrics;
-    useAnimatedReaction(() => scrollMetrics ? [scrollMetrics.offsetY.value, scrollMetrics.contentHeight.value] : null,
-        (metrics, previous) => { if (metrics && (metrics[0] !== previous?.[0] || metrics[1] !== previous?.[1])) scheduleOnRN(measure); }, [measure, scrollMetrics]);
+    useAnimatedReaction(
+        () => (scrollMetrics && isCarrying.value ? [scrollMetrics.offsetY.value, scrollMetrics.contentHeight.value] : null),
+        (metrics, previous) => {
+            if (metrics && previous && (metrics[0] !== previous[0] || metrics[1] !== previous[1])) {
+                scheduleOnRN(measure);
+            }
+        },
+        [isCarrying, measure, scrollMetrics],
+    );
     const autoscroll = React.useCallback((pointer: WindowPointer) => {
         pointerY.value = pointer.y;
     }, [pointerY]);
@@ -223,6 +231,7 @@ export function EntityFlatReorderList(props: Readonly<{
         let engaged = false;
         const update = () => {
             const snapshot = runtime.getSnapshot();
+            isCarrying.value = snapshot.phase === 'carrying';
             const inList = snapshot.targetId !== null
                 && latest.current.binding.items.some(item => rowTargetId({ id }, item.id) === snapshot.targetId);
             if (snapshot.phase !== 'carrying') engaged = false;
@@ -241,15 +250,16 @@ export function EntityFlatReorderList(props: Readonly<{
         update();
         const semantic = runtime.subscribe(update);
         const frames = runtime.subscribePointer(update);
-        return () => { semantic(); frames(); isActive.value = false; pointerY.value = null; };
-    }, [runtime, id, isActive, pointerY]);
+        return () => { semantic(); frames(); isActive.value = false; isCarrying.value = false; pointerY.value = null; };
+    }, [runtime, id, isActive, isCarrying, pointerY]);
     React.useEffect(() => {
         if (Platform.OS !== 'web' || typeof window === 'undefined') return;
-        const refresh = () => { void measure(); };
-        window.addEventListener('scroll', refresh, true);
-        window.addEventListener('resize', refresh);
-        return () => { window.removeEventListener('scroll', refresh, true); window.removeEventListener('resize', refresh); };
-    }, [measure]);
+        const refreshOnScroll = () => { if (runtime.getSnapshot().phase === 'carrying') void measure(); };
+        const refreshOnResize = () => { void measure(); };
+        window.addEventListener('scroll', refreshOnScroll, true);
+        window.addEventListener('resize', refreshOnResize);
+        return () => { window.removeEventListener('scroll', refreshOnScroll, true); window.removeEventListener('resize', refreshOnResize); };
+    }, [measure, runtime]);
     const pointerInteraction = useHoverCapablePrimaryPointer();
     const [admittedMoves] = React.useState(() => new WeakMap<EntityDropEffectV1, LandedMove>());
     const dispatchedEffect = React.useRef<EntityDropEffectV1 | null>(null);

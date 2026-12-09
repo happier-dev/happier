@@ -5,7 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Stack } from 'expo-router';
 import { useKeyboardHandler, useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller';
-import Animated, { runOnJS, useSharedValue } from 'react-native-reanimated';
+import { runOnJS, useSharedValue } from 'react-native-reanimated';
 import { LegendList } from '@legendapp/list/react-native';
 
 type ListType = 'flat' | 'legend';
@@ -13,6 +13,7 @@ type PaddingType = 'animated' | 'non-animated' | 'header-footer';
 type DemoMessage = Readonly<{ id: string; text: string }>;
 
 export default function InvertedListTest() {
+    const Animated = (require('react-native-reanimated') as typeof import('react-native-reanimated')).default;
     const [messages, setMessages] = useState<DemoMessage[]>([]);
     const [inputText, setInputText] = useState('');
     const [listType, setListType] = useState<ListType>('legend');

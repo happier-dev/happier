@@ -1,6 +1,6 @@
 import React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
-import * as Localization from 'expo-localization';
+import { getLocales } from 'expo-localization';
 
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -37,7 +37,7 @@ export function LanguageSettingsScreen() {
     const writeSetting = useSettingActionWriter();
     const { reloadApp } = useUpdates();
 
-    const deviceLocale = Localization.getLocales()?.[0]?.languageTag ?? 'en-US';
+    const deviceLocale = getLocales()?.[0]?.languageTag ?? 'en-US';
     const deviceLanguage = deviceLocale.split('-')[0].toLowerCase();
     const detectedLanguageName = deviceLanguage in SUPPORTED_LANGUAGES
         ? getLanguageNativeName(deviceLanguage as SupportedLanguage)

@@ -42,7 +42,7 @@ import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions
 import { presentActionTurnedOffNoticeIfOff } from '@/sync/ops/actions/actionTurnedOffNotice';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useOpenPersonalize } from '@/components/onboarding/personalize/useOpenPersonalize';
-import * as Localization from 'expo-localization';
+import { getLocales } from 'expo-localization';
 import { Switch } from '@/components/ui/forms/Switch';
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Slider } from '@/components/ui/forms/Slider';
@@ -281,7 +281,7 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
     // Language display
     const getLanguageDisplayText = () => {
         if (preferredLanguage === null) {
-            const deviceLocale = Localization.getLocales()?.[0]?.languageTag ?? 'en-US';
+            const deviceLocale = getLocales()?.[0]?.languageTag ?? 'en-US';
             const deviceLanguage = deviceLocale.split('-')[0].toLowerCase();
             const detectedLanguageName = deviceLanguage in SUPPORTED_LANGUAGES ? 
                                         getLanguageNativeName(deviceLanguage as keyof typeof SUPPORTED_LANGUAGES) : 

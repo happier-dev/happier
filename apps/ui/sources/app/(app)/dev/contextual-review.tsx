@@ -18,12 +18,15 @@ import { t } from '@/text';
  * same presenter; Confirm reaches no Machine.
  */
 /** The receiving daemon's catalog entry for this press, with the bundled Triage manifest's own title and description. */
-const TRIAGE_TRANSITION = ActionDefinitionSummaryV1Schema.parse({
-  id: 'happier.triage/actions/work-items/transition-v1',
-  title: 'Change Work Item status',
-  description: 'Uses the task source’s declared native transition.',
-  safety: 'safe', placements: [], slash: null, bindings: null, examples: null, surfaces: { ui: true }, inputHints: null,
-});
+let cachedTriageTransition: ReturnType<typeof ActionDefinitionSummaryV1Schema.parse> | null = null;
+function getTriageTransition() {
+  return (cachedTriageTransition ??= ActionDefinitionSummaryV1Schema.parse({
+    id: 'happier.triage/actions/work-items/transition-v1',
+    title: 'Change Work Item status',
+    description: 'Uses the task source’s declared native transition.',
+    safety: 'safe', placements: [], slash: null, bindings: null, examples: null, surfaces: { ui: true }, inputHints: null,
+  }));
+}
 
 export default function ContextualReviewDevScreen() {
   const scope = useActiveServerAccountScope();
@@ -47,7 +50,7 @@ export default function ContextualReviewDevScreen() {
       input,
       actionArgs: input,
       context: { surface: 'ui' },
-      deps: { listContributedActionDefinitions: () => [TRIAGE_TRANSITION] },
+      deps: { listContributedActionDefinitions: () => [getTriageTransition()] },
     });
     if (!prepared || 'errorCode' in prepared) {
       setAnswer(

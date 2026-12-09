@@ -7,7 +7,7 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import { runOnJS } from 'react-native-reanimated';
+import { runOnJS, useSharedValue, type SharedValue } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Text } from '@/components/ui/text/Text';
@@ -96,10 +96,12 @@ const LONG_PRESS_MS = 300;
 type Layout = ScrubRowLayout | ScrubCenters;
 const cellCount = (layout: Layout) =>
   'centers' in layout ? layout.centers.length : layout.count;
-const cellAt = (x: number, layout: Layout) =>
-  'centers' in layout
+const cellAt = (x: number, layout: Layout) => {
+  'worklet';
+  return 'centers' in layout
     ? resolveScrubIndexAt(x, layout)
     : resolveScrubIndex(x, layout);
+};
 const cellCenter = (index: number, layout: Layout) =>
   'centers' in layout
     ? (layout.centers[index] ?? 0)
@@ -108,46 +110,75 @@ const cellCenter = (index: number, layout: Layout) =>
 // Native gesture hosts retain callbacks beyond unmount. Build them outside the
 // render frame so Hermes cannot keep resolveContent and its chart data alive.
 function createScrubGesture(
-  layoutRef: React.RefObject<Layout>,
+  layoutSV: SharedValue<Layout>,
+  lastBucketSV: SharedValue<number | null>,
   lastIndexRef: React.RefObject<number | null>,
   commandsRef: React.RefObject<ReturnType<typeof useCurrentUiContextLocalCommands>>,
 ) {
-  const followPointer = (x: number, input: 'hover' | 'scrub') => {
-    const index = cellAt(x, layoutRef.current);
-    if (index !== null && index !== lastIndexRef.current) void commandsRef.current.invoke('values', { bucket: index, mode: input });
+  const followBucket = (index: number, input: 'hover' | 'scrub') => {
+    if (index !== lastIndexRef.current) void commandsRef.current.invoke('values', { bucket: index, mode: input });
   };
-  const followScrub = (x: number) => followPointer(x, 'scrub');
-  const followHover = (x: number) => followPointer(x, 'hover');
+  const followScrubBucket = (index: number) => followBucket(index, 'scrub');
+  const followHoverBucket = (index: number) => followBucket(index, 'hover');
   const releasePointer = () => { void commandsRef.current.invoke('dismiss', 'release'); };
-  const toggleHold = (x: number) => {
-    const index = cellAt(x, layoutRef.current);
-    if (index !== null) void commandsRef.current.invoke('values', { bucket: index, mode: 'toggle' });
+  const toggleHoldBucket = (index: number) => {
+    void commandsRef.current.invoke('values', { bucket: index, mode: 'toggle' });
   };
   const pan = Gesture.Pan()
     .activateAfterLongPress(LONG_PRESS_MS)
     .onStart((event) => {
-      runOnJS(followScrub)(event.x);
+      'worklet';
+      const index = cellAt(event.x, layoutSV.value);
+      if (index !== null && index !== lastBucketSV.value) {
+        lastBucketSV.value = index;
+        runOnJS(followScrubBucket)(index);
+      }
     })
     .onUpdate((event) => {
-      runOnJS(followScrub)(event.x);
+      'worklet';
+      const index = cellAt(event.x, layoutSV.value);
+      if (index !== null && index !== lastBucketSV.value) {
+        lastBucketSV.value = index;
+        runOnJS(followScrubBucket)(index);
+      }
     })
     .onFinalize(() => {
-      runOnJS(releasePointer)();
+      'worklet';
+      if (lastBucketSV.value !== null) {
+        lastBucketSV.value = null;
+        runOnJS(releasePointer)();
+      }
     });
   const tap = Gesture.Tap()
     .maxDuration(220)
     .onEnd((event) => {
-      runOnJS(toggleHold)(event.x);
+      'worklet';
+      const index = cellAt(event.x, layoutSV.value);
+      if (index !== null) runOnJS(toggleHoldBucket)(index);
     });
   const hover = Gesture.Hover()
     .onBegin((event) => {
-      runOnJS(followHover)(event.x);
+      'worklet';
+      const index = cellAt(event.x, layoutSV.value);
+      if (index !== null && index !== lastBucketSV.value) {
+        lastBucketSV.value = index;
+        runOnJS(followHoverBucket)(index);
+      }
     })
     .onUpdate((event) => {
-      runOnJS(followHover)(event.x);
+      'worklet';
+      const index = cellAt(event.x, layoutSV.value);
+      if (index !== null && index !== lastBucketSV.value) {
+        lastBucketSV.value = index;
+        runOnJS(followHoverBucket)(index);
+      }
     })
     .onFinalize(() => {
-      runOnJS(releasePointer)();
+      'worklet';
+      if (lastBucketSV.value !== null) {
+        lastBucketSV.value = null;
+        runOnJS(releasePointer)();
+      }
     });
   return Gesture.Simultaneous(hover, Gesture.Exclusive(pan, tap));
 }
@@ -261,9 +292,12 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
   const [activeIndex, setActiveIndex] = React.useState<number | null>(null);
   const [heldBucketId, setHeldBucketId] = React.useState<string | null>(null);
   const lastIndexRef = React.useRef<number | null>(null);
-  // Read from gesture callbacks without re-creating the gestures.
-  const layoutRef = React.useRef(layout);
-  layoutRef.current = layout;
+  // Mirror layout onto the UI thread so scrub/hover gestures cross JSI only on bucket transitions.
+  const layoutSV = useSharedValue<Layout>(layout);
+  const lastBucketSV = useSharedValue<number | null>(null);
+  React.useEffect(() => {
+    layoutSV.value = layout;
+  }, [layout, layoutSV]);
   const count = cellCount(layout);
   const buckets = React.useMemo(() => Array.from({ length: count }, (_, index) => resolveContent(index)), [count, resolveContent]);
   const heldIndex = React.useMemo(() => {
@@ -290,8 +324,9 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
   );
   const release = React.useCallback(() => {
     lastIndexRef.current = null;
+    lastBucketSV.value = null;
     setActiveIndex(null);
-  }, []);
+  }, [lastBucketSV]);
   // The press that let a held lens go may be a tap on its own bucket: that tap is the letting go, not a new hold.
   const letGoRef = React.useRef<{ bucketId: string; at: number } | null>(null);
   const letGo = () => {
@@ -362,7 +397,7 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
   const commands = useCurrentUiContextLocalCommands(definitions);
   const commandsRef = React.useRef(commands);
   commandsRef.current = commands;
-  const gesture = React.useMemo(() => createScrubGesture(layoutRef, lastIndexRef, commandsRef), []);
+  const gesture = React.useMemo(() => createScrubGesture(layoutSV, lastBucketSV, lastIndexRef, commandsRef), [layoutSV, lastBucketSV]);
   const plotRef = React.useRef<View>(null);
   const anchorX =
     shownIndex !== null ? cellCenter(shownIndex, layout) : 0;
