@@ -76,7 +76,7 @@ function extractRecentSessionIds(sessionsById: Record<string, any>): string[] {
 export type CommandPaletteRecentSession = Readonly<{ sessionId: string; serverId: string; title: string; subtitle: string }>;
 
 /** The Sessions the palette lists, and the only Session facts its rows show. */
-export function selectCommandPaletteRecentSessions(sessionsById: Record<string, any>): readonly CommandPaletteRecentSession[] {
+function selectCommandPaletteRecentSessions(sessionsById: Record<string, any>): readonly CommandPaletteRecentSession[] {
   return extractRecentSessionIds(sessionsById).map((sessionId) => {
     const session = sessionsById[sessionId];
     return {
@@ -134,6 +134,7 @@ export type KeyboardCommandControls = Readonly<{
 
 type BuildCommandPaletteCommandsBaseParams = Readonly<{
   sessionsById: Record<string, any>;
+  includeRecentSessions?: boolean;
   isDev: boolean;
   activeSessionId: string | null;
   /** Exact Home authority for the active Session; missing scope fails closed. */
@@ -507,7 +508,8 @@ export function buildCommandPaletteCommands(
     });
   }
 
-  for (const { sessionId, serverId: rowServerId, title, subtitle } of selectCommandPaletteRecentSessions(sessionsById)) {
+  for (const { sessionId, serverId: rowServerId, title, subtitle } of
+    params.includeRecentSessions === false ? [] : selectCommandPaletteRecentSessions(sessionsById)) {
     cmds.push({
       id: `session-${sessionId}`,
       kind: 'recentSession',

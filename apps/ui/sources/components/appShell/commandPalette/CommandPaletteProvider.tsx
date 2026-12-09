@@ -60,7 +60,7 @@ import { useApplyLocalSettings, useApplySettings } from '@/sync/store/settingsWr
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { buildCommandPaletteCommands, selectCommandPaletteRecentSessions, type FileViewCommandControls, type PetCommandControls } from './buildCommandPaletteCommands';
+import { buildCommandPaletteCommands, type FileViewCommandControls, type PetCommandControls } from './buildCommandPaletteCommands';
 import { useWorkflowsAvailability } from '@/components/workflows/gating/workflowsAvailability';
 import { useWorkflowAgentAuthoring } from '@/components/workflows/authoring/useWorkflowAgentAuthoring';
 import { buildWorkflowAgentAuthoringSeed } from '@/sync/domains/workflows/workflowAgentAuthoringSeed';
@@ -377,7 +377,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
         const address = normalizeSessionAddress(resolveModelPickerServerId(sessionId, serverId), sessionId);
         return address ? subscribeSessionComposerModelFavorites(address, listener) : undefined;
     }, [resolveModelPickerServerId]);
-    const buildCommands = useCallback((requestedActiveSessionId: string | null = commandContextSessionId, requestedScope?: UniversalSearchScopeSeed, symbols?: UniversalSearchOpenOptions['symbols'], keyboardCommandId?: import('@/keyboard/types').KeyboardCommandId) => {
+    const buildCommands = useCallback((requestedActiveSessionId: string | null = commandContextSessionId, requestedScope?: UniversalSearchScopeSeed, symbols?: UniversalSearchOpenOptions['symbols'], keyboardCommandId?: import('@/keyboard/types').KeyboardCommandId, includeRecentSessions = false) => {
         // The contributed Action presentation is captured for the rendered
         // route's exact Session. An imperative opener may target another Home
         // or Session, so never attach the ambient Session's Actions to that
@@ -402,6 +402,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
         const scriptCheckout = readScriptCheckout(requestedActiveSessionId, requestedScope);
         return buildCommandPaletteCommands({
             sessionsById: storage.getState().sessions,
+            includeRecentSessions,
             isDev: __DEV__ === true,
             activeSessionId: focusedSessionTargets !== null ? listTarget?.sessionId ?? null : requestedActiveSessionId,
             sessionActionTargets,
@@ -481,7 +482,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
     const prepareSettingsCommands = useCallback(() => voiceEnabled && !readSettingsPagePresentation()
         ? loadSettingsPagePresentation() : undefined, [voiceEnabled]);
     React.useEffect(() => registerCommandPaletteActionCatalog(
-        commandId => actionCommandBuilder.current(undefined, undefined, undefined, commandId), prepareSettingsCommands,
+        commandId => actionCommandBuilder.current(undefined, undefined, undefined, commandId, commandId === undefined), prepareSettingsCommands,
     ), [prepareSettingsCommands]);
     const sessionCommandDemandRelease = React.useRef<SessionCommandDemand | null>(null);
     React.useEffect(() => () => sessionCommandDemandRelease.current?.(), []);
@@ -509,17 +510,12 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
             return true;
         },
     });
-    // The Session facts the open palette's commands read: the listed recent Sessions, and the
-    // requested Session's Home and metadata (its run drafts default to that Session's agent).
-    // Other Session changes (streaming activity, Sessions outside the list) change no command,
-    // so they publish nothing.
+    // The requested Session's Home and metadata determine its commands. Search owns visible recents.
     const openPaletteSessionFacts = React.useRef<readonly unknown[] | null>(null);
     const readOpenPaletteSessionFacts = (activeSessionId: string | null): readonly unknown[] => {
         const sessions = storage.getState().sessions as Record<string, (Partial<Pick<Session, 'serverId' | 'metadata' | 'ownerMetadataView'>> & { accountId?: string }) | undefined>;
         const active = activeSessionId ? sessions[activeSessionId] : undefined;
-        return [active?.serverId ?? null, active?.accountId ?? null, active?.metadata ?? null, active?.ownerMetadataView ?? null,
-            ...selectCommandPaletteRecentSessions(sessions)
-            .flatMap((row) => [row.sessionId, row.serverId, row.title, row.subtitle])];
+        return [active?.serverId ?? null, active?.accountId ?? null, active?.metadata ?? null, active?.ownerMetadataView ?? null];
     };
     const refreshOpenPaletteCommands = React.useCallback(() => {
         const openModal = openUniversalSearchModalRef.current;

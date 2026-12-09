@@ -406,16 +406,23 @@ describe('UniversalSearchController exact Home scope', () => {
             display: getVisibleSessionListSurfaces(), sessions: getVisibleSessionListSurfaces('session'),
         }));
         try {
+            const recentIds = Array.from({ length: 5 }, (_, index) => `recent-${index}`);
             await act(async () => {
                 for (const serverId of [HOME_A, HOME_B]) storage.getState().applyServerScopedSessionListRows(serverId, [
                     createSessionListRenderableSessionFixture({ id: 'unsettled', serverId,
-                        encryptionMode: 'e2ee', encryptedContentAvailability: null, metadata: null }),
+                        updatedAt: 1, encryptionMode: 'e2ee', encryptedContentAvailability: null, metadata: null }),
+                    ...(serverId === HOME_A ? recentIds.map((id, index) => createSessionListRenderableSessionFixture({
+                        id, serverId, updatedAt: index + 2, encryptionMode: 'e2ee',
+                        encryptedContentAvailability: null, metadata: null,
+                    })) : []),
                 ], { source: 'rowOnly', mode: 'append' });
             });
             await flushHookEffects();
-            expect(demandPublications).toContainEqual({ display: [
-                { serverId: HOME_A, sessionId: 'unsettled' },
-            ], sessions: [] });
+            expect(demandPublications.find(publication => publication.display.length >= recentIds.length)).toEqual({
+                display: recentIds.map(sessionId => ({ serverId: HOME_A, sessionId })),
+                sessions: [],
+            });
+            expect(demandPublications.filter(publication => publication.display.length > recentIds.length)).toEqual([]);
             expect(demandPublications.every(publication => publication.display.every(address => address.serverId === HOME_A))).toBe(true);
             expect(network.httpRequests.filter(request => new URL(request.url).pathname === '/v2/sessions/read-batch'
                 && new URL(request.url).origin === homeUrl(HOME_B))).toEqual([]);
@@ -424,6 +431,8 @@ describe('UniversalSearchController exact Home scope', () => {
             // Acquisition can settle during the act; observe its real demand publication rather than its duration.
             expect(demandPublications.some(publication => publication.display.some(address =>
                 address.serverId === HOME_B && address.sessionId === 'unsettled'))).toBe(true);
+            expect(demandPublications.some(publication => publication.display.some(address =>
+                address.serverId === HOME_A && address.sessionId === 'unsettled'))).toBe(true);
             expect(demandPublications.every(publication => publication.sessions.length === 0)).toBe(true);
             await act(async () => { selectionListProps()?.onChangeInputValue?.(''); });
             await flushHookEffects();

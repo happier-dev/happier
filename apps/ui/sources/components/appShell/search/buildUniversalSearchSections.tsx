@@ -78,7 +78,7 @@ import {
  */
 
 /** Bounded empty-query recents. Not a ranking service — just "what you had open". */
-const EMPTY_QUERY_RECENT_LIMIT = 5;
+export const EMPTY_QUERY_RECENT_LIMIT = 5;
 /** Lines the inline Text in files group shows before its "All N matches" row (lab G1: "the best few"). */
 const INLINE_FILE_CONTENT_LINES = 3;
 export const EXTERNAL_CONVERSATION_SEARCH_OPTION_ID = 'external-conversations:search';

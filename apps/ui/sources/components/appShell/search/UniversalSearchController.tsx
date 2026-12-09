@@ -94,7 +94,7 @@ import { useMachinePresenceSummaries, useMachinePresenceSummary } from '@/sync/d
 import { resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import { isWorkspaceScopeReachable } from '@/sync/domains/workspaces/workspaceReachability';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
-import { useSessionSearchInventory } from './useSessionSearchInventory';
+import { useSessionSearchContentDemand, useSessionSearchInventory } from './useSessionSearchInventory';
 import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import { isWorkStatusNeedsYou, resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -121,6 +121,7 @@ import {
     applyUniversalSearchQueryPresentation,
     buildUniversalSearchBaseSections,
     buildUniversalSearchSections,
+    EMPTY_QUERY_RECENT_LIMIT,
     EXTERNAL_CONVERSATION_SEARCH_OPTION_ID,
     ALL_FILE_MATCHES_OPTION_ID,
     MORE_FILES_OPTION_ID,
@@ -400,7 +401,6 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     const { rows: sessionListRowsByServerId, serverIds: sessionSearchServerIds, status: sessionInventoryStatus } = useSessionSearchInventory({
         bindings: sessionCredentialBindings, discover: hasSessionDiscoveryQuery,
         discoverHydrated: discoverHydratedSessions,
-        sourceScoped: source !== undefined, sessionId: scope.sessionId,
     });
     const dirtyTargetMachineLists = useMachineListByServerId();
     const dirtyTargetMachineListStatus = useStorage(state => state.machineListStatusByServerId);
@@ -563,7 +563,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                 }
             }
             unpinnedCandidates.sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || b.session.updatedAt - a.session.updatedAt);
-            const selected = [...pinnedCandidates, ...unpinnedCandidates.slice(0, 5)];
+            const selected = [...pinnedCandidates, ...unpinnedCandidates.slice(0, EMPTY_QUERY_RECENT_LIMIT)];
             return selected
                 .map(({ binding, canonicalServerId, session, needsYou }) => deriveSessionEntity(binding, canonicalServerId, session, needsYou))
                 .sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || b.updatedAt - a.updatedAt);
@@ -580,6 +580,13 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                 });
         }).sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || b.updatedAt - a.updatedAt);
     }, [allHomeSessions, hasQuery, isSessionVisible, pinnedSessionSearchIds, rowSessionEntities, readRowWorkspace, sessionHomeNames, sessionMachineNamesByServerId, sessionCredentialBindings, sessionListRowsByServerId, sessionOrganizationListViewStates, source, terminalScope]);
+    useSessionSearchContentDemand({
+        rows: sessionListRowsByServerId,
+        serverIds: sessionSearchServerIds,
+        discover: hasSessionDiscoveryQuery,
+        sourceSessionId: source === undefined ? null : scope.sessionId,
+        displayed: hasQuery ? EMPTY_SESSION_ENTITIES : sessionEntities,
+    });
     const sessionNameByTarget = React.useMemo(
         () => new Map(sessionEntities.map((session) => [
             buildUniversalSearchSessionTitleKey(session.accountId, session.serverId, session.sessionId),

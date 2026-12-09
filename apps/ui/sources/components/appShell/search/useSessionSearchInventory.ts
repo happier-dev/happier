@@ -17,8 +17,6 @@ export function useSessionSearchInventory(input: Readonly<{
     discover: boolean;
     /** When false, bindings with already-hydrated store rows reuse them without refetching full/archived pages. */
     discoverHydrated?: boolean;
-    sourceScoped: boolean;
-    sessionId: string | null;
 }>): Readonly<{
     serverIds: readonly string[];
     rows: SessionsDomainSlice['sessionListRowsByServerId'];
@@ -27,41 +25,6 @@ export function useSessionSearchInventory(input: Readonly<{
     const serverIds = React.useMemo(() => input.bindings.map(binding => binding.serverId), [input.bindings]);
     const rows = useSessionListRowsByServerId(serverIds);
     const [status, setStatus] = React.useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
-    const undecided = React.useMemo((): readonly SessionAddress[] => {
-        if (input.sourceScoped) {
-            const targetSessionId = input.sessionId;
-            if (!targetSessionId) return EMPTY_SESSION_ADDRESSES;
-            let result: SessionAddress[] | null = null;
-            for (let i = 0; i < input.bindings.length; i += 1) {
-                const serverId = input.bindings[i]!.serverId;
-                const serverRows = readSessionListRowsForServerId(rows, serverId);
-                const row = serverRows?.[targetSessionId];
-                if (row && typeof row.archivedAt !== 'number' && isSessionContentUnsettled(row)) {
-                    result ??= [];
-                    result.push({ serverId, sessionId: row.id });
-                }
-            }
-            return result ?? EMPTY_SESSION_ADDRESSES;
-        }
-        let result: SessionAddress[] | null = null;
-        for (let i = 0; i < input.bindings.length; i += 1) {
-            const serverId = input.bindings[i]!.serverId;
-            const serverRows = readSessionListRowsForServerId(rows, serverId);
-            if (!serverRows) continue;
-            for (const key in serverRows) {
-                const row = serverRows[key];
-                if (row && typeof row.archivedAt !== 'number' && isSessionContentUnsettled(row)) {
-                    result ??= [];
-                    result.push({ serverId, sessionId: row.id });
-                }
-            }
-        }
-        return result ?? EMPTY_SESSION_ADDRESSES;
-    }, [input.bindings, input.sessionId, input.sourceScoped, rows]);
-    useSessionContentDemand(undecided, {
-        tag: 'search.hydrateSessionRows', hydrate: 'unsettled', contentDemand: 'list-display',
-    });
-
     React.useEffect(() => {
         if (!input.discover || input.bindings.length === 0) {
             setStatus('idle');
@@ -90,4 +53,41 @@ export function useSessionSearchInventory(input: Readonly<{
         return () => controller.abort();
     }, [input.bindings, input.discover, input.discoverHydrated]);
     return { serverIds, rows, status };
+}
+
+export function useSessionSearchContentDemand(input: Readonly<{
+    rows: SessionsDomainSlice['sessionListRowsByServerId'];
+    serverIds: readonly string[];
+    discover: boolean;
+    sourceSessionId: string | null;
+    displayed: readonly SessionAddress[];
+}>) {
+    const { rows, serverIds, discover, sourceSessionId, displayed } = input;
+    const undecided = React.useMemo((): readonly SessionAddress[] => {
+        if (!discover && sourceSessionId === null) return displayed;
+        let result: SessionAddress[] | null = null;
+        for (const serverId of serverIds) {
+            const serverRows = readSessionListRowsForServerId(rows, serverId);
+            if (!serverRows) continue;
+            if (sourceSessionId !== null) {
+                const row = serverRows[sourceSessionId];
+                if (row && typeof row.archivedAt !== 'number' && isSessionContentUnsettled(row)) {
+                    result ??= [];
+                    result.push({ serverId, sessionId: row.id });
+                }
+                continue;
+            }
+            for (const key in serverRows) {
+                const row = serverRows[key];
+                if (row && typeof row.archivedAt !== 'number' && isSessionContentUnsettled(row)) {
+                    result ??= [];
+                    result.push({ serverId, sessionId: row.id });
+                }
+            }
+        }
+        return result ?? EMPTY_SESSION_ADDRESSES;
+    }, [discover, displayed, rows, serverIds, sourceSessionId]);
+    useSessionContentDemand(undecided, {
+        tag: 'search.hydrateSessionRows', hydrate: 'unsettled', contentDemand: 'list-display',
+    });
 }
