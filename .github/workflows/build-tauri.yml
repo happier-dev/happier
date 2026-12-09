@@ -1057,14 +1057,14 @@ jobs:
           path: output/desktop-setup-*/summary.json
           if-no-files-found: ignore
 
-  publish_preview:
-    if: ${{ !inputs.preparation_only && !cancelled() && needs.resolve_source.result == 'success' && needs.prepare_assets.result == 'success' && inputs.publish_release == true && inputs.environment == 'preview' }}
+  publish_rolling:
+    if: ${{ !inputs.preparation_only && !cancelled() && needs.resolve_source.result == 'success' && needs.prepare_assets.result == 'success' && inputs.publish_release == true && (inputs.environment == 'preview' || inputs.environment == 'dev' || inputs.environment == 'alpha') }}
     needs: [prepare_assets, resolve_source]
     uses: ./.github/workflows/publish-ui-release.yml
     secrets: inherit
     with:
-      tag: ui-desktop-preview
-      title: Happier UI Desktop Preview
+      tag: ui-desktop-${{ inputs.environment }}
+      title: Happier UI Desktop ${{ inputs.environment == 'preview' && 'Preview' || inputs.environment == 'dev' && 'Dev' || 'Alpha' }}
       target_sha: ${{ needs.prepare_assets.outputs.target_sha }}
       prerelease: true
       rolling_tag: true
@@ -1072,43 +1072,7 @@ jobs:
       notes: ${{ needs.resolve_source.outputs.release_notes_github_markdown }}
       assets_artifact: ui-desktop-assets-${{ inputs.environment }}
       assets_artifact_path: dist/ui-desktop-assets
-      assets_dir: dist/ui-desktop-assets/ui-desktop-preview
-      clobber: true
-
-  publish_dev:
-    if: ${{ !inputs.preparation_only && !cancelled() && needs.resolve_source.result == 'success' && needs.prepare_assets.result == 'success' && inputs.publish_release == true && inputs.environment == 'dev' }}
-    needs: [prepare_assets, resolve_source]
-    uses: ./.github/workflows/publish-ui-release.yml
-    secrets: inherit
-    with:
-      tag: ui-desktop-dev
-      title: Happier UI Desktop Dev
-      target_sha: ${{ needs.prepare_assets.outputs.target_sha }}
-      prerelease: true
-      rolling_tag: true
-      generate_notes: false
-      notes: ${{ needs.resolve_source.outputs.release_notes_github_markdown }}
-      assets_artifact: ui-desktop-assets-${{ inputs.environment }}
-      assets_artifact_path: dist/ui-desktop-assets
-      assets_dir: dist/ui-desktop-assets/ui-desktop-dev
-      clobber: true
-
-  publish_alpha:
-    if: ${{ !inputs.preparation_only && !cancelled() && needs.resolve_source.result == 'success' && needs.prepare_assets.result == 'success' && inputs.publish_release == true && inputs.environment == 'alpha' }}
-    needs: [prepare_assets, resolve_source]
-    uses: ./.github/workflows/publish-ui-release.yml
-    secrets: inherit
-    with:
-      tag: ui-desktop-alpha
-      title: Happier UI Desktop Alpha
-      target_sha: ${{ needs.prepare_assets.outputs.target_sha }}
-      prerelease: true
-      rolling_tag: true
-      generate_notes: false
-      notes: ${{ needs.resolve_source.outputs.release_notes_github_markdown }}
-      assets_artifact: ui-desktop-assets-${{ inputs.environment }}
-      assets_artifact_path: dist/ui-desktop-assets
-      assets_dir: dist/ui-desktop-assets/ui-desktop-alpha
+      assets_dir: dist/ui-desktop-assets/ui-desktop-${{ inputs.environment }}
       clobber: true
 
   publish_stable_release:

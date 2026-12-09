@@ -430,6 +430,8 @@ jobs:
           echo "CMAKE_C_COMPILER_LAUNCHER=$ccache_executable" >> "$GITHUB_ENV"
           echo "CMAKE_CXX_COMPILER_LAUNCHER=$ccache_executable" >> "$GITHUB_ENV"
           ccache --version
+      # These are self-validating Gradle/ccache stores, not reusable app binaries.
+      # Snapshot on native configuration/source changes, rather than JS lock churn.
       - name: Restore Android native build inputs
         id: android_native_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -438,7 +440,7 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             ~/.ccache
-          key: android-native-v1-${{ runner.os }}-${{ hashFiles('apps/ui/eas.json', 'pnpm-lock.yaml', 'patches/**') }}
+          key: android-native-v1-${{ runner.os }}-${{ hashFiles('apps/ui/eas.json', 'apps/ui/app.config.js', 'apps/ui/plugins/**', 'apps/ui/scripts/patch*', 'apps/ui/modules/**/android/**', 'apps/ui/modules/*/package.json', 'packages/*-native/package.json', 'packages/*/android/**', 'patches/react-native*.patch', 'patches/expo*.patch') }}
           restore-keys: |
             android-native-v1-${{ runner.os }}-
       - name: Resolve patched React Native Android artifact key
@@ -487,7 +489,7 @@ jobs:
       - name: Save Android native build inputs
         # Preserve downloaded inputs after a failed Gradle build to avoid cold
         # retries against Maven Central when it rate-limits the runner (HTTP 429).
-        if: always() && steps.android_native_cache.outcome == 'success' && steps.android_native_cache.outputs.cache-hit != 'true'
+        if: always() && steps.android_native_cache.outcome == 'success' && steps.android_native_cache.outputs.cache-hit != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
@@ -496,7 +498,7 @@ jobs:
             ~/.ccache
           key: ${{ steps.android_native_cache.outputs.cache-primary-key }}
       - name: Save patched React Native Android artifact
-        if: steps.rn_android_artifact_cache.outputs.cache-hit != 'true' && steps.native_build.outputs.skipped != 'true'
+        if: always() && steps.rn_android_artifact_cache.outcome == 'success' && steps.native_build.outcome == 'success' && steps.rn_android_artifact_cache.outputs.cache-hit != 'true' && steps.native_build.outputs.skipped != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/happier/react-native-android/${{ steps.rn_android_artifact.outputs.key }}
@@ -685,6 +687,15 @@ jobs:
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
+      - name: Restore iOS native build inputs
+        id: ios_native_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          # EAS local host builds run pod install; keep its download cache only.
+          path: ~/Library/Caches/CocoaPods
+          key: ios-native-v1-${{ runner.os }}-${{ hashFiles('apps/ui/eas.json', 'apps/ui/app.config.js', 'apps/ui/plugins/**', 'apps/ui/modules/**/*.podspec', 'apps/ui/modules/*/package.json', 'packages/*-native/package.json', 'packages/*/*.podspec', 'patches/react-native*.patch', 'patches/expo*.patch') }}
+          restore-keys: |
+            ios-native-v1-${{ runner.os }}-
       - name: EAS build (local runner) (pipeline)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -717,6 +728,12 @@ jobs:
             --release-message="$RELEASE_MESSAGE" \
             ${store_args[@]+"${store_args[@]}"} \
             --secrets-source env
+      - name: Save iOS native build inputs
+        if: always() && steps.ios_native_cache.outcome == 'success' && steps.ios_native_cache.outputs.cache-hit != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: ${{ steps.ios_native_cache.outputs.cache-primary-key }}
       - name: Dispatch exact TestFlight reconciliation
         if: ${{ inputs.action == 'build_and_submit' && inputs.environment != 'alpha' }}
         env:

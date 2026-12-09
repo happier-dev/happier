@@ -275,7 +275,7 @@ test('Android releases restore and save the canonical patched React Native AAR a
   const build = steps.find(step => step.run?.includes('ui-mobile-release'));
   const save = steps.find(step => step.name === 'Save patched React Native Android artifact');
   assert.equal(restore.id, 'rn_android_artifact_cache');
-  assert.equal(save.if, "steps.rn_android_artifact_cache.outputs.cache-hit != 'true' && steps.native_build.outputs.skipped != 'true'");
+  assert.match(save.if, /steps\.rn_android_artifact_cache\.outputs\.cache-hit != 'true'/);
   assert.equal(save.with.key, restore.with.key);
   assert.equal(save.with.path, restore.with.path);
   assert.ok(steps.indexOf(restore) < steps.indexOf(build));
@@ -303,8 +303,8 @@ test('APK publication installs signing dependencies and native cache survives ca
   assert.ok(download.with.name);
   assert.equal(download.with.path, 'dist/ui-mobile');
   const cache = workflow.jobs.build_android.steps.find(step => step.name === 'Restore Android native build inputs');
-  assert.ok(cache.with.key.includes('pnpm-lock.yaml'));
-  assert.ok(cache.with.key.includes('patches/**'));
+  assert.doesNotMatch(cache.with.key, /yarn\.lock|pnpm-lock\.yaml/);
+  for (const nativeInput of ['apps/ui/eas.json', 'apps/ui/app.config.js', 'apps/ui/modules/**/android/**', 'packages/*-native/package.json', 'packages/*/android/**']) assert.ok(cache.with.key.includes(nativeInput));
   assert.ok(!cache.with.key.includes('candidate_sha'));
 });
 
@@ -323,7 +323,7 @@ test('Android native cache survives a failed build and preserves the restored ke
   assert.ok(steps.indexOf(save) > steps.indexOf(build));
   assert.match(save.if, /always\(\)/);
   for (const outcome of ['success', 'failure', 'skipped']) for (const hit of ['true', 'false']) {
-    assert.equal(Boolean(evaluate(save.if.replaceAll('outputs.cache-hit', "outputs['cache-hit']"), {}, {}, {}, {
+    assert.equal(Boolean(evaluate(save.if.replaceAll('outputs.cache-hit', "outputs['cache-hit']"), {}, {}, { event_name: 'workflow_dispatch' }, {
       android_native_cache: { outcome, outputs: { 'cache-hit': hit } },
     })), outcome === 'success' && hit !== 'true');
   }
@@ -334,4 +334,52 @@ test('every mobile checkout leaves no persisted job credential beside candidate 
   for (const [name, job] of Object.entries(workflow.jobs)) for (const step of job.steps ?? []) {
     if (step.uses?.startsWith('actions/checkout@')) assert.equal(step.with?.['persist-credentials'], false, `${name}/${step.name}`);
   }
+});
+
+
+test('native cache writes are restricted to admitted release events, including failed builds', () => {
+  const workflow = YAML.parse(fs.readFileSync(path.join(repoRoot, '.github/workflows/build-ui-mobile-local.yml'), 'utf8'));
+  for (const platform of ['android', 'ios']) {
+    const job = workflow.jobs[`build_${platform}`];
+    assert.equal(job.environment, 'release-shared');
+    assert.ok(job.needs.includes('trusted_ref_guard'));
+    assert.ok(job.needs.includes('release_actor_guard'));
+    assert.match(job.if, /needs\.trusted_ref_guard\.result == 'success'/);
+    assert.match(job.if, /needs\.release_actor_guard\.result == 'success'/);
+    const steps = job.steps;
+    for (const save of steps.filter(step => step.uses?.startsWith('actions/cache/save@'))) {
+      const cache = steps.find(step => save.if.includes(`steps.${step.id}.outputs.cache-hit`));
+      assert.ok(cache, save.name);
+      for (const event_name of ['workflow_dispatch', 'schedule', 'pull_request', 'pull_request_target', 'push'])
+        for (const outcome of ['success', 'failure', 'skipped'])
+          for (const hit of ['true', 'false'])
+            for (const buildOutcome of ['success', 'failure']) {
+              const result = evaluate(save.if.replaceAll('outputs.cache-hit', "outputs['cache-hit']"), { native_build_mode: 'local' }, {}, { event_name }, {
+                [cache.id]: { outcome, outputs: { 'cache-hit': hit } },
+                native_build: { outcome: buildOutcome, outputs: { skipped: 'false' } },
+              });
+              const completedArtifact = cache.id !== 'rn_android_artifact_cache' || buildOutcome === 'success';
+              assert.equal(Boolean(result), ['workflow_dispatch', 'schedule'].includes(event_name) && outcome === 'success' && hit !== 'true' && completedArtifact,
+                `${save.name}/${event_name}/${outcome}/${hit}/${buildOutcome}`);
+            }
+    }
+  }
+});
+
+test('local iOS builds preserve CocoaPods downloads after failure without caching generated Pods', () => {
+  const workflow = YAML.parse(fs.readFileSync(path.join(repoRoot, '.github/workflows/build-ui-mobile-local.yml'), 'utf8'));
+  const steps = workflow.jobs.build_ios.steps;
+  const restore = steps.find(step => step.id === 'ios_native_cache');
+  const save = steps.find(step => step.name === 'Save iOS native build inputs');
+  assert.ok(restore?.uses?.startsWith('actions/cache/restore@'));
+  assert.ok(save?.uses?.startsWith('actions/cache/save@'));
+  assert.equal(restore.with.path.trim(), '~/Library/Caches/CocoaPods');
+  assert.equal(save.with.path, restore.with.path);
+  assert.equal(save.with.key, '${{ steps.ios_native_cache.outputs.cache-primary-key }}');
+  assert.doesNotMatch(restore.with.key, /yarn\.lock|pnpm-lock\.yaml/);
+  assert.match(save.if, /always\(\)/);
+  assert.match(save.if, /steps\.ios_native_cache\.outcome == 'success'/);
+  const build = steps.find(step => step.run?.includes('ui-mobile-release'));
+  assert.ok(steps.indexOf(restore) < steps.indexOf(build));
+  assert.ok(steps.indexOf(save) > steps.indexOf(build));
 });

@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
@@ -77,9 +78,7 @@ test('desktop publication survives intentionally skipped resume/build ancestors 
     ['build', ['resolve_source']],
     ['finalize', ['resolve_source']],
     ['prepare_assets', ['resolve_source', 'finalize']],
-    ['publish_preview', ['resolve_source', 'prepare_assets']],
-    ['publish_dev', ['resolve_source', 'prepare_assets']],
-    ['publish_alpha', ['resolve_source', 'prepare_assets']],
+    ['publish_rolling', ['resolve_source', 'prepare_assets']],
     ['publish_stable_release', ['resolve_source', 'prepare_assets']],
     ['promote_stable_feed', ['resolve_source']],
   ]) {
@@ -91,18 +90,38 @@ test('desktop publication survives intentionally skipped resume/build ancestors 
   }
 });
 
-test('build-tauri publishes desktop releases under ui-desktop-* tags', async () => {
-  const raw = await loadWorkflow('build-tauri.yml');
-
-  assert.match(raw, /tag:\s*ui-desktop-preview\b/);
-  assert.match(raw, /tag:\s*ui-desktop-dev\b/);
-  assert.match(raw, /tag:\s*ui-desktop-alpha\b/);
-  assert.match(raw, /tag:\s*ui-desktop-v\$\{\{\s*needs\.prepare_assets\.outputs\.ui_version\s*\}\}/);
-  assert.match(raw, /--rolling-tag\s+ui-desktop-stable\b/);
-
-  assert.doesNotMatch(raw, /tag:\s*ui-preview\b/);
-  assert.doesNotMatch(raw, /tag:\s*ui-stable\b/);
-  assert.doesNotMatch(raw, /tag:\s*ui-v\$\{\{/);
+test('desktop rolling channels share one publisher while preserving exact publication contracts', async () => {
+  const { jobs } = YAML.parse(await loadWorkflow('build-tauri.yml'));
+  const publishers = Object.values(jobs).filter(job => job.uses === './.github/workflows/publish-ui-release.yml' && job.with.rolling_tag);
+  assert.equal(publishers.length, 1, 'rolling channel variants must not multiply the expanded release tree');
+  const publish = publishers[0];
+  const needs = { resolve_source: { result: 'success', outputs: { release_notes_github_markdown: 'approved notes' } },
+    prepare_assets: { result: 'success', outputs: { target_sha: 'a'.repeat(40) } } };
+  const render = (value, inputs) => typeof value === 'string'
+    ? value.replace(/\$\{\{([\s\S]*?)\}\}/g, (_, expr) => evaluate(expr, inputs, needs)) : value;
+  for (const [environment, title] of [['preview', 'Preview'], ['dev', 'Dev'], ['alpha', 'Alpha']]) {
+    const inputs = { environment, publish_release: true, preparation_only: false };
+    assert.equal(evaluate(publish.if, inputs, needs), true);
+    assert.deepEqual(Object.fromEntries(Object.entries(publish.with).map(([key, value]) => [key, render(value, inputs)])), {
+      tag: `ui-desktop-${environment}`, title: `Happier UI Desktop ${title}`, target_sha: 'a'.repeat(40),
+      prerelease: true, rolling_tag: true, generate_notes: false, notes: 'approved notes',
+      assets_artifact: `ui-desktop-assets-${environment}`, assets_artifact_path: 'dist/ui-desktop-assets',
+      assets_dir: `dist/ui-desktop-assets/ui-desktop-${environment}`, clobber: true,
+    });
+    for (const overrides of [{ preparation_only: true }, { publish_release: false }]) {
+      assert.equal(evaluate(publish.if, { ...inputs, ...overrides }, needs), false);
+    }
+    for (const id of ['resolve_source', 'prepare_assets']) {
+      for (const result of ['failure', 'skipped', 'cancelled']) {
+        assert.equal(evaluate(publish.if, inputs, { ...needs, [id]: { result } }), false);
+      }
+    }
+  }
+  for (const environment of ['production', 'publicdev', '']) {
+    assert.equal(evaluate(publish.if, { environment, publish_release: true }, needs), false);
+  }
+  assert.deepEqual(publish.needs, ['prepare_assets', 'resolve_source']);
+  assert.equal(publish.secrets, 'inherit');
 });
 
 test('build-tauri keeps the public manual workflow surface on dev while retaining internal dev release tags', async () => {
@@ -113,9 +132,8 @@ test('build-tauri keeps the public manual workflow surface on dev while retainin
   assert.doesNotMatch(raw, /Environment — Controls config \(preview\|publicdev\|alpha\|production\)/);
   assert.doesNotMatch(raw, /^\s+- publicdev$/m);
 
-  assert.match(raw, /publish_dev:/);
+  assert.match(raw, /publish_rolling:/);
   assert.doesNotMatch(raw, /publish_publicdev:/);
-  assert.match(raw, /tag:\s*ui-desktop-dev\b/);
   assert.doesNotMatch(raw, /inputs\.environment\s*==\s*'publicdev'/);
 });
 
@@ -147,9 +165,6 @@ test('build-tauri latest.json generator uses ui-desktop-* release tags and publi
   assert.doesNotMatch(raw, /dist\/tauri\/publish\/ui-v\b/);
   assert.doesNotMatch(raw, /dist\/tauri\/publish\/ui-stable\b/);
 
-  assert.match(raw, /assets_dir:\s*dist\/ui-desktop-assets\/ui-desktop-preview/);
-  assert.match(raw, /assets_dir:\s*dist\/ui-desktop-assets\/ui-desktop-dev/);
-  assert.match(raw, /assets_dir:\s*dist\/ui-desktop-assets\/ui-desktop-alpha/);
   assert.match(raw, /assets_dir:\s*dist\/ui-desktop-assets\/ui-desktop-v/);
   assert.doesNotMatch(raw, /assets_dir:\s*dist\/ui-desktop-assets\/ui-desktop-stable/);
 });
@@ -175,8 +190,7 @@ test('build-tauri uses approved candidate notes instead of generated GitHub note
 
   assert.match(raw, /release_message:/);
   assert.match(raw, /release_notes_github_markdown/);
-  assert.match(raw, /publish_preview:[\s\S]*?needs:\s*\[prepare_assets,\s*resolve_source\]/);
-  assert.match(raw, /publish_dev:[\s\S]*?needs:\s*\[prepare_assets,\s*resolve_source\]/);
+  assert.match(raw, /publish_rolling:[\s\S]*?needs:\s*\[prepare_assets,\s*resolve_source\]/);
   assert.match(raw, /publish_stable_release:[\s\S]*?generate_notes:\s*false/);
   assert.match(raw, /publish_stable_release:[\s\S]*?notes:\s*\$\{\{\s*needs\.resolve_source\.outputs\.release_notes_github_markdown\s*\}\}/);
   assert.match(raw, /release_notes_github_markdown<<\$\{delimiter\}\\n\$\{value\}\\n\$\{delimiter\}\\n/);

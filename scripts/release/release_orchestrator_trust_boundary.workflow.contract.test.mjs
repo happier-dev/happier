@@ -136,7 +136,6 @@ test('release workflow admits the exact dispatcher-observed workflow-control SHA
   assert.match(drifted.stderr, /workflow-control SHA drift/i);
 
   for (const mutationJobName of [
-    'promote_preview',
     'promote_main',
     'deploy_ui',
     'deploy_server',

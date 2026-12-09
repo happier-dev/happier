@@ -26,8 +26,6 @@ test('alpha desktop selects its own executable, deep link and updater feed', () 
     '--repo', 'happier-dev/happier', '--dry-run',
   ], { encoding: 'utf8', env: { ...process.env, GITHUB_RUN_NUMBER: '123' } });
   assert.match(output, /version=0\.3\.4-alpha\.123 release_tag=ui-desktop-alpha/);
-  const workflow = read('../../.github/workflows/build-tauri.yml');
-  assert.match(workflow, /publish_alpha:[\s\S]*?tag: ui-desktop-alpha\n/);
 });
 
 test('alpha mobile release selects dedicated native profiles and rolls the APK', () => {

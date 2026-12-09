@@ -73,7 +73,7 @@ as placeholders. As with public SDK version inputs, production supplies an
 approved exact version per selected plugin through the `plugin_versions` JSON
 map. The public dispatch carries it as `pluginVersions` in
 `public_sdk_release_approval`; the local release CLI accepts `--plugin-versions`.
-Retained combined preview/production plumbing applies that map to production and allocates preview versions independently, but preview publication is refused while retired. Dev allocates rolling versions. Missing production versions
+Production consumes that approved version map. Dev allocates rolling versions; preview publication remains retired. Missing production versions
 fail before packing, rather than reusing the placeholder. Plugin outcomes are optional component entries in the release
 status projection, with version and integrity evidence for published packages.
 
@@ -257,46 +257,26 @@ Notes:
 
 ### Historical combined preview and production release (dev → both)
 
-When the same approved source must ship to both channels without a second
-operator cycle, use the private conductor target `preview-and-production`.
-It dispatches the canonical top-level `release.yml` with the combined target
-and `confirm=release dev to preview and main`. That owner snapshots source/dev/preview
-issue eligibility once and invokes `release-channel.yml` for preview and
-production in parallel. Its automatic validation profile is `stable` for
-combined publication and `integrated` for a single channel; an explicit profile
-still overrides that default.
+Preview publication and the `preview-and-production` target are retired. New
+plans and dispatches reject both targets; `release.yml` no longer includes
+preview planning, preparation, promotion, or combined issue bookkeeping.
+Use the active dev → stable flow above for new releases. Production may still
+promote an explicitly approved historical preview source.
 
-The two calls share the exact source SHA, release notes, CI evidence, explicit
-approvals, and one unioned source-risk validation pass. The shared validator
-computes changes against both channel bases, then runs each applicable MySQL,
-platform-service, and trust-root gate once. Each channel independently admits
-that evidence against the same bound SHA. The root `release_preflight` runner
-owns repository, workflow ref, workflow-control SHA, actor and exact-source
-admission. The shared channel planner resolves resume evidence, plans the
-candidate, projects its release notes and computes deploy intent. The channel's
-trusted decision owner admits shared validation evidence before privileged work. Reusable descendants inherit the admitted root's
-GitHub-owned caller identity; direct dispatches still perform their own ref and
-actor admission. They do not share built artifacts:
-preview and production
-embed different feature-policy environments, so each channel must build and
-verify its own bytes. Same-channel releases still serialize; the two channel
-calls use separate non-cancelling concurrency groups. The outer workflow records
-the highest channel with successful post-publication verification and canonical
-terminal completion. Production completion advances eligible issues to
-`stage:stable`; preview completion alone advances source/dev issues to
-`stage:preview`. A failed sibling channel does not erase verified availability.
+Historical workflow and artifact identities remain recognized by the canonical
+resume resolver; retaining them does not restore preview publication or combined
+dispatch. The active channel workflow owns issue snapshots and advancement,
+including historical preview corrections proven present in a stable candidate.
 
-Combined publication ships both channels concurrently from the reviewed source;
-it does not establish a period of preview soak before production.
+### Release status and recovery
 
-Use GitHub's failed-job rerun while workflow control is unchanged. After a
-control fix, resume from the prior combined run; each channel reads its own
-terminal `happier-release-status-preview` or `happier-release-status-production`
-artifact and reuses only that channel's verified work. New dev origins use
-`happier-release-status-dev`; existing single-channel standard origins
-retain the unscoped `happier-release-status` artifact. Exact
-per-channel resume facts are admitted by the canonical resume resolver. Shared
-source validation uses that same owner to consume completed source platform,
+New dev origins use `happier-release-status-dev`; dev and alpha channel status
+artifacts include their environment. Existing single-channel standard origins
+retain `happier-release-status`. Historical combined origins used
+`happier-release-status-preview` and `happier-release-status-production`.
+Exact per-channel resume facts are admitted by the canonical resume resolver.
+
+Shared source validation uses that same owner to consume completed source platform,
 MySQL, and trust-root gates from the exact origin's successful jobs and decisive
 steps. The status projection carries those results through later resumes.
 Shared dev and alpha execution consumes the same source-gate proof, bound to
@@ -328,9 +308,8 @@ inclusion proof. Current-dev nightlies retain their whole-queue contract.
 
 `website` and `docs` are independent release targets. Either may be selected
 without the other, and each has its own change decision, deploy job, status
-surface, and recovery evidence. Combined preview-and-production combines
-channels; it forwards the selected target set to both channels and does not
-couple website and docs publication.
+surface, and recovery evidence. Their publication remains independent within
+the selected active channel.
 
 Each immutable product consumes its own artifact and applicable upgrade
 verification before promoting its rolling release. A failed sibling does not

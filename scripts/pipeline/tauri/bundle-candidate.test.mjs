@@ -94,3 +94,13 @@ test('candidate plan builds only missing platforms and retains all finalizers wh
   assert.deepEqual(reused.finalizeMatrix.include.map((entry) => [entry.platform_key, entry.artifact_id, entry.artifact_digest]),
     allPlatforms.map((key) => [key, artifacts[key].id, artifacts[key].digest]));
 });
+
+// C3: both reusable desktop phases consume this one runner mapping.
+test('Darwin desktop build and finalizer plans pin the signing runner image', () => {
+  const plan = planBundleCandidates({});
+  for (const matrix of [plan.buildMatrix, plan.finalizeMatrix]) {
+    const darwin = matrix.include.filter(entry => entry.platform_key.startsWith('darwin-'));
+    assert.equal(darwin.length, 2);
+    assert.deepEqual(darwin.map(entry => entry.os), ['macos-15', 'macos-15']);
+  }
+});

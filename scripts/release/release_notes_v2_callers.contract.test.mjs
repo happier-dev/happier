@@ -45,7 +45,6 @@ test('normal release admits canonical v2 notes for the exact authorized source b
   const { parsed } = await workflow('release-channel.yml');
   const admission = parsed.jobs.trusted_decisions;
   const mutations = [
-    parsed.jobs.promote_preview,
     parsed.jobs.promote_main,
   ];
 

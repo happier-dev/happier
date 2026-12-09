@@ -70,7 +70,7 @@ test('release workflow resolves the public profile internally before CI and plan
   assert.ok(resolver.steps.indexOf(resolverStep) < resolver.steps.findIndex(step => step.id === 'dispatch'));
   assert.equal(resolver.outputs.validation_profile, '${{ steps.profile.outputs.profile }}');
   assert.equal(resolver.outputs.checks_profile, '${{ steps.profile.outputs.checks_profile }}');
-  assert.match(resolverStep?.env?.VALIDATION_PROFILE, /inputs.validation_profile.*preview-and-production.*stable.*integrated/);
+  assert.equal(resolverStep?.env?.VALIDATION_PROFILE, "${{ inputs.validation_profile == 'auto' && 'integrated' || inputs.validation_profile }}");
   assert.match(
     resolverStep?.run ?? '',
     /node scripts\/pipeline\/release-validation\/resolve-profile\.mjs "\$VALIDATION_PROFILE"/,

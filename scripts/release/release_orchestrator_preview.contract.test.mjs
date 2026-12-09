@@ -35,12 +35,12 @@ test('release workflow only promotes and publishes the exact prepared candidate 
   const root = parse(await loadWorkflow('release.yml'));
   const dispatch = root.jobs.release_preflight.steps.find(step => step.id === 'dispatch');
   assert.match(dispatch.run, /validate-release-dispatch\.mjs/);
-  for (const environment of ['preview', 'production']) {
+  for (const environment of ['production']) {
     assert.equal(evaluate(dispatch.env.ENVIRONMENT, { environment }, {}), environment);
     assert.equal(evaluate(dispatch.env.CONFIRM, { environment, confirm: 'release dev to main' }, {}), 'release dev to main');
   }
 
-  for (const environment of ['preview', 'production']) {
+  for (const environment of ['production']) {
     assert.equal(evaluate(jobs.publish_npm.with.source_ref, { environment }, {}), environment === 'production' ? 'main' : 'preview');
   }
   assert.equal(jobs.publish_cli_binaries.with.source_ref, '${{ needs.plan.outputs.source_sha }}');
@@ -63,7 +63,7 @@ test('unified release records irreversible server migration admission before bra
   const planningRaw = await loadWorkflow('release-channel-plan.yml');
   const admission = planningRaw.indexOf('qualified-connected-accounts-v4-activation-admission.mjs');
   const rootWorkflow = parse(root);
-  for (const id of ['plan_preview', 'plan_production']) {
+  for (const id of ['plan_dev', 'plan_production']) {
     assert.equal(rootWorkflow.jobs[id].uses, './.github/workflows/release-channel-plan.yml');
     assert.ok(rootWorkflow.jobs.release_channels.needs.includes(id));
   }
@@ -172,7 +172,7 @@ test('release workflow publishes server runner only when explicitly requested', 
   assert.match(planning, /--deploy-targets "\$\{DEPLOY_TARGETS\}"/);
   const { jobs } = parse(await loadWorkflow('release-channel.yml'));
   assert.equal(jobs.publish_server_runtime.uses, './.github/workflows/publish-server-runtime.yml');
-  for (const [environment, channel] of [['preview', 'preview'], ['production', 'stable'], ['dev', 'dev'], ['alpha', 'alpha']]) {
+  for (const [environment, channel] of [['production', 'stable'], ['dev', 'dev'], ['alpha', 'alpha']]) {
     for (const id of ['publish_server_runtime', 'publish_ui_web', 'publish_docker']) {
       assert.equal(evaluate(jobs[id].with.channel, { environment }, {}), channel, id);
     }

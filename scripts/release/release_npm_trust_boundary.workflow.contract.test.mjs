@@ -49,12 +49,9 @@ test('explicit plugin versions reach every release channel and the generic plugi
   assert.equal(npm.on.workflow_call.inputs.plugin_versions.default, '{}');
   const publication = release.jobs.release_channels;
   const approved = '{"sample":"1.0.0"}';
-  for (const environment of ['preview', 'production', 'preview-and-production']) {
-    for (const selected of environment === 'preview-and-production' ? ['preview', 'production'] : [environment]) {
-      assert.equal(evaluate(publication.with.plugin_versions, { environment },
-        { release_preflight: { outputs: { plugin_versions: approved } } }, {}, {}, {}, { channel: selected }),
-      environment === 'preview-and-production' && selected === 'preview' ? '{}' : approved);
-    }
+  for (const environment of ['dev', 'alpha', 'production']) {
+    assert.equal(evaluate(publication.with.plugin_versions, { environment },
+      { release_preflight: { outputs: { plugin_versions: approved } } }, {}, {}, {}, { channel: environment }), approved);
   }
   assert.ok(publication.needs.includes('release_preflight'));
   assert.equal(channel.jobs.publish_npm.with.plugin_versions, '${{ inputs.plugin_versions }}');

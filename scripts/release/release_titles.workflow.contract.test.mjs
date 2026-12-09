@@ -25,8 +25,7 @@ test('GitHub release titles are prefixed with Happier', async () => {
   assert.match(binaryProductSpecs, /releaseTitleBase: 'Happier Stack'/);
 
   const buildTauri = await loadWorkflow('build-tauri.yml');
-  assert.match(buildTauri, /title: Happier UI Desktop Dev/);
-  assert.match(buildTauri, /title: Happier UI Desktop Preview/);
+  // Rolling titles are evaluated per channel in build_tauri_release_tags.workflow.contract.test.mjs.
   assert.match(buildTauri, /title: Happier UI Desktop v/);
   assert.match(buildTauri, /--title\s+"Happier UI Desktop Stable"/);
   assert.doesNotMatch(buildTauri, /title: Happier UI Desktop Stable/);

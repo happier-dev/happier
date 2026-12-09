@@ -271,14 +271,13 @@ test('release workflow admits one authorized promotion-source SHA and passes it 
   const checkout = planner.jobs.plan.steps.find(step => step.name === 'Checkout authorized release planning source');
   assert.equal(checkout.with.ref, '${{ fromJSON(steps.request.outputs.request_json).authorized_promotion_source_sha || fromJSON(steps.request.outputs.request_json).source_ref }}');
   assert.match(raw, /promote_main:[\s\S]*?source_sha: \$\{\{[^\n]+\}\}/);
-  assert.match(raw, /promote_preview:[\s\S]*?source_sha: \$\{\{[^\n]+\}\}/);
   assert.match(raw, /sync_dev:[\s\S]*?source_sha: \$\{\{ needs\.plan\.outputs\.source_sha \}\}/);
 });
 
 
 test('channel promotion consumes the admitted source branch and syncs the named development line', () => {
   const channel = YAML.parse(readFileSync(resolve(repoRoot, '.github/workflows/release-channel.yml'), 'utf8'));
-  for (const jobName of ['promote_main', 'promote_preview']) {
+  for (const jobName of ['promote_main']) {
     const job = channel.jobs[jobName];
     assert.ok(job.needs.includes('plan'), `${jobName} must consume the admitted plan's source decision`);
     assert.equal(job.with.source, '${{ needs.plan.outputs.source_ref }}');
@@ -331,7 +330,7 @@ test('only development synchronization may retain a target already containing th
   const channel = YAML.parse(readFileSync(resolve(repoRoot, '.github/workflows/release-channel.yml'), 'utf8'));
   const promote = YAML.parse(readFileSync(resolve(repoRoot, '.github/workflows/promote-branch.yml'), 'utf8'));
   assert.equal(channel.jobs.sync_dev.with.preserve_target_descendant, true);
-  for (const job of [channel.jobs.promote_main, channel.jobs.promote_preview]) {
+  for (const job of [channel.jobs.promote_main]) {
     assert.notEqual(job.with.preserve_target_descendant, true);
   }
   assert.equal(promote.on.workflow_call.inputs.preserve_target_descendant.default, false);

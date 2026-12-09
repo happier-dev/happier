@@ -198,21 +198,6 @@ const exceptions = {
     matches: (workflow, job) => !hasSecrets({ env: workflow.env, job }) && job.environment === undefined
       && job.permissions?.issues === 'write' && trustedCheckouts(job),
   },
-  'release.yml/advance_release_issues': {
-    rules: ['actor-admission'], reason: 'Trusted combined-release issue bookkeeping runs only after an eligible snapshot and a completed admitted release.',
-    matches: (workflow, job) => !hasSecrets({ env: workflow.env, job }) && job.environment === undefined
-      && job.permissions?.contents === 'read' && job.permissions?.issues === 'write'
-      && Object.values(job.permissions).filter((value) => value === 'write').length === 1
-      && ['snapshot_release_issues', 'release_channels'].every((id) => needs(job).includes(id))
-      && everyTruthyPathRequires(job.if, (atom) => atom === "needs.snapshot_release_issues.outputs.eligible == 'true'")
-      && job.steps.find(step => step.id === 'channel_status')?.env?.STATUS_DIRECTORY === '${{ runner.temp }}/release-channel-statuses'
-      && job.steps.filter(step => step.env?.GITHUB_TOKEN).every(step => step.if === "${{ steps.channel_status.outputs.to_stage != '' }}" && step.env.TO_STAGE === '${{ steps.channel_status.outputs.to_stage }}')
-      && job.steps.filter((step) => actionName(step.uses) === 'actions/checkout')
-        .every((step) => step.with?.ref === undefined && step.with?.['persist-credentials'] === false)
-      && job.steps.filter((step) => step.run).every((step) => step.id === 'channel_status'
-        ? String(step.run).includes("status.terminal === 'complete' || status.terminal === 'published'")
-        : String(step.run).includes('scripts/pipeline/github/reconcile-issue-stage.mjs advance')),
-  },
   'perf-comment-v0-3.yml/comment': {
     rules: ['trusted-control', 'actor-admission'],
     reason: 'Owner W2 (2026-11-18): report-only sticky PR comment from trusted default-branch control; the head run identity only selects the open pull request, and its artifact is read as data.',

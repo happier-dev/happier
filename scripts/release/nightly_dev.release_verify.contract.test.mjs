@@ -8,7 +8,7 @@ test('dev and standard enter release.yml and consume a single admitted plan befo
   const entry = workflow('release.yml');
   assert.deepEqual(entry.on.schedule, [{ cron: '17 2 * * *' }]);
   assert.equal(existsSync(new URL('../../.github/workflows/nightly-dev.yml', import.meta.url)), false);
-  for (const name of ['plan_dev', 'plan_production', 'plan_preview']) assert.equal(entry.jobs[name].uses, './.github/workflows/release-channel-plan.yml');
+  for (const name of ['plan_dev', 'plan_production']) assert.equal(entry.jobs[name].uses, './.github/workflows/release-channel-plan.yml');
   assert.equal(entry.jobs.release_channels.uses, './.github/workflows/release-channel.yml');
   assert.ok(dependencies(entry.jobs.release_channels).includes('source_validation'));
   assert.match(entry.jobs.release_channels.with.shared_plan_json, /plan_\{0\}/);

@@ -39,9 +39,8 @@ test('selective desktop recovery composes current workflow inputs with canonical
   const operationId = 'rel_desktoprecovery37';
   const runId = 123;
   const repository = 'happier-dev/happier';
-  for (const [workflow, environment, combined] of [
-    ['release.yml', 'preview', true], ['release.yml', 'production', true],
-    ['release.yml', 'preview', false], ['release.yml', 'production', false], ['nightly-dev.yml', 'dev', false],
+  for (const [workflow, environment] of [
+    ['release.yml', 'production'], ['nightly-dev.yml', 'dev'],
   ]) {
     const consumerInputs = { resume_run_id: String(runId), resume_workflow: workflow, environment,
       resume_operation_id: workflow === 'release.yml' ? operationId : '', source_ref: sourceSha };
@@ -50,14 +49,13 @@ test('selective desktop recovery composes current workflow inputs with canonical
       .find((step) => String(step.with?.name ?? '').includes('happier-release-status'));
     // Historical nightly runs remain resumable even though their producer workflow was retired.
     const artifactName = workflow === 'nightly-dev.yml' ? 'happier-release-status'
-      : evaluate(upload.with.name, { environment, combined_preview_production: combined });
+      : evaluate(upload.with.name, { environment });
     const originRun = { id: runId, run_number: 337, path: `.github/workflows/${workflow}`, event: 'workflow_dispatch',
       status: 'completed', conclusion: 'failure', head_sha: sourceSha, head_branch: 'dev',
       html_url: `https://github.com/${repository}/actions/runs/${runId}`,
       repository: { full_name: repository }, head_repository: { full_name: repository } };
     const artifact = (name, id) => ({ id, name, expired: false, digest, workflow_run: { id: runId, head_sha: sourceSha } });
     const artifacts = [artifact(artifactName, 10), artifact(`tauri-updates-${environment}-windows-x86_64`, 11)];
-    if (combined) artifacts.push(artifact(`happier-release-status-${environment === 'preview' ? 'production' : 'preview'}`, 12));
     const status = projectReleaseStatus(workflow === 'release.yml' ? 'standard' : 'nightly', {
       SOURCE_SHA: sourceSha, RELEASE_RUN: String(runId), RELEASE_RUN_URL: originRun.html_url,
       RELEASE_RUN_NAME: consumerInputs.resume_operation_id ? `RELEASE ${consumerInputs.resume_operation_id}` : 'NIGHTLY — Dev Releases', RELEASE_CHANNEL: environment,
@@ -81,9 +79,9 @@ test('selective desktop recovery composes current workflow inputs with canonical
     if (workflow === 'release.yml') {
       assert.equal(resolved.uiCompleted.nativeIos, true, 'job evidence must use the actual selected status topology');
       const fullExpected = resolveExpected(planningWorkflow.jobs.plan.steps.find((step) => step.id === 'resolve_resume'), { resume_run_id: String(runId), environment,
-        authorized_promotion_source_sha: sourceSha, hmaint_operation_id: operationId, combined_preview_production: !combined });
+        authorized_promotion_source_sha: sourceSha, hmaint_operation_id: operationId });
       const full = resolveReleaseResume({ originRun, artifacts, expected: fullExpected, downloadedDigest: digest, status, jobs: [job] });
-      assert.deepEqual(full.desktop, resolved.desktop, 'full recovery consumes origin topology even when the new invocation changes channel grouping');
+      assert.deepEqual(full.desktop, resolved.desktop, 'full recovery consumes the same admitted origin topology');
       assert.equal(full.uiCompleted.nativeIos, true);
     }
   }
@@ -618,7 +616,7 @@ test('candidate code is isolated from Tauri and Apple private signing authority'
   assert.equal(finalizedDownload?.with?.pattern, 'tauri-updates-${{ inputs.environment }}-*');
   const publishUpload = prepareAssets.steps.find((step) => step?.name === 'Upload publish assets artifact');
   assert.equal(publishUpload?.with?.name, 'ui-desktop-assets-${{ inputs.environment }}');
-  for (const jobName of ['publish_preview', 'publish_dev', 'publish_stable_release']) {
+  for (const jobName of ['publish_rolling', 'publish_stable_release']) {
     assert.equal(parsed?.jobs?.[jobName]?.with?.assets_artifact, 'ui-desktop-assets-${{ inputs.environment }}');
   }
 });

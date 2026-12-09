@@ -1,8 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { spawnSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
@@ -98,7 +96,6 @@ test('issue-stage bookkeeping is best effort and never gates product publication
   assert.match(JSON.stringify(snapshot.steps), /stage:dev/);
   assert.match(JSON.stringify(snapshot.steps), /stage:preview/);
   assert.match(JSON.stringify(snapshot.steps), /INCLUDE_DEVELOPMENT_STAGES/);
-  assert.match(JSON.stringify(snapshot.steps), /inputs\.environment == 'preview'/);
   assert.match(JSON.stringify(snapshot.steps), /release dev to main/);
   assert.match(JSON.stringify(snapshot.steps), /reset main from dev/);
   assert.equal(snapshot.steps.find((step) => step.id === 'snapshot').env.INCLUDE_PREVIEW_STAGE, "${{ inputs.environment == 'production' }}", 'stable releases retain historical preview corrections after preview retirement');
@@ -111,7 +108,7 @@ test('issue-stage bookkeeping is best effort and never gates product publication
   );
   assert.ok(!(workflow.jobs.plan.needs ?? []).includes('snapshot_release_issues'));
   assert.equal(snapshot['continue-on-error'], true);
-  assert.match(snapshot.if, /inputs\.combined_preview_production != true/);
+  assert.equal(snapshot.if, "${{ needs.trusted_decisions.result == 'success' }}");
 
   assert.deepEqual(advance.needs, ['snapshot_release_issues', 'release_verify', 'release_status']);
   assert.match(String(advance.if), /always\(\)/);
@@ -125,18 +122,13 @@ test('issue-stage bookkeeping is best effort and never gates product publication
   assert.equal(advance.permissions.issues, 'write');
   assert.match(String(advance.if), /needs\.release_verify\.result == 'success'/);
   assert.equal(advance['continue-on-error'], true);
-  assert.match(advance.if, /inputs\.combined_preview_production != true/);
   assert.match(JSON.stringify(advance.steps), /reconcile-issue-stage\.mjs advance/);
   assert.match(JSON.stringify(advance.steps), /stage:source/);
   assert.match(JSON.stringify(advance.steps), /stage:dev/);
   assert.match(JSON.stringify(advance.steps), /stage:preview/);
-  assert.match(JSON.stringify(advance.steps), /inputs\.environment == 'production' && 'stage:stable' \|\| 'stage:preview'/);
+  assert.match(JSON.stringify(advance.steps), /'stage:stable'/);
   const root = YAML.parse(await readFile(join(repoRoot, '.github', 'workflows', 'release.yml'), 'utf8'));
-  assert.deepEqual(root.jobs.advance_release_issues.needs, ['snapshot_release_issues', 'release_channels']);
-  assert.match(root.jobs.advance_release_issues.if, /needs\.snapshot_release_issues\.outputs\.eligible == 'true'/);
-  const advanceStep = root.jobs.advance_release_issues.steps.find(step => step.env?.TO_STAGE);
-  assert.equal(advanceStep.if, "${{ steps.channel_status.outputs.to_stage != '' }}");
-  assert.equal(advanceStep.env.TO_STAGE, '${{ steps.channel_status.outputs.to_stage }}');
+  assert.equal(root.jobs.advance_release_issues, undefined);
 });
 
 test('post-promotion verification receives the selected server runtime probe URL', async () => {
@@ -244,7 +236,7 @@ test('database-affecting server releases invoke the shared MySQL 8 source contra
     mysqlGate.needs.includes('source_plan'),
     'MySQL validation should run after canonical source-gate planning',
   );
-  for (const mutationJobName of ['promote_preview', 'promote_main']) {
+  for (const mutationJobName of ['promote_main']) {
     const mutationJob = release.jobs[mutationJobName];
     assert.ok(mutationJob.needs.includes('plan'));
     assert.match(
@@ -380,7 +372,6 @@ test('publication admission requires full stable checks and risk-selected server
   );
 
   for (const jobName of [
-    'promote_preview',
     'promote_main',
     'deploy_ui',
     'deploy_server',
@@ -647,11 +638,9 @@ test('release workflow consumes the public validation profile, projects exact-ca
     /actions\/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9/,
   );
   const artifactName = status.steps.find((step) => String(step.uses ?? '').startsWith('actions/upload-artifact@')).with.name;
-  for (const environment of ['preview', 'production', 'dev', 'alpha']) {
-    for (const combined_preview_production of [false, true]) {
-      assert.equal(evaluate(artifactName, { environment, combined_preview_production }, {}),
-        combined_preview_production || ['dev', 'alpha'].includes(environment) ? `happier-release-status-${environment}` : 'happier-release-status');
-    }
+  for (const environment of ['production', 'dev', 'alpha']) {
+    assert.equal(evaluate(artifactName, { environment }, {}),
+      ['dev', 'alpha'].includes(environment) ? `happier-release-status-${environment}` : 'happier-release-status');
   }
 });
 
@@ -659,41 +648,6 @@ test('one channel verification resolves the selected product suite union once', 
   const workflow = YAML.parse(await readFile(join(repoRoot, '.github/workflows/release-channel.yml'), 'utf8'));
   const verifiers = Object.values(workflow.jobs).filter((job) => job.uses === './.github/workflows/release-verify.yml');
   assert.equal(verifiers.length, 1, 'one admitted channel must resolve and run its artifact suite union once');
-});
-
-test('combined issue advancement selects only a completed channel from its terminal status artifacts', async () => {
-  const root = await loadWorkflow('release.yml');
-  const job = root.jobs.advance_release_issues;
-  const selector = job.steps.find(step => step.id === 'channel_status');
-  const download = job.steps.find(step => String(step.uses ?? '').startsWith('actions/download-artifact@'));
-  assert.equal(download.with.pattern, 'happier-release-status-*');
-  assert.equal(download.with['merge-multiple'], false);
-  const directory = await mkdtemp(join(tmpdir(), 'release-completed-channel-'));
-  try {
-    for (const [preview, production, expected] of [
-      [undefined, undefined, ''], ['failed', 'failed', ''], ['complete', 'failed', 'stage:preview'],
-      ['published', undefined, 'stage:preview'], ['complete', 'complete', 'stage:stable'],
-      [undefined, 'published', 'stage:stable'],
-    ]) {
-      const statuses = join(directory, 'statuses');
-      await rm(statuses, { recursive: true, force: true });
-      for (const [channel, terminal] of [['preview', preview], ['production', production]]) {
-        if (terminal === undefined) continue;
-        const artifact = join(statuses, `happier-release-status-${channel}`);
-        await mkdir(artifact, { recursive: true });
-        await writeFile(join(artifact, 'release-status.json'), JSON.stringify({ terminal }));
-      }
-      const output = join(directory, 'output');
-      await writeFile(output, '');
-      const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', selector.run], {
-        env: { ...process.env, STATUS_DIRECTORY: statuses, GITHUB_OUTPUT: output }, encoding: 'utf8',
-      });
-      assert.equal(result.status, 0, result.stderr);
-      assert.equal(await readFile(output, 'utf8'), `to_stage=${expected}\n`);
-    }
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
 });
 
 test('canonical planning consumes artifact decisions and adds only admitted resume or rolling publication', async () => {
