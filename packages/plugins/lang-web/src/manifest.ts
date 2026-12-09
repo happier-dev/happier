@@ -1,6 +1,6 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
 
-// Each bin is selected from the pinned package's own metadata. The host installs
+// Each bin is selected from the installed package's own metadata. The host installs
 // its dependency graph explicitly and launches it through the managed JS runtime.
 export const LANG_WEB_PLUGIN = definePlugin({
   id: 'happier.language.web', version: '0.0.0', displayName: 'Web languages',
@@ -8,13 +8,13 @@ export const LANG_WEB_PLUGIN = definePlugin({
   managedDependencies: {
     'json-executable': { title: 'JSON language server', executable: 'vscode-json-language-server',
       platforms: ['linux', 'macos', 'windows'], architectures: ['x64', 'arm64'],
-      sources: [{ kind: 'managedJavaScriptPackage', installId: 'dep.web-json-language-server', packageName: 'vscode-langservers-extracted', version: '4.10.0' }] },
+      sources: [{ kind: 'managedJavaScriptPackage', installId: 'dep.web-json-language-server', packageName: 'vscode-langservers-extracted', version: 'latest' }] },
     'css-executable': { title: 'CSS language server', executable: 'vscode-css-language-server',
       platforms: ['linux', 'macos', 'windows'], architectures: ['x64', 'arm64'],
-      sources: [{ kind: 'managedJavaScriptPackage', installId: 'dep.web-css-language-server', packageName: 'vscode-langservers-extracted', version: '4.10.0' }] },
+      sources: [{ kind: 'managedJavaScriptPackage', installId: 'dep.web-css-language-server', packageName: 'vscode-langservers-extracted', version: 'latest' }] },
     'html-executable': { title: 'HTML language server', executable: 'vscode-html-language-server',
       platforms: ['linux', 'macos', 'windows'], architectures: ['x64', 'arm64'],
-      sources: [{ kind: 'managedJavaScriptPackage', installId: 'dep.web-html-language-server', packageName: 'vscode-langservers-extracted', version: '4.10.0' }] },
+      sources: [{ kind: 'managedJavaScriptPackage', installId: 'dep.web-html-language-server', packageName: 'vscode-langservers-extracted', version: 'latest' }] },
   },
   languageServers: {
     json: { title: 'JSON', languageIds: { json: 'json', jsonc: 'jsonc' }, filePatterns: ['*.json', '*.jsonc'],

@@ -102,7 +102,7 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
     docker: { id: 'docker', title: 'Docker', executable: 'docker', sources: [{ kind: 'system', executableNames: ['docker'], versionArguments: ['--version'] }] },
     podman: { id: 'podman', title: 'Podman', executable: 'podman', sources: [{ kind: 'system', executableNames: ['podman'], versionArguments: ['--version'] }] },
     [devcontainerDependencyId]: { id: devcontainerDependencyId, title: 'Dev Containers CLI', executable: 'devcontainer',
-      sources: [{ kind: 'managedJavaScriptPackage', installId: 'dep.devcontainer-cli', packageName: '@devcontainers/cli', version: '0.90.0' }] },
+      sources: [{ kind: 'managedJavaScriptPackage', installId: 'dep.devcontainer-cli', packageName: '@devcontainers/cli', version: 'latest' }] },
   },
   machineProvisioners: { [DEVCONTAINER_PROVISIONER_ID]: DEVCONTAINER_MACHINE_PROVISIONER },
   actions: {

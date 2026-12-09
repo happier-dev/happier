@@ -1,6 +1,9 @@
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { DEVCONTAINER_PLUGIN } from '@happier-dev/plugins-devcontainer/manifest';
+import { LANG_WEB_PLUGIN } from '@happier-dev/plugins-lang-web/manifest';
+import { projectManagedJavaScriptPackageInstallableDescriptor } from '@/plugins/projection/registry/managedDependencyExecutables';
 import { InstallableDependencyDescriptorSchema } from '@happier-dev/protocol/installables';
 import { getRuntimeInstallableAdapterForDescriptor } from '../registry';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -16,6 +19,30 @@ const descriptor = InstallableDependencyDescriptorSchema.parse({
 });
 
 describe('managed JavaScript package executable', () => {
+    it('offers the stable npm release for Dev Containers and each web language server', async () => {
+        const registry = vi.fn(async () => Response.json({ version: '99.0.0' }));
+        vi.stubGlobal('fetch', registry);
+        try {
+            for (const { manifest } of [DEVCONTAINER_PLUGIN, LANG_WEB_PLUGIN]) {
+                const dependencies = manifest.contributes.managedDependencies.flatMap(definition =>
+                    definition.sources.flatMap(source => source.kind === 'managedJavaScriptPackage' ? [{ definition, source }] : []),
+                );
+                expect(dependencies).toHaveLength(manifest.id === DEVCONTAINER_PLUGIN.manifest.id ? 1 : 3);
+                for (const { definition, source } of dependencies) {
+                    const projected = projectManagedJavaScriptPackageInstallableDescriptor({
+                        definition, source, pluginId: manifest.id, manifestPath: manifest.id,
+                    });
+                    if (!projected) throw new Error('Expected a managed dependency on this host');
+                    const adapter = await getRuntimeInstallableAdapterForDescriptor(projected, { ownerId: manifest.id });
+                    await withTempDir('happier-managed-js-channel-', async home => {
+                        expect(await adapter.detectCapabilityStatus?.({ env: { HAPPIER_HOME_DIR: home, PATH: '' }, includeLatestVersion: true }))
+                            .toMatchObject({ installed: false, availableVersion: '99.0.0' });
+                    });
+                }
+            }
+        } finally { vi.unstubAllGlobals(); }
+    });
+
     it('launches an existing stable-channel package and reports installed and available versions separately', async () => {
         await withTempDir('happier-managed-js-stable-', async home => {
             const stable = InstallableDependencyDescriptorSchema.parse({
