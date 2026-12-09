@@ -1,5 +1,6 @@
 import type { EntityDragItemV1, EntityDragScopeV1 } from '@happier-dev/protocol/plugins/ui';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { resolveDestinationRefFromHref, type CompactAppDestination } from '../destinations/compactAppDestinationCatalog';
 
 export function buildRepositoryFileDragItem(input: Readonly<{
@@ -25,7 +26,7 @@ export function resolveWorkspaceDestinationEntityItem(input: Readonly<{
 }>): EntityDragItemV1 | null {
     const { href, scope, entityItem } = input;
     const ref = href && input.catalog ? resolveDestinationRefFromHref(input.catalog, href) : null;
-    if (ref?.params.serverId && ref.params.serverId !== scope.serverId) return null;
+    if (ref?.params.serverId && !areServerProfileIdentifiersEquivalent(ref.params.serverId, scope.serverId)) return null;
     if (ref?.params.accountId && ref.params.accountId !== scope.accountId) return null;
     if (entityItem) {
         if (entityItem.scope.serverId !== scope.serverId || entityItem.scope.accountId !== scope.accountId) return null;

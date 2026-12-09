@@ -98,7 +98,7 @@ type ProjectsTreeProps = Readonly<{
     onOpenHref?: ((href: string) => void) | null;
     /** A row's own menu (New session here, Save as a source, Hide project). */
     renderRowMenu?: ((row: ProjectsTreeRow) => React.ReactNode) | null;
-    hrefForRef?: ((refId: string, address?: WorkspaceAddressV2) => string | null) | null;
+    hrefForRef?: ((refId: string, address?: WorkspaceAddressV2, environmentId?: string, database?: string) => string | null) | null;
     saved?: Readonly<{ items: readonly ProjectsTreeSavedItem[]; onOpen: (key: string) => void }> | null;
     hidden?: Readonly<{
         items: readonly ProjectsTreeHiddenItem[];
@@ -331,7 +331,7 @@ type ProjectsTreeRowListProps = Readonly<{
     testID: string;
     getRowProps: ReturnType<typeof useCollectionTreeKeyboard<ProjectsTreeRow>>['getRowPropsForActiveKey'];
     renderRowMenu?: ((row: ProjectsTreeRow) => React.ReactNode) | null;
-    hrefForRef?: ((refId: string, address?: WorkspaceAddressV2) => string | null) | null;
+    hrefForRef?: ((refId: string, address?: WorkspaceAddressV2, environmentId?: string, database?: string) => string | null) | null;
     onOpenRef: ProjectsTreeOpenRef;
     onToggle: (key: string) => void;
     onOpenHref: (href: string) => void;
@@ -356,7 +356,11 @@ function ProjectsTreeRowList(props: ProjectsTreeRowListProps & Readonly<{ rows: 
                             row={{ kind: row.kind, title: row.title, titleQualifier: row.titleQualifier ?? null, platform: row.platform ?? null,
                                 unlinked: row.unlinked, state: row.state ?? null,
                                 fact: row.kind === 'environment' ? row.fact ?? null : row.subtitle ?? null }}
-                            href={row.child?.kind === 'href' ? row.child.href : null}
+                            href={row.child?.kind === 'href' ? row.child.href
+                                : target && row.environment
+                                    ? props.hrefForRef?.(target.refId, target.workspaceAddress, row.environment.environmentId,
+                                        row.child?.kind === 'database' ? row.child.database : undefined) ?? null
+                                    : null}
                             disclosure={row.expandable ? { expanded: row.expanded, onToggle: () => props.onToggle(row.key) } : null}
                             selected={row.selected}
                             indentPx={row.level * resolveHappierCollectionTreeChildIndentPx()}

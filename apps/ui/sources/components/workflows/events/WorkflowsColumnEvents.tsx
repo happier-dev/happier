@@ -107,6 +107,7 @@ export const WorkflowsColumnEventsRows = React.memo(
         filter={props.filter}
         selectedKey={selectedKey}
         onSelect={onSelect}
+        hrefForKey={createWorkflowEventRoute}
         surface={props.surface}
         active={props.active}
       />

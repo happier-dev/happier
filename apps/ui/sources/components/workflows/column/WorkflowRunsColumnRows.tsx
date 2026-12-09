@@ -196,6 +196,7 @@ const WorkflowRunColumnRow = React.memo(function WorkflowRunColumnRow(
   return (
     <CollectionNavigationRow
       multiSelection={{ store: props.selection, key: row.key }}
+      href={row.route}
       testID={props.testID}
       title={row.title}
       {...(line ? { subtitle: line } : {})}

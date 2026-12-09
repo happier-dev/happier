@@ -372,7 +372,9 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
                         tab: { id: input.createId(), target, pinned: false, preview: false } });
                 if (!action) return false;
                 input.dispatch(action);
-                if (existing && (admittedSingleton || (addressedProject && !sameDestinationRef(state.tabs[existing.tabId].target, target)))) {
+                if (existing && (admittedSingleton
+                    || ((addressedProject || workspaceDestinationNavigationIdentity(target, input.getCatalog(), scope) !== null)
+                        && !sameDestinationRef(state.tabs[existing.tabId].target, target)))) {
                     input.dispatch({ type: 'setTarget', tabId: existing.tabId, target });
                 }
             } else if (reusable && !admittedSingleton) {

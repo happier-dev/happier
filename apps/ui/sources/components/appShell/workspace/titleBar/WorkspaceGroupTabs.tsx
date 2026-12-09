@@ -23,6 +23,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useWorkspaceRefs, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropHooks';
 import { useEntityDropDomBinding } from '@/components/ui/treeDragDrop/useEntityDragDomBinding';
+import { useDragSessionWindowBounds } from '@/components/ui/treeDragDrop/registry/useDragSessionWindowBounds';
 import { executeWorkspaceEntityDrop, resolveWorkspaceEntityDrop, WORKSPACE_ENTITY_KINDS } from '../workspaceEntityDrop';
 import type { DocumentTabEntityDragDrop } from '@/components/ui/navigation/DocumentTabStrip';
 import { useDestinationInstanceTabPresentations } from './useDestinationInstanceTabPresentations';
@@ -45,8 +46,12 @@ const EMPTY_TITLE_ENTRIES: readonly DestinationInstanceTitleEntry[] = [];
  * strip, which scrolls sideways; one trailing menu lists them all with the recently closed ones.
  */
 const EMPTY_MOUNTED_TAB_KEYS: ReadonlySet<string> = new Set();
+const WORKSPACE_TAB_TEST_IDS = Object.freeze({
+    tab: (key: string) => `workspace-tab-${key}`,
+    tabClose: (key: string) => `workspace-tab-close-${key}`,
+});
 
-export function WorkspaceGroupTabs(props: Readonly<{
+export const WorkspaceGroupTabs = React.memo(function WorkspaceGroupTabs(props: Readonly<{
     workspace: WorkspaceNavigationContextValue;
     group: WorkspaceGroup;
     catalog: readonly CompactAppDestination[];
@@ -234,41 +239,62 @@ export function WorkspaceGroupTabs(props: Readonly<{
     })), ...closeItems(group.activeTabId, 'workspace-overflow').map(item => ({ ...item, category: t('workspaceBar.tabMenuLabel') }))] : [],
     [overflowOpen, closeItems, group.activeTabId, hasRecentlyClosed, liveTitles, shortcutLabels, stripTabs, styles.menuTabMarks, theme.colors.text.primary, theme.colors.text.secondary, theme.colors.text.tertiary, recentlyClosed]);
 
-    const entityDragDrop: DocumentTabEntityDragDrop | undefined = scope ? {
-        runtime, id: `workspace-tabs:${group.id}`, scope, acceptedKinds: WORKSPACE_ENTITY_KINDS,
-        isCurrent: () => workspace.active && Boolean(workspace.state.groups[group.id])
-            && !workspace.phone && (!workspace.state.maximizedGroupId || workspace.state.maximizedGroupId === group.id),
-        getItem: tabId => workspace.state.tabs[tabId] && workspace.state.groups[group.id]?.tabIds.includes(tabId)
-            ? { kind: 'workspace-tab', scope, tabId } : null,
-        resolve: ({ item, beforeTabId }) => presentPaneDropAdmission(resolveWorkspaceEntityDrop({
-            workspace, scope, item, beforeTabId, target: { leafId: group.id, placement: 'center' },
-            catalog: props.catalog, workspaceRefs,
-        }), createWorkspaceDropScene(workspace.state, props.catalog, { paneId: group.id, beforeTabId, destinationTitles: workspace.readDestinationTitles?.() })),
-        execute: effect => executeWorkspaceEntityDrop(effect, scope),
-    } : undefined;
+    const dragInputsRef = React.useRef({ workspace, catalog: props.catalog, workspaceRefs, scope });
+    dragInputsRef.current = { workspace, catalog: props.catalog, workspaceRefs, scope };
+    const scopeServerId = scope?.serverId ?? null;
+    const scopeAccountId = scope?.accountId ?? null;
+    const entityDragDrop = React.useMemo<DocumentTabEntityDragDrop | undefined>(() => {
+        if (!scopeServerId || !scopeAccountId) return undefined;
+        const stableScope = { serverId: scopeServerId, accountId: scopeAccountId };
+        return {
+            runtime, id: `workspace-tabs:${group.id}`, scope: stableScope, acceptedKinds: WORKSPACE_ENTITY_KINDS,
+            isCurrent: () => {
+                const current = dragInputsRef.current;
+                return current.workspace.active && Boolean(current.workspace.state.groups[group.id])
+                    && !current.workspace.phone && (!current.workspace.state.maximizedGroupId || current.workspace.state.maximizedGroupId === group.id);
+            },
+            getItem: tabId => {
+                const current = dragInputsRef.current;
+                return current.workspace.state.tabs[tabId] && current.workspace.state.groups[group.id]?.tabIds.includes(tabId)
+                    ? { kind: 'workspace-tab', scope: stableScope, tabId } : null;
+            },
+            resolve: ({ item, beforeTabId }) => {
+                const current = dragInputsRef.current;
+                return presentPaneDropAdmission(resolveWorkspaceEntityDrop({
+                    workspace: current.workspace, scope: stableScope, item, beforeTabId, target: { leafId: group.id, placement: 'center' },
+                    catalog: current.catalog, workspaceRefs: current.workspaceRefs,
+                }), createWorkspaceDropScene(current.workspace.state, current.catalog, {
+                    paneId: group.id, beforeTabId, destinationTitles: current.workspace.readDestinationTitles?.(),
+                }));
+            },
+            execute: effect => executeWorkspaceEntityDrop(effect, stableScope),
+        };
+    }, [runtime, group.id, scopeServerId, scopeAccountId]);
     const latestEntity = React.useRef(entityDragDrop);
     latestEntity.current = entityDragDrop;
     const stripHost = React.useRef<HTMLElement | null>(null);
-    const dropHostRef = useEntityDropDomBinding(runtime);
+    const stripBounds = useDragSessionWindowBounds(runtime, stripHost);
+    const dropDomOptions = React.useMemo(() => ({ beforeRelease: stripBounds.invalidate }), [stripBounds.invalidate]);
+    const dropHostRef = useEntityDropDomBinding(runtime, dropDomOptions);
     const attachStrip = React.useCallback((node: unknown) => {
         stripHost.current = node as HTMLElement | null;
+        stripBounds.invalidate();
         dropHostRef(node);
-    }, [dropHostRef]);
+    }, [dropHostRef, stripBounds]);
     React.useEffect(() => {
-        if (!scope) return;
+        if (!scopeServerId || !scopeAccountId) return;
+        const stableScope = { serverId: scopeServerId, accountId: scopeAccountId };
         return runtime.registerTarget({
-            id: `workspace-strip:${group.id}`, scope, acceptedKinds: WORKSPACE_ENTITY_KINDS,
-            isCurrent: () => latestEntity.current?.scope.serverId === scope.serverId
-                && latestEntity.current.scope.accountId === scope.accountId && latestEntity.current.isCurrent?.() !== false,
-            getBounds: () => {
-                const rect = stripHost.current?.getBoundingClientRect?.();
-                return rect ? { x: rect.left, y: rect.top, width: rect.width, height: rect.height } : null;
-            },
+            id: `workspace-strip:${group.id}`, scope: stableScope, acceptedKinds: WORKSPACE_ENTITY_KINDS,
+            isCurrent: () => latestEntity.current?.scope.serverId === stableScope.serverId
+                && latestEntity.current.scope.accountId === stableScope.accountId && latestEntity.current.isCurrent?.() !== false,
+            getBounds: stripBounds.getBounds,
+            measureBounds: stripBounds.measure,
             listDestinations: () => [{ destination: { beforeTabId: null }, label: t('workspaceBar.tabsLabel') }],
             resolve: ({ item, input }) => latestEntity.current!.resolve({ item, beforeTabId: null, input }),
             execute: effect => latestEntity.current!.execute(effect),
         });
-    }, [runtime, group.id, scope?.serverId, scope?.accountId]);
+    }, [runtime, group.id, scopeServerId, scopeAccountId, stripBounds]);
 
     // The pane centre (shell canvas id `workspace`) and this strip's empty end both land a kept tab here.
     const dropTargetIds = React.useMemo(() => [splitCanvasEntityTargetId('workspace', group.id, 'center'), `workspace-strip:${group.id}`], [group.id]);
@@ -276,8 +302,18 @@ export function WorkspaceGroupTabs(props: Readonly<{
 
     // The new-tab square keeps its design size; a finger reaches it through the shared hit area.
     const actionSize = props.placement === 'bar' ? 28 : M.actionSizePx;
+    const resolveTabPresentation = React.useCallback((tab: WorkspaceDocumentTab) => livePresentations.get(tab.key), [livePresentations]);
+    const handleActivateTab = React.useCallback((tabId: string) => execute({ actionId: 'workspace.tabs.activate', input: { tabId } }), [execute]);
+    const handlePinTab = React.useCallback((tabId: string) => execute({ actionId: 'workspace.tabs.pin', input: { tabId, pinned: true } }), [execute]);
+    const handleUnpinTab = React.useCallback((tabId: string) => execute({ actionId: 'workspace.tabs.pin', input: { tabId, pinned: false } }), [execute]);
+    const handleCloseTab = React.useCallback((tabId: string) => execute({ actionId: 'workspace.tabs.close', input: { tabId } }), [execute]);
+    const handleTabMenu = React.useCallback((tabId: string, event: unknown) => setMenu({ tabId, anchor: resolvePointerMenuAnchor(event) }), []);
+    const handleDismissTabMenu = React.useCallback((tabId: string) => setMenu(current => current?.tabId === tabId ? null : current), []);
+    const tabNativeId = React.useCallback((key: string) => `workspace-${safeGroup}-tab-${toTestIdSafeValue(key)}`, [safeGroup]);
+    const panelNativeId = React.useCallback((key: string) => `workspace-${safeGroup}-panel-${toTestIdSafeValue(key)}`, [safeGroup]);
+
     return (
-        <View ref={attachStrip} testID={`workspace-tabs-${safeGroup}`} style={styles.row}>
+        <View ref={attachStrip} onLayout={stripBounds.onLayout} testID={`workspace-tabs-${safeGroup}`} style={styles.row}>
             <DocumentTabStrip
                 variant="bar"
                 barTabHeightPx={tabHeightPx}
@@ -285,21 +321,21 @@ export function WorkspaceGroupTabs(props: Readonly<{
                 activeEmphasis={props.focused ? 'focused' : 'unfocused'}
                 tabs={stripTabs}
                 activeTabKey={group.activeTabId}
-                resolveTabPresentation={(tab) => livePresentations.get(tab.key)}
+                resolveTabPresentation={resolveTabPresentation}
                 accessibilityLabel={t('workspaceBar.tabsLabel')}
-                onActivate={(tabId) => execute({ actionId: 'workspace.tabs.activate', input: { tabId } })}
-                onPin={(tabId) => execute({ actionId: 'workspace.tabs.pin', input: { tabId, pinned: true } })}
-                onUnpin={(tabId) => execute({ actionId: 'workspace.tabs.pin', input: { tabId, pinned: false } })}
-                onClose={(tabId) => execute({ actionId: 'workspace.tabs.close', input: { tabId } })}
-                onTabMenu={(tabId, event) => setMenu({ tabId, anchor: resolvePointerMenuAnchor(event) })}
-                onDismissTabMenu={(tabId) => setMenu(current => current?.tabId === tabId ? null : current)}
+                onActivate={handleActivateTab}
+                onPin={handlePinTab}
+                onUnpin={handleUnpinTab}
+                onClose={handleCloseTab}
+                onTabMenu={handleTabMenu}
+                onDismissTabMenu={handleDismissTabMenu}
                 entityDragDrop={entityDragDrop}
                 dropSlot={dropCue.slot}
                 dropRingTabKey={dropCue.pulseTabKey}
                 renderLeadingIcon={renderLeadingIcon}
-                tabNativeId={(key) => `workspace-${safeGroup}-tab-${toTestIdSafeValue(key)}`}
-                panelNativeId={(key) => `workspace-${safeGroup}-panel-${toTestIdSafeValue(key)}`}
-                testIds={{ tab: (key) => `workspace-tab-${key}`, tabClose: (key) => `workspace-tab-close-${key}` }}
+                tabNativeId={tabNativeId}
+                panelNativeId={panelNativeId}
+                testIds={WORKSPACE_TAB_TEST_IDS}
                 onMountedTabKeysChange={reportMountedTabKeys}
             />
             {/* The spacer, then the pane's tab actions as one group: + New tab, All tabs and (last pane) split. */}
@@ -368,7 +404,7 @@ export function WorkspaceGroupTabs(props: Readonly<{
             ) : null}
         </View>
     );
-}
+});
 
 /** The empty spacer between the tabs and the pane's tab actions never gets narrower than this. */
 const SPACER_MIN_PX = 8;

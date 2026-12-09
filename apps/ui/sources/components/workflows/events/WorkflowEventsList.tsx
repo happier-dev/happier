@@ -174,6 +174,7 @@ const ScopedWorkflowEventsRows = React.memo(function ScopedWorkflowEventsRows(
     filter: WorkflowEventFilter;
     selectedKey: string | null;
     onSelect: (key: string) => void;
+    hrefForKey?: (key: string) => string | null;
     surface: 'plane' | 'page';
     active: boolean;
     testID: string;
@@ -227,7 +228,7 @@ const ScopedWorkflowEventsRows = React.memo(function ScopedWorkflowEventsRows(
   });
   const rowHeight = HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight;
   const onSelect = useEventCallback(props.onSelect);
-  const { active, renderExpanded, scope, selectedKey, surface, testID } = props;
+  const { active, hrefForKey, renderExpanded, scope, selectedKey, surface, testID } = props;
   // Membership changes should not rebuild the offscreen shells.
   const windows = React.useMemo(() => (
     <>
@@ -235,6 +236,7 @@ const ScopedWorkflowEventsRows = React.memo(function ScopedWorkflowEventsRows(
         <WorkflowEventWindow
           key={key}
           eventKey={key}
+          href={hrefForKey?.(key) ?? null}
           index={index}
           rowHeight={rowHeight}
           projection={feed.projection}
@@ -249,7 +251,7 @@ const ScopedWorkflowEventsRows = React.memo(function ScopedWorkflowEventsRows(
         />
       ))}
     </>
-  ), [active, feed.projection, keys, onSelect, renderExpanded, retainSession, rowHeight, scope, selectedKey, surface, testID]);
+  ), [active, feed.projection, hrefForKey, keys, onSelect, renderExpanded, retainSession, rowHeight, scope, selectedKey, surface, testID]);
   const onLoadMore = useEventCallback(() => {
     void feed.loadMore();
   });
@@ -305,6 +307,7 @@ const ScopedWorkflowEventsRows = React.memo(function ScopedWorkflowEventsRows(
 const WorkflowEventWindow = React.memo(function WorkflowEventWindow(
   props: Readonly<{
     eventKey: string;
+    href?: string | null;
     index: number;
     rowHeight: number;
     projection: WorkflowActivityProjection;
@@ -338,6 +341,7 @@ const WorkflowEventWindow = React.memo(function WorkflowEventWindow(
             projection={props.projection}
             retainSession={props.retainSession}
             eventKey={props.eventKey}
+            href={props.href}
             scope={props.scope}
             surface={props.surface}
             selected={props.selected}
@@ -358,6 +362,7 @@ const WorkflowEventRow = React.memo(function WorkflowEventRow(
     projection: WorkflowActivityProjection;
     retainSession: (sessionId: string) => () => void;
     eventKey: string;
+    href?: string | null;
     scope: ServerAccountScope | null;
     surface: 'plane' | 'page';
     selected: boolean;
@@ -393,6 +398,7 @@ const WorkflowEventRow = React.memo(function WorkflowEventRow(
   if (presentation === null || occurredAt === null) return null;
   return (
     <CollectionNavigationRow
+      {...(props.href ? { href: props.href } : {})}
       testID={`${props.testID}:row:${props.eventKey}`}
       surface={props.surface}
       // A long subject would cut its verb off in a column ("NLDW3-5-36-33 · 9eee we…"): the row names the subject and

@@ -139,8 +139,8 @@ export const ProjectsColumn = React.memo(function ProjectsColumn() {
         setCollapsedKeys((current) => (open ? withKey(current) : without(current)));
     }, [rows]);
     const openRef = model.openTreeRef;
-    const hrefForRef = React.useCallback((refId: string, address?: WorkspaceAddressV2) => address
-        ? `/projects/${encodeURIComponent(refId)}?serverId=${encodeURIComponent(address.serverId)}` : null, []);
+    const hrefForRef = React.useCallback((refId: string, address?: WorkspaceAddressV2, environmentId?: string, database?: string) =>
+        buildProjectTreeRowHref(refId, address, environmentId, database), []);
     const projectRefByKey = React.useMemo(() => new Map(
         [...model.groups.projectGroups, ...model.groups.hiddenProjectGroups].flatMap((group) => group.items[0] ? [[group.projectKey.projectKey, group] as const] : []),
     ), [model.groups.hiddenProjectGroups, model.groups.projectGroups]);
@@ -266,6 +266,22 @@ export const ProjectsColumn = React.memo(function ProjectsColumn() {
         </View>
     );
 });
+
+/** Canonical workspace href for a Projects tree checkout, Environment, or Environment database row. */
+export function buildProjectTreeRowHref(
+    refId: string,
+    address?: WorkspaceAddressV2,
+    environmentId?: string,
+    database?: string,
+): string | null {
+    if (!address) return null;
+    if (environmentId) {
+        return `/projects/${encodeURIComponent(refId)}/deployments?serverId=${encodeURIComponent(address.serverId)}`
+            + `&deploymentEnvironment=${encodeURIComponent(environmentId)}`
+            + (database ? `&deploymentService=${encodeURIComponent(database)}` : '');
+    }
+    return `/projects/${encodeURIComponent(refId)}?serverId=${encodeURIComponent(address.serverId)}`;
+}
 
 const styles = StyleSheet.create(() => ({
     column: {

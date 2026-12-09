@@ -10,13 +10,12 @@ import {
   useEntityDragDropRuntime,
   useEntityDropTarget,
   useEntityDropTargetState,
-  measureWindowBounds,
-  readWindowBounds,
   TreeDropOutline,
   useEntityDropDomBinding,
   type EntityDropResolveContext,
   type WindowBounds,
 } from '@/components/ui/treeDragDrop';
+import { useDragSessionWindowBounds } from '@/components/ui/treeDragDrop/registry/useDragSessionWindowBounds';
 
 /** The entity owner's Add to space admission and mounted Action, shared by every collection tab. */
 export type CollectionSpaceDrop = Readonly<{
@@ -86,7 +85,7 @@ function CollectionSpaceTabTarget(
  * A collection space tab delegates admission and execution to its entity owner.
  * The leaf alone subscribes to the carry, so pointer frames never rerender the strip.
  */
-export function CollectionSpaceTabDropZone(
+export const CollectionSpaceTabDropZone = React.memo(function CollectionSpaceTabDropZone(
   props: Readonly<{
     spaceId: string;
     acceptedKinds: readonly EntityDragKindV1[];
@@ -98,35 +97,26 @@ export function CollectionSpaceTabDropZone(
   const runtime = useEntityDragDropRuntime();
   const targetId = React.useId();
   const host = React.useRef<View | null>(null);
-  const nativeBounds = React.useRef<WindowBounds | null>(null);
-  const dropRef = useEntityDropDomBinding(runtime, {
-    captureKinds: props.acceptedKinds,
-  });
+  const hostBounds = useDragSessionWindowBounds(runtime, host);
+  const dropOptions = React.useMemo(
+    () => ({ captureKinds: props.acceptedKinds, beforeRelease: hostBounds.invalidate }),
+    [props.acceptedKinds, hostBounds.invalidate],
+  );
+  const dropRef = useEntityDropDomBinding(runtime, dropOptions);
   const attach = React.useCallback(
     (node: View | null) => {
       host.current = node;
+      hostBounds.invalidate();
       dropRef(node);
     },
-    [dropRef],
+    [dropRef, hostBounds],
   );
-  const bounds = React.useCallback(
-    () => readWindowBounds(host.current) ?? nativeBounds.current,
-    [],
-  );
-  const measure = React.useCallback(async () => {
-    const node = host.current;
-    const next = await measureWindowBounds(node);
-    if (host.current === node) nativeBounds.current = next;
-  }, []);
-  const onLayout = React.useCallback(() => {
-    void measure().then(() => runtime.refresh());
-  }, [measure, runtime]);
   return (
     <View
       ref={attach}
       collapsable={false}
       testID={props.testID}
-      onLayout={onLayout}
+      onLayout={hostBounds.onLayout}
     >
       {props.children}
       <CollectionSpaceTabTarget
@@ -135,9 +125,9 @@ export function CollectionSpaceTabDropZone(
         spaceDrop={props.spaceDrop}
         targetId={targetId}
         testID={props.testID}
-        bounds={bounds}
-        measure={measure}
+        bounds={hostBounds.getBounds}
+        measure={hostBounds.measure}
       />
     </View>
   );
-}
+});

@@ -1,11 +1,15 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { useEntityDragDropRuntime, useEntityDropTarget, useEntityDropTargetState,
-    measureWindowBounds, readWindowBounds, TreeDropOutline, useEntityDropDomBinding,
+    TreeDropOutline, useEntityDropDomBinding,
     type WindowBounds } from '@/components/ui/treeDragDrop';
+import { useDragSessionWindowBounds } from '@/components/ui/treeDragDrop/registry/useDragSessionWindowBounds';
 import type { WorkflowSessionDrop } from './useWorkflowSessionBinding';
 
 export type { WorkflowSessionDrop } from './useWorkflowSessionBinding';
+
+const SESSION_KINDS = Object.freeze(['session'] as const);
+const OUTLINE_STYLE = Object.freeze({ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, pointerEvents: 'none' } as const);
 
 /** This leaf alone subscribes to admission; pointer frames never rerender the prompt. */
 function WorkflowStepSessionTarget(props: Readonly<{
@@ -18,7 +22,7 @@ function WorkflowStepSessionTarget(props: Readonly<{
 }>): React.ReactElement | null {
     const runtime = useEntityDragDropRuntime();
     useEntityDropTarget(runtime, {
-        id: props.targetId, scope: props.sessionDrop.scope, acceptedKinds: ['session'], captureKinds: ['session'], getBounds: props.bounds,
+        id: props.targetId, scope: props.sessionDrop.scope, acceptedKinds: SESSION_KINDS, captureKinds: SESSION_KINDS, getBounds: props.bounds,
         measureBounds: props.measure,
         resolve: ({ item }) => props.sessionDrop.resolve(props.stepId, item),
         execute: props.sessionDrop.execute,
@@ -28,11 +32,11 @@ function WorkflowStepSessionTarget(props: Readonly<{
     // Outcome/reason copy is the realm's E1 preview, never a second wrapper-local hint.
     return snapshot?.admission?.status === 'allowed' && snapshot.phase === 'carrying'
         ? <TreeDropOutline visual={{ kind: 'outline', targetId: props.targetId }}
-            style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, pointerEvents: 'none' }} /> : null;
+            style={OUTLINE_STYLE} /> : null;
 }
 
 /** Qualified Session binding owns the app drop; child Files remain with the composer. */
-export function WorkflowStepSessionDropZone(props: Readonly<{
+export const WorkflowStepSessionDropZone = React.memo(function WorkflowStepSessionDropZone(props: Readonly<{
     stepId: string;
     label: string;
     sessionDrop?: WorkflowSessionDrop;
@@ -44,33 +48,29 @@ export function WorkflowStepSessionDropZone(props: Readonly<{
     const runtime = useEntityDragDropRuntime();
     const targetId = React.useId();
     const host = React.useRef<View | null>(null);
-    const nativeBounds = React.useRef<WindowBounds | null>(null);
-    const dropRef = useEntityDropDomBinding(runtime, props.sessionDrop
-        ? { captureKinds: ['session'] } : undefined);
+    const hostBounds = useDragSessionWindowBounds(runtime, host);
+    const hasSessionDrop = props.sessionDrop !== undefined;
+    const dropDomOptions = React.useMemo(
+        () => (hasSessionDrop ? { captureKinds: SESSION_KINDS, beforeRelease: hostBounds.invalidate } : undefined),
+        [hasSessionDrop, hostBounds.invalidate],
+    );
+    const dropRef = useEntityDropDomBinding(runtime, dropDomOptions);
     const attach = React.useCallback((node: View | null) => {
         host.current = node;
+        hostBounds.invalidate();
         dropRef(node);
-    }, [dropRef]);
-    const bounds = React.useCallback(() => readWindowBounds(host.current) ?? nativeBounds.current, []);
-    const measure = React.useCallback(async () => {
-        const node = host.current;
-        const next = await measureWindowBounds(node);
-        if (host.current === node) nativeBounds.current = next;
-    }, []);
-    const onLayout = React.useCallback(() => {
-        void measure().then(() => runtime.refresh());
-    }, [measure, runtime]);
+    }, [dropRef, hostBounds]);
     // A resting summary row (web, precise pointer) skips layout observation until a Session is being
     // carried: the web reads a target's bounds from the live DOM, and observing 500 rows' layout at
     // rest cost one observer per row (PERF-WF3B). Every other zone keeps measuring on layout.
-    const carrying = useSessionCarryActive(props.restingLayout === true && props.sessionDrop !== undefined);
+    const carrying = useSessionCarryActive(props.restingLayout === true && hasSessionDrop);
     const measureOnLayout = props.restingLayout !== true || carrying;
-    return <View ref={attach} collapsable={false} testID={props.testID} onLayout={measureOnLayout ? onLayout : undefined}>
+    return <View ref={attach} collapsable={false} testID={props.testID} onLayout={measureOnLayout ? hostBounds.onLayout : undefined}>
         {props.children}
         {props.sessionDrop === undefined ? null : <WorkflowStepSessionTarget
-            sessionDrop={props.sessionDrop} targetId={targetId} stepId={props.stepId} label={props.label} bounds={bounds} measure={measure} />}
+            sessionDrop={props.sessionDrop} targetId={targetId} stepId={props.stepId} label={props.label} bounds={hostBounds.getBounds} measure={hostBounds.measure} />}
     </View>;
-}
+});
 
 /** Whether a carry is in progress in this realm; one boolean per zone, so pointer frames never re-render rows. */
 function useSessionCarryActive(enabled: boolean): boolean {

@@ -1,9 +1,11 @@
 import type { EntityDragItemV1, EntityDragKindV1, EntityDragScopeV1, EntityDropEffectV1, EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
 import { entityDragScopesEqualV1 } from '@happier-dev/protocol/plugins/ui/entityDragDrop';
-import { hrefForDestinationRef, resolveDestinationRefFromHref, type CompactAppDestination } from '../destinations/compactAppDestinationCatalog';
+import { hrefForDestinationRef, resolveDestinationRefFromHref, type CompactAppDestination, type DestinationRef } from '../destinations/compactAppDestinationCatalog';
 import type { SplitCanvasDropTarget } from '../splitCanvas/model/splitCanvasTypes';
 import type { WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
 import { createWorkspaceDestinationSplit } from './workspaceSplit';
+import { isWorkspaceSingletonDestination, workspaceDestinationNavigationIdentity } from './workspaceDestinationPolicy';
+import { sameDestinationRef } from './workspaceState';
 import { resolveWorkspaceTabCanvasDrop, resolveWorkspaceTabStripDrop } from './workspaceDropOperations';
 import { buildWorkspaceFileLink } from '@/utils/url/sessionFileDeepLink';
 import { isSafeWorkspaceFilePath, type WorkspaceFileOpenInput } from '@happier-dev/protocol/actions/workspaceActionFamily';
@@ -45,8 +47,35 @@ function resolveWorkspaceEntityFile(item: EntityDragItemV1, input: Readonly<{
 }
 
 /** Destination catalog and persisted WorkspaceRefs remain the only href authorities. */
+const SESSION_IDENTITY_PARAMS: ReadonlySet<string> = new Set(['id', 'serverId', 'accountId']);
+const PROJECT_DEFAULT_PARAMS: ReadonlySet<string> = new Set(['workspaceRefId', 'serverId', 'accountId', 'pageId', 'activeRootPath', 'worktreeId']);
+
+function existingTabRequiresRetarget(
+    existingTarget: DestinationRef | undefined,
+    incomingTarget: DestinationRef,
+    catalog: readonly CompactAppDestination[],
+    scope: EntityDragScopeV1,
+): boolean {
+    if (!existingTarget) return false;
+    const existingHref = hrefForDestinationRef(catalog, existingTarget);
+    const normalizedExisting = existingHref ? resolveDestinationRefFromHref(catalog, existingHref) : existingTarget;
+    if (!normalizedExisting || sameDestinationRef(normalizedExisting, incomingTarget)) return false;
+    if (isWorkspaceSingletonDestination(catalog, incomingTarget)) return true;
+    if (workspaceDestinationNavigationIdentity(incomingTarget, catalog, scope) !== null) return true;
+    if (incomingTarget.kind === 'project') {
+        const isDefault = (incomingTarget.params.pageId ?? 'overview') === 'overview'
+            && Object.keys(incomingTarget.params).every(key => PROJECT_DEFAULT_PARAMS.has(key));
+        return !isDefault;
+    }
+    if (incomingTarget.kind === 'session') {
+        return Object.keys(incomingTarget.params).some(key => !SESSION_IDENTITY_PARAMS.has(key));
+    }
+    return false;
+}
+
 function resolveWorkspaceEntityDestination(item: EntityDragItemV1, input: WorkspaceEntityDestinationInput): Readonly<{
     href: string;
+    ref: DestinationRef;
     file: WorkspaceFileOpenInput | null;
 }> | null {
     if (!entityDragScopesEqualV1(item.scope, input.scope)) return null;
@@ -73,7 +102,7 @@ function resolveWorkspaceEntityDestination(item: EntityDragItemV1, input: Worksp
         if (resolveWorkspaceRefById(input.workspaceRefs, ref.params.workspaceRefId, input.scope.serverId).kind !== 'resolved') return null;
     }
     const canonicalHref = hrefForDestinationRef(input.catalog, ref);
-    return canonicalHref ? { href: canonicalHref, file } : null;
+    return canonicalHref ? { href: canonicalHref, ref, file } : null;
 }
 
 export function resolveWorkspaceEntityHref(item: EntityDragItemV1, input: WorkspaceEntityDestinationInput): string | null {
@@ -124,16 +153,22 @@ export function resolveWorkspaceEntityDrop(input: Readonly<{
     } else {
         const destination = resolveWorkspaceEntityDestination(item, input);
         if (!destination) return refuse('workspace_destination_unavailable');
-        const { href, file } = destination;
+        const { href, ref: destinationRef, file } = destination;
         const existing = workspace.findOpenHref?.(href);
         if (existing) {
+            const retarget = Boolean(file) || existingTabRequiresRetarget(
+                workspace.state.tabs[existing.tabId]?.target,
+                destinationRef,
+                input.catalog,
+                scope,
+            );
             if (target.placement === 'center') {
-                if (!file) return { status: 'allowed', effect: { actionId: 'workspace.tabs.activate', input: { tabId: existing.tabId } } };
+                if (!retarget) return { status: 'allowed', effect: { actionId: 'workspace.tabs.activate', input: { tabId: existing.tabId } } };
             } else {
                 const move = resolveWorkspaceEntityDrop({ ...input, item: { kind: 'workspace-tab', scope, tabId: existing.tabId } });
-                if (!file || move.status !== 'allowed') return move;
+                if (!retarget || move.status !== 'allowed') return move;
             }
-            // A retained checkout still has to open the dropped file.
+            // A retained checkout, singleton app-page subpath, or addressed sub-destination still has to open the dropped target.
         } else if (target.placement !== 'center') {
             const destination = resolveDestinationRefFromHref(input.catalog, href);
             if (input.availableSizePx === undefined || input.minimumExistingSizePx === undefined
