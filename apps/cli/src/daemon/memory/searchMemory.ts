@@ -93,8 +93,11 @@ export function searchTier1Memory(params: Readonly<{
   const db = params.readers ? params.readers.summary() : openSummaryShardIndexReader({ dbPath: params.dbPath });
   try {
     if (project && admitted && (admitted.state === 'ready' || admitted.state === 'partial')) admitted.assertCurrent();
-    const key = pageKey(params.query, { tier: 'hints', poolSize: maxResults });
-    let cursor = readPageCursor(params.query.cursor, key);
+    let cachedKey: string | null = null;
+    const getPageKey = (): string => cachedKey ??= pageKey(params.query, { tier: 'hints', poolSize: maxResults });
+    let cursor: PageCursor = params.query.cursor
+      ? readPageCursor(params.query.cursor, getPageKey())
+      : { v: 1, key: '', offset: 0, position: 0 };
     while (true) {
       const candidates = db.search({ query: params.query.query, scope: params.query.scope,
         eligibleSessionIds, maxResults: maxResults + 1, offset: cursor.offset,
@@ -114,7 +117,7 @@ export function searchTier1Memory(params: Readonly<{
         : candidates.length > maxResults ? { ...cursor, offset: cursor.offset + maxResults, position: 0 } : null;
       if (hits.length || !next) return { v: 1, ok: true, hits, hasMore: next !== null,
         ...(projectCoverage ? { project: projectCoverage } : {}),
-        ...(next ? { nextCursor: encodePageCursor(next) } : {}),
+        ...(next ? { nextCursor: encodePageCursor({ ...next, key: next.key || getPageKey() }) } : {}),
         ...(documentsRequested ? { documents: { state: 'unavailable' as const } } : {}) };
       cursor = next;
     }
@@ -179,9 +182,12 @@ export async function searchTier2Memory(params: Readonly<{
     summaryDb = params.sessionSummaryDbPath && sessionsRequested
       ? (params.readers ? params.readers.summary() : openSummaryShardIndexReader({ dbPath: params.sessionSummaryDbPath }))
       : null;
-    const key = pageKey(params.query, { tier: 'deep', poolSize: candidateLimit,
+    let cachedKey: string | null = null;
+    const getPageKey = (): string => cachedKey ??= pageKey(params.query, { tier: 'deep', poolSize: candidateLimit,
       hintedSessions: summaryDb !== null, externalAgentIds: params.externalAgentIds ? [...params.externalAgentIds].sort() : null, embeddings });
-    let cursor = readPageCursor(params.query.cursor, key);
+    let cursor: PageCursor = params.query.cursor
+      ? readPageCursor(params.query.cursor, getPageKey())
+      : { v: 1, key: '', offset: 0, position: 0 };
     while (true) {
       params.signal?.throwIfAborted();
       const candidates = (sessionsRequested && !summaryDb) || externalRequested ? db.search({
@@ -263,33 +269,79 @@ export async function searchTier2Memory(params: Readonly<{
       }).map(hit => ({ type: 'artifact' as const, ref: { kind: 'doc' as const, ...hit.ref }, revision: hit.revision,
         ...(hit.factId ? { factId: hit.factId } : {}), location: hit.location,
         summary: trimToMaxChars(hit.text, previewChars) || hit.text, score: hit.score })) : [];
-      const conversationHits: MemorySearchResultHitV1[] = ranked.map((hit) => {
-        const common = { createdAtFromMs: hit.createdAtFromMs, createdAtToMs: hit.createdAtToMs,
+
+      // Defer snippet extraction until after eligibility, minScore filtering, sorting, and page slicing
+      // so large candidate pools (e.g. candidateLimit=200, maxResults=20) only snippet returned hits.
+      type PendingHit =
+        | Readonly<{ kind: 'deep'; hit: (typeof ranked)[number]; score: number; createdAtToMs: number }>
+        | Readonly<{ kind: 'hinted'; hit: (typeof hintedCandidates)[number]; score: number; createdAtToMs: number }>
+        | Readonly<{ kind: 'doc'; hit: MemorySearchResultHitV1; score: number; createdAtToMs: number }>;
+
+      const eligible = projectRequested ? new Set(eligibleSessionIds) : null;
+      const pendingHits: PendingHit[] = [];
+      for (const hit of ranked) {
+        if (hit.source?.type === 'external_transcript' && !hit.sourceItemId) {
+          throw new Error('memory_external_item_identity_missing');
+        }
+        const score = hit.finalScore ?? hit.baseScore;
+        if (score < minScore) continue;
+        if (eligible && (hit.source?.type === 'external_transcript' || !eligible.has(hit.sessionId))) continue;
+        pendingHits.push({ kind: 'deep', hit, score, createdAtToMs: hit.createdAtToMs });
+      }
+      const hintedSliceEnd = Math.min(hintedCandidates.length, candidateLimit);
+      for (let i = 0; i < hintedSliceEnd; i += 1) {
+        const hit = hintedCandidates[i]!;
+        if (hit.score < minScore) continue;
+        if (eligible && !eligible.has(hit.sessionId)) continue;
+        pendingHits.push({ kind: 'hinted', hit, score: hit.score, createdAtToMs: hit.createdAtToMs });
+      }
+      if (cursor.offset === 0) {
+        for (const hit of documentHits) {
+          if (hit.score < minScore) continue;
+          pendingHits.push({ kind: 'doc', hit, score: hit.score, createdAtToMs: 0 });
+        }
+      }
+      // Documents retain their existing one-query top-result contract. Conversation
+      // cursors traverse fixed candidate windows so reranking cannot repeat a hit.
+      pendingHits.sort(summaryDb
+        ? (a, b) => b.createdAtToMs - a.createdAtToMs
+        : (a, b) => b.score - a.score);
+
+      const pageEntries = pendingHits.slice(cursor.position, cursor.position + maxResults);
+      const hits: MemorySearchResultHitV1[] = pageEntries.map((entry): MemorySearchResultHitV1 => {
+        if (entry.kind === 'doc') return entry.hit;
+        if (entry.kind === 'hinted') {
+          const hit = entry.hit;
+          return {
+            sessionId: hit.sessionId,
+            seqFrom: hit.seqFrom,
+            seqTo: hit.seqTo,
+            createdAtFromMs: hit.createdAtFromMs,
+            createdAtToMs: hit.createdAtToMs,
+            summary: createMemorySearchSnippet(hit.summary, hit.matchedQuery ?? params.query.query, previewChars),
+            score: entry.score,
+          };
+        }
+        const hit = entry.hit;
+        const common = {
+          createdAtFromMs: hit.createdAtFromMs,
+          createdAtToMs: hit.createdAtToMs,
           summary: createMemorySearchSnippet(hit.text, hit.matchedQuery ?? params.query.query, previewChars),
-          score: hit.finalScore ?? hit.baseScore };
+          score: entry.score,
+        };
         if (hit.source?.type === 'external_transcript') {
-          if (!hit.sourceItemId) throw new Error('memory_external_item_identity_missing');
-          return { type: 'external_transcript' as const, source: hit.source, sourceItemId: hit.sourceItemId,
-            ...(hit.sourceCursor ? { cursor: hit.sourceCursor } : {}), ...common };
+          return {
+            type: 'external_transcript' as const,
+            source: hit.source,
+            sourceItemId: hit.sourceItemId!,
+            ...(hit.sourceCursor ? { cursor: hit.sourceCursor } : {}),
+            ...common,
+          };
         }
         return { sessionId: hit.sessionId, seqFrom: hit.seqFrom, seqTo: hit.seqTo, ...common };
       });
-      conversationHits.push(...hintedCandidates.slice(0, candidateLimit).map(hit => ({
-        sessionId: hit.sessionId, seqFrom: hit.seqFrom, seqTo: hit.seqTo,
-        createdAtFromMs: hit.createdAtFromMs, createdAtToMs: hit.createdAtToMs,
-        summary: createMemorySearchSnippet(hit.summary, hit.matchedQuery ?? params.query.query, previewChars), score: hit.score,
-      })));
-      // Documents retain their existing one-query top-result contract. Conversation
-      // cursors traverse fixed candidate windows so reranking cannot repeat a hit.
-      const eligible = projectRequested ? new Set(eligibleSessionIds) : null;
-      const qualified = [...conversationHits.filter(hit => !eligible || (hit.type === undefined && eligible.has(hit.sessionId))), ...(cursor.offset === 0 ? documentHits : [])]
-        .sort(summaryDb ? (a, b) => (
-          ('createdAtToMs' in b ? b.createdAtToMs : 0) - ('createdAtToMs' in a ? a.createdAtToMs : 0)
-        ) : (a, b) => b.score - a.score)
-        .filter(hit => hit.score >= minScore);
-      const hits = qualified.slice(cursor.position, cursor.position + maxResults);
       const position = cursor.position + hits.length;
-      const next = position < qualified.length ? { ...cursor, position }
+      const next = position < pendingHits.length ? { ...cursor, position }
         : candidates.length > candidateLimit || hintedCandidates.length > candidateLimit
           ? { ...cursor, offset: cursor.offset + candidateLimit, position: 0 } : null;
       if (!hits.length && next) { cursor = next; continue; }
@@ -300,7 +352,7 @@ export async function searchTier2Memory(params: Readonly<{
         ...(projectRequested ? { project: { state: documentScope.state === 'ready' && !externalRequested ? 'ready' as const : 'partial' as const } } : {}),
         ...(documentsRequested ? { documents: { state: documentScope.state } } : {}),
         hits, hasMore: next !== null,
-        ...(next ? { nextCursor: encodePageCursor(next) } : {}),
+        ...(next ? { nextCursor: encodePageCursor({ ...next, key: next.key || getPageKey() }) } : {}),
       };
     }
   } catch (e: unknown) {

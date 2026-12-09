@@ -344,7 +344,11 @@ export function flattenRenderPlanForVirtualizedList(
     return rows;
 }
 
-type SelectionListVirtualizedOptionPositions = Readonly<{ byId: ReadonlyMap<string, number>; setSize: number }>;
+type SelectionListVirtualizedOptionPositions = Readonly<{
+    byId: ReadonlyMap<string, number>;
+    itemIndexByOptionId: ReadonlyMap<string, number>;
+    setSize: number;
+}>;
 
 /**
  * The previous item for a row whose members are all unchanged (an `option-row`'s cells compared one by
@@ -796,11 +800,14 @@ function SelectionListBodyFlattenedVirtualized(props: SelectionListBodyVirtualiz
     );
     const optionPositions = React.useMemo(() => {
         const byId = new Map<string, number>();
+        const itemIndexByOptionId = new Map<string, number>();
         let position = 0;
-        for (const item of flatItems) {
+        for (let itemIndex = 0; itemIndex < flatItems.length; itemIndex += 1) {
+            const item = flatItems[itemIndex]!;
             if (item.kind === 'option') {
                 position += 1;
                 byId.set(item.option.id, position);
+                if (!itemIndexByOptionId.has(item.option.id)) itemIndexByOptionId.set(item.option.id, itemIndex);
                 continue;
             }
             if (item.kind !== 'option-row') continue;
@@ -808,11 +815,23 @@ function SelectionListBodyFlattenedVirtualized(props: SelectionListBodyVirtualiz
             for (const cell of item.options) {
                 position += 1;
                 byId.set(cell.option.id, position);
+                if (!itemIndexByOptionId.has(cell.option.id)) itemIndexByOptionId.set(cell.option.id, itemIndex);
             }
         }
         const previous = publishedRef.current?.positions;
-        const positions = previous && previous.setSize === position && previous.byId.size === byId.size
-            && [...byId].every(([id, at]) => previous.byId.get(id) === at) ? previous : { byId, setSize: position };
+        let samePositions = previous !== undefined
+            && previous.setSize === position
+            && previous.byId.size === byId.size
+            && previous.itemIndexByOptionId.size === itemIndexByOptionId.size;
+        if (samePositions && previous) {
+            for (const [id, at] of byId) {
+                if (previous.byId.get(id) !== at || previous.itemIndexByOptionId.get(id) !== itemIndexByOptionId.get(id)) {
+                    samePositions = false;
+                    break;
+                }
+            }
+        }
+        const positions = samePositions && previous ? previous : { byId, itemIndexByOptionId, setSize: position };
         publishedRef.current = { items: flatItems, positions };
         return positions;
     }, [flatItems]);
@@ -831,17 +850,9 @@ function SelectionListBodyFlattenedVirtualized(props: SelectionListBodyVirtualiz
     // keeps in view (the scroll target, not a pointer-focused row); ask virtualized list to centre it.
     const virtualizedListRef = React.useRef<VirtualizedListRef | null>(null);
     const revealOptionId = props.scrollTargetOptionId ?? null;
-    const revealItemIndex = React.useMemo(
-        () => revealOptionId === null ? -1 : flatItems.findIndex((row) => {
-            if (row.kind === 'option') return row.option.id === revealOptionId;
-            // A revealed cell brings its block into view; `revealFocusedCell` then narrows to the cell.
-            if (row.kind === 'option-row') {
-                return row.options.some((cell) => cell.option.id === revealOptionId);
-            }
-            return false;
-        }),
-        [revealOptionId, flatItems],
-    );
+    const revealItemIndex = revealOptionId === null
+        ? -1
+        : (optionPositions.itemIndexByOptionId.get(revealOptionId) ?? -1);
     const revealCell = revealOptionId === null ? undefined : (() => {
         const row = flatItems[revealItemIndex];
         return row?.kind === 'option-row' ? row.options.find((cell) => cell.option.id === revealOptionId) : undefined;
@@ -889,6 +900,10 @@ function SelectionListBodyFlattenedVirtualized(props: SelectionListBodyVirtualiz
     }, [flatItems]);
     const onSelect = useEventCallback(props.onSelect);
     const onPushStep = useEventCallback(props.onPushStep);
+    const handleVirtualizedLayout = useEventCallback((event: Parameters<typeof onViewportLayout>[0]) => {
+        onViewportLayout(event);
+        if (paneScrollsWhole) paneFades.onViewportLayout(event);
+    });
     const renderItem = React.useCallback(
         ({ item }: { item: SelectionListBodyVirtualizedItem }) =>
             renderVirtualizedListRow(item, {
@@ -956,10 +971,7 @@ function SelectionListBodyFlattenedVirtualized(props: SelectionListBodyVirtualiz
                     recycleItems={false}
                     keyboardShouldPersistTaps="handled"
                     showsVerticalScrollIndicator={props.showsVerticalScrollIndicator === true}
-                    onLayout={measureMode ? undefined : (event) => {
-                        onViewportLayout(event);
-                        if (paneScrollsWhole) paneFades.onViewportLayout(event);
-                    }}
+                    onLayout={measureMode ? undefined : handleVirtualizedLayout}
                     {...(paneScrollsWhole ? {
                         onContentSizeChange: paneFades.onContentSizeChange,
                         onScroll: paneFades.onScroll,
@@ -1064,6 +1076,10 @@ function SelectionListBodyDirectVirtualizedSource(props: SelectionListBodyVirtua
     const reducedMotion = useReducedMotionPreference();
     const onSelect = useEventCallback(props.onSelect);
     const onPushStep = useEventCallback(props.onPushStep);
+    const handleVirtualizedLayout = useEventCallback((event: Parameters<typeof onViewportLayout>[0]) => {
+        onViewportLayout(event);
+        if (paneScrollsWhole) paneFades.onViewportLayout(event);
+    });
     const a11yPattern = React.useContext(SelectionListA11yPatternContext);
     const virtualizedListRef = React.useRef<VirtualizedListRef | null>(null);
     // The row the list keeps in view; the focused row's known index avoids a source lookup.

@@ -243,11 +243,11 @@ export async function searchConversations(input: Readonly<{
                     // must not hold already indexed conversations behind that separate IO.
                     const separateDocuments = corpora.includes('documents') && corpora.some(corpus => corpus !== 'documents');
                     const documentSearch = separateDocuments && !continuation && !cursor
-                        ? searchDaemonMemory({ ...query, ...target, corpora: ['documents'], cursor: undefined }).catch(() => null)
+                        ? searchDaemonMemory({ ...query, ...target, status, corpora: ['documents'], cursor: undefined }).catch(() => null)
                         : null;
                     if (documentSearch) documents = 'pending';
                     if (corpora.length > 0) {
-                        const result = await searchDaemonMemory({ ...query, ...target,
+                        const result = await searchDaemonMemory({ ...query, ...target, status,
                             corpora: separateDocuments ? corpora.filter(corpus => corpus !== 'documents') : corpora,
                             cursor: continuation?.cursor ?? cursor }).catch(() => {
                             input.signal?.throwIfAborted();

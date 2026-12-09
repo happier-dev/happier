@@ -258,7 +258,7 @@ function buildSelectionListStatusAnnouncement(
     // that hint and dynamic loading outrank a sibling's empty answer. Derive
     // the text and transition together so no committed frame retains old text.
     const message = loadingAnnouncement ?? statusHintAnnouncement ?? nextAnnouncement;
-    return message === null ? null : { transitionKey: JSON.stringify(signatures), message };
+    return message === null ? null : { transitionKey: signatures.join('\u0001'), message };
 }
 
 /**
@@ -568,38 +568,43 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     );
 
     // FR4-2 — see `isFocusableSectionPlan` above for why stale option-bearing
-    // sections still contribute focusable rows.
-    const flatVisibleOptionIds = React.useMemo<ReadonlyArray<string>>(() => {
-        if (virtualizedOptionSource) return [];
+    // sections still contribute focusable rows. Build the visible id list and
+    // O(1) lookup tables in one pass so focus, hover, and activation never
+    // re-scan every section on each keystroke or arrow move.
+    const optionIndex = React.useMemo(() => {
         const ids: string[] = [];
-        for (const sectionPlan of renderPlan) {
-            if (!isFocusableSectionPlan(sectionPlan)) continue;
-            for (const option of sectionPlan.options) {
-                if (option.disabled === true) continue;
-                ids.push(option.id);
+        const visibleIndexById = new Map<string, number>();
+        const optionById = new Map<string, SelectionListOption>();
+        const sectionIdByOptionId = new Map<string, string>();
+        if (!virtualizedOptionSource) {
+            for (const sectionPlan of renderPlan) {
+                if (!isFocusableSectionPlan(sectionPlan)) continue;
+                for (const option of sectionPlan.options) {
+                    if (!optionById.has(option.id)) {
+                        optionById.set(option.id, option);
+                        sectionIdByOptionId.set(option.id, sectionPlan.id);
+                    }
+                    if (option.disabled === true) continue;
+                    if (!visibleIndexById.has(option.id)) visibleIndexById.set(option.id, ids.length);
+                    ids.push(option.id);
+                }
             }
         }
-        return ids;
+        return { ids, visibleIndexById, optionById, sectionIdByOptionId };
     }, [renderPlan, virtualizedOptionSource]);
+    const flatVisibleOptionIds = optionIndex.ids;
 
     const findOptionById = React.useCallback(
         (optionId: string): SelectionListOption | undefined => {
             if (virtualizedOptionSource) {
-                const optionIndex = virtualizedOptionSource.findOptionIndexById(optionId);
-                return optionIndex >= 0
-                    ? virtualizedOptionSource.getOption(optionIndex)
+                const optionIndexValue = virtualizedOptionSource.findOptionIndexById(optionId);
+                return optionIndexValue >= 0
+                    ? virtualizedOptionSource.getOption(optionIndexValue)
                     : undefined;
             }
-            for (const sectionPlan of renderPlan) {
-                if (!isFocusableSectionPlan(sectionPlan)) continue;
-                const match = sectionPlan.options.find(
-                    (opt: SelectionListOption) => opt.id === optionId,
-                );
-                if (match) return match;
-            }
-            return undefined;
+            return optionIndex.optionById.get(optionId);
         },
-        [renderPlan, virtualizedOptionSource],
+        [optionIndex, virtualizedOptionSource],
     );
 
     const handleActivate = React.useCallback(
@@ -702,14 +707,14 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         setUiInputValue(next);
     }, [currentStep.id, inputMode, setUiInputValue]);
     // Pointer events consume the current list; they do not publish a new context value per key/focus.
-    const pointerFocusInputsRef = React.useRef({ focus, flatVisibleOptionIds, virtualizedOptionSource });
-    pointerFocusInputsRef.current = { focus, flatVisibleOptionIds, virtualizedOptionSource };
+    const pointerFocusInputsRef = React.useRef({ focus, visibleIndexById: optionIndex.visibleIndexById, virtualizedOptionSource });
+    pointerFocusInputsRef.current = { focus, visibleIndexById: optionIndex.visibleIndexById, virtualizedOptionSource };
     const applyPointerFocus = React.useCallback((optionId: string) => {
-        const { focus, flatVisibleOptionIds, virtualizedOptionSource } = pointerFocusInputsRef.current;
+        const { focus, visibleIndexById, virtualizedOptionSource } = pointerFocusInputsRef.current;
         if (optionId === focus.focusedOptionId) return;
         const index = virtualizedOptionSource
             ? virtualizedOptionSource.findOptionIndexById(optionId)
-            : flatVisibleOptionIds.indexOf(optionId);
+            : (visibleIndexById.get(optionId) ?? -1);
         if (index < 0) return;
         pointerFocusedOptionIdRef.current = optionId;
         focus.setFocusedIndex(index);
@@ -765,19 +770,9 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             findOptionById,
         ],
     );
-    const focusedOptionSectionId = React.useMemo(() => {
-        if (virtualizedOptionSource) return null;
-        if (!focusedOptionId) return null;
-        for (const sectionPlan of renderPlan) {
-            // FR4-2: include stale option-bearing dynamic sections (same
-            // contract as `flatVisibleOptionIds` / `findOptionById`).
-            if (!isFocusableSectionPlan(sectionPlan)) continue;
-            if (sectionPlan.options.some((o: SelectionListOption) => o.id === focusedOptionId)) {
-                return sectionPlan.id;
-            }
-        }
-        return null;
-    }, [renderPlan, focusedOptionId, virtualizedOptionSource]);
+    const focusedOptionSectionId = virtualizedOptionSource || !focusedOptionId
+        ? null
+        : (optionIndex.sectionIdByOptionId.get(focusedOptionId) ?? null);
     const isFocusedOptionInDynamicSection = focusedOptionSectionId
         ? dynamicSectionIds.has(focusedOptionSectionId)
         : false;
@@ -1366,12 +1361,19 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     }, [activeDescendantId, listboxId, showSearchHeader]);
 
 
-    // FR3-1 / FR3-8 — identity-free measure mirror. An explicit
-    // `mode='measure'` SelectionListBody, so the hidden measure subtree never
-    // emits duplicate listbox / option testIDs, aria-* props, or roles in the
-    // live DOM. The boundary is expressed at the API level instead of relying
-    // on post-hoc cloneElement identity stripping.
-    const measureBody = (
+    const disableTransitions = props.disableTransitions === true || detectedReducedMotion;
+    const animateBodyHeight = measureNativeHeight || useContentSizedFrame;
+    /**
+     * Mount the measure mirror only when a consumer actually reads it: the
+     * measured-native container height, or the step-transition animator.
+     * A fixed-height or fill-available-space frame still slides between steps,
+     * but its height does not follow the rows and needs no measurement mirror.
+     */
+    const renderMeasureHost = measureNativeHeight || (!disableTransitions && animateBodyHeight);
+
+    // FR3-1 / FR3-8 — identity-free measure mirror. Only construct the element
+    // tree when the host will actually mount it (fillAvailableSpace / Cmd+K skips it).
+    const measureBody = renderMeasureHost ? (
         <SelectionListBody
             mode="measure"
             step={currentStep}
@@ -1397,17 +1399,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             selectionMark={rowSelectionMark}
             a11yPattern={popupA11yPattern}
         />
-    );
-
-    const disableTransitions = props.disableTransitions === true || detectedReducedMotion;
-    const animateBodyHeight = measureNativeHeight || useContentSizedFrame;
-    /**
-     * Mount the measure mirror only when a consumer actually reads it: the
-     * measured-native container height, or the step-transition animator.
-     * A fixed-height or fill-available-space frame still slides between steps,
-     * but its height does not follow the rows and needs no measurement mirror.
-     */
-    const renderMeasureHost = measureNativeHeight || (!disableTransitions && animateBodyHeight);
+    ) : null;
 
     const autoFocusInput = IS_WEB
         ? props.autoFocusInputOnWeb === true

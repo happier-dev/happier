@@ -299,10 +299,13 @@ export function SelectionListSearchHeader(props: SelectionListSearchHeaderProps)
             Animated.timing(shakeValue, { toValue: 0, duration: 45, useNativeDriver: true }),
         ]).start();
     }, [props.attentionNonce, reducedMotion, shakeValue]);
-    const shakeTranslateX = shakeValue.interpolate({
-        inputRange: [-1, 1],
-        outputRange: [-6, 6],
-    });
+    const shakeTranslateX = React.useMemo(
+        () => shakeValue.interpolate({
+            inputRange: [-1, 1],
+            outputRange: [-6, 6],
+        }),
+        [shakeValue],
+    );
 
     const inputNodeRef = React.useRef<RNTextInput | null>(null);
     const setInputNodeRef = React.useCallback((node: RNTextInput | null) => {
@@ -312,17 +315,19 @@ export function SelectionListSearchHeader(props: SelectionListSearchHeaderProps)
 
     const showBack = props.canPop;
     const lastCaretAtEndRef = React.useRef<boolean | null>(null);
+    const valueLengthRef = React.useRef(props.value.length);
+    valueLengthRef.current = props.value.length;
     const handleSelectionChange = React.useCallback(
         (event: { nativeEvent?: { selection?: { start: number; end: number } } }) => {
             const selection = event?.nativeEvent?.selection;
             if (!selection || !props.onCaretAtEndChange) return;
-            const next =
-                selection.start === props.value.length && selection.end === props.value.length;
+            const length = valueLengthRef.current;
+            const next = selection.start === length && selection.end === length;
             if (lastCaretAtEndRef.current === next) return;
             lastCaretAtEndRef.current = next;
             props.onCaretAtEndChange(next);
         },
-        [props.onCaretAtEndChange, props.value.length],
+        [props.onCaretAtEndChange],
     );
     const handleCompositionStart = React.useCallback(() => {
         props.onIsComposingChange?.(true);
@@ -371,12 +376,17 @@ export function SelectionListSearchHeader(props: SelectionListSearchHeaderProps)
     // React Native Web can filter DOM-only keyboard props on TextInput/View,
     // so bridge directly through the resolved input DOM node.
     const nativeKeyPress = IS_WEB ? undefined : props.onKeyPress;
+    const onKeyPressRef = React.useRef(props.onKeyPress);
+    onKeyPressRef.current = props.onKeyPress;
+    const hasKeyPressHandler = Boolean(props.onKeyPress);
     React.useEffect(() => {
-        if (!IS_WEB || !props.onKeyPress) return undefined;
+        if (!IS_WEB || !hasKeyPressHandler) return undefined;
         const target = inputNodeRef.current;
         if (!isWebKeyDownTarget(target)) return undefined;
         type HeaderKeyboardEvent = Parameters<NonNullable<SelectionListSearchHeaderProps['onKeyPress']>>[0];
         const listener = (event: KeyboardEvent) => {
+            const handler = onKeyPressRef.current;
+            if (!handler) return;
             const bridgedEvent: HeaderKeyboardEvent = {
                 key: event.key,
                 isComposing: event.isComposing,
@@ -401,13 +411,13 @@ export function SelectionListSearchHeader(props: SelectionListSearchHeaderProps)
                     shiftKey?: boolean;
                 },
             };
-            props.onKeyPress?.(bridgedEvent);
+            handler(bridgedEvent);
         };
         target.addEventListener('keydown', listener);
         return () => {
             target.removeEventListener('keydown', listener);
         };
-    }, [props.onKeyPress]);
+    }, [hasKeyPressHandler]);
 
     // RUX-10/RUX-15: select the input style based on presentation mode.
     // Rich web presentations float the editable TextInput over a visual

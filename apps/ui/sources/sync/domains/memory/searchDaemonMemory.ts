@@ -23,6 +23,8 @@ export async function searchDaemonMemory(args: Readonly<{
     createdAfterMs?: number;
     createdBeforeMs?: number;
     timeoutMs?: number;
+    /** Pre-fetched daemon memory status from the current search operation to avoid duplicate status RPCs. */
+    status?: MemoryStatusV1 | null;
     /**
      * Caller cancellation. It is handed to the incumbent machine-RPC
      * cancellation path rather than a second transport, so a superseded query
@@ -50,7 +52,8 @@ export async function searchDaemonMemory(args: Readonly<{
     }
 
     try {
-        let status: Promise<MemoryStatusV1 | null> | undefined;
+        let status: Promise<MemoryStatusV1 | null> | undefined =
+            args.status !== undefined ? Promise.resolve(args.status) : undefined;
         const readStatus = () => status ??= fetchDaemonMemoryStatus({
             machineId, serverId, accountId,
             ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),

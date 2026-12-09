@@ -289,13 +289,25 @@ export function startHomeSearchLifecycle(params: Readonly<{
         }
     }
 
-    const currentService = () => createHomeSearchService({
-        db,
-        homeServerIdentityId,
-        storagePolicy: params.storagePolicy,
-        isReady: () => !failed && indexer !== null && indexer === settledIndexer,
-        onFailure: handleQueryFailure,
-    });
+    let cachedService: ReturnType<typeof createHomeSearchService> | null = null;
+    let cachedServiceDb: HomeSearchDb | null = null;
+    let cachedServiceIdentityId: string | null = null;
+    const isServiceReady = () => !failed && indexer !== null && indexer === settledIndexer;
+    const currentService = () => {
+        if (cachedService !== null && cachedServiceDb === db && cachedServiceIdentityId === homeServerIdentityId) {
+            return cachedService;
+        }
+        cachedServiceDb = db;
+        cachedServiceIdentityId = homeServerIdentityId;
+        cachedService = createHomeSearchService({
+            db,
+            homeServerIdentityId,
+            storagePolicy: params.storagePolicy,
+            isReady: isServiceReady,
+            onFailure: handleQueryFailure,
+        });
+        return cachedService;
+    };
 
     return {
         capability() {
@@ -319,19 +331,25 @@ export function startHomeSearchLifecycle(params: Readonly<{
         },
         prepare(sessionIds) {
             if (stopped || !plainHome || (failed && !rebuildPromise)) return readyPromise;
-            const missing = [...new Set(sessionIds)].filter(sessionId => !demandedSessionIds.has(sessionId));
-            for (const sessionId of missing) demandedSessionIds.add(sessionId);
+            let missing: string[] | null = null;
+            for (const sessionId of sessionIds) {
+                if (demandedSessionIds.has(sessionId)) continue;
+                demandedSessionIds.add(sessionId);
+                if (missing === null) missing = [sessionId];
+                else missing.push(sessionId);
+            }
             if (!started) {
                 started = true;
                 const initialScope = [...demandedSessionIds];
                 readyPromise = Promise.resolve().then(() => openAndStart(true, false, initialScope));
-            } else if (missing.length > 0) {
+            } else if (missing !== null) {
                 const previous = readyPromise;
+                const missingScope = missing;
                 const work = previous.then(async () => {
                     if (stopped || failed || !indexer) return;
                     const target = indexer;
                     settledIndexer = null;
-                    await target.reconcile(missing);
+                    await target.reconcile(missingScope);
                     if (indexer === target) await flushCatchUp(target);
                 }).catch(handleFailure);
                 readyPromise = work;

@@ -67,14 +67,29 @@ function normalizeFtsText(value: string): string {
 // they are applied only to the derived FTS text, never to the stored message text.
 const segmentCjkRuns = segmentMemorySearchCjkRuns;
 
-function buildFtsQuery(value: string): Readonly<{ match: string; snippetTerms: string[] }> {
+type NormalizedSnippetTerm = Readonly<{
+    normalized: string;
+    hasAsciiPrefixTail: boolean;
+}>;
+
+const NON_ASCII_RE = /[^\x00-\x7F]/u;
+const ASCII_PREFIX_TAIL_RE = /[A-Za-z0-9_*-]$/u;
+const ASCII_TOKEN_CHAR_RE = /[A-Za-z0-9_$-]/u;
+
+function buildFtsQuery(value: string): Readonly<{ match: string; snippetTerms: NormalizedSnippetTerm[] }> {
     const matchParts: string[] = [];
-    const snippetTerms: string[] = [];
+    const snippetTerms: NormalizedSnippetTerm[] = [];
     for (const rawTerm of normalizeFtsText(value).replace(/"/gu, ' ').split(/\s+/u)) {
         const prefix = rawTerm.endsWith('*');
         const displayTerm = rawTerm.replace(/\*+$/u, '');
         if (!displayTerm) continue;
-        snippetTerms.push(displayTerm);
+        const normalized = displayTerm.normalize('NFKC').toLowerCase();
+        if (normalized.length > 0) {
+            snippetTerms.push({
+                normalized,
+                hasAsciiPrefixTail: ASCII_PREFIX_TAIL_RE.test(displayTerm),
+            });
+        }
         for (const token of segmentCjkRuns(displayTerm).split(/\s+/u).filter(Boolean)) {
             matchParts.push(`"${token.replace(/"/gu, '""')}"${prefix ? '*' : ''}`);
         }
@@ -86,6 +101,9 @@ const SNIPPET_WINDOW_CHARS = 160;
 // A constrained Session consumes two bindings in the authorization CTE. Keep the same
 // portable 999-variable boundary while reserving MATCH and LIMIT bindings.
 export const HOME_SEARCH_SESSION_CONSTRAINT_BATCH_SIZE = 450;
+// Tiny scopes stay inline in a VALUES CTE; larger scopes use the PK-indexed connection-local
+// TEMP scope table so prepared statements stay bounded and consecutive keystrokes reuse it.
+const HOME_SEARCH_INLINE_CONSTRAINT_LIMIT = 8;
 // SQLite guarantees at least 999 host parameters. The canonical message table
 // and rowid-aligned FTS inserts consume seven bindings per row, so 140 rows keep
 // every bulk statement portable (140 * 7 = 980 <= 999).
@@ -165,11 +183,11 @@ function moveByCodePoints(text: string, from: number, count: number): number {
 }
 
 /** Renders the user-visible snippet from the pristine message text so segmented index text never leaks into results. */
-function buildSnippet(text: string, terms: readonly string[]): string {
+function buildSnippet(text: string, terms: readonly NormalizedSnippetTerm[]): string {
     // ASCII and NFKC-normalized strings whose lowercase form preserves UTF-16 length
     // map offsets 1-to-1 (no Unicode code point shrinks under toLowerCase), so no
     // whole-document grapheme map is needed.
-    const hasNonAscii = /[^\x00-\x7F]/u.test(text);
+    const hasNonAscii = NON_ASCII_RE.test(text);
     let normalized: ReturnType<typeof normalizeSnippetText> | null = null;
     let haystack: string;
     if (!hasNonAscii) {
@@ -185,9 +203,9 @@ function buildSnippet(text: string, terms: readonly string[]): string {
     }
     let matchStart = -1;
     let matchLength = 0;
-    let matchedTerm = '';
+    let matchedHasAsciiPrefixTail = false;
     for (const term of terms) {
-        const normalizedTerm = term.normalize('NFKC').toLowerCase();
+        const normalizedTerm = term.normalized;
         const found = haystack.indexOf(normalizedTerm);
         if (found < 0 || !normalizedTerm.length) continue;
         const end = found + normalizedTerm.length;
@@ -196,7 +214,7 @@ function buildSnippet(text: string, terms: readonly string[]): string {
         if (sourceStart !== undefined && sourceEnd !== undefined && (matchStart < 0 || sourceStart < matchStart)) {
             matchStart = sourceStart;
             matchLength = sourceEnd - sourceStart;
-            matchedTerm = term;
+            matchedHasAsciiPrefixTail = term.hasAsciiPrefixTail;
         }
     }
     if (matchStart < 0) {
@@ -204,8 +222,8 @@ function buildSnippet(text: string, terms: readonly string[]): string {
         return end < text.length ? `${text.slice(0, end)}…` : text;
     }
     // Extend ASCII prefix matches (gam* -> gamma) to the end of the token they started.
-    if (/[A-Za-z0-9_*-]$/u.test(matchedTerm)) {
-        while (matchStart + matchLength < text.length && /[A-Za-z0-9_$-]/u.test(text[matchStart + matchLength]!)) matchLength += 1;
+    if (matchedHasAsciiPrefixTail) {
+        while (matchStart + matchLength < text.length && ASCII_TOKEN_CHAR_RE.test(text[matchStart + matchLength]!)) matchLength += 1;
     }
     const matchEnd = matchStart + matchLength;
     const start = moveByCodePoints(text, matchStart, -60);
@@ -305,6 +323,18 @@ export async function openHomeSearchDb(params: Readonly<{ dbPath?: string; dataD
     const deleteSessionMessages = db.prepare('DELETE FROM home_search_messages WHERE session_id = ?');
     const countMessages = db.prepare('SELECT count(*) AS count FROM home_search_messages');
     const clearSearchScope = db.prepare('DELETE FROM home_search_scope');
+    // Connection-local tracking of the last loaded TEMP scope so consecutive keystrokes with
+    // identical visible session constraints execute zero SQLite scope writes.
+    let loadedScopeConstraints: Map<string, number | null> | null = null;
+    const hasSameLoadedScope = (next: ReadonlyMap<string, SessionTranscriptPublicationConstraint>): boolean => {
+        if (loadedScopeConstraints === null || loadedScopeConstraints.size !== next.size) return false;
+        for (const [sessionId, constraint] of next) {
+            if (!loadedScopeConstraints.has(sessionId) || loadedScopeConstraints.get(sessionId) !== constraint.maximumSeq) {
+                return false;
+            }
+        }
+        return true;
+    };
 
     type PreparedHomeSearchMessage = Readonly<{
         id: string;
@@ -581,6 +611,7 @@ export async function openHomeSearchDb(params: Readonly<{ dbPath?: string; dataD
             });
         },
         clear() {
+            loadedScopeConstraints = null;
             db.exec('BEGIN IMMEDIATE');
             try {
                 db.exec('DELETE FROM home_search_messages; DELETE FROM home_search_fts;');
@@ -628,19 +659,26 @@ export async function openHomeSearchDb(params: Readonly<{ dbPath?: string; dataD
                 }
                 const constraints = [...constraintBySessionId.values()];
                 if (constraints.length === 0) return [];
-                if (constraints.length <= HOME_SEARCH_SESSION_CONSTRAINT_BATCH_SIZE) {
+                if (constraints.length <= HOME_SEARCH_INLINE_CONSTRAINT_LIMIT) {
                     rows = queryBatch(constraints);
                 } else {
-                    // Populate the connection-local in-memory TEMP scope table in portable chunks,
-                    // then execute the FTS5 MATCH query once instead of ceil(N/450) full FTS scans.
-                    clearSearchScope.run();
-                    for (let offset = 0; offset < constraints.length; offset += HOME_SEARCH_SESSION_CONSTRAINT_BATCH_SIZE) {
-                        const batch = constraints.slice(offset, offset + HOME_SEARCH_SESSION_CONSTRAINT_BATCH_SIZE);
-                        const scopeArgs: HomeSearchSqliteValue[] = [];
-                        for (const constraint of batch) {
-                            scopeArgs.push(constraint.sessionId, constraint.maximumSeq);
+                    // Populate the connection-local in-memory TEMP scope table in portable chunks
+                    // only when the visible session constraints actually changed, then execute the
+                    // single PK-indexed FTS5 MATCH statement.
+                    if (!hasSameLoadedScope(constraintBySessionId)) {
+                        loadedScopeConstraints = null;
+                        clearSearchScope.run();
+                        for (let offset = 0; offset < constraints.length; offset += HOME_SEARCH_SESSION_CONSTRAINT_BATCH_SIZE) {
+                            const batch = constraints.slice(offset, offset + HOME_SEARCH_SESSION_CONSTRAINT_BATCH_SIZE);
+                            const scopeArgs: HomeSearchSqliteValue[] = [];
+                            for (const constraint of batch) {
+                                scopeArgs.push(constraint.sessionId, constraint.maximumSeq);
+                            }
+                            insertScopeStatement(batch.length).run(...scopeArgs);
                         }
-                        insertScopeStatement(batch.length).run(...scopeArgs);
+                        const snapshot = new Map<string, number | null>();
+                        for (const constraint of constraints) snapshot.set(constraint.sessionId, constraint.maximumSeq);
+                        loadedScopeConstraints = snapshot;
                     }
                     const args: HomeSearchSqliteValue[] = [parsedQuery.match];
                     if (input.sessionId) args.push(input.sessionId);

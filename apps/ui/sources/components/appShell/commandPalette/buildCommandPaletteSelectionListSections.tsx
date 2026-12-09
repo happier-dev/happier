@@ -43,11 +43,11 @@ export function readCommandPaletteOptionCommand(option: SelectionListOption): Co
 }
 
 function buildOption(command: Command, previous?: SelectionListOption, titleQuery?: string, actions?: CommandPaletteOptionActions,
-    sectionTitle?: string): CommandOption {
+    onTargetSubtitle?: string): CommandOption {
     const icon = command.icon;
     // Under the section that already names its target ("Review keyboard navigation"), "on Review keyboard navigation"
     // would repeat the heading on every row; the target line speaks only where the row stands among others.
-    const subtitle = command.subtitle && sectionTitle && command.subtitle === t('commandPalette.onTarget', { target: sectionTitle })
+    const subtitle = command.subtitle && onTargetSubtitle !== undefined && command.subtitle === onTargetSubtitle
         ? undefined : command.subtitle || undefined;
     const shortcut = command.shortcut;
     const presentation = (previous as CommandOption | undefined)?.[commandPresentation];
@@ -99,35 +99,71 @@ export function buildCommandPaletteSelectionListSections(
     actions?: CommandPaletteOptionActions,
     contextFirst = !titleQuery?.trim(),
 ): ReadonlyArray<SelectionListSectionDescriptor> {
-    const previousOptions = new Map(previousSections?.flatMap(section => section.kind === 'static'
-        ? section.options.map(option => [option.id, option] as const) : []));
+    const previousOptions = new Map<string, SelectionListOption>();
+    const previousStaticSectionById = new Map<string, Extract<SelectionListSectionDescriptor, { kind: 'static' }>>();
+    if (previousSections) {
+        for (const section of previousSections) {
+            if (section.kind !== 'static') continue;
+            previousStaticSectionById.set(section.id, section);
+            for (const option of section.options) previousOptions.set(option.id, option);
+        }
+    }
     const optionsByCategory = new Map<string, SelectionListOption[]>();
-    const orderedCommands = contextFirst ? [
-        ...commands.filter(command => command.contextCategory),
-        ...commands.filter(command => !command.contextCategory),
-    ] : commands;
-    for (const command of orderedCommands) {
+    const onTargetSubtitleByCategory = new Map<string, string>();
+    const appendCommand = (command: Command) => {
         // Uncategorized commands share one untitled leading section rather than
         // borrowing another category's heading.
         const category = (contextFirst ? command.contextCategory : undefined) ?? command.category ?? '';
-        const option = buildOption(command, previousOptions.get(buildCommandPaletteOptionId(command.id)), titleQuery, actions, category);
+        let onTargetSubtitle: string | undefined;
+        if (category && command.subtitle) {
+            onTargetSubtitle = onTargetSubtitleByCategory.get(category);
+            if (onTargetSubtitle === undefined) {
+                onTargetSubtitle = t('commandPalette.onTarget', { target: category });
+                onTargetSubtitleByCategory.set(category, onTargetSubtitle);
+            }
+        }
+        const option = buildOption(command, previousOptions.get(buildCommandPaletteOptionId(command.id)), titleQuery, actions, onTargetSubtitle);
         const existing = optionsByCategory.get(category);
         if (existing) {
             existing.push(option);
-            continue;
+            return;
         }
         optionsByCategory.set(category, [option]);
+    };
+    if (contextFirst) {
+        for (const command of commands) if (command.contextCategory) appendCommand(command);
+        for (const command of commands) if (!command.contextCategory) appendCommand(command);
+    } else {
+        for (const command of commands) appendCommand(command);
     }
     const sections: SelectionListSectionDescriptor[] = [];
+    let allRetained = previousSections !== undefined && previousSections.length === optionsByCategory.size;
+    let sectionIndex = 0;
     for (const [category, options] of optionsByCategory) {
         // Match the grouping key: admitting another category must not re-key
         // an existing category and remount its unchanged commands.
-        sections.push({
-            kind: 'static',
-            id: `commands:${category}`,
-            ...(category ? { title: category } : {}),
-            options,
-        });
+        const id = `commands:${category}`;
+        const title = category || undefined;
+        const previousSection = previousStaticSectionById.get(id);
+        let section: SelectionListSectionDescriptor;
+        if (
+            previousSection
+            && previousSection.title === title
+            && previousSection.options.length === options.length
+            && options.every((option, optionIndex) => option === previousSection.options[optionIndex])
+        ) {
+            section = previousSection;
+        } else {
+            section = {
+                kind: 'static',
+                id,
+                ...(title ? { title } : {}),
+                options,
+            };
+        }
+        if (allRetained && previousSections![sectionIndex] !== section) allRetained = false;
+        sections.push(section);
+        sectionIndex += 1;
     }
-    return sections;
+    return allRetained && previousSections ? previousSections : sections;
 }

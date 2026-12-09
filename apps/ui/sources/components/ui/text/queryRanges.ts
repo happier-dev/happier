@@ -1,10 +1,37 @@
-import { matchFindText, type FindTextRange } from '@happier-dev/plugin-ui/presentation';
+import type { FindTextRange } from '@happier-dev/plugin-ui/presentation';
+
+const REGEX_META_CHARS = /[.*+?^${}()|[\]\\]/g;
+const LITERAL_REGEX_CACHE_LIMIT = 32;
+const literalRegexCache = new Map<string, RegExp>();
+
+function getCachedLiteralRegex(trimmedQuery: string): RegExp {
+    const existing = literalRegexCache.get(trimmedQuery);
+    if (existing) return existing;
+    const expression = new RegExp(trimmedQuery.replace(REGEX_META_CHARS, '\\$&'), 'giu');
+    if (literalRegexCache.size >= LITERAL_REGEX_CACHE_LIMIT) {
+        const oldestKey = literalRegexCache.keys().next().value;
+        if (oldestKey !== undefined) literalRegexCache.delete(oldestKey);
+    }
+    literalRegexCache.set(trimmedQuery, expression);
+    return expression;
+}
 
 /** Literal query marks for Search and prompt previews, in display-text UTF-16 coordinates. */
 export function queryRanges(text: string, query: string, current = false): readonly FindTextRange[] | undefined {
-    if (!query.trim()) return undefined;
-    const result = matchFindText(text, query.trim(), { matchCase: false, regex: false });
-    return 'ranges' in result ? result.ranges.map(([start, end]) => ({ start, end, current })) : undefined;
+    const trimmed = query.trim();
+    if (!trimmed) return undefined;
+    const expression = getCachedLiteralRegex(trimmed);
+    expression.lastIndex = 0;
+    const ranges: FindTextRange[] = [];
+    let match: RegExpExecArray | null;
+    while ((match = expression.exec(text)) !== null) {
+        ranges.push({ start: match.index, end: match.index + match[0].length, current });
+        if (match[0].length === 0) {
+            const point = text.codePointAt(expression.lastIndex);
+            expression.lastIndex += point !== undefined && point > 0xffff ? 2 : 1;
+        }
+    }
+    return ranges;
 }
 
 /**
@@ -15,8 +42,30 @@ export function sameQueryMarks(label: string, left: string | undefined, right: s
     if (left === right) return true;
     // Item also uses the presence of a search query for its line allowance. Keep that presentation fact.
     if (Boolean(left) !== Boolean(right)) return false;
-    const before = left ? queryRanges(label, left) : undefined;
-    const after = right ? queryRanges(label, right) : undefined;
-    return (before?.length ?? 0) === (after?.length ?? 0)
-        && (before?.every((range, index) => range.start === after?.[index]?.start && range.end === after?.[index]?.end) ?? true);
+    const trimmedLeft = left?.trim() ?? '';
+    const trimmedRight = right?.trim() ?? '';
+    if (trimmedLeft === trimmedRight) return true;
+    if (!trimmedLeft || !trimmedRight) {
+        const active = trimmedLeft || trimmedRight;
+        const expression = getCachedLiteralRegex(active);
+        expression.lastIndex = 0;
+        return expression.exec(label) === null;
+    }
+    const leftExpr = getCachedLiteralRegex(trimmedLeft);
+    const rightExpr = getCachedLiteralRegex(trimmedRight);
+    leftExpr.lastIndex = 0;
+    rightExpr.lastIndex = 0;
+    while (true) {
+        const leftMatch = leftExpr.exec(label);
+        const rightMatch = rightExpr.exec(label);
+        if (leftMatch === null && rightMatch === null) return true;
+        if (leftMatch === null || rightMatch === null) return false;
+        if (leftMatch.index !== rightMatch.index || leftMatch[0].length !== rightMatch[0].length) return false;
+        if (leftMatch[0].length === 0) {
+            const point = label.codePointAt(leftExpr.lastIndex);
+            const step = point !== undefined && point > 0xffff ? 2 : 1;
+            leftExpr.lastIndex += step;
+            rightExpr.lastIndex += step;
+        }
+    }
 }

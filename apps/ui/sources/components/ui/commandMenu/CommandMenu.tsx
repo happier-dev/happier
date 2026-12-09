@@ -32,7 +32,12 @@ const DEFAULT_MAX_HEIGHT = 280;
  * D28: SelectionList for row rendering.
  * D29: Popover's built-in motion for enter/exit.
  */
-export const CommandMenu = React.memo((props: CommandMenuProps) => {
+export const CommandMenu = React.memo(function CommandMenu(props: CommandMenuProps) {
+    if (!props.open) return null;
+    return <CommandMenuOpen {...props} />;
+});
+
+const CommandMenuOpen = React.memo((props: CommandMenuProps) => {
     const {
         open,
         anchor,

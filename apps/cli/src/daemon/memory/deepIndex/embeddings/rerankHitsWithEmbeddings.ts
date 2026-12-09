@@ -23,23 +23,30 @@ function clampFinite(value: number, min: number, max: number): number {
   return value;
 }
 
-function cosineSimilarity(a: Float32Array, b: Float32Array): number | null {
-  if (!(a instanceof Float32Array) || !(b instanceof Float32Array)) return null;
-  if (a.length === 0 || b.length === 0) return null;
-  if (a.length !== b.length) return null;
+function computeVectorNorm(vector: Float32Array): number {
+  if (!(vector instanceof Float32Array) || vector.length === 0) return 0;
+  let normSq = 0;
+  for (let i = 0; i < vector.length; i += 1) {
+    const v = vector[i]!;
+    normSq += v * v;
+  }
+  return normSq > 0 ? Math.sqrt(normSq) : 0;
+}
+
+function cosineSimilarityWithQueryNorm(query: Float32Array, queryNorm: number, candidate: Float32Array): number | null {
+  if (queryNorm <= 0 || !(candidate instanceof Float32Array)) return null;
+  const len = query.length;
+  if (len === 0 || candidate.length !== len) return null;
 
   let dot = 0;
-  let normA = 0;
   let normB = 0;
-  for (let i = 0; i < a.length; i += 1) {
-    const av = a[i]!;
-    const bv = b[i]!;
-    dot += av * bv;
-    normA += av * av;
+  for (let i = 0; i < len; i += 1) {
+    const bv = candidate[i]!;
+    dot += query[i]! * bv;
     normB += bv * bv;
   }
-  if (normA <= 0 || normB <= 0) return null;
-  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+  if (normB <= 0) return null;
+  return dot / (queryNorm * Math.sqrt(normB));
 }
 
 export function rerankHitsWithEmbeddings(params: Readonly<{
@@ -49,10 +56,11 @@ export function rerankHitsWithEmbeddings(params: Readonly<{
 }>): EmbeddingRerankResult {
   const wFts = clampFinite(params.weights.wFts, 0, 10);
   const wEmb = clampFinite(params.weights.wEmb, 0, 10);
+  const queryNorm = computeVectorNorm(params.queryEmbedding);
 
   const enriched = params.hits.map((hit, index) => {
     const baseScore = clampFinite(Number(hit.baseScore ?? 0), 0, 1);
-    const cos = hit.embedding ? cosineSimilarity(params.queryEmbedding, hit.embedding) : null;
+    const cos = hit.embedding ? cosineSimilarityWithQueryNorm(params.queryEmbedding, queryNorm, hit.embedding) : null;
     const embScore = cos === null ? null : (cos + 1) / 2;
 
     const finalScore =
