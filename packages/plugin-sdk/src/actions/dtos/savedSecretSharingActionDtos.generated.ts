@@ -13,6 +13,9 @@ export type SavedSecretSharingActionInputById = {
     readonly "secrets.shared.hostedCredentials.list": {
         purpose: 'api_deploy' | 'channel_status_notice' | 'cloud_machine_wake' | 'data_view_query' | 'growth_bluesky_publish' | 'growth_devto_publish' | 'growth_facebook_pages_publish' | 'growth_gsc_sync' | 'growth_instagram_publish' | 'growth_linkedin_publish' | 'growth_threads_publish' | 'growth_x_publish' | 'hosted_home_provision' | 'voice_mint' | 'webhook_ingress';
         ref: ActionDtoShape_8d1c121da3206070;
+    } | {
+        purpose: 'api_deploy' | 'channel_status_notice' | 'cloud_machine_wake' | 'data_view_query' | 'growth_bluesky_publish' | 'growth_devto_publish' | 'growth_facebook_pages_publish' | 'growth_gsc_sync' | 'growth_instagram_publish' | 'growth_linkedin_publish' | 'growth_threads_publish' | 'growth_x_publish' | 'hosted_home_provision' | 'voice_mint' | 'webhook_ingress';
+        resourceId: string;
     };
     readonly "secrets.shared.create": ActionDtoShape_aa2ff5d46bf4338d;
     readonly "secrets.shared.promote": {

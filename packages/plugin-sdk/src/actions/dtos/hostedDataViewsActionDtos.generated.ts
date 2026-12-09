@@ -22,6 +22,9 @@ export type HostedDataViewsActionInputById = {
         expectedRevision?: number | undefined;
         visibleTeamId?: null | string | undefined;
         deliveryIntent?: 'alert' | 'digest' | undefined;
+        termsAcceptance?: undefined | {
+            version: '2026-12-06';
+        };
     };
     readonly "dataViews.hosted.invalidate": {
         hostedDataViewId: string;
@@ -49,7 +52,7 @@ export type HostedDataViewsActionResultById = {
     };
     readonly "dataViews.hosted.publish": {
         ok: false;
-        code: 'data_view_access_denied' | 'data_view_consent_required' | 'data_view_invalid_request' | 'data_view_not_found' | 'data_view_revision_conflict' | 'needs_machine_or_cloud_delivery_consent';
+        code: 'data_view_access_denied' | 'data_view_consent_required' | 'data_view_invalid_request' | 'data_view_not_found' | 'data_view_revision_conflict' | 'needs_machine_or_cloud_delivery_consent' | 'terms_acceptance_required';
     } | {
         ok: true;
         id: string;
