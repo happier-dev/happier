@@ -17,7 +17,7 @@ import { socketRpcCodec } from '@happier-dev/sync-client';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema,
     SessionConsumptionReplaceAckV1Schema } from '@happier-dev/protocol/sessions/sessionConsumptionV1';
-import { buildDeferredDaemonProjectionSections, demandedDaemonProjectionSections,
+import { buildDeferredDaemonProjectionSections, daemonProjectionPluginSectionId, demandedDaemonProjectionSections,
     DaemonContributionRegistryProjectionDescribeRequestSchema, PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionOutputV1Schema,
     PluginAvailabilityIntentsListActionInputV1Schema, PluginAvailabilityIntentsListActionOutputV1Schema,
@@ -1070,7 +1070,8 @@ it('repopulates the shipped Channels Settings catalog from a restored stale orig
             await flushHookEffects();
             expect(facts?.sourceCandidates[0]?.validation).toEqual({ kind: 'admitted' });
             expect(readCachedDaemonMergedProjectionCacheEntry({ ...target, sections: [] })
-                ?.deferredProjection?.loadedSections).toContain('familiesById.pluginUi');
+                ?.deferredProjection?.loadedSections)
+                .toContain(daemonProjectionPluginSectionId('familiesById.pluginUi', pluginId));
             expect(tree!.tree.root.findAll(node => typeof node.props.testID === 'string'
                 && node.props.testID.startsWith('settings-plugin-page-item.') && node.props.title === 'Channels').length)
                 .toBeGreaterThan(0);
