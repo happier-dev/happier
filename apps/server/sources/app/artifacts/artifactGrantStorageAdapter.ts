@@ -1,3 +1,5 @@
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from '@/app/encryption/accountContentKeyAdmission';
 import { projectResourceGrantRows, resourceGrantArmWheres } from '@/app/teams/resourceGrantAccess';
 import { hasResourceAccessLevelV1, type ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { TEAM_PRINCIPAL_ROLES_V1 } from '@happier-dev/protocol/teams';
@@ -114,12 +116,29 @@ export async function withArtifactFoldersInTx<T extends Pick<StoredArtifactAudie
     return rows.map(row => ({ ...row, folderPath: row.sharedFolderId === null ? undefined : folders.get(row.sharedFolderId) }));
 }
 
+/** Either exact key channel may require the Account's retained X-Wing binding. */
+export function artifactEnvelopeUsesAccountRecipient(key: Readonly<{
+    encryptedDataKey: Uint8Array;
+    encryptedProvenanceDataKey?: Uint8Array | null;
+}>): boolean {
+    return readEncryptedDataKeyEnvelopeV1Tag(key.encryptedDataKey) === ENCRYPTED_DATA_KEY_OTHER_TAG
+        || (key.encryptedProvenanceDataKey != null
+            && readEncryptedDataKeyEnvelopeV1Tag(key.encryptedProvenanceDataKey) === ENCRYPTED_DATA_KEY_OTHER_TAG);
+}
+
 /** Every Artifact grant consumer receives membership and ancestry from the same batch. */
-export async function withArtifactAccessFactsInTx<T extends StoredArtifactAudienceFacts & { dataEncryptionKey?: Uint8Array }>(
+export async function withArtifactAccessFactsInTx<T extends StoredArtifactAudienceFacts & { dataEncryptionKey?: Uint8Array;
+    keyEnvelopes?: readonly Readonly<{ recipientAccountId: string; encryptedDataKey: Uint8Array; encryptedProvenanceDataKey?: Uint8Array | null }>[] }>(
     tx: Tx, rows: readonly T[], actorAccountId?: string, projectSourceId?: string, audienceAccountIds?: readonly string[],
 ) {
     const enriched = await withArtifactFoldersInTx(tx, rows, actorAccountId ?? audienceAccountIds);
-    return withArtifactSourceReadersInTx(tx, enriched, actorAccountId, projectSourceId);
+    const rowsWithReaders = await withArtifactSourceReadersInTx(tx, enriched, actorAccountId, projectSourceId);
+    const admitted: Array<(typeof rowsWithReaders)[number] & { currentRecipient?: CurrentAccountResourceRecipient }> = rowsWithReaders;
+    if (!actorAccountId || !admitted.some(row => row.accountId !== actorAccountId
+        && row.keyEnvelopes?.some(key => key.recipientAccountId === actorAccountId && artifactEnvelopeUsesAccountRecipient(key))
+        && resolveResourceGrantAccessFromFacts(artifactGrantFacts(row), actorAccountId))) return admitted;
+    const currentRecipient = (await readCurrentAccountResourceRecipientsInTx(tx, [actorAccountId])).get(actorAccountId);
+    return currentRecipient ? admitted.map(row => ({ ...row, currentRecipient })) : admitted;
 }
 
 export function artifactGrantFacts(row: Omit<StoredArtifactAudienceFacts, 'sharedFolderId'> & Pick<ArtifactAccessFacts, 'sourceReaderAccounts' | 'hostedDeploymentContent' | 'folderPath'>, admittingKindWrite = false): ResourceGrantAccessFacts {

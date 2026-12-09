@@ -1,3 +1,4 @@
+import { pqcWriterActivationEnabled } from '../../crypto/pqcWriterActivation.js';
 import { DiscussionErrorCodeV1Schema, type DiscussionErrorCodeV1 } from '../../discussions/errors.js';
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, ArtifactDocumentV1Schema,
   ArtifactSignedInLinkCreateRequestV1Schema, ArtifactSignedInLinkEnsureResponseV1Schema, ArtifactSignedInLinkJoinReadV1Schema, ArtifactSignedInLinkJoinCommitInputV1Schema,
@@ -10,7 +11,8 @@ import { sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnv
 import { sealSessionDataKeyBundleV0 } from '../../crypto/sessionDataKeyBundleWebCrypto.js';
 import type { ArtifactPublicLinkReviewActionIdV1 } from '../../artifacts/artifactActionIdsV1.js';
 import { computeContentPublicKeyFingerprint } from '../../machines/identity/contentPublicKeyFingerprint.js';
-import { prepareResourceRecipientKeyEnvelopesV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
+import { AccountRecipientKeyUnavailableError, prepareResourceRecipientKeyEnvelopesV1,
+  resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey, type AdmittedAccountSealRecipient } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { buildStoredContentPublicShareUrlV1, generateStoredContentPublicShareMaterialV1,
@@ -85,7 +87,7 @@ export type ArtifactSignedInLinkOpenedV1 = Readonly<{
 export function createArtifactSignedInLinkJoinActionV1(params: Readonly<{
   request: (request: ArtifactPublicLinkRequestV1) => Promise<unknown>;
   consumeSecret: (lookupId: string) => Promise<string | null>;
-  resolveRecipient: (signal?: AbortSignal) => Promise<Readonly<{ accountId: string; mode: 'plain' | 'e2ee'; contentPublicKey: Uint8Array | null }>>;
+  resolveRecipient: (signal?: AbortSignal) => Promise<Readonly<{ accountId: string; mode: 'plain' | 'e2ee'; contentPublicKey: Uint8Array | null; homeId?: string | null }>>;
   randomBytes: (length: number) => Uint8Array;
   openContent: (input: Readonly<{ read: ArtifactSignedInLinkJoinReadV1; dataKey: Uint8Array | null }>) => Promise<ArtifactSignedInLinkOpenedArtifactV1>;
   onOpened: (opened: ArtifactSignedInLinkOpenedV1) => void | Promise<void>;
@@ -116,14 +118,23 @@ export function createArtifactSignedInLinkJoinActionV1(params: Readonly<{
       if (recipient.mode === 'plain') {
         throw Object.assign(new Error('recipient_key_unavailable'), { code: 'recipient_key_unavailable', reason: 'plain_account' });
       }
-      if (read.recipientContentKey.status === 'unavailable') throw Object.assign(new Error('recipient_key_unavailable'), { code: 'recipient_key_unavailable', reason: read.recipientContentKey.reason });
-      if (!recipient.contentPublicKey || encodeBase64(recipient.contentPublicKey) !== read.recipientContentKey.contentPublicKey)
-        throw Object.assign(new Error('recipient_key_unavailable'), { code: 'recipient_key_unavailable' });
-      keyEnvelope = prepareResourceRecipientKeyEnvelopesV1({ purpose: 'artifact', dataKey, randomBytes: params.randomBytes, recipients: [{
-        recipientAccountId: read.recipientAccountId, contentKey: read.recipientContentKey,
-        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(decodeBase64(read.recipientContentKey.contentPublicKey)),
-        encryptedDataKey: null, recipientContentPublicKeyFingerprint: null,
-      }] })[0];
+      if (pqcWriterActivationEnabled) {
+        if (!recipient.homeId) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+        const current = await resolveVerifiedResourceRecipientV1({ ...read, homeId: recipient.homeId, accountId: recipient.accountId });
+        if (!current) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+        args.signal?.throwIfAborted();
+        keyEnvelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: current },
+          purpose: 'artifact', dataKey, randomBytes: params.randomBytes });
+      } else {
+        if (read.recipientContentKey.status === 'unavailable') throw Object.assign(new Error('recipient_key_unavailable'), { code: 'recipient_key_unavailable', reason: read.recipientContentKey.reason });
+        if (!recipient.contentPublicKey || encodeBase64(recipient.contentPublicKey) !== read.recipientContentKey.contentPublicKey)
+          throw Object.assign(new Error('recipient_key_unavailable'), { code: 'recipient_key_unavailable' });
+        keyEnvelope = prepareResourceRecipientKeyEnvelopesV1({ purpose: 'artifact', dataKey, randomBytes: params.randomBytes, recipients: [{
+          recipientAccountId: read.recipientAccountId, contentKey: read.recipientContentKey,
+          contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(decodeBase64(read.recipientContentKey.contentPublicKey)),
+          encryptedDataKey: null, recipientContentPublicKeyFingerprint: null,
+        }] })[0];
+      }
       if (!keyEnvelope) throw Object.assign(new Error('recipient_key_unavailable'), { code: 'recipient_key_unavailable' });
     }
     args.signal?.throwIfAborted();
@@ -165,6 +176,7 @@ export function createArtifactPublicLinkActionsV1(params: Readonly<{
   request: (request: ArtifactPublicLinkRequestV1) => Promise<unknown>;
   randomBytes: (length: number) => Uint8Array;
   resolveOwnerContentPublicKey?: (signal?: AbortSignal) => Promise<Uint8Array | null>;
+  resolveOwnerSealRecipient?: (signal?: AbortSignal) => Promise<AdmittedAccountSealRecipient>;
   /** An answering host may already hold this exact fragment in its current share view. */
   resolveReviewLinkMaterial?: (link: Readonly<{ artifactId: string; shareId: string }>, signal?: AbortSignal) =>
     Promise<Pick<ArtifactPublicLinkIssuedV1, 'lookupId' | 'secret'> | null>;
@@ -175,23 +187,33 @@ export function createArtifactPublicLinkActionsV1(params: Readonly<{
   /** Opens a guest's owner-only email box with the owner's content key; null when it cannot. */
   openOwnerBox?: (box: string, signal?: AbortSignal) => Promise<string | null>;
 }>) {
+  const hasReviewRecipient = pqcWriterActivationEnabled ? params.resolveOwnerSealRecipient !== undefined
+    : params.resolveOwnerContentPublicKey !== undefined;
   const prepareReviewKeys = async (secret: string, signal?: AbortSignal) => {
-    const recipientPublicKey = await params.resolveOwnerContentPublicKey?.(signal);
-    if (!recipientPublicKey) throw Object.assign(new Error('recipient_key_unavailable'), { code: 'recipient_key_unavailable' });
     const dataKey = params.randomBytes(32);
     try {
-      return {
-        sealedDiscussionKey: sealPublicShareDataKeyV1({ dataKey, secret, randomBytes: params.randomBytes }),
-        dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-          purpose: 'discussion',
-          suite: 'legacy',
-          dataKey,
-          recipientPublicKey,
-          randomBytes: params.randomBytes,
-        })),
-        expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey),
-        titleContent: { t: 'encrypted' as const, c: encodeBase64(await sealSessionDataKeyBundleV0({ v: 1, title: 'Link review' }, dataKey)) },
-      };
+      let owner: { encryptedDataKey: string; recipientContentPublicKeyFingerprint: string };
+      let sealedDiscussionKey: string;
+      if (pqcWriterActivationEnabled) {
+        const recipient = await params.resolveOwnerSealRecipient?.(signal);
+        if (!recipient) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+        signal?.throwIfAborted();
+        sealedDiscussionKey = sealPublicShareDataKeyV1({ dataKey, secret, randomBytes: params.randomBytes });
+        owner = await sealAccountRecipientDataKey({ recipient, purpose: 'discussion', dataKey, randomBytes: params.randomBytes });
+      } else {
+        const recipientPublicKey = await params.resolveOwnerContentPublicKey?.(signal);
+        if (!recipientPublicKey) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+        sealedDiscussionKey = sealPublicShareDataKeyV1({ dataKey, secret, randomBytes: params.randomBytes });
+        owner = {
+          encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey,
+            recipientPublicKey, randomBytes: params.randomBytes })),
+          recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey),
+        };
+      }
+      signal?.throwIfAborted();
+      return { sealedDiscussionKey, dataEncryptionKey: owner.encryptedDataKey,
+        expectedOwnerContentPublicKeyFingerprint: owner.recipientContentPublicKeyFingerprint,
+        titleContent: { t: 'encrypted' as const, c: encodeBase64(await sealSessionDataKeyBundleV0({ v: 1, title: 'Link review' }, dataKey)) } };
     } finally {
       dataKey.fill(0);
     }
@@ -225,7 +247,7 @@ export function createArtifactPublicLinkActionsV1(params: Readonly<{
       const body = ArtifactPublicShareUpdateRequestV1Schema.parse(settings);
       const request = { method: 'PATCH' as const, path: `/v1/public-shares/${encodeURIComponent(shareId)}`, body, signal: args.signal };
       const response = await params.request(request).catch(async (error: unknown) => {
-        if (!requiresReviewKey(error) || !params.resolveOwnerContentPublicKey || !params.resolveReviewLinkMaterial) throw error;
+        if (!requiresReviewKey(error) || !hasReviewRecipient || !params.resolveReviewLinkMaterial) throw error;
         args.signal?.throwIfAborted();
         const material = await params.resolveReviewLinkMaterial({ artifactId: settings.artifactId, shareId }, args.signal);
         if (!material) throw error;
@@ -296,7 +318,7 @@ export function createArtifactPublicLinkActionsV1(params: Readonly<{
     const encryptedDataKey = resource.dataKey === null ? undefined : sealPublicShareDataKeyV1({ dataKey: resource.dataKey, secret: material.secret, randomBytes: params.randomBytes });
     const { commentMode } = create;
     const mayPrepareReview = audience === 'anonymous' && resource.encryptionMode === 'e2ee' && commentMode !== 'off'
-      && params.resolveOwnerContentPublicKey !== undefined;
+      && hasReviewRecipient;
     const reviewKeys = mayPrepareReview && commentMode !== undefined ? await prepareReviewKeys(material.secret, args.signal) : undefined;
     args.signal?.throwIfAborted();
     const body = audience === 'signed_in' ? ArtifactSignedInLinkCreateRequestV1Schema.parse({ artifactId: create.artifactId,

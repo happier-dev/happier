@@ -25,7 +25,7 @@ import { LaunchProfileArtifactV1Schema } from '../launchProfiles/launchProfileAr
 import { ApprovalArtifactStateV1Schema } from '../approvals/approvalArtifactKindV1.js';
 import { StoredContentPublicShareReadResponseV1Schema } from '../sharing/storedContentPublicShareV1.js';
 import { SessionDataKeyRecipientContentKeyV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
-import { ResourceRecipientKeyEnvelopeInputV1Schema, ResourceTeamShareScopeV1Schema } from '../teams/resourceGrantAccessV1.js';
+import { ResourceCurrentAccountRecipientV1Schema, ResourceRecipientKeyEnvelopeInputV1Schema, ResourceTeamShareScopeV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, ArtifactTeamResourceKindV1Schema, DESIGN_WORK_ARTIFACT_KIND_V1 } from './artifactKindV1.js';
 export { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from './artifactRevisionV1.js';
 
@@ -58,9 +58,11 @@ export const ArtifactSignedInLinkCreateRequestV1Schema = lazyZodSchema(() => z.s
 export const ArtifactSignedInLinkEnsureResponseV1Schema = lazyZodSchema(() => z.extend(StoredContentPublicShareCreateResponseV1Schema, {
   created: z.boolean(),
 }));
-export const ArtifactSignedInLinkJoinReadV1Schema = lazyZodSchema(() => z.extend(StoredContentPublicShareReadResponseV1Schema, {
+export const ArtifactSignedInLinkJoinReadV1Schema = lazyZodSchema(() => z.safeExtend(StoredContentPublicShareReadResponseV1Schema, {
   artifactId: z.string().check(z.minLength(1)), authorAccountId: z.string().check(z.minLength(1)),
   recipientAccountId: z.string().check(z.minLength(1)), recipientContentKey: SessionDataKeyRecipientContentKeyV1Schema,
+  signedXWingRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema.shape.signedXWingRecipient),
+  recipientEd25519Pk: z.optional(ResourceCurrentAccountRecipientV1Schema.shape.recipientEd25519Pk),
 }).check(z.refine(value => value.subject.kind === 'artifact' && value.content.kind === 'artifact'
   && value.subject.id === value.artifactId && value.keyDerivation === 'fragment_v1', { message: 'Signed-in link subject mismatch' })));
 export type ArtifactSignedInLinkJoinReadV1 = z.infer<typeof ArtifactSignedInLinkJoinReadV1Schema>;

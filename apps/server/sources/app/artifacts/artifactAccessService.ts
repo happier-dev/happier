@@ -1,3 +1,7 @@
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from '@/app/encryption/accountContentKeyAdmission';
+import { readExplicitResourceRecipientAccountsInTx, readResourceRecipientEnvelopeRejectionV1 } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { projectResourceGrantRows } from '@/app/teams/resourceGrantAccess';
 import { isDeepStrictEqual } from "node:util";
 import type { Prisma } from "@prisma/client";
@@ -23,9 +27,9 @@ import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from "@/app/se
 import { resolveResourceGrantAccessFromFacts, resolveResourceGrantAudienceFromFacts, resolveResourceGrantTeamIdsFromFacts,
     resolveResourceGrantAccessInTx, resolveResourceGrantAccessBatchInTx, resolveResourceGrantAudienceInTx,
     type ResourceGrantAccess, projectResourceRecipientEnvelope as projectRecipientEnvelope,
-    projectResourceRecipientCensus, validateResourceRecipientEnvelopeCommit, applyResourceRecipientKeyEnvelopesInTx,
+    projectCurrentResourceRecipientEnvelope, projectResourceRecipientCensus, validateResourceRecipientEnvelopeCommit, applyResourceRecipientKeyEnvelopesInTx,
     mayManageResourceGrants, isResourceAccessLevelIncrease, validateResourceGrantPrincipalInTx, validateResourceGrantPrincipalsInTx,
-    resolveResourceGrantMissingAudienceInTx, readResourceGrantPrincipalAudienceInTx, readResourceGrantPrincipalsAudienceInTx, validateResourceRecipientKeyEnvelopes,
+    resolveResourceGrantMissingAudienceInTx, readResourceGrantPrincipalAudienceInTx, readResourceGrantPrincipalsAudienceInTx,
     type ResourceStoredRecipientEnvelope, type ResourceRecipientEnvelopeStorageAdapter } from '@/app/teams/resourceGrantAccess';
 import { acquireAccountChangePublicationLocksInTx, assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication, markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from "@/app/account/profile/accountDisplayProfile";
@@ -38,7 +42,7 @@ import { artifactKindHasIndexedChildrenV1, ArtifactCoarseKindV1Schema, decodeArt
 import { mergeResourceGrantArmPages, resourceGrantPageAccessArms, resourceGrantAccessSqlPredicate,
     resourceGrantSharedPageSqlPredicate } from '@/app/teams/resourceGrantAccess';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { artifactAccessFactsSelect, artifactGrantFacts, artifactGrantStorageAdapter, readArtifactHintAccessFactsInTx, withArtifactAccessFactsInTx, resolveArtifactInheritedAudienceAccessFromFacts,
+import { artifactEnvelopeUsesAccountRecipient, artifactAccessFactsSelect, artifactGrantFacts, artifactGrantStorageAdapter, readArtifactHintAccessFactsInTx, withArtifactAccessFactsInTx, resolveArtifactInheritedAudienceAccessFromFacts,
     matchesCoveredArtifactAudienceInTx, readArtifactAudienceForPublicationInTx, type ArtifactAccessFacts } from './artifactGrantStorageAdapter';
 import { readArtifactSourcePublicationReadersInTx, type ArtifactSourceReader } from './artifactSourceReaders';
 import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
@@ -510,8 +514,10 @@ async function recipientEnvelopesInTx(tx: Tx, artifactId: string, actorAccountId
         tx.artifactKeyEnvelope.findUnique({ where: { artifactId_recipientAccountId: { artifactId, recipientAccountId: actorAccountId } } }),
     ]);
     if (!account || !envelope) return { content: null, provenance: null };
-    return { content: projectRecipientEnvelope(account, envelope), provenance: envelope.encryptedProvenanceDataKey
-        ? projectRecipientEnvelope(account, { ...envelope, encryptedDataKey: envelope.encryptedProvenanceDataKey }) : null };
+    const current = artifactEnvelopeUsesAccountRecipient(envelope) ? (await readCurrentAccountResourceRecipientsInTx(tx, [actorAccountId])).get(actorAccountId) : undefined;
+    const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
+    return { content: projectRecipientEnvelope(account, envelope, readiness, current), provenance: envelope.encryptedProvenanceDataKey
+        ? projectRecipientEnvelope(account, { ...envelope, encryptedDataKey: envelope.encryptedProvenanceDataKey }, readiness, current) : null };
 }
 
 /** Header lists and exact reads share access, mode and the caller's envelope projection. */
@@ -563,8 +569,11 @@ export async function readArtifactForCallerInTx(tx: Tx, input: Readonly<{
         if (!row) return { ok: false, error: 'artifact_not_found' };
         if (row.headerVersion !== content.contentHeaderVersion) return { ok: false, error: 'artifact_content_unavailable', ownerAccountId: row.accountId };
         const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(row.account);
+        const currentRecipient = row.accountId !== input.actorAccountId && row.keyEnvelopes.some(artifactEnvelopeUsesAccountRecipient)
+            ? (await readCurrentAccountResourceRecipientsInTx(tx, [input.actorAccountId])).get(input.actorAccountId) : undefined;
         const header = projectArtifactHeaderForRecipient(row, input.actorAccountId, { ownerAccountId: row.accountId,
-            level: row.accountId === input.actorAccountId ? 'owner' : 'view', encryptionMode: mode.status === 'ready' ? mode.mode : null });
+            level: row.accountId === input.actorAccountId ? 'owner' : 'view', encryptionMode: mode.status === 'ready' ? mode.mode : null },
+        undefined, currentRecipient);
         if (!header.ok) return header;
         const body = await readPinnedArtifactBodyInTx(tx, row, content.contentBodyVersion);
         if (!body) return { ok: false, error: 'artifact_content_unavailable', ownerAccountId: row.accountId };
@@ -627,11 +636,16 @@ export async function readArtifactRecipientPublicationsInTx(tx: Tx, input: Reado
 /** Resolve post-write recipient admission from one header-only capture for the requested set. */
 export async function readArtifactHintPublicationsInTx(tx: Tx, artifactIds: readonly string[]) {
     const rows = await readArtifactBatchRowsInTx(tx, undefined, artifactIds, false, true);
-    return new Map(rows.map(row => {
+    const covered = rows.map(row => ({ row, accountIds: resolveResourceGrantAudienceFromFacts(artifactGrantFacts(row)) }));
+    const current = await readCurrentAccountResourceRecipientsInTx(tx, covered.flatMap(({ row, accountIds }) => {
+        const audience = new Set(accountIds);
+        return row.keyEnvelopes.filter(key => artifactEnvelopeUsesAccountRecipient(key) && audience.has(key.recipientAccountId))
+            .map(key => key.recipientAccountId);
+    }));
+    return new Map(covered.map(({ row, accountIds }) => {
         const publications = new Map<string, Pick<ArtifactListItemForCaller, 'provenance' | 'provenanceDataEncryptionKey'>>();
-        const accountIds = resolveResourceGrantAudienceFromFacts(artifactGrantFacts(row));
         for (const accountId of accountIds) {
-            const header = projectArtifactAdmittedHeader(row, accountId);
+            const header = projectArtifactAdmittedHeader({ ...row, currentRecipient: current.get(accountId) }, accountId);
             const read = header.ok ? projectArtifactRevisionMetadata(header.artifact, row) : header;
             if (read.ok) publications.set(accountId, { provenance: read.artifact.provenance,
                 provenanceDataEncryptionKey: read.artifact.provenanceDataEncryptionKey });
@@ -681,34 +695,35 @@ function artifactReadAdmissionSelect(actorAccountId?: string) {
 }
 
 function projectArtifactHeaderForRecipient(row: Prisma.ArtifactGetPayload<{ select: ReturnType<typeof artifactRecipientReadSelect> }>,
-    actorAccountId: string, access: ArtifactAccess, recipientReadiness?: AccountRecipientEnvelopeReadiness): ArtifactHeaderReadResult {
+    actorAccountId: string, access: ArtifactAccess, recipientReadiness?: AccountRecipientEnvelopeReadiness,
+    currentRecipient?: CurrentAccountResourceRecipient): ArtifactHeaderReadResult {
     const envelope = row.keyEnvelopes.find(envelope => envelope.recipientAccountId === actorAccountId);
     const readiness = envelope ? recipientReadiness ?? deriveAccountRecipientEnvelopeReadinessFromRow(envelope.recipient) : undefined;
     const key = access.level === "owner" || access.encryptionMode === "plain" ? new Uint8Array(row.dataEncryptionKey)
-        : envelope ? projectRecipientEnvelope(envelope.recipient, envelope, readiness) : null;
+        : envelope ? projectRecipientEnvelope(envelope.recipient, envelope, readiness, currentRecipient) : null;
     const privateKey = access.encryptionMode === "plain" ? null : access.level === "owner"
         ? row.provenanceDataEncryptionKey ? new Uint8Array(row.provenanceDataEncryptionKey) : null
-        : envelope?.encryptedProvenanceDataKey ? projectRecipientEnvelope(envelope.recipient, { ...envelope, encryptedDataKey: envelope.encryptedProvenanceDataKey }, readiness) : null;
+        : envelope?.encryptedProvenanceDataKey ? projectRecipientEnvelope(envelope.recipient, { ...envelope, encryptedDataKey: envelope.encryptedProvenanceDataKey }, readiness, currentRecipient) : null;
     const projected = projectArtifactHeader(row, access, key, privateKey);
     return projected.ok ? { ok: true, artifact: { ...projected.artifact, ownerDisplayName: resolveAccountDisplayLabelV1(row.account) } } : projected;
 }
 
 function projectArtifactAdmittedHeader(row: Prisma.ArtifactGetPayload<{ select: ReturnType<typeof artifactReadAdmissionSelect> }>
-    & Pick<ArtifactAccessFacts, 'sourceReaderAccounts' | 'hostedDeploymentContent'> & Readonly<{ projectSourceContentReference?: ProjectSourceContentReference }>, actorAccountId: string,
+    & Pick<ArtifactAccessFacts, 'sourceReaderAccounts' | 'hostedDeploymentContent'> & Readonly<{ projectSourceContentReference?: ProjectSourceContentReference; currentRecipient?: CurrentAccountResourceRecipient }>, actorAccountId: string,
     recipientReadiness?: AccountRecipientEnvelopeReadiness, admittedAccess?: ArtifactAccess): ArtifactHeaderReadResult {
     const access = admittedAccess ?? resolveArtifactAccessFromFacts(row, actorAccountId);
     if (!access) return { ok: false, error: 'artifact_not_found' };
     if (row.projectSourceContentReference && row.projectSourceContentReference.contentHeaderVersion !== row.headerVersion) {
         return { ok: false, error: 'artifact_content_unavailable', reason: PROJECT_SETUP_REVIEW_UNAVAILABLE_V1, ownerAccountId: row.accountId };
     }
-    const read = projectArtifactHeaderForRecipient(row, actorAccountId, access, recipientReadiness);
+    const read = projectArtifactHeaderForRecipient(row, actorAccountId, access, recipientReadiness, row.currentRecipient);
     return read.ok ? { ok: true, artifact: { ...read.artifact,
         sharedTeamIds: resolveResourceGrantTeamIdsFromFacts(artifactGrantFacts(row), actorAccountId) } } : read;
 }
 
 export type ArtifactPageReadRow = Prisma.ArtifactGetPayload<{ select: ReturnType<typeof artifactReadAdmissionSelect> }>
     & Pick<ArtifactAccessFacts, 'sourceReaderAccounts' | 'hostedDeploymentContent'>
-    & Readonly<{ body: Uint8Array; bodyVersion: number; provenance: Uint8Array | null }>;
+    & Readonly<{ body: Uint8Array; bodyVersion: number; provenance: Uint8Array | null; currentRecipient?: CurrentAccountResourceRecipient }>;
 
 /** Composed page captures consume the ordinary Artifact admission and content projection. */
 export function projectArtifactPageReadRow(row: ArtifactPageReadRow, actorAccountId: string,
@@ -1100,7 +1115,9 @@ async function readArtifactAudienceRowsInTx(tx: Tx, artifactIds: readonly string
 }
 
 /** Each shared recipient's readiness row, read once per capture rather than once per Artifact. */
-async function readArtifactCensusAccountsInTx(tx: Tx, accountIds: readonly string[]) {
+async function readArtifactCensusAccountsInTx(tx: Tx, accountIds: readonly string[]): Promise<Array<Readonly<{
+    account: RecipientReadinessRow; currentRecipient?: CurrentAccountResourceRecipient;
+}>>> {
     const readAccounts = (ids: readonly string[]) => tx.account.findMany({ where: { id: { in: [...ids] } },
         select: RECIPIENT_READINESS_SELECT, orderBy: { id: 'asc' } });
     const accounts: Awaited<ReturnType<typeof readAccounts>> = [];
@@ -1108,7 +1125,9 @@ async function readArtifactCensusAccountsInTx(tx: Tx, accountIds: readonly strin
     for (const ids of portableQueryChunks({ values: [...new Set(accountIds)].sort(), bindingsPerValue: 1, fixedBindings: 2 })) {
         accounts.push(...await readAccounts(ids));
     }
-    return accounts;
+    if (!pqcWriterActivationEnabled) return accounts.map(account => ({ account }));
+    const current = await readCurrentAccountResourceRecipientsInTx(tx, accounts.map(account => account.id));
+    return accounts.map(account => ({ account, currentRecipient: current.get(account.id) }));
 }
 
 async function readArtifactBatchRowsInTx(tx: Tx, actorAccountId: string | undefined, artifactIds: readonly string[],
@@ -1178,13 +1197,13 @@ async function captureArtifactBatchInTx(tx: Tx, input: Readonly<{
 }
 
 type ArtifactBatchCapture = Awaited<ReturnType<typeof captureArtifactBatchInTx>>;
-type ArtifactCensusAccount = Readonly<{ account: RecipientReadinessRow; readiness: AccountRecipientEnvelopeReadiness }>;
+type ArtifactCensusAccount = Readonly<{ account: RecipientReadinessRow; readiness: AccountRecipientEnvelopeReadiness; currentRecipient?: CurrentAccountResourceRecipient }>;
 
 type OrderedArtifactCensusAccount = ArtifactCensusAccount & Readonly<{ captureIndex: number }>;
 
 function projectArtifactBatchAccounts(captured: ArtifactBatchCapture): Map<string, OrderedArtifactCensusAccount> {
     // Shared recipients are verified once for this snapshot, not once per document.
-    return new Map(captured.accounts.map((account, captureIndex) => [account.id, { account, captureIndex,
+    return new Map(captured.accounts.map(({ account, currentRecipient }, captureIndex) => [account.id, { account, currentRecipient, captureIndex,
         readiness: deriveAccountRecipientEnvelopeReadinessFromRow(account) }]));
 }
 
@@ -1209,7 +1228,7 @@ function materializeArtifactBatch(captured: ArtifactBatchCapture, input: Readonl
         if (!row) return { artifactId, read: { ok: false, error: 'artifact_not_found' }, census: null };
         const access = captured.accessByArtifact.get(artifactId);
         if (!access) return { artifactId, read: { ok: false, error: 'artifact_not_found' }, census: null };
-        const header = projectArtifactHeaderForRecipient(row, input.actorAccountId, access, accounts.get(input.actorAccountId)?.readiness);
+        const header = projectArtifactHeaderForRecipient(row, input.actorAccountId, access, accounts.get(input.actorAccountId)?.readiness, row.currentRecipient);
         if (!header.ok) return { artifactId, read: header, census: null };
         const artifact = { ...header.artifact, sharedTeamIds: resolveResourceGrantTeamIdsFromFacts(artifactGrantFacts(row), input.actorAccountId) };
         const content = input.projection === 'headers' ? projectArtifactRevisionMetadata(artifact, row)
@@ -1268,7 +1287,7 @@ async function readOwedArtifactRecipientCensusPageInTx(tx: Tx, actorAccountId: s
     const audiences = new Map(rows.map(row => [row.id, resolveArtifactAudienceFromFacts(row)]));
     // Shared recipients are verified once for this page, not once per Artifact.
     const accounts = new Map((await readArtifactCensusAccountsInTx(tx, [...audiences.values()].flat()))
-        .map(account => [account.id, { account, readiness: deriveAccountRecipientEnvelopeReadinessFromRow(account) }]));
+        .map(({ account, currentRecipient }) => [account.id, { account, currentRecipient, readiness: deriveAccountRecipientEnvelopeReadinessFromRow(account) }]));
     const items: ArtifactAccessRecipientCensusResponseV1[] = [];
     for (const row of rows) {
         const access = resolveArtifactAccessFromFacts(row, actorAccountId);
@@ -1495,6 +1514,20 @@ export async function joinArtifactSignedInLinkAccessInTx(tx: Tx, input: Readonly
     }
     if (input.encryptionMode === 'plain') {
         if (input.keyEnvelope) return { ok: false, error: 'data_key_not_required' } as const;
+    } else if (pqcWriterActivationEnabled) {
+        const [recipient] = await readExplicitResourceRecipientAccountsInTx(tx, [input.actorAccountId]);
+        if (!recipient) return { ok: false, error: 'artifact_access_forbidden' } as const;
+        if (recipient.encryptionMode !== 'e2ee' || !recipient.currentRecipient) {
+            return { ok: false, error: 'recipient_key_unavailable',
+                reason: recipient.encryptionMode === 'plain' ? 'plain_account' : 'encryption_setup_required' } as const;
+        }
+        if (!input.keyEnvelope || input.keyEnvelope.encryptedProvenanceDataKey) {
+            return { ok: false, error: 'invalid_recipient_envelope' } as const;
+        }
+        const invalid = readResourceRecipientEnvelopeRejectionV1({ recipientsById: new Map([[recipient.id, recipient]]),
+            envelopes: [{ accountId: recipient.id, encryptedDataKey: privacyKit.decodeBase64(input.keyEnvelope.encryptedDataKey),
+                recipientContentPublicKeyFingerprint: input.keyEnvelope.recipientContentPublicKeyFingerprint }] });
+        if (invalid) return { ok: false, error: invalid === 'fingerprint_mismatch' ? 'recipient_key_changed' : 'invalid_recipient_envelope' } as const;
     } else {
         const recipient = await tx.account.findUnique({
             where: { id: input.actorAccountId, ...classicalRecipientEnvelopeWriteFilter() },
@@ -1506,7 +1539,7 @@ export async function joinArtifactSignedInLinkAccessInTx(tx: Tx, input: Readonly
         }
         const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(recipient);
         if (readiness.status === 'unavailable') return { ok: false, error: 'recipient_key_unavailable', reason: readiness.reason } as const;
-        if (!input.keyEnvelope || !validateResourceRecipientKeyEnvelopes([input.keyEnvelope])) {
+        if (!input.keyEnvelope || !isLegacyEncryptedDataKeyEnvelopeV1(privacyKit.decodeBase64(input.keyEnvelope.encryptedDataKey))) {
             return { ok: false, error: 'invalid_recipient_envelope' } as const;
         }
         if (input.keyEnvelope.recipientContentPublicKeyFingerprint !== readiness.binding.contentPublicKeyFingerprint) {
@@ -1517,12 +1550,14 @@ export async function joinArtifactSignedInLinkAccessInTx(tx: Tx, input: Readonly
         principal: { kind: 'account', accountId: input.actorAccountId }, accessLevel: 'view' });
     if (!mutation.previous) await mutation.upsert();
     const becameReadable = input.keyEnvelope
-        ? await writeArtifactRecipientEnvelopeInTx(tx, input.artifactId, input.keyEnvelope) : false;
+        ? await writeArtifactRecipientEnvelopeInTx(tx, input.artifactId, input.keyEnvelope, { preserveReadable: true }) : false;
+    const value = { artifactId: input.artifactId, ownerAccountId: input.authorAccountId, access: current?.level ?? 'view' } as const;
+    if (mutation.previous && !becameReadable) return { ok: true, value } as const;
     const admittedAccountIds = [input.authorAccountId, input.actorAccountId];
     const recipients = await markAccountsChanged(tx, { accountIds: admittedAccountIds, kind: 'artifact', entityId: input.artifactId });
     await publishWorkflowActionIndexChangedInTx(tx, { workflowId: input.artifactId, recipients, admittedAccountIds,
         previousAccountIds: current && !becameReadable ? admittedAccountIds : [input.authorAccountId] });
-    return { ok: true, value: { artifactId: input.artifactId, ownerAccountId: input.authorAccountId, access: current?.level ?? 'view' } } as const;
+    return { ok: true, value } as const;
 }
 
 async function readArtifactGrantMutationInTx(tx: Tx, input: ArtifactAccessGrantSetStorageInputV1 & { actorAccountId: string; requiredByTeamPolicy?: boolean }) {
@@ -1619,7 +1654,7 @@ export async function readArtifactRecipientCensusInTx(tx: Tx, input: Readonly<{ 
     const plain = access.encryptionMode === "plain";
     const callerEnvelopes = !plain && access.level !== 'owner' ? await recipientEnvelopesInTx(tx, input.artifactId, input.actorAccountId) : null;
     return projectArtifactRecipientCensus(input.artifactId, access, row,
-        accounts.map(account => ({ account, readiness: deriveAccountRecipientEnvelopeReadinessFromRow(account) })), envelopes, callerEnvelopes);
+        accounts.map(({ account, currentRecipient }) => ({ account, currentRecipient, readiness: deriveAccountRecipientEnvelopeReadinessFromRow(account) })), envelopes, callerEnvelopes);
 }
 
 function projectArtifactRecipientCensus(artifactId: string, access: ArtifactAccess,
@@ -1630,6 +1665,7 @@ function projectArtifactRecipientCensus(artifactId: string, access: ArtifactAcce
     if (!access.encryptionMode || !artifactStoredProvenanceMatchesAccountMode({ mode: access.encryptionMode, artifactId, bodyVersion: 0,
         provenance: null, provenanceDataEncryptionKey: row.provenanceDataEncryptionKey })) return { ok: false, error: 'artifact_content_unavailable' };
     const byAccount = new Map(envelopes.map(envelope => [envelope.recipientAccountId, envelope]));
+    const accountById = new Map(accounts.map(account => [account.account.id, account]));
     const plain = access.encryptionMode === 'plain';
     const contentCensus = projectResourceRecipientCensus({ access, ownerDataEncryptionKey: row.dataEncryptionKey,
         callerDataEncryptionKey: callerEnvelopes?.content ?? null, accounts, envelopes });
@@ -1643,11 +1679,13 @@ function projectArtifactRecipientCensus(artifactId: string, access: ArtifactAcce
             const envelope = byAccount.get(content.recipientAccountId);
             const ownerEnvelope = content.encryptedDataKey !== null && content.recipientAccountId === access.ownerAccountId
                 && parseEncryptedDataKeyEnvelopeV1(row.dataEncryptionKey) !== null;
-            const current = content.encryptedDataKey !== null && !ownerEnvelope;
+            const account = accountById.get(content.recipientAccountId);
+            const current = content.encryptedDataKey !== null && !ownerEnvelope && account && envelope?.encryptedProvenanceDataKey
+                ? projectCurrentResourceRecipientEnvelope(account.account, { ...envelope, encryptedDataKey: envelope.encryptedProvenanceDataKey },
+                    account.readiness, account.currentRecipient) : null;
             return { ...content,
                 encryptedProvenanceDataKey: ownerEnvelope && row.provenanceDataEncryptionKey ? privacyKit.encodeBase64(new Uint8Array(row.provenanceDataEncryptionKey))
-                    : current && envelope?.encryptedProvenanceDataKey && parseEncryptedDataKeyEnvelopeV1(envelope.encryptedProvenanceDataKey)
-                        ? privacyKit.encodeBase64(new Uint8Array(envelope.encryptedProvenanceDataKey)) : null,
+                    : current ? privacyKit.encodeBase64(current) : null,
             };
         }) } };
 }
@@ -1706,7 +1744,8 @@ export async function commitArtifactRecipientKeyEnvelopesInTx(tx: Tx, input: Art
     if (envelopeCommitError === 'invalid_recipient_envelope') return { ok: false, error: 'artifact_invalid_recipient_envelope' };
     for (const envelope of input.recipientKeyEnvelopes) {
         if (envelope.encryptedProvenanceDataKey !== undefined && (!row.provenanceDataEncryptionKey
-            || !isLegacyEncryptedDataKeyEnvelopeV1(privacyKit.decodeBase64(envelope.encryptedProvenanceDataKey)))) {
+            || readEncryptedDataKeyEnvelopeV1Base64Tag(envelope.encryptedProvenanceDataKey) !== (pqcWriterActivationEnabled
+                ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG))) {
             return { ok: false, error: 'artifact_invalid_recipient_envelope' };
         }
     }
@@ -1736,11 +1775,14 @@ export async function applyArtifactRecipientKeyEnvelopesInTx(tx: Tx, input: Read
 }
 
 async function writeArtifactRecipientEnvelopeInTx(tx: Tx, artifactId: string,
-    envelope: ArtifactRecipientKeyEnvelopeInputV1): Promise<boolean> {
+    envelope: ArtifactRecipientKeyEnvelopeInputV1, options?: { preserveReadable: true }): Promise<boolean> {
     const bytes = privacyKit.decodeBase64(envelope.encryptedDataKey);
     const previous = await tx.artifactKeyEnvelope.findUnique({ where: { artifactId_recipientAccountId: {
         artifactId, recipientAccountId: envelope.recipientAccountId } },
         select: { recipientContentPublicKeyFingerprint: true, encryptedDataKey: true } });
+    const alreadyReadable = previous?.recipientContentPublicKeyFingerprint === envelope.recipientContentPublicKeyFingerprint
+        && parseEncryptedDataKeyEnvelopeV1(previous.encryptedDataKey) !== null;
+    if (options?.preserveReadable && alreadyReadable) return false;
     const data = { encryptedDataKey: bytes, recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint,
         ...(envelope.encryptedProvenanceDataKey === undefined
             ? previous && previous.recipientContentPublicKeyFingerprint !== envelope.recipientContentPublicKeyFingerprint
@@ -1749,8 +1791,7 @@ async function writeArtifactRecipientEnvelopeInTx(tx: Tx, artifactId: string,
     await tx.artifactKeyEnvelope.upsert({ where: { artifactId_recipientAccountId: {
         artifactId, recipientAccountId: envelope.recipientAccountId } },
         create: { artifactId, recipientAccountId: envelope.recipientAccountId, ...data }, update: data });
-    return !previous || previous.recipientContentPublicKeyFingerprint !== envelope.recipientContentPublicKeyFingerprint
-    || parseEncryptedDataKeyEnvelopeV1(previous.encryptedDataKey) === null;
+    return !alreadyReadable;
 }
 
 /** Only Artifact persistence/provenance semantics remain in this adapter. */
