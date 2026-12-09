@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
-import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import type { ManagedMachineFullV1, ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 
 import { createDeferred, createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -111,13 +111,13 @@ function source(sessions: readonly Session[]): ActivityAttentionSource {
     } as ActivityAttentionSource;
 }
 
-const pending: ManagedMachineV1 = {
+const pending: ManagedMachineFullV1 = {
     id: 'pending', homeId: 'home', custodianAccountId: 'owner',
     launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'build-box', choices: {} },
     controller: { machineId: 'controller', installationId: 'installation' }, allocation: 'bound', creationState: 'active',
     resource: { contributionRef: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, value: { nativeId: 'resource' } },
     desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
-} as ManagedMachineV1;
+};
 
 const pool: MachinePoolViewV1 = {
     pool: { id: '00000000-0000-4000-8000-000000000001', name: 'Builders', description: null, revision: 1, createdAt: 1, updatedAt: 1,
@@ -427,19 +427,22 @@ describe('SidebarMachinesPopoverContent', () => {
             await layout();
             const row = (id: string) => screen.root.findAll(node => node.props?.testID === `sidebar-machines-row.${HOME}.${id}`)[0]!;
             const anchor = () => row('meter-online').findByType(MachineResourceLiveDemand);
-            const markNode = anchor().props.viewportRef.current;
+            const markNode = anchor().props.viewportRef?.current;
+            if (typeof markNode !== 'object' || markNode === null) throw new Error('Online roster mark did not attach');
             const measure = marks.get(markNode)!;
             expect(measure).toBeDefined();
             expect(shellProbes).toBeGreaterThan(0);
             expect(measure).not.toHaveBeenCalled();
             await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: ['cpu'] }));
-            expect(anchor().props.viewportRef.current).toBe(markNode);
+            expect(anchor().props.viewportRef?.current).toBe(markNode);
             expect(measure).toHaveBeenCalled();
 
             await screen.pressByTestIdAsync('sidebar-machines-search');
             await checkCollectionFilterValue(screen.root, 'sidebar-machines-filter-open', 'status', 'offline');
             const offline = row('meter-offline').findByType(MachineResourceLiveDemand);
-            const offlineProbe = marks.get(offline.props.viewportRef.current)!;
+            const offlineMark = offline.props.viewportRef?.current;
+            if (typeof offlineMark !== 'object' || offlineMark === null) throw new Error('Offline roster mark did not attach');
+            const offlineProbe = marks.get(offlineMark)!;
             expect(offlineProbe).toBeDefined();
             const before = shellProbes;
             await layout();
@@ -473,7 +476,7 @@ describe('SidebarMachinesPopoverContent', () => {
             await checkCollectionFilterValue(screen.root, 'sidebar-machines-filter-open', 'status', 'offline');
             expect(screen.findByTestId(`sidebar-machines-row.${HOME}.away`)).toBeTruthy();
             visits = 0;
-            await act(async () => publish([{ ...sessions[0]!, seq: 3, thinking: false }]));
+            await act(async () => { publish([{ ...sessions[0]!, seq: 3, thinking: false }]); });
             const offlineVisits = visits;
             await removeCollectionFilterCondition(screen.root, 'sidebar-machines-filter-open', 'status');
             await act(async () => typing(screen, 'sidebar-machines-search-header')('mine'));
@@ -758,11 +761,13 @@ describe('SidebarMachinesPopoverContent', () => {
             expect(row()).toBeTruthy();
             expect.soft(lifecycle).toEqual(['release']);
             const session = workingOn('endpoint-work', online.id);
-            await act(async () => storage.getState().applyServerScopedSessionListRows(HOME, [buildSessionListRenderableFromSession(session)],
-                { source: 'ordinary', mode: 'append' }));
+            await act(async () => {
+                storage.getState().applyServerScopedSessionListRows(HOME, [buildSessionListRenderableFromSession(session)],
+                    { source: 'ordinary', mode: 'append' });
+            });
             const focus = new Event('focusin');
             Object.defineProperty(focus, 'target', { value: endpoint });
-            await act(async () => root.dispatchEvent(focus));
+            await act(async () => { root.dispatchEvent(focus); });
             expect.soft(lifecycle).toEqual(['release', 'acquire']);
             expect(row()?.props.accessibilityLabel).toContain('machineDetailPage.work.working:1');
             await screen.pressByTestIdAsync(`sidebar-machines-row.${HOME}.endpoint`);

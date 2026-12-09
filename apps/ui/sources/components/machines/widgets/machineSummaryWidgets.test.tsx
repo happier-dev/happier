@@ -1858,7 +1858,7 @@ describe('Machines widget presentation', () => {
       await act(async () => publishWork());
       const focus = new Event('focusin');
       Object.defineProperty(focus, 'target', { value: endpoint });
-      await act(async () => root.dispatchEvent(focus));
+      await act(async () => { root.dispatchEvent(focus); });
       expect.soft(lifecycle).toEqual(['acquire', 'release', 'acquire']);
       expect(screen.getTextContent()).toContain('machineDetailPage.work.working');
       await screen.pressByTestIdAsync(`endpoint.machine.${title}`);

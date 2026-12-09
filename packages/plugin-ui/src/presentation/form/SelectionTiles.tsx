@@ -639,7 +639,6 @@ function PageWindowedTiles<T extends string, I extends string>(props: Readonly<{
   semantics: ReturnType<typeof choiceGroupSemantics>;
 }>): ReactElement {
   const { options, columns, columnWidth, estimate, gap } = props;
-  const { root, measure, nearRange } = usePageWindow(props.tracker);
   const [measured, setMeasured] = useState<Readonly<{ columnWidth: number; heights: ReadonlyMap<string, number> }>>(
     () => ({ columnWidth, heights: NO_TILE_HEIGHTS }),
   );
@@ -668,7 +667,8 @@ function PageWindowedTiles<T extends string, I extends string>(props: Readonly<{
   const pinnedLine = props.pinnedIndex < 0 ? -1 : Math.floor(props.pinnedIndex / Math.max(1, columns));
   const content: ReactNode[] = [];
   // The near lines from the ordered line offsets, plus the pinned one; each run of far lines between stands as one spacer.
-  const [firstNear, lastNear] = nearRange(lines.length, at => lines[at]!.offset, at => lines[at]!.height);
+  const { root, measure, range: [firstNear, lastNear] } =
+    usePageWindow(props.tracker, lines.length, at => lines[at]!.offset, at => lines[at]!.height);
   const spacer = (from: number, end: number) => {
     const first = lines[from]!;
     const last = lines[end - 1]!;

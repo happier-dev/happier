@@ -12,7 +12,7 @@ import { useOptionalHappierTabPanelActivityInternal } from '../navigation/Tabs.j
 import type { HappierLayoutChangeEvent } from '../portableTypes.js';
 import { useOrderedCollectionTab } from './orderedCollectionTab.js';
 import { CatalogDirectory } from './CatalogDirectory.js';
-import { placementHeightAt, placementOffsetAt, useCellPlacement } from './pageCellPlacement.js';
+import { placementHeightAt, placementOffsetAt, useCellPlacement, type CellPlacement } from './pageCellPlacement.js';
 
 /**
  * `directory` is a catalog directory's row-major columns: rows window by line (a line is one cell of up to `columns` rows),
@@ -121,19 +121,34 @@ function readPageRange(
   ];
 }
 
-/** The measured span and near parts of a block in its owning physical page. */
-export function usePageWindow(tracker: PluginUiScrollActivityTracker, presented = true, readPinnedHeaderHeight?: () => number) {
-  const measured = usePageWindowSpan(tracker, presented, readPinnedHeaderHeight);
-  const lastWindow = useRef<ReturnType<PluginUiScrollActivityTracker['getWindow']>>(null);
-  const readLastWindow = useCallback(() => lastWindow.current, []);
-  const readWindow = presented ? tracker.getWindow : readLastWindow;
-  const window = useSyncExternalStore(presented ? tracker.subscribe : subscribeWhileHidden, readWindow, readWindow);
-  useLayoutEffect(() => { if (presented) lastWindow.current = window; }, [presented, window]);
-  const top = measured.span?.top ?? 0;
-  const near = (offset: number, height: number) => window === null || (top + offset + height >= window.top && top + offset <= window.bottom);
-  const nearRange = (count: number, offsetAt: (index: number) => number, heightAt: (index: number) => number) =>
-    readPageRange(window, top, count, offsetAt, heightAt);
-  return { ...measured, window, near, nearRange };
+type PageViewport = ReturnType<PluginUiScrollActivityTracker['getWindow']>;
+
+/** Publish when physical line membership changes, even when the tracker reports exact pixel offsets. */
+function usePageRanges<Ranges extends readonly number[]>(
+  tracker: PluginUiScrollActivityTracker, presented: boolean, readRanges: (viewport: PageViewport) => Ranges,
+): Ranges {
+  const lastViewport = useRef<PageViewport>(null);
+  const held = useRef<Ranges | undefined>(undefined);
+  const getSnapshot = () => {
+    if (presented) lastViewport.current = tracker.getWindow();
+    const next = readRanges(lastViewport.current);
+    const previous = held.current;
+    if (previous !== undefined && next.every((part, index) => part === previous[index])) return previous;
+    held.current = next;
+    return next;
+  };
+  return useSyncExternalStore(presented ? tracker.subscribe : subscribeWhileHidden, getSnapshot, getSnapshot);
+}
+
+/** The measured span and near lines of a block in its owning physical page. */
+export function usePageWindow(
+  tracker: PluginUiScrollActivityTracker, count: number,
+  offsetAt: (index: number) => number, heightAt: (index: number) => number,
+) {
+  const measured = usePageWindowSpan(tracker, true);
+  const range = usePageRanges(tracker, true, viewport =>
+    readPageRange(viewport, measured.span?.top ?? 0, count, offsetAt, heightAt));
+  return { ...measured, range };
 }
 
 type PageRowAnchor = Readonly<{ key: string; inset: number }>;
@@ -433,27 +448,14 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
     pendingMeasurements.current.set(at, height);
     setMeasurementRevision(revision => revision + 1);
   }, [cells, geometry, measurementGeometry, measurements, placement, presented]);
-  // Publish a new snapshot when membership changes, even when the tracker reports exact pixel offsets.
-  const lastViewport = useRef<ReturnType<PluginUiScrollActivityTracker['getWindow']>>(null);
-  const heldRanges = useRef<readonly [number, number, number, number]>([0, -1, 0, -1]);
-  const readRanges = useCallback(() => {
-    if (presented) lastViewport.current = tracker.getWindow();
-    const viewport = lastViewport.current;
+  const [first, last, firstTrailing, lastTrailing] = usePageRanges(tracker, presented, viewport => {
     const heightAt = (at: number) => placementHeightAt(placement, at);
     const [first, last] = readPageRange(viewport, top ?? 0, sideBySide ? split : cells.length, orderedOffsetAt, heightAt);
     const [trailingFirst, trailingLast] = sideBySide
       ? readPageRange(viewport, top ?? 0, cells.length - split, at => orderedOffsetAt(split + at), at => heightAt(split + at))
       : [0, -1];
-    const firstTrailing = split + trailingFirst;
-    const lastTrailing = split + trailingLast;
-    const ranges = heldRanges.current;
-    if (first !== ranges[0] || last !== ranges[1] || firstTrailing !== ranges[2] || lastTrailing !== ranges[3]) {
-      heldRanges.current = [first, last, firstTrailing, lastTrailing];
-    }
-    return heldRanges.current;
-  }, [cells.length, orderedOffsetAt, placement, presented, sideBySide, split, top, tracker]);
-  const [first, last, firstTrailing, lastTrailing] =
-    useSyncExternalStore(presented ? tracker.subscribe : subscribeWhileHidden, readRanges, readRanges);
+    return [first, last, split + trailingFirst, split + trailingLast] as const;
+  });
   const outsideWindow = useCallback((at: number) =>
     (at < first || at > last) && (at < firstTrailing || at > lastTrailing),
   [first, last, firstTrailing, lastTrailing]);

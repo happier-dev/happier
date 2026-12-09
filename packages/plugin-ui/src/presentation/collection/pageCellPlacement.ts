@@ -1,6 +1,6 @@
 import { useMemo, useRef } from 'react';
 
-type PlacementCell = Readonly<{ key: string; declaredHeight: number }>;
+type PlacementCell = Readonly<{ key: string; declaredHeight: number; acceptsMeasurement?: boolean }>;
 
 /** Persistent 64-cell block prefix sums: O(1) reads and copy-on-write O(B + N/B) measurement updates. */
 const PLACEMENT_BLOCK_SHIFT = 6;
@@ -14,7 +14,7 @@ type PlacementBlock = Readonly<{
 }>;
 
 /** Where the cells sit, by cell index beside the stable cells: a measured height re-places them without copying every cell. */
-type CellPlacement = Readonly<{
+export type CellPlacement = Readonly<{
   length: number;
   blocks: readonly PlacementBlock[];
   blockOffsets: Float64Array;
@@ -47,7 +47,9 @@ function buildCellPlacement(
     let blockTotal = 0;
     for (let offsetInBlock = 0; offsetInBlock < size; offsetInBlock += 1) {
       const cell = cells[start + offsetInBlock]!;
-      const height = measuredHeights.size === 0 ? cell.declaredHeight : (measuredHeights.get(cell.key) ?? cell.declaredHeight);
+      const height = cell.acceptsMeasurement === false || measuredHeights.size === 0
+        ? cell.declaredHeight
+        : measuredHeights.get(cell.key) ?? cell.declaredHeight;
       localOffsets[offsetInBlock] = blockTotal;
       heights[offsetInBlock] = height;
       blockTotal += height;

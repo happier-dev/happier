@@ -6560,6 +6560,43 @@ describe('grid', () => {
     id: `art-${index}`, title: `Artifact ${index + 1}`, group: 'rest', repo: 'notes', reason: '', age: '1d',
   }));
 
+  it('prepares no Grid cards on a page scroll that holds the drawn lines', async () => {
+    const tracker = pageTracker(600);
+    const prepareCard = vi.fn(() => true);
+    const view = mount({ presentation: 'grid', grouped: false, scroll: 'page', items: library(200),
+      selection: { isItemActivatable: prepareCard }, scrollTracker: tracker });
+    const drawn = () => [...view.container.querySelectorAll<HTMLElement>('[data-testid$=":card"]')]
+      .map(card => card.dataset.testid);
+    try {
+      view.measure(844);
+      await act(async () => {});
+      const advance = Number.parseFloat(view.query('row:art-0:card')!.style.minHeight) + HAPPIER_PAGE_METRICS.cardGapPx;
+      const followingLine = advance - (600 % advance);
+      const offset = followingLine <= 44 ? followingLine + 1 : 0;
+      await act(async () => tracker.scrollToOffset(offset));
+      const before = drawn();
+      expect(before).toContain('row:art-0:card');
+      expect(before).not.toContain('row:art-199:card');
+      prepareCard.mockClear();
+      await act(async () => tracker.scrollToOffset(offset + 44));
+      expect(drawn()).toEqual(before);
+      expect.soft(prepareCard).not.toHaveBeenCalled();
+
+      prepareCard.mockClear();
+      await act(async () => tracker.scrollToOffset(2_000));
+      expect(drawn()).not.toEqual(before);
+      expect(prepareCard).toHaveBeenCalled();
+      const tabStop = view.query('row:art-0')!;
+      expect(tabStop.tabIndex).toBe(0);
+      await act(async () => {
+        tabStop.focus();
+        tabStop.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+      });
+      expect(drawn()).toContain('row:art-199:card');
+      expect(document.activeElement).toBe(view.query('row:art-199'));
+    } finally { view.unmount(); }
+  });
+
   it('mounts only the cards near the page window, however large the library (page scroll)', async () => {
     const mountedCards = async (count: number) => {
       const tracker = pageTracker();
@@ -6672,6 +6709,55 @@ describe('grid', () => {
       view.unmount();
     }
   }, 30_000);
+
+  it('keeps fixed Grid lines at their declared height after an equal-card-width reflow', async () => {
+    const tracker = pageTracker(600);
+    const scroll = vi.spyOn(tracker, 'scrollToOffset');
+    const view = mount({ presentation: 'grid', grouped: false, scroll: 'page', items: library(200),
+      anatomy: { ...anatomy, description: (entry: Entry) => entry.title }, scrollTracker: tracker });
+    const card = (index: number) => view.query(`row:art-${index}:card`)!;
+    const shelf = () => view.query('collection:grid-row')!;
+    const spacers = () => [...shelf().children]
+      .filter(node => node.getAttribute('aria-hidden') === 'true')
+      .map(node => Number.parseFloat((node as HTMLElement).style.height));
+    try {
+      view.measure(844);
+      await act(async () => {});
+      const width = Number.parseFloat(card(0).style.width);
+      const fixedHeight = Number.parseFloat(card(0).style.minHeight);
+      const advance = fixedHeight + HAPPIER_PAGE_METRICS.cardGapPx;
+      expect(card(1).style.width).toBe(card(0).style.width);
+      await act(async () => tracker.scrollToOffset(20 * advance));
+      const fixedSpacers = spacers();
+      expect(fixedSpacers).toHaveLength(2);
+
+      await act(async () => tracker.scrollToOffset(0));
+      view.measure(432);
+      await act(async () => {});
+      expect(Number.parseFloat(card(0).style.width)).toBe(width);
+      for (const index of [2, 4, 6]) {
+        await act(async () => tracker.scrollToOffset(index * fixedHeight));
+        const measured = card(index) as HTMLElement & { __reactLayoutHandler: (event: HappierLayoutChangeEvent) => void };
+        act(() => measured.__reactLayoutHandler({
+          nativeEvent: { layout: { x: 0, y: 0, width, height: fixedHeight - 20 } },
+        }));
+      }
+
+      view.measure(844);
+      await act(async () => tracker.scrollToOffset(20 * advance));
+      expect(card(2)).toBeNull();
+      expect.soft(spacers()).toEqual(fixedSpacers);
+      const firstAction = view.query('row:art-0')!;
+      await act(async () => {
+        firstAction.focus();
+        firstAction.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+      });
+      expect(scroll).toHaveBeenLastCalledWith(99 * advance);
+      expect(document.activeElement).toBe(view.query('row:art-199'));
+    } finally {
+      view.unmount();
+    }
+  });
 
   it('keeps a windowed card in its place, never reparented, when the columns re-flow', async () => {
     const view = mount({ presentation: 'grid', grouped: false, detail: 'none', scroll: 'page', items: library(200), scrollTracker: pageTracker() });

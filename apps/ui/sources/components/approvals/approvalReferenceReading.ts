@@ -5,7 +5,7 @@ import { readSessionOrganizationTagLabel } from '@/sync/domains/session/organiza
 import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactTitleProjections';
 import { core } from 'zod/mini';
 import { t } from '@/text';
-import { readMachineDisplayNamesById, storage, useArtifact, useMachineDisplayNamesById, useProjectAccountRows, useServerScopedMachine } from '@/sync/domains/state/storage';
+import { readMachineDisplayNamesById, storage, useArtifact, useMachineDisplayNamesById, useProjectAccountRows } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -78,7 +78,7 @@ import { useHomeHubLayoutReading } from '@/components/hub/layout/useHomeHubLayou
 import { homeChildTitle, homeHubSectionTitle } from '@/components/hub/homeHubSectionTitles';
 import { useWorkflowReferenceTitleRead } from '@/components/workflows/presentation/workflowReferenceOptions';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
-import { useActiveServerAccountScopeLifetime, useMachineListForServerSelection, useWorkflowRun } from '@/sync/store/hooks';
+import { useActiveServerAccountScopeLifetime, useServerScopedMachineLabel, useWorkflowRun } from '@/sync/store/hooks';
 import { refreshWorkflowRunById } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { formatRelativeTimeShort, readRelativeTimeShortRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
@@ -418,24 +418,10 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
     const artifactTitles = useArtifactTitleProjections(viewer, artifactRefs, artifactRefs.length > 0);
     const machineReference = reference?.kind === 'machine' && (!reference.serverId
         || areServerProfileIdentifiersEquivalent(reference.serverId, approvalServerId)) ? reference : null;
-    const machineReferenceId = machineReference?.id ?? '';
-    const directMachineName = useServerScopedMachine(approvalServerId, machineReferenceId, selectSettledMachineName);
-    // Same-named Machines (twenty "Build box"es) are told apart the way their picker tells them apart,
-    // reading through the launch-list selection owner so presence heartbeats never re-render approvals.
-    const selectDisambiguatedMachineName = React.useCallback((machines: readonly Machine[]): string | null => {
-        if (!machineReferenceId) return null;
-        const target = machines.find(candidate => candidate.id === machineReferenceId);
-        return target ? getSettledMachineDisplayName(target, machines) : null;
-    }, [machineReferenceId]);
-    const disambiguatedMachineName = useMachineListForServerSelection(
-        machineReferenceId && approvalServerId ? approvalServerId : '',
-        selectDisambiguatedMachineName,
-    );
-    const machineName = disambiguatedMachineName ?? directMachineName;
-    const sessionMachineName = useServerScopedMachine(
+    const machineName = useServerScopedMachineLabel(approvalServerId, machineReference?.id);
+    const sessionMachineName = useServerScopedMachineLabel(
         serverId,
-        reference?.kind === 'session' ? sessionReading.machineId : '',
-        selectSettledMachineName,
+        reference?.kind === 'session' ? sessionReading.machineId : null,
     );
     const mcp = useMcpServerCatalogForServer(reference?.kind === 'mcpServer' ? approvalServerId : null, reference?.kind === 'mcpServer');
     const registries = usePromptLibraryCatalogValue('registry-sources', reference?.kind === 'registrySource' && ownHome ? viewer : null);
@@ -559,8 +545,6 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
 const NO_WORKFLOW_REFS: readonly string[] = Object.freeze([]);
 const NO_ARTIFACT_REFS: readonly string[] = Object.freeze([]);
 const EMPTY_STRING_IDS: readonly string[] = Object.freeze([]);
-const selectSettledMachineName = (machine: Machine | null): string | null => getSettledMachineDisplayName(machine);
-
 /**
  * An existing Run reads as its Run rows do: its Workflow's title from the Run label owner and when it started, on
  * the shared list clock. A Run this device has not read yet gets one exact read through the Run owner.
@@ -655,10 +639,9 @@ function useManagedReferenceSources(reference: ApprovalReference | undefined, ap
         reference?.kind === 'managedMachine' ? reference.id : undefined);
     const managedMachine = managedServerId ? managed.machinesByServerId[managedServerId]?.find(row =>
         reference?.kind === 'managedMachine' && row.id === reference.id && row.homeId === managedHomeId) : undefined;
-    const managedEnrolledMachineName = useServerScopedMachine(
+    const managedEnrolledMachineName = useServerScopedMachineLabel(
         managedServerId,
-        managedMachine?.enrolledMachineId ?? '',
-        selectSettledMachineName,
+        managedMachine?.enrolledMachineId,
     );
     return { managedMachine, managedEnrolledMachineName, managedMachineLoading: managed.loading };
 }

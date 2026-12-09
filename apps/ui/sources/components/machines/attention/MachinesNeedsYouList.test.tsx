@@ -67,7 +67,7 @@ describe('Machines needing you', () => {
                 offset = 1750;
                 invokeTestInstanceHandler(scroller, 'onScroll', { nativeEvent: { contentOffset: { x: 0, y: offset } } });
             });
-            expect(screen.findHostByTestId(row).props.accessibilityLabel).toContain('Updated machine');
+            expect(screen.findHostByTestId(row)?.props.accessibilityLabel).toContain('Updated machine');
             await screen.pressByTestIdAsync(compact ? row : `${row}.action`);
             expect(opened).toHaveBeenLastCalledWith(changed, { id: 'storage', prepare: 'lowDisk', volumeId: 'data' });
         } finally {

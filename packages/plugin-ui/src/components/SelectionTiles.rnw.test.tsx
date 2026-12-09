@@ -188,10 +188,14 @@ describe('SelectionTiles', () => {
       subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
       measureSpan: async () => ({ top: 0 }),
     };
-    const options = Array.from({ length: 200 }, (_, index) => ({ id: `theme-${index}`, title: `Theme ${index}`, preview: <Text>{`Preview ${index}`}</Text> }));
+    const prepareTile = vi.fn((index: number) => `Theme ${index}`);
+    const options = Array.from({ length: 200 }, (_, index) => ({
+      id: `theme-${index}`, get title() { return prepareTile(index); }, preview: <Text>{`Preview ${index}`}</Text>,
+    }));
     const mount = mountTiles(<PluginUiScrollActivityProvider tracker={tracker}>
-      <SelectionTiles variant="visual" tileSizing="fill" scroll="page" maximumColumns={4} previewAspectRatio={1.6}
-        accessibilityLabel="Light mode" value="theme-150" onChange={() => undefined} options={options} />
+      <HappierSelectionTiles variant="visual" tileSizing="fill" scroll="page" maximumColumns={4} previewAspectRatio={1.6}
+        accessibilityLabel="Light mode" value="theme-150" onChange={() => undefined} options={options}
+        colors={TILE_COLORS} renderText={({ text }) => <Text>{text}</Text>} renderGlyph={() => null} />
     </PluginUiScrollActivityProvider>);
     try {
       const drawn = () => radios(mount.container).map((radio) => radio.getAttribute('aria-label'));
@@ -201,8 +205,17 @@ describe('SelectionTiles', () => {
       expect(drawn()).toContain('Theme 0');
       // The chosen tile is the group's tab stop: it stays drawn wherever it is.
       expect(drawn()).toContain('Theme 150');
+      const before = drawn();
+      prepareTile.mockClear();
+      window = { top: 44, bottom: 444 };
+      await act(async () => { listeners.forEach((listener) => listener()); });
+      expect(drawn()).toEqual(before);
+      expect.soft(prepareTile).not.toHaveBeenCalled();
+
+      prepareTile.mockClear();
       window = { top: 2_000, bottom: 2_400 };
       await act(async () => { listeners.forEach((listener) => listener()); });
+      expect(prepareTile).toHaveBeenCalled();
       expect(drawn()).not.toContain('Theme 0');
       // Lines further down the page take the window's place; the chosen line (148–151) stays besides them.
       expect(drawn().some((name) => !['Theme 148', 'Theme 149', 'Theme 150', 'Theme 151'].includes(name ?? ''))).toBe(true);
