@@ -510,18 +510,20 @@ describe('closed startup-failure recovery copy', () => {
                 .toBe(t('errors.authenticationFailed'));
         }
     });
-    it('keeps the stored cause for an unknown code and never names private text in the composer', async () => {
+    it('keeps the stored cause for an unknown code and shows the launch owner’s redacted explanation with its typed code', async () => {
         await useLanguage('fr');
         expect(presentSessionRuntimeIssue(issue({ code: 'agent_session_error', sanitizedPreview: 'Agent session failed' })).message)
             .toBe('Agent session failed');
         expect(presentSessionRuntimeIssue(issue({ code: 'agent_session_error', sanitizedPreview: undefined })).message).toBeNull();
         const unknown = resolveSessionSpawnNewResultFailureMessage({
             type: 'error', code: 'spawn_failed', retryable: true,
-            launchError: { kind: 'launch_error', code: 'daemon_private_cause', message: 'private detail' },
+            launchError: { kind: 'launch_error', code: 'daemon_private_cause',
+                message: 'Runner could not reach the registry. Bearer fakeBearerValue01' },
         });
-        expect(unknown).toContain('spawn_failed');
-        expect(unknown).not.toContain('daemon_private_cause');
-        expect(unknown).not.toContain('private detail');
+        expect(unknown).toContain('Runner could not reach the registry.');
+        expect(unknown).toContain('daemon_private_cause');
+        expect(unknown).not.toContain('spawn_failed');
+        expect(unknown).not.toContain('fakeBearerValue01');
     });
 });
 
