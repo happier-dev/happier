@@ -15,9 +15,9 @@ import fastify from 'fastify';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import { createDaemonExternalActionContributedDefinitionLister, createDaemonExternalActionContributedInvoker } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
+import { readDaemonPluginCatalog } from '@/plugins/daemon/controlClient';
 import { createCommittedContributedActionSchemaReader } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { projectExecutablePluginToolCatalog } from '@/plugins/runtime/toolCatalog';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { writeStoredCredentialsForServerId } from '@/persistence';
@@ -145,10 +145,15 @@ describe('standalone MCP stdio startup', () => {
     const address = daemon.server.address();
     if (!address || typeof address === 'string') throw new Error('Expected daemon HTTP address');
     const daemonControlTarget = { pid: process.pid, httpPort: address.port, controlToken, machineId, accountId };
+    const catalog = await readDaemonPluginCatalog({ selection: 'tools', target: daemonControlTarget });
+    expect(catalog).toMatchObject({ kind: 'available', tools: expect.arrayContaining([
+      expect.objectContaining({ actionId, name: toolName, expectedContributorOccurrenceId: expect.any(String) }),
+    ]) });
+    if (catalog.kind !== 'available') throw new Error('Expected applied daemon Tool catalog');
 
     const connect = async (requesterCredentials: typeof credentials) => {
       const { mcp } = createExternalMcpServer({ credentials: requesterCredentials, machineId, daemonControlTarget,
-        pluginToolCatalog: projectExecutablePluginToolCatalog(plugin.registry),
+        pluginToolCatalog: catalog.tools,
         serverFeaturesSnapshot: { status: 'ready', provenance: 'authenticated', features },
       });
       const client = new Client({ name: 'stdio-requester-regression', version: '1' });
