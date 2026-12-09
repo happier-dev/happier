@@ -435,7 +435,7 @@ describe('Cloud Automation occurrence', () => {
         expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
     });
 
-    it.each(['now', 'rest', 'unknown'] as const)('retires a manual Cloud Social Post %s Run before its scheduled time without a Machine', async mode => {
+    it.each(['now', 'rest', 'unknown', 'no_receipt'] as const)('retires a manual Cloud Social Post %s Run before its scheduled time without a Machine', async mode => {
         harness.resetEnv({ HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) });
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain',
             plan: 'pro', planSource: 'manual' } });
@@ -482,23 +482,26 @@ describe('Cloud Automation occurrence', () => {
         } });
         expect(await startCloudAutomationRun({ runId: claim!.runId, workerId,
             attempt: claim!.attempt })).toBe(true);
-        if (mode !== 'rest') {
+        if (mode === 'now' || mode === 'unknown') {
             expect(await settleCloudAutomationRun({ runId: claim!.runId, workerId,
                 attempt: claim!.attempt, outcome: mode === 'unknown'
                     ? { kind: 'outcome_uncertain', errorCode: 'social_outcome_unknown' }
                     : { kind: 'succeeded' } })).toBe(true);
         } else {
-            const published = { ...saved, outcome: { status: 'published',
-                posts: [{ id: 'published-1', url: 'https://x.com/alice/status/published-1' },
-                    { id: 'published-2', url: 'https://x.com/alice/status/published-2' }] } };
-            expect(await store.putScheduledSocialPost(published, 2)).toMatchObject({ ok: true });
+            if (mode === 'rest') {
+                const published = { ...saved, outcome: { status: 'published',
+                    posts: [{ id: 'published-1', url: 'https://x.com/alice/status/published-1' },
+                        { id: 'published-2', url: 'https://x.com/alice/status/published-2' }] } };
+                expect(await store.putScheduledSocialPost(published, 2)).toMatchObject({ ok: true });
+            }
             await db.automationRun.update({ where: { id: claim!.runId }, data: {
                 leaseExpiresAt: new Date(0), claimedByWorkerId: 'stopped-worker',
             } });
             expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
         }
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: claim!.runId },
-            select: { state: true } })).toEqual({ state: mode === 'unknown' ? 'outcome_uncertain' : 'succeeded' });
+            select: { state: true } })).toEqual({ state: mode === 'unknown' || mode === 'no_receipt'
+                ? 'outcome_uncertain' : 'succeeded' });
         expect(await db.automation.findUniqueOrThrow({ where: { id: automation.id },
             select: { enabled: true } })).toEqual({ enabled: false });
     });

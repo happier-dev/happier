@@ -91,7 +91,8 @@ function retiresManualSocialSchedule(input: Readonly<{
 }>) {
     return input.run?.cloudJobKind === 'social_publish' && input.run.causeKind === 'manual'
         && (input.state === 'succeeded' || (input.state === 'outcome_uncertain'
-            && input.errorCode === 'social_outcome_unknown'));
+            && (input.errorCode === 'social_outcome_unknown'
+                || input.errorCode === 'cloud_effect_outcome_unknown')));
 }
 
 async function settleCloudRunInTx(params: {
@@ -112,7 +113,7 @@ async function settleCloudRunInTx(params: {
     if (updated.count !== 1) return false;
     await applyAutomationRunTerminalEffectsTx({ tx: params.tx, accountId: params.accountId,
         runId: params.runId, previousState: params.previousState, state: params.state, now: params.now });
-    if (retiresManualSocialSchedule(params)) {
+    if (params.run && retiresManualSocialSchedule(params)) {
         await disableAutomationInTx(params.tx, { accountId: params.accountId,
             automationId: params.run.automationId });
     }
