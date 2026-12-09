@@ -27,7 +27,7 @@ export async function resolveTerminalProvisioningMaterial(
   credentials: StoredCredentials,
   currentness: (Pick<AccountEncryptionCurrentnessResponse, 'mode' | 'contentKeyFingerprint'>
     & Partial<Pick<AccountEncryptionCurrentnessResponse, 'signingKeyFingerprint' | 'rotatedContentKeyFingerprint'>>) | null,
-): Promise<TerminalProvisioningV2Response> {
+): Promise<Exclude<TerminalProvisioningV2Response, { type: 'restricted' }>> {
   const encryptionMode = currentness?.mode;
   if (!currentness || (encryptionMode !== 'plain' && encryptionMode !== 'e2ee')) {
     throw new Error('Authenticated Account encryption mode is unavailable');

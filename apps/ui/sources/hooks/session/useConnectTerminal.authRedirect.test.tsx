@@ -284,7 +284,7 @@ function approval(home: Home) {
 }
 function open(response: string, p: Pairing, secret = p.secret) {
     return openTerminalProvisioningV3Response({
-        payload: new Uint8Array(Buffer.from(response, 'base64')), recipientSecretKeyOrSeed: p.terminalSecretKey,
+        payload: new Uint8Array(Buffer.from(response, 'base64')), recipientSecretKey: p.terminalSecretKey,
         pairingSecret: secret, terminalEphemeralPublicKey: p.terminalPublicKey,
         createdAtMs: p.createdAtMs, expiresAtMs: p.expiresAtMs, nowMs: p.createdAtMs + 1,
     });
@@ -506,7 +506,7 @@ describe('useConnectTerminal unauthenticated flow', () => {
         expect(body.publicKey).toBe(Buffer.from(p.terminalPublicKey).toString('base64'));
         expect(body.responseKind).toBe('dataKey');
         expect(openTerminalProvisioningV3Payload({
-            payload: new Uint8Array(Buffer.from(body.response, 'base64')), recipientSecretKeyOrSeed: p.terminalSecretKey,
+            payload: new Uint8Array(Buffer.from(body.response, 'base64')), recipientSecretKey: p.terminalSecretKey,
             pairingSecret: p.secret, terminalEphemeralPublicKey: p.terminalPublicKey,
             createdAtMs: p.createdAtMs, expiresAtMs: p.expiresAtMs, nowMs: p.createdAtMs + 1,
         })).toEqual(new Uint8Array(32).fill(7));
