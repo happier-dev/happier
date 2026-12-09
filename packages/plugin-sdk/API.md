@@ -1533,7 +1533,7 @@
 | `./agents/runtime` | `createAgentSessionPreAdmissionOutput` | value | daemon |
 | `./agents/runtime` | `createExecutionRunHostBackendFromConversationRuntime` | value | daemon |
 | `./agents/runtime` | `createFiniteExecutionRunHostRuntime` | value | daemon |
-| `./agents/runtime` | `createFirstTurnAttachmentRuntime` | value | daemon |
+| `./agents/runtime` | `createFirstTurnAttachmentRuntime` | value | any |
 | `./agents/runtime` | `estimateUsageModelCost` | value | daemon |
 | `./agents/runtime` | `extractShellCommand` | value | daemon |
 | `./agents/runtime` | `formatMcpToolWireNameV1` | value | daemon |
@@ -2323,6 +2323,8 @@
 | `./events` | `MachineResourceOutcomeV1` | type | any |
 | `./events` | `MachineServiceObservationV1` | type | any |
 | `./events` | `PROJECT_PREPARE_ACTION_ID_V1` | value | any |
+| `./events` | `PROJECT_SCRIPT_FAILED_HOST_EVENT_V1` | value | any |
+| `./events` | `PROJECT_SCRIPT_RUN_ACTION_ID_V1` | value | any |
 | `./events` | `PluginEventAutomationHistoryGapResetActionInputV1` | type | any |
 | `./events` | `PluginEventAutomationHistoryGapResetActionInputV1JsonSchema` | value | any |
 | `./events` | `PluginEventAutomationHistoryGapResetActionInputV1Schema` | value | any |
@@ -2342,6 +2344,8 @@
 | `./events` | `PluginEventSourceConnectionStatusProjectionV1` | type | any |
 | `./events` | `PluginEventSourceConnectionStatusV1` | type | any |
 | `./events` | `PluginEvents` | type | any |
+| `./events` | `ProjectScriptFailedEventV1ProtocolSchema` | value | any |
+| `./events` | `ProjectScriptFailedObservationV1` | type | any |
 | `./events` | `ProjectSetupSettledEventV1` | type | any |
 | `./events` | `ProjectSetupSettledEventV1ProtocolSchema` | value | any |
 | `./events` | `SCM_WORKTREE_CREATE_ACTION_ID_V1` | value | any |
@@ -4112,6 +4116,8 @@
 | `./sessions/file-stores` | `JsonlSessionFileDescriptor` | type | daemon |
 | `./sessions/file-stores` | `JsonlSourceDiagnostic` | type | daemon |
 | `./sessions/file-stores` | `MAX_SOURCE_DIAGNOSTIC_POSITIONS` | value | daemon |
+| `./sessions/file-stores` | `OrderedChatBlobFormatError` | value | daemon |
+| `./sessions/file-stores` | `OrderedChatBlobMessage` | type | daemon |
 | `./sessions/file-stores` | `PiV3SessionTreeEntry` | type | daemon |
 | `./sessions/file-stores` | `PiV3SessionTreeFold` | type | daemon |
 | `./sessions/file-stores` | `SessionFileStoreDirSource` | type | daemon |
@@ -4125,6 +4131,7 @@
 | `./sessions/file-stores` | `crc32c` | value | any |
 | `./sessions/file-stores` | `createExternalSessionContentSearchControl` | value | daemon |
 | `./sessions/file-stores` | `createExternalSessionUnsupportedTranscriptItem` | value | any |
+| `./sessions/file-stores` | `createOrderedChatBlobIndex` | value | daemon |
 | `./sessions/file-stores` | `decodeIndexCursor` | value | daemon |
 | `./sessions/file-stores` | `decodeJsonlByteCursor` | value | daemon |
 | `./sessions/file-stores` | `discoverAgentAccountingJsonlSource` | value | daemon |
@@ -4135,13 +4142,16 @@
 | `./sessions/file-stores` | `foldPiV3SessionTree` | value | daemon |
 | `./sessions/file-stores` | `getFileBoundaryWitnessRanges` | value | daemon |
 | `./sessions/file-stores` | `hashFileBoundaryWitness` | value | daemon |
+| `./sessions/file-stores` | `hashOrderedChatRecordPrefix` | value | daemon |
 | `./sessions/file-stores` | `isBareSessionFileId` | value | daemon |
 | `./sessions/file-stores` | `isPiV3SessionFileRecord` | value | daemon |
 | `./sessions/file-stores` | `isPiV3SessionJsonValue` | value | daemon |
 | `./sessions/file-stores` | `listSessionFileStoreRoots` | value | daemon |
+| `./sessions/file-stores` | `pageOrderedChatRecords` | value | daemon |
 | `./sessions/file-stores` | `parseDefaultSessionHeader` | value | daemon |
 | `./sessions/file-stores` | `parseSessionIdFromFileName` | value | daemon |
 | `./sessions/file-stores` | `prefilterExternalSessionContentPaths` | value | daemon |
+| `./sessions/file-stores` | `projectOrderedChatBlobMessage` | value | daemon |
 | `./sessions/file-stores` | `projectPiV3SessionEntry` | value | daemon |
 | `./sessions/file-stores` | `readAgentAccountingJsonlSource` | value | daemon |
 | `./sessions/file-stores` | `readFileHandleRange` | value | daemon |
@@ -4160,6 +4170,7 @@
 | `./sessions/file-stores` | `searchExternalSessionContent` | value | daemon |
 | `./sessions/file-stores` | `sessionFileNameMatchesSessionId` | value | daemon |
 | `./sessions/file-stores` | `verifyFileAppendWitness` | value | daemon |
+| `./sessions/file-stores` | `verifyOrderedChatRecordPrefix` | value | daemon |
 | `./sessions/subagents` | `ExecutionRunProfileContribution` | type | any |
 | `./sessions/subagents` | `ParticipantMessageV1` | type | any |
 | `./sessions/subagents` | `ParticipantRecipientV1` | type | any |
