@@ -4,6 +4,9 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RpcHandlerContext, RpcHandlerMap, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { MACHINE_VITALS_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineVitalsActionIdsV1';
 import { createMachineVitalsSampler } from '@/daemon/vitals/createMachineVitalsSampler';
 import { createMinuteHistoryStore } from '@/daemon/vitals/history/minuteHistoryStore';
 import { createLinuxMachineVitalsReader } from '@/daemon/vitals/readers/linux';
@@ -135,6 +138,26 @@ describe('Machine vitals Machine admission', () => {
             expect(await manager.handleRequest(request)).toMatchObject({ errorCode: 'RPC_FORBIDDEN' });
         } finally { await sampler.stop(); await native.cleanup(); }
     });
+    it('reads the native snapshot without routing an admitted requester back through the same Action', async () => {
+        const { handlers } = await sampledSetup(() => false, { mode: 'always' });
+        const input = { machineId: identity.machineId, view: 'summary' } as const;
+        const target = { kind: 'machine', machineId: identity.machineId } as const;
+        const envelope = { v: 1, requestId: 'vitals-read', input, target } as const;
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-at-home', binding: {
+            serverIdentityId: identity.serverId, accountId: 'member', custodianAccountId: identity.custodianAccountId,
+            authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+            machineId: identity.machineId, installationId: identity.installationId, actionId: MACHINE_VITALS_GET_ACTION_ID_V1,
+            requestId: envelope.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target,
+        } });
+        const requesterAccountExecutor = { execute: async () => { throw new Error('Requester transport re-entered'); } };
+        const ingress = { ...context('member', 'use'),
+            callerInputAuthorization: Object.assign(authorization, { requesterAccountExecutor }) };
+        const read = handlers.get(RPC_METHODS.MACHINES_VITALS_GET)!;
+        const result = await read(input, ingress);
+        expect(MachineVitalsSnapshotV1Schema.parse(result)).toMatchObject({ state: 'reporting' });
+        await expect(read({ ...input, machineId: 'foreign' }, ingress)).rejects.toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN' });
+    });
+
     it('authorizes each parked watch once at dispatch and re-admits only the next request', async () => {
         const { sampler } = await sampledSetup();
         let current = true;

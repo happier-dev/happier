@@ -2,6 +2,7 @@ import { projectExternalActionWorkflowSessionLeafContextV1 } from '@happier-dev/
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
 import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { listActionSpecRpcRegistrations } from '@happier-dev/protocol/actions/actionRpcTransport';
+import { MACHINE_VITALS_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineVitalsActionIdsV1';
 import { isActionSpecRpcSpecInScopes, MACHINE_SESSION_LIFECYCLE_RPC_SCOPES,
     SESSION_HANDOFF_LIFECYCLE_RPC_SCOPES } from './actionSpecRpcRegistration';
 import type { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
@@ -400,12 +401,13 @@ function isInstalledSessionLifecycleEffect(actionId: ActionId): boolean {
     return installedSessionLifecycleRpcActionIds.has(actionId);
 }
 
-/** Runtime-owned effects retain requester custody without re-entering its transport executor. */
+/** Runtime-owned effects and the admitted native Vitals read retain requester custody without re-entering its transport executor. */
 export function readRequesterAccountRpcActionExecutor(
     params: Pick<RpcActionDispatchRequest, 'actionId' | 'requesterApprovalDecision' | 'callerInputAuthorization'>,
 ) {
     return ACTION_ID_FAMILIES_V1.execution_run_control.some(actionId => actionId === params.actionId)
         || isInstalledSessionLifecycleEffect(params.actionId)
+        || params.actionId === MACHINE_VITALS_GET_ACTION_ID_V1
         || params.actionId === 'approval.request.decide' && params.requesterApprovalDecision
         ? undefined : params.callerInputAuthorization?.requesterAccountExecutor;
 }
