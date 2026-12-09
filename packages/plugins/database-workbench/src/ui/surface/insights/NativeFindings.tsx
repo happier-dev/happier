@@ -19,6 +19,7 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/prot
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { Action, Button, ContentInset, EmptyState, ErrorState, Item, ItemGroup, Row, Select, Stack, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { type PluginActionExecution, useExecutePluginAction, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
+import { workbenchTargetKey } from '../../../targetIdentity.js';
 import { useWorkbenchInstance } from '../../hooks.js';
 import { ACTIVITY_READ } from './ActivityView.js';
 import { FindingBrief } from './FindingBrief.js';
@@ -33,11 +34,16 @@ type EvidenceGroup = 'statements' | 'tables' | 'indexes' | 'activity';
 
 function useFindingAction(action: typeof listAction | typeof readAction,
   target: DatabaseTargetV1, request: DatabaseStatsReadV1, recordKey?: string) {
-  const { client } = useWorkbenchInstance();
+  const instance = useWorkbenchInstance();
+  const { client } = instance;
   const { active } = usePluginSurfaceActivity();
   const { execute, execution } = useExecutePluginAction(action);
   const [demandError, setDemandError] = React.useState<{ details?: string } | null>(null);
-  const [revision, refresh] = React.useReducer(value => value + 1, 0);
+  const [revision, reread] = React.useReducer(value => value + 1, 0);
+  const refresh = React.useCallback(() => {
+    instance.renewStatisticsDemand(workbenchTargetKey(target), request.group);
+    reread();
+  }, [instance, target, request.group]);
   React.useEffect(() => {
     if (!active) return;
     const controller = new AbortController();

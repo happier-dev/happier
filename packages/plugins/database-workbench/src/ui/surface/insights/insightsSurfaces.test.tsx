@@ -743,8 +743,15 @@ describe('Database Insights surfaces', () => {
     const dismissId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1);
     const buildId = databaseActionLocalIdV1(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1);
     const dismissalKey = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+    let installedVersion = '1.10';
+    let demandVersion = installedVersion;
+    const resources = resourceHandlers();
+    const watchResource = vi.fn(async () => {
+      demandVersion = installedVersion;
+      return resources.watchResource();
+    });
     const list = vi.fn(async (_call: PluginUiTestkitExecuteActionInput) => projectNativeJsonValueForTransport({ ok: true, observation, findings: [
-      { recordKey: 'q-slow', summary: { records: 1, calls: '18420', totalTimeMs: 758904 } },
+      { recordKey: 'q-slow', summary: { records: 1, calls: demandVersion === '1.10' ? '18420' : '18421', totalTimeMs: 758904 } },
       { recordKey: 'q-lines', dismissalKey, summary: { records: 1, calls: '2100000', totalTimeMs: 441000 } },
     ] }));
     const dismiss = vi.fn(async (_call: PluginUiTestkitExecuteActionInput) => ({ ok: true }));
@@ -778,7 +785,7 @@ describe('Database Insights surfaces', () => {
       ...(entry === 'workbench' ? { subPath: 'insights' } : {}),
       surfaceContext, adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
-      handlers: { ...resourceHandlers(), replacePageLocation: async ({ subPath }) => subPath, openAutomationEvent,
+      handlers: { ...resources, watchResource, replacePageLocation: async ({ subPath }) => subPath, openAutomationEvent,
         actionControl: actionControl.handler,
         executeAction: call => call.action === dismissId ? dismiss(call) : call.action === listId ? list(call)
           : call.action === readId ? detail(call) : call.action === buildId ? build(call) : nativeRead(call) },
@@ -844,6 +851,16 @@ describe('Database Insights surfaces', () => {
         kind: 'stats.read', group: 'indexes', selection: { schema: 'public', page: { offset: 0 } },
       } });
       expect(list).toHaveBeenCalledTimes(3);
+      expect(detail).toHaveBeenCalledTimes(1);
+      await chooseEvidence('Statements');
+      expect(await page.getByRole('button', { name: '18,420 calls' })).toBeTruthy();
+      const watchesBeforeRefresh = watchResource.mock.calls.length;
+      installedVersion = '1.11';
+      await page.press(await page.getByRole('button', { name: 'Refresh' }));
+      await settle();
+      expect(await page.queryByRole('button', { name: '18,421 calls' })).toBeTruthy();
+      expect(watchResource).toHaveBeenCalledTimes(watchesBeforeRefresh + 1);
+      expect(list).toHaveBeenCalledTimes(5);
       expect(detail).toHaveBeenCalledTimes(1);
     } finally {
       await page.dispose();

@@ -439,13 +439,7 @@ export function useDatabaseInsights(targetKey: string, request: Exclude<Database
     const snapshot = useResource(resource, { demand: presented });
     return useMemo(() => ({ observation: snapshot.data, status: projectWorkbenchStatus(snapshot), error: snapshot.error,
         refresh: () => {
-            if (request.group === 'statements') {
-                const descriptor = instance.target(targetKey);
-                // PostgreSQL discovers the statistics extension when the read demand opens.
-                if (descriptor.engine === 'postgresql' || snapshot.data?.status !== 'available') {
-                    instance.client.releaseReadDemand?.(descriptor.target);
-                }
-            }
+            instance.renewStatisticsDemand(targetKey, request.group, snapshot.data?.status === 'available');
             resource.invalidate();
         } }), [snapshot, resource, instance, targetKey, request.group]);
 }

@@ -249,6 +249,14 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
             if (descriptor) client.releaseReadDemand?.(descriptor.target);
             invalidate(targetKey);
         },
+        renewStatisticsDemand(targetKey: string, group: DatabaseStatsReadV1['group'], hasAvailableSample = true) {
+            if (group !== 'statements') return;
+            const descriptor = target(targetKey);
+            // PostgreSQL discovers the statistics extension when the read demand opens.
+            if (descriptor.engine === 'postgresql' || !hasAvailableSample) {
+                client.releaseReadDemand?.(descriptor.target);
+            }
+        },
         activity(targetKey: string, request: Extract<DatabaseStatsReadV1, { group: 'activity' }>): WorkbenchActivityResource<DatabaseStatsObservationV1> {
             if (closed) throw new Error('Workbench instance is closed');
             const resourceKey = key(['activity', targetKey, request]);
