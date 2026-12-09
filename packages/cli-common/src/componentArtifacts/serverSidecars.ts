@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { lstat, mkdir, readFile, readdir, readlink, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, readlink, realpath, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { WORKSPACE_PACKAGE_BUILD_INPUT_RECORD } from '../../packageBuildOutputTargets.mjs';
@@ -364,7 +364,7 @@ async function collectInstalledPackageSidecars({
 
   visited.add(packageName);
   const entries: StageEntry[] = [{
-    sourcePath: packageDir,
+    sourcePath: await realpath(packageDir),
     targetPath: packageNameToNodeModulesPath(packageName),
   }];
 
