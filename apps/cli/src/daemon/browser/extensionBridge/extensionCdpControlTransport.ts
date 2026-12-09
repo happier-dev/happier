@@ -35,6 +35,11 @@ export type ExtensionBridgeCaptureDeliveryResult =
   | Readonly<{ captured: true }>
   | Readonly<{ captured: false; errorCode: 'capture_target_unavailable'; error: string }>;
 
+export type ExtensionBridgeDragInAuthorizeResult = Readonly<{
+  allowed: boolean;
+  policy?: 'allow' | 'capture_only' | 'deny';
+}>;
+
 export class ExtensionBridgeTransportError extends Error {
   readonly code: ExtensionBridgeErrorCode;
 
@@ -151,6 +156,8 @@ export type ExtensionCdpControlTransport = BrowserSidecarCdpEventCapableTranspor
   attachBridgeWriter(writer: (frame: Record<string, unknown>) => void): () => void;
   handleIncomingBridgeMessage(message: unknown): void;
   handleCaptureSubmit(message: unknown): Promise<ExtensionBridgeCaptureDeliveryResult>;
+  setDragInAuthorizer(authorizer: (() => ExtensionBridgeDragInAuthorizeResult) | null): () => void;
+  handleDragInAuthorize(message: unknown): ExtensionBridgeDragInAuthorizeResult;
   dispose(): void;
 }>;
 
@@ -179,6 +186,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
   }
 
   let activeWriter: ((frame: Record<string, unknown>) => void) | null = null;
+  let dragInAuthorizer: (() => ExtensionBridgeDragInAuthorizeResult) | null = null;
   let disposed = false;
   let settleClosed!: (error: BrowserSidecarCdpTransportError) => void;
   const closed = new Promise<BrowserSidecarCdpTransportError>((resolve) => {
@@ -321,6 +329,17 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         errorCode: 'capture_target_unavailable',
         error: error instanceof Error ? error.message : 'Capture target is unavailable.',
       };
+    }
+  }
+
+  function handleDragInAuthorize(message: unknown): ExtensionBridgeDragInAuthorizeResult {
+    if (disposed || !isRecord(message) || message.kind !== 'drag_in_authorize' || !dragInAuthorizer) {
+      return { allowed: false, policy: 'deny' };
+    }
+    try {
+      return dragInAuthorizer();
+    } catch {
+      return { allowed: false, policy: 'deny' };
     }
   }
 
@@ -592,10 +611,20 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     },
     handleIncomingBridgeMessage,
     handleCaptureSubmit,
+    setDragInAuthorizer(authorizer) {
+      dragInAuthorizer = authorizer;
+      return () => {
+        if (dragInAuthorizer === authorizer) {
+          dragInAuthorizer = null;
+        }
+      };
+    },
+    handleDragInAuthorize,
     dispose() {
       if (disposed) return;
       disposed = true;
       activeWriter = null;
+      dragInAuthorizer = null;
       const err = new BrowserSidecarCdpTransportError(
         'cdp_transport_disposed',
         'Browser extension CDP transport was disposed.',
@@ -645,6 +674,14 @@ export function registerExtensionBridgeControlRoutes(
     EXTENSION_BRIDGE_REPLY_PATH,
     { preHandler: options.requireAuth },
     async (request, reply) => {
+      if (isRecord(request.body) && request.body.kind === 'drag_in_authorize') {
+        const decision = options.bridge.handleDragInAuthorize(request.body);
+        return reply.code(200).send({
+          ok: decision.allowed,
+          allowed: decision.allowed,
+          ...(decision.policy ? { policy: decision.policy } : {}),
+        });
+      }
       if (isRecord(request.body) && request.body.kind === 'capture_submit') {
         const delivery = await options.bridge.handleCaptureSubmit(request.body);
         if (delivery.captured) {

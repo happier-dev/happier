@@ -7,6 +7,11 @@ import type {
 } from '@happier-dev/protocol';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import {
+  isActionEnabledByActionsSettings,
+  type ActionsSettingsV1,
+} from '@happier-dev/protocol/actions';
+import {
+  BrowserUserBrowserExtensionPolicyV1Schema,
   DEFAULT_BROWSER_TARGET_PERMISSION_POLICY_V1,
   evaluateUserBrowserExtensionPolicyV1,
   type BrowserUserBrowserExtensionPolicyV1,
@@ -114,6 +119,47 @@ function mapBridgeErrorToCommandFailure(
   });
 }
 
+const USER_BROWSER_EXTENSION_POLICY_RANK: Readonly<Record<BrowserUserBrowserExtensionPolicyV1, number>> = {
+  allow: 0,
+  capture_only: 1,
+  deny: 2,
+};
+
+/**
+ * Canonical daemon-side resolver for `userBrowserExtension` policy from Account/Team
+ * `actionsSettingsV1` and optional operator env override (`HAPPIER_USER_BROWSER_EXTENSION_POLICY`).
+ * Tightens monotonically (`deny > capture_only > allow`) and fails closed on invalid values.
+ */
+export function resolveEffectiveUserBrowserExtensionPolicy(input: Readonly<{
+  actionsSettings?: ActionsSettingsV1 | null;
+  env?: NodeJS.ProcessEnv;
+}>): BrowserUserBrowserExtensionPolicyV1 {
+  let effective: BrowserUserBrowserExtensionPolicyV1 = 'allow';
+  const tighten = (candidate: BrowserUserBrowserExtensionPolicyV1) => {
+    if (USER_BROWSER_EXTENSION_POLICY_RANK[candidate] > USER_BROWSER_EXTENSION_POLICY_RANK[effective]) {
+      effective = candidate;
+    }
+  };
+
+  const envRaw = input.env?.HAPPIER_USER_BROWSER_EXTENSION_POLICY?.trim();
+  if (envRaw) {
+    const parsed = BrowserUserBrowserExtensionPolicyV1Schema.safeParse(envRaw);
+    tighten(parsed.success ? parsed.data : 'deny');
+  }
+
+  if (input.actionsSettings) {
+    const attachEnabled = isActionEnabledByActionsSettings('browser.bridge.attachTab', input.actionsSettings);
+    const captureEnabled = isActionEnabledByActionsSettings('browser.bridge.captureToTarget', input.actionsSettings);
+    if (!attachEnabled && !captureEnabled) {
+      tighten('deny');
+    } else if (!attachEnabled) {
+      tighten('capture_only');
+    }
+  }
+
+  return effective;
+}
+
 /**
  * Exposes `ExtensionCdpControlTransport` as a first-class `'userBrowserExtension'` adapter
  * inside `createBrowserDaemonControlBroker()`, enforcing strict `actorAccountId === custodianAccountId`
@@ -191,6 +237,12 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
     });
     return identity;
   }
+
+  const unregisterDragInAuthorizer = input.bridge.setDragInAuthorizer(() => {
+    const policy = resolveExtensionPolicy(undefined);
+    const decision = evaluateUserBrowserExtensionPolicyV1(policy, 'attach');
+    return { allowed: decision.allowed, policy };
+  });
 
   const unsubscribeBridgeLifecycle = input.bridge.subscribeLifecycle((event) => {
     if (event.event === 'attached') {
@@ -530,6 +582,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
       return undefined;
     },
     dispose() {
+      unregisterDragInAuthorizer();
       unsubscribeBridgeLifecycle();
       unsubscribeBridgeConnection();
       unsubscribeBridgeCdpEvents?.();

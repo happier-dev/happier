@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { invalidateProcessLaunchDiscovery } from "@/processes/launchNotification";
 import { join, resolve } from "node:path";
+import type { ActionExecutorContext } from "@happier-dev/protocol";
 import type { ApiMachineClient } from "@/api/apiMachine";
+import { createClientActionReverseDispatcher } from "@/session/actions/clientActionReverseDispatch";
 import { configuration } from "@/configuration";
 import { logger } from "@/ui/logger";
 import { createBrowserDiagnosticsRoutes, type BrowserDiagnosticsRoutes } from "@/daemon/browser/diagnostics/routes";
@@ -213,6 +215,127 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
           : {}),
       })
     : null;
+  const extensionBridgeClientActionDispatch = createClientActionReverseDispatcher(
+    () => params.getApiMachineForSessions(),
+  );
+
+  function buildExtensionBridgeReverseContext(sessionId?: string): ActionExecutorContext {
+    return {
+      surface: 'ui',
+      authority: 'account_automation',
+      ...(params.extensionBridgeCustodianAccountId
+        ? { runtimeAccountId: params.extensionBridgeCustodianAccountId }
+        : {}),
+      ...(sessionId ? { defaultSessionId: sessionId } : {}),
+      signal: shutdownSignal,
+    };
+  }
+
+  function formatExtensionBridgeCaptureText(
+    capture: Parameters<NonNullable<CreateExtensionBridgeActionHandlerInput['onCaptureAccepted']>>[0],
+  ): string {
+    const label = capture.title?.trim() || capture.url || `Browser ${capture.mode} capture`;
+    const payloadObj =
+      capture.payload && typeof capture.payload === 'object' && !Array.isArray(capture.payload)
+        ? (capture.payload as Record<string, unknown>)
+        : null;
+    const bodyParts: string[] = [`[Browser ${capture.mode} capture] ${label}`];
+    if (capture.url) bodyParts.push(`URL: ${capture.url}`);
+    if (typeof payloadObj?.selection === 'string' && payloadObj.selection.trim()) {
+      bodyParts.push(`Selection:\n${payloadObj.selection.trim()}`);
+    }
+    if (typeof payloadObj?.textExcerpt === 'string' && payloadObj.textExcerpt.trim()) {
+      bodyParts.push(payloadObj.textExcerpt.trim());
+    } else if (typeof payloadObj?.text === 'string' && payloadObj.text.trim()) {
+      bodyParts.push(payloadObj.text.trim());
+    }
+    if (typeof payloadObj?.outerHTML === 'string' && payloadObj.outerHTML.trim()) {
+      bodyParts.push(`\`\`\`html\n${payloadObj.outerHTML.trim()}\n\`\`\``);
+    }
+    if (Array.isArray(payloadObj?.errors) && payloadObj.errors.length > 0) {
+      const lines = payloadObj.errors
+        .map((e) => (e && typeof e === 'object' && 'text' in e ? String((e as { text?: unknown }).text ?? '') : String(e)))
+        .filter(Boolean);
+      if (lines.length > 0) bodyParts.push(`Console errors:\n${lines.join('\n')}`);
+    }
+    return bodyParts.join('\n\n');
+  }
+
+  function extractSessionIdFromCurrentUiContext(result: unknown): string | undefined {
+    if (!result || typeof result !== 'object' || Array.isArray(result)) return undefined;
+    const snapshot = result as Record<string, unknown>;
+    const entity =
+      snapshot.entity && typeof snapshot.entity === 'object' && !Array.isArray(snapshot.entity)
+        ? (snapshot.entity as Record<string, unknown>)
+        : null;
+    if (entity) {
+      const ref = entity.reference;
+      if (ref && typeof ref === 'object' && !Array.isArray(ref)) {
+        const refSessionId = (ref as Record<string, unknown>).sessionId;
+        if (typeof refSessionId === 'string' && refSessionId.trim()) return refSessionId.trim();
+      }
+      if (entity.kind === 'session' && typeof ref === 'string' && ref.trim()) {
+        return ref.trim();
+      }
+    }
+    const detail =
+      snapshot.detail && typeof snapshot.detail === 'object' && !Array.isArray(snapshot.detail)
+        ? (snapshot.detail as Record<string, unknown>)
+        : null;
+    if (detail && typeof detail.sessionId === 'string' && detail.sessionId.trim()) {
+      return detail.sessionId.trim();
+    }
+    return undefined;
+  }
+
+  async function resolveActiveSessionFromCurrentUi(): Promise<string | undefined> {
+    if (!params.getApiMachineForSessions()) return undefined;
+    const outcome = await extensionBridgeClientActionDispatch({
+      actionId: 'ui.current_context.read',
+      input: {},
+      context: buildExtensionBridgeReverseContext(),
+    });
+    if (!outcome.ok) return undefined;
+    return extractSessionIdFromCurrentUiContext(outcome.result);
+  }
+
+  async function resolveOpenSideChatSessionId(): Promise<string | undefined> {
+    if (!params.getApiMachineForSessions()) return undefined;
+    const outcome = await extensionBridgeClientActionDispatch({
+      actionId: 'ui.side_chat.list',
+      input: {},
+      context: buildExtensionBridgeReverseContext(),
+    });
+    if (!outcome.ok || !outcome.result || typeof outcome.result !== 'object' || Array.isArray(outcome.result)) {
+      return undefined;
+    }
+    const listResult = outcome.result as {
+      status?: unknown;
+      chats?: ReadonlyArray<{ target?: { sessionId?: unknown }; focused?: unknown }>;
+    };
+    if (listResult.status !== 'ready' || !Array.isArray(listResult.chats) || listResult.chats.length === 0) {
+      return undefined;
+    }
+    const preferred = listResult.chats.find((chat) => chat?.focused === true) ?? listResult.chats[0];
+    const sessionId = preferred?.target?.sessionId;
+    return typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : undefined;
+  }
+
+  async function deliverCaptureToSessionDraft(sessionId: string, text: string, destinationLabel: string): Promise<void> {
+    const outcome = await extensionBridgeClientActionDispatch({
+      actionId: 'session.draft.append',
+      input: { sessionId, text },
+      context: buildExtensionBridgeReverseContext(sessionId),
+    });
+    const status =
+      outcome.ok && outcome.result && typeof outcome.result === 'object' && !Array.isArray(outcome.result)
+        ? (outcome.result as { status?: unknown }).status
+        : undefined;
+    if (!outcome.ok || status !== 'appended') {
+      throw new Error(`${destinationLabel} composer is unavailable for capture delivery.`);
+    }
+  }
+
   const extensionBridgeCaptureSink: CreateExtensionBridgeActionHandlerInput['onCaptureAccepted'] =
     params.onExtensionBridgeCapture ??
     (async (capture) => {
@@ -224,15 +347,29 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
             throw new Error('Capture target session does not belong to the Machine custodian account.');
           }
         }
-        if (!params.deliverExtensionBridgeSideChatCapture) {
-          throw new Error('No Side Chat capture target is bound.');
+        if (params.deliverExtensionBridgeSideChatCapture) {
+          await params.deliverExtensionBridgeSideChatCapture(capture);
+          return;
         }
-        await params.deliverExtensionBridgeSideChatCapture(capture);
+        const sideChatSessionId = explicitSessionId || (await resolveOpenSideChatSessionId());
+        if (!sideChatSessionId) {
+          throw new Error('No open Side Chat target is available for capture delivery.');
+        }
+        if (params.extensionBridgeCustodianAccountId) {
+          const sessionOwnerAccountId = readSessionAccountId(sideChatSessionId);
+          if (sessionOwnerAccountId && sessionOwnerAccountId !== params.extensionBridgeCustodianAccountId) {
+            throw new Error('Capture target session does not belong to the Machine custodian account.');
+          }
+        }
+        await deliverCaptureToSessionDraft(sideChatSessionId, formatExtensionBridgeCaptureText(capture), 'Side Chat');
         return;
       }
 
       const targetSessionId =
-        capture.sessionId?.trim() || (await params.resolveActiveSessionCaptureTarget?.())?.trim() || undefined;
+        capture.sessionId?.trim() ||
+        (await params.resolveActiveSessionCaptureTarget?.())?.trim() ||
+        (await resolveActiveSessionFromCurrentUi()) ||
+        undefined;
       if (!targetSessionId) {
         throw new Error('No explicit active session target is available for capture delivery.');
       }
@@ -246,53 +383,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         await params.deliverExtensionBridgeSessionComposerCapture({ sessionId: targetSessionId, capture });
         return;
       }
-      const label = capture.title?.trim() || capture.url || `Browser ${capture.mode} capture`;
-      const payloadObj =
-        capture.payload && typeof capture.payload === 'object' && !Array.isArray(capture.payload)
-          ? (capture.payload as Record<string, unknown>)
-          : null;
-      const bodyParts: string[] = [`[Browser ${capture.mode} capture] ${label}`];
-      if (capture.url) bodyParts.push(`URL: ${capture.url}`);
-      if (typeof payloadObj?.selection === 'string' && payloadObj.selection.trim()) {
-        bodyParts.push(`Selection:\n${payloadObj.selection.trim()}`);
-      }
-      if (typeof payloadObj?.textExcerpt === 'string' && payloadObj.textExcerpt.trim()) {
-        bodyParts.push(payloadObj.textExcerpt.trim());
-      } else if (typeof payloadObj?.text === 'string' && payloadObj.text.trim()) {
-        bodyParts.push(payloadObj.text.trim());
-      }
-      if (typeof payloadObj?.outerHTML === 'string' && payloadObj.outerHTML.trim()) {
-        bodyParts.push(`\`\`\`html\n${payloadObj.outerHTML.trim()}\n\`\`\``);
-      }
-      if (Array.isArray(payloadObj?.errors) && payloadObj.errors.length > 0) {
-        const lines = payloadObj.errors
-          .map((e) => (e && typeof e === 'object' && 'text' in e ? String((e as { text?: unknown }).text ?? '') : String(e)))
-          .filter(Boolean);
-        if (lines.length > 0) bodyParts.push(`Console errors:\n${lines.join('\n')}`);
-      }
-      await params.daemonSessionMutationCustody.stageTranscriptMessage({
-        sessionId: targetSessionId,
-        localId: `browser_capture:${randomUUID()}`,
-        messageRole: 'user',
-        payload: {
-          role: 'user',
-          content: {
-            type: 'text',
-            text: bodyParts.join('\n\n'),
-          },
-          meta: {
-            happierBrowserCaptureV1: {
-              v: 1,
-              mode: capture.mode,
-              destination: capture.destination,
-              ...(capture.url ? { url: capture.url } : {}),
-              ...(capture.title !== undefined ? { title: capture.title } : {}),
-              payload: capture.payload,
-              redacted: capture.redacted,
-            },
-          },
-        },
-      });
+      await deliverCaptureToSessionDraft(targetSessionId, formatExtensionBridgeCaptureText(capture), 'Active session');
     });
   const extensionBridgeActionHandler = params.extensionBridge
     ? createExtensionBridgeActionHandler({

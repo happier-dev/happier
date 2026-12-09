@@ -200,8 +200,11 @@ export function createExtensionController(chromeApi) {
   const tabConsoleErrors = new Map();
   /** @type {Map<string, (ack: Record<string, unknown>) => void>} */
   const pendingCaptureAcks = new Map();
+  /** @type {Map<string, (ack: { allowed: boolean, policy?: string }) => void>} */
+  const pendingDragInAcks = new Map();
   let unscopedSessionSeq = 0;
   let captureSeq = 0;
+  let dragInSeq = 0;
 
   function resolveOwnerSessionId(sessionId) {
     if (typeof sessionId === 'string' && sessionId.trim()) {
@@ -302,6 +305,13 @@ export function createExtensionController(chromeApi) {
     }
   }
 
+  function settleAllPendingDragInAcks() {
+    for (const [requestId, resolve] of [...pendingDragInAcks.entries()]) {
+      pendingDragInAcks.delete(requestId);
+      resolve({ allowed: false });
+    }
+  }
+
   function disconnectNativePort() {
     explicitlyConnected = false;
     if (!nativePort) return;
@@ -310,6 +320,7 @@ export function createExtensionController(chromeApi) {
     connected = false;
     inboundChunks.clear();
     settleAllPendingCaptureAcks('daemon_unavailable', 'Happier daemon is unavailable.');
+    settleAllPendingDragInAcks();
     try {
       port.disconnect?.();
     } catch {
@@ -324,6 +335,7 @@ export function createExtensionController(chromeApi) {
     connected = false;
     inboundChunks.clear();
     settleAllPendingCaptureAcks('daemon_unavailable', 'Happier daemon is unavailable.');
+    settleAllPendingDragInAcks();
     try {
       port.disconnect?.();
     } catch {
@@ -351,6 +363,7 @@ export function createExtensionController(chromeApi) {
       explicitlyConnected = false;
       inboundChunks.clear();
       settleAllPendingCaptureAcks('daemon_unavailable', 'Happier daemon is unavailable.');
+      settleAllPendingDragInAcks();
     });
 
     postToNativeHost({
@@ -564,6 +577,17 @@ export function createExtensionController(chromeApi) {
 
   async function handleNativeMessage(message) {
     if (!message || typeof message !== 'object') return;
+    if (message.kind === 'drag_in_ack' && typeof message.requestId === 'string') {
+      const resolveAck = pendingDragInAcks.get(message.requestId);
+      if (resolveAck) {
+        pendingDragInAcks.delete(message.requestId);
+        resolveAck({
+          allowed: message.allowed === true,
+          ...(typeof message.policy === 'string' ? { policy: message.policy } : {}),
+        });
+      }
+      return;
+    }
     if (message.kind === 'capture_ack' && typeof message.requestId === 'string') {
       const resolveAck = pendingCaptureAcks.get(message.requestId);
       if (resolveAck) {
@@ -822,6 +846,25 @@ export function createExtensionController(chromeApi) {
     return ack;
   }
 
+  async function authorizeDragInWithDaemon({ tabId, ownerSessionId, url }) {
+    ensureNativeConnection();
+    if (!nativePort) return false;
+    dragInSeq += 1;
+    const requestId = `drag-in-${Date.now()}-${dragInSeq}`;
+    const ackPromise = new Promise((resolve) => {
+      pendingDragInAcks.set(requestId, resolve);
+    });
+    postToNativeHost({
+      kind: 'drag_in_authorize',
+      requestId,
+      tabId,
+      browserSessionId: ownerSessionId,
+      ...(typeof url === 'string' ? { url } : {}),
+    });
+    const ack = await ackPromise;
+    return ack?.allowed === true;
+  }
+
   async function init() {
     if (initialized) return;
     initialized = true;
@@ -910,28 +953,33 @@ export function createExtensionController(chromeApi) {
         if (!existing && typeof newGroupId === 'number' && newGroupId >= 0) {
           for (const [ownerSessionId, groupInfo] of sessionGroups.entries()) {
             if (groupInfo.groupId === newGroupId) {
-              void attachDebuggerToTab({
-                tabId,
-                ownerSessionId,
-                sessionLabel: groupInfo.sessionLabel,
-                groupId: newGroupId,
-                mine: false,
-              })
-                .then((record) => {
-                  ensureNativeConnection();
-                  postToNativeHost({
-                    kind: 'tab_lifecycle',
-                    event: 'attached',
-                    targetId: record.targetId,
-                    sessionId: record.sessionId,
-                    browserSessionId: record.ownerSessionId,
-                    mine: false,
-                    url: tab?.url,
-                  });
-                })
-                .catch(() => {
-                  // Non-fatal: tab may be restricted (e.g. chrome://) or closed before attach completes.
+              void (async () => {
+                const allowed = await authorizeDragInWithDaemon({
+                  tabId,
+                  ownerSessionId,
+                  url: tab?.url,
                 });
+                if (!allowed || attachedTabs.has(tabId)) return;
+                const record = await attachDebuggerToTab({
+                  tabId,
+                  ownerSessionId,
+                  sessionLabel: groupInfo.sessionLabel,
+                  groupId: newGroupId,
+                  mine: false,
+                });
+                ensureNativeConnection();
+                postToNativeHost({
+                  kind: 'tab_lifecycle',
+                  event: 'attached',
+                  targetId: record.targetId,
+                  sessionId: record.sessionId,
+                  browserSessionId: record.ownerSessionId,
+                  mine: false,
+                  url: tab?.url,
+                });
+              })().catch(() => {
+                // Non-fatal: tab may be restricted (e.g. chrome://) or closed before attach completes.
+              });
               break;
             }
           }

@@ -39,6 +39,19 @@ function createMockChrome() {
           }
         });
       }
+      if (
+        msg &&
+        typeof msg === 'object' &&
+        (msg as Record<string, unknown>).kind === 'drag_in_authorize' &&
+        typeof (msg as Record<string, unknown>).requestId === 'string'
+      ) {
+        const requestId = (msg as Record<string, unknown>).requestId as string;
+        queueMicrotask(() => {
+          for (const listener of [...nativePortMessageListeners]) {
+            listener({ kind: 'drag_in_ack', requestId, allowed: true, policy: 'allow' });
+          }
+        });
+      }
     }),
     disconnect: vi.fn(),
     onMessage: {
@@ -851,5 +864,224 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       errorCode: 'capture_target_unavailable',
       error: 'No active session is available.',
     });
+  });
+
+  it('capture.js masks sensitive text and URLs BEFORE truncation at the 24k tab and 4k element boundaries (browser-r2)', async () => {
+    const vm = await import('node:vm');
+    const source = readFileSync(join(EXTENSION_DIR, 'capture.js'), 'utf8');
+
+    class FakeElement {
+      tagName: string;
+      attrs: Map<string, string>;
+      value = '';
+      textContent = '';
+      children: FakeElement[] = [];
+      id = '';
+      className = '';
+      style: Record<string, string> = {};
+      constructor(tagName: string, attrs: Record<string, string> = {}, textContent = '') {
+        this.tagName = tagName.toUpperCase();
+        this.attrs = new Map(Object.entries(attrs));
+        this.textContent = textContent;
+      }
+      getAttribute(name: string) {
+        return this.attrs.has(name) ? this.attrs.get(name)! : null;
+      }
+      setAttribute(name: string, val: string) {
+        this.attrs.set(name, String(val));
+      }
+      hasAttribute(name: string) {
+        return this.attrs.has(name);
+      }
+      get outerHTML(): string {
+        const attrStr = [...this.attrs.entries()].map(([k, v]) => ` ${k}="${v}"`).join('');
+        const tag = this.tagName.toLowerCase();
+        if (tag === 'input') return `<input${attrStr}>`;
+        const inner = this.children.length > 0 ? this.children.map((c) => c.outerHTML).join('') : this.textContent;
+        return `<${tag}${attrStr}>${inner}</${tag}>`;
+      }
+      cloneNode(deep?: boolean): FakeElement {
+        const copy = new FakeElement(this.tagName, Object.fromEntries(this.attrs.entries()), this.textContent);
+        copy.value = this.value;
+        if (deep) {
+          copy.children = this.children.map((c) => c.cloneNode(true));
+        }
+        return copy;
+      }
+      appendChild(child: FakeElement) {
+        this.children.push(child);
+        return child;
+      }
+      attachShadow() {
+        return {
+          adoptedStyleSheets: [] as unknown[],
+          appendChild: () => {},
+        };
+      }
+      remove() {}
+      getBoundingClientRect() {
+        return { left: 0, top: 0, width: 10, height: 10 };
+      }
+    }
+
+    const tabSecret = 'BOUNDARY_TAB_SECRET_XYZ987654321';
+    const elemSecret = 'BOUNDARY_ELEM_SECRET_ABC123456789';
+    const urlSecret = 'URL_BOUNDARY_TOKEN_QWERTY999';
+
+    const secretInput = new FakeElement('input', { type: 'password', value: tabSecret });
+    secretInput.value = tabSecret;
+    const maskedSpan = new FakeElement('span', { 'data-sensitive': '1' }, elemSecret);
+
+    // Place tabSecret directly across the 24,000-character MAX_TEXT_LENGTH truncation boundary
+    // so naive pre-redaction `.slice(0, 24000)` leaves the prefix "BOUNDARY_TAB_" intact.
+    const tabPadding = 'A'.repeat(23_988);
+    const tabInnerText = `${tabPadding}${tabSecret} tail https://app.example.com/reset?token=${urlSecret}`;
+
+    // Place elemSecret directly across the 4,000-character element text truncation boundary.
+    const elemPadding = 'B'.repeat(3_990);
+    const pickedContainer = new FakeElement('div', {}, `${elemPadding}${elemSecret} trailing`);
+    pickedContainer.children = [new FakeElement('span', {}, elemPadding), maskedSpan];
+
+    const listeners = new Map<string, Array<(e: unknown) => void>>();
+    const win: Record<string, unknown> = {
+      getSelection: () => `Selected ${tabSecret}`,
+      getComputedStyle: () => ({ getPropertyValue: () => '' }),
+      addEventListener: () => {},
+    };
+    const doc = {
+      title: `Page ${tabSecret}`,
+      body: {
+        innerText: tabInnerText,
+        appendChild: () => {},
+      },
+      documentElement: {
+        appendChild: () => {},
+      },
+      querySelectorAll: () => [secretInput, maskedSpan],
+      createElement: (tag: string) => new FakeElement(tag),
+      addEventListener: (event: string, fn: (e: unknown) => void) => {
+        const list = listeners.get(event) ?? [];
+        list.push(fn);
+        listeners.set(event, list);
+      },
+      removeEventListener: () => {},
+    };
+
+    class FakeCSSStyleSheet {
+      replaceSync() {}
+    }
+
+    const sandbox = {
+      Element: FakeElement,
+      CSSStyleSheet: FakeCSSStyleSheet,
+      URLSearchParams,
+      encodeURIComponent,
+      window: win,
+      document: doc,
+      location: { href: `https://example.com/page?token=${urlSecret}` },
+      performance: { getEntriesByType: () => [] },
+      Date,
+      Array,
+      Set,
+      String,
+    };
+
+    vm.runInNewContext(source, sandbox);
+    const runCapture = win.__happierRunActiveTabCapture as (mode: string) => unknown;
+
+    // 1. Tab capture: secret spanning 24,000 boundary MUST be masked before truncation -> zero prefix survives.
+    const tabCapture = runCapture('tab') as {
+      textExcerpt: string;
+      selection?: string;
+      title: string;
+      url: string;
+    };
+    expect(tabCapture.textExcerpt).not.toContain('BOUNDARY_TAB');
+    expect(tabCapture.textExcerpt).toContain('[REDACTED]');
+    expect(tabCapture.selection).not.toContain('BOUNDARY_TAB');
+    expect(tabCapture.title).not.toContain('BOUNDARY_TAB');
+    expect(tabCapture.url).not.toContain(urlSecret);
+
+    // 2. Element picker capture: secret spanning 4,000 boundary MUST be masked before truncation -> zero prefix survives.
+    const elementPromise = runCapture('element') as Promise<{
+      text: string;
+      outerHTML: string;
+      title: string;
+      url: string;
+    }>;
+    const clickHandlers = listeners.get('click') ?? [];
+    expect(clickHandlers.length).toBeGreaterThan(0);
+    clickHandlers[0]!({
+      preventDefault: () => {},
+      stopPropagation: () => {},
+      target: pickedContainer,
+    });
+    const elemCapture = await elementPromise;
+    expect(elemCapture.text).not.toContain('BOUNDARY_ELEM');
+    expect(elemCapture.text).toContain('[REDACTED]');
+    expect(elemCapture.outerHTML).not.toContain('BOUNDARY_ELEM');
+    expect(elemCapture.url).not.toContain(urlSecret);
+  });
+
+  it('refuses drag-in BEFORE attaching debugger when daemon effective policy forbids attach (capture_only / deny) (browser-r4-policy)', async () => {
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const mock = createMockChrome();
+    mock.tabs.set(60, { id: 60, url: 'https://example.com', title: 'Ex', groupId: -1, windowId: 1 });
+    mock.tabs.set(61, { id: 61, url: 'https://private.example.com', title: 'Private', groupId: -1, windowId: 1 });
+
+    // Intercept native port to reply with drag_in_ack { allowed: false, policy: 'capture_only' }
+    const originalConnectNative = mock.chrome.runtime.connectNative;
+    let onMessageCallback: ((msg: unknown) => void) | null = null;
+    (mock.chrome.runtime as Record<string, unknown>).connectNative = vi.fn((name: string) => {
+      const port = originalConnectNative(name);
+      port.onMessage.addListener = vi.fn((cb: (msg: unknown) => void) => {
+        onMessageCallback = cb;
+        return 0;
+      });
+      port.postMessage = vi.fn((msg: Record<string, unknown>) => {
+        mock.postedNativeMessages.push(msg);
+        if (msg.kind === 'drag_in_authorize' && typeof msg.requestId === 'string') {
+          queueMicrotask(() => {
+            onMessageCallback?.({
+              kind: 'drag_in_ack',
+              requestId: msg.requestId,
+              allowed: false,
+              policy: 'capture_only',
+            });
+          });
+        }
+      });
+      return port;
+    });
+
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+
+    // Establish a tracked happier · session group via initial attach_tab on tab 60
+    await controller.handleNativeMessage({
+      kind: 'attach_tab',
+      requestId: 'req-60',
+      tabId: 60,
+      sessionId: 'sess-drag-policy',
+      sessionLabel: 'policy',
+    });
+    const groupId = mock.tabs.get(60)!.groupId;
+    mock.chrome.debugger.attach.mockClear();
+    mock.postedNativeMessages.length = 0;
+
+    // User drags tab 61 into the tracked group while policy is capture_only
+    mock.emitTabUpdated(61, { groupId });
+    await new Promise((r) => setTimeout(r, 25));
+
+    // Must have checked daemon authorization and MUST NOT have attached the debugger!
+    expect(mock.postedNativeMessages).toContainEqual(
+      expect.objectContaining({
+        kind: 'drag_in_authorize',
+        tabId: 61,
+        browserSessionId: 'sess-drag-policy',
+      }),
+    );
+    expect(mock.chrome.debugger.attach).not.toHaveBeenCalled();
+    expect(controller.getAttachedTabs().has(61)).toBe(false);
   });
 });

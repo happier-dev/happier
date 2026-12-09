@@ -280,9 +280,20 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
           : null;
       const isCaptureSubmit = msgRecord?.kind === 'capture_submit' && typeof msgRecord.requestId === 'string';
       const captureRequestId = isCaptureSubmit ? (msgRecord.requestId as string) : null;
+      const isDragInAuthorize = msgRecord?.kind === 'drag_in_authorize' && typeof msgRecord.requestId === 'string';
+      const dragInRequestId = isDragInAuthorize ? (msgRecord.requestId as string) : null;
 
       void postToDaemon(message).then(
         (responseBody) => {
+          if (dragInRequestId) {
+            writeToExtension({
+              kind: 'drag_in_ack',
+              requestId: dragInRequestId,
+              allowed: responseBody?.allowed === true,
+              ...(typeof responseBody?.policy === 'string' ? { policy: responseBody.policy } : {}),
+            });
+            return;
+          }
           if (captureRequestId) {
             const accepted = responseBody?.ok === true && responseBody?.captured === true;
             writeToExtension({
@@ -303,6 +314,14 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
           }
         },
         () => {
+          if (dragInRequestId) {
+            writeToExtension({
+              kind: 'drag_in_ack',
+              requestId: dragInRequestId,
+              allowed: false,
+            });
+            return;
+          }
           if (captureRequestId) {
             writeToExtension({
               kind: 'capture_ack',

@@ -588,11 +588,32 @@ describe('daemon live extension bridge wiring (composed)', () => {
     }
   });
 
-  it('delivers extension captures via default daemonSessionMutationCustody sink and wires composite diagnostics on extension-only machines (BR-C1 / BR-C5 / BR-R5)', async () => {
+  it('delivers extension captures via canonical session.draft.append composer owner with full redaction and wires composite diagnostics on extension-only machines (BR-C1 / BR-C5 / BR-R5)', async () => {
     const custodianAccountId = 'acct-custodian-diag';
-    const controlToken = 'test-control-token-ext-diag';
     const extensionBridge = createExtensionCdpControlTransport({ custodianAccountId });
     const stagedMessages: Array<Record<string, unknown>> = [];
+    const appendedDrafts: Array<{ sessionId: string; text: string }> = [];
+    const fakeMachineClient = {
+      hasConnectedClientRpcHandler: () => true,
+      callConnectedClientRpc: async (_method: string, params: unknown) => {
+        const req = params as Record<string, unknown>;
+        if (req.actionId === 'session.draft.append') {
+          const input = req.input as { sessionId: string; text: string };
+          appendedDrafts.push(input);
+          return {
+            ok: true as const,
+            result: {
+              v: 1,
+              execution: {
+                ok: true,
+                result: { status: 'appended', sessionId: input.sessionId, createdAtMs: Date.now() },
+              },
+            },
+          };
+        }
+        return { ok: false as const, errorCode: 'client_not_available' };
+      },
+    };
 
     let publishedControlRoutes: BrowserDaemonControlRoutes | null = null;
     let publishedDiagnosticsRoutes: import('../diagnostics/routes').BrowserDiagnosticsRoutes | null = null;
@@ -613,7 +634,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
             stagedMessages.push(mutation as unknown as Record<string, unknown>);
           },
         },
-        getApiMachineForSessions: () => null,
+        getApiMachineForSessions: () => fakeMachineClient as unknown as import('@/api/apiMachine').ApiMachineClient,
         browserDaemonFeatureGate: createBrowserDaemonFeatureGate({
           env: {},
           resolveServerFeaturesSnapshot: () => ({
@@ -735,7 +756,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
         ),
       ).toBe(true);
 
-      // Default production capture sink delivers to daemonSessionMutationCustody.stageTranscriptMessage
+      // Default production capture sink delivers to session.draft.append (never stageTranscriptMessage)
       // with ALL outgoing fields redacted (including relative URL query values in markup and title).
       const delivery = await extensionBridge.handleCaptureSubmit({
         kind: 'capture_submit',
@@ -751,13 +772,14 @@ describe('daemon live extension bridge wiring (composed)', () => {
         },
       });
       expect(delivery).toEqual({ captured: true });
-      expect(stagedMessages).toHaveLength(1);
-      expect(stagedMessages[0]!.sessionId).toBe('sess-diag-1');
-      const serialized = JSON.stringify(stagedMessages[0]);
+      expect(stagedMessages).toHaveLength(0);
+      expect(appendedDrafts).toHaveLength(1);
+      expect(appendedDrafts[0]!.sessionId).toBe('sess-diag-1');
+      const serialized = JSON.stringify(appendedDrafts[0]);
       expect(serialized).not.toContain('secret-val');
       expect(serialized).not.toContain('CENSUSED-TITLE-SECRET');
       expect(serialized).not.toContain('rel-markup-secret');
-      expect(String((stagedMessages[0] as { payload?: { content?: { text?: string } } }).payload?.content?.text)).toContain('/reset?mode');
+      expect(appendedDrafts[0]!.text).toContain('/reset?mode');
 
       // Capture without an explicit sessionId MUST NOT fall back blindly to the first bound Browser Session.
       const missingSession = await extensionBridge.handleCaptureSubmit({
@@ -769,23 +791,322 @@ describe('daemon live extension bridge wiring (composed)', () => {
         payload: { kind: 'tab', textExcerpt: 'hello' },
       });
       expect(missingSession).toMatchObject({ captured: false, errorCode: 'capture_target_unavailable' });
-      expect(stagedMessages).toHaveLength(1);
+      expect(appendedDrafts).toHaveLength(1);
+      expect(stagedMessages).toHaveLength(0);
 
-      // Side Chat destination MUST NOT dump into stageTranscriptMessage as mere metadata when no Side Chat owner is bound.
+      // Side Chat destination without an open Side Chat MUST fail closed without dumping into stageTranscriptMessage.
       const unboundSideChat = await extensionBridge.handleCaptureSubmit({
         kind: 'capture_submit',
         mode: 'tab',
         destination: 'side_chat',
-        sessionId: 'sess-diag-1',
         url: 'https://app.example.com/diag',
         title: 'Side Chat Target',
         payload: { kind: 'tab', textExcerpt: 'hello' },
       });
       expect(unboundSideChat).toMatchObject({ captured: false, errorCode: 'capture_target_unavailable' });
-      expect(stagedMessages).toHaveLength(1);
+      expect(appendedDrafts).toHaveLength(1);
+      expect(stagedMessages).toHaveLength(0);
     } finally {
       detach();
       await publication.dispose();
+      extensionBridge.dispose();
+    }
+  });
+
+  it('delivers Active Session (bound & unbound) and Side Chat captures via canonical composer draft and Side Chat reverse-dispatch owners without falling back to stageTranscriptMessage (browser-r4-routing)', async () => {
+    const custodianAccountId = 'acct-custodian-routing';
+    const extensionBridge = createExtensionCdpControlTransport({ custodianAccountId });
+    const stagedMessages: Array<Record<string, unknown>> = [];
+    const clientRpcCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+    let currentSessionId: string | null = 'sess-active-from-ui';
+    let sideChats: Array<{ target: { serverId: string; sessionId: string }; collapsed: boolean; focused: boolean }> = [
+      { target: { serverId: 'home-1', sessionId: 'sess-sidechat-1' }, collapsed: false, focused: true },
+    ];
+    let connectedClient = true;
+
+    const fakeApiMachine = {
+      hasConnectedClientRpcHandler: () => connectedClient,
+      callConnectedClientRpc: async (method: string, params: unknown) => {
+        if (!connectedClient) {
+          return { ok: false as const, errorCode: 'client_not_available' };
+        }
+        const req = params as Record<string, unknown>;
+        clientRpcCalls.push({ method, params: req });
+        const actionId = req.actionId;
+        if (actionId === 'ui.current_context.read') {
+          return {
+            ok: true as const,
+            result: {
+              v: 1,
+              execution: {
+                ok: true,
+                result: {
+                  navigation: { area: 'session', screen: 'session.view' },
+                  ...(currentSessionId
+                    ? {
+                        entity: {
+                          kind: 'session',
+                          label: 'Active Session',
+                          reference: { sessionId: currentSessionId },
+                        },
+                      }
+                    : {}),
+                  commands: [],
+                },
+              },
+            },
+          };
+        }
+        if (actionId === 'ui.side_chat.list') {
+          return {
+            ok: true as const,
+            result: {
+              v: 1,
+              execution: {
+                ok: true,
+                result: {
+                  status: 'ready',
+                  chats: sideChats,
+                },
+              },
+            },
+          };
+        }
+        if (actionId === 'session.draft.append') {
+          const input = req.input as { sessionId: string; text: string };
+          return {
+            ok: true as const,
+            result: {
+              v: 1,
+              execution: {
+                ok: true,
+                result: {
+                  status: 'appended',
+                  sessionId: input.sessionId,
+                  createdAtMs: Date.now(),
+                },
+              },
+            },
+          };
+        }
+        return { ok: false as const, errorCode: 'method_not_found' };
+      },
+    };
+
+    const publication = createBrowserRoutePublication({
+      readSessionAccountId: (sessionId) =>
+        sessionId === 'sess-active-from-ui' || sessionId === 'sess-bound-1' || sessionId === 'sess-sidechat-1'
+          ? custodianAccountId
+          : null,
+      params: {
+        machineId: 'machine-ext-routing',
+        serverId: 'home-1',
+        credentials: {
+          token: 'test-token',
+          encryption: { type: 'legacy', secret: new Uint8Array(32) },
+        },
+        serverBaseUrl: 'https://api.happier.example.test',
+        daemonSessionMutationCustody: {
+          stageTranscriptEvent: async () => ({ persisted: true, delivered: true }),
+          stageTranscriptMessage: async (mutation) => {
+            stagedMessages.push(mutation as unknown as Record<string, unknown>);
+          },
+        },
+        getApiMachineForSessions: () => fakeApiMachine as unknown as import('@/api/apiMachine').ApiMachineClient,
+        extensionBridge,
+        extensionBridgeCustodianAccountId: custodianAccountId,
+        processEnv: {},
+      },
+      runtimeActionRouteProviderTarget: {},
+      resolveServerFeaturesSnapshot: () => undefined,
+      setGuardBrowserResourceOwner: () => {},
+      shutdownSignal: new AbortController().signal,
+    });
+
+    try {
+      // 1. Unbound Active Session capture resolves active session via ui.current_context.read and appends to composer draft via session.draft.append
+      const unboundActive = await extensionBridge.handleCaptureSubmit({
+        kind: 'capture_submit',
+        mode: 'tab',
+        destination: 'active_session',
+        url: 'https://app.example.com/docs?token=SECRET_UNBOUND',
+        title: 'Docs',
+        payload: { kind: 'tab', textExcerpt: 'Unbound active capture' },
+      });
+      expect(unboundActive).toEqual({ captured: true });
+      expect(stagedMessages).toHaveLength(0);
+      const unboundAppend = clientRpcCalls.find((c) => c.params.actionId === 'session.draft.append');
+      expect(unboundAppend?.params.input).toMatchObject({
+        sessionId: 'sess-active-from-ui',
+      });
+      expect(String((unboundAppend?.params.input as { text?: string })?.text)).not.toContain('SECRET_UNBOUND');
+
+      // 2. Bound Active Session capture (explicit sessionId) appends to composer draft, NOT stageTranscriptMessage
+      clientRpcCalls.length = 0;
+      const boundActive = await extensionBridge.handleCaptureSubmit({
+        kind: 'capture_submit',
+        mode: 'element',
+        destination: 'active_session',
+        sessionId: 'sess-bound-1',
+        url: 'https://app.example.com/page',
+        title: 'Bound Page',
+        payload: { kind: 'element', text: 'Clicked button' },
+      });
+      expect(boundActive).toEqual({ captured: true });
+      expect(stagedMessages).toHaveLength(0);
+      expect(clientRpcCalls).toContainEqual(
+        expect.objectContaining({
+          params: expect.objectContaining({
+            actionId: 'session.draft.append',
+            input: expect.objectContaining({ sessionId: 'sess-bound-1' }),
+          }),
+        }),
+      );
+
+      // 3. Side Chat capture resolves focused open Side Chat via ui.side_chat.list and appends to its composer draft
+      clientRpcCalls.length = 0;
+      const sideChatDelivery = await extensionBridge.handleCaptureSubmit({
+        kind: 'capture_submit',
+        mode: 'tab',
+        destination: 'side_chat',
+        url: 'https://app.example.com/side',
+        title: 'Side Chat Page',
+        payload: { kind: 'tab', textExcerpt: 'Captured for side chat' },
+      });
+      expect(sideChatDelivery).toEqual({ captured: true });
+      expect(stagedMessages).toHaveLength(0);
+      expect(clientRpcCalls.some((c) => c.params.actionId === 'ui.side_chat.list')).toBe(true);
+      expect(clientRpcCalls).toContainEqual(
+        expect.objectContaining({
+          params: expect.objectContaining({
+            actionId: 'session.draft.append',
+            input: expect.objectContaining({ sessionId: 'sess-sidechat-1' }),
+          }),
+        }),
+      );
+
+      // 4. When no Side Chat is open or client is disconnected, fail closed without dumping into stageTranscriptMessage
+      sideChats = [];
+      const noOpenSideChat = await extensionBridge.handleCaptureSubmit({
+        kind: 'capture_submit',
+        mode: 'tab',
+        destination: 'side_chat',
+        url: 'https://app.example.com/side',
+        title: 'No Side Chat',
+        payload: { kind: 'tab', textExcerpt: 'hello' },
+      });
+      expect(noOpenSideChat).toMatchObject({ captured: false, errorCode: 'capture_target_unavailable' });
+      expect(stagedMessages).toHaveLength(0);
+
+      connectedClient = false;
+      currentSessionId = null;
+      const offlineActive = await extensionBridge.handleCaptureSubmit({
+        kind: 'capture_submit',
+        mode: 'tab',
+        destination: 'active_session',
+        sessionId: 'sess-bound-1',
+        url: 'https://app.example.com/offline',
+        title: 'Offline',
+        payload: { kind: 'tab', textExcerpt: 'hello' },
+      });
+      expect(offlineActive).toMatchObject({ captured: false, errorCode: 'capture_target_unavailable' });
+      expect(stagedMessages).toHaveLength(0);
+    } finally {
+      await publication.dispose();
+      extensionBridge.dispose();
+    }
+  });
+
+  it('wires effective userBrowserExtensionPolicy through activateDevicesRole (entry.ts) into broker and drag-in authorization (browser-r4-policy)', async () => {
+    const { activateDevicesRole } = await import('../../roles/devices/entry');
+    const custodianAccountId = 'acct-devices-policy';
+    const extensionBridge = createExtensionCdpControlTransport({ custodianAccountId });
+    let controlRoutes: BrowserDaemonControlRoutes | null = null;
+    const activation = await activateDevicesRole({
+      params: {
+        machineId: 'machine-devices-policy',
+        credentials: {
+          token: 'test-token',
+          encryption: { type: 'legacy', secret: new Uint8Array(32) },
+        },
+        serverBaseUrl: 'https://api.happier.example.test',
+        daemonSessionMutationCustody: {
+          stageTranscriptEvent: async () => ({ persisted: true, delivered: true }),
+          stageTranscriptMessage: async () => {},
+        },
+        getApiMachineForSessions: () => null,
+        onBrowserControlRoutesReady: (routes) => {
+          controlRoutes = routes;
+        },
+        extensionBridge,
+        extensionBridgeCustodianAccountId: custodianAccountId,
+        processEnv: {
+          HAPPIER_USER_BROWSER_EXTENSION_POLICY: 'capture_only',
+        },
+      },
+      runtimeActionRouteProviderTarget: {},
+      resolveServerFeaturesSnapshot: () => undefined,
+      readSessionAccountId: () => custodianAccountId,
+      sessionAccounts: {
+        resolveSessionAccountContext: async () => null,
+        releaseSessionAccountContext: () => {},
+      },
+      computerRequesterHost: {
+        installationId: null,
+        openDesktopSurface: async () => {
+          throw new Error('unused');
+        },
+        agentIsolation: undefined,
+        prepareNativeOperation: async () => {
+          throw new Error('unused');
+        },
+      },
+      shutdownSignal: new AbortController().signal,
+    });
+
+    const detachWriter = extensionBridge.attachBridgeWriter(() => {});
+    try {
+      // Pre-attach drag-in authorization MUST be refused under capture_only wired by entry.ts
+      expect(
+        extensionBridge.handleDragInAuthorize({
+          kind: 'drag_in_authorize',
+          tabId: 77,
+          browserSessionId: 'sess-devices-policy',
+        }),
+      ).toEqual({
+        allowed: false,
+        policy: 'capture_only',
+      });
+
+      // Wait briefly for initial refresh, then verify openView on userBrowser is refused with permission_denied
+      await activation.browser.refreshRouteOwners();
+      expect(controlRoutes).not.toBeNull();
+      const openResult = await controlRoutes!.dispatchCommand(
+        {
+          kind: 'openView',
+          commandId: 'cmd-devices-policy-open',
+          browserSessionId: 'sess-devices-policy',
+          viewId: 'view-devices-policy',
+          platform: 'desktop',
+          engineOverride: 'userBrowser',
+          target: { kind: 'externalUrl', targetId: 'ext-policy', url: 'https://example.com' },
+          focus: false,
+        },
+        {
+          authorization: {
+            kind: 'session.browser',
+            actorAccountId: custodianAccountId,
+            custodianAccountId,
+          },
+        },
+      );
+      expect(openResult).toMatchObject({
+        status: 'failed',
+        error: { code: 'permission_denied' },
+      });
+    } finally {
+      detachWriter();
+      await activation.stop('shutdown');
       extensionBridge.dispose();
     }
   });

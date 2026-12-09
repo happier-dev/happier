@@ -46,6 +46,8 @@
     );
   }
 
+  const INLINE_HTTP_URL_RE = /https?:\/\/[^\s"'<>`]+/g;
+
   function redactUrlAttrValue(rawUrl) {
     if (typeof rawUrl !== 'string' || (!rawUrl.includes('?') && !rawUrl.includes('#'))) return rawUrl;
     const hashIndex = rawUrl.indexOf('#');
@@ -61,22 +63,49 @@
     }
   }
 
+  function maskSensitiveText(rawText, sensitiveValues) {
+    if (typeof rawText !== 'string' || rawText.length === 0) return rawText;
+    let masked = rawText;
+    const ordered = [...sensitiveValues]
+      .filter((value) => typeof value === 'string' && value.length > 0)
+      .sort((a, b) => b.length - a.length);
+    for (const secret of ordered) {
+      masked = masked.split(secret).join('[REDACTED]');
+    }
+    return masked;
+  }
+
+  function redactInlineUrls(text) {
+    if (typeof text !== 'string' || (!text.includes('?') && !text.includes('#'))) return text;
+    return text.replace(INLINE_HTTP_URL_RE, (match) => redactUrlAttrValue(match));
+  }
+
+  function redactTextBeforeTruncate(rawText, sensitiveValues, maxLength) {
+    if (typeof rawText !== 'string') return '';
+    const redacted = maskSensitiveText(redactInlineUrls(rawText), sensitiveValues);
+    return typeof maxLength === 'number' ? redacted.slice(0, maxLength) : redacted;
+  }
+
   function collectSensitiveFieldValues() {
     const values = new Set();
+    const addValue = (val) => {
+      if (typeof val !== 'string') return;
+      const trimmed = val.trim();
+      if (trimmed.length === 0) return;
+      values.add(val);
+      if (trimmed !== val) values.add(trimmed);
+    };
     try {
       const elements = document.querySelectorAll('*');
       for (const el of elements) {
         if (!isSensitiveElement(el)) continue;
         const tag = el.tagName?.toLowerCase();
         if (tag === 'input' || tag === 'textarea') {
-          if (typeof el.value === 'string' && el.value.trim().length > 0) values.add(el.value);
-          const attrVal = el.getAttribute?.('value');
-          if (typeof attrVal === 'string' && attrVal.trim().length > 0) values.add(attrVal);
+          addValue(el.value);
+          addValue(el.getAttribute?.('value'));
         } else {
-          const text = el.textContent;
-          if (typeof text === 'string' && text.trim().length > 0) values.add(text);
-          const attrVal = el.getAttribute?.('value');
-          if (typeof attrVal === 'string' && attrVal.trim().length > 0) values.add(attrVal);
+          addValue(el.textContent);
+          addValue(el.getAttribute?.('value'));
         }
       }
     } catch {
@@ -110,29 +139,36 @@
     }
   }
 
-  function sanitizeOuterHtml(target) {
+  function createSanitizedClone(target) {
     try {
       const clone = target.cloneNode(true);
       if (clone instanceof Element) {
         sanitizeSubtreeInLockstep(target, clone);
-        return clone.outerHTML.slice(0, 8000);
+        return clone;
       }
     } catch {
-      // Fall back to direct outerHTML slice; daemon sanitizer also masks values.
+      // Fall back to direct masking below.
     }
-    return (target.outerHTML || '').slice(0, 8000);
+    return null;
+  }
+
+  function sanitizeOuterHtml(target, sensitiveValues, sanitizedClone) {
+    const rawHtml = sanitizedClone ? sanitizedClone.outerHTML || '' : target.outerHTML || '';
+    return redactTextBeforeTruncate(rawHtml, sensitiveValues, 8000);
   }
 
   function captureCurrentTab() {
-    const selection = typeof window.getSelection === 'function' ? String(window.getSelection() || '').trim() : '';
-    const rawText = (document.body?.innerText || '').trim().slice(0, MAX_TEXT_LENGTH);
     const sensitiveValues = collectSensitiveFieldValues();
+    const rawSelection = typeof window.getSelection === 'function' ? String(window.getSelection() || '').trim() : '';
+    const selection = rawSelection ? redactTextBeforeTruncate(rawSelection, sensitiveValues) : '';
+    const rawText = (document.body?.innerText || '').trim();
+    const textExcerpt = redactTextBeforeTruncate(rawText, sensitiveValues, MAX_TEXT_LENGTH);
     return {
       kind: 'tab',
-      url: location.href,
-      title: document.title,
+      url: maskSensitiveText(redactUrlAttrValue(location.href), sensitiveValues),
+      title: redactTextBeforeTruncate(document.title || '', sensitiveValues),
       selection: selection || undefined,
-      textExcerpt: rawText,
+      textExcerpt,
       sensitiveValues,
       capturedAt: Date.now(),
     };
@@ -159,17 +195,27 @@
   }
 
   function captureConsoleErrors() {
+    const sensitiveValues = collectSensitiveFieldValues();
     const pageErrors = Array.isArray(window.__happierCapturedConsoleErrors)
       ? window.__happierCapturedConsoleErrors
       : [];
     const resourceFailures = collectResourceFailures();
-    const entries = [...pageErrors, ...resourceFailures].slice(-50);
+    const entries = [...pageErrors, ...resourceFailures].slice(-50).map((entry) => {
+      if (!entry || typeof entry !== 'object') return entry;
+      return {
+        ...entry,
+        ...(typeof entry.text === 'string' ? { text: redactTextBeforeTruncate(entry.text, sensitiveValues) } : {}),
+        ...(typeof entry.url === 'string'
+          ? { url: maskSensitiveText(redactUrlAttrValue(entry.url), sensitiveValues) }
+          : {}),
+      };
+    });
     return {
       kind: 'console',
-      url: location.href,
-      title: document.title,
+      url: maskSensitiveText(redactUrlAttrValue(location.href), sensitiveValues),
+      title: redactTextBeforeTruncate(document.title || '', sensitiveValues),
       errors: entries,
-      sensitiveValues: collectSensitiveFieldValues(),
+      sensitiveValues,
       capturedAt: Date.now(),
     };
   }
@@ -241,16 +287,19 @@
           resolve({ kind: 'element', cancelled: true });
           return;
         }
+        const sensitiveValues = collectSensitiveFieldValues();
+        const sanitizedClone = createSanitizedClone(target);
+        const rawElementText = ((sanitizedClone ? sanitizedClone.textContent : target.textContent) || '').trim();
         resolve({
           kind: 'element',
-          url: location.href,
-          title: document.title,
+          url: maskSensitiveText(redactUrlAttrValue(location.href), sensitiveValues),
+          title: redactTextBeforeTruncate(document.title || '', sensitiveValues),
           tagName: target.tagName.toLowerCase(),
           id: target.id || undefined,
           className: typeof target.className === 'string' ? target.className : undefined,
-          text: (target.textContent || '').trim().slice(0, 4000),
-          outerHTML: sanitizeOuterHtml(target),
-          sensitiveValues: collectSensitiveFieldValues(),
+          text: redactTextBeforeTruncate(rawElementText, sensitiveValues, 4000),
+          outerHTML: sanitizeOuterHtml(target, sensitiveValues, sanitizedClone),
+          sensitiveValues,
           capturedAt: Date.now(),
         });
       }
