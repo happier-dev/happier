@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { storage } from '@/sync/domains/state/storageStore';
-import { createMachineFixture } from '@/dev/testkit';
+import { createHydratedPlainMachineFixture, createMachineFixture } from '@/dev/testkit';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { connectedAccountActionFormSelectionV1JsonSchema } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
@@ -377,7 +377,7 @@ describe('contributed Action form discovery', () => {
         const current = { ...base, host: { ...base.host, machineId, sessionId: null } };
         const previous = storage.getState();
         onTestFinished(() => storage.setState(previous));
-        storage.setState({ machineListByServerId: { [SERVER_ID]: [createMachineFixture({ id: machineId, isShared: false })] },
+        storage.setState({ machineListByServerId: { [SERVER_ID]: [createHydratedPlainMachineFixture({ id: machineId, accountId: 'account-a' })] },
             machineListStatusByServerId: { [SERVER_ID]: 'idle' } });
         const controller = createPluginContributedActionController({ resolveCurrent: () => current });
         const descriptor = controller.list({ placement: 'commandPalette', scope: 'global' })[0]!;
