@@ -18,11 +18,12 @@ import { isLegacyEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto
 import { readAutomationRunPresetPlacement } from '@/app/automations/automationRunPresetPlacement';
 import { isTerminalAutomationRunState } from '@/app/automations/automationTypes';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
-import { MachineInstallationPublicFactsV1Schema, verifyMachineInstallationBindingV1, type MachineInstallationBindingV1, type MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { MachineInstallationPublicFactsV1Schema, type MachineInstallationBindingV1, type MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { sealMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import { serializeMachinePresence } from '@/app/machines/machineSerialization';
 import {
@@ -301,7 +302,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         const expected = { v: 1 as const, homeId: job.homeId, accountId: job.requesterAccountId,
             machineId: restricted.machineId, ...installation.data };
         const accountMlDsa65Pk = account.binding.mlDsa65Pk;
-        const binding = await verifyMachineInstallationBindingV1({ binding: restricted.binding, expected, accountMlDsa65Pk });
+        const binding = await verifyRestrictedMachineProof({ binding: restricted.binding, expected, accountMlDsa65Pk });
         if (!binding) throw new ManagedMachineError('admission_unavailable');
         if (restricted.signIn) {
             await requireCurrentMachineInstallationSignInInTx(tx, job.requesterAccountId, {
@@ -336,7 +337,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
             || (restricted?.signIn && existingGuest.signInId !== restricted.signIn.signInId)
             || !existingGuest.installationXWingPublicKey || !existingGuest.installationDataEncryptionKey
             || Buffer.from(existingGuest.installationXWingPublicKey).toString('base64url') !== verifiedRestricted.expected.installationXWingPk
-            || !await verifyMachineInstallationBindingV1({ ...verifiedRestricted, binding: existingGuest.installationBinding }))) {
+            || !await verifyRestrictedMachineProof({ ...verifiedRestricted, binding: existingGuest.installationBinding }))) {
             throw new ManagedMachineError('enrollment_retired');
         }
         return {

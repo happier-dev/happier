@@ -1,12 +1,10 @@
 import { createHash } from 'node:crypto';
-import { isDeepStrictEqual } from 'node:util';
 import type { z } from 'zod';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import type { AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import type { AccountArmedWorkflowGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
-import { verifyHostedRestrictedRunGrantOriginV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { deriveManagedRestrictedMachineIdV1, type ManagedRestrictedEnrollmentActionV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
-import { verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
 import { auth } from '@/app/auth/auth';
 import { createAccountSignInInTx } from '@/app/auth/accountSignIns';
 import { readCurrentArmedWorkflowGrantForRunInTx } from '@/app/automations/automationArmingGrant';
@@ -66,7 +64,7 @@ export async function issueRestrictedControllerMachineEnrollmentInTx(tx: Tx, inp
     const { installationId, installationEd25519Pk, installationXWingPk } = installationBinding;
     const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId });
     const expected = { v: 1 as const, homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk };
-    if (!await verifyMachineInstallationBindingV1({ binding: installationBinding, expected, accountMlDsa65Pk: accountBinding.binding.mlDsa65Pk })) {
+    if (!await verifyRestrictedMachineProof({ binding: installationBinding, expected, accountMlDsa65Pk: accountBinding.binding.mlDsa65Pk })) {
         throw new ManagedMachineError('permission_denied');
     }
     return await mintRestrictedControllerEnrollmentInTx(tx, { homeId, accountId, managedId, requestId, installationBinding, armingGrantId: null });
@@ -85,14 +83,10 @@ export async function issueRestrictedControllerEnrollmentInTx(tx: Tx, input: Rea
     const { installationId, installationEd25519Pk, installationXWingPk, machineId } = installationBinding;
     const { homeId, accountId, automationId, templateVersion, armingGrantId } = grant;
     const expected = { v: 1 as const, homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk };
-    const { v: _version, ...recipient } = expected;
-    const scope = { ...recipient, automationId, templateVersion, armingGrantId, runId, automationRunId: runId, managedId };
-    const { v, sealedContent, originProof, ...observedScope } = restrictedRunGrant;
-    const { installationEd25519Pk: _ed25519, installationXWingPk: _xWing, ...expectedScope } = scope;
-    const accountMlDsa65Pk = accountBinding.binding.mlDsa65Pk;
-    if (v !== 1 || !isDeepStrictEqual(observedScope, expectedScope)
-        || !await verifyMachineInstallationBindingV1({ binding: installationBinding, expected, accountMlDsa65Pk })
-        || !await verifyHostedRestrictedRunGrantOriginV1({ scope, sealedContent, proof: originProof, accountMlDsa65Pk })) {
+    if (!await verifyRestrictedMachineProof({
+        binding: installationBinding, expected, accountMlDsa65Pk: accountBinding.binding.mlDsa65Pk,
+        run: { scope: { automationId, templateVersion, armingGrantId, runId, managedId }, grant: restrictedRunGrant },
+    })) {
         throw new ManagedMachineError('permission_denied');
     }
     return await mintRestrictedControllerEnrollmentInTx(tx, { homeId, accountId, managedId, requestId: runId, installationBinding, armingGrantId });

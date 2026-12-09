@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import tweetnacl from "tweetnacl";
 import { ContentPublicKeyFingerprintSchema, computeContentPublicKeyFingerprint as computeProtocolContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -6,8 +7,40 @@ import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema, v
 import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { MachineReplacementReasonSchema } from '@happier-dev/protocol/machines/identity/machineReplacement';
-import { MachineInstallationBindingV1Schema, verifyMachineInstallationBindingV1, type MachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { MachineInstallationBindingV1Schema, verifyMachineInstallationBindingV1, type MachineInstallationBindingPayloadV1, type MachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import type { MachineAutomationRunSecretGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { verifyHostedRestrictedRunGrantOriginV1, type HostedRestrictedRunGrantOriginScopeV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+
+/** Verify the exact Restricted installation and, when supplied, its first Run delivery. */
+export async function verifyRestrictedMachineProof(input: Readonly<{
+    binding: unknown;
+    expected: MachineInstallationBindingPayloadV1;
+    accountMlDsa65Pk: string;
+    run?: Readonly<{
+        scope: Pick<HostedRestrictedRunGrantOriginScopeV1, 'automationId' | 'templateVersion' | 'armingGrantId' | 'runId' | 'managedId'>;
+        grant: MachineAutomationRunSecretGrantV1 & { originProof: unknown };
+    }>;
+}>): Promise<MachineInstallationBindingV1 | null> {
+    const { binding, expected, accountMlDsa65Pk, run } = input;
+    if (!run) return await verifyMachineInstallationBindingV1({ binding, expected, accountMlDsa65Pk });
+
+    const { homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk } = expected;
+    const { automationId, templateVersion, armingGrantId, runId, managedId } = run.scope;
+    const scope = {
+        homeId, accountId, machineId, installationId, automationId, templateVersion,
+        armingGrantId, runId, automationRunId: runId, managedId,
+    };
+    const { v, sealedContent, originProof, ...observedScope } = run.grant;
+    if (v !== 1 || !isDeepStrictEqual(observedScope, scope)) return null;
+
+    const verified = await verifyMachineInstallationBindingV1({ binding, expected, accountMlDsa65Pk });
+    if (!verified || !await verifyHostedRestrictedRunGrantOriginV1({
+        scope: { ...scope, installationEd25519Pk, installationXWingPk },
+        sealedContent, proof: originProof, accountMlDsa65Pk,
+    })) return null;
+    return verified;
+}
 
 export type VerifiedMachineInstallationIdentity = Readonly<{
     installationId: string;
