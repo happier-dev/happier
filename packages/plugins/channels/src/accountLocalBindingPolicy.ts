@@ -21,7 +21,7 @@ import {
   type ConversationBindingV1,
   type ConversationRecommendedRecoveryV1,
 } from '@happier-dev/channels-protocol/v1';
-import { createProtocolStoredReadSchema, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+import { createProtocolStoredReadSchema, pluginJsonValuesEqual, type ProtocolCollectionContractRefV1 } from '@happier-dev/plugin-sdk/protocol';
 
 import {
   CHANNEL_STATE_COLLECTION,
@@ -663,9 +663,14 @@ export async function readConversationConnectionManagementPage(input: Readonly<{
   connectionIds?: readonly string[];
   cursor?: string;
   limit?: number;
+  includeWriterContractRef?: true;
   signal?: AbortSignal;
   assertCurrent?: () => void;
-}>): Promise<Readonly<{ connections: readonly ConversationConnectionManagementRow[]; nextCursor?: string }>> {
+}>): Promise<Readonly<{
+  connections: readonly ConversationConnectionManagementRow[];
+  nextCursor?: string;
+  writerContractRef?: ProtocolCollectionContractRefV1;
+}>> {
     assertCurrent(input, 'channels_connection_update');
     if (input.connectionIds !== undefined && input.connectionIds.length === 0) {
       return { connections: [] };
@@ -684,10 +689,14 @@ export async function readConversationConnectionManagementPage(input: Readonly<{
       order: 'asc',
       limit: input.limit ?? PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
       ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+      ...(input.includeWriterContractRef ? { includeWriterContractRef: true } : {}),
     }, input.signal === undefined ? undefined : { signal: input.signal });
     assertCurrent(input, 'channels_connection_update');
     const projected = page.rows.map(projectConversationConnectionManagementRow);
-    return { connections: projected, ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }) };
+    return { connections: projected,
+      ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
+      ...(input.includeWriterContractRef && page.writerContractRef ? { writerContractRef: page.writerContractRef } : {}),
+    };
 }
 
 /**

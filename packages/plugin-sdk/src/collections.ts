@@ -19,6 +19,7 @@ export { PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1, PLUGIN_COLLECTION_QUERY_M
 import type { JsonValue, PluginJsonSchema } from './identity.js';
 import type { Disposable, PluginCancellationOptions } from './lifecycle.js';
 import type { ProtocolComposableSchema, ProtocolSchemaOutput } from './protocol/protocolFacade.js';
+import type { ProtocolCollectionContractRefV1 } from './protocol/collectionContractRef.js';
 import type { PluginCollectionBatchAssertV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ResourceAccessGrantRowV1, ResourceCallerAccessV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
@@ -157,11 +158,14 @@ export type PluginCollectionQuery<TIndexId extends string = string> = Readonly<{
     order: 'asc' | 'desc';
     cursor?: string;
     limit?: number;
+    /** Include the exact writer contract that Home admitted for this page. */
+    includeWriterContractRef?: true;
 }>;
 
 export type PluginCollectionPage<TValue extends Readonly<Record<string, JsonValue>>> = Readonly<{
     rows: readonly PluginCollectionRow<TValue>[];
     nextCursor?: string;
+    writerContractRef?: ProtocolCollectionContractRefV1;
     /** AccountChange cursor, not a page or row revision. */
     changeCursor: number;
 }>;

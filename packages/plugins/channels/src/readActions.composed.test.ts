@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import type { JsonValue, PluginServices } from '@happier-dev/plugin-sdk';
 import { CHANNELS_PLUGIN, PLUGIN_MANIFEST } from './manifest.js';
@@ -40,6 +40,26 @@ async function readerKit() {
 }
 
 describe('registered Channels Account read Actions', () => {
+  it('projects the admitted Account writer ref only when requested', async () => {
+    const { kit, state } = await readerKit();
+    const writerContractRef = {
+      pluginId: 'happier.channels', collectionId: CHANNEL_STATE_COLLECTION.id,
+      schemaVersion: 32, contractDigest: 'a'.repeat(43),
+    };
+    const query = state.query.bind(state);
+    vi.spyOn(state, 'query').mockImplementation(async (request) => ({
+      ...await query(request),
+      ...('includeWriterContractRef' in request && request.includeWriterContractRef === true ? { writerContractRef } : {}),
+    }));
+    try {
+      const standard = await kit.invokeAction('connection/list-v1', {}, { surface: 'mcp' });
+      expect(standard).toMatchObject({ connections: [{ connectionId: 'connection-1', revision: 1 }] });
+      expect(standard).not.toHaveProperty('writerContractRef');
+      await expect(kit.invokeAction('connection/list-v1', { includeWriterContractRef: true }, { surface: 'mcp' }))
+        .resolves.toMatchObject({ connections: [{ connectionId: 'connection-1', revision: 1 }], writerContractRef });
+    } finally { await kit.dispose(); }
+  });
+
   it.each<Readonly<{ name: string; recipe: Record<string, JsonValue>; newSession?: JsonValue }>>([
     { name: 'ordinary opaque recipe', recipe: { agentId: 'codex', model: null,
       options: { enabled: true, count: 1, values: ['a', null] } } },

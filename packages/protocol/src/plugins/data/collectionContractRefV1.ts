@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
-import { asProtocolZod } from '../actions/internalProtocolZodAdapter.js';
+import { asProtocolZod, projectZodProtocolSchema } from '../actions/internalProtocolZodAdapter.js';
 import { PluginContributionLocalIdSchema } from '../contributionIdentity.js';
 import { PluginIdSchema } from '../pluginId.js';
 import { PLUGIN_COLLECTION_SCHEMA_VERSION_MAX } from './collectionLimitsV1.js';
@@ -20,6 +20,7 @@ export const PluginCollectionContractRefV1Schema = lazyZodSchema(() => z.strictO
   contractDigest: PluginCollectionContractDigestV1Schema,
 }));
 export type PluginCollectionContractRefV1 = z.infer<typeof PluginCollectionContractRefV1Schema>;
+export const PluginCollectionContractRefV1ProtocolSchema = projectZodProtocolSchema(PluginCollectionContractRefV1Schema);
 
 export function doesPluginCollectionContractMatchRefV1(contract: PluginCollectionContractRefV1, ref: PluginCollectionContractRefV1): boolean {
   return contract.pluginId === ref.pluginId && contract.collectionId === ref.collectionId

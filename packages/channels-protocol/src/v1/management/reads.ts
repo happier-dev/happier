@@ -1,7 +1,7 @@
 import {
     defineProtocolArray, defineProtocolLiteral, defineProtocolNumber,
     defineProtocolObject, defineProtocolString, defineProtocolUnion,
-    ProtocolCollectionOpaqueCursorV1Schema,
+    ProtocolCollectionContractRefV1Schema, ProtocolCollectionOpaqueCursorV1Schema,
     type PluginJsonSchema,
 } from '@happier-dev/plugin-sdk/protocol';
 import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
@@ -37,7 +37,9 @@ export const ConversationRecommendedRecoveryV1Schema = defineProtocolObject({
 export type ConversationRecommendedRecoveryV1 = ReturnType<typeof ConversationRecommendedRecoveryV1Schema.parse>;
 export const ConversationRecommendedRecoveryV1JsonSchema: PluginJsonSchema = /* @__PURE__ */ (() => ConversationRecommendedRecoveryV1Schema.jsonSchema)();
 const recommendedRecovery = ConversationRecommendedRecoveryV1Schema.nullable().optional();
-export const ConversationConnectionListInputV1Schema = defineProtocolObject(pageFields, closed);
+export const ConversationConnectionListInputV1Schema = defineProtocolObject({ ...pageFields,
+    includeWriterContractRef: defineProtocolLiteral(true).optional(),
+}, closed);
 export const ConversationBindingListInputV1Schema = defineProtocolObject({ ...pageFields,
     connectionId: ConversationConnectionIdV1Schema.optional(), parentBindingId: ConversationBindingIdV1Schema.optional(),
     sessionId: text.optional(), automationId: text.optional(),
@@ -76,6 +78,7 @@ export const ConversationConnectionManagementRowV1Schema = defineProtocolObject(
 }, closed);
 export const ConversationConnectionListResultV1Schema = defineProtocolObject({
     connections: defineProtocolArray(ConversationConnectionManagementRowV1Schema), nextCursor,
+    writerContractRef: ProtocolCollectionContractRefV1Schema.optional(),
 }, closed);
 export const ConversationBindingManagementRowV1Schema = defineProtocolObject({
     bindingId: ConversationBindingIdV1Schema, parentBindingId: ConversationBindingIdV1Schema.optional(), revision,

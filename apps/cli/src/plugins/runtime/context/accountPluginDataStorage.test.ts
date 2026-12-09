@@ -7,6 +7,7 @@ import {
 } from '@happier-dev/protocol/plugins/availability/actions';
 import tweetnacl from 'tweetnacl';
 import * as collectionCodec from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
+import { PluginCollectionQueryRequestV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes';
 import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/manifest/digest';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
@@ -778,6 +779,28 @@ describe('Account plugin Data storage host', () => {
             if (descriptor) Object.defineProperty(validate, 'errors', descriptor);
             else Reflect.deleteProperty(validate, 'errors');
         }
+    });
+
+    it('returns the Home-selected writer reference with an admitted page', async () => {
+        const reader = normalizePluginAccountCollectionContractV1({ pluginId: PLUGIN_ID, contribution });
+        const writerContractRef = {
+            pluginId: reader.pluginId, collectionId: reader.collectionId,
+            schemaVersion: reader.schemaVersion + 1, contractDigest: 'a'.repeat(43),
+        };
+        const collection = bindHost({ credentials: plainCredentials,
+            post: async (url, body) => {
+                expect(url).toBe(`https://data.example.test${PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1}`);
+                const request = PluginCollectionQueryRequestV1Schema.parse(JSON.parse(body));
+                expect(request.readerContext).toMatchObject({ schemaVersion: reader.schemaVersion, contractDigest: reader.contractDigest });
+                return { status: 200, data: { rows: [], changeCursor: 1,
+                    ...(request.includeWriterContractRef ? { writerContractRef } : {}),
+                } };
+            },
+        }).collection(collectionDefinition);
+        const request = { index: 'by-status', order: 'asc' } as const;
+        expect(await collection.query(request)).toEqual({ rows: [], changeCursor: 1 });
+        expect(await collection.query({ ...request, includeWriterContractRef: true }))
+            .toEqual({ rows: [], changeCursor: 1, writerContractRef });
     });
 
     it.each([plainCredentials, encryptedCredentials])('keeps 1000-prefix Collection pages demand-exact and rejects retired authority on $token', async (credentials) => {

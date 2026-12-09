@@ -2889,6 +2889,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                                 order: requestInput.order,
                                 ...(requestInput.cursor ? { cursor: requestInput.cursor } : {}),
                                 ...(requestInput.limit ? { limit: requestInput.limit } : {}),
+                                ...(requestInput.includeWriterContractRef ? { includeWriterContractRef: true } : {}),
                             });
                         } catch {
                             throw dataError(COLLECTION_INVALID_VALUE_CODE, 'Collection query is invalid');
@@ -2902,7 +2903,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             operationSignal: options?.signal,
                         });
                         const parsed = PluginCollectionQueryResultV1Schema.safeParse(response);
-                        if (!parsed.success) {
+                        if (!parsed.success || (requestInput.includeWriterContractRef && !parsed.data.writerContractRef)) {
                             throw dataError(COLLECTION_PROTOCOL_INVALID_CODE, 'Collection query response is invalid');
                         }
                         const rows = await Promise.all(parsed.data.rows.map((row) => (
@@ -2915,6 +2916,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         }
                         return Object.freeze({
                             rows: Object.freeze(rows),
+                            ...(requestInput.includeWriterContractRef ? { writerContractRef: parsed.data.writerContractRef } : {}),
                             ...(parsed.data.nextCursor ? { nextCursor: parsed.data.nextCursor } : {}),
                             changeCursor: parsed.data.changeCursor,
                         });

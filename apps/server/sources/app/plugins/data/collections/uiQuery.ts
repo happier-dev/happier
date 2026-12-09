@@ -47,6 +47,7 @@ type AccountQueryCurrentness = Readonly<{
 
 type CurrentCollectionQuery = Readonly<{
     account: AccountQueryCurrentness;
+    writerContractRef: PluginCollectionContractRefV1;
     storageContractId: string;
     storageContract: NormalizedPluginAccountCollectionContractV1;
     contract: NormalizedPluginAccountCollectionContractV1;
@@ -756,6 +757,7 @@ function resolveCurrentContractFromPreloaded(input: Readonly<{
             new PluginCollectionReadOperationError("collection_update_required"), "reader_writer_incompatible", input.request, writer);
         return {
             account: currentAccount,
+            writerContractRef: writer,
             storageContractId: persisted.id,
             storageContract: currentWriter,
             contract: requested,
@@ -1314,6 +1316,7 @@ export async function queryPluginCollection(input: Readonly<{
         return {
             result: {
                 rows: resultRows,
+                ...(input.request.includeWriterContractRef ? { writerContractRef: current.writerContractRef } : {}),
                 ...(page.nextCursor ? {
                     nextCursor: PluginCollectionQueryResultV1Schema.shape.nextCursor.parse(page.nextCursor),
                 } : {}),

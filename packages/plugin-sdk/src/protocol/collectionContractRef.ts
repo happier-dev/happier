@@ -1,0 +1,13 @@
+import { PluginCollectionContractRefV1ProtocolSchema } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
+import type { ProtocolComposableSchema } from './protocolFacade.js';
+
+/** An exact Account Collection declaration reference. */
+export type ProtocolCollectionContractRefV1 = Readonly<{
+    pluginId: string;
+    collectionId: string;
+    schemaVersion: number;
+    contractDigest: string;
+}>;
+
+export const ProtocolCollectionContractRefV1Schema: ProtocolComposableSchema<ProtocolCollectionContractRefV1> =
+    PluginCollectionContractRefV1ProtocolSchema;

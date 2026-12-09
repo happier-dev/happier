@@ -2967,6 +2967,8 @@
 | `./protocol` | `ProtocolArtifactGetOutputV1Schema` | value | any |
 | `./protocol` | `ProtocolAutomationTriggerRevisionV1Schema` | value | any |
 | `./protocol` | `ProtocolCloudflareTunnelConnectorsPerMachineV1Schema` | value | any |
+| `./protocol` | `ProtocolCollectionContractRefV1` | type | any |
+| `./protocol` | `ProtocolCollectionContractRefV1Schema` | value | any |
 | `./protocol` | `ProtocolCollectionOpaqueCursorV1` | type | any |
 | `./protocol` | `ProtocolCollectionOpaqueCursorV1Schema` | value | any |
 | `./protocol` | `ProtocolComposableSchema` | type | any |

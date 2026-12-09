@@ -8736,6 +8736,11 @@ The safe Channels management reads share the UI's Account projection owners:
 `happier.channels/actions/`). They are available through CLI, UI, Agent and MCP.
 Lists accept the existing Collection `limit` and opaque `cursor`, and return
 `nextCursor` when more rows remain, including after a filtered empty page.
+In 0.3 development, send `includeWriterContractRef: true` to
+`connection/list-v1` to receive the Account's `channel-state` writer version
+and digest from the same Collection snapshot as the connection page. The
+writer reference describes the Collection. Each row still carries its own
+revision for recovery Actions.
 Binding lists may filter by exact `connectionId`, `parentBindingId`, `sessionId`
 or `automationId`; router children remain ordinary bindings. Recovery rows carry
 their exact custody/obligation id and current revision. Terminal ingress attention

@@ -841,6 +841,7 @@ export const PluginCollectionQueryRequestV1Schema = lazyZodSchema(() => z.strict
   readerContext: PluginCollectionContractRefV1Schema,
   indexId: PluginCollectionQueryIndexV1Schema,
   ...pluginCollectionQueryShapeV1(),
+  includeWriterContractRef: zMini.optional(z.literal(true)),
 }).check(z.refine(isPluginCollectionQuerySelectionV1,
   'A collection query supplies either prefix or prefixes.')));
 export type PluginCollectionQueryRequestV1 = z.infer<typeof PluginCollectionQueryRequestV1Schema>;
@@ -848,6 +849,7 @@ export type PluginCollectionQueryRequestV1 = z.infer<typeof PluginCollectionQuer
 export const PluginCollectionQueryResultV1Schema = lazyZodSchema(() => z.strictObject({
   rows: z.array(PluginCollectionRowV1Schema).check(z.maxLength(PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1)),
   nextCursor: zMini.optional(OpaqueCollectionCursorSchema),
+  writerContractRef: zMini.optional(PluginCollectionContractRefV1Schema),
   changeCursor: z.number().check(z.int(), z.nonnegative()),
 }));
 export type PluginCollectionQueryResultV1 = z.infer<typeof PluginCollectionQueryResultV1Schema>;

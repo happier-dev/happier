@@ -693,6 +693,23 @@ describe("plugin Collection candidate preparation", () => {
         })).resolves.toMatchObject({
             rows: [{ rowId: "task-optional-private", revision: rowBefore.revision }],
         });
+        const writerSnapshot = await queryPluginCollection({
+            accountId: ACCOUNT_ID,
+            request: {
+                pluginId: PLUGIN_ID,
+                collectionId: COLLECTION_ID,
+                readerContext: source,
+                indexId: "by-status",
+                prefix: ["open"],
+                order: "asc",
+                limit: 10,
+                includeWriterContractRef: true,
+            },
+        });
+        expect(writerSnapshot).toMatchObject({
+            rows: [{ rowId: "task-optional-private", revision: rowBefore.revision }],
+            writerContractRef: target,
+        });
         await expect(inTx(async (tx) => await preparePluginCollectionWritableContractsTx({
             tx,
             accountId: ACCOUNT_ID,

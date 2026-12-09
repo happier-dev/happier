@@ -11560,6 +11560,13 @@ Collection GET responses require the producer's `absenceEpoch`, including when
 `row` is null. A missing epoch is invalid; readers do not invent epoch zero for
 an unpublished intermediate response.
 
+In unreleased 0.3, the Channels `connection/list-v1` read accepts
+`includeWriterContractRef: true` to request `writerContractRef` from the
+authenticated Account Collection query. Home supplies its admitted writer
+reference with the same page. This option requires matching Home, daemon,
+and Channels declarations. Omitting it preserves the existing request and
+result shapes. Collection rows and their revisions keep their existing formats.
+
 On the 0.3 development SDK, an exact Account Collection watch can include
 `rowIds` on a `changed` notice. The IDs cover the mutation and can include rows
 outside the watch's selector. Read those rows through the bound Collection

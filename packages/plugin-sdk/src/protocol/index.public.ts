@@ -174,6 +174,7 @@ export { ProtocolComposerAttachmentAuthorValueV1Schema } from './composerAttachm
  */
 export type { ProtocolCollectionOpaqueCursorV1 } from './collectionCursor.js';
 export { ProtocolCollectionOpaqueCursorV1Schema } from './collectionCursor.js';
+export { ProtocolCollectionContractRefV1Schema, type ProtocolCollectionContractRefV1 } from './collectionContractRef.js';
 /** Canonical native parent selection used by managed-data branch Actions. */
 export { DeploymentDataParentBranchRefV1ProtocolSchema } from '../deploymentTargets.js';
 /** Canonical Launch Profile V2 identity admission for feature Action references. */
