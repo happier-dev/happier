@@ -215,7 +215,12 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                     expect(ref).toEqual({ pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.read });
                     return { ok: true, result: await kit.invokeAction(ref.localId, input, viewer) };
                 },
-                observeAction: (ref, input, invalidate) => kit.observeAction(ref.localId, input, invalidate, viewer),
+                observeAction: (ref, input, invalidate) => kit.observeAction(
+                    ref.localId,
+                    input,
+                    Object.assign(() => invalidate(), { retire: invalidate }),
+                    viewer,
+                ),
             });
             const subscription = await resource.observe(() => {}, demand);
             expect(statementRequests).toEqual([]);
