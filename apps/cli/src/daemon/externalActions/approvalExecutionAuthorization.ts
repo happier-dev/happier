@@ -60,7 +60,8 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
       // Transport keys open the envelope; the PAT alone supplies content access.
       projected = Object.defineProperties({ ...projected }, Object.getOwnPropertyDescriptors(projected));
       const releaseAccess = retainApiTokenDeploymentContentAccess(projected, opened.apiTokenContentAccess);
-      const content = await prepareApiTokenDeploymentAccountProjection(projected, signal);
+      let content: Awaited<ReturnType<typeof prepareApiTokenDeploymentAccountProjection>>;
+      try { content = await prepareApiTokenDeploymentAccountProjection(projected, signal); } catch (error) { releaseAccess(); throw error; }
       if (!content) { releaseAccess(); return null; }
       return { authorization: projected, dispose: async () => { content.dispose(); releaseAccess(); } };
     }

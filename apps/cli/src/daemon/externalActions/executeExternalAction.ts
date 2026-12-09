@@ -1062,13 +1062,21 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     decodedTokenContentAccess = undefined;
   }
   if (admittedAuthorization && tokenAccountProjection && !admittedAuthorization.requesterAccountProjection) {
-    const projected = await prepareApiTokenDeploymentAccountProjection(admittedAuthorization, input.signal);
-    // The projection refused. An encrypted Account root without same-token access
-    // is the caller's missing credential; every other refusal stays unavailable.
+    let projected: Awaited<ReturnType<typeof prepareApiTokenDeploymentAccountProjection>> = null;
+    let homeRefusal: ActionExecuteFailure | null = null;
+    try {
+      projected = await prepareApiTokenDeploymentAccountProjection(admittedAuthorization, input.signal);
+    } catch (error) {
+      homeRefusal = parseActionExecuteFailure(error);
+      if (!homeRefusal) throw error;
+    }
+    // The projection refused. Home's typed refusal passes through; an encrypted
+    // Account root without same-token access is the caller's missing credential;
+    // every other refusal stays unavailable.
     if (!projected && tokenAccountProjection === 'required') return prepare({ v: 1, actionId: actionId.data, requestId: envelope.data.requestId,
-      execution: admittedAuthorization.binding.accountEncryptionMode === 'e2ee' && !hasProtectedTokenContentAccess
+      execution: homeRefusal ?? (admittedAuthorization.binding.accountEncryptionMode === 'e2ee' && !hasProtectedTokenContentAccess
         ? apiTokenEncryptionAccessRequired()
-        : { ok: false, errorCode: 'content_unavailable', error: 'api_token_encryption_access_unavailable' } });
+        : { ok: false, errorCode: 'content_unavailable', error: 'api_token_encryption_access_unavailable' }) });
     releaseTokenAccountProjection = projected?.dispose;
   }
   if (admittedAuthorization && originalRootCurrentness) admittedAuthorization = retainVerifiedExternalActionRequester({

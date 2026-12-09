@@ -3,7 +3,7 @@ import { createActionExecuteFailureError, parseActionExecuteFailure, projectActi
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import type { RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import axios from '@/api/client/credentialAxios';
-import { AccountApiTokenEncryptionAccessResponseV1Schema,
+import { AccountApiTokenEncryptionAccessResponseV1Schema, AccountApiTokensServerErrorV1Schema,
   ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { openApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { readApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
@@ -136,7 +136,12 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
     if (!headers) throw new Error('action_forbidden');
     const response = await axios.request<unknown>({ url: `${http.serverHttpBaseUrl}${path}`, method, headers,
       ...(body === undefined ? {} : { data: body }), ...(signal ? { signal } : {}), validateStatus: () => true });
-    if (response.status !== 200) throw new Error('action_forbidden');
+    if (response.status !== 200) {
+      // Home's typed refusal (rate limit, stale or unavailable access) reaches the caller unchanged.
+      const typed = response.status === 429 ? 'rate_limited'
+        : AccountApiTokensServerErrorV1Schema.safeParse(response.data).data?.error;
+      throw typed ? createActionExecuteFailureError({ ok: false, errorCode: typed, error: typed }) : new Error('action_forbidden');
+    }
     return response.data;
   };
   try {
@@ -203,8 +208,10 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
     key = null;
     return { dispose: () => { live = false; retainedKey?.fill(0);
       if (snapshot?.material.type === 'dataKey') snapshot.material.machineKey.fill(0); } };
-  } catch { return null; }
-  finally { key?.fill(0); }
+  } catch (error) {
+    if (parseActionExecuteFailure(error)) throw error;
+    return null;
+  } finally { key?.fill(0); }
 }
 
 /** Only an admitted requester projection publishes its captured Account store. */
