@@ -909,9 +909,6 @@ export function projectExternalActionBoundPrincipal(binding: ExternalActionExecu
         if (!('authentication' in current)) return null;
         if (binding.workflowActionOrigin) return { accountId: binding.accountId, authentication: binding.authentication,
             authority: 'account_automation', workflowActionOrigin: binding.workflowActionOrigin };
-        if (binding.authentication.kind === 'terminal') return { accountId: binding.accountId,
-            authentication: binding.authentication, authority: 'account_automation',
-            ...(binding.sessionActionOrigin ? { sessionActionOrigin: binding.sessionActionOrigin } : {}) };
         return binding.sessionActionOrigin
             ? { accountId: binding.accountId, authentication: binding.authentication,
                 authority: 'account_automation', sessionActionOrigin: binding.sessionActionOrigin }
@@ -938,9 +935,7 @@ function projectVerifiedExternalActionBoundPrincipal(binding: ExternalActionExec
 function projectAcceptedDeploymentPrincipal(binding: ExternalActionExecutionAuthorizationBindingV1): VerifiedExternalActionPrincipal | null {
     const captured: VerifiedExternalActionPrincipal = 'authentication' in binding
         ? { accountId: binding.accountId,
-            ...(binding.authentication.kind === 'terminal'
-                ? { authentication: binding.authentication, authority: 'account_automation' as const }
-                : { authentication: binding.authentication, authority: 'present_user' as const }),
+            authentication: binding.authentication, authority: readExternalActionBindingAuthority(binding),
             ...(binding.authentication.evidence ? { authenticationEvidence: binding.authentication.evidence } : {}) }
         : { accountId: binding.accountId, principalId: binding.principalId, credentialId: binding.credentialId,
             authority: 'account_automation', grant: binding.grant,
@@ -1446,8 +1441,7 @@ async function readCurrentExternalActionPrincipal(
             ...(binding.authentication.evidence ? { authenticationEvidence: binding.authentication.evidence } : {}) };
         if (binding.authentication.kind === 'terminal') {
             if (!isOriginalTerminalExecutionAction(binding.actionId, binding)) return null;
-            return { accountId: binding.accountId, authentication: binding.authentication, authority: 'account_automation',
-                ...(binding.authentication.evidence ? { authenticationEvidence: binding.authentication.evidence } : {}),
+            return { ...base, authentication: binding.authentication, authority,
                 ...(binding.sessionActionOrigin ? { sessionActionOrigin: binding.sessionActionOrigin } : {}) };
         }
         return authority === 'account_automation' && binding.sessionActionOrigin

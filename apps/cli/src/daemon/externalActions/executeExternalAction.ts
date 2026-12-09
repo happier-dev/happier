@@ -1197,10 +1197,11 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     surface: pluginCaller ? 'plugin' : actionSurface,
     authority: unstampedManagedChild || invocation && invocation.authority !== 'present_user'
       ? 'account_automation'
-      // The restored private host invocation establishes the person's CLI use
-      // for both Account and terminal continuations at an automation floor.
+      // The restored Account invocation carries the person's CLI use. A
+      // terminal continuation keeps the ceiling already applied by Home.
       : (requesterContext?.invocation || controllerInvocation) && admittedAuthorization
-        ? resolveExternalActionRootInvocationAuthority(admittedAuthorization)
+        ? resolveExternalActionRootInvocationAuthority(admittedAuthorization,
+          accountPrincipal?.authentication.kind === 'terminal' ? accountPrincipal.authority : undefined)
         : input.principal.authority,
     actionCaller: pluginCaller ?? sessionActionOrigin?.caller ?? invocation?.caller ?? { kind: 'host' },
     ...(selectedCarrier && mountedCaller.status === 'available' ? { mountedSelectedActionInput: {

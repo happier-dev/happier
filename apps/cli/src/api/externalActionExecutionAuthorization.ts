@@ -833,8 +833,11 @@ export async function readExternalActionInstalledMachine(
 }
 
 /** Schema-checked provenance projection only; Home still verifies the issued root and current principal. */
-export function resolveExternalActionRootInvocationAuthority(authorization: ExternalActionExecutionAuthorizationV1): ActionRequiredAuthority {
-  return readExternalActionBindingAuthority(authorization.binding);
+export function resolveExternalActionRootInvocationAuthority(
+    authorization: ExternalActionExecutionAuthorizationV1,
+    ceiling?: ActionRequiredAuthority,
+): ActionRequiredAuthority {
+    return readExternalActionBindingAuthority(authorization.binding, ceiling);
 }
 
 /** A terminal bearer cannot claim the UI approval floor; other admitted surfaces are preserved. */

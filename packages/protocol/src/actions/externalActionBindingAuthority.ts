@@ -2,7 +2,9 @@ export type ExternalActionBindingAuthorityV1 = 'account_automation' | 'present_u
 
 export type ExternalActionBindingAuthorityProjectionV1 = Readonly<{
   authentication?: Readonly<{ kind: 'account' | 'terminal' }>;
+  terminalDatabasePerson?: true;
   sessionActionOrigin?: unknown;
+  sessionActionSource?: unknown;
   workflowActionOrigin?: unknown;
   nativeCredentialSpawnChild?: unknown;
 }>;
@@ -13,7 +15,8 @@ export function readExternalActionBindingAuthority(
   accountAuthority: ExternalActionBindingAuthorityV1 = 'present_user',
 ): ExternalActionBindingAuthorityV1 {
   return !binding.authentication || binding.sessionActionOrigin || binding.workflowActionOrigin
-    || binding.nativeCredentialSpawnChild || binding.authentication.kind === 'terminal'
+    || binding.nativeCredentialSpawnChild
+    || binding.authentication.kind === 'terminal' && (!binding.terminalDatabasePerson || binding.sessionActionSource)
     ? 'account_automation' : accountAuthority;
 }
 
@@ -26,6 +29,6 @@ export function readExternalActionBindingAuthority(
 export function isApprovalDecisionReviewerBindingV1(binding: ExternalActionBindingAuthorityProjectionV1 & Readonly<{
   principalId?: string; credentialId?: string; grant?: unknown;
 }>): boolean {
-  return readExternalActionBindingAuthority(binding) === 'present_user'
-    || Boolean(binding.principalId && binding.credentialId && binding.grant);
+  return binding.authentication?.kind !== 'terminal' && (readExternalActionBindingAuthority(binding) === 'present_user'
+    || Boolean(binding.principalId && binding.credentialId && binding.grant));
 }

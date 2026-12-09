@@ -5,6 +5,7 @@ import { SessionActionRpcOriginV1Schema } from '../rpc/socket.js';
 import tweetnacl from 'tweetnacl';
 import { signMachineInstallationProof } from '../machines/identity/installationIdentity.js';
 import { computeExternalActionRequestEnvelopeDigestV1 } from './externalActionExecutionAuthorization.js';
+import { isApprovalDecisionReviewerBindingV1, readExternalActionBindingAuthority } from './externalActionBindingAuthority.js';
 import { projectActionExecuteFailure, projectUnexpectedActionFailureV1 } from './actionExecutionResult.js';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from './actionIdsDatabaseV1.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
@@ -183,6 +184,15 @@ it('binds a semantic managed database operation to its generic Action target', (
   expect(schema.safeParse(binding).success).toBe(true);
   expect(schema.safeParse({ ...binding, target: { kind: 'machine', machineId: 'another-controller' } }).success).toBe(false);
   expect(schema.safeParse({ ...binding, deploymentReadAdmission: { ...admission, actionId: 'deployments.data.query' } }).success).toBe(false);
+
+  const terminal = { ...binding, authentication: { kind: 'terminal' as const, tokenEpoch: 0 } };
+  expect(readExternalActionBindingAuthority(schema.parse(terminal))).toBe('account_automation');
+  const signedPerson = schema.parse({ ...terminal, terminalDatabasePerson: true });
+  expect(readExternalActionBindingAuthority(signedPerson)).toBe('present_user');
+  expect(readExternalActionBindingAuthority(signedPerson, 'account_automation')).toBe('account_automation');
+  expect(readExternalActionBindingAuthority({ ...signedPerson, sessionActionSource: {} })).toBe('account_automation');
+  expect(isApprovalDecisionReviewerBindingV1(signedPerson)).toBe(false);
+  expect(schema.safeParse({ ...signedPerson, deploymentReadAdmission: undefined }).success).toBe(false);
 });
 
 it('preserves producer effect evidence through the closed public refusal envelope', () => {

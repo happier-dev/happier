@@ -63,13 +63,14 @@ import { SessionRequesterHandoffBootstrapRpcRequestV1Schema } from '@happier-dev
 import { projectManagedWorkflowGuestProjectV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { readCurrentSessionActionRpcSourceBinding } from '@/app/api/socket/sessionScopedBinding';
 import { narrowCredentialAuthority } from '@/app/auth/effectiveCredentialAuthority';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { inReadSnapshot } from '@/storage/inTx';
 import { readCurrentManagedFiniteWakeCustodyInTx } from '@/app/machines/managed/managedWake';
 import { verifyCurrentExternalActionPrincipal, verifyCurrentExternalActionPrincipalInTx,
     isOriginalAccountExecutionAction, isOriginalAccountHandoffAction, resolveExternalActionExecutionMachineAdmissionInTx,
     readExternalActionSessionSpawnAdmission,
     readCurrentExternalActionHandoffBindingInTx, hasCurrentExternalActionSessionSource, isExternalActionHomeRelayAccountEligible,
-    isExternalActionAuthorizationBoundToEnvelope, projectExternalActionBoundPrincipal,
+    isExternalActionAuthorizationBoundToEnvelope, projectExternalActionBoundPrincipal, readExternalActionBindingAuthority,
     readExternalActionSessionProposalSurface, hasCurrentExternalActionWorkflowOriginInTx,
     verifyWorkflowExternalActionRequesterAuthorization,
     projectExternalActionMachineAdmissionRefusalCause, refuseExternalActionExecutionRequest,
@@ -406,7 +407,9 @@ async function readAdmittedRootRelay(app: Fastify, request: FastifyRequest, acti
     try { nativeAdmission = projectExternalActionDeploymentNativeEnvelopeAdmissionV1({ actionId, envelope: body.envelope }); }
     catch { return refuseRootRelay('proof_shape'); }
     const { readCurrentDeploymentRootEnvironmentAdmissionInTx } = await import('@/app/deployments/deploymentRootEnvironmentAdmission');
-    const principal = projectExternalActionBoundPrincipal(root, current, request.authAuthority);
+    const ceiling = request.authTokenKind === 'terminal' && request.externalActionExecutionAuthorized !== true
+        ? narrowCredentialAuthority('present_user', request.headers[AUTHORITY_CEILING_HEADER_V1]) : request.authAuthority;
+    const principal = projectExternalActionBoundPrincipal(root, current, ceiling);
     if (!principal) return refuseRootRelay('principal');
     const deployment = await readCurrentDeploymentRootEnvironmentAdmissionInTx(db, root, nativeAdmission, current.authenticationEvidence, principal.authority);
     if (!deployment.ok) return deployment.code && deployment.code !== 'credential_scope_denied'
@@ -1042,6 +1045,13 @@ export function registerExternalActionRoutes(
                 const terminalSession = projectExternalActionTerminalSessionBindingV1({ actionId: actionId.data,
                     envelope: body.data.envelope, accountId: principal.accountId, custodianAccountId: admission.custodianAccountId,
                     authenticationKind: 'authentication' in principal ? principal.authentication.kind : undefined });
+                const terminalDatabasePerson = 'authentication' in principal && principal.authentication.kind === 'terminal'
+                    && request.authTokenLegacy === false && request.externalActionExecutionAuthorized !== true
+                    && request.headers[AUTHORITY_CEILING_HEADER_V1] === undefined
+                    && deploymentReadAdmission && 'databaseTarget' in deploymentReadAdmission
+                    && readExternalActionBindingAuthority({ authentication: principal.authentication, terminalDatabasePerson: true,
+                        sessionActionOrigin: body.data.sessionActionOrigin, sessionActionSource: body.data.sessionActionSource,
+                        workflowActionOrigin: body.data.workflowActionOrigin, nativeCredentialSpawnChild }) === 'present_user';
                 const mintInput = {
                     serverIdentityId: homeId,
                     ...provenance,
@@ -1061,6 +1071,7 @@ export function registerExternalActionRoutes(
                     ...(pendingResetStartAdmission ? { pendingResetStartAdmission } : {}),
                     ...(approvalDecisionAdmission ? { approvalDecisionAdmission } : {}),
                     ...(deploymentReadAdmission ? { deploymentReadAdmission } : {}),
+                    ...(terminalDatabasePerson ? { terminalDatabasePerson: true as const } : {}),
                     ...(telemetryCollectorCodec ? { telemetryCollectorCodec } : {}),
                     ...(usageCollectorParent ? { usageCollectorParent: {
                         requestId: usageCollectorParent.requestId, requestEnvelopeDigest: usageCollectorParent.requestEnvelopeDigest,
@@ -1110,7 +1121,7 @@ export function registerExternalActionRoutes(
                         installationId: admission.installationId, custodianAccountId: admission.custodianAccountId,
                         ...(requesterMode?.accountId === principal.accountId ? { accountMode: requesterMode.mode } : {}) },
                     ...(usageCollectorParent ? { usageCollectorParent } : {}),
-                    callerAuthority: principal.authority,
+                    callerAuthority: terminalDatabasePerson ? 'present_user' : principal.authority,
                     browserSessionId: body.data.envelope.v === 2 ? body.data.envelope.browserSessionId : undefined,
                     input: projectExternalActionMintInput({
                         actionId: actionId.data, envelope: body.data.envelope,

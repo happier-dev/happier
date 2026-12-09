@@ -1596,7 +1596,7 @@ export const ExternalActionAccountServerPrincipalV1Schema = lazyZodSchema(() => 
 }));
 export const ExternalActionTerminalServerPrincipalV1Schema = lazyZodSchema(() => z.strictObject({
   accountId: ExternalActionServerPrincipalIdV1Schema,
-  authority: z.literal('account_automation'),
+  authority: ActionRequiredAuthoritySchema,
   authentication: ExternalActionTerminalAuthenticationV1Schema,
 }));
 /** Session automation requires the installed source's Home-admitted origin. */
@@ -1774,6 +1774,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     pendingResetStartAdmission: z.optional(ExternalActionPendingResetStartAdmissionV1Schema),
     approvalDecisionAdmission: z.optional(ExternalActionApprovalDecisionAdmissionV1Schema),
     deploymentReadAdmission: z.optional(DeploymentReadAdmissionV1Schema),
+    /** Home minted a standalone terminal person's exact database admission. */
+    terminalDatabasePerson: z.optional(z.literal(true)),
     /** Home's metadata decision for the current installed Environment collector. */
     deploymentTelemetryRead: z.optional(DeploymentTelemetryReadFactsV1Schema),
     /** Home's database access and approval facts for the exact admitted target and requester. */
@@ -1958,6 +1960,11 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   if (value.deploymentDatabaseAccess !== undefined && (value.actionId !== ACTION_INVOKE_ACTION_ID_V1
     || !value.deploymentReadAdmission || !('databaseTarget' in value.deploymentReadAdmission))) {
     context.addIssue({ code: 'custom', path: ['deploymentDatabaseAccess'], message: 'A database access decision belongs to an exact target.' });
+  }
+  if (value.terminalDatabasePerson && (!('authentication' in value) || value.authentication.kind !== 'terminal'
+    || !value.deploymentReadAdmission || !('databaseTarget' in value.deploymentReadAdmission)
+    || value.sessionActionOrigin || value.sessionActionSource || value.workflowActionOrigin || value.nativeCredentialSpawnChild)) {
+    context.addIssue({ code: 'custom', path: ['terminalDatabasePerson'], message: 'Terminal person authority belongs to a standalone database admission.' });
   }
   if (value.approvalDecisionAdmission && value.actionId !== 'approval.request.decide') {
     context.addIssue({ code: 'custom', path: ['approvalDecisionAdmission'], message: 'Approval admission binds only its decision Action' });
