@@ -283,7 +283,7 @@ import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/p
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
-import { ActionIdSchema, SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, REVIEW_IMPORT_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PROJECT_DEFINITION_ACTION_IDS } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { createWorkflowActionExecutor } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
@@ -3299,6 +3299,58 @@ describe("external Action execution authorization", () => {
             const other = await read(otherSession.id);
             expect(other.statusCode).toBe(404);
             V2SessionByIdNotFoundSchema.parse(other.json());
+        } finally { await app.close(); }
+    });
+
+    it('stores a signed Review import for the Machine guest and withholds it from the custodian', async () => {
+        const { createReviewRecordPortV1, REVIEW_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/reviews/reviewArtifactV1');
+        const { encodeArtifactKindV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const fixture = await createFixture({ qualifiedPat: false });
+        const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.teamMembership.create({ data: { teamId: fixture.team.id, accountId: member.id, role: 'member' } });
+        await db.machine.update({ where: { id: fixture.machine.id }, data: {
+            active: true, operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
+        } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: fixture.account.id, machineId: fixture.machine.id,
+            principal: { kind: 'team', teamId: fixture.team.id }, level: 'view',
+        }))).toMatchObject({ kind: 'saved' });
+        const tokenFor = (accountId: string) => auth.createToken(accountId, undefined, { signIn: { none: 'readiness' },
+            kind: 'account', authority: 'present_user' });
+        const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, artifactsRoutes);
+        try {
+            const memberToken = await tokenFor(member.id);
+            const engineId = 'deepsec';
+            const authorization = await mint(app, fixture, REVIEW_IMPORT_ACTION_ID_V1, { ...fixture.envelope,
+                input: { cwd: '/workspace', engineId, document: '{"findings":[]}' } }, memberToken);
+            expect(authorization.binding).toMatchObject({ accountId: member.id, custodianAccountId: fixture.account.id });
+            const reviewId = crypto.randomUUID();
+            const records = createReviewRecordPortV1({
+                read: async () => { throw new Error('Review create unexpectedly read an existing record'); },
+                create: async input => {
+                    const path = '/v1/artifacts';
+                    const body = { id: input.artifactId, kind: encodeArtifactKindV1({ kind: 'other', kindHint: REVIEW_ARTIFACT_KIND_V1 }),
+                        header: encodePlainArtifactStoredContent(input.header), body: encodePlainArtifactStoredContent({ body: input.body }),
+                        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, reviewMetadata: input.reviewMetadata };
+                    const stored = await app.inject({ method: 'POST', url: path, payload: body, headers: createExternalActionAuthorizedRequestHeaders({
+                        authorization, effectActionId: REVIEW_IMPORT_ACTION_ID_V1, target: authorization.binding.target,
+                        installationId: fixture.machine.installationId!, method: 'POST', path, body, privateKey: fixture.keyPair.secretKey,
+                    }) });
+                    expect(stored.statusCode, stored.body).toBe(200);
+                    return { ...input, revision: { headerVersion: 1, bodyVersion: 1 } };
+                },
+                update: async () => { throw new Error('Review create unexpectedly updated a record'); },
+            });
+            await records.start({ reviewId, title: 'Imported review fixture', subjectKind: 'repository',
+                sourceKind: 'direct', reviewerIds: [engineId], startedAt: Date.now(),
+                requestedBy: { actorKind: 'person', accountId: member.id } });
+            expect(await db.artifact.findUnique({ where: { id: reviewId }, select: { accountId: true } }))
+                .toEqual({ accountId: member.id });
+            const get = async (token: string) => app.inject({ method: 'GET', url: `/v1/artifacts/${reviewId}`,
+                headers: { authorization: `Bearer ${token}` } });
+            expect((await get(memberToken)).statusCode).toBe(200);
+            expect((await get(await tokenFor(fixture.account.id))).statusCode).toBe(404);
         } finally { await app.close(); }
     });
 
