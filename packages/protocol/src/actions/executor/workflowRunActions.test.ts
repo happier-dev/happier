@@ -4271,8 +4271,10 @@ describe('shared Account workflow run owner', () => {
         if (committed) throw Object.assign(new Error('already_admitted'), { code: 'currentness_conflict', status: 409 });
         admittedSourceArtifactId = operation.sourceArtifactId;
         admittedVisibleTeamId = operation.visibleTeamId;
-        committed = { ...runSnapshot(), run: { ...runSnapshot().run, id: newRunId },
-          keyCensus: { ...runSnapshot().keyCensus, runId: newRunId }, acceptedEnvelope: String(operation.acceptedEnvelope) };
+        const visibleTeamId = typeof operation.visibleTeamId === 'string' ? operation.visibleTeamId : null;
+        const sourceArtifactId = typeof operation.sourceArtifactId === 'string' ? operation.sourceArtifactId : null;
+        committed = { ...runSnapshot(), run: { ...runSnapshot().run, id: newRunId, sourceArtifactId, visibleTeamId },
+          keyCensus: { ...runSnapshot().keyCensus, runId: newRunId, visibleTeamId }, acceptedEnvelope: String(operation.acceptedEnvelope) };
         return { kind: 'created', run: committed.run };
       }
       if (operation.operation === 'invocations.list') return { invocations: [] };
