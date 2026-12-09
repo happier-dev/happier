@@ -89,10 +89,61 @@ it('holds admitted overlapping titles while an exact window loads and drops name
         await read.rerender({ ids: ['b', 'a'] });
         await flushHookEffects();
         expect([...read.getCurrent()]).toEqual([['a', 'Private A'], ['b', 'Previously admitted B']]);
-        expect(vectors).toEqual([['a', 'b'], ['b', 'c'], ['b', 'd']]);
+        expect(vectors).toEqual([['a', 'b'], ['b', 'c'], ['b', 'd'], ['a', 'b']]);
         await act(async () => controller.retire());
         expect([...read.getCurrent()]).toEqual([]);
     } finally { await read.unmount(); controller.retire(); }
+});
+
+it('visits only the mounted title selection after 300 interior windows and releases it on departure', async () => {
+    const boundary = createBoundary();
+    const ids = Array.from({ length: 330 }, (_, index) => `environment-${index}`);
+    const windowAt = (index: number) => ids.slice(index, index + 24);
+    let requests = 0;
+    let title = 'Original';
+    let redacted = false;
+    const controller = createDeploymentReadControllerV1({ scope, transport: { ...boundary.transport,
+        listEnvironments: async (_scope, query) => {
+            requests++;
+            return { ok: true, value: { nextCursor: null, items: (query.environmentIds ?? []).map(id => ({
+                environment: { ...boundary.row, id, ...(redacted && id === ids[299] ? { contentRedacted: true as const } : {}) },
+                title: id === ids[299] ? title : id,
+            })) } };
+        },
+    } });
+    const read = await renderHook(({ ids }: { ids: readonly string[] }) => useDeploymentEnvironmentTitles(controller, ids, shown),
+        { initialProps: { ids: windowAt(0) } });
+    let mounted = true;
+    const invalidate = async (id: string) => {
+        let visits = 0;
+        await act(async () => controller.invalidate({
+            get environmentId() { visits++; return id; },
+        }));
+        return visits;
+    };
+    try {
+        for (let offset = 1; offset < 300; offset++) await read.rerender({ ids: windowAt(offset) });
+        expect(read.getCurrent().size).toBe(24);
+        const beforeHints = requests;
+        expect.soft(await invalidate(ids[0]!)).toBe(1);
+        expect(requests).toBe(beforeHints);
+        title = 'Renamed';
+        expect.soft(await invalidate(ids[299]!)).toBe(1);
+        expect(requests).toBe(beforeHints + 1);
+        expect(read.getCurrent().get(ids[299]!)).toBe('Renamed');
+        title = 'Shared environment';
+        redacted = true;
+        await invalidate(ids[299]!);
+        expect(read.getCurrent().get(ids[299]!)).toBe('Shared environment');
+        await read.rerender({ ids: windowAt(298) });
+        expect(read.getCurrent().get(ids[299]!)).toBe('Shared environment');
+        await read.unmount();
+        mounted = false;
+        const beforeDeparture = requests;
+        expect.soft(await invalidate(ids[299]!)).toBe(0);
+        expect.soft(await invalidate(ids[0]!)).toBe(0);
+        expect(requests).toBe(beforeDeparture);
+    } finally { if (mounted) await read.unmount(); controller.retire(); }
 });
 
 describe('deployment React demand', () => {

@@ -123,23 +123,18 @@ export function useDeploymentCollection(controller: DeploymentReadControllerV1 |
 
 const NO_ENVIRONMENT_TITLES: ReadonlyMap<string, string> = new Map();
 
-/** Keep the exact name lease and its last admitted overlap with the account read owner. */
+/** The mounted reader updates one selection. Its controller owns the admitted overlap. */
 export function useDeploymentEnvironmentTitles(controller: DeploymentReadControllerV1 | null, environmentIds: readonly string[],
     demand: DeploymentReadDemandV1): ReadonlyMap<string, string> {
-    const { snapshot } = useDeploymentCollection(environmentIds.length > 0 ? controller : null, demand,
-        { environmentIds, namesOnly: true });
-    const admitted = React.useRef<{ controller: DeploymentReadControllerV1; ids: readonly string[] } | null>(null);
-    React.useLayoutEffect(() => {
-        if (!controller || snapshot.status === 'unavailable') admitted.current = null;
-        else if (snapshot.status === 'ready') admitted.current = { controller, ids: environmentIds };
-    }, [controller, environmentIds, snapshot.status]);
-    const previous = admitted.current;
-    const pending = snapshot.status === 'idle' || snapshot.status === 'loading';
-    // An unsettled vector can show only overlapping ready records from this same controller.
-    // Once its own coverage settles, omissions, redactions and refusals replace that overlap.
-    const borrowed = pending && controller && previous?.controller === controller
-        ? controller.getCollectionSnapshot({ environmentIds: previous.ids, namesOnly: true }) : null;
-    const items = snapshot.status === 'ready' ? snapshot.value?.items : borrowed?.status === 'ready' ? borrowed.value?.items : undefined;
+    const currentIds = React.useRef(environmentIds);
+    React.useLayoutEffect(() => { currentIds.current = environmentIds; }, [environmentIds]);
+    const acquire = React.useMemo(() => controller
+        ? (initialDemand: DeploymentReadDemandV1) => controller.acquireEnvironmentTitles(currentIds.current, initialDemand)
+        : null, [controller]);
+    const lease = useDeploymentLeaseBinding(acquire, demand);
+    React.useLayoutEffect(() => { lease?.select(environmentIds); }, [lease, environmentIds]);
+    const { snapshot } = useDeploymentSnapshot(lease, demand);
+    const items = snapshot.status === 'ready' || snapshot.status === 'loading' ? snapshot.value?.items : undefined;
     return React.useMemo(() => {
         if (!items?.length || environmentIds.length === 0) return NO_ENVIRONMENT_TITLES;
         const requested = new Set(environmentIds);

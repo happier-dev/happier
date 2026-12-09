@@ -92,6 +92,7 @@ it.each([390, 860])('windows 330 real Activity receipts and opens a revealed rec
   const scope = { serverId, accountId };
   publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
   storage.getState().activateProfileScope(scope);
+  storage.setState({ users: {} });
   const machine = createMachineFixture({
     id: 'machine-a', active: true, activeAt: Date.now(),
     metadata: createMachineMetadataFixture({ displayName: 'Release Machine' }),
@@ -120,7 +121,9 @@ it.each([390, 860])('windows 330 real Activity receipts and opens a revealed rec
       await account.createArtifactDocument({
         artifactId: `activity-receipt-artifact-${index}`,
         header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Release history', steps: receipt.content.steps },
-        body: JSON.stringify({ ...receipt.content, actor: { actorKind: 'agent', sessionId: `activity-actor-${index}` } }),
+        body: JSON.stringify({ ...receipt.content, actor: index === 1 || index === 2
+          ? { actorKind: 'person', accountId: `activity-person-${index}` }
+          : { actorKind: 'agent', sessionId: `activity-actor-${index}` } }),
       });
     }
   } finally {
@@ -130,6 +133,7 @@ it.each([390, 860])('windows 330 real Activity receipts and opens a revealed rec
     ...receipt.deployment, id: `release-${index}`, environmentId: environments[index]!.id,
     contentArtifactId: `activity-receipt-artifact-${index}`,
     requestKey: `release-request-${index}`, actionOperationId: `release-operation-${index}`,
+    requestedByAccountId: `activity-person-${index}`,
     requestedAtMs: timestampAt(index),
     startedAtMs: timestampAt(index) + 1,
     settledAtMs: timestampAt(index) + 2,
@@ -158,11 +162,23 @@ it.each([390, 860])('windows 330 real Activity receipts and opens a revealed rec
         nextCursor: null, coverage: 'complete' } };
     },
   });
+  const person = (id: string, name = id.replace('activity-person-', 'Activity person ')) => ({
+    id, name, firstName: '', lastName: null, username: '', avatar: null, bio: null, status: 'none' as const, publicKey: null,
+  });
+  const profileVectors: string[][] = [];
+  homes.answer(serverId, 'POST /v1/user/profiles', {
+    select: (input) => {
+      const ids = (input as { ids: string[] }).ids;
+      profileVectors.push(ids);
+      return { body: { users: ids.map(id => person(id)) } };
+    },
+  });
   let pageReads = 0;
   homes.answer(serverId, `POST ${DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1}`, {
     select: input => {
-      const { limitPerEnvironment = 30, requestedAtToMs } = DeploymentReceiptReadBatchInputV1Schema.parse(input);
-      const eligible = rows.filter(row => requestedAtToMs === undefined || row.requestedAtMs < requestedAtToMs);
+      const { limitPerEnvironment = 30, requestedAtToMs, actorAccountId } = DeploymentReceiptReadBatchInputV1Schema.parse(input);
+      const eligible = rows.filter(row => (requestedAtToMs === undefined || row.requestedAtMs < requestedAtToMs)
+        && (actorAccountId === undefined || row.requestedByAccountId === actorAccountId));
       pageReads++;
       const advancing = eligible.slice(0, limitPerEnvironment + 1);
       return { body: { ok: true, results: advancing.map(row => ({ environmentId: row.environmentId,
@@ -197,6 +213,12 @@ it.each([390, 860])('windows 330 real Activity receipts and opens a revealed rec
     const mounted = () => screen.findAll(node => typeof node.type === 'string'
       && typeof node.props.testID === 'string' && node.props.testID.startsWith('machines.activity.receipt.release-'));
     expect.soft(pageReads).toBe(10);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Activity person 1'));
+    expect.soft(profileVectors.flat(), 'closed Who reads only the drawn person actor').toEqual(['activity-person-1', 'activity-person-2']);
+    await act(async () => storage.setState({ users: { 'activity-person-1': person('activity-person-1', 'Renamed activity person') } }));
+    expect.soft(screen.getTextContent()).toContain('Renamed activity person');
+    expect.soft(screen.getTextContent()).toContain('Activity person 2');
+
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('History target 0'));
     expect.soft(Math.max(...namesVectors.map(ids => ids.length)), 'largest names vector after 300 receipts').toBeLessThan(35);
     const actorsAfterTen = actorDemand().length;
@@ -257,16 +279,29 @@ it.each([390, 860])('windows 330 real Activity receipts and opens a revealed rec
     const beforeReturn = namesVectors.length;
     await scroll(56 * 3);
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('History target 3'));
-    expect.soft(namesVectors.length, 'return to an already admitted title window').toBe(beforeReturn);
+    expect.soft(namesVectors.length, 're-admit the current selection on return').toBe(beforeReturn + 1);
+    expect.soft(namesVectors.at(-1), 'return asks only for the same drawn keys').toEqual(namesVectors[vectorsBeforeOlder - 1]);
     const titleHeaderBatches = homes.requests.flatMap(({ path, input }) =>
       path === '/v1/artifacts/read' && input && typeof input === 'object'
         && 'projection' in input && input.projection === 'headers'
         && 'artifactIds' in input && Array.isArray(input.artifactIds)
         ? [input.artifactIds.filter((id: unknown) => typeof id === 'string' && id.startsWith('activity-environment-header-')).length] : []);
     expect.soft(Math.max(...titleHeaderBatches), 'Environment title header batches').toBeLessThan(40);
-    expect.soft(titleHeaderBatches.reduce((total, count) => total + count, 0), 'overlapping admitted title headers are opened once')
-      .toBe(new Set(namesVectors.flat()).size);
+    expect.soft(titleHeaderBatches.slice(0, -1).reduce((total, count) => total + count, 0), 'overlapping admitted title headers are opened once')
+      .toBe(new Set(namesVectors.slice(0, -1).flat()).size);
     console.info('Activity title header batches', { width, titleHeaderBatches });
+    const who = 'machines.activity.filter.who';
+    await act(async () => screen.pressByTestId(who));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Activity person 300'));
+    const readPeople = profileVectors.flat();
+    expect.soft(readPeople).toHaveLength(330);
+    expect.soft(new Set(readPeople).size).toBe(330);
+    expect.soft(profileVectors).toHaveLength(2);
+    await act(async () => screen.pressByTestId(`${who}:activity-person-2`));
+    await vi.waitFor(() => expect(screen.findHostByTestId(who)?.props.accessibilityLabel).toContain('Activity person 2'));
+    expect.soft(profileVectors).toHaveLength(2);
+    console.info('Activity Who profile demand', { width, profileVectorSizes: profileVectors.map(ids => ids.length) });
+
   } finally {
     await screen.unmount();
     formats.mockRestore();

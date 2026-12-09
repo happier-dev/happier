@@ -27,8 +27,8 @@ import type {
 } from './deploymentReadControllerTypes.js';
 
 type Resource = Readonly<{
-    key: string;
-    kind: 'activity' | 'collection' | 'environment' | 'history' | 'receipt' | 'domains' | 'domainPage' | 'dataServicePage';
+    key: string | symbol;
+    kind: 'activity' | 'collection' | 'titles' | 'environment' | 'history' | 'receipt' | 'domains' | 'domainPage' | 'dataServicePage';
     environmentId?: string;
     environmentIds?: ReadonlySet<string>;
     previewScopeKey?: string;
@@ -98,7 +98,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
     relatedReceiptController?: (projectSourceId: string | undefined) => DeploymentReadControllerV1 | undefined;
 }>): DeploymentReadControllerV1 {
     const scope = Object.freeze({ ...suppliedScope });
-    const entries = new Map<string, Entry>();
+    const entries = new Map<Resource['key'], Entry>();
     const observeCollectionHealth = transport.observeEnvironmentCollectionHealth;
     let retired = false;
     const active = (entry: Entry) => !retired && [...entry.demands].some(demand => isDeploymentReadDemandActiveV1(demand.current));
@@ -715,6 +715,53 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                 },
             });
         },
+        acquireEnvironmentTitles(environmentIds, demand) {
+            const key = Symbol('environment-titles');
+            const resource = (suppliedIds: readonly string[]): Resource => {
+                const ids = [...new Set(suppliedIds)].sort();
+                const selected = new Set(ids);
+                return { key, kind: 'titles', environmentIds: selected,
+                    read: signal => ids.length === 0
+                        ? Promise.resolve({ ok: true, value: { items: [], nextCursor: null } })
+                        : transport.listEnvironments(scope, { environmentIds: ids, namesOnly: true }, { signal }),
+                    admit(value) {
+                        const page = value as DeploymentEnvironmentCollectionV1;
+                        if (!page.items.every(({ environment }) => selected.has(environment.id) && environmentMatches(environment))) {
+                            throw new Error('Foreign Environment title');
+                        }
+                        return page;
+                    },
+                };
+            };
+            const lease = acquire<DeploymentEnvironmentCollectionV1>(resource(environmentIds), demand);
+            return {
+                ...lease,
+                select(nextIds) {
+                    const entry = entries.get(key);
+                    if (retired || !entry) return;
+                    const next = resource(nextIds);
+                    const selected = next.environmentIds!;
+                    const current = entry.resource.environmentIds!;
+                    if (current.size === selected.size && [...selected].every(id => current.has(id))) return;
+                    const previous = lease.getSnapshot();
+                    const overlap = previous.status === 'ready' || previous.status === 'loading'
+                        ? previous.value?.items.filter(row => selected.has(row.environment.id)) : undefined;
+                    stopRead(entry);
+                    entry.resource = next;
+                    entry.dirty = true;
+                    entry.projection.publish({ status: 'loading', failure: null,
+                        value: overlap?.length ? { items: overlap, nextCursor: null } : null });
+                    void refresh(entry);
+                },
+                release() {
+                    lease.release();
+                    const entry = entries.get(key);
+                    if (!entry) return;
+                    stopRead(entry);
+                    entries.delete(key);
+                },
+            };
+        },
         acquireEnvironment(environmentId, demand, options) {
             return acquire<DeploymentEnvironmentReadDetailV1>({
                 key: environmentKey(environmentId), kind: 'environment', environmentId,
@@ -796,6 +843,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                 const affected = hints.some(hint => resource.kind === 'activity' ? hint.activityChanged === true
                     : hint.activityChanged === true ? false : resource.kind === 'domainPage' || resource.kind === 'dataServicePage'
                         ? hint.deploymentId === undefined && (resource.environmentId === undefined || resource.environmentId === hint.environmentId)
+                        : resource.kind === 'titles' ? hint.deploymentId === undefined && resource.environmentIds!.has(hint.environmentId)
                         : resource.kind === 'collection'
                     ? resource.environmentIds !== undefined
                         ? hint.deploymentId === undefined && resource.environmentIds.has(hint.environmentId)

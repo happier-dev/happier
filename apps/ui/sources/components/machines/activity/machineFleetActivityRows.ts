@@ -1,7 +1,6 @@
 import type { DeploymentActivityItemV1 } from '@happier-dev/deployments';
 import type { ActionActorV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 
-import type { useDiscussionParticipantProfiles } from '@/components/discussions/useDiscussionParticipantProfiles';
 import {
   deploymentActorLabel,
   deploymentReceiptTitle,
@@ -37,7 +36,6 @@ export function activityActorView(
   actor: ActionActorV1 | null,
   presentation: DeploymentActorPresentation | undefined,
   lifetime: ServerAccountScopeLifetime | null,
-  accounts: ReturnType<typeof useDiscussionParticipantProfiles>['accounts'],
 ): ActivityActorView {
   const name =
     presentation && lifetime
@@ -47,15 +45,10 @@ export function activityActorView(
     return { kind: null, name: null, avatar: null };
   if (actor.actorKind !== 'person')
     return { kind: actor.actorKind, name, avatar: null };
-  const profile = accounts.get(actor.accountId);
-  const avatar =
-    profile && lifetime
-      ? resolveAccountActorPresentation(profile, lifetime.scope).avatar
-      : null;
   return {
     kind: 'person',
     name,
-    avatar: avatar ?? { id: actor.accountId, imageUrl: null },
+    avatar: presentation.avatar ?? { id: actor.accountId, imageUrl: null },
   };
 }
 

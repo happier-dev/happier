@@ -209,6 +209,9 @@ export type DeploymentReadControllerV1 = Readonly<{
     getCollectionSnapshot(query: DeploymentCollectionQueryV1): DeploymentReadSnapshotV1<DeploymentEnvironmentReadCollectionV1> | null;
     acquireCollection(query: DeploymentCollectionQueryV1, demand: DeploymentReadDemandV1):
         DeploymentReadPageLeaseV1<DeploymentEnvironmentReadCollectionV1, 'includeTotal'>;
+    /** One exact, revisable selection owned by a mounted title reader. */
+    acquireEnvironmentTitles(environmentIds: readonly string[], demand: DeploymentReadDemandV1):
+        DeploymentReadLeaseV1<DeploymentEnvironmentCollectionV1> & Readonly<{ select(environmentIds: readonly string[]): void }>;
     acquireActivity(demand: DeploymentReadDemandV1): DeploymentReadLeaseV1<DeploymentActivityV1>;
     acquireEnvironment(environmentId: string, demand: DeploymentReadDemandV1,
         options?: Readonly<{ health?: boolean | string }>): DeploymentReadLeaseV1<DeploymentEnvironmentReadDetailV1>;

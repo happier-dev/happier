@@ -20,7 +20,11 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
+// The same executor entry that dispatches the scoped Workflow list in the loaded renderer.
+await import('@/sync/ops/actions/defaultActionExecutor');
 const { storage } = await import('@/sync/domains/state/storageStore');
+const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { useDeploymentActorPresentations } = await import('./useDeploymentActorPresentations');
 const { workflowRunRowFromAutomationRun, workflowRunRowFromSummary, workflowRunStoreKey } = await import('@/sync/store/domains/workflowRuns');
 let previous = storage.getState();
@@ -42,7 +46,9 @@ function useActors(scope: ServerAccountScope, actors: readonly (ActionActorV1 | 
 }
 
 async function createHome() {
-    const serverId = await homes.addHome({ name: 'Deployment actors', serverUrl: 'https://deployment-actors.test', accountId: 'viewer' });
+    const serverId = await homes.addHome({ name: 'Deployment actors', serverUrl: 'https://deployment-actors.test', accountId: 'viewer',
+        currentAccount: true, accountEncryptionMode: 'plain' });
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
     const scope = { serverId, accountId: 'viewer' };
     storage.setState({ profileScope: scope, users: {}, workflowRunsById: {}, sessionListRowsByServerId: {} });
     homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
@@ -52,15 +58,19 @@ async function createHome() {
 describe('deployment actor display through the existing scoped owners', () => {
     it('names explicit people through one batched profile read and preserves unknown history', async () => {
         const scope = await createHome();
+        const avatarUrl = 'https://deployment-actors.test/ana.png';
         homes.answer(scope.serverId, '/v1/user/profiles', { body: { users: [
-            { id: 'ana', name: 'Ana', firstName: '', lastName: null, username: '', avatar: null, bio: null, status: 'none', publicKey: null },
+            { id: 'ana', name: 'Ana', firstName: '', lastName: null, username: '',
+                avatar: { path: '/ana.png', url: avatarUrl }, bio: null, status: 'none', publicKey: null },
         ] } });
         const actors: readonly (ActionActorV1 | null | undefined)[] = [
             { actorKind: 'person', accountId: 'ana' }, { actorKind: 'person', accountId: 'withheld' },
             null, undefined, { actorKind: 'person', accountId: 'ana' },
         ];
         const hook = await renderHook(() => useActors(scope, actors));
-        await vi.waitFor(() => expect(hook.getCurrent()[0]).toEqual({ actorKind: 'person', displayName: 'Ana', onBehalfOf: null }));
+        await vi.waitFor(() => expect(hook.getCurrent()[0]).toMatchObject({
+            actorKind: 'person', displayName: 'Ana', avatar: { imageUrl: avatarUrl }, onBehalfOf: null,
+        }));
         expect(hook.getCurrent()[1]?.displayName).toBe(t('message.accountActorFormerMember'));
         expect(hook.getCurrent().slice(2, 4)).toEqual([
             { actorKind: null, displayName: null, onBehalfOf: null }, { actorKind: null, displayName: null, onBehalfOf: null },
@@ -104,7 +114,7 @@ describe('deployment actor display through the existing scoped owners', () => {
             blocks: [{ kind: 'wait', id: 'approve', document: { text: 'Approve deploy', references: [], attachments: [] } }],
         }), metadata: { title: 'Nightly preview deploy' } });
         const route = '/v3/automations/runs/workflow-storage';
-        homes.answer(scope.serverId, route, { body: stored });
+        homes.answer(scope.serverId, `POST ${route}`, { body: stored });
         const actors: readonly ActionActorV1[] = runs.map(run => ({ actorKind: 'workflow', runId: run.id, automationId: 'nightly-automation' }));
         const hook = await renderHook(() => useActors(scope, actors));
         await vi.waitFor(() => expect(hook.getCurrent().map(actor => actor.displayName)).toEqual(['Nightly preview deploy', 'Nightly preview deploy']));
@@ -120,7 +130,7 @@ describe('deployment actor display through the existing scoped owners', () => {
     it('does no presentation reads while hidden and leaves unavailable agent or workflow names unknown', async () => {
         const scope = await createHome();
         const route = '/v3/automations/runs/workflow-storage';
-        homes.answer(scope.serverId, route, { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+        homes.answer(scope.serverId, `POST ${route}`, { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
         homes.answer(scope.serverId, '/v1/user/profiles', { status: 503, body: { error: 'unavailable' } });
         const actors: readonly ActionActorV1[] = [
             { actorKind: 'person', accountId: 'ana' }, { actorKind: 'workflow', runId: 'missing-run' },
@@ -142,7 +152,7 @@ describe('deployment actor display through the existing scoped owners', () => {
     it('opens the addressed scheduled Action title without a Workflow snapshot or a focused Home title', async () => {
         const scope = await createHome();
         const route = '/v3/automations/runs/workflow-storage';
-        homes.answer(scope.serverId, route, { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+        homes.answer(scope.serverId, `POST ${route}`, { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
         const automationId = 'nightly-contributed-action';
         const definition = AutomationDefinitionDetailSchema.parse({
             id: automationId, name: 'Automation', description: null, enabled: true,
@@ -179,10 +189,60 @@ describe('deployment actor display through the existing scoped owners', () => {
         expect(hook.getCurrent().map(actor => actor.displayName)).toEqual(['Publish nightly preview', 'Publish nightly preview']);
     });
 
+    it('opens only newly demanded or changed Automation displays across settled draw windows', async () => {
+        const scope = await createHome();
+        const definitionRoute = '/v3/automations/query';
+        const ids = ['automation-a', 'automation-b', 'automation-c', 'automation-d'];
+        const definition = (id: string, version: number, title: string) => AutomationDefinitionDetailSchema.parse({
+            id, name: 'Automation', description: null, enabled: true, targetType: null,
+            existingSessionId: null, templateVersion: version, lastRunAt: null, createdAt: 1, updatedAt: version,
+            assignments: [], triggers: [],
+            executionRecipe: { v: 1, templateVersion: version, triggerEvidence: null,
+                template: { t: 'plain', v: { v: 1, prompt: '', actionInput: { kind: 'literal', value: {} },
+                    display: { name: title, description: null } } },
+                target: { kind: 'contributedAction', action: { pluginId: 'com.example.deploy', localId: 'publish' } },
+            },
+        });
+        const definitions = new Map(ids.map(id => [id, definition(id, 1, id)]));
+        homes.answer(scope.serverId, `POST ${definitionRoute}`, { select: input => ({
+            body: { automations: (input as { automationIds: string[] }).automationIds.map(id => definitions.get(id)), nextCursor: null },
+        }) });
+        const actors = Array.from({ length: 10 }, (_, index): ActionActorV1 => ({
+            actorKind: 'workflow', runId: `run-${index}`, automationId: ids[index === 9 ? 3 : index % 3],
+        }));
+        storage.getState().upsertWorkflowRuns(actors.flatMap(actor => actor.actorKind === 'workflow'
+            ? [workflowRunRowFromAutomationRun(createAutomationRunFixture({ id: actor.runId, automationId: actor.automationId! }))] : []), scope);
+        const hook = await renderHook(({ start }: { start: number }) => useActors(scope, actors.slice(start, start + 4)),
+            { initialProps: { start: 0 } });
+        const vectors = () => homes.requestsFor(definitionRoute).map(request => request.input);
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().map(actor => actor.displayName)).toEqual([ids[0], ids[1], ids[2], ids[0]]));
+            await hook.rerender({ start: 3 });
+            await hook.rerender({ start: 5 });
+            expect.soft(vectors()).toEqual([expect.objectContaining({ automationIds: ids.slice(0, 3) })]);
+            await hook.rerender({ start: 6 });
+            await vi.waitFor(() => expect(hook.getCurrent()[3]?.displayName).toBe(ids[3]));
+            expect.soft(vectors().at(-1)).toEqual(expect.objectContaining({ automationIds: [ids[3]] }));
+            const updated = definition(ids[0]!, 2, 'Renamed automation');
+            await act(async () => {
+                definitions.set(updated.id, updated);
+                storage.getState().upsertAutomation(createAutomationDefinitionFromDetail(updated));
+            });
+            await vi.waitFor(() => expect(hook.getCurrent()[0]?.displayName).toBe('Renamed automation'));
+            expect.soft(vectors().at(-1)).toEqual(expect.objectContaining({ automationIds: [ids[0]] }));
+            await act(async () => storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(
+                createWorkflowRunSummaryFixture({ id: 'run-6', ownerAccountId: scope.accountId, revision: 3,
+                    origin: { kind: 'automation', automationId: ids[0]! } }),
+                { kind: 'available', value: { title: 'Accepted Run title' } })], scope));
+            expect(hook.getCurrent()[0]?.displayName).toBe('Accepted Run title');
+            expect.soft(vectors()).toHaveLength(3);
+        } finally { await hook.unmount(); }
+    });
+
     it('does not call JSON.stringify inside the Zustand selector on unrelated store ticks', async () => {
         const scope = await createHome();
         const route = '/v3/automations/runs/workflow-storage';
-        homes.answer(scope.serverId, route, { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+        homes.answer(scope.serverId, `POST ${route}`, { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
         const automationId = 'nightly-selector-perf';
         const definition = AutomationDefinitionDetailSchema.parse({
             id: automationId, name: 'Automation', description: null, enabled: true,

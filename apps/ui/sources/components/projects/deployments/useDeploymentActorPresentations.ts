@@ -16,6 +16,7 @@ import { buildSessionListReachabilityRenderableKey, useSessionListRowRenderables
 export type DeploymentActorPresentation = Readonly<{
     actorKind: ActionActorV1['actorKind'] | null;
     displayName: string | null;
+    avatar?: ReturnType<typeof resolveAccountActorPresentation>['avatar'];
     onBehalfOf: Readonly<{ serverId: string; accountId: string; displayName: string }> | null;
 }>;
 
@@ -62,52 +63,13 @@ export function useDeploymentActorPresentations(input: Readonly<{
         ? actors.flatMap(actor => actor?.actorKind === 'workflow' && actor.automationId
             ? [[actor.runId, actor.automationId]] : []).sort() : []), [active, actors]);
     const automationReferences = React.useMemo<readonly (readonly [string, string])[]>(() => JSON.parse(automationReferencesKey), [automationReferencesKey]);
-    const automationIds = React.useMemo(() => [...new Set(automationReferences.map(([, automationId]) => automationId))], [automationReferences]);
-    const [automationDisplayRead, setAutomationDisplayRead] = React.useState<Readonly<{
-        lifetime: ServerAccountScopeLifetime;
-        names: readonly Readonly<{ automationId: string; displayName: string }>[];
-    }> | null>(null);
-    // A raw direct detail can retain its server-readable placeholder name.
-    // Store pushes invalidate the display observation; only the opener supplies names.
-    const automationDisplaySignals = useStorage(useShallow(state => {
-        if (automationIds.length === 0) return [];
-        const inScope = Boolean(state.profileScope && areServerAccountScopesEqual(state.profileScope, scope));
-        return automationIds.flatMap(automationId => {
-            const definition = inScope ? state.automations[automationId] : null;
-            return definition ? [definition.templateVersion, definition.name] : [null, null];
-        });
-    }), { automations: automationIds, ...(automationIds.length > 0 ? { profileScope: true } : {}) });
-    const namesByAutomationId = React.useMemo(() => new Map(active && automationDisplayRead?.lifetime === accountLifetime
-        ? automationDisplayRead.names.map(value => [value.automationId, value.displayName] as const) : []),
-    [active, accountLifetime, automationDisplayRead]);
     const runKeys = React.useMemo(() => runIds.map(runId => workflowRunStoreKey(runId, scope)), [runIds, scope]);
     const runTitles = useStorage(useShallow(state => runKeys.map(key => {
         const metadata = state.workflowRunsById[key]?.metadata;
         return metadata?.kind === 'available' ? metadata.value.title : null;
     })), { workflowRunsById: runKeys });
     const namesByRunId = React.useMemo(() => new Map(runIds.map((runId, index) => [runId, runTitles[index] ?? null] as const)), [runIds, runTitles]);
-    React.useEffect(() => {
-        if (!active || !accountLifetime || runIds.length === 0) return;
-        const state = getStorage().getState();
-        const missing = runIds.filter(runId => !state.workflowRunsById[workflowRunStoreKey(runId, accountLifetime.scope)]?.summary);
-        const abort = new AbortController();
-        const retirement = accountLifetime.onRetire(() => abort.abort());
-        // Accepted Run titles take priority. Scheduled Actions can have no Workflow
-        // snapshot, so only their missing titles demand the private definition display.
-        void (async () => {
-            if (missing.length > 0) await refreshWorkflowRunsByIds(missing, { accountLifetime, fence: accountLifetime, signal: abort.signal }).catch(() => {});
-            if (abort.signal.aborted) return;
-            const current = getStorage().getState();
-            const definitions = [...new Set(automationReferences.flatMap(([runId, automationId]) => {
-                const metadata = current.workflowRunsById[workflowRunStoreKey(runId, accountLifetime.scope)]?.metadata;
-                return metadata?.kind === 'available' && metadata.value.title ? [] : [automationId];
-            }))];
-            if (definitions.length === 0) return;
-            const names = await readAutomationDefinitionDisplaysByIds(definitions, { accountLifetime, signal: abort.signal });
-            if (!abort.signal.aborted) setAutomationDisplayRead({ lifetime: accountLifetime, names });
-        })().catch(() => {});
-        return () => { retirement.dispose(); abort.abort(); };
-    }, [active, accountLifetime, runIds, automationReferences, automationDisplaySignals]);
+    const namesByAutomationId = useAutomationActorDisplayNames(active ? accountLifetime : null, runIds, automationReferences, namesByRunId);
 
     return React.useMemo(() => {
         const personName = (accountId: string): string | null => {
@@ -118,7 +80,12 @@ export function useDeploymentActorPresentations(input: Readonly<{
         };
         return actors.map((actor): DeploymentActorPresentation => {
             if (!actor) return { actorKind: null, displayName: null, onBehalfOf: null };
-            if (actor.actorKind === 'person') return { actorKind: 'person', displayName: personName(actor.accountId), onBehalfOf: null };
+            if (actor.actorKind === 'person') {
+                const person = active ? people.accounts.get(actor.accountId) : undefined;
+                const view = person ? resolveAccountActorPresentation(person, scope) : null;
+                return { actorKind: 'person', displayName: view?.name ?? (active && people.status !== 'loading' ? resolveUnknownAccountActorName('value') : null),
+                    ...(view ? { avatar: view.avatar } : {}), onBehalfOf: null };
+            }
             const reference = actor.onBehalfOf;
             const onBehalfOf = reference ? { ...reference, displayName:
                 (areServerProfileIdentifiersEquivalent(reference.serverId, scope.serverId) ? personName(reference.accountId) : null)
@@ -128,4 +95,110 @@ export function useDeploymentActorPresentations(input: Readonly<{
                     ?? (actor.automationId ? namesByAutomationId.get(actor.automationId) : null) ?? null, onBehalfOf };
         });
     }, [actors, active, scope, people.accounts, people.status, namesBySessionId, namesByRunId, namesByAutomationId]);
+}
+
+
+type AutomationDisplay = { observation: string; name: string | null; pending: boolean };
+type ActorDisplaySelection = {
+    abort: AbortController;
+    runReads: Map<string, Promise<void>>;
+    definitions: Map<string, AutomationDisplay>;
+    selected: ReadonlySet<string>;
+};
+
+const EMPTY_AUTOMATION_NAMES: ReadonlyMap<string, string> = new Map();
+
+function useAutomationActorDisplayNames(
+    lifetime: ServerAccountScopeLifetime | null,
+    runIds: readonly string[],
+    automationReferences: readonly (readonly [string, string])[],
+    runTitles: ReadonlyMap<string, string | null>,
+) {
+    const idsKey = React.useMemo(() => JSON.stringify([...new Set(automationReferences.flatMap(([runId, id]) =>
+        runTitles.get(runId) ? [] : [id]))].sort()), [automationReferences, runTitles]);
+    const ids = React.useMemo<readonly string[]>(() => JSON.parse(idsKey), [idsKey]);
+    const scope = lifetime?.scope;
+    // Private names come through the scoped opener. Store observations only say which display changed.
+    const signals = useStorage(useShallow(state => {
+        const inScope = scope && areServerAccountScopesEqual(state.profileScope, scope);
+        return ids.flatMap(id => {
+            const definition = inScope ? state.automations[id] : null;
+            return definition ? [definition.templateVersion, definition.name] : [null, null];
+        });
+    }), { automations: ids, ...(ids.length > 0 ? { profileScope: true } : {}) });
+
+    const selection = React.useRef<ActorDisplaySelection | null>(null);
+    const [published, setPublished] = React.useState<Readonly<{
+        lifetime: ServerAccountScopeLifetime; names: ReadonlyMap<string, string>;
+    }> | null>(null);
+    React.useEffect(() => {
+        if (!lifetime) return;
+        const abort = new AbortController();
+        const retirement = lifetime.onRetire(() => abort.abort());
+        selection.current = { abort, runReads: new Map(), definitions: new Map(), selected: new Set() };
+        return () => { abort.abort(); retirement.dispose(); selection.current = null; };
+    }, [lifetime]);
+
+    React.useEffect(() => {
+        const held = selection.current;
+        if (!lifetime || !held) return;
+        const { runReads, definitions, abort } = held;
+        const requestedRuns = new Set(runIds);
+        for (const id of runReads.keys()) if (!requestedRuns.has(id)) runReads.delete(id);
+        const state = getStorage().getState();
+        const missing = runIds.filter(id => !runReads.has(id) && !state.workflowRunsById[workflowRunStoreKey(id, lifetime.scope)]?.summary);
+        if (missing.length > 0) {
+            const read = refreshWorkflowRunsByIds(missing, { accountLifetime: lifetime, fence: lifetime, signal: abort.signal }).catch(() => {});
+            for (const id of missing) runReads.set(id, read);
+        }
+        let current = true;
+        const publish = () => {
+            const names = new Map<string, string>();
+            for (const [id, entry] of definitions) {
+                if (held.selected.has(id)) {
+                    if (entry.name !== null) names.set(id, entry.name);
+                } else if (!entry.pending) definitions.delete(id);
+            }
+            setPublished(previous => previous?.lifetime === lifetime && previous.names.size === names.size
+                && [...names].every(([id, name]) => previous.names.get(id) === name) ? previous : { lifetime, names });
+        };
+        void Promise.all(new Set(runReads.values())).then(async () => {
+            if (!current || abort.signal.aborted) return;
+            // A newly admitted Run title wins before any private Automation fallback is read.
+            const runs = getStorage().getState().workflowRunsById;
+            const selected = new Set(automationReferences.flatMap(([runId, id]) => {
+                const metadata = runs[workflowRunStoreKey(runId, lifetime.scope)]?.metadata;
+                return metadata?.kind === 'available' && metadata.value.title ? [] : [id];
+            }));
+            held.selected = selected;
+            const pending = new Map<string, AutomationDisplay>();
+            for (const [index, id] of ids.entries()) {
+                if (!selected.has(id)) continue;
+                const observation = JSON.stringify([signals[index * 2], signals[index * 2 + 1]]);
+                const previous = definitions.get(id);
+                if (previous?.observation === observation) continue;
+                const entry = { observation, name: previous?.name ?? null, pending: true };
+                definitions.set(id, entry);
+                pending.set(id, entry);
+            }
+            if (definitions.size > 0) publish();
+            if (pending.size === 0) return;
+            let resolved: Map<string, string> | undefined;
+            try {
+                const names = await readAutomationDefinitionDisplaysByIds([...pending.keys()], { accountLifetime: lifetime, signal: abort.signal });
+                resolved = new Map(names.map(row => [row.automationId, row.displayName]));
+            } catch {
+                // A failed read leaves the last admitted display available until a replacement is admitted.
+            }
+            if (abort.signal.aborted) return;
+            for (const [id, entry] of pending) {
+                if (definitions.get(id) !== entry) continue;
+                entry.pending = false;
+                if (resolved) entry.name = resolved.get(id) ?? null;
+            }
+            publish();
+        });
+        return () => { current = false; };
+    }, [lifetime, runIds, automationReferences, ids, signals]);
+    return lifetime && published?.lifetime === lifetime ? published.names : EMPTY_AUTOMATION_NAMES;
 }

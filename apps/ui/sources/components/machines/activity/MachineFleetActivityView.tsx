@@ -44,7 +44,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { WorkStatusGlyph } from '@/components/work/status/WorkStatusGlyph';
-import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
+import { resolveAccountActorPresentation, resolveUnknownAccountActorName } from '@/sync/domains/account/accountActorPresentation';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { buildSessionListDateGroups } from '@/sync/domains/session/listing/sessionListDateGroups';
 import {
@@ -148,43 +148,45 @@ export function MachineFleetActivityView() {
       }),
     [state.items],
   );
-  // People are named by the one profile owner, read once for the Accounts this page shows (and the chosen one).
-  const accountIds = React.useMemo(
-    () => [
-      ...new Set([
-        ...(actorAccountId ? [actorAccountId] : []),
-        // Person actors' avatars come from the same profile read.
-        ...state.items.flatMap((item) => {
-          const actor = activityItemActor(item);
-          return actor?.actorKind === 'person' ? [actor.accountId] : [];
-        }),
-        ...state.items.flatMap((item) => {
-          const accountId = item.kind === 'receipt'
-            ? item.receipt.requestedByAccountId
-            : item.operation.scope.sessionId ? null : item.operation.scope.accountId;
-          return accountId === null ? [] : [accountId];
-        }),
-      ]),
-    ],
-    [actorAccountId, state.items],
-  );
-  const profiles = useDiscussionParticipantProfiles({
-    scope: lifetime?.scope ?? NO_SCOPE,
-    roster: null,
-    accountIds,
-    enabled: presented && lifetime !== null,
-    accountLifetime: lifetime,
+  const [whoChooserOpen, setWhoChooserOpen] = React.useState(false);
+  const whoAccountIds = React.useMemo(() => {
+    const people = new Set<string>();
+    const requesters = new Set<string>();
+    if (actorAccountId) people.add(actorAccountId);
+    for (const item of state.items) {
+      const actor = activityItemActor(item);
+      if (actor?.actorKind === 'person') people.add(actor.accountId);
+      const requester = item.kind === 'receipt' ? item.receipt.requestedByAccountId
+        : item.operation.scope.sessionId ? null : item.operation.scope.accountId;
+      if (requester) requesters.add(requester);
+    }
+    for (const requester of requesters) people.add(requester);
+    return [...people];
+  }, [actorAccountId, state.items]);
+  const whoScope = lifetime?.scope ?? NO_SCOPE;
+  const chooserProfiles = useDiscussionParticipantProfiles({
+    scope: whoScope, roster: null, accountIds: whoChooserOpen ? whoAccountIds : undefined,
+    enabled: presented && whoChooserOpen, accountLifetime: lifetime,
   });
-  const people = React.useMemo(
-    () =>
-      accountIds.flatMap((id) => {
-        const actor = profiles.accounts.get(id);
-        if (!actor || !lifetime) return [];
-        const presentation = resolveAccountActorPresentation(actor, lifetime.scope);
-        return [{ id, label: presentation.name, self: presentation.isSelf }];
-      }).sort((a, b) => Number(b.self) - Number(a.self)),
-    [accountIds, lifetime, profiles.accounts],
-  );
+  const selectedWhoIds = React.useMemo(() => actorAccountId === null ? undefined : [actorAccountId], [actorAccountId]);
+  const selectedWho = useDiscussionParticipantProfiles({
+    scope: whoScope, roster: null, accountIds: selectedWhoIds,
+    enabled: presented && selectedWhoIds !== undefined, accountLifetime: lifetime,
+  });
+  const selectedActor = actorAccountId ? selectedWho.accounts.get(actorAccountId) : undefined;
+  const selectedWhoLabel = selectedActor ? resolveAccountActorPresentation(selectedActor, whoScope).name
+    : actorAccountId ? resolveUnknownAccountActorName('value') : t(`${s}.whoAnyone`);
+  const whoOptions = React.useMemo(() => {
+    const people = whoChooserOpen ? whoAccountIds.flatMap(id => {
+      const actor = chooserProfiles.accounts.get(id);
+      if (!actor) return [];
+      const { name, isSelf } = resolveAccountActorPresentation(actor, whoScope);
+      return [{ id, label: name, self: isSelf }];
+    }).sort((a, b) => Number(b.self) - Number(a.self)) : [];
+    return [{ id: ANYONE, label: t(`${s}.whoAnyone`) }, ...people];
+  // The text owner publishes language independently of the profile projection.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chooserProfiles.accounts, language, whoAccountIds, whoChooserOpen, whoScope]);
   const openReceipt = React.useCallback(
     (environmentId: string, projectSourceId: string, deploymentId: string) =>
       router.push(
@@ -207,7 +209,10 @@ export function MachineFleetActivityView() {
         showLabel: true,
         active: actorAccountId !== null,
         selectedId: actorAccountId ?? ANYONE,
-        options: [{ id: ANYONE, label: t(`${s}.whoAnyone`) }, ...people.map((person) => ({ id: person.id, label: person.label }))],
+        valueLabel: selectedWhoLabel,
+        open: whoChooserOpen,
+        onOpenChange: setWhoChooserOpen,
+        options: whoOptions,
         onChange: (id: string) => setActorAccountId(id === ANYONE ? null : id),
       },
       {
@@ -251,7 +256,7 @@ export function MachineFleetActivityView() {
         },
       },
     ],
-    [actorAccountId, allMachinesLabel, kind, machineId, machineChoices, machineChooserOpen, people, selectedMachineLabel, when.choice, language],
+    [actorAccountId, allMachinesLabel, kind, machineId, machineChoices, machineChooserOpen, selectedMachineLabel, selectedWhoLabel, when.choice, language, whoChooserOpen, whoOptions],
   );
 
   return (
@@ -309,7 +314,6 @@ export function MachineFleetActivityView() {
               days={days}
               lifetime={lifetime}
               onOpenReceipt={openReceipt}
-              accounts={profiles.accounts}
               active={presented}
               language={language}
             />
@@ -344,12 +348,11 @@ type ActivityDay = ReturnType<typeof buildSessionListDateGroups<DeploymentActivi
 
 /** Day headings and their rails share the existing physical page scroller. */
 const ActivityDays = React.memo(function ActivityDays({
-  days, lifetime, accounts, onOpenReceipt, active, language,
+  days, lifetime, onOpenReceipt, active, language,
 }: Readonly<{
   days: readonly ActivityDay[];
   lifetime: ServerAccountScopeLifetime;
   onOpenReceipt: RowProps['onOpenReceipt'];
-  accounts: ReturnType<typeof useDiscussionParticipantProfiles>['accounts'];
   active: boolean;
   language: ReturnType<typeof getPreferredLanguage>;
 }>) {
@@ -369,8 +372,8 @@ const ActivityDays = React.memo(function ActivityDays({
   const itemActors = React.useMemo(() => windowItems.map(activityItemActor), [windowItems]);
   const actorPresentations = useDeploymentActorPresentations({ actors: itemActors, scope, accountLifetime: lifetime, active });
   const actors = React.useMemo(() => new Map(windowItems.map((item, index) => [item.id,
-    activityActorView(itemActors[index] ?? null, actorPresentations[index], lifetime, accounts)] as const)),
-  [accounts, actorPresentations, itemActors, lifetime, windowItems]);
+    activityActorView(itemActors[index] ?? null, actorPresentations[index], lifetime)] as const)),
+  [actorPresentations, itemActors, lifetime, windowItems]);
   const environmentIds = React.useMemo(() => [...new Set(windowItems.flatMap(item =>
     item.kind === 'receipt' ? [item.environment.id] : []))].sort(), [windowItems]);
   const demand = React.useMemo(() => ({ mounted: true, visible: active, focused: active }), [active]);

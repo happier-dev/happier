@@ -5,7 +5,7 @@ import type { TranscriptAccountActor } from '@happier-dev/session-core/messages'
 import type { AccountDisplayProfileV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import type { SessionMessageAccountActorV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { areServerAccountScopesEqual, serverAccountScopedResourceKey, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { readAccountProfiles } from '@/components/account/readAccountProfiles';
+import { getAdmittedAccountProfile, readAccountProfiles } from '@/components/account/readAccountProfiles';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
@@ -89,6 +89,11 @@ export function useDiscussionParticipantProfiles(input: Readonly<{
                 profile: { name: grant.display.name, username: grant.display.username ?? null,
                     firstName: null, lastName: null, avatarUrl: null } });
         }
+        if (enabled && accountLifetime) for (const accountId of accountIds) {
+            if (admittedAccounts.has(accountId)) continue;
+            const profile = getAdmittedAccountProfile(accountLifetime, accountId);
+            if (profile) accounts.set(accountId, { v: 1, serverId: scope.serverId, accountId, profile });
+        }
         if (resolved?.key === key && resolved.lifetime === accountLifetime) for (const [accountId, profile] of resolved.profiles) {
             accounts.set(accountId, { v: 1, serverId: scope.serverId, accountId, profile });
         }
@@ -104,5 +109,5 @@ export function useDiscussionParticipantProfiles(input: Readonly<{
         const status = missingIdsKey === '[]' ? 'ready'
             : resolved?.key === key && resolved.missingIdsKey === missingIdsKey && resolved.lifetime === accountLifetime ? resolved.status : 'loading';
         return { owner: roster ? accounts.get(roster.ownerAccountId) ?? null : null, accounts, status };
-    }, [admittedAccounts, key, resolved, roster, scope.serverId, scope.accountId, viewerProfile, accountLifetime, isCurrent, missingIdsKey]);
+    }, [admittedAccounts, accountIds, enabled, key, resolved, roster, scope.serverId, scope.accountId, viewerProfile, accountLifetime, isCurrent, missingIdsKey]);
 }
