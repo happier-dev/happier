@@ -13,6 +13,37 @@ import { PI_REQUEST_AUTH_CAPABILITY_PATH_ENV, resolvePiRequestAuthExtensionPath 
 const observation = (models: unknown[]) => JSON.stringify({ type: 'happier-pi-model-catalog', models });
 
 describe('Pi structured preflight model discovery', () => {
+  it('displays the vendor label on the unchanged model identity', async () => {
+    const models = [
+      { provider: 'llama.cpp', id: 'my-model', name: 'My Model', label: 'preset' },
+      { provider: 'llama.cpp', id: 'my-model-gguf', name: 'My Model', label: 'hf cache' },
+    ];
+    const registry = {
+      getAll: () => models,
+      getAvailable: () => models,
+      hasConfiguredAuth: () => true,
+      refresh: async () => ({ aborted: false, errors: new Map() }),
+      getError: () => undefined,
+    };
+    const lines: string[] = [];
+    let start: ((_event: unknown, context: { modelRegistry: typeof registry }) => Promise<void>) | undefined;
+    const install = runInNewContext(
+      buildPiModelDiscoveryExtensionSource({}).replace('export default ', '') + '; happierModelDiscovery',
+      { Map, Set, process: { env: {}, stderr: { write: (line: string) => { lines.push(line); } } } },
+    );
+    install({ on(_event: string, handler: NonNullable<typeof start>) { start = handler; } });
+    await start!(undefined, { modelRegistry: registry });
+
+    expect(PI_PREFLIGHT_SESSION_CONTROLS.models.parseOutput?.({
+      ok: true, exitCode: 0, stdout: '', stderr: lines.join(''),
+    })).toMatchObject({
+      availableModels: [
+        { id: 'llama.cpp/my-model', name: 'My Model (preset)' },
+        { id: 'llama.cpp/my-model-gguf', name: 'My Model (hf cache)' },
+      ],
+    });
+  });
+
   it.each(['refresh-result', 'list-call', 'registry-error', 'refresh-unsupported', 'offline'] as const)(
     'retains the native failure through preflight refresh diagnostics (%s)', async failureAt => {
       const nativeFailure = Object.assign(new Error('Copilot catalog rejected; Authorization: Bearer private-catalog-token'),

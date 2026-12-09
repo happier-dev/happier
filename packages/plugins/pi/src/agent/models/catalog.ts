@@ -46,6 +46,7 @@ export function createPiModelCatalogEntry(params: Readonly<{
   provider: unknown;
   modelId: unknown;
   name?: unknown;
+  label?: unknown;
   supportsThinking?: boolean;
   thinkingEffort?: unknown;
 }>): AgentSessionModel | null {
@@ -53,10 +54,11 @@ export function createPiModelCatalogEntry(params: Readonly<{
   const id = qualifyPiModelId(provider, params.modelId, params.providerModelId);
   if (!provider || !id) return null;
   const name = readString(params.name) ?? parsePiModelId(id).modelId;
+  const label = readString(params.label);
 
   return {
     id,
-    name,
+    name: label ? `${name} (${label})` : name,
     description: provider,
     ...(params.supportsThinking === true ? {
       modelOptions: [{
@@ -101,6 +103,7 @@ export function buildPiRuntimeModelsSnapshot(params: Readonly<{
         provider: model.provider,
         modelId: model.id,
         name: model.name,
+        label: model.label,
         supportsThinking: model.reasoning === true,
         thinkingEffort,
       });
