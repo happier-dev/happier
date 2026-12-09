@@ -4,6 +4,7 @@ import { appendFile, lstat, readdir, readFile, rename, rm, writeFile } from 'nod
 import { basename, dirname, isAbsolute, join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { parseDevTargetsConfig } from './config.mjs';
 import { resolveMutagenRepositoryKey } from './mutagen_project.mjs';
 import {
   MUTAGEN_SYNC_LIST_JSON_TEMPLATE,
@@ -187,7 +188,9 @@ export async function retireRemovedCommandRepositories(options, dependencies = {
         const state = await lstat(join(stackDir, `${COMMAND_STATE_PREFIX}${basename(selection.sourceDir)}`, 'dev-targets.json'))
           .catch(error => { if (error.code !== 'ENOENT') throw error; });
         if (!state || state.mtimeMs >= Date.now() - HISTORICAL_TEMP_RETENTION_MS) continue;
-      } else if (!repositories && await pathExists(selection.sourceDir)) continue;
+      } else if (!selection.sessionIds && resolve(selection.sourceDir) !== executor && await pathExists(selection.sourceDir)) {
+        continue;
+      }
       eligible.push(selection);
     }
     return await retireCommandRepositories({ ...options, repositories: eligible }, dependencies);
@@ -200,6 +203,15 @@ async function retireCommandRepositories(
 ) {
   const executor = resolve(executorRepoRoot);
   const runtime = resolveDevTargetMutagenRuntime({ stackBaseDir: stackDir, env });
+  if (repositories.length === 0) {
+    return dryRun ? { candidates: [], sessions: [], pending: {} } : { retired: [], pending: {}, terminated: [] };
+  }
+  // Old command configs record destinations, while the controller config owns
+  // which hosts can still be contacted. A missing config proves no withdrawal.
+  const controllerConfig = await readJson(join(stackDir, 'dev-targets.json'));
+  const configuredTargets = controllerConfig === null ? null : new Set(parseDevTargetsConfig({
+    version: controllerConfig.version, targets: controllerConfig.targets,
+  }).targets.map(target => target.name));
   const removed = [];
   for (const selection of repositories) {
     if (typeof selection.sourceDir !== 'string' || !isAbsolute(selection.sourceDir)
@@ -215,11 +227,9 @@ async function retireCommandRepositories(
     const doneTargets = new Set();
     removed.push({ name, sourceDir, stateDir, doneTargets, failed: false, idle: selection.idle === true, sessionIds: selection.sessionIds,
       targets: selection.sessionIds ? [] : (selection.targets ?? config?.targets ?? [])
-        .filter(target => isSiblingReplicaTarget(target, name))
+        .filter(target => isSiblingReplicaTarget(target, name) &&
+          (configuredTargets === null || configuredTargets.has(target.name)))
         .map(target => ({ ...target, idle: selection.idle === true })) });
-  }
-  if (removed.length === 0) {
-    return dryRun ? { candidates: [], sessions: [], pending: {} } : { retired: [], pending: {}, terminated: [] };
   }
 
   const listed = await runProcess({ label: '', command: 'mutagen',

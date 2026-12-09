@@ -1093,10 +1093,12 @@ Admission and completion refresh activity;
 observed running commands retain their replica even after changing directory. Retirement
 and new admissions share custody for each source, so a resumed dispatch waits for an
 already-running retirement or makes the replica active before retirement selects it.
-Sources outside the retirement batch keep running while cleanup waits for an offline worker.
-Retirement
-retains replicas when worker process visibility is unavailable, including hosts without
-Linux process observation. A later dispatch recreates a retired replica.
+Sources outside the retirement batch keep running while cleanup waits for a configured
+offline worker, even if that worker is outside the automatic command pool. In 0.3 development,
+removing a worker from the controller's target configuration releases its pending controller
+state without an SSH attempt. Cleanup on that worker requires reaching it separately.
+Retirement retains replicas when worker process visibility is unavailable, including hosts
+without Linux process observation. A later dispatch recreates a retired replica.
 
 Creating a replica below the target's configured disk floor returns
 `WORKER_DISK_FLOOR_NOT_MET` with the floor and observed free space. Existing ready replicas

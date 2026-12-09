@@ -175,6 +175,36 @@ test('retirement handles the observed 1147 controller states and keeps a live ch
   assert.equal(await exists(join(f.stackDir, 'commands-live')), true);
 });
 
+test('retirement releases pending destinations removed from the controller configuration', { skip: process.platform === 'win32' }, async t => {
+  const f = await fixture(t);
+  const stackConfig = join(f.stackDir, 'dev-targets.json');
+  const gone = join(f.root, 'source/gone');
+  const repositories = [{ sourceDir: gone }];
+  const first = await f.retire(new Set(['worker', 'other']), { repositories });
+  assert.deepEqual(first.pending, { worker: 1, other: 1 });
+  assert.equal(await exists(join(f.stackDir, 'commands-gone')), true);
+
+  const worker = { ...f.target('worker', 'gone'), repoDir: f.target('worker', 'gone').executorRepoDir };
+  await writeFile(stackConfig, JSON.stringify({
+    version: 3, targets: [worker], commandExecution: { mode: 'local' },
+  }));
+  f.calls.length = 0;
+  const stillPending = await f.retire(new Set(['worker', 'other']), { repositories });
+  assert.deepEqual(stillPending.pending, { worker: 1 });
+  assert.deepEqual(f.calls.filter(call => call[0] === 'ssh').map(call => call.at(-2)), ['worker']);
+  assert.equal(await exists(join(f.stackDir, 'commands-gone')), true);
+
+  await writeFile(stackConfig, JSON.stringify({ version: 3, targets: [] }));
+  f.calls.length = 0;
+  const retired = await f.retire(new Set(['worker', 'other']), { repositories });
+  assert.deepEqual(retired.pending, {});
+  assert.deepEqual(retired.retired, ['gone']);
+  assert.equal(f.calls.some(call => call[0] === 'ssh'), false);
+  assert.equal(await exists(join(f.stackDir, 'commands-gone')), false);
+  assert.equal(await exists(f.projectDir('gone')), false);
+  assert.equal(await exists(f.target('other', 'gone').repoDir), true);
+});
+
 test('retirement evidence retains the latest attempt and projects target identity only', async t => {
   const f = await fixture(t);
   const manifest = join(f.stackDir, 'command-replica-retirement.manifest.jsonl');
@@ -388,13 +418,15 @@ test('failed session termination preserves its worker replica and controller rec
   assert.equal(await exists(f.projectDir('gone')), true);
 });
 
-test('one-off cleanup selects its approved alpha and protects the executor', { skip: process.platform === 'win32' }, async t => {
+test('a pending removed-source selection keeps a restored and recently used checkout', async t => {
   const f = await fixture(t);
-  const result = await f.retire(undefined, { repositories: [{ sourceDir: join(f.root, 'source/live') }] });
-  assert.deepEqual(result.retired, ['live']);
-  assert.deepEqual(result.terminated, ['live-session']);
-  assert.equal(await exists(join(f.workerRoot('worker'), 'gone')), true);
-  assert.equal(await exists(join(f.workerRoot('worker'), 'live')), false);
+  const result = await f.retire(new Set(['worker', 'other']), {
+    repositories: [{ sourceDir: join(f.root, 'source/live') }],
+  });
+  assert.deepEqual(result, { retired: [], pending: {}, terminated: [] });
+  assert.equal(f.calls.length, 0);
+  assert.equal(await exists(join(f.stackDir, 'commands-live')), true);
+  assert.equal(await exists(f.target('worker', 'live').repoDir), true);
   await assert.rejects(f.retire(undefined, { repositories: [{ sourceDir: f.executorRepoRoot }] }), /executor/);
 });
 
