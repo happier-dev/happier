@@ -1,4 +1,4 @@
-import type { AccountPlanSwitchEstimateV1, PlanPriceV1, PlansConfigV1 } from '@happier-dev/protocol';
+import type { AccountPlanSwitchEstimateV1, PlansConfigV1 } from '@happier-dev/protocol';
 
 import { LIVE_SUBSCRIPTION_STATUSES } from './billingFacts';
 import type { PolarClient, PolarSubscription } from './polarClient';
@@ -34,7 +34,7 @@ export async function estimatePolarAccountPlanSwitch(
     polar: Pick<PolarClient, 'listSubscriptionsForRef'>,
     accountId: string,
     config: PlansConfigV1,
-    target: PlanPriceV1,
+    target: PlansConfigV1['plans'][number]['prices'][number],
     now: Date,
 ): Promise<AccountPlanSwitchEstimateV1['estimate']> {
     const found = await readPolarAccountPlanSubscription(polar, accountId, config);
