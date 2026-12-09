@@ -27,6 +27,43 @@ vi.mock('socket.io-client', async importOriginal => {
 
 describe('original CLI Session Action delivery', () => {
     afterEach(() => { network.observe = undefined; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+    it('preserves a Home Session refusal when following an opened transcript', async () => {
+        await withConfiguredDaemonTestHome({ prefix: 'happier-cli-transcript-refusal-' }, async () => {
+            const sessionId = 'cmwiqxdcs00r2mcnz01awx7f5';
+            const token = 'requester-token';
+            vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+                if (String(input).endsWith('/v1/features/authenticated')) {
+                    return Response.json({ features: { sessions: { enabled: true } }, capabilities: {} });
+                }
+                throw new Error(`Unexpected Home request: ${String(input)}`);
+            }));
+            vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+                const path = new URL(url).pathname;
+                if (path === '/v1/account/encryption/currentness') {
+                    return { status: 200, data: { mode: 'plain', version: 1,
+                        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+                }
+                if (path === `/v2/sessions/${sessionId}`) {
+                    return { status: 404, data: { error: 'session-not-found' } };
+                }
+                if (path === '/v2/sessions' || path === '/v2/sessions/archived') {
+                    return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
+                }
+                throw new Error(`Unexpected Home read: ${url}`);
+            });
+            vi.spyOn(axios, 'post').mockImplementation(async (url) => {
+                if (url.endsWith('/lookup-by-tags')) return { status: 200, data: { sessions: [] } };
+                throw new Error(`Unexpected Home write: ${url}`);
+            });
+            const executor = createCliActionExecutorFromCredentials({ credentials: { token, encryption: null } });
+            const result = await executor.execute('transcript.follow', {
+                sessionId, cursor: 'tail', leaseId: 'refused-transcript', projection: 'openedMessagesV1', sharedMetadataVersion: -1,
+            }, { surface: 'cli' });
+            expect(result).toMatchObject({ ok: false, errorCode: 'session_not_found' });
+            expect(result).not.toHaveProperty('result');
+        });
+    });
+
     it.each(['editor', 'inactive editor', 'viewer', 'outsider', 'archived editor', 'owner',
         'terminal owner after Machine use withdrawal',
         'terminal owner reply-wait after Machine use withdrawal'] as const)(

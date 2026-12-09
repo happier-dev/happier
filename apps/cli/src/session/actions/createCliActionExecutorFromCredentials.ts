@@ -1751,7 +1751,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}),
         });
         if (!transport.ok) {
-          throw Object.assign(new Error(transport.code), { code: transport.code });
+          throw createActionExecuteFailureError({ ok: false, errorCode: transport.code, error: transport.code });
         }
         return createServerBackedSessionTranscriptStore({
           token: credentials.token,
