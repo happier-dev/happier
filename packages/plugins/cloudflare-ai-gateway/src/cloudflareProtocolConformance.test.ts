@@ -41,6 +41,10 @@ it.each(['openai-chat', 'openai-responses', 'anthropic'] as const)('uses the acc
     'cf-aig-allowed-providers': 'google-vertex-ai,anthropic',
     'cf-aig-provider-order': 'google-vertex-ai',
     'cf-aig-provider-sort': 'price',
+    'cf-aig-request-timeout': '5000',
+    'cf-aig-max-attempts': '3',
+    'cf-aig-retry-delay': '1000',
+    'cf-aig-backoff': 'exponential',
   };
   const headers = { 'cf-aig-gateway-id': 'gateway', ...routing };
   for (const header of Object.keys(routing)) expect(endpoint.publicHeaderHints?.[header]).toBeDefined();

@@ -29,6 +29,10 @@ const accountGatewayHeaders = {
     'cf-aig-gateway-id': 'Select the Cloudflare gateway for account requests.',
     'cf-aig-provider-order': 'Try these comma-separated provider IDs first, in order.',
     'cf-aig-provider-sort': 'Set to price to try remaining providers from lowest to highest token price.',
+    'cf-aig-request-timeout': 'Request timeout in milliseconds.',
+    'cf-aig-max-attempts': 'Total attempts, up to 5.',
+    'cf-aig-retry-delay': 'Delay between attempts in milliseconds, up to 60000.',
+    'cf-aig-backoff': 'Delay strategy: constant, linear, or exponential.',
   },
 };
 const accountBearer = { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } as const;
