@@ -13,7 +13,7 @@ import { WalkthroughExplainNotes, WalkthroughFileStops, WALKTHROUGH_EXPLAIN_COLU
 import { createWalkthroughCaptionFocus, WalkthroughCaptionLane } from '@/components/sessions/files/walkthrough/WalkthroughCaptions';
 import { useWalkthroughCaptionCommands } from '@/components/sessions/files/walkthrough/useWalkthroughCaptionCommands';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
-import type { WalkthroughReading } from '@/components/sessions/files/walkthrough/walkthroughReading';
+import type { WalkthroughReading, WalkthroughReadingSummary } from '@/components/sessions/files/walkthrough/walkthroughReading';
 import type { WalkthroughViewLayout } from '@/components/sessions/files/walkthrough/WalkthroughView';
 import { ChangedFilesLayoutSwitch } from '@/components/sessions/panes/git/display/GitDisplayMenu';
 import { useScmComparisonLayout } from './useScmComparisonLayout';
@@ -56,6 +56,7 @@ export type WorkspaceScmReviewBodyProps = Readonly<{
     fileCount?: number | null;
     changeCount?: number | null;
     reading?: WalkthroughReading | null;
+    readingSummary?: WalkthroughReadingSummary | null;
     explainEvidence?: Readonly<{ present: (path: string) => void; matches: (path: string, unifiedDiff: string) => boolean }>;
     modelLabel?: string | null;
     /** The writing Agent's mark beside "Opus 5.5 read all 14", when its run names one. */
@@ -150,6 +151,8 @@ export const WorkspaceScmReviewBody = React.memo(function WorkspaceScmReviewBody
     const views = props.views ?? REVIEW_VIEWS;
     const hosted = props.hosted === true;
     const reading = props.reading;
+    const readingHeader = reading ?? props.readingSummary;
+    const stopCount = reading?.stops.length ?? props.readingSummary?.stopCount ?? 0;
     // Explicit code navigation reveals the active file; a view switch retains Files' own scroll and folding.
     const showFiles = React.useCallback(() => {
         if (activeKey) {
@@ -232,7 +235,7 @@ export const WorkspaceScmReviewBody = React.memo(function WorkspaceScmReviewBody
         const renderBar = (actions?: React.ReactNode, sections?: readonly ScmComparisonMenuSection[], review?: React.ReactNode) => {
             if (hosted) return <ScmComparisonBar leading={renderLeading(null)}
                 trailing={<>{actions}{sections ? <ScmComparisonMoreMenu sections={sections} interactiveTargetGapPx={SCM_COMPARISON_ACTIONS_GAP_PX} /> : null}</>} />;
-            if (stacked) return renderPhoneHeader(props.fileCount ?? reading?.source.fileCount ?? null, <>{actions}{review}</>, sections);
+            if (stacked) return renderPhoneHeader(props.fileCount ?? readingHeader?.source.fileCount ?? null, <>{actions}{review}</>, sections);
             const menu = review && startReviewSection ? [startReviewSection, ...(sections ?? [])] : sections;
             return <ScmComparisonBar leading={renderLeading(props.fileCount ?? null)}
                 trailing={<>{actions}{review ? <>{review}{proposeCommits}</> : trailing}{menu ? <ScmComparisonMoreMenu sections={menu} interactiveTargetGapPx={SCM_COMPARISON_ACTIONS_GAP_PX} /> : null}</>} />;
@@ -250,23 +253,23 @@ export const WorkspaceScmReviewBody = React.memo(function WorkspaceScmReviewBody
             belowBar: props.barPanel,
             menuSections: props.barMenuSection ? [props.barMenuSection] : undefined,
             // An empty comparison has nothing to head or explain: the review's own empty state stands alone.
-            renderHeader: (coverage, facts) => coverage.fileCount === 0 && !reading ? null : <><ScmComparisonHeader
+            renderHeader: (coverage, facts) => coverage.fileCount === 0 && !readingHeader ? null : <><ScmComparisonHeader
                 viewLabel={resolveSessionScmReviewViewLabel(props.view)} scopeLabel={props.scopeLabel} scopeDetail={props.scopeDetail} hosted={hosted}
-                title={reading?.title ?? null} coverage={coverage} changeCount={props.changeCount ?? reading?.source.changeCount ?? null}
-                analysis={reading?.analysis ? <WalkthroughAnalysisFact parts={reading.analysis.parts} analysed={reading.analysis.analysed}
-                    total={reading.analysis.total} model={props.modelLabel} stopped={reading.phase === 'cancelled' || reading.phase === 'failed'}
-                    unavailableCount={reading.source.unavailableCount} mark={props.analysisMark} /> : null}
-                reviewed={<>{reading && (props.marksAvailable || props.marksPending) ? <WalkthroughReviewedFact count={reading.reviewedCount} total={reading.stops.length} pending={!props.marksAvailable} /> : null}
+                title={readingHeader?.title ?? null} coverage={coverage} changeCount={props.changeCount ?? readingHeader?.source.changeCount ?? null}
+                analysis={readingHeader?.analysis ? <WalkthroughAnalysisFact parts={readingHeader.analysis.parts} analysed={readingHeader.analysis.analysed}
+                    total={readingHeader.analysis.total} model={props.modelLabel} stopped={readingHeader.phase === 'cancelled' || readingHeader.phase === 'failed'}
+                    unavailableCount={readingHeader.source.unavailableCount} mark={props.analysisMark} /> : null}
+                reviewed={<>{readingHeader && (props.marksAvailable || props.marksPending) ? <WalkthroughReviewedFact count={readingHeader.reviewedCount} total={stopCount} pending={!props.marksAvailable} /> : null}
                     {facts?.viewed ?? null}</>}
                 changedSinceViewedCount={facts?.changedSinceViewedCount}
                 stacked={stacked} accessoryPlacement={stacked || !rail ? 'below' : 'trailing'} accessory={<>
-                    {reading ? <ScmComparisonExplainToggle value={props.explain} onChange={props.onExplainChange} /> : null}
+                    {readingHeader ? <ScmComparisonExplainToggle value={props.explain} onChange={props.onExplainChange} /> : null}
                     {facts?.viewedFilter ?? null}
                     {stacked ? <ChangedFilesLayoutSwitch testIDPrefix="scm-comparison-layout" /> : null}
                 </>} />
                 {/* No walkthrough from the session that made these changes: Files offers one (lab p-changes FILES). */}
                 {/* On the header's own inset, so its mark and Explain line up with "Files" above, not the rail's edge. */}
-                {!reading && props.onExplainDraft ? <View style={{ paddingVertical: 8, paddingHorizontal: stacked ? 16 : 24 }}>
+                {!readingHeader && props.onExplainDraft ? <View style={{ paddingVertical: 8, paddingHorizontal: stacked ? 16 : 24 }}>
                     <SurfaceStateCard testID="scm-comparison-explain-with-agent" kind="empty" layout="inline" iconName="sparkle"
                         title={t('projects.review.noWalkthroughTitle')}
                         reason={t('projects.review.noWalkthroughBody', { count: coverage.fileCount ?? 0 })}
@@ -289,7 +292,7 @@ export const WorkspaceScmReviewBody = React.memo(function WorkspaceScmReviewBody
             renderIndexAccessory: props.explain && reading ? (path) => <WalkthroughFileStops reading={reading} path={path} /> : null,
         };
         return { chrome, renderBar, renderStateBar };
-    }, [stacked, hosted, rail, views, reading, readInWalkthrough, props.hostSwitch, props.view, props.onSelectView,
+    }, [stacked, hosted, rail, views, reading, readingHeader, stopCount, readInWalkthrough, props.hostSwitch, props.view, props.onSelectView,
         props.commitsCount, props.scopeOptions, props.comparison, props.scopeLabel, props.evidenceSessionId,
         props.onSelectComparison, props.fileCount, props.onStartReview, props.proposeCommits, props.onProposeCommits,
         props.reviewDisabled, props.reviewDisabledReason, props.barMenuSection, props.barActions, props.barPanel,

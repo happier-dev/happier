@@ -20,13 +20,14 @@ export function useCapturedComparisonEvidence(
     const scope = binding?.scope ?? null;
     const sessionId = host?.sessionId;
     const machineId = host?.machineId;
+    const comparisonId = comparison?.id;
     const cwd = comparison?.repository.rootPath ?? '';
-    const key = capturedScmFileReadKey(scope, host, cwd, comparison?.id, comparisonSessionId);
+    const key = capturedScmFileReadKey(scope, host, cwd, comparisonId, comparisonSessionId);
     const readSnapshot = React.useCallback(() => getScmDiffSummaryState().capturedFilesByKey?.[key]?.files ?? null, [key]);
-    const subscribe = React.useCallback((listener: () => void) => scope && (sessionId || machineId)
+    const subscribe = React.useCallback((listener: () => void) => comparisonId && scope && (sessionId || machineId)
         ? subscribeScmDiffSummaryHostState(sessionId ? { sessionId } : { machineId: machineId!, cwd },
             serverAccountScopeKeySuffix(scope), listener) : () => {},
-    [scope?.serverId, scope?.accountId, sessionId, machineId, cwd]);
+    [comparisonId, scope?.serverId, scope?.accountId, sessionId, machineId, cwd]);
     const hydrated = React.useSyncExternalStore(subscribe, readSnapshot, readSnapshot);
     const files = React.useMemo(() => new Map(comparison?.inventory.files.map(file => [file.path, file])), [comparison]);
     const resolvedComparison = React.useMemo(() => comparison && hydrated ? { ...comparison,

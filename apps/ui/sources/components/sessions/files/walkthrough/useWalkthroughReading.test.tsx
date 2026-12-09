@@ -7,11 +7,36 @@ import { renderHook, standardCleanup } from '@/dev/testkit';
 import { SPECIMEN_COMPARISON } from '@/components/dev/changes/walkthroughSpecimenFixture';
 
 import type { WalkthroughReading, WalkthroughReadingInput } from './walkthroughReading';
+import * as readingOwner from './walkthroughReading';
 import { useWalkthroughReading } from './useWalkthroughReading';
 
 afterEach(standardCleanup);
 
 describe('useWalkthroughReading', () => {
+    it('builds no full reading for closed Files and one for the presented reader after patch arrival', async () => {
+        const build = vi.spyOn(readingOwner, 'buildWalkthroughReading');
+        const input: WalkthroughReadingInput = { comparison: SPECIMEN_COMPARISON, walkthrough: null, analysis: null, reviewed: null };
+        type Presentation = { input: WalkthroughReadingInput; view: 'files' | 'walkthrough'; explain: boolean };
+        const hook = await renderHook(({ input, view, explain }: Presentation) => ({
+            files: useWalkthroughReading(input, undefined, view === 'files' && explain),
+            walkthrough: useWalkthroughReading(input, 'keyed', view === 'walkthrough'),
+        }), { initialProps: { input, view: 'files', explain: false } as Presentation });
+        expect(build).toHaveBeenCalledTimes(0);
+        const arrive = (previous: WalkthroughReadingInput): WalkthroughReadingInput => ({
+            ...previous, comparison: { ...previous.comparison, inventory: { ...previous.comparison.inventory } },
+        });
+        await hook.rerender({ input: arrive(input), view: 'files', explain: false });
+        expect(build).toHaveBeenCalledTimes(0);
+        for (const view of ['files', 'walkthrough'] as const) {
+            await hook.rerender({ input: arrive(input), view, explain: true });
+            expect(hook.getCurrent()[view]).not.toBeNull();
+            build.mockClear();
+            await hook.rerender({ input: arrive(input), view, explain: true });
+            expect(build).toHaveBeenCalledTimes(1);
+        }
+        build.mockRestore();
+    });
+
     it.each([215, 2_000])('does constant mark projection work across a %i-file reading and still delivers changed code', async (fileCount) => {
         let evidenceReads = 0;
         const files = Array.from({ length: fileCount }, (_, index) => {

@@ -17,7 +17,7 @@ import { useScmReviewActiveFileSelection, useSessionScmReviewTabState } from '@/
 import { SessionWalkthroughView } from '@/components/sessions/files/walkthrough/SessionWalkthroughView';
 import { useScmWalkthroughState } from '@/components/sessions/files/walkthrough/useSessionScmWalkthrough';
 import { useCapturedComparisonEvidence } from '@/components/sessions/files/comparison/useCapturedComparisonEvidence';
-import { useWalkthroughReading } from '@/components/sessions/files/walkthrough/useWalkthroughReading';
+import { useWalkthroughReading, useWalkthroughReadingSummary } from '@/components/sessions/files/walkthrough/useWalkthroughReading';
 import { useScmReviewedMarks } from '@/components/sessions/files/comparison/useScmReviewedMarks';
 import { createComparisonReviewExecutionRunDraftDetailsTab } from '@/components/sessions/runs/launcher/executionRunLauncherModel';
 import { useRunAnsweringEngine } from '@/components/sessions/runs/useRunAnsweringEngine';
@@ -88,12 +88,6 @@ export function SessionCapturedScmReviewDetailsView(props: SessionScmReviewDetai
     const marks = useScmReviewedMarks({ comparison: view === 'files' ? captured.comparison : null, serverId: props.serverId ?? null,
         host: { sessionId: props.sessionId }, writeUnavailableReason: reviewDisabledReason });
     const marksAvailable = captured.comparison !== null && marks.record !== null && marks.unavailableReason === null;
-    const evidence = useCapturedComparisonEvidence(walkthrough?.comparison?.id === comparison.comparisonId
-        ? walkthrough?.comparison ?? null : null, { host: { sessionId: props.sessionId }, serverId: props.serverId });
-    const reading = useWalkthroughReading(evidence.comparison && walkthrough?.outputs?.walkthrough?.value
-        ? { comparison: evidence.comparison, walkthrough: walkthrough.outputs.walkthrough,
-            analysis: walkthrough.analysis, reviewed: marks.record,
-            provenance: walkthrough.savedResult?.walkthroughProvenance } : null);
     const { maxFiles, maxChangedLines } = useScmReviewLimits();
     const { mountedInitialReviewState, startedReviewRunIds, explain, setExplain,
         onCollapsedPathsChange, onScrollTopChange } = useSessionScmReviewTabState(
@@ -103,6 +97,17 @@ export function SessionCapturedScmReviewDetailsView(props: SessionScmReviewDetai
         openDetailsTab,
         pane.scopeState?.reviewTabState,
     );
+    const filesPresented = props.active !== false && view === 'files';
+    const explainPresented = filesPresented && explain;
+    const filesReadingInput = filesPresented && walkthrough?.comparison && walkthrough.comparison.id === comparison.comparisonId
+        && walkthrough.outputs?.walkthrough?.value ? { comparison: walkthrough.comparison,
+            walkthrough: walkthrough.outputs.walkthrough, analysis: walkthrough.analysis, reviewed: marks.record,
+            provenance: walkthrough.savedResult?.walkthroughProvenance } : null;
+    const evidence = useCapturedComparisonEvidence(explainPresented ? filesReadingInput?.comparison ?? null : null,
+        { host: { sessionId: props.sessionId }, serverId: props.serverId });
+    const reading = useWalkthroughReading(filesReadingInput
+        ? { ...filesReadingInput, comparison: evidence.comparison ?? filesReadingInput.comparison } : null, undefined, explainPresented);
+    const readingSummary = useWalkthroughReadingSummary(reading ? null : filesReadingInput);
     const selectView = React.useCallback((next: SessionScmReviewView) => openDetailsTab(
         createSessionScmReviewDetailsTab({ ...props.target, comparison, view: next }), { intent: 'pinned' }), [openDetailsTab, props.target, comparison]);
     const openReview = React.useCallback(() => {
@@ -140,7 +145,8 @@ export function SessionCapturedScmReviewDetailsView(props: SessionScmReviewDetai
         onSelectComparison={selectComparison} onSelectView={selectView}
         fileCount={fileCount} rootPath={captured.comparison?.repository.rootPath}
         changeCount={captured.comparison?.inventory.files.reduce((sum, file) => sum + file.occurrences.length, 0)}
-        reading={reading} explainEvidence={props.active !== false ? evidence : undefined} modelLabel={producerEngine?.label} marksAvailable={marksAvailable} marksPending={marks.pending}
+        reading={reading} readingSummary={readingSummary} explainEvidence={explainPresented ? evidence : undefined}
+        modelLabel={producerEngine?.label} marksAvailable={marksAvailable} marksPending={marks.pending}
         explain={explain} onExplainChange={setExplain}
         onStartReview={openReview} reviewDisabled={!captured.comparison || !machineReachable} reviewDisabledReason={reviewDisabledReason}
         renderWalkthrough={({ layout, renderBar, onShowFiles, initialStopId }) => <SessionWalkthroughView sessionId={props.sessionId} scopeId={props.scopeId}

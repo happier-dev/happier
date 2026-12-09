@@ -26,7 +26,7 @@ import { SessionCommitsView } from '@/components/sessions/files/commits/SessionC
 import { scmReviewViewUnavailableReason } from '@/sync/domains/scm/diffSummary/selection';
 import { useScmReviewedMarks } from '@/components/sessions/files/comparison/useScmReviewedMarks';
 import { useCapturedComparisonEvidence } from '@/components/sessions/files/comparison/useCapturedComparisonEvidence';
-import { useWalkthroughReading } from '@/components/sessions/files/walkthrough/useWalkthroughReading';
+import { useWalkthroughReading, useWalkthroughReadingSummary } from '@/components/sessions/files/walkthrough/useWalkthroughReading';
 import { useScmWalkthroughStates } from '@/components/sessions/files/walkthrough/useSessionScmWalkthrough';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
 import { useSessionCheckoutReachability } from '@/components/sessions/model/useSessionCheckoutReachability';
@@ -749,22 +749,20 @@ const SessionWorkingScmReviewDetailsView = React.memo(
       walkthroughAnalysis?.comparison != null &&
       marks.record !== null &&
       marks.unavailableReason === null;
-    const filesEvidence = useCapturedComparisonEvidence(walkthroughAnalysis?.comparison ?? null, {
+    const filesPresented = props.active !== false && reviewView === 'files';
+    const explainPresented = filesPresented && explain;
+    const filesReadingInput = filesPresented && walkthroughAnalysis?.comparison && walkthroughAnalysis.outputs?.walkthrough?.value
+      ? { comparison: walkthroughAnalysis.comparison, walkthrough: walkthroughAnalysis.outputs.walkthrough,
+          analysis: walkthroughAnalysis.analysis, reviewed: marks.record }
+      : null;
+    const filesEvidence = useCapturedComparisonEvidence(explainPresented ? filesReadingInput?.comparison ?? null : null, {
       host: { sessionId: props.sessionId },
       serverId: props.serverId,
-      presented: props.active !== false && reviewView === 'files' && explain,
+      presented: explainPresented,
     });
-    const filesReading = useWalkthroughReading(
-        filesEvidence.comparison &&
-        walkthroughAnalysis?.outputs?.walkthrough?.value
-          ? {
-              comparison: filesEvidence.comparison,
-              walkthrough: walkthroughAnalysis.outputs.walkthrough,
-              analysis: walkthroughAnalysis.analysis,
-              reviewed: marks.record,
-            }
-          : null,
-    );
+    const filesReading = useWalkthroughReading(filesReadingInput
+      ? { ...filesReadingInput, comparison: filesEvidence.comparison ?? filesReadingInput.comparison } : null, undefined, explainPresented);
+    const filesReadingSummary = useWalkthroughReadingSummary(filesReading ? null : filesReadingInput);
     // The comments the Files bar's toggle opens: drawn by Review under that bar, above the files.
     const reviewCommentsPanel = reviewCommentsEnabled && reviewScope ? (
       <ReviewCommentsSessionSurface
@@ -938,7 +936,8 @@ const SessionWorkingScmReviewDetailsView = React.memo(
         onSelectView={selectView}
         rootPath={effectiveSnapshot?.repo.rootPath}
         reading={filesReading}
-        explainEvidence={props.active !== false ? filesEvidence : undefined}
+        readingSummary={filesReadingSummary}
+        explainEvidence={explainPresented ? filesEvidence : undefined}
         modelLabel={producerEngine?.label}
         analysisMark={analysisMarkAgentId ? <AgentIcon agentId={analysisMarkAgentId} size={ICON_SIZE.xs} /> : null}
         marksAvailable={marksAvailable}

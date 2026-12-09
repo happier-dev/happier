@@ -1,12 +1,14 @@
 import * as React from 'react';
 
-import { buildWalkthroughComparisonEvidence, buildWalkthroughReading, type WalkthroughReading, type WalkthroughReadingInput } from './walkthroughReading';
+import { buildWalkthroughComparisonEvidence, buildWalkthroughReading, buildWalkthroughReadingSummary,
+    summarizeWalkthroughInventory, type WalkthroughReading, type WalkthroughReadingInput } from './walkthroughReading';
 import { createWalkthroughReviewedSource } from './walkthroughReviewedProjection';
 
 export function useWalkthroughReading(input: WalkthroughReadingInput, observation?: 'keyed'): WalkthroughReading;
 export function useWalkthroughReading(input: WalkthroughReadingInput | null, observation?: 'keyed'): WalkthroughReading | null;
-export function useWalkthroughReading(input: WalkthroughReadingInput | null, observation?: 'keyed'): WalkthroughReading | null {
-    const comparison = input?.comparison ?? null;
+export function useWalkthroughReading(input: WalkthroughReadingInput | null, observation: 'keyed' | undefined, presented: boolean): WalkthroughReading | null;
+export function useWalkthroughReading(input: WalkthroughReadingInput | null, observation?: 'keyed', presented = true): WalkthroughReading | null {
+    const comparison = presented ? input?.comparison ?? null : null;
     const walkthrough = input?.walkthrough ?? null;
     const analysis = input?.analysis ?? null;
     const reviewed = input?.reviewed ?? null;
@@ -43,6 +45,17 @@ export function useWalkthroughReading(input: WalkthroughReadingInput | null, obs
     }, [source, recordSource, reviewed]);
     const read = observation === 'keyed' ? source?.getBase : source?.getSnapshot;
     return React.useSyncExternalStore(observation === 'keyed' ? noSubscribe : source?.subscribe ?? noSubscribe, read ?? empty, read ?? empty);
+}
+
+export function useWalkthroughReadingSummary(input: WalkthroughReadingInput | null) {
+    const comparison = input?.comparison ?? null;
+    const walkthrough = input?.walkthrough ?? null;
+    const analysis = input?.analysis ?? null;
+    const reviewed = input?.reviewed ?? null;
+    const inventory = React.useMemo(() => comparison ? summarizeWalkthroughInventory(comparison) : null, [comparison]);
+    return React.useMemo(() => comparison && inventory
+        ? buildWalkthroughReadingSummary({ comparison, walkthrough, analysis, reviewed }, inventory) : null,
+    [comparison, inventory, walkthrough, analysis, reviewed]);
 }
 
 const noSubscribe = () => () => {};

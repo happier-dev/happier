@@ -235,8 +235,7 @@ export function buildWalkthroughReadingProgress(input: Readonly<{
     reviewed: WalkthroughReadingInput['reviewed'];
 }>): WalkthroughReadingProgress {
     const value = input.walkthrough?.value ?? null;
-    const selections = input.reviewed ? createScmReviewedSelections(input.comparison, value?.stops ?? []) : null;
-    selections?.apply(input.reviewed);
+    const selections = projectReviewedStops(input);
     const stops = (value?.stops ?? []).map((stop, index) => ({
         id: stop.id,
         title: stop.title,
@@ -248,6 +247,46 @@ export function buildWalkthroughReadingProgress(input: Readonly<{
         title: value?.title ?? null,
         stops,
         reviewedCount: selections?.getReviewedCount() ?? 0,
+    };
+}
+
+function projectReviewedStops(input: Pick<WalkthroughReadingInput, 'comparison' | 'walkthrough' | 'reviewed'>) {
+    if (!input.reviewed) return null;
+    const selections = createScmReviewedSelections(input.comparison, input.walkthrough?.value?.stops ?? []);
+    selections.apply(input.reviewed);
+    return selections;
+}
+
+type WalkthroughInventorySummary = Pick<WalkthroughReading['source'], 'fileCount' | 'changeCount' | 'unavailableCount'>;
+
+export type WalkthroughReadingSummary = Pick<WalkthroughReading, 'phase' | 'title' | 'analysis' | 'reviewedCount'>
+    & Readonly<{ source: WalkthroughInventorySummary; stopCount: number }>;
+
+/** Files chrome reads the captured inventory's declared coverage without opening its patches. */
+export function summarizeWalkthroughInventory(comparison: ScmComparison): WalkthroughInventorySummary {
+    let changeCount = 0;
+    let unavailableCount = 0;
+    for (const file of comparison.inventory.files) {
+        changeCount += file.occurrences.length;
+        if (file.evidence.state === 'unavailable') unavailableCount++;
+    }
+    return { fileCount: comparison.inventory.files.length, changeCount, unavailableCount };
+}
+
+function readingAnalysis(analysis: WalkthroughReadingInput['analysis'], changeCount: number): WalkthroughReading['analysis'] {
+    return analysis ? { analysed: analysis.analysedChangeRefs.length, total: changeCount,
+        ...(analysis.parts ? { parts: analysis.parts } : {}) } : null;
+}
+
+export function buildWalkthroughReadingSummary(input: WalkthroughReadingInput, source: WalkthroughInventorySummary): WalkthroughReadingSummary {
+    const walkthrough = input.walkthrough?.value;
+    return {
+        source,
+        phase: resolvePhase(input.walkthrough),
+        title: walkthrough?.title ?? null,
+        analysis: readingAnalysis(input.analysis, source.changeCount),
+        stopCount: walkthrough?.stops.length ?? 0,
+        reviewedCount: projectReviewedStops(input)?.getReviewedCount() ?? 0,
     };
 }
 
@@ -543,8 +582,7 @@ export function buildWalkthroughReading(input: WalkthroughReadingInput, evidence
             unavailableCount,
             inventoryState: comparison.inventory.state,
         },
-        analysis: input.analysis ? { analysed: input.analysis.analysedChangeRefs.length, total: changeCount,
-            ...(input.analysis.parts ? { parts: input.analysis.parts } : {}) } : null,
+        analysis: readingAnalysis(input.analysis, changeCount),
         stops,
         reviewedCount: progress.reviewedCount,
         others,

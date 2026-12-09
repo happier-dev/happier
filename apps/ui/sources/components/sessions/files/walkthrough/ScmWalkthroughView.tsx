@@ -105,7 +105,7 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
         writeUnavailableReason: bound.machineReachable ? null : t('walkthrough.notice.offlineA11y') });
     const layoutPresented = useLayoutPresentationActive();
     const presented = layoutPresented && props.active !== false;
-    const evidence = useCapturedComparisonEvidence(capturedComparison, { host: bound.host, serverId: props.serverId, presented });
+    const evidence = useCapturedComparisonEvidence(presented ? capturedComparison : null, { host: bound.host, serverId: props.serverId, presented });
     const reading = useWalkthroughReading(evidence.comparison
         ? {
             comparison: evidence.comparison,
