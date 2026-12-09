@@ -669,7 +669,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
               ? caller.serverIdentityId : deps.resolveServerProfileScopeId?.(identifier))) return false;
           // Reuse the admitted lifetime relation; its resolved Machine still needs start reach.
           if (admittedSession?.sessionId === target.address.sessionId && admittedSession.authority) {
-            const refusal = readAgentMachineReachRefusalV1(target.machineId, admittedSession.authority);
+            const callerMachineId = caller.machineDriveReachCallerMachineId ?? admittedSession.authority.machineDriveReachCallerMachineId;
+            const refusal = readAgentMachineReachRefusalV1(target.machineId, {
+              ...admittedSession.authority,
+              machineDriveReach: caller.machineDriveReach ?? admittedSession.authority.machineDriveReach,
+              ...(callerMachineId ? { machineDriveReachCallerMachineId: callerMachineId } : {}),
+            });
             if (refusal) refuse(refusal.code, refusal);
             return true;
           }

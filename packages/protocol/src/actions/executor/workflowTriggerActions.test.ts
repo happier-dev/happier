@@ -3587,7 +3587,7 @@ describe('workflow trigger Automation composition', () => {
           authority: 'account_automation', callerPermissionMode: 'default', surface: scenario === 'mcp' ? 'mcp' : 'agent',
           actionCaller: { ...ownCaller.agentStartContext.caller },
           sessionListAccess: scenario === 'led' || scenario === 'birth_led' || crossMachine ? 'led_subtree' : 'current_session',
-          ...(crossMachine ? { sessionAgentSpawnPolicyV1: { ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, machineReach: { kind: 'own_machine' as const } } } : {}),
+          ...(crossMachine ? { machineDriveReach: { kind: 'own_machine' as const } } : {}),
           // Captured readable/led facts cannot broaden the host's current-only start grant.
           agentStartContext: { ...ownCaller.agentStartContext, ledSubtreeSessionIds: [address.sessionId],
             ...(scenario === 'wrong_caller' ? { caller: { ...ownCaller.agentStartContext.caller, sessionId: 'another-caller' } } : {}) },
