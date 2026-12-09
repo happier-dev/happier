@@ -13,7 +13,6 @@ import { isAuthenticationError } from '@/api/client/httpStatusError';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import type { getPreferredHostName } from '@/daemon/machine/metadata';
 import { createCliBoundSessionMetadataReader } from '../actions/resolveCliActionCallerSession';
-import { prepareInstalledWorkflowActionAuthorization } from '@/api/installedWorkflowActionAuthorization';
 import type { requestInactiveSessionResume } from '@/session/services/requestInactiveSessionResume';
 import { type SessionResumeRequestV1 } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
@@ -324,6 +323,7 @@ export function createCliSessionActionTransport(
         || !params.externalActionMachineRequestPrivateKey || !caller || caller.caller.kind !== 'originless') {
         throw Object.assign(new Error('role_rpc_origin_unavailable'), { code: 'role_rpc_origin_unavailable' });
       }
+      const { prepareInstalledWorkflowActionAuthorization } = await import('@/api/installedWorkflowActionAuthorization');
       const authorization = await prepareInstalledWorkflowActionAuthorization({
         credentials: params.credentials, context, input,
         actionId: method,

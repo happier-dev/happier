@@ -133,7 +133,6 @@ import { resolveFilesystemTransferCustodyFailure } from './filesystemTransferCus
 import { ensureCliActionPolicySettings } from './ensureCliActionPolicySettings';
 import { reconcileExternalActionTarget, requiresManagedMachineDaemonIngress, resolveManagedControlControllerTarget, resolveExternalActionMachineTarget, resolveSelectedExternalActionMachineTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
 import { dispatchLocalManagedMachineSetup, dispatchLocalManagedMachineSetupPlan, dispatchOriginalAccountAction, keepsOriginalWorkspaceSyncApprovalOnRequester, prepareOriginalAccountPresetAcquire, readExactProviderRestartMachineId, readExternalActionRequesterInvocation, requiresOriginalAccountMachineActionProof, resolveExternalActionServerRequestHeaders, resolveOriginalAccountActionPlacement, withScopedExternalActionAuthorizationVerification, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
-import { prepareInstalledWorkflowActionAuthorizationResult } from '@/api/installedWorkflowActionAuthorization';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { observeManagedChildApprovalExecution } from '@/api/managedChildApproval';
 import { ManagedResourceTargetV1Schema, MachineSetupApplyInputV1Schema, MachineSetupPlanInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -2032,6 +2031,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           const target = { kind: 'machine' as const, machineId };
           const serverId = context.serverId ?? approvalServerId;
           const serverHttpBaseUrl = resolveActionServerApiUrl();
+          const { prepareInstalledWorkflowActionAuthorizationResult } = await import('@/api/installedWorkflowActionAuthorization');
           const admitted = await prepareInstalledWorkflowActionAuthorizationResult({ credentials, context,
             actionId, input, target, machineId, serverId, serverIdentityId, installationId, privateKey, serverHttpBaseUrl });
           if (!admitted) return actionFailure('admission_unavailable');

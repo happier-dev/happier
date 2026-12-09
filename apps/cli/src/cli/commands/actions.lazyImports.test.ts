@@ -57,6 +57,83 @@ describe('Action command loading', () => {
     expect(JSON.parse(census!)).toEqual({ intentReads: 1, heavyModuleLoads: 0 });
   }, 120_000);
 
+  it('keeps installed Workflow authorization out of successful Machine plugin invocations', async () => {
+    const repo = resolve(import.meta.dirname, '../../../../..');
+    const entry = resolve(import.meta.dirname, 'actions.ts');
+    const script = `
+      import { once } from 'node:events';
+      import { mkdtemp, rm } from 'node:fs/promises';
+      import { createServer } from 'node:http';
+      import { registerHooks } from 'node:module';
+      import { tmpdir } from 'node:os';
+      import { join } from 'node:path';
+      import { pathToFileURL } from 'node:url';
+      const pluginId = 'happier.analytics-views';
+      const id = pluginId + '/actions/list';
+      const home = await mkdtemp(join(tmpdir(), 'actions-plugin-load-'));
+      process.env.HAPPIER_HOME_DIR = home;
+
+      const requests = [];
+      let intentReads = 0;
+      const server = createServer(async (request, response) => {
+        response.setHeader('content-type', 'application/json');
+        if (request.url === '/v2/account/settings') {
+          return response.end(JSON.stringify({ version: 1, content: { t: 'plain', v: {} } }));
+        }
+        if (request.method === 'POST' && request.url === '/v1/plugins/availability/intents/read') {
+          intentReads++;
+          return response.end(JSON.stringify({ availabilityCursor: 1, hostingCapability: { enabled: false },
+            intent: null, release: null, uiArtifacts: [], packageAssets: [] }));
+        }
+        if (request.url === '/plugins/actions/execute' && request.headers['x-happier-daemon-token'] === 'test-control-token') {
+          const chunks = [];
+          for await (const chunk of request) chunks.push(chunk);
+          const action = JSON.parse(Buffer.concat(chunks).toString());
+          requests.push(action.actionId);
+          const payload = action.actionId === 'action.spec.get' && action.input.id === id
+            ? { actionSpec: { id, title: 'List Analytics Views', description: 'List views', executionPlacement: 'machine',
+                safety: 'safe', placements: [], slash: null, bindings: null, examples: null,
+                surfaces: { cli: true }, inputHints: null, inputSchema: { type: 'object', additionalProperties: false } } }
+            : action.actionId === 'action.invoke' && action.input.action.pluginId === pluginId
+              ? { items: [] } : null;
+          if (payload) return response.end(JSON.stringify({ matched: true, result: { ok: true, result: payload } }));
+        }
+        response.writeHead(404).end('{}');
+      });
+      await once(server.listen(0, '127.0.0.1'), 'listening');
+      process.env.HAPPIER_SERVER_URL = 'http://127.0.0.1:' + server.address().port;
+      let unrelatedLoads = 0;
+      const hooks = registerHooks({ load(url, context, next) {
+        if (url.endsWith('/installedWorkflowActionAuthorization.ts')) unrelatedLoads++;
+        return next(url, context);
+      } });
+      try {
+        const { writeDaemonState } = await import(pathToFileURL(${JSON.stringify(resolve(repo, 'apps/cli/src/persistence.ts'))}).href);
+        writeDaemonState({ pid: process.pid, httpPort: server.address().port,
+          startedAt: Date.now(), startedWithCliVersion: 'test-cli', controlToken: 'test-control-token' });
+        const { handleActionsCommand } = await import(pathToFileURL(${JSON.stringify(entry)}).href);
+        const token = 'e30.' + Buffer.from(JSON.stringify({ sub: 'plugin-census-fixture', tokenEpoch: 0 })).toString('base64url') + '.signature';
+        await handleActionsCommand(['invoke', id, '--input-json', '{}', '--json'], {
+          readCredentialsFn: async () => ({ token, encryption: null, credentialProvenance: 'stored_session' }),
+        });
+        process.exitCode = 0;
+        console.log(JSON.stringify({ requests, intentReads, unrelatedLoads }));
+      } finally {
+        hooks.deregister();
+        server.closeAllConnections();
+        await new Promise(resolve => server.close(resolve));
+        await rm(home, { recursive: true, force: true });
+      }
+    `;
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      '--conditions=happier-source', '--import', resolve(repo, 'packages/cli-common/registerSourceRuntime.mjs'),
+      '--input-type=module', '-e', script,
+    ], { cwd: repo, env: { ...process.env, TSX_TSCONFIG_PATH: resolve(repo, 'apps/cli/tsconfig.json') } });
+    const [envelope, census] = stdout.trim().split('\n');
+    expect(JSON.parse(envelope!), census).toMatchObject({ ok: true });
+    expect(JSON.parse(census!)).toEqual({ requests: ['action.spec.get', 'action.invoke'], intentReads: 1, unrelatedLoads: 0 });
+  }, 120_000);
+
   it('does not load the Protocol root or execution kernel for a cancelled inbox.get', async () => {
     const repo = resolve(import.meta.dirname, '../../../../..');
     const entry = resolve(import.meta.dirname, 'actions.ts');
