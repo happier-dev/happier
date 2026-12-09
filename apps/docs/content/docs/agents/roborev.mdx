@@ -24,7 +24,10 @@ independently selected accounts, add separate reviewers to the Review roster.
 Each receives its own prepared runner credentials and native data directory.
 
 Repository panel mode consumes the repository's native panel configuration and
-shares one login environment. It cannot use independently selected accounts.
+shares one login environment. To select a synthesis model, set `synthesis_model`
+under `[review.panels.<name>]` in `.roborev.toml`, then choose that panel in the
+Review. RoboRev resolves synthesis separately from panel member models. See
+[RoboRev panel configuration](https://www.roborev.io/docs/advanced/subagent-review-panels/#panels).
 Claude Provider routes require the native bearer's proxy-token transport;
 unsupported key or header transports fail visibly.
 
