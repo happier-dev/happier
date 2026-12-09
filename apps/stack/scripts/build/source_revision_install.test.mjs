@@ -84,6 +84,52 @@ test('a completed basis install reclaims obsolete installs while preserving read
   assert.deepEqual(await readdir(`${installed}.refs`), [], 'finite consumer pins are released');
 });
 
+test('source-bundle maintenance protects HEAD and named cuts over a newer unrelated revision base', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const { default: filesystem } = await import('node:fs');
+  const { syncBuiltinESMExports } = await import('node:module');
+  const readFileSync = filesystem.readFileSync;
+  t.mock.method(filesystem, 'readFileSync', (path, ...args) => /^\/proc\/\d+\/environ$/.test(String(path)) ? '' : readFileSync(path, ...args));
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const fixture = await createTempFixture(t, { prefix: 'revision-retention-head-' });
+  const repoDir = fixture.path('repo');
+  const stacksRoot = fixture.path('stacks');
+  const treesRoot = join(stacksRoot, 'source-revision-trees');
+  await mkdir(repoDir);
+  const git = (...args) => execFileSync('git', ['-C', repoDir, ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('-c', 'user.name=Retention Test', '-c', 'user.email=retention@example.invalid',
+    'commit', '-qm', 'HEAD', '--allow-empty');
+  const head = git('rev-parse', 'HEAD');
+  const cut = 'a'.repeat(40);
+  const unrelated = 'b'.repeat(40);
+  const cutState = join(stacksRoot, 'repo-fixture', 'qa-green');
+  await mkdir(cutState, { recursive: true });
+  await writeFile(join(cutState, 'checks.log'), `2026-12-07T18:00:00Z NAMED rev=${cut}\n`);
+  for (const [index, revision] of [head, cut, unrelated].entries()) {
+    const base = join(treesRoot, revision);
+    await mkdir(base, { recursive: true });
+    await writeFile(join(base, '.happier-revision-tree.json'), JSON.stringify({ builtAt: new Date(index * 1000).toISOString() }));
+  }
+  const abandonedHeadStaging = join(treesRoot, `${head}.tmp-c1664d30-9d6f-4f07-9fd8-5831bfa076fb`);
+  await mkdir(abandonedHeadStaging);
+  const { reclaimSourceBundles } = await import('./build_source_runtime.mjs');
+  const preview = await reclaimSourceBundles({ stacksRoot, repoDir });
+  assert.deepEqual(preview.revisions.bases, [abandonedHeadStaging, join(treesRoot, unrelated)]);
+  assert.equal(existsSync(join(treesRoot, unrelated)), true, 'preview does not delete');
+  await reclaimSourceBundles({ stacksRoot, repoDir, dryRun: false });
+  assert.equal(existsSync(join(treesRoot, unrelated)), false);
+  assert.equal(existsSync(abandonedHeadStaging), false);
+  assert.equal(existsSync(join(treesRoot, head)), true);
+  assert.equal(existsSync(join(treesRoot, cut)), true);
+  git('-c', 'user.name=Retention Test', '-c', 'user.email=retention@example.invalid',
+    'commit', '-qm', 'next HEAD', '--allow-empty');
+  await reclaimSourceBundles({ stacksRoot, repoDir, dryRun: false });
+  assert.equal(existsSync(join(treesRoot, head)), true, 'the compatible base still serves the successor to HEAD');
+});
+
 async function createWorkspace(t, { dependencyBin = false, uiPostinstall = false } = {}) {
   const fixture = await createTempFixture(t, { prefix: 'hstack-revision-install-links-' });
   const repoDir = fixture.path('checkout');

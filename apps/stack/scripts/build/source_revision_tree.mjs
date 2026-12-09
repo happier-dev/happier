@@ -89,24 +89,24 @@ async function readKnownBases(treesRoot) {
  */
 export async function resolveSourceTreeRevision({ repoDir, treesRoot, rev = 'HEAD', overlay = [], outputDir }) {
   const target = (await git(repoDir, ['rev-parse', '--verify', '--end-of-options', `${rev}^{commit}`])).trim();
-  let base = target;
-  let paths = [];
-  for (const candidate of await readKnownBases(treesRoot)) {
-    if (candidate.revision === target) { paths = []; base = target; break; }
-    const ancestor = await runGit('git', ['-C', repoDir, 'merge-base', '--is-ancestor', candidate.revision, target]).then(() => true, () => false);
-    if (!ancestor) continue;
-    const changed = (await git(repoDir, ['diff', '--name-only', '-z', '--no-renames', candidate.revision, target, '--'])).split('\0').filter(Boolean);
-    if (changed.some(shapesBase)) continue;
-    base = candidate.revision;
-    paths = changed;
-    break;
-  }
+  const { base, paths } = await selectCompatibleBase(repoDir, target, await readKnownBases(treesRoot));
   // The base is recorded as reusable only once a preparation builds it (recordSourceTreeBases).
   const identity = await resolveSourceRevisionIdentity({ repoDir, rev: base, overlay });
   const descriptorPath = await writeSourceRevisionDescriptor({ repoDir, identity, outputDir, fullTree: true,
     ...(base === target ? {} : { commit: { revision: target, paths } }) });
   return { revision: target, base, key: sourceRevisionKey({ revision: target, overlayDigest: identity.overlayDigest }),
     descriptorPath, commitPaths: paths.length };
+}
+
+async function selectCompatibleBase(repoDir, target, candidates) {
+  for (const { revision } of candidates) {
+    if (revision === target) return { base: target, paths: [] };
+    const ancestor = await runGit('git', ['-C', repoDir, 'merge-base', '--is-ancestor', revision, target]).then(() => true, () => false);
+    if (!ancestor) continue;
+    const paths = (await git(repoDir, ['diff', '--name-only', '-z', '--no-renames', revision, target, '--'])).split('\0').filter(Boolean);
+    if (!paths.some(shapesBase)) return { base: revision, paths };
+  }
+  return { base: target, paths: [] };
 }
 
 /** A preparation built (or reused) these bases: later revisions may describe themselves on them.
@@ -451,7 +451,7 @@ function revisionCloneStack(stacksRoot, treeDir) {
 }
 
 /**
- * Retain the newest base, named cuts and bases still referenced by Stack trees.
+ * Retain HEAD, named cuts and bases still referenced by Stack trees.
  * Runs on new-base creation and on Stack release; there is no timer.
  * @returns {Promise<string[]>} deleted base directories
  */
@@ -460,6 +460,19 @@ export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dry
   treesRoot = resolve(treesRoot);
   const stacksRoot = dirname(treesRoot);
   const namedCuts = retainedNamedCuts ?? await readRetainedNamedQaCuts({ repoDir, stacksRoot });
+  let head;
+  if (repoDir) {
+    const env = { ...process.env };
+    for (const key of ['GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete env[key];
+    head = await runGit('git', ['-C', repoDir, 'rev-parse', '--verify', 'HEAD^{commit}'], { env })
+      .then(({ stdout }) => stdout.trim()).catch(error => {
+        // Worker mirrors may have source files without a Git object store.
+        if (error.code === 128) return null;
+        throw error;
+      });
+  }
+  let headBase = head;
+  const retainedRevision = revision => revision === head || revision === headBase || namedCuts.has(revision);
   liveCommands ??= await readSourceRuntimeProcessCommands();
   if (liveCommands === null) return [];
   const pinned = dir => liveCommands.includes(dir + sep)
@@ -475,7 +488,7 @@ export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dry
       const marker = tree && await readJson(join(tree, TREE_MARKER));
       if (marker?.baseDir === baseDir) {
         const stack = stackCloneIsStopped && revisionCloneStack(stacksRoot, tree);
-        if (!stack || namedCuts.has(marker.revision) || clonePinned(tree)) return null;
+        if (!stack || retainedRevision(marker.revision) || clonePinned(tree)) return null;
         const canonical = await realpath(tree).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error));
         if (canonical !== join(await realpath(stacksRoot), relative(stacksRoot, tree))
           || clonePinned(canonical)
@@ -531,6 +544,13 @@ export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dry
     else unpublished.push({ dir: join(treesRoot, entry.name), baseDir: join(treesRoot, entry.name) });
   }
   bases.sort((a, b) => b.builtAt - a.builtAt);
+  if (head) {
+    const published = new Set(bases.map(({ baseDir }) => basename(baseDir)));
+    if (published.size && !published.has(head)) {
+      const candidates = (await readKnownBases(treesRoot)).filter(({ revision }) => published.has(revision));
+      ({ base: headBase } = await selectCompatibleBase(repoDir, head, candidates));
+    }
+  }
   const deleted = [];
   // A builder holds the base lock until its marker publishes the base. Without a
   // live holder, a markerless base or staging directory is a failed or killed build.
@@ -551,8 +571,10 @@ export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dry
     if (dryRun) await inspect();
     else await withBaseLock(baseDir, signal, inspect);
   }
-  for (const { baseDir } of bases.slice(1)) {
-    if (namedCuts.has(basename(baseDir)) || pinned(baseDir)
+  // Without a resolved checkout (for example on a legacy worker mirror),
+  // leave the newest-ready fallback in place.
+  for (const { baseDir } of head ? bases : bases.slice(1)) {
+    if (retainedRevision(basename(baseDir)) || pinned(baseDir)
       || isJsonOwnerFileLockActive(`${baseDir}.lock`, { staleAfterMs: Infinity })) continue;
     const inspect = async () => {
       const clones = await readRetirableClones(baseDir, { pruneStale: true });
