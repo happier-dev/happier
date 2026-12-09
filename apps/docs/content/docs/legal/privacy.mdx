@@ -91,7 +91,7 @@ The navigation and public walls on happier.dev request public counters and opted
 
 On happier.dev you can join the 0.3 Alpha by email, through Discord, or both:
 
-- **By email.** Happier stores your email address and sign-up status in Cloudflare D1. Amazon Simple Email Service (Amazon SES) sends list emails from its EU region in Stockholm, Sweden. You are on the list once you confirm, and you can unsubscribe from the link in any list email.
+- **By email.** The address you type is sent from our server to Kit, which manages the list and sends the confirmation email. You are on the list once you confirm, and you can unsubscribe from the link in any list email.
 - **With Discord.** Joining goes through Discord's own sign-in. Discord tells our server who you are, and we use your Discord user ID only to add you to the Happier Discord server with the 0.3 Alpha role. We do not keep it.
 - **One short-lived cookie.** The Discord flow sets one HttpOnly cookie that lasts 10 minutes and is used only to complete the sign-in. It is cleared when you come back from Discord.
 
@@ -232,7 +232,7 @@ Before you sign in, the app sends no analytics. Notification text from your comp
 | Service | What it processes |
 | --- | --- |
 | Happier Cloud hosting infrastructure | Encrypted content, operational metadata, Always-On inbound payloads/delegated secrets (when opted in), and `reports.happier.dev` bug reports |
-| Cloudflare | Website, docs, `stats.happier.dev`, analytics proxy requests, emails sent to us, opted-in listings on the supporters wall, and 0.3 Alpha list storage |
+| Cloudflare | Website, docs, `stats.happier.dev`, and analytics proxy requests, emails sent to us, and opted-in listings on the supporters wall |
 | PostHog (EU) | Anonymous app analytics, website analytics, and opt-in self-hosted server heartbeats |
 | Sentry (EU) | App crash reports |
 | Deepgram | Speech-to-text processing when you opt into Hosted Voice (Happier Voice) |
@@ -242,7 +242,7 @@ Before you sign in, the app sends no analytics. Notification text from your comp
 | Expo, Apple and Google | Push tokens; status-only or opted-in preview notifications sent from your computer; badge counts and short account notices sent by Happier Cloud |
 | RevenueCat | Happier account ID and store purchase history (Cloud / store-plan Homes only; never initialized on self-hosted Homes without store plans) |
 | Polar | Email, billing country, checkout IP (Team checkout), order and payment details for web and desktop purchases |
-| Amazon SES | Delivery of emails for the 0.3 Alpha list from Stockholm, Sweden |
+| Kit | Email addresses on the 0.3 Alpha list |
 | Discord | Your Discord user ID when you join the 0.3 Alpha with Discord, or Bot Gateway traffic when you opt into Always-On Discord channels |
 | Apple and Google | App Store and Google Play purchases |
 | Telegram, Slack | Always-On chat channels you connect |
@@ -253,7 +253,7 @@ Before you sign in, the app sends no analytics. Notification text from your comp
 
 The current list, with locations, is on the [subprocessors page](/legal/subprocessors).
 
-**Where data is processed.** Happier Cloud's servers and databases run in the European Union. PostHog and Sentry process data in their EU regions (Frankfurt, Germany). Cloud machines, Backup Vault storage and chat channels run where their provider operates, which the app shows when you choose them. Cloudflare, Deepgram, Cartesia, GitHub, Expo, RevenueCat, Polar, Discord, Apple and Google may process data in the United States and other countries. Where data leaves Switzerland or the EU, those providers protect it under the EU-U.S. and Swiss-U.S. Data Privacy Framework or the European Commission's standard contractual clauses.
+**Where data is processed.** Happier Cloud's servers and databases run in the European Union. PostHog and Sentry process data in their EU regions (Frankfurt, Germany). Cloud machines, Backup Vault storage and chat channels run where their provider operates, which the app shows when you choose them. Cloudflare, Deepgram, Cartesia, GitHub, Expo, RevenueCat, Polar, Kit, Discord, Apple and Google may process data in the United States and other countries. Where data leaves Switzerland or the EU, those providers protect it under the EU-U.S. and Swiss-U.S. Data Privacy Framework or the European Commission's standard contractual clauses.
 
 Your device or computer sends what a request needs to the agent, model or voice provider you choose; that provider's privacy policy applies. See [AI providers and your agents](#ai-providers-and-your-agents). If you share a session or publish a public link, the people you share it with can see that content. If the law requires us to disclose data, we can only provide what we hold, and your encrypted content stays encrypted.
 
