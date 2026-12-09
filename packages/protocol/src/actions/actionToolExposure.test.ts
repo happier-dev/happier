@@ -478,11 +478,11 @@ describe('actionToolExposure', () => {
     const humanSecretApiExcludedActionIds = new Set(HUMAN_SECRET_API_EXCLUSION_ACTION_IDS);
     const pluginProvenanceOnlyActionIds = new Set(PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_ACTION_IDS);
     const pluginSurfaceExcludedActionIds = new Set(PLUGIN_SURFACE_EXCLUSION_ACTION_IDS);
-    // Saved-secret administration, token inventory and installation withhold PAT access at their spec owners;
+    // Saved-secret administration and token inventory withhold PAT access at their spec owners;
     // the dedicated registry contract also checks these remain absent from PublicActionId.
     const specApiExcludedActionIds = new Set([
       'computer.secret.fill', 'plugins.settings.secret.bind', 'plugins.settings.secret.unbind', 'plugins.settings.secret.delete',
-      'account.apiTokens.list', 'plugins.install',
+      'account.apiTokens.list',
     ]);
 
     expect(INTERNAL_ACTION_IDS).not.toContain('plugin.webhook.delivery.movePending');

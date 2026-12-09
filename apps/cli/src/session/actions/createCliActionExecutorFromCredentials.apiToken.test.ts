@@ -776,7 +776,7 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
     });
   });
 
-  it('keeps stored-session plugin installation on signed Machine ingress and refuses its excluded PAT Action transport', async () => {
+  it('keeps stored-session plugin installation on signed Machine ingress and preserves the HTTP approval refusal for a PAT', async () => {
     await withPublishedAccountDaemon(async ({ credentials, serverId, serverApiUrl, daemonTarget }) => {
       const serverIdentityId = 'srv_home';
       const installed = vi.fn(async () => ({ ok: true as const, result: { installed: true } }));
@@ -813,8 +813,8 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
       'plugins.install',
       { source: '/workspace/plugin' },
       { surface: 'cli', authority: 'present_user' },
-    )).resolves.toEqual({ ok: false, errorCode: 'unsupported', error: 'unsupported' });
-    expect(patRequests).toEqual([]);
+    )).resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    expect(patRequests.map(url => url.pathname)).toEqual(['/v1/actions/plugins.install']);
   });
 
   it('uses the fixed-Home daemon for Machine inventory until its publication is withdrawn', async () => {

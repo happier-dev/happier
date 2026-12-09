@@ -1015,7 +1015,7 @@ describe('Action Spec Registry', () => {
     expect(install.approval.result).toBe('optional');
     expect(resolveExpectedApprovalFlow(install.approval)).toBe('deferred');
     expect(install.approvalPolicy).toMatchObject({ uiConfirmation: 'policy' });
-    for (const surface of ['ui', 'cli', 'agent', 'mcp', 'plugin'] as const) {
+    for (const surface of ['ui', 'cli', 'agent', 'mcp', 'plugin', 'api'] as const) {
       const context = { surface, authority: surface === 'ui' || surface === 'cli' ? 'present_user' as const : 'account_automation' as const };
       expect(resolveActionApprovalRouting({ actionId: install.id, spec: install, context }).required).toBe(surface !== 'ui');
       if (surface === 'ui') {
@@ -1027,9 +1027,9 @@ describe('Action Spec Registry', () => {
       }).required).toBe(false);
     }
     expect(install.surfaces.rpc).toBe(false);
-    expect(install.surfaces.api).toBe(false);
+    expect(install.surfaces.api).toBe(true);
     expect(SignedRootActionIdSchema.safeParse(install.id).success).toBe(true);
-    expect(PublicActionIdSchema.safeParse(install.id).success).toBe(false);
+    expect(PublicActionIdSchema.safeParse(install.id).success).toBe(true);
     expect(install.surfaces.plugin).toBe(true);
     expect(install.requiredAuthority).toBe('account_automation');
 

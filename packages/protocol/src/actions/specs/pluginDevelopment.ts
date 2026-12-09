@@ -440,7 +440,6 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
     },
     surfaces: {
       ui: isInspectorUiAction,
-      ...(actionId === 'plugins.install' ? { api: false } : {}),
       voice: false,
       agent: true,
       mcp: true,
