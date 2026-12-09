@@ -306,8 +306,10 @@ const RUNNER_BROKER_ORIGIN = {
 export class ApiClient {
 
   static async create(credential: StoredCredentials) {
-    if (credential.refreshCredential && tokenExpiresSoon(credential.token)
-      && !credential.requesterSessionCredentialScope) {
+    const needsRefresh = credential.refreshCredential
+      ? tokenExpiresSoon(credential.token)
+      : credential.encryption?.type !== 'legacy' && Boolean(readAccountSignInIdFromToken(credential.token));
+    if (needsRefresh && !credential.requesterSessionCredentialScope) {
       const current = await readStoredCredentials().catch(() => null);
       if (sameStoredCredentials(credential, current)) {
         const renewed = await renewStoredCredentialsForActiveHome().catch(() => null);

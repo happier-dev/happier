@@ -62,6 +62,29 @@ describe('stored CLI refresh credential', () => {
     }
   }, 180_000);
 
+  it('bootstraps a token-only one-shot API client before the bearer expires', async () => {
+    const { readStoredCredentials, writeCredentialsTokenOnly } = await import('@/persistence');
+    const { ApiClient } = await import('@/api/api');
+    const old = token(Math.floor(Date.now() / 1000) + 3600);
+    const next = token(Math.floor(Date.now() / 1000) + 86400);
+    await writeCredentialsTokenOnly({ token: old });
+    const request = vi.fn(async (_url: string, init: RequestInit) => {
+      expect(new Headers(init.headers).get('Authorization')).toBe(`Bearer ${old}`);
+      return Response.json({ token: next, refreshCredential: 'hpr1.signin.first' });
+    });
+    vi.stubGlobal('fetch', request);
+    try {
+      const current = await readStoredCredentials();
+      const api = await ApiClient.create(current!);
+      const refreshed = await readStoredCredentials();
+      expect(refreshed).toMatchObject({ token: next, refreshCredential: 'hpr1.signin.first' });
+      expect(request).toHaveBeenCalledOnce();
+      expect(await api.forCredentials(refreshed!)).toBe(api);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }, 180_000);
+
   it('does not replace a newer credential committed while a refresh request is in flight', async () => {
     const { readStoredCredentials, writeCredentialsTokenOnly } = await import('@/persistence');
     const { renewStoredCredentialsForActiveHome } = await import('./refreshStoredCredentials');
