@@ -3,6 +3,8 @@ import {
     ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS,
     AccountEncryptionMigrateAutomationsDirectiveSchema,
     AutomationOccurrenceEvidenceEqualityTagV1Schema,
+    AutomationPluginEventOccurrenceEvidenceV1Schema,
+    type AutomationPluginEventOccurrenceEvidenceV1,
     AutomationRunPluginEventTriggerEvidenceV1Schema,
     AutomationTriggerIdSchema,
     deriveAutomationOccurrenceKeyV1,
@@ -174,7 +176,7 @@ function buildStrictPlainExecutionInput(params: Readonly<{
     templateVersion: number;
     prompt: string;
     evidence:
-        | ReturnType<typeof buildPlainEventEvidence>
+        | AutomationPluginEventOccurrenceEvidenceV1
         | ReturnType<typeof buildPlainConversationEvidence>
         | null;
     assignmentMachineIds?: readonly string[];
@@ -2892,6 +2894,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
             },
         });
         const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const runId = randomUUID();
         const webhookPayload = {
             kind: "verified_webhook_delivery_v1" as const,
             deliveryId: "wh_del_1",
@@ -2907,9 +2910,9 @@ describe("Automation account-encryption Run migration (integration)", () => {
             payloadKind: "json",
             receivedAtMs: 1_724_000_005_000,
         };
-        const webhookEvidence = {
-            v: 1 as const,
-            kind: "pluginEvent" as const,
+        const webhookEvidence = AutomationPluginEventOccurrenceEvidenceV1Schema.parse({
+            v: 1,
+            kind: "pluginEvent",
             eventRef: {
                 pluginId: "com.example.github",
                 localId: "repository-event",
@@ -2918,16 +2921,16 @@ describe("Automation account-encryption Run migration (integration)", () => {
             occurrenceId: "webhook-delivery-1",
             occurredAt: 1_724_000_005_000,
             payload: webhookPayload,
-        };
+        });
         const occurrenceKey = deriveAutomationOccurrenceKeyV1({
             triggerId,
             evidence: webhookEvidence,
         });
         const plainWebhookEnvelope = JSON.stringify({ t: "plain", v: webhookEvidence });
         const e2eeExecutionInput = buildStrictEncryptedExecutionInput({
+            runId,
             templateVersion: 1,
-            payloadCiphertext: "e2ee-webhook-exec-ciphertext",
-            assignmentMachineIds: ["machine-account-encryption-migration"],
+            retainsOccurrenceEvidence: true,
         });
         const plainExecutionInput = buildStrictPlainExecutionInput({
             templateVersion: 1,
@@ -2948,6 +2951,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
         });
         const run = await db.automationRun.create({
             data: {
+                id: runId,
                 automationId: automation.id,
                 accountId: account.id,
                 state: "succeeded",
@@ -2981,7 +2985,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
         const e2eeWitness = inspectedE2ee.page.items.find(
             (item) => item.kind === "run" && item.runId === run.id,
         );
-        if (!e2eeWitness || e2eeWitness.kind !== "run") throw new Error("expected run witness");
+        if (!e2eeWitness || e2eeWitness.kind !== "run" || !("cause" in e2eeWitness)) throw new Error("expected run witness");
 
         const toPlainStageItem = {
             kind: "run" as const,
@@ -3038,7 +3042,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
         const plainWitness = inspectedPlain.page.items.find(
             (item) => item.kind === "run" && item.runId === run.id,
         );
-        if (!plainWitness || plainWitness.kind !== "run") throw new Error("expected plain run witness");
+        if (!plainWitness || plainWitness.kind !== "run" || !("cause" in plainWitness)) throw new Error("expected plain run witness");
 
         const toE2eeStageItem = {
             kind: "run" as const,
