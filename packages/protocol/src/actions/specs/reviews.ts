@@ -18,12 +18,14 @@ import { resolveExecutionRunMachineRuntimeDemand } from '../executor/sessionScop
 import { ReviewPrepareRoundInputV1Schema, ReviewPreparedRoundV1Schema, ReviewSettleRoundInputV1Schema,
   ReviewNewRoundInputV1Schema, ReviewNewRoundResultV1Schema } from '../../reviews/reviewRoundActionsV1.js';
 import { ReviewRoundBindingV1Schema } from '../../reviews/reviewArtifactV1.js';
+import { MachineTargetV1Schema } from '../../machines/machineAccessV1.js';
 import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '../actionIds.js';
 
 const ReviewImportInputSchema = lazyZodSchema(() => z.strictObject({
   engineId: ReviewEngineIdSchema,
   document: z.string().check(z.minLength(1)),
   cwd: ReviewStartInputFieldsSchema.shape.cwd,
+  machine: z.optional(MachineTargetV1Schema),
 }));
 
 /** Change and base selection only apply when a Review reads changes, not the whole repository. */
@@ -296,6 +298,10 @@ function createReviewActionSpecs(): readonly [
     approvalScope: { subjectKinds: ['machine'], machineRuntimeDemand: true },
     originalExecution: { daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
     requesterAccountContentDemandForInput: () => true,
+    machineRuntimeDemandForInput: input => {
+      const machine = MachineTargetV1Schema.safeParse(readRecord(input).machine);
+      return machine.success ? { target: { kind: 'machine', machineId: machine.data.machineId }, serverId: machine.data.serverId } : null;
+    },
     projectObservationInput: redactObservationInputPaths('document'),
     title: 'Import saved review', description: 'Add a saved native review result to Review history.',
     safety: 'safe', sideEffectClass: 'external', placements: [],
@@ -303,6 +309,7 @@ function createReviewActionSpecs(): readonly [
     bindings: { mcpToolName: 'review_import' },
     cli: { acceptsServerId: true, commands: [{ path: ['review', 'import'], visibility: 'canonical' }] },
     inputHints: { fields: [
+      { path: 'machine', title: 'Machine', widget: 'select', inputType: { hostType: 'machine' } },
       { path: 'engineId', title: 'Reviewer', widget: 'text', required: true },
       { path: 'document', title: 'Saved review document', widget: 'secret', required: true },
       { path: 'cwd', title: 'Project directory', widget: 'text' },

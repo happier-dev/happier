@@ -55,10 +55,22 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { observeRequesterMachineNotices } = await import('@/sync/ops/account/requesterMachineNotice');
-const { executeOriginalAccountActionTransport, executeOriginalAccountMachineAction, readOriginalAccountActionMachine } = await import('./externalActionAccountTransport');
+const { executeOriginalAccountActionTransport, executeOriginalAccountMachineAction, projectPortableActionHomeInput,
+    readOriginalAccountActionMachine } = await import('./externalActionAccountTransport');
 const { machinePluginUiResourceRead, machinePluginStructuredMessageActionExecute } = await import('@/sync/ops/machineContributionRegistryProjection');
 let account: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | null = null;
 let serverId: string;
+
+it('projects a selected Machine to the receiving Home identity before sealing the Action', () => {
+    const account = { serverId: 'local-home-profile', serverIdentityId: 'srv_home' };
+    const draft = { machine: { machineId: 'chosen', serverId: account.serverId }, cwd: '/project' };
+    expect(projectPortableActionHomeInput(draft, account)).toEqual({
+        ...draft, machine: { ...draft.machine, serverId: account.serverIdentityId },
+    });
+    expect(draft.machine.serverId).toBe(account.serverId);
+    const foreign = { ...draft, machine: { ...draft.machine, serverId: 'srv_other' } };
+    expect(projectPortableActionHomeInput(foreign, account)).toBe(foreign);
+});
 const path = '/v1/actions/plugins.uninstall';
 const binding: ExternalActionEncryptionBindingV2 = {
     serverIdentityId: 'srv_plugin_transport', accountId: 'owner',

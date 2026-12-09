@@ -3,8 +3,53 @@ import { expect, it, vi } from 'vitest';
 import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.testkit.js';
 import { REVIEW_IMPORT_ACTION_ID_V1 } from './actionIds.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
+import { getActionSpec } from './actionSpecs.js';
 import { ReviewRoundBindingV1Schema } from '../reviews/reviewArtifactV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
+
+const selectedMachine = { serverId: 'review-home', machineId: 'selected-machine' };
+const standaloneImport = { engineId: 'deepsec', document: '{"findings":[]}', machine: selectedMachine };
+const standaloneContext = { surface: 'ui', authority: 'present_user', runtimeAccountId: 'requester', serverId: 'review-home' } as const;
+
+it('imports into requester-owned Review history using the Machine selected outside a Session', async () => {
+  const records = createInMemoryReviewRecordPortV1();
+  const executor = createActionExecutor({
+    reviewRecords: () => records,
+    executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: selectedMachine.machineId }),
+    reviewEnginesList: async input => {
+      expect(input).toMatchObject({ machineId: selectedMachine.machineId, sessionId: null });
+      return { items: [{ value: 'deepsec', label: 'DeepSec', enabled: true,
+        capabilities: { structuredNarration: false, savedReviewImport: true } }] };
+    },
+    executionRunStart: async (sessionId, input, options) => {
+      expect(sessionId).toBeNull();
+      expect(options?.targetMachineId).toBe(selectedMachine.machineId);
+      expect(options?.serverId).toBe(selectedMachine.serverId);
+      const round = ReviewRoundBindingV1Schema.parse(readRecord(input.intentInput).reviewRound);
+      expect(await records.read(round.reviewId)).toMatchObject({ requestedBy: { actorKind: 'person', accountId: 'requester' } });
+      return { runId: 'saved-review-run', callId: 'saved-review-call', sidechainId: 'saved-review-call' };
+    },
+  });
+  const spec = getActionSpec(REVIEW_IMPORT_ACTION_ID_V1);
+  expect(spec.machineRuntimeDemandForInput?.(standaloneImport, standaloneContext)).toEqual({
+    target: { kind: 'machine', machineId: selectedMachine.machineId }, serverId: selectedMachine.serverId,
+  });
+  expect(await executor.execute(REVIEW_IMPORT_ACTION_ID_V1, standaloneImport, standaloneContext)).toMatchObject({
+    ok: true, result: { results: [{ ok: true, result: { runId: 'saved-review-run' } }] },
+  });
+});
+
+it.each([
+  [{ ...standaloneContext, externalActionTarget: { kind: 'machine', machineId: 'mounted-machine' } } as const, 'target_mismatch'],
+  [{ ...standaloneContext, serverId: 'different-home' }, 'server_target_mismatch'],
+] as const)('refuses a Review import outside the admitted Machine or Home', async (context, errorCode) => {
+  const inventory = vi.fn<NonNullable<ActionExecutorDeps['reviewEnginesList']>>(async () => ({ items: [] }));
+  const executor = createActionExecutor({ reviewEnginesList: inventory });
+  expect(await executor.execute(REVIEW_IMPORT_ACTION_ID_V1, standaloneImport, context)).toMatchObject({
+    ok: false, errorCode,
+  });
+  expect(inventory).not.toHaveBeenCalled();
+});
 
 it('refuses a saved Review import before starting a Run if the selected reviewer does not support imports', async () => {
   const records = createInMemoryReviewRecordPortV1();

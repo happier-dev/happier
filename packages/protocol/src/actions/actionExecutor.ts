@@ -107,6 +107,7 @@ import { prepareApprovalReplayAuthorization, resolveRetainedLogsReplayContext } 
 import { observeApprovalReplayOutcome, settleApprovalDecisionFailure } from './executor/approvalDecisionFailure.js';
 import { createConfidentialApprovalContinuation } from './executor/confidentialContinuation.js';
 import { SECRET_REQUEST_ACTION_ID_V1 } from './actionIds.js';
+import { REVIEW_IMPORT_ACTION_ID_V1 } from './actionIds.js';
 import { SecretRequestInputV1Schema } from './specs/secretRequests.js';
 export { projectApprovalExecutionOriginCaller, buildApprovalExecutionOriginV1 } from './executor/approvalOrigins.js';
 import { materializeSessionCreationActionInput, buildSessionSpawnNewArgs, sameSessionCreationDirectoryApproval } from './executor/sessionSpawn.js';
@@ -4123,6 +4124,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ? admittedInput as z.infer<(typeof WidgetInstanceActionInputSchemasV1)['widgets.item.network.set']> : null;
     const widgetNetworkInstance = widgetNetworkChange && widgetSourceRead?.instances
       .find(entry => entry.instance.id === widgetNetworkChange.ref.instanceId)?.instance;
+    // A selected Home must be in scope before its Review decoder inventory is read.
+    const importScopeAdmission = !existingAdmission && actionId === REVIEW_IMPORT_ACTION_ID_V1 && readRecord(admittedInput).machine
+      ? await readActionApprovalScopeAdmissionV1({ actionId, spec, input: admittedInput, context: ctx, deps,
+        phase: options?.approvalReplay ? 'replay' : 'prepare', isSameHome: (left, right) => isSameHome(left, right, ctx) })
+      : undefined;
+    if (importScopeAdmission && 'ok' in importScopeAdmission) return importScopeAdmission;
     const reviewEnginePreparation = existingAdmission?.reviewEngineAdmission
       ? { ok: true as const, admission: existingAdmission.reviewEngineAdmission }
       : await prepareReviewEngineAdmissionV1(actionId, admittedInput, deps, ctx);
@@ -4238,7 +4245,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       globalEnvironmentScope: existingAdmission.globalEnvironmentScope,
       approvalSettings: existingAdmission.approvalSettings,
       automationSubjects: existingAdmission.automationSubjects }
-      : await readActionApprovalScopeAdmissionV1({ actionId, spec, input: admittedInput,
+      : importScopeAdmission ?? await readActionApprovalScopeAdmissionV1({ actionId, spec, input: admittedInput,
         context: ctx, deps, phase: options?.approvalReplay ? 'replay' : 'prepare',
         dispatchImmediately: options?.dispatchImmediately === true && !hostInternal,
         isSameHome: (left, right) => isSameHome(left, right, ctx) });

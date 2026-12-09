@@ -308,11 +308,12 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const sessionId = detached ? null : resolveSessionIdFromInput(parsed.data, ctx);
         if (!detached && !sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
         const machineTarget = detached && ctx.externalActionTarget?.kind === 'machine' ? ctx.externalActionTarget : undefined;
-        const serverId = resolveServerIdForExecutionRunScope(deps, ctx, sessionId);
+        const importTarget = inv.reviewEngineAdmission?.importTarget;
+        const serverId = importTarget?.serverId ?? resolveServerIdForExecutionRunScope(deps, ctx, sessionId);
         const baseOptions = buildExecutionRunCallOptions(
           ctx.authority,
           serverId, ctx.signal, detached ? ctx.defaultSessionId : undefined,
-          detached ? machineTarget?.machineId ?? ctx.executionRunTargetMachineId : undefined,
+          detached ? importTarget?.machineId ?? machineTarget?.machineId ?? ctx.executionRunTargetMachineId : undefined,
           detached ? ctx.executionRunPermissionRequestStore : undefined,
           detached ? ctx.executionRunWorkflowObservationSink : undefined,
           ctx,

@@ -1,6 +1,6 @@
 import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
 import type { AdmittedActionInputById } from '../../actionSpecs.js';
-import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
+import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps, ActionPreparedMachineTargetV1 } from '../types.js';
 import { resolveSessionIdFromInput } from '../sessionScope.js';
 import { normalizeExecutionBackendOptionValue } from '../executionRuns.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
@@ -13,6 +13,7 @@ import { reviewStartExecutionRunCompletion } from '../../specs/executionRunCompl
 
 /** One native launch's selected inventory, retained privately through approval and dispatch. */
 export type ReviewEngineAdmissionV1 = Readonly<{ inventory: unknown; costConsentRequired: boolean;
+  importTarget?: ActionPreparedMachineTargetV1;
   selectedItems: ReadonlyMap<string, ReturnType<typeof readReviewNarratorOptions>[number] | undefined> }>;
 
 /** Selection is shared by paid admission, availability, narration and execution. */
@@ -65,11 +66,18 @@ export async function prepareReviewEngineAdmissionV1(actionId: ActionId, input: 
   const machineId = context.externalActionTarget?.kind === 'machine'
     ? context.externalActionTarget.machineId : context.executionRunTargetMachineId;
   if (actionId === REVIEW_IMPORT_ACTION_ID_V1) {
-    const { engineId } = input as AdmittedActionInputById[typeof REVIEW_IMPORT_ACTION_ID_V1];
+    const { engineId, machine } = input as AdmittedActionInputById[typeof REVIEW_IMPORT_ACTION_ID_V1];
+    if (machine && (machineId && machine.machineId !== machineId
+      || context.admittedMachineTarget && machine.machineId !== context.admittedMachineTarget.machineId)) {
+      return { ok: false, result: { ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' } };
+    }
+    const targetMachineId = context.admittedMachineTarget?.machineId ?? machine?.machineId ?? machineId;
+    const targetServerId = context.admittedMachineTarget?.serverId ?? context.serverId ?? machine?.serverId;
+    const importTarget = targetMachineId ? { machineId: targetMachineId, ...(targetServerId ? { serverId: targetServerId } : {}) } : undefined;
     const inventory = await deps.reviewEnginesList?.({
-      sessionId: null, includeDisabled: true, machineId: machineId ?? undefined,
+      sessionId: null, includeDisabled: true, machineId: importTarget?.machineId,
       engineIds: [engineId], includeNarrationCapabilities: false, requireNativeStartReadiness: false,
-    }, context);
+    }, targetServerId && targetServerId !== context.serverId ? { ...context, serverId: targetServerId } : context);
     const item = selectReviewEngineItemV1(engineId, undefined, readReviewNarratorOptions(inventory), []);
     if (item?.capabilities.savedReviewImport !== true || item.disabled === true) {
       const errorCode = item?.disabled === true
@@ -78,6 +86,7 @@ export async function prepareReviewEngineAdmissionV1(actionId: ActionId, input: 
       return { ok: false, result: { ok: false, errorCode, error: errorCode } };
     }
     return { ok: true, admission: { inventory, costConsentRequired: false,
+      ...(importTarget ? { importTarget } : {}),
       selectedItems: new Map([[reviewReviewerIdForSelectionV1(0), item]]) } };
   }
   if (!deps.reviewEnginesList) return undefined;

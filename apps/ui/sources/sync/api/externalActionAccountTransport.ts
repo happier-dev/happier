@@ -50,7 +50,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { MachinePublishedRowV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
-import type { MachineAccessRefusalCodeV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineTargetV1Schema, type MachineAccessRefusalCodeV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { prepareUiManagedWorkflowPlacement } from '@/sync/api/machines/managedPresetAcquireOrigin';
 import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
 import { resolveFreshMachineAdministrationExecutionTarget } from '@/sync/domains/machines/administration/useTargetSelection';
@@ -892,11 +892,16 @@ export function projectPortableActionHomeInput(
     input: unknown,
     account: Readonly<{ serverId: string; serverIdentityId?: string }>,
 ): unknown {
-    if (!account.serverIdentityId || !input || typeof input !== 'object' || Array.isArray(input)) return input;
+    const { serverId, serverIdentityId } = account;
+    if (!serverIdentityId || !input || typeof input !== 'object' || Array.isArray(input)) return input;
     const record = input as Readonly<Record<string, unknown>>;
-    if (typeof record.serverId !== 'string' || record.serverId === account.serverIdentityId
-        || !areServerProfileIdentifiersEquivalent(record.serverId, account.serverId)) return input;
-    return { ...record, serverId: account.serverIdentityId };
+    const needsPortableHome = (value: unknown) => typeof value === 'string' && value !== serverIdentityId
+        && areServerProfileIdentifiersEquivalent(value, serverId);
+    const rootHome = needsPortableHome(record.serverId);
+    const machineTarget = record.machine === undefined ? undefined : MachineTargetV1Schema.safeParse(record.machine);
+    const machine = machineTarget?.success && needsPortableHome(machineTarget.data.serverId)
+        ? { ...machineTarget.data, serverId: serverIdentityId } : undefined;
+    return rootHome || machine ? { ...record, ...(rootHome ? { serverId: serverIdentityId } : {}), ...(machine ? { machine } : {}) } : input;
 }
 
 export function executeOriginalAccountMachineAction(params: OriginalAccountMachineActionParams & Readonly<{ foreignTargetOnly: true }>): Promise<ActionExecuteResult | null>;
