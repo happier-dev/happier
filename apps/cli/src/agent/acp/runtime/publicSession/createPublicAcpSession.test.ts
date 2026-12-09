@@ -29,6 +29,7 @@ import type { AgentAcpTerminalEvidence, AgentExecutionRunRuntimeContextV1 } from
 import { createGeminiAgentRuntime } from '../../../../../../../packages/plugins/gemini/src/agent/runtime/factory';
 import { createCustomAcpAgentRuntime } from '../../../../../../../packages/plugins/custom-acp/src/agent/runtime/factory';
 import { createKiloAgentRuntime } from '../../../../../../../packages/plugins/kilo/src/agent/runtime/factory';
+import { PLUGIN_MANIFEST as KILO_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/kilo/src/manifest';
 import { createKimiAgentRuntime } from '../../../../../../../packages/plugins/kimi/src/agent/runtime/factory';
 import { PLUGIN_MANIFEST as KIMI_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/kimi/src/manifest';
 import { projectCodeBuddyTerminalEvidence } from '../../../../../../../packages/plugins/codebuddy/src/agent/acp/failures';
@@ -3649,6 +3650,72 @@ describe('createPublicAcpSession', () => {
         await operations.sendTurnPrompt('first Gemini input', { localId: 'gemini-input', turnId: 'gemini-turn' });
         await operations.waitForTurnCompletion();
         expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'gemini-turn' }));
+      } finally {
+        unsubscribe();
+        await operations.resetOrDisposeRuntime();
+      }
+    });
+  });
+
+  it.each([
+    { policy: 'canonical', override: undefined },
+    { policy: 'authored override', override: '{"*":"allow"}' },
+  ])('checks Kilo first-turn read-only policy against the $policy launch', async ({ override }) => {
+    await withTempDir('happier-kilo-first-turn-', async dir => {
+      const fixture = createFixture(dir, 'completed');
+      const { launch } = await fixture.resolve();
+      const pluginId = KILO_PLUGIN_MANIFEST.id;
+      const agent = PluginAgentContributionV2Schema.parse(KILO_PLUGIN_MANIFEST.contributes.agents?.find(agent => agent.id === 'kilo'));
+      const lease = { ...createLease(agent.id), pluginId };
+      const runtime = await createKiloAgentRuntime({
+        plugin: { id: pluginId, version: KILO_PLUGIN_MANIFEST.version }, agent: { id: agent.id }, signal: lease.retirementSignal,
+      });
+      const services = createUnavailablePluginServices();
+      const base = createExternalContributionFixtures(agent.id);
+      const bundledSource = { pluginId, provenance: 'first_party', source: { kind: 'bundled' } } as const;
+      const plan = await createNativeAgentRuntimeSessionPlanFixture({
+        backend: { ...base.backend, ...bundledSource },
+        agent: { ...base.agent, ...bundledSource, richDefinition: {
+          provenance: 'first_party', definition: { ...base.agent.richDefinition.definition, capabilities: agent.capabilities },
+        } },
+        runtime, lease,
+        createSessionHostServiceOwners: createSessionHostServiceOwners,
+        createInvocationServices: async ({ signal }) => ({ ...services, exec: createStablePluginExecService({
+          signal, isOccurrenceCurrent: () => true, inheritedEnvironment: {},
+          resolvePath: async () => dir, prepareAgentNativeLaunch: async () => undefined,
+          systemTools: { resolve: async request => ({
+            grantId: 'kilo-acp-fixture', toolId: request.toolId, displayName: 'Kilo ACP process fixture',
+            source: 'system', executablePath: launch.executablePath,
+            launch: { ...launch, kind: 'binary' },
+          }) },
+        }) }),
+        sessionInput: buildPluginSessionBindingInput({
+          credentials: { token: 'test-token', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
+          directory: dir, backendTarget: { kind: 'backend', backendId: agent.id }, permissionMode: 'read-only',
+          environmentVariables: { HOME: dir, ...(override ? { KILO_PERMISSION: override } : {}) },
+        }),
+      });
+      const { operations } = await plan.config.createSessionRuntime({
+        directory: dir, metadata: {}, machineId: 'machine-1', session: createNativeSessionClientTestPort('kilo-first-turn'),
+        transcriptSession: {}, messageBuffer: {}, mcpServers: {}, permissionHandler: {},
+        getPermissionMode: () => 'read-only', setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
+      } as never);
+      const events: unknown[] = [];
+      const unsubscribe = operations.subscribeRuntimeEvents(event => events.push(event));
+      try {
+        const sameIntent = await operations.updateSessionRuntimeConfig({ permissionMode: 'read-only' });
+        if (override) {
+          expect(sameIntent).toMatchObject({
+            status: 'unsupported', diagnostic: { code: 'kilo_launch_permission_intent_unverified' },
+          });
+          return;
+        }
+        expect(sameIntent).toEqual({ status: 'applied', timing: 'current_window' });
+        await expect(operations.updateSessionRuntimeConfig({ permissionMode: 'yolo' }))
+          .resolves.toMatchObject({ status: 'unsupported', diagnostic: { code: 'acp_permission_intent_update_requires_provider_restart' } });
+        await operations.sendTurnPrompt('first Kilo input', { localId: 'kilo-input', turnId: 'kilo-turn' });
+        await operations.waitForTurnCompletion();
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'kilo-turn' }));
       } finally {
         unsubscribe();
         await operations.resetOrDisposeRuntime();

@@ -414,6 +414,8 @@ connections it can use; a gateway's brand alone does not establish compatibility
 Kilo maps the selected model to its native qualified Provider/model id and maps native facts
 back through the existing model projection hooks. Gemini and Copilot consume
 process-only environment overlays. Provider changes use restart semantics.
+Kilo acknowledges an exact launch-applied policy for attached input. Changing
+that start-time policy requires a native restart.
 Droid's ACP startup requires Factory authentication. Its Agent declaration
 omits standalone Provider support, so the shared compatibility owner
 reports `agent_external_providers_unsupported`.

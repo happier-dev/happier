@@ -40,11 +40,48 @@ async function createKiloAcpOptions(
   } };
 }
 
+function verifiesKiloLaunchPermission(
+  request: Pick<AgentSessionOpenRequest, 'configuration' | 'mcpToolPolicy'>,
+  prepared: Awaited<ReturnType<typeof createKiloAcpOptions>>,
+  requestedIntent: AgentSessionConfigurationSnapshot['permissionIntent']['value'],
+): boolean {
+  const environment = prepared.launchEnvironment;
+  const isPermissionKey = (key: string) => key.toUpperCase() === KILO_PERMISSION_ENV;
+  if (Object.keys(environment?.values ?? {}).some(isPermissionKey)
+    || (environment?.unset ?? []).some(isPermissionKey)
+    || request.configuration?.mode.value != null) return false;
+
+  const transport = prepared.options.transport;
+  const launchPolicy = transport.kind === 'stdio' ? transport.env?.[KILO_PERMISSION_ENV] : undefined;
+  const expectedPolicy = buildKiloAcpEnv({
+    permissionIntent: requestedIntent,
+    mcpToolPolicy: request.mcpToolPolicy,
+  })[KILO_PERMISSION_ENV];
+  return typeof launchPolicy === 'string' && launchPolicy === expectedPolicy
+    && normalizeAcpPermissionIntent(requestedIntent)
+      === normalizeAcpPermissionIntent(request.configuration?.permissionIntent.value ?? 'default');
+}
+
 export const createKiloAgentRuntime: AgentRuntimeFactory = () => ({
   sessions: {
     async open(request, context) {
       const prepared = await createKiloAcpOptions(request);
-      return context.protocols.acp.open({ ...request, launchEnvironment: prepared.launchEnvironment }, prepared.options);
+      const session = await context.protocols.acp.open({ ...request, launchEnvironment: prepared.launchEnvironment }, prepared.options);
+      const launchIntent = request.configuration?.permissionIntent;
+      const updateConfiguration = session.updateConfiguration?.bind(session);
+      if (!launchIntent || !updateConfiguration || verifiesKiloLaunchPermission(request, prepared, launchIntent.value)) return session;
+      return {
+        ...session,
+        async updateConfiguration(update, options) {
+          // A repeated intent can acknowledge only the policy this native process actually received.
+          if (update.permissionIntent.updatedAtMs > launchIntent.updatedAtMs
+            && update.permissionIntent.value === launchIntent.value) {
+            return { status: 'unsupported', diagnostic: { code: 'kilo_launch_permission_intent_unverified',
+              severity: 'error', message: 'Kilo cannot verify that its native process opened with this permission policy.' } };
+          }
+          return await updateConfiguration(update, options);
+        },
+      };
     },
     executionRunContextV1: {
       async openConversation(request, context) {
@@ -54,24 +91,12 @@ export const createKiloAgentRuntime: AgentRuntimeFactory = () => ({
         }
         const prepared = await createKiloAcpOptions(request);
         const runtimeOptions = prepared.options;
-        const launchPolicy = runtimeOptions.transport.kind === 'stdio'
-          ? runtimeOptions.transport.env?.[KILO_PERMISSION_ENV]
-          : undefined;
-        const launchIntent = normalizeAcpPermissionIntent(request.configuration?.permissionIntent.value ?? 'default');
-        const isPermissionKey = (key: string) => key.toUpperCase() === KILO_PERMISSION_ENV;
-        const nativePolicyOverride = Object.keys(request.launchEnvironment?.values ?? {}).some(isPermissionKey)
-          || (request.launchEnvironment?.unset ?? []).some(isPermissionKey);
         const conversation = await context.protocols.acp.openExecutionRunConversationV1({ ...request, launchEnvironment: prepared.launchEnvironment }, runtimeOptions);
         return {
           ...conversation,
           async send(input, sendOptions) {
             if (sendOptions?.permissionIntent !== undefined) {
-              const expectedPolicy = buildKiloAcpEnv({ permissionIntent: sendOptions.permissionIntent,
-                mcpToolPolicy: request.mcpToolPolicy })[KILO_PERMISSION_ENV];
-              // Both strings come from the same canonical projector; authored overrides are refused below.
-              const policyMatches = typeof launchPolicy === 'string' && launchPolicy === expectedPolicy;
-              if (sendOptions.permissionIntent !== launchIntent || nativePolicyOverride
-                || request.configuration?.mode.value != null || !policyMatches) {
+              if (!verifiesKiloLaunchPermission(request, prepared, sendOptions.permissionIntent)) {
                 return { status: 'unsupported', diagnostic: { code: 'execution_run_permission_intent_unsupported',
                   severity: 'error', message: 'Kilo cannot change or prove this input permission policy without reopening its native process.' } };
               }
