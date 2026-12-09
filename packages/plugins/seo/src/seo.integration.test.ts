@@ -21,7 +21,7 @@ import { validateWorkflowDefinition } from '../../../protocol/src/workflows/work
 import { plugin } from './manifest.js';
 import { activateAccount } from './accountRuntime.js';
 import { SEO_ACTION_IDS } from './seoActionIds.js';
-import { readAuditSnapshot } from './crawlRepository.js';
+import { crawlMemberPrefix, readAuditSnapshot, transferPrefix } from './crawlRepository.js';
 import { auditCrawl } from './audit.js';
 import { gscReportInput, gscSyncInput, reportSearch, syncSearch } from './gsc.js';
 import { diffCrawl, listPages, runCrawl } from './history.js';
@@ -278,6 +278,7 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
 async function hostFixture(baseUrl: string, options: { request?: HttpService['request']; sitemapPageLimit?: number;
     vendorRequest?: HttpService['request']; siteOptions?: Record<string, JsonValue>; cloudPlacement?: boolean;
     placementUnavailable?: boolean; cloudRows?: readonly JsonValue[]; cloudHistoryMoving?: boolean;
+    cloudHistoryReads?: Array<{ kind: GrowthRow['kind']; idPrefix?: string }>;
     growthPlacementService?: GrowthPlacementService; ambientMachineId?: string } = {}) {
     const { services, ...state } = storageAndHttpFixture(baseUrl, options.request, options.vendorRequest,
         options.cloudPlacement);
@@ -302,6 +303,7 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
             } }; } } : {}),
             async listGscRows() { return options.cloudRows; },
             async listSiteRows(_siteId: string, kind: GrowthRow['kind'], page: { take: number; afterId?: string; idPrefix?: string }) {
+                options.cloudHistoryReads?.push({ kind, ...(page.idPrefix === undefined ? {} : { idPrefix: page.idPrefix }) });
                 return (options.cloudRows as readonly GrowthRow[])
                     .filter(row => row.kind === kind && (page.afterId === undefined || row.id > page.afterId)
                         && (page.idPrefix === undefined || row.id.startsWith(page.idPrefix)))
@@ -1107,6 +1109,17 @@ describe('SEO backend with SQLite and HTTP', () => {
 
     it('reads a Cloud GSC report from Home with no selected Machine', async () => {
         const { baseUrl } = await siteFixture();
+        const cloudHistoryReads: Array<{ kind: GrowthRow['kind']; idPrefix?: string }> = [];
+        const page = (url: string) => ({ url, statusCode: 200, fetchError: null, redirectUrl: null,
+            title: null, metaDescription: null, canonicalUrl: null, h1: null, robotsMeta: null, inSitemap: false,
+            ogTitle: null, ogDescription: null, ogImage: null, schemaTypes: [], jsonLd: '[]',
+            canonicalStatus: null, ttfbMs: null, fetchedAt: Date.parse('2026-11-20T12:00:00Z') });
+        const crawl = (id: string, startedAt: string, pagesTotal: number, deploymentId: string | null): GrowthRow => ({
+            kind: 'crawl', id, value: { header: { trigger: 'manual', environmentId: null, deploymentId,
+                receiptRevision: null, servingUrl: baseUrl, startedAt: Date.parse(startedAt),
+                deploymentObservedAt: deploymentId ? Date.parse(startedAt) : null,
+                finishedAt: Date.parse(startedAt) + 60_000, commitSha: deploymentId ? 'abc' : null },
+                summary: { state: 'succeeded', truncated: false, pagesTotal } } });
         const cloudRows: GrowthRow[] = [
             { kind: 'gscDay', id: `${baseUrl}:2026-12-04`, value: { property: baseUrl, date: '2026-12-04',
                 clicks: 2, impressions: 20, ctr: 0.1, position: 13 } },
@@ -1118,18 +1131,20 @@ describe('SEO backend with SQLite and HTTP', () => {
             { kind: 'gscDimension', id: JSON.stringify([baseUrl, 'page', `${baseUrl}/observed`]),
                 value: { property: baseUrl, dimension: 'page', key: `${baseUrl}/observed`, windowStart: '2026-11-08',
                     windowEnd: '2026-12-05', clicks: 4, impressions: 50, ctr: 0.08, position: 11, syncedAt: 123 } },
-            { kind: 'crawl', id: 'cloud-deploy-crawl', value: { header: { deploymentId: 'deploy-1',
-                startedAt: Date.parse('2026-11-20T12:00:00Z'), deploymentObservedAt: Date.parse('2026-11-20T12:00:00Z'),
-                finishedAt: Date.parse('2026-11-20T12:01:00Z'), commitSha: 'abc' },
-                summary: { state: 'succeeded' } } },
-            { kind: 'crawlPage', id: 'cloud-deploy-crawl:unobserved', value: { crawlId: 'cloud-deploy-crawl',
-                page: { url: `${baseUrl}/unobserved`, statusCode: 200, canonicalUrl: null, robotsMeta: null } } },
-            { kind: 'crawlPage', id: 'cloud-deploy-crawl:observed', value: { crawlId: 'cloud-deploy-crawl',
-                page: { url: `${baseUrl}/observed`, statusCode: 200, canonicalUrl: null, robotsMeta: null } } },
+            crawl('cloud-deploy-crawl', '2026-11-20T12:00:00Z', 2, 'deploy-1'),
+            { kind: 'crawlPage', id: JSON.stringify(['cloud-deploy-crawl', `${baseUrl}/unobserved`]), value: { crawlId: 'cloud-deploy-crawl',
+                page: page(`${baseUrl}/unobserved`) } },
+            { kind: 'crawlPage', id: JSON.stringify(['cloud-deploy-crawl', `${baseUrl}/observed`]), value: { crawlId: 'cloud-deploy-crawl',
+                page: page(`${baseUrl}/observed`) } },
+            crawl('old-crawl', '2026-10-20T12:00:00Z', 30, null),
+            ...Array.from({ length: 30 }, (_, index): GrowthRow => ({ kind: 'crawlPage',
+                id: JSON.stringify(['old-crawl', `${baseUrl}/old-${index}`]), value: { crawlId: 'old-crawl',
+                    page: page(`${baseUrl}/old-${index}`) } })),
         ];
-        const { site, host, sqlite } = await hostFixture(baseUrl, { cloudPlacement: true, cloudHistoryMoving: true, cloudRows });
-        cloudRows.push({ kind: 'seoHistory', id: 'legacy-query-later-window', value: { table: 'search_dimensions', row: {
-            site_id: site.id, source: 'gsc', property: baseUrl, dimension: 'query', key: 'growth',
+        const { site, host, sqlite } = await hostFixture(baseUrl, { cloudPlacement: true, cloudHistoryMoving: true,
+            cloudRows, cloudHistoryReads });
+        cloudRows.push({ kind: 'seoHistory', id: `${transferPrefix('search_dimensions')}legacy-query-later-window`, value: { table: 'search_dimensions', row: {
+            site_id: site.id, source: 'gsc', property: baseUrl, dimension: 'query', key: 'legacy',
             window_start: '2026-11-09', window_end: '2026-12-07', clicks: 4, impressions: 50,
             ctr: 0.08, position: 11, incomplete: 0,
         } } });
@@ -1137,10 +1152,14 @@ describe('SEO backend with SQLite and HTTP', () => {
         const result = await host.invokeAction('gsc/report', { siteId: site.id },
             { surface: 'ui', requesterAccount: { accountId: 'requester' } });
         expect(result).toMatchObject({ daily: [{ date: '2026-12-04', impressions: 20 }, { date: '2026-12-05', impressions: 50 }],
-            queries: [{ key: 'growth', impressions: 50 }], latestFinalDate: '2026-12-05',
+            queries: [{ key: 'legacy', impressions: 50 }], latestFinalDate: '2026-12-05',
             opportunities: { notInTopRows: [`${baseUrl}/unobserved`] },
             deploys: [expect.objectContaining({ crawlId: 'cloud-deploy-crawl', deploymentId: 'deploy-1' })] });
         expect(result).toHaveProperty('opportunities.notInTopRows', [`${baseUrl}/unobserved`]);
+        expect(cloudHistoryReads.filter(read => read.kind === 'crawlPage')).toEqual([
+            { kind: 'crawlPage', idPrefix: crawlMemberPrefix('cloud-deploy-crawl') },
+        ]);
+        expect(cloudHistoryReads.filter(read => read.kind === 'seoHistory').every(read => read.idPrefix !== undefined)).toBe(true);
         await expect(host.invokeAction('gsc/report', { siteId: site.id, compareDeployCrawlId: 'cloud-deploy-crawl',
             connectedAccount: { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' } },
         { surface: 'ui', requesterAccount: { accountId: 'requester' } }))

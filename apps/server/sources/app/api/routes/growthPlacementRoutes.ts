@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { optional } from 'zod/mini';
 import { HostedTermsAcceptanceSchema } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { growthGscRowsV1Schema } from '@happier-dev/protocol/growth/gscRowsV1';
-import { growthCloudImportPageSchema, growthPlacementAdmissionRefusalSchema, growthPlacementHasCloudHistory, growthPlacementRevisionSchema,
+import { growthCloudImportPageSchema, growthPlacementAdmissionRefusalSchema, growthPlacementRevisionSchema,
     growthPlacementWriteResultSchema, growthRowKindSchema, growthSeoCrawlAdmissionSchema, growthSiteEraseResultSchema,
     growthSiteRowsPageSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
 
@@ -95,10 +95,9 @@ export function growthPlacementRoutes(app: Fastify): void {
         },
     }, async (request, reply) => {
         const store = createHostedGrowthStore(request.userId);
-        const placement = await store.readPlacement(request.params.siteId);
-        if (!growthPlacementHasCloudHistory(placement)) return reply.code(409).send({ ok: false, error: 'placement_conflict' });
-        const rows = await store.listSiteRows(request.params.siteId, request.query.kind,
+        const rows = await store.listPlacedSiteRows(request.params.siteId, request.query.kind,
             { take: request.query.take, afterId: request.query.afterId });
+        if (rows === null) return reply.code(409).send({ ok: false, error: 'placement_conflict' });
         return reply.code(200).send(growthGscRowsV1Schema.parse({ rows }));
     });
 
@@ -112,12 +111,10 @@ export function growthPlacementRoutes(app: Fastify): void {
         },
     }, async (request, reply) => {
         const store = createHostedGrowthStore(request.userId);
-        const placement = await store.readPlacement(request.params.siteId);
-        if (!growthPlacementHasCloudHistory(placement)) {
-            return reply.code(409).send({ ok: false, error: 'placement_conflict' });
-        }
-        return reply.code(200).send({ rows: await store.listSiteRows(request.params.siteId,
-            request.query.kind, { take: request.query.take, afterId: request.query.afterId, idPrefix: request.query.idPrefix }) });
+        const rows = await store.listPlacedSiteRows(request.params.siteId, request.query.kind,
+            { take: request.query.take, afterId: request.query.afterId, idPrefix: request.query.idPrefix });
+        if (rows === null) return reply.code(409).send({ ok: false, error: 'placement_conflict' });
+        return reply.code(200).send({ rows });
     });
 
     app.post('/v1/growth/sites/:siteId/placement/cloud-import-page', {

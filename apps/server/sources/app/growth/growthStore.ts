@@ -21,6 +21,7 @@ import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import {
     growthPlacementDestinationSchema,
+    growthPlacementHasCloudHistory,
     growthPlacementRefusalSchema,
     growthPlacementResultSchema,
     growthPlacementSchema,
@@ -77,6 +78,7 @@ export interface GrowthStore {
     readSiteRow(siteId: string, kind: GrowthRow['kind'], id: string): Promise<GrowthRow | null>;
     writeGscSnapshot(siteId: string, revision: number, property: string, rows: readonly GrowthRow[]): Promise<WriteResult>;
     listSiteRows(siteId: string, kind: GrowthRow['kind'], page: Page): Promise<GrowthRow[]>;
+    listPlacedSiteRows(siteId: string, kind: GrowthRow['kind'], page: Page): Promise<GrowthRow[] | null>;
 }
 
 const namespace = `${ACCOUNT_SCOPED_KV_RESERVED_PREFIX}growth/v1/`;
@@ -270,19 +272,19 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         });
     }
 
-    async function list(prefix: string, page: Page): Promise<GrowthRow[]> {
+    async function listInTx(tx: Tx, prefix: string, page: Page): Promise<GrowthRow[]> {
         const afterKey = page.afterId === undefined ? undefined : prefix + encodeId(page.afterId);
-        return inReadSnapshot(async tx => {
-            const rows = await tx.userKVStore.findMany({
-                where: { accountId, key: { startsWith: prefix + (page.idPrefix === undefined ? '' : encodeId(page.idPrefix)), gt: afterKey } },
-                orderBy: { key: 'asc' }, take: page.take, select: { key: true, value: true },
-            });
-            return rows.map(({ key, value }) => {
-                if (!value) throw new Error('Growth history row is missing content');
-                return storedRowSchema.parse(JSON.parse(decryptString(keyPath(accountId, key), new Uint8Array(value)))).row;
-            });
+        const rows = await tx.userKVStore.findMany({
+            where: { accountId, key: { startsWith: prefix + (page.idPrefix === undefined ? '' : encodeId(page.idPrefix)), gt: afterKey } },
+            orderBy: { key: 'asc' }, take: page.take, select: { key: true, value: true },
+        });
+        return rows.map(({ key, value }) => {
+            if (!value) throw new Error('Growth history row is missing content');
+            return storedRowSchema.parse(JSON.parse(decryptString(keyPath(accountId, key), new Uint8Array(value)))).row;
         });
     }
+
+    const list = (prefix: string, page: Page) => inReadSnapshot(tx => listInTx(tx, prefix, page));
 
     function beginMove(siteId: string, revision: number, requested: GrowthPlacementDestination,
         termsAcceptance?: HostedTermsAcceptance) {
@@ -562,5 +564,10 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             return { ok: true };
         }),
         listSiteRows: (siteId, kind, page) => list(`${historyPrefix(siteId)}${kind}/`, page),
+        listPlacedSiteRows: (siteId, kind, page) => inReadSnapshot(async tx => {
+            const placement = await readGrowthPlacementInTx(tx, accountId, siteId);
+            if (!growthPlacementHasCloudHistory(placement)) return null;
+            return listInTx(tx, `${historyPrefix(siteId)}${kind}/`, page);
+        }),
     };
 }

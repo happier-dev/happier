@@ -207,7 +207,7 @@ export async function listCloudHistory(service: CloudHistoryReader, siteId: stri
 export function crawlMemberPrefix(...key: (number | string)[]) {
     return JSON.stringify(key).slice(0, -1) + ',';
 }
-function transferPrefix(table: 'crawls' | 'crawl_pages' | 'crawl_links', crawlId?: string) {
+export function transferPrefix(table: 'crawls' | 'crawl_pages' | 'crawl_links' | 'search_daily' | 'search_dimensions', crawlId?: string) {
     return crawlMemberPrefix(SEO_HISTORY_ORDER.indexOf(table), table, ...(crawlId ? [crawlId] : []));
 }
 

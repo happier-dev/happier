@@ -1,4 +1,4 @@
-import { listCloudHistory } from './crawlRepository.js';
+import { cloudCrawlHeaders, listCloudHistory, readCloudCrawlPageRows, transferPrefix } from './crawlRepository.js';
 import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { growthPlacementHasCloudHistory, type GrowthGscRowV1, type GrowthRow } from '@happier-dev/plugin-sdk/protocol';
@@ -301,22 +301,17 @@ function cloudNumber(value: unknown): number {
     return value;
 }
 
-function cloudOptionalString(value: unknown): string | null {
-    return value == null ? null : cloudString(value);
-}
-
-function cloudOptionalNumber(value: unknown): number | null {
-    return value == null ? null : cloudNumber(value);
-}
-
 /** Projects the retained transfer format and native Cloud crawls into the existing Search report inputs. */
 function projectImportedCloudSearchHistory(siteId: string, property: string, rows: GrowthRow[],
-    nativeCrawls: GrowthRow[], nativePages: GrowthRow[], currentDimensions: GrowthGscRowV1[]) {
+    crawlHeaders: Awaited<ReturnType<typeof cloudCrawlHeaders>>,
+    latestPages: Awaited<ReturnType<typeof readCloudCrawlPageRows>>, currentDimensions: GrowthGscRowV1[]) {
     const daily: DailyRow[] = [];
     const dimensions: Array<DimensionRow & { property: string; dimension: 'query' | 'page' }> = [];
-    const crawls: Array<DeployRow & { state: string }> = [];
-    const pages: Array<{ crawlId: string; url: string; statusCode: number | null;
-        canonicalUrl: string | null; robotsMeta: string | null }> = [];
+    const crawls: Array<DeployRow & { state: string }> = crawlHeaders.map(({ row }) => ({
+        crawlId: row.id, deploymentId: row.deployment_id ?? '', startedAt: row.started_at,
+        deploymentObservedAt: row.deployment_observed_at, commitSha: row.commit_sha,
+        finishedAt: row.finished_at, state: row.state,
+    }));
     for (const item of rows) {
         if (item.kind !== 'seoHistory') continue;
         const row = cloudRecord(item.value.row);
@@ -330,33 +325,9 @@ function projectImportedCloudSearchHistory(siteId: string, property: string, row
                 windowStart: cloudString(row.window_start), windowEnd: cloudString(row.window_end),
                 incomplete: row.incomplete === 1,
             });
-        } else if (item.value.table === 'crawls' && row.site_id === siteId) {
-            crawls.push({ crawlId: cloudString(row.id), deploymentId: cloudOptionalString(row.deployment_id) ?? '',
-                startedAt: cloudNumber(row.started_at), deploymentObservedAt: cloudOptionalNumber(row.deployment_observed_at),
-                commitSha: cloudOptionalString(row.commit_sha), finishedAt: cloudOptionalNumber(row.finished_at),
-                state: cloudString(row.state) });
-        } else if (item.value.table === 'crawl_pages') {
-            pages.push({ crawlId: cloudString(row.crawl_id), url: cloudString(row.url),
-                statusCode: cloudOptionalNumber(row.status_code), canonicalUrl: cloudOptionalString(row.canonical_url),
-                robotsMeta: cloudOptionalString(row.robots_meta) });
         }
     }
-    for (const item of nativeCrawls) if (item.kind === 'crawl') {
-        const header = cloudRecord(item.value.header);
-        const summary = cloudRecord(item.value.summary);
-        crawls.push({ crawlId: item.id, deploymentId: cloudOptionalString(header.deploymentId) ?? '',
-            startedAt: cloudNumber(header.startedAt), deploymentObservedAt: cloudOptionalNumber(header.deploymentObservedAt),
-            commitSha: cloudOptionalString(header.commitSha), finishedAt: cloudOptionalNumber(header.finishedAt),
-            state: cloudString(summary.state) });
-    }
-    for (const item of nativePages) if (item.kind === 'crawlPage') {
-        const page = cloudRecord(item.value.page);
-        pages.push({ crawlId: item.value.crawlId, url: cloudString(page.url),
-            statusCode: cloudOptionalNumber(page.statusCode), canonicalUrl: cloudOptionalString(page.canonicalUrl),
-            robotsMeta: cloudOptionalString(page.robotsMeta) });
-    }
-    const latestCrawl = crawls.filter(crawl => crawl.state === 'succeeded')
-        .sort((a, b) => b.startedAt - a.startedAt || b.crawlId.localeCompare(a.crawlId))[0];
+    const latestCrawl = crawls.find(crawl => crawl.state === 'succeeded');
     const pageDimensions = [...dimensions.filter(row => row.dimension === 'page'),
         ...currentDimensions.filter((row): row is Extract<GrowthGscRowV1, { kind: 'gscDimension' }> =>
         row.kind === 'gscDimension' && row.value.property === property && row.value.dimension === 'page').map(row => row.value)];
@@ -364,11 +335,11 @@ function projectImportedCloudSearchHistory(siteId: string, property: string, row
         latest === null || row.windowEnd > latest ? row.windowEnd : latest, null);
     const impressionsByUrl = new Map(pageDimensions.filter(row => row.windowEnd === latestWindow)
         .map(row => [row.key, row.impressions]));
-    const unobserved = latestCrawl && pageDimensions.length ? pages.filter(page => page.crawlId === latestCrawl.crawlId
-        && page.statusCode !== null && page.statusCode >= 200 && page.statusCode < 300
-        && (page.canonicalUrl === null || page.canonicalUrl === page.url)
+    const unobserved = latestCrawl && pageDimensions.length ? latestPages.filter(page =>
+        page.status_code !== null && page.status_code >= 200 && page.status_code < 300
+        && (page.canonical_url === null || page.canonical_url === page.url)
         && (impressionsByUrl.get(page.url) ?? 0) === 0)
-        .map(page => ({ url: page.url, robotsMeta: page.robotsMeta,
+        .map(page => ({ url: page.url, robotsMeta: page.robots_meta,
             impressions: impressionsByUrl.get(page.url) ?? null })) : [];
     return { daily, dimensions, unobserved,
         deploys: crawls.filter(crawl => crawl.deploymentId !== '').map(({ state: _state, ...crawl }) => crawl)
@@ -393,12 +364,17 @@ async function reportCloudSearch(input: ReturnType<typeof gscReportInput.parse>,
             afterId = page[page.length - 1]!.id;
         }
     };
-    const readHistory = (kind: GrowthRow['kind']) => listCloudHistory(service, site.id, kind, context.signal);
-    const [dayRows, dimensionRows, importedRows, crawlRows, crawlPageRows] = await Promise.all([
-        read('gscDay'), read('gscDimension'), readHistory('seoHistory'), readHistory('crawl'), readHistory('crawlPage'),
+    const readImported = (table: 'search_daily' | 'search_dimensions') =>
+        listCloudHistory(service, site.id, 'seoHistory', context.signal, transferPrefix(table));
+    const [dayRows, dimensionRows, importedDays, importedDimensions, crawlHeaders] = await Promise.all([
+        read('gscDay'), read('gscDimension'), readImported('search_daily'), readImported('search_dimensions'),
+        cloudCrawlHeaders(service, site.id, context.signal),
     ]);
     const property = site.gscProperty ?? '';
-    const imported = projectImportedCloudSearchHistory(site.id, property, importedRows, crawlRows, crawlPageRows, dimensionRows);
+    const latest = crawlHeaders.find(({ row }) => row.state === 'succeeded');
+    const latestPages = latest ? await readCloudCrawlPageRows(service, site.id, latest, context.signal) : [];
+    const imported = projectImportedCloudSearchHistory(site.id, property,
+        [...importedDays, ...importedDimensions], crawlHeaders, latestPages, dimensionRows);
     const dailyByDate = new Map(imported.daily.map(row => [row.date, row]));
     for (const row of dayRows) if (row.kind === 'gscDay' && row.value.property === property) {
         const { property: _property, syncedAt: _syncedAt, ...daily } = row.value;
