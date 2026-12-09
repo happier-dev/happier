@@ -1,7 +1,6 @@
 // @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { resolveEasBuildProfileEnv } from './resolve-eas-build-profile-env.mjs';
 import { normalizeMobileReleaseEnvironment, resolveMobileReleaseMetadata } from './mobile-release-environments.mjs';
 
@@ -24,6 +23,10 @@ export function createNativeFingerprintMetadata({ platform, profile, fingerprint
  * @param {{ environment: import('./mobile-release-environments.mjs').MobileReleaseEnvironment; platform: string; profile: string; capture: (command: string, args: string[]) => string }} input
  */
 export function readReleasedNativeFingerprint({ environment, platform, profile, capture }) {
+  // Upload success does not prove Apple processed an installable build. The
+  // reconciliation request currently carries no fingerprint metadata, so local
+  // iOS builds must ignore baselines until trusted reconciliation can publish one.
+  if (platform === 'ios') return null;
   const release = resolveMobileReleaseMetadata({ environment, appVersion: '' });
   if (!release.publish || !release.rollingTag) return null;
   let response;
@@ -44,28 +47,6 @@ export function readReleasedNativeFingerprint({ environment, platform, profile, 
     throw new Error('Published native fingerprint metadata does not match the requested platform/profile');
   }
   return createNativeFingerprintMetadata(metadata);
-}
-
-/**
- * Publish only after the submit owner has observed a successful, waited upload.
- * Existing releases keep their APK, tag, notes and other platform baselines.
- * @param {{ environment: import('./mobile-release-environments.mjs').MobileReleaseEnvironment; buildJson: string; repoRoot: string }} input
- */
-export function publishUploadedIosFingerprint({ environment, buildJson, repoRoot }) {
-  const metadata = readCompletedNativeFingerprint({ environment, buildJson, repoRoot, platform: 'ios' });
-  const release = resolveMobileReleaseMetadata({ environment, appVersion: '' });
-  if (!release.publish || !release.rollingTag) return;
-  const run = (args) => execFileSync('gh', args, { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  try {
-    run(['api', `repos/{owner}/{repo}/releases/tags/${release.tag}`]);
-  } catch (error) {
-    if (!/\(HTTP 404\)/.test(String(error.stderr ?? error.message))) throw error;
-    const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim();
-    run(['release', 'create', release.tag, '--target', sha, '--title', release.title, '--notes', release.notes, '--latest=false', ...(release.prerelease ? ['--prerelease'] : [])]);
-  }
-  const assetPath = path.join(path.dirname(path.resolve(repoRoot, buildJson)), nativeFingerprintAssetName(metadata));
-  fs.writeFileSync(assetPath, `${JSON.stringify(metadata, null, 2)}\n`);
-  run(['release', 'upload', release.tag, assetPath, '--clobber']);
 }
 
 /**

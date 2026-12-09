@@ -6,7 +6,6 @@ import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 
-import { publishUploadedIosFingerprint } from './released-native-fingerprint.mjs';
 import { ensureAscApiKeyFile } from './ensure-asc-api-key-file.mjs';
 import { readIosIpaMetadata } from './read-ios-ipa-metadata.mjs';
 import { normalizeInteractiveOverride, resolveExpoInteractivity } from './resolve-expo-interactivity.mjs';
@@ -236,7 +235,6 @@ async function main() {
       environment: { type: 'string' },
       platform: { type: 'string' },
       id: { type: 'string', default: '' },
-      'build-json': { type: 'string', default: '' },
       path: { type: 'string', default: '' },
       profile: { type: 'string', default: '' },
       'project-dir': { type: 'string', default: '' },
@@ -515,9 +513,6 @@ async function main() {
         },
         allowFailure: allowsBestEffortSubmit(environment),
       });
-      if (result.ok && !dryRun && waitForSubmit && platform === 'ios' && values['build-json']) {
-        publishUploadedIosFingerprint({ environment, buildJson: values['build-json'], repoRoot });
-      }
       if (!result.ok) {
         hadFailure = true;
         console.log(`::warning::Expo submit failed for ${platform} in ${formatMobileReleaseEnvironment(environment)}; continuing so successful platform submissions are preserved.`);

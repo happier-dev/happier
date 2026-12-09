@@ -304,12 +304,17 @@ or compatibility change. Native dependencies/configuration/runtime-version
 changes need new native binaries; OTA cannot repair those changes or reach an
 incompatible installed runtime. An all-product release remains all-product.
 
-On development nightlies, local Android and iOS builds with `fingerprint_mode:
+On development nightlies, local Android builds with `fingerprint_mode:
 if-changed` compare against the matching platform/profile baseline on
 `ui-mobile-dev`. A missing baseline requires one native build. Trusted workflow
 control owns the build helper even when the candidate predates that helper.
-Android publishes its baseline after APK publication; iOS publishes after a
-successful waited TestFlight upload. APK asset pruning preserves iOS baselines.
+Android publishes its baseline after APK publication in a separate trusted job.
+Local iOS fingerprint skipping and baseline publication are disabled: a successful
+waited upload does not confirm App Store Connect processing, and the existing
+TestFlight reconciliation request carries no fingerprint metadata or originating
+artifact ID. Local iOS builds ignore any earlier upload-era baseline. Candidate
+build jobs have read-only repository contents permission. APK asset pruning
+preserves other platform baselines.
 An unchanged native build returns a successful skip result: OTA can still publish,
 APK signing and TestFlight reconciliation have no new artifact to process.
 Issue snapshots run alongside candidate preparation; issue advancement still

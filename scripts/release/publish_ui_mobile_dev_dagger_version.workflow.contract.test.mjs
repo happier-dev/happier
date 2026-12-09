@@ -46,7 +46,7 @@ test('dev native callers preserve admission and exact per-job permission scopes'
     }
   }
   assert.deepEqual(owner.jobs.build_android.permissions, { contents: 'read' });
-  assert.deepEqual(owner.jobs.build_ios.permissions, { actions: 'write', contents: 'write' });
+  assert.deepEqual(owner.jobs.build_ios.permissions, { actions: 'write', contents: 'read' });
   assert.deepEqual(owner.jobs.publish_android_apk.permissions, { contents: 'write' });
   assert.match(owner.jobs.build_android.if, /needs.release_actor_guard.result == 'success'/);
   assert.match(owner.jobs.build_ios.if, /needs.release_actor_guard.result == 'success'/);

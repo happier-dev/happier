@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 const repoRoot = path.resolve(import.meta.dirname, '../../..');
 const hash = 'da39a3ee5e6b4b0d3255bfef95601890afd80709';
 
-for (const platform of ['android', 'ios']) {
+for (const platform of ['android']) {
   test(`local ${platform} if-changed skips the build only for the published profile fingerprint`, (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'native-local-fingerprint-'));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -183,30 +183,7 @@ test('native orchestration uses trusted control against an older candidate', t =
   assert.match(stdout, /expo native build/);
 });
 
-for (const outcome of ['success', 'failure', 'dry-run', 'no-wait', 'bootstrap']) test(`iOS baseline publication follows confirmed upload: ${outcome}`, t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ios-baseline-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const bin = path.join(dir, 'bin'); fs.mkdirSync(bin);
-  const log = path.join(dir, 'commands.log');
-  const executable = (name, body) => fs.writeFileSync(path.join(bin, name), `#!${process.execPath}\nconst fs = require('node:fs'); fs.appendFileSync(process.env.COMMAND_LOG, '${name} ' + process.argv.slice(2).join(' ') + '\\n');\n${body}\n`, { mode: 0o700 });
-  executable('npx', `process.exit(${outcome === 'failure' ? 1 : 0});`);
-  executable('gh', `if (${outcome === 'bootstrap'} && process.argv[2] === 'api') { console.error('gh: Not Found (HTTP 404)'); process.exit(1); } console.log(JSON.stringify({assets:[]}));`);
-  const metadata = createNativeFingerprintMetadata({ platform:'ios', profile:'publicdev', fingerprintHash:hash, runtimeVersion:hash });
-  const buildJson = path.join(dir, 'build.json'); fs.writeFileSync(buildJson, JSON.stringify({mode:'local', ...metadata}));
-  const args = [path.join(repoRoot, 'scripts/pipeline/expo/submit.mjs'), '--environment','dev','--platform','ios','--id','exact-build','--build-json',buildJson,'--wait',outcome === 'no-wait' ? 'false' : 'true','--interactive','true', ...(outcome === 'dry-run' ? ['--dry-run'] : [])];
-  const invoke = () => execFileSync(process.execPath, args, {cwd:repoRoot,env:{...process.env,CI:'',PATH:`${bin}:${process.env.PATH}`,COMMAND_LOG:log},stdio:'pipe'});
-  if (outcome === 'failure') assert.throws(invoke); else invoke();
-  const commands = fs.existsSync(log) ? fs.readFileSync(log,'utf8') : '';
-  if (outcome === 'success' || outcome === 'bootstrap') {
-    assert.match(commands,/submit .*--wait/);
-    assert.match(commands,/release upload ui-mobile-dev .*native-fingerprint-ios-publicdev.json/);
-    assert.ok(commands.indexOf('submit ') < commands.indexOf('release upload'));
-    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'native-fingerprint-ios-publicdev.json'), 'utf8')), metadata);
-    if (outcome === 'bootstrap') assert.match(commands, /release create ui-mobile-dev/);
-  } else assert.doesNotMatch(commands,/release upload/);
-});
-
-test('local iOS release publishes its build fingerprint after waited submission through the real pipeline', t => {
+test('local iOS submission cannot publish a baseline before App Store processing confirmation', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ios-release-baseline-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const bin = path.join(dir, 'bin'); fs.mkdirSync(bin);
@@ -220,9 +197,15 @@ test('local iOS release publishes its build fingerprint after waited submission 
   execFileSync(process.execPath, [path.join(repoRoot, 'scripts/pipeline/run.mjs'), 'ui-mobile-release', '--environment', 'dev', '--action', 'native_submit', '--platform', 'ios', '--profile', 'publicdev', '--native-build-mode', 'local', '--build-json', buildJson, '--out-dir', dir, '--fingerprint-mode', 'if-changed', '--testflight-distribution-mode', 'deferred', '--secrets-source', 'env'], {
     cwd: repoRoot, env: { ...process.env, CI: '', PIPELINE_INTERACTIVE: 'true', PATH: `${bin}:${process.env.PATH}`, COMMAND_LOG: log, HAPPIER_PIPELINE_STAGE_EAS_LOCAL_BUILD: '0' }, stdio: 'pipe',
   });
-  const metadata = JSON.parse(fs.readFileSync(path.join(dir, 'native-fingerprint-ios-publicdev.json'), 'utf8'));
-  assert.equal(metadata.fingerprintHash, hash);
+  assert.equal(fs.existsSync(path.join(dir, 'native-fingerprint-ios-publicdev.json')), false);
   const commands = fs.readFileSync(log, 'utf8');
   assert.match(commands, /submit .*--path .*--wait/);
-  assert.ok(commands.indexOf('submit ') < commands.indexOf('release upload'));
+  assert.doesNotMatch(commands, /release (upload|create)/);
+});
+
+test('iOS skips stay disabled even when an upload-era baseline exists', () => {
+  const result = readReleasedNativeFingerprint({ environment: 'publicdev', platform: 'ios', profile: 'publicdev', capture: (_command, args) => JSON.stringify(args[1].includes('/tags/')
+    ? { assets: [{ id: 1, name: 'native-fingerprint-ios-publicdev.json' }] }
+    : createNativeFingerprintMetadata({ platform: 'ios', profile: 'publicdev', fingerprintHash: hash, runtimeVersion: hash })) });
+  assert.equal(result, null);
 });

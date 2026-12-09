@@ -3298,7 +3298,6 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
                 p === 'ios' || productionStoreSubmit && p === 'android' ? 'true' : 'false',
                 '--android-release-status',
                 androidReleaseStatus,
-                ...(p === 'ios' ? ['--build-json', buildJsonForPlatform(p)] : []),
                 ...storeBindingArgs,
                 ...(easCliVersion ? ['--eas-cli-version', easCliVersion] : []),
                 ...(dryRun ? ['--dry-run'] : []),
