@@ -53,7 +53,7 @@ const registeredSockets = new WeakSet<object>();
 const activeTunnelKeysBySocket = new WeakMap<object, Set<TunnelKey>>();
 const socketSetsByTunnelKey = new Map<TunnelKey, Set<Set<TunnelKey>>>();
 const authorizedTunnelKeys = new Set<TunnelKey>();
-const bytesByTunnelKey = new Map<TunnelKey, Readonly<{ in: number; out: number }>>();
+const bytesByTunnelKey = new Map<TunnelKey, { in: number; out: number }>();
 const encodingByTunnelKey = new Map<TunnelKey, PeerTcpTunnelEncoding>();
 const authorizationStateByTunnelKey = new Map<TunnelKey, AuthorizedRelayState>();
 const observabilityIdentityByTunnelKey = new Map<TunnelKey, {
@@ -64,10 +64,13 @@ const userSocketIdByTunnelKey = new Map<TunnelKey, string>();
 const tunnelStartedAtByKey = new Map<TunnelKey, number>();
 const tunnelLastActivityAtByKey = new Map<TunnelKey, number>();
 const substreamsByTunnelKey = new Map<TunnelKey, Set<string>>();
-const tunnelTimersByKey = new Map<TunnelKey, Readonly<{
+type TunnelTimerState = {
     idleTimer?: ReturnType<typeof setTimeout>;
     durationTimer?: ReturnType<typeof setTimeout>;
-}>>();
+    latestEnvelope: PeerTcpTunnelRelayEnvelope;
+    tunnelId?: string;
+};
+const tunnelTimersByKey = new Map<TunnelKey, TunnelTimerState>();
 const coordinatorByTunnelKey = new Map<TunnelKey, PeerTcpTunnelRelayCoordinator>();
 
 function getFrameTunnelId(frame: PeerTcpTunnelFrameV1): string {
@@ -202,8 +205,11 @@ function emitSocketError(socket: TunnelRelaySocket, error: string): void {
 }
 
 function buildTunnelKey(envelope: PeerTcpTunnelRelayEnvelope, tunnelId: string): TunnelKey {
-    const participants = [participantKey(envelope.sender), participantKey(envelope.recipient)].sort();
-    return `${envelope.scopeUserId}:${participants[0]}:${participants[1]}:${tunnelId}`;
+    const a = participantKey(envelope.sender);
+    const b = participantKey(envelope.recipient);
+    return a <= b
+        ? `${envelope.scopeUserId}:${a}:${b}:${tunnelId}`
+        : `${envelope.scopeUserId}:${b}:${a}:${tunnelId}`;
 }
 
 function senderMatchesSocket(socket: TunnelRelaySocket, sender: PeerTcpTunnelRelayParticipantV1): boolean {
@@ -531,6 +537,7 @@ function applyBinarySubstreamCaps(input: Readonly<{
 }
 
 function trackTunnelKeyForSocket(socketTunnelKeys: Set<TunnelKey>, tunnelKey: TunnelKey): void {
+    if (socketTunnelKeys.has(tunnelKey)) return;
     socketTunnelKeys.add(tunnelKey);
     let socketSets = socketSetsByTunnelKey.get(tunnelKey);
     if (!socketSets) {
@@ -659,50 +666,78 @@ export function registerPeerTcpTunnelRelaySocketHandler(
         meteringCaps: RelayMeteringCaps,
         tunnelId?: string,
     ): void {
+        if (meteringCaps.maxIdleMs === undefined && meteringCaps.maxDurationMs === undefined) {
+            return;
+        }
         const existing = tunnelTimersByKey.get(tunnelKey);
-        if (existing?.idleTimer) clearTimeout(existing.idleTimer);
-        if (existing?.durationTimer) clearTimeout(existing.durationTimer);
+        if (existing) {
+            existing.latestEnvelope = envelope;
+            existing.tunnelId = tunnelId;
+            return;
+        }
         const now = ctx.nowMs?.() ?? Date.now();
         const startedAt = tunnelStartedAtByKey.get(tunnelKey) ?? now;
-        const durationRemainingMs = meteringCaps.maxDurationMs === undefined ? undefined
-            : Math.max(1, meteringCaps.maxDurationMs - Math.max(0, now - startedAt));
-        const idleTimer = meteringCaps.maxIdleMs === undefined ? undefined : setTimeout(() => {
-            emitAbort({
-                io: ctx.io,
-                userId,
-                envelope,
-                tunnelId,
-                tunnelKey,
-                reasonCode: 'relay_cap_exceeded',
-                notifyAttachedMachine: true,
-            });
-            clearTunnelWithClosedReceipt({
-                tunnelKey,
-                envelope,
-                tunnelId,
-                reasonCode: 'relay_cap_exceeded',
-            });
-        }, Math.max(1, meteringCaps.maxIdleMs));
-        const durationTimer = durationRemainingMs === undefined ? undefined : setTimeout(() => {
-            emitAbort({
-                io: ctx.io,
-                userId,
-                envelope,
-                tunnelId,
-                tunnelKey,
-                reasonCode: 'relay_cap_exceeded',
-                notifyAttachedMachine: true,
-            });
-            clearTunnelWithClosedReceipt({
-                tunnelKey,
-                envelope,
-                tunnelId,
-                reasonCode: 'relay_cap_exceeded',
-            });
-        }, durationRemainingMs);
-        idleTimer?.unref?.();
-        durationTimer?.unref?.();
-        tunnelTimersByKey.set(tunnelKey, { idleTimer, durationTimer });
+        const entry: TunnelTimerState = {
+            latestEnvelope: envelope,
+            tunnelId,
+        };
+        if (meteringCaps.maxIdleMs !== undefined) {
+            const maxIdleMs = Math.max(1, meteringCaps.maxIdleMs);
+            const armIdleTimer = (delayMs: number): void => {
+                const timer = setTimeout(() => {
+                    if (tunnelTimersByKey.get(tunnelKey) !== entry) return;
+                    const currentNow = ctx.nowMs?.() ?? Date.now();
+                    const lastActive = tunnelLastActivityAtByKey.get(tunnelKey) ?? startedAt;
+                    const remainingIdleMs = maxIdleMs - Math.max(0, currentNow - lastActive);
+                    if (remainingIdleMs > 0) {
+                        armIdleTimer(remainingIdleMs);
+                        return;
+                    }
+                    emitAbort({
+                        io: ctx.io,
+                        userId,
+                        envelope: entry.latestEnvelope,
+                        tunnelId: entry.tunnelId,
+                        tunnelKey,
+                        reasonCode: 'relay_cap_exceeded',
+                        notifyAttachedMachine: true,
+                    });
+                    clearTunnelWithClosedReceipt({
+                        tunnelKey,
+                        envelope: entry.latestEnvelope,
+                        tunnelId: entry.tunnelId,
+                        reasonCode: 'relay_cap_exceeded',
+                    });
+                }, Math.max(1, delayMs));
+                timer.unref?.();
+                entry.idleTimer = timer;
+            };
+            armIdleTimer(maxIdleMs);
+        }
+        if (meteringCaps.maxDurationMs !== undefined) {
+            const durationRemainingMs = Math.max(1, meteringCaps.maxDurationMs - Math.max(0, now - startedAt));
+            const durationTimer = setTimeout(() => {
+                if (tunnelTimersByKey.get(tunnelKey) !== entry) return;
+                emitAbort({
+                    io: ctx.io,
+                    userId,
+                    envelope: entry.latestEnvelope,
+                    tunnelId: entry.tunnelId,
+                    tunnelKey,
+                    reasonCode: 'relay_cap_exceeded',
+                    notifyAttachedMachine: true,
+                });
+                clearTunnelWithClosedReceipt({
+                    tunnelKey,
+                    envelope: entry.latestEnvelope,
+                    tunnelId: entry.tunnelId,
+                    reasonCode: 'relay_cap_exceeded',
+                });
+            }, durationRemainingMs);
+            durationTimer.unref?.();
+            entry.durationTimer = durationTimer;
+        }
+        tunnelTimersByKey.set(tunnelKey, entry);
     }
 
     function emitObservability(input: Readonly<{
@@ -1286,22 +1321,23 @@ export function registerPeerTcpTunnelRelaySocketHandler(
         const decodedBytes = envelope.v === 1
             ? 0
             : decodedBinary?.payloadBytes ?? 0;
-        const currentBytes = bytesByTunnelKey.get(tunnelKey) ?? { in: 0, out: 0 };
-        const nextBytes = envelope.sender.kind === 'user'
-            ? { in: currentBytes.in + decodedBytes, out: currentBytes.out }
-            : { in: currentBytes.in, out: currentBytes.out + decodedBytes };
+        let currentBytes = bytesByTunnelKey.get(tunnelKey);
+        const currentIn = currentBytes?.in ?? 0;
+        const currentOut = currentBytes?.out ?? 0;
+        const nextIn = envelope.sender.kind === 'user' ? currentIn + decodedBytes : currentIn;
+        const nextOut = envelope.sender.kind === 'user' ? currentOut : currentOut + decodedBytes;
         if (
             decodedBytes > authorizationState.meteringCaps.maxFrameBytes
             || (authorizationState.meteringCaps.maxBytes !== undefined
-                && nextBytes.in + nextBytes.out > authorizationState.meteringCaps.maxBytes)
+                && nextIn + nextOut > authorizationState.meteringCaps.maxBytes)
         ) {
             emitObservability({
                 envelope,
                 tunnelId,
                 kind: 'cap.exceeded',
                 reasonCode: 'relay_cap_exceeded',
-                bytesIn: currentBytes.in,
-                bytesOut: currentBytes.out,
+                bytesIn: currentIn,
+                bytesOut: currentOut,
             });
             emitAbort({
                 io: ctx.io,
@@ -1323,8 +1359,11 @@ export function registerPeerTcpTunnelRelaySocketHandler(
             return;
         }
 
-        const startedAt = tunnelStartedAtByKey.get(tunnelKey) ?? now;
-        tunnelStartedAtByKey.set(tunnelKey, startedAt);
+        let startedAt = tunnelStartedAtByKey.get(tunnelKey);
+        if (startedAt === undefined) {
+            startedAt = now;
+            tunnelStartedAtByKey.set(tunnelKey, startedAt);
+        }
         if (authorizationState.meteringCaps.maxDurationMs !== undefined
             && now - startedAt > authorizationState.meteringCaps.maxDurationMs) {
             emitAbort({
@@ -1383,7 +1422,13 @@ export function registerPeerTcpTunnelRelaySocketHandler(
                 userSocketIdByTunnelKey.set(tunnelKey, socket.id);
             }
         }
-        bytesByTunnelKey.set(tunnelKey, nextBytes);
+        if (currentBytes) {
+            currentBytes.in = nextIn;
+            currentBytes.out = nextOut;
+        } else {
+            currentBytes = { in: nextIn, out: nextOut };
+            bytesByTunnelKey.set(tunnelKey, currentBytes);
+        }
         tunnelLastActivityAtByKey.set(tunnelKey, now);
         scheduleTunnelTimers(tunnelKey, envelope, authorizationState.meteringCaps, tunnelId);
         if (isV1OpenFrame) {

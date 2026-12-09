@@ -88,23 +88,38 @@ export function encodeMaskedClientFrame(
     const length = payload.length;
     const headerBytes = length < 126 ? 2 : length < 0x1_0000 ? 4 : 10;
     const frame = new Uint8Array(headerBytes + WEB_SOCKET_MASK_BYTES + length);
-    const view = new DataView(frame.buffer);
 
     frame[0] = 0x80 | opcode;
     if (length < 126) {
         frame[1] = 0x80 | length;
     } else if (length < 0x1_0000) {
         frame[1] = 0x80 | 126;
-        view.setUint16(2, length);
+        frame[2] = (length >>> 8) & 0xff;
+        frame[3] = length & 0xff;
     } else {
         frame[1] = 0x80 | 127;
-        view.setBigUint64(2, BigInt(length));
+        new DataView(frame.buffer).setBigUint64(2, BigInt(length));
     }
 
-    frame.set(mask, headerBytes);
+    const m0 = mask[0] as number;
+    const m1 = mask[1] as number;
+    const m2 = mask[2] as number;
+    const m3 = mask[3] as number;
+    frame[headerBytes] = m0;
+    frame[headerBytes + 1] = m1;
+    frame[headerBytes + 2] = m2;
+    frame[headerBytes + 3] = m3;
     const payloadOffset = headerBytes + WEB_SOCKET_MASK_BYTES;
-    for (let index = 0; index < length; index += 1) {
-        frame[payloadOffset + index] = (payload[index] as number) ^ (mask[index % WEB_SOCKET_MASK_BYTES] as number);
+    let index = 0;
+    for (; index + 3 < length; index += 4) {
+        const out = payloadOffset + index;
+        frame[out] = (payload[index] as number) ^ m0;
+        frame[out + 1] = (payload[index + 1] as number) ^ m1;
+        frame[out + 2] = (payload[index + 2] as number) ^ m2;
+        frame[out + 3] = (payload[index + 3] as number) ^ m3;
+    }
+    for (; index < length; index += 1) {
+        frame[payloadOffset + index] = (payload[index] as number) ^ (mask[index & 3] as number);
     }
     return frame;
 }
@@ -112,6 +127,8 @@ export function encodeMaskedClientFrame(
 function isKnownOpcode(opcode: number): opcode is WebSocketOpcode {
     return opcode === 0x0 || opcode === 0x1 || opcode === 0x2 || opcode === 0x8 || opcode === 0x9 || opcode === 0xa;
 }
+
+const EMPTY_FRAME_BYTES = new Uint8Array(0);
 
 class ByteQueue {
     private chunks: Uint8Array[] = [];
@@ -136,6 +153,27 @@ class ByteQueue {
     }
 
     take(length: number): Uint8Array {
+        if (length === 0) return EMPTY_FRAME_BYTES;
+        const headChunk = this.chunks[this.headIndex] as Uint8Array;
+        const headAvailable = headChunk.length - this.headOffset;
+        if (headAvailable >= length) {
+            const start = this.headOffset;
+            const end = start + length;
+            const view = start === 0 && length === headChunk.length
+                ? headChunk
+                : headChunk.subarray(start, end);
+            this.headOffset = end;
+            this.length -= length;
+            if (this.headOffset === headChunk.length) {
+                this.headIndex += 1;
+                this.headOffset = 0;
+                if (this.headIndex === this.chunks.length) {
+                    this.chunks.length = 0;
+                    this.headIndex = 0;
+                }
+            }
+            return view;
+        }
         const result = new Uint8Array(length);
         let written = 0;
         while (written < length) {
@@ -152,18 +190,35 @@ class ByteQueue {
             }
         }
         if (this.headIndex === this.chunks.length) {
-            this.chunks = [];
+            this.chunks.length = 0;
             this.headIndex = 0;
         }
         return result;
     }
 
     discard(length: number): void {
-        this.take(length);
+        let remaining = length;
+        while (remaining > 0) {
+            const chunk = this.chunks[this.headIndex] as Uint8Array;
+            const available = chunk.length - this.headOffset;
+            if (available > remaining) {
+                this.headOffset += remaining;
+                this.length -= remaining;
+                return;
+            }
+            remaining -= available;
+            this.length -= available;
+            this.headIndex += 1;
+            this.headOffset = 0;
+        }
+        if (this.headIndex === this.chunks.length) {
+            this.chunks.length = 0;
+            this.headIndex = 0;
+        }
     }
 
     clear(): void {
-        this.chunks = [];
+        this.chunks.length = 0;
         this.headIndex = 0;
         this.headOffset = 0;
         this.length = 0;

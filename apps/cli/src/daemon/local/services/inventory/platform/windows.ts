@@ -75,35 +75,82 @@ function isNetstatListeningRow(state: string | undefined, foreignAddress: string
     return foreign?.port === 0;
 }
 
+type WindowsPortConnectionStats = {
+    totalEstablished: number;
+    establishedByAddress: Map<string, number>;
+    hasUnknownState: boolean;
+    unknownStateAddresses: Set<string>;
+};
+
 export function parseWindowsNetstatTcpListeners(output: string): LocalServiceListenerFact[] {
     const listeners: LocalServiceListenerFact[] = [];
-    const sockets: { address: string; port: number; state: string }[] = [];
+    const statsByPort = new Map<number, WindowsPortConnectionStats>();
     for (const line of output.split(/\r?\n/u)) {
-        const columns = line.trim().split(/\s+/u);
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const columns = trimmed.split(/\s+/u);
         if (columns.length < 5 || columns[0]?.toUpperCase() !== 'TCP') continue;
         const localAddress = columns[1];
+        if (!localAddress) continue;
+        const local = parseWindowsLocalAddress(localAddress);
+        if (!local) continue;
         const foreignAddress = columns[2];
         const state = columns[3];
         const rawPid = columns[4];
-        const local = localAddress ? parseWindowsLocalAddress(localAddress) : null;
-        if (local && state) sockets.push({ ...local, state: state.toUpperCase() });
-        if (!localAddress || !isNetstatListeningRow(state, foreignAddress)) continue;
-        const parsedAddress = parseWindowsLocalAddress(localAddress);
-        if (!parsedAddress) continue;
+        if (state) {
+            const upperState = state.toUpperCase();
+            let stats = statsByPort.get(local.port);
+            if (!stats) {
+                stats = {
+                    totalEstablished: 0,
+                    establishedByAddress: new Map(),
+                    hasUnknownState: false,
+                    unknownStateAddresses: new Set(),
+                };
+                statsByPort.set(local.port, stats);
+            }
+            if (!WINDOWS_NETSTAT_TCP_STATES.has(upperState)) {
+                stats.hasUnknownState = true;
+                stats.unknownStateAddresses.add(local.address);
+            } else if (upperState === 'ESTABLISHED') {
+                stats.totalEstablished += 1;
+                stats.establishedByAddress.set(
+                    local.address,
+                    (stats.establishedByAddress.get(local.address) ?? 0) + 1,
+                );
+            }
+        }
+        if (!isNetstatListeningRow(state, foreignAddress)) continue;
         const pid = parsePositiveInteger(rawPid);
         listeners.push({
-            address: parsedAddress.address,
-            port: parsedAddress.port,
+            address: local.address,
+            port: local.port,
             protocol: 'tcp',
             ...(pid ? { pid } : {}),
         });
     }
     return listeners.map(listener => {
+        if (listener.pid === undefined) {
+            return { ...listener, establishedConnections: null };
+        }
+        const stats = statsByPort.get(listener.port);
+        if (!stats) {
+            return { ...listener, establishedConnections: 0 };
+        }
         // Accepted sockets can move to workers; zero must cover the entire listening endpoint.
-        const matching = sockets.filter(socket => socket.port === listener.port
-            && (listener.address === '0.0.0.0' || listener.address === '::' || socket.address === listener.address));
-        return { ...listener, establishedConnections: listener.pid === undefined || matching.some(socket => !WINDOWS_NETSTAT_TCP_STATES.has(socket.state))
-            ? null : matching.filter(socket => socket.state === 'ESTABLISHED').length };
+        const isWildcard = listener.address === '0.0.0.0' || listener.address === '::';
+        const hasUnknown = isWildcard
+            ? stats.hasUnknownState
+            : stats.unknownStateAddresses.has(listener.address);
+        if (hasUnknown) {
+            return { ...listener, establishedConnections: null };
+        }
+        return {
+            ...listener,
+            establishedConnections: isWildcard
+                ? stats.totalEstablished
+                : (stats.establishedByAddress.get(listener.address) ?? 0),
+        };
     });
 }
 

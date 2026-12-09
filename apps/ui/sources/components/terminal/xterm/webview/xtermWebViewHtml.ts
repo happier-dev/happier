@@ -125,14 +125,17 @@ export function buildXtermWebViewHtml(params: Readonly<{
         return out;
       }
 
+      const UTF8_ENCODER = new TextEncoder();
+      const UTF8_DECODER = new TextDecoder('utf-8', { fatal: false });
+
       function encodeUtf8Base64(text) {
-        const bytes = new TextEncoder().encode(text);
+        const bytes = UTF8_ENCODER.encode(text);
         return bytesToBase64(bytes);
       }
 
       function decodeUtf8Base64(base64) {
         const bytes = base64ToBytes(base64);
-        return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+        return UTF8_DECODER.decode(bytes);
       }
 
       function chunkString(value, maxLen) {
@@ -145,10 +148,15 @@ export function buildXtermWebViewHtml(params: Readonly<{
 
       function sendEnvelope(envelope) {
         const json = JSON.stringify(envelope);
-        const base64 = encodeUtf8Base64(json);
+        // Worst-case UTF-8 expansion is 3 bytes per UTF-16 code unit, so base64 length <= json.length * 4.
+        if (json.length * 4 <= MAX_CHUNK_BYTES) {
+          postRaw(json);
+          return;
+        }
 
+        const base64 = encodeUtf8Base64(json);
         if (base64.length <= MAX_CHUNK_BYTES) {
-          postRaw(JSON.stringify(envelope));
+          postRaw(json);
           return;
         }
 

@@ -65,6 +65,18 @@ function htmlAdmission(tree: DefaultTreeAdapterMap['document'], policy: string, 
         ?? bodyLocation?.startTag?.startOffset ?? rootLocation?.startTag?.endOffset ?? doctypeEnd ?? 0 };
 }
 
+const HTTP_ORIGIN_RE = /^https?:\/\//;
+const HTML_CONTENT_TYPE_RE = /^text\/html(?:;|$)/i;
+const CHARSET_RE = /charset\s*=\s*["']?([^;"'\s]+)/i;
+
+function hasAnyCooperativeQueryParam(search: string): boolean {
+    return search.length > 0 && (
+        search.includes(COOPERATIVE_COLLECTOR_QUERY)
+        || search.includes(COOPERATIVE_COLLECTOR_STATE_QUERY)
+        || search.includes(COOPERATIVE_COLLECTOR_NAVIGATION_QUERY)
+    );
+}
+
 /**
  * A refusal the preview route answers before the proxy (no such preview, no admission) is still the
  * pane's state probe's typed answer: the ended state rests on it. Only the parent origin the probe's
@@ -72,6 +84,7 @@ function htmlAdmission(tree: DefaultTreeAdapterMap['document'], policy: string, 
  * no page content. Any other request gets no CORS grant.
  */
 export function cooperativeProbeRefusalHeaders(search: string, headers: Readonly<Record<string, unknown>>): Readonly<Record<string, string>> | null {
+    if (!search || !search.includes(COOPERATIVE_COLLECTOR_STATE_QUERY)) return null;
     const query = new URLSearchParams(search);
     if (query.get(COOPERATIVE_COLLECTOR_STATE_QUERY) !== '1') return null;
     const config = parseCooperativeCollectorConfig(query.get(COOPERATIVE_COLLECTOR_QUERY));
@@ -83,15 +96,21 @@ export function cooperativeProbeRefusalHeaders(search: string, headers: Readonly
 /** Called only after the existing preview route has admitted access; configuration is not a grant. */
 export async function prepareCooperativePreview<T extends Pick<ProxyLocalServicePreviewHttpRequestInput,
     'preview' | 'request' | 'response' | 'onPreviewRefused'>>(input: T): Promise<T | null> {
-    const query = new URLSearchParams(input.request.search);
-    const probe = query.get(COOPERATIVE_COLLECTOR_STATE_QUERY) === '1';
-    const hasCollectorConfig = query.has(COOPERATIVE_COLLECTOR_QUERY);
+    const search = input.request.search;
+    const maybeCooperativeSearch = hasAnyCooperativeQueryParam(search);
+    const maybeNavigationOnly = input.preview.originMode === 'host'
+        && (input.request.headers['sec-fetch-dest'] === 'iframe'
+            || (input.request.path === COOPERATIVE_COLLECTOR_LOADER_PATH && search.includes(COOPERATIVE_COLLECTOR_NAVIGATION_QUERY)));
+    if (!maybeCooperativeSearch && !maybeNavigationOnly) return input;
+    const query = maybeCooperativeSearch ? new URLSearchParams(search) : null;
+    const probe = query !== null && query.get(COOPERATIVE_COLLECTOR_STATE_QUERY) === '1';
+    const hasCollectorConfig = query !== null && query.has(COOPERATIVE_COLLECTOR_QUERY);
     // Later iframe documents learn their identity from their actual embedding frame, never a cookie.
     const navigationOnly = !hasCollectorConfig && input.preview.originMode === 'host' &&
         (input.request.headers['sec-fetch-dest'] === 'iframe' || (input.request.path === COOPERATIVE_COLLECTOR_LOADER_PATH
-            && query.get(COOPERATIVE_COLLECTOR_NAVIGATION_QUERY) === '1'));
+            && query !== null && query.get(COOPERATIVE_COLLECTOR_NAVIGATION_QUERY) === '1'));
     if (!hasCollectorConfig && !probe && !navigationOnly) return input;
-    const config = parseCooperativeCollectorConfig(query.get(COOPERATIVE_COLLECTOR_QUERY));
+    const config = query !== null ? parseCooperativeCollectorConfig(query.get(COOPERATIVE_COLLECTOR_QUERY)) : null;
     const respond = async (status: number, body: string, headers: LocalServicePreviewHttpResponseHeaders) => {
         input.response.writeHead(status, STATUS_CODES[status] ?? '', { 'cache-control': 'no-store', ...headers });
         await input.response.write(Buffer.from(body));
@@ -102,7 +121,7 @@ export async function prepareCooperativePreview<T extends Pick<ProxyLocalService
         return null;
     }
     if ((config || navigationOnly) && input.request.path === COOPERATIVE_COLLECTOR_LOADER_PATH) {
-        if (input.request.method !== 'GET' || (config && query.get('n') !== config.collector.nonce)) {
+        if (input.request.method !== 'GET' || (config && query?.get('n') !== config.collector.nonce)) {
             await respond(400, JSON.stringify({ state: 'collector_mismatch' }), { 'content-type': 'application/json' });
             return null;
         }
@@ -110,7 +129,7 @@ export async function prepareCooperativePreview<T extends Pick<ProxyLocalService
             ...config, cooperativePreview: true,
             ...(config.ownerDiagnosticsValueCapture ? { safeTelemetryHeaderNames: [...SAFE_TELEMETRY_HEADER_NAMES] } : {}),
         }).replace(/</g, '\\u003c') : 'null';
-        const script = query.get(COOPERATIVE_COLLECTOR_NAVIGATION_QUERY) === '1'
+        const script = query?.get(COOPERATIVE_COLLECTOR_NAVIGATION_QUERY) === '1'
             ? buildCooperativeNavigationRuntimeScript(runtimeConfig)
             : buildInjectedBrowserDiagnosticsRuntimeScript(runtimeConfig);
         await respond(200, script, { 'content-type': 'application/javascript; charset=utf-8', 'x-content-type-options': 'nosniff' });
@@ -119,7 +138,7 @@ export async function prepareCooperativePreview<T extends Pick<ProxyLocalService
     const requestOrigin = input.request.headers.origin;
     const parentOrigin = config?.webPostMessageTargetOrigin ?? (typeof requestOrigin === 'string' ? requestOrigin : undefined);
     if (probe && (requestOrigin !== parentOrigin || (parentOrigin !== undefined
-        && (!/^https?:\/\//.test(parentOrigin) || URL.canParse(parentOrigin) === false || new URL(parentOrigin).origin !== parentOrigin)))) {
+        && (!HTTP_ORIGIN_RE.test(parentOrigin) || URL.canParse(parentOrigin) === false || new URL(parentOrigin).origin !== parentOrigin)))) {
         await respond(403, JSON.stringify({ state: 'runtime_unavailable' }), { 'content-type': 'application/json' });
         return null;
     }
@@ -157,10 +176,10 @@ export async function prepareCooperativePreview<T extends Pick<ProxyLocalService
     const response: ProxyLocalServicePreviewHttpRequestInput['response'] = {
         writeHead(code, statusMessage, value) {
             status = code; message = statusMessage; headers = value;
-            collectHtml = (config !== null || navigationOnly) && code === 200 && /^text\/html(?:;|$)/i.test(header(value, 'content-type'));
+            collectHtml = (config !== null || navigationOnly) && code === 200 && HTML_CONTENT_TYPE_RE.test(header(value, 'content-type'));
             if (collectHtml) {
                 const encoding = header(headers, 'content-encoding').trim().toLowerCase();
-                const charset = /charset\s*=\s*["']?([^;"'\s]+)/i.exec(header(headers, 'content-type'))?.[1] ?? 'utf-8';
+                const charset = CHARSET_RE.exec(header(headers, 'content-type'))?.[1] ?? 'utf-8';
                 let decoder: InstanceType<typeof TextDecoder> | undefined;
                 try { decoder = new TextDecoder(charset); } catch { /* Unsupported charsets stream unchanged. */ }
                 if (decoder && ['', 'identity', 'gzip', 'deflate', 'br'].includes(encoding)) {

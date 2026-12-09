@@ -83,9 +83,13 @@ function concatBytes(left: Uint8Array, right: Uint8Array): Uint8Array {
     return merged;
 }
 
+const UTF8_STRICT_DECODER = new TextDecoder('utf-8', { fatal: true });
+const UTF8_ENCODER = new TextEncoder();
+const EMPTY_BYTES = new Uint8Array(0);
+
 function decodeUtf8Strict(bytes: Uint8Array, what: string): string {
     try {
-        return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        return UTF8_STRICT_DECODER.decode(bytes);
     } catch {
         throw new WebSocketProtocolError(
             WEB_SOCKET_CLOSE_CODE.invalidPayload,
@@ -101,11 +105,12 @@ function isTransmittableCloseCode(code: number): boolean {
 }
 
 function encodeCloseBody(code: number | null, reason: string): Uint8Array {
-    if (code === null) return new Uint8Array(0);
-    const reasonBytes = new TextEncoder().encode(reason);
+    if (code === null) return EMPTY_BYTES;
+    const reasonBytes = reason.length === 0 ? EMPTY_BYTES : UTF8_ENCODER.encode(reason);
     const payload = new Uint8Array(2 + reasonBytes.length);
-    new DataView(payload.buffer).setUint16(0, code);
-    payload.set(reasonBytes, 2);
+    payload[0] = (code >>> 8) & 0xff;
+    payload[1] = code & 0xff;
+    if (reasonBytes.length > 0) payload.set(reasonBytes, 2);
     return payload;
 }
 
@@ -162,7 +167,7 @@ export class BrowserIrohHomeTunnelWebSocket {
     send(data: string | ArrayBuffer | ArrayBufferView | Blob): void {
         if (this.readyState !== BrowserIrohHomeTunnelWebSocket.OPEN) return;
         if (typeof data === 'string') {
-            this.writeFrameDetached(WEB_SOCKET_OPCODE.text, new TextEncoder().encode(data));
+            this.writeFrameDetached(WEB_SOCKET_OPCODE.text, UTF8_ENCODER.encode(data));
             return;
         }
         if (data instanceof ArrayBuffer) {
@@ -319,7 +324,7 @@ export class BrowserIrohHomeTunnelWebSocket {
         let code: number = WEB_SOCKET_CLOSE_CODE.noStatus;
         let reason = '';
         if (payload.length >= 2) {
-            code = new DataView(payload.buffer, payload.byteOffset, payload.byteLength).getUint16(0);
+            code = ((payload[0] as number) << 8) | (payload[1] as number);
             if (!isTransmittableCloseCode(code)) {
                 throw new WebSocketProtocolError(
                     WEB_SOCKET_CLOSE_CODE.protocolError,
@@ -354,8 +359,13 @@ export class BrowserIrohHomeTunnelWebSocket {
 
     private toBinary(payload: Uint8Array): ArrayBuffer | Uint8Array | Blob {
         if (this.binaryType === 'nodebuffer') return payload;
-        if (this.binaryType === 'blob' && typeof Blob === 'function') return new Blob([payload.slice().buffer]);
-        return payload.slice().buffer;
+        const ownedBuffer = payload.byteOffset === 0
+            && payload.byteLength === payload.buffer.byteLength
+            && payload.buffer instanceof ArrayBuffer
+            ? payload.buffer
+            : payload.slice().buffer;
+        if (this.binaryType === 'blob' && typeof Blob === 'function') return new Blob([ownedBuffer]);
+        return ownedBuffer;
     }
 
     private async readOnce(): Promise<Readonly<{ bytes: Uint8Array; done: boolean }>> {

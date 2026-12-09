@@ -108,12 +108,40 @@ export function applyLocalServiceInventorySummary(state: LocalServiceInventorySt
     return carryMachineSummarySource(state, { ...state, summary });
 }
 
-function rowKey(row: LocalServiceInventoryRow): string {
-    return JSON.stringify(row);
+function areJsonValuesEqual(a: unknown, b: unknown): boolean {
+    if (Object.is(a, b)) return true;
+    if (typeof a !== typeof b || a === null || b === null || typeof a !== 'object') return false;
+    if (Array.isArray(a)) {
+        if (!Array.isArray(b) || a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i += 1) {
+            if (!areJsonValuesEqual(a[i], b[i])) return false;
+        }
+        return true;
+    }
+    if (Array.isArray(b)) return false;
+    const recA = a as Record<string, unknown>;
+    const recB = b as Record<string, unknown>;
+    let countA = 0;
+    for (const key in recA) {
+        if (!Object.prototype.hasOwnProperty.call(recA, key)) continue;
+        const valA = recA[key];
+        if (valA === undefined) continue;
+        countA += 1;
+        if (!Object.prototype.hasOwnProperty.call(recB, key) || !areJsonValuesEqual(valA, recB[key])) return false;
+    }
+    let countB = 0;
+    for (const key in recB) {
+        if (!Object.prototype.hasOwnProperty.call(recB, key)) continue;
+        if (recB[key] !== undefined) countB += 1;
+    }
+    return countA === countB;
 }
 
 function areRowsEquivalent(a: LocalServiceInventoryRow | undefined, b: LocalServiceInventoryRow): boolean {
-    return Boolean(a) && rowKey(a as LocalServiceInventoryRow) === rowKey(b);
+    if (!a) return false;
+    if (a === b) return true;
+    if (a.lastSeenAt !== b.lastSeenAt || a.state !== b.state || a.port !== b.port || a.detectedAt !== b.detectedAt) return false;
+    return areJsonValuesEqual(a, b);
 }
 
 /** Scan observations stay in raw state; rows render only these material service facts. */
@@ -227,7 +255,10 @@ export function applyLocalServiceInventorySnapshot(
     const sameIds = state.rowIds.length === rowIds.length && rowIds.every((id, index) => id === state.rowIds[index]);
     const sameRows = sameIds && rowIds.every(id => rowsById.get(id) === state.rowsById.get(id));
     const nextMap = sameRows ? state.rowsById : rowsById;
-    const diagnostics = JSON.stringify(state.diagnostics) === JSON.stringify(snapshot.diagnostics) ? state.diagnostics : snapshot.diagnostics;
+    const diagnostics = (state.diagnostics.length === 0 && snapshot.diagnostics.length === 0)
+        || areJsonValuesEqual(state.diagnostics, snapshot.diagnostics)
+        ? state.diagnostics
+        : snapshot.diagnostics;
     if (state.machineId === snapshot.machineId && state.generatedAt === snapshot.generatedAt
         && state.previewChangedAt === snapshot.previewChangedAt
         && state.refreshState === snapshot.refreshState && sameRows && diagnostics === state.diagnostics) return summaryState;
@@ -237,7 +268,7 @@ export function applyLocalServiceInventorySnapshot(
         const nextPresentation = snapshot.entries.map(row => {
             const material = presentationRow(row);
             const previous = previousById.get(row.id);
-            return previous && JSON.stringify(previous) === JSON.stringify(material) ? previous : material;
+            return previous && areJsonValuesEqual(previous, material) ? previous : material;
         });
         presentationRows.set(nextMap, sameIds && nextPresentation.every((row, index) => row === previousPresentation[index])
             ? previousPresentation : nextPresentation);

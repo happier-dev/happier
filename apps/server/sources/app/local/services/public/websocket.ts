@@ -67,16 +67,21 @@ function readString(value: unknown): string | null {
     return typeof value === "string" && value.trim().length > 0 ? value : null;
 }
 
-function requestHeadersToRecord(headers: Record<string, string | readonly string[] | undefined> | undefined): Record<string, unknown> {
-    return Object.fromEntries(
-        Object.entries(headers ?? {}).flatMap(([key, value]) => (
-            typeof value === "string" || Array.isArray(value)
-                ? [[key, value]]
-                : typeof value === "undefined"
-                    ? []
-                    : [[key, String(value)]]
-        )),
-    );
+function requestHeadersToRecord(
+    headers: Record<string, string | readonly string[] | undefined> | undefined,
+): Record<string, string | readonly string[]> {
+    const out: Record<string, string | readonly string[]> = {};
+    if (!headers) return out;
+    for (const key in headers) {
+        if (!Object.prototype.hasOwnProperty.call(headers, key)) continue;
+        const value = headers[key];
+        if (typeof value === "string" || Array.isArray(value)) {
+            out[key] = value;
+        } else if (typeof value !== "undefined") {
+            out[key] = String(value);
+        }
+    }
+    return out;
 }
 
 function upgradeUrl(request: UpgradeRequest): URL | null {
@@ -95,19 +100,24 @@ function serializeUrlSearchWithoutPublicToken(url: URL): string {
     return search ? `?${search}` : "";
 }
 
-function parsePublicUpgradeRoute(request: UpgradeRequest, options: LocalServicePublicWebSocketUpgradeOptions): PublicUpgradeRoute | null {
-    const url = upgradeUrl(request);
-    if (!url) return null;
-    const headers = requestHeadersToRecord(request.headers);
+function parsePublicUpgradeRoute(
+    url: URL,
+    headers: Readonly<Record<string, string | readonly string[]>>,
+    options: LocalServicePublicWebSocketUpgradeOptions,
+): Readonly<{ route: PublicUpgradeRoute | null; hostname: string | null }> {
+    const hostname = readLocalServiceRequestHostname(headers);
     if (!url.pathname.startsWith(PUBLIC_UPGRADE_ROUTE_PREFIX)) {
-        const hostname = readLocalServiceRequestHostname(headers);
         const exposure = hostname ? options.resolveExposureByHost?.(hostname) : null;
-        if (!exposure) return null;
+        if (!exposure) return { route: null, hostname };
+        const hasQueryToken = Boolean(url.searchParams.get('publicToken'));
         return {
-            exposureId: exposure.exposureId, path: url.pathname,
-            search: serializeUrlSearchWithoutPublicToken(url),
-            rawToken: readLocalServicePublicTokenCookie(headers),
-            hasQueryToken: Boolean(url.searchParams.get('publicToken')),
+            hostname,
+            route: {
+                exposureId: exposure.exposureId, path: url.pathname,
+                search: serializeUrlSearchWithoutPublicToken(url),
+                rawToken: readLocalServicePublicTokenCookie(headers),
+                hasQueryToken,
+            },
         };
     }
     const rest = url.pathname.slice(PUBLIC_UPGRADE_ROUTE_PREFIX.length);
@@ -116,17 +126,20 @@ function parsePublicUpgradeRoute(request: UpgradeRequest, options: LocalServiceP
     try {
         decodedExposureId = encodedExposureId ? decodeURIComponent(encodedExposureId) : null;
     } catch {
-        return null;
+        return { route: null, hostname };
     }
     const exposureId = readString(decodedExposureId);
-    if (!exposureId) return null;
+    if (!exposureId) return { route: null, hostname };
     const queryToken = readLocalServicePublicQueryToken(Object.fromEntries(url.searchParams.entries()));
     return {
-        exposureId,
-        path: `/${pathParts.join("/")}`,
-        search: serializeUrlSearchWithoutPublicToken(url),
-        rawToken: readLocalServicePublicTokenCookie(headers),
-        hasQueryToken: Boolean(queryToken),
+        hostname,
+        route: {
+            exposureId,
+            path: `/${pathParts.join("/")}`,
+            search: serializeUrlSearchWithoutPublicToken(url),
+            rawToken: readLocalServicePublicTokenCookie(headers),
+            hasQueryToken: Boolean(queryToken),
+        },
     };
 }
 
@@ -167,8 +180,11 @@ export async function handleLocalServicePublicWebSocketUpgrade(
     head: Uint8Array,
     options: LocalServicePublicWebSocketUpgradeOptions,
 ): Promise<void> {
-    const route = parsePublicUpgradeRoute(request, options);
-    if (!route && !upgradeUrl(request)?.pathname.startsWith(PUBLIC_UPGRADE_ROUTE_PREFIX)) return;
+    const url = upgradeUrl(request);
+    if (!url) return;
+    const headers = requestHeadersToRecord(request.headers);
+    const { route, hostname } = parsePublicUpgradeRoute(url, headers, options);
+    if (!route && !url.pathname.startsWith(PUBLIC_UPGRADE_ROUTE_PREFIX)) return;
     claimHttpUpgrade(request);
 
     if (options.featureEnabled && !await options.featureEnabled(request)) {
@@ -180,18 +196,16 @@ export async function handleLocalServicePublicWebSocketUpgrade(
         await sendUpgradeError(socket, 400, 'Bad Request');
         return;
     }
-    const hostname = readLocalServiceRequestHostname(requestHeadersToRecord(request.headers));
     if (options.resolveExposureByHost && (!hostname || options.resolveExposureByHost(hostname)?.exposureId !== route.exposureId)) {
         await sendUpgradeError(socket, 403, 'Forbidden');
         return;
     }
 
-    if (route.hasQueryToken || !isLocalServiceUpgradeOriginAdmitted(requestHeadersToRecord(request.headers))) {
+    if (route.hasQueryToken || !isLocalServiceUpgradeOriginAdmitted(headers)) {
         await sendUpgradeError(socket, 403, "Forbidden");
         return;
     }
 
-    const headers = requestHeadersToRecord(request.headers);
     const bearerAuth = await readOptionalPublicAuthDisposition(headers.authorization);
     if (bearerAuth.status === "session_runtime_forbidden") {
         await sendUpgradeError(socket, 403, "Forbidden");
@@ -233,15 +247,7 @@ export async function handleLocalServicePublicWebSocketUpgrade(
             request: {
                 path: route.path,
                 search: route.search,
-                headers: Object.fromEntries(
-                    Object.entries(request.headers ?? {}).flatMap(([key, value]) => (
-                        typeof value === "string" || Array.isArray(value)
-                            ? [[key, value]]
-                            : typeof value === "undefined"
-                                ? []
-                                : [[key, String(value)]]
-                    )),
-                ),
+                headers,
                 rawHeaders: request.rawHeaders ?? [],
                 externalProtocol: resolveLocalServiceExternalProtocol({
                     requestIsSecure: request.socket?.encrypted === true,

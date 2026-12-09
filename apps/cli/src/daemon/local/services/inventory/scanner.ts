@@ -176,9 +176,16 @@ export function normalizeLocalServiceScan(input: Readonly<{
         ? Number.POSITIVE_INFINITY
         : Math.max(1, Math.trunc(input.staleAfterMs));
     const projectProcessLineage = createProcessLineageProjector(input.processes);
-    const isInternalListener = (listener: Pick<LocalServiceListenerFact, 'address' | 'port' | 'pid'>): boolean => {
-        if (listener.pid !== undefined && input.internalProcessPids?.includes(listener.pid)) return true;
-        const address = classifyAddress(listener.address);
+    const internalProcessPidSet = input.internalProcessPids && input.internalProcessPids.length > 0
+        ? new Set(input.internalProcessPids)
+        : null;
+    const isInternalListener = (
+        listener: Pick<LocalServiceListenerFact, 'address' | 'port' | 'pid'>,
+        preclassifiedAddress?: NormalizedLocalServiceInventoryEntry['address'],
+    ): boolean => {
+        if (listener.pid !== undefined && internalProcessPidSet?.has(listener.pid)) return true;
+        if (internalEndpoints.length === 0) return false;
+        const address = preclassifiedAddress ?? classifyAddress(listener.address);
         const host = normalizeHostnameForLoopbackCheck(address.host);
         return internalEndpoints.some(endpoint => {
             if (endpoint.port !== listener.port) return false;
@@ -193,16 +200,16 @@ export function normalizeLocalServiceScan(input: Readonly<{
     };
 
     for (const listener of input.listeners) {
-        if (isInternalListener(listener)) continue;
+        if (listener.pid !== undefined && internalProcessPidSet?.has(listener.pid)) continue;
         const address = classifyAddress(listener.address);
+        if (internalEndpoints.length > 0 && isInternalListener(listener, address)) continue;
         const recovered = listener.pid
             ? projectProcessLineage(listener.pid)
             : undefined;
         const owned = listener.pid === undefined ? undefined : ownershipByPid.get(listener.pid);
-        const cwdMatch = matchWorkspaceAssociation({ cwd: recovered?.cwd, workspaces: input.workspaces });
         const workspaceMatch = owned?.workspacePath
             ? { workspace: { path: owned.workspacePath, association: 'process_tree' as const }, workspaceAssociationConfidence: 'high' as const }
-            : cwdMatch;
+            : matchWorkspaceAssociation({ cwd: recovered?.cwd, workspaces: input.workspaces });
         const ownerSessionId = owned?.owner?.kind === 'session' ? owned.owner.sessionId
             : owned?.owner && 'sessionId' in owned.owner ? owned.owner.sessionId : undefined;
         const sessionAttribution = ownerSessionId ? { id: ownerSessionId } : undefined;
@@ -224,9 +231,10 @@ export function normalizeLocalServiceScan(input: Readonly<{
             pid: listener.pid,
             processStartTimeMs: listenerProcess?.processStartTimeMs,
         });
+        const resolvedFolderLabel = folderLabel(recovered?.cwd);
         const presentation = {
             ...(classification?.displayName ? { displayName: classification.displayName } : {}),
-            ...(folderLabel(recovered?.cwd) ? { folderLabel: folderLabel(recovered?.cwd) } : {}),
+            ...(resolvedFolderLabel ? { folderLabel: resolvedFolderLabel } : {}),
             addressLabel: addressLabel(address, listener.port),
         };
         entries.set(id, {
@@ -265,7 +273,7 @@ export function normalizeLocalServiceScan(input: Readonly<{
     }
 
     for (const previous of input.previous?.entries ?? []) {
-        if (isInternalListener({ address: previous.address.host, port: previous.port, pid: previous.provenance?.process?.pid })) continue;
+        if (isInternalListener({ address: previous.address.host, port: previous.port, pid: previous.provenance?.process?.pid }, previous.address)) continue;
         if (entries.has(previous.id)) continue;
         const missingAgeMs = now - previous.lastSeenAt;
         if (previous.state === 'gone' && missingAgeMs >= staleAfterMs * 2) {

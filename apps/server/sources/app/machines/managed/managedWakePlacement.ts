@@ -45,11 +45,30 @@ export async function readManagedWakeSessionsInTx(tx: Tx, sessionIds: readonly s
     return sessions;
 }
 
+const STORED_MANAGED_WAKE_TARGET_SCHEMA = createStoredReadSchema(ManagedWakeTargetV1Schema);
+
+const PENDING_MANAGED_WAKE_SELECT = {
+    sessionId: true,
+    localId: true,
+    status: true,
+    messageRole: true,
+    authorAccountId: true,
+    deliveryState: true,
+    providerAction: true,
+    inputAdmissionReceipt: true,
+} as const;
+
+type PendingManagedWakeRow = Prisma.SessionPendingMessageGetPayload<{ select: typeof PENDING_MANAGED_WAKE_SELECT }>;
+
+function pendingWakeKey(sessionId: string, localId: string): string {
+    return `${sessionId.length}:${sessionId}\u0000${localId}`;
+}
+
 /** The retained pending origin must still name this exact accepted input. */
 export function readStoredPendingManagedWakeTarget(session: Pick<ManagedWakeSession, 'id' | 'pendingActivationStatus'
     | 'pendingActivationManagedTarget' | 'pendingActivationRequestId' | 'pendingActivationRequestedAt'>): ManagedWakeTargetV1 | undefined {
     if (session.pendingActivationStatus !== 'waiting') return undefined;
-    const stored = createStoredReadSchema(ManagedWakeTargetV1Schema).safeParse(session.pendingActivationManagedTarget);
+    const stored = STORED_MANAGED_WAKE_TARGET_SCHEMA.safeParse(session.pendingActivationManagedTarget);
     if (!stored.success || stored.data.origin.kind !== 'session-input'
         || stored.data.origin.session.sessionId !== session.id
         || stored.data.origin.session.homeId !== stored.data.homeId
@@ -109,22 +128,27 @@ export async function readPendingManagedWakeTargetsInTx(tx: Tx, sessions: readon
     const bindings = await readManagedWakeTargetBindingsInTx(tx,
         retained.map(({ session, target }) => ({ actorAccountId: session.accountId, machineId: target.enrolledMachineId })));
     const pendingIds = retained.map(({ session }) => ({ sessionId: session.id, localId: session.pendingActivationRequestId! }));
-    const pendingRows: SessionPendingMessage[] = [];
-    if (resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres') pendingRows.push(...await tx.$queryRawUnsafe<SessionPendingMessage[]>(
-        `SELECT p.* FROM "SessionPendingMessage" p
+    const pendingRows: PendingManagedWakeRow[] = [];
+    if (resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres') pendingRows.push(...await tx.$queryRawUnsafe<PendingManagedWakeRow[]>(
+        `SELECT p."sessionId", p."localId", p."status", p."messageRole", p."authorAccountId",
+                p."deliveryState", p."providerAction", p."inputAdmissionReceipt"
+         FROM "SessionPendingMessage" p
          JOIN jsonb_to_recordset($1::jsonb) AS requested("sessionId" text, "localId" text)
          ON p."sessionId" = requested."sessionId" AND p."localId" = requested."localId"
          WHERE p."targetExecutionRunId" IS NULL`, JSON.stringify(pendingIds)));
     else for (const ids of portableQueryChunks({ values: pendingIds, bindingsPerValue: 2, fixedBindings: 1 })) {
-        pendingRows.push(...await tx.sessionPendingMessage.findMany({ where: { OR: [...ids], targetExecutionRunId: null } }));
+        pendingRows.push(...await tx.sessionPendingMessage.findMany({
+            where: { OR: [...ids], targetExecutionRunId: null },
+            select: PENDING_MANAGED_WAKE_SELECT,
+        }));
     }
-    const byPending = new Map(pendingRows.map(pending => [JSON.stringify([pending.sessionId, pending.localId]), pending]));
+    const byPending = new Map(pendingRows.map(pending => [pendingWakeKey(pending.sessionId, pending.localId), pending]));
     const candidates = retained.flatMap(({ session, target }, index) => {
         const binding = bindings[index];
         if (!binding || !hasManagedWakeAuthority(binding.controllerRole, binding.wakeOnAcceptedMessage, 'session-input')) return [];
         const current = ManagedWakeTargetV1Schema.parse({ ...binding.binding, origin: target.origin });
         const admittedTarget = readPendingManagedWakeInputTarget(session,
-            byPending.get(JSON.stringify([session.id, session.pendingActivationRequestId])), current);
+            byPending.get(pendingWakeKey(session.id, session.pendingActivationRequestId!)), current);
         return admittedTarget ? [{ sessionId: session.id, current, admittedTarget }] : [];
     });
     const currentness = await areCurrentSessionInputMachineTargetsInTx(tx, candidates.map(candidate => candidate.admittedTarget), {

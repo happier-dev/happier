@@ -6,20 +6,16 @@ export type DetectedTerminalUrl = Readonly<{
 
 const OSC_SEQUENCE_RE = /\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g;
 const CSI_SEQUENCE_RE = /\u001b\[[0-?]*[ -/]*[@-~]/g;
+const HTTP_URL_RE = /(https?:\/\/[^\s<>"'`]+)/g;
 const TRAILING_PUNCT_RE = /[),.;:!?\\\]\}]+$/g;
 const TAIL_SEPARATOR_RE = /[\s<>"'`]/;
 
-function stripOscSequences(input: string): string {
-  return input.replace(OSC_SEQUENCE_RE, '');
-}
-
-function stripCsiSequences(input: string): string {
-  return input.replace(CSI_SEQUENCE_RE, '');
-}
-
 function stripAnsi(input: string): string {
   if (!input.includes('\u001b')) return input;
-  return stripCsiSequences(stripOscSequences(input));
+  let out = input;
+  if (out.includes('\u001b]')) out = out.replace(OSC_SEQUENCE_RE, '');
+  if (out.includes('\u001b[')) out = out.replace(CSI_SEQUENCE_RE, '');
+  return out;
 }
 
 function trimUrlPunctuation(raw: string): string {
@@ -104,9 +100,9 @@ export function createTerminalUrlDetector(params: Readonly<{ bufferLimit: number
   const extractUrls = (allowBufferEnd: boolean, context: string): readonly DetectedTerminalUrl[] => {
     if (!buffer.includes('://')) return [];
     const out: DetectedTerminalUrl[] = [];
-    const regex = /(https?:\/\/[^\s<>"'`]+)/g;
+    HTTP_URL_RE.lastIndex = 0;
     let match: RegExpExecArray | null = null;
-    while ((match = regex.exec(buffer))) {
+    while ((match = HTTP_URL_RE.exec(buffer))) {
       const rawUrl = match[1] ?? '';
       const endIndex = (match.index ?? 0) + rawUrl.length;
       if (!allowBufferEnd && endIndex >= buffer.length) continue;

@@ -802,13 +802,63 @@ export function registerPeerTcpTunnelRelayTerminator(
             tunnelId = frameTunnelId(envelope.frame);
             frame = envelope.frame as SessionFrame;
         } else {
-            const routingHeader = decodePeerTcpTunnelBinaryFrameHeaderV2({
+            if (envelope.frame.byteLength > maxFramedMessageBytes) {
+                const routingHeader = decodePeerTcpTunnelBinaryFrameHeaderV2({
+                    frame: envelope.frame,
+                    maxHeaderBytes: maxBinaryHeaderBytes,
+                });
+                if (routingHeader.ok && routingHeader.header.substreamId) {
+                    const active = activeTunnels.get(routingHeader.header.tunnelId);
+                    const voiceSubstream = parseDaemonVoiceInferenceSttSubstreamId(routingHeader.header.substreamId);
+                    if (
+                        active
+                        && voiceSubstream
+                        && active.flowKind === 'voice_media'
+                        && active.encoding === PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2
+                        && active.applicationSubstreams
+                        && options.voiceBinaryAppendConsumer
+                    ) {
+                        await active.applicationSubstreams.denySubstream(
+                            routingHeader.header.substreamId,
+                            'encoded_frame_too_large',
+                        );
+                    }
+                }
+                return;
+            }
+            const decodedBinary = decodePeerTcpTunnelBinaryFrameV2({
                 frame: envelope.frame,
                 maxHeaderBytes: maxBinaryHeaderBytes,
+                maxPayloadBytes: maxRawPayloadBytes,
             });
-            if (routingHeader.ok && routingHeader.header.substreamId) {
-                const active = activeTunnels.get(routingHeader.header.tunnelId);
-                const voiceSubstream = parseDaemonVoiceInferenceSttSubstreamId(routingHeader.header.substreamId);
+            if (!decodedBinary.ok) {
+                const routingHeader = decodePeerTcpTunnelBinaryFrameHeaderV2({
+                    frame: envelope.frame,
+                    maxHeaderBytes: maxBinaryHeaderBytes,
+                });
+                if (routingHeader.ok && routingHeader.header.substreamId) {
+                    const active = activeTunnels.get(routingHeader.header.tunnelId);
+                    const voiceSubstream = parseDaemonVoiceInferenceSttSubstreamId(routingHeader.header.substreamId);
+                    if (
+                        active
+                        && voiceSubstream
+                        && active.flowKind === 'voice_media'
+                        && active.encoding === PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2
+                        && active.applicationSubstreams
+                        && options.voiceBinaryAppendConsumer
+                    ) {
+                        await active.applicationSubstreams.denySubstream(
+                            routingHeader.header.substreamId,
+                            peerTcpTunnelBinaryDecodeFailureReason(decodedBinary.reasonCode),
+                        );
+                    }
+                }
+                return;
+            }
+            const { header, payload } = decodedBinary;
+            if (header.substreamId) {
+                const active = activeTunnels.get(header.tunnelId);
+                const voiceSubstream = parseDaemonVoiceInferenceSttSubstreamId(header.substreamId);
                 if (
                     active
                     && voiceSubstream
@@ -817,36 +867,17 @@ export function registerPeerTcpTunnelRelayTerminator(
                     && active.applicationSubstreams
                     && options.voiceBinaryAppendConsumer
                 ) {
-                    if (envelope.frame.byteLength > maxFramedMessageBytes) {
-                        await active.applicationSubstreams.denySubstream(
-                            routingHeader.header.substreamId,
-                            'encoded_frame_too_large',
-                        );
-                        return;
-                    }
-                    const admittedFrame = decodePeerTcpTunnelBinaryFrameV2({
-                        frame: envelope.frame,
-                        maxHeaderBytes: maxBinaryHeaderBytes,
-                        maxPayloadBytes: maxRawPayloadBytes,
-                    });
-                    if (!admittedFrame.ok) {
-                        await active.applicationSubstreams.denySubstream(
-                            routingHeader.header.substreamId,
-                            peerTcpTunnelBinaryDecodeFailureReason(admittedFrame.reasonCode),
-                        );
-                        return;
-                    }
-                    await active.applicationSubstreams.acceptBinaryFrame(envelope.frame, async ({ payload, sequence }) => {
+                    await active.applicationSubstreams.acceptBinaryFrame(envelope.frame, async ({ payload: subPayload, sequence }) => {
                         let responsePayload: Uint8Array | null = null;
                         await dispatchDaemonVoiceInferenceSttBinaryAppend({
                             consumer: options.voiceBinaryAppendConsumer!,
                             header: {
-                                ...routingHeader.header,
+                                ...header,
                                 kind: 'data',
                                 direction: 'client_to_daemon',
                                 sequence,
                             },
-                            payload,
+                            payload: subPayload,
                             voiceMediaApplicationAuthority: active.voiceMediaApplicationAuthority,
                             onResponse: (response) => {
                                 responsePayload = encodeVoiceConsumerResponse(response);
@@ -856,47 +887,35 @@ export function registerPeerTcpTunnelRelayTerminator(
                     });
                     return;
                 }
-            }
-            if (envelope.frame.byteLength > maxFramedMessageBytes) {
-                return;
-            }
-            const decodedHeader = decodePeerTcpTunnelBinaryFrameV2({
-                frame: envelope.frame,
-                maxHeaderBytes: maxBinaryHeaderBytes,
-                maxPayloadBytes: maxRawPayloadBytes,
-            });
-            if (decodedHeader.ok && decodedHeader.header.substreamId) {
-                const active = activeTunnels.get(decodedHeader.header.tunnelId);
                 if (!active) {
-                    if (queueFrameForOpeningTunnel(decodedHeader.header.tunnelId, envelope)) return;
+                    if (queueFrameForOpeningTunnel(header.tunnelId, envelope)) return;
                     emitObservability({
                         kind: 'flow.denied',
-                        tunnelId: decodedHeader.header.tunnelId,
+                        tunnelId: header.tunnelId,
                         reasonCode: 'tunnel_not_open',
                     });
-                    emitAbort(decodedHeader.header.tunnelId, 'tunnel_not_open');
+                    emitAbort(header.tunnelId, 'tunnel_not_open');
                     return;
                 }
                 if (active.encoding !== PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2 || !active.substreamMux) {
                     emitObservability({
                         kind: 'flow.denied',
-                        tunnelId: decodedHeader.header.tunnelId,
+                        tunnelId: header.tunnelId,
                         reasonCode: 'encoding_unsupported',
                     });
-                    emitAbort(decodedHeader.header.tunnelId, 'encoding_unsupported');
+                    emitAbort(header.tunnelId, 'encoding_unsupported');
                     return;
                 }
                 if (await rejectIfSignedFrameCapExceeded({
                     active,
-                    tunnelId: decodedHeader.header.tunnelId,
-                    payloadBytes: decodedHeader.payload.byteLength,
+                    tunnelId: header.tunnelId,
+                    payloadBytes: payload.byteLength,
                 })) {
                     return;
                 }
-                const voiceSubstream = parseDaemonVoiceInferenceSttSubstreamId(decodedHeader.header.substreamId);
                 if (await rejectIfVoiceRelayCarriesGenericFrame({
                     active,
-                    tunnelId: decodedHeader.header.tunnelId,
+                    tunnelId: header.tunnelId,
                     allowed: active.flowKind === 'voice_media'
                         ? voiceSubstream !== null
                         : voiceSubstream === null,
@@ -904,30 +923,9 @@ export function registerPeerTcpTunnelRelayTerminator(
                     return;
                 }
                 if (voiceSubstream) {
-                    if (active.applicationSubstreams && options.voiceBinaryAppendConsumer) {
-                        await active.applicationSubstreams.acceptBinaryFrame(envelope.frame, async ({ payload, sequence }) => {
-                            let responsePayload: Uint8Array | null = null;
-                            await dispatchDaemonVoiceInferenceSttBinaryAppend({
-                                consumer: options.voiceBinaryAppendConsumer,
-                                header: {
-                                    ...decodedHeader.header,
-                                    kind: 'data',
-                                    direction: 'client_to_daemon',
-                                    sequence,
-                                },
-                                payload,
-                                voiceMediaApplicationAuthority: active.voiceMediaApplicationAuthority,
-                                onResponse: (response) => {
-                                    responsePayload = encodeVoiceConsumerResponse(response);
-                                },
-                            });
-                            return responsePayload;
-                        });
-                        return;
-                    }
                     if (await rejectIfVoiceRelayCarriesGenericFrame({
                         active,
-                        tunnelId: decodedHeader.header.tunnelId,
+                        tunnelId: header.tunnelId,
                         allowed: false,
                     })) {
                         return;
@@ -936,14 +934,49 @@ export function registerPeerTcpTunnelRelayTerminator(
                 await active.substreamMux.acceptBinaryFrame(envelope.frame);
                 return;
             }
-            const decoded = decodePeerTcpTunnelBinaryFrameForSession({
-                frame: envelope.frame,
-                maxBinaryHeaderBytes,
-                maxRawPayloadBytes,
-            });
-            if (!decoded.ok) return;
-            tunnelId = decoded.frame.tunnelId;
-            frame = decoded.frame;
+            // Convert the single already-decoded binary V2 frame into the session frame without re-decoding.
+            if (header.kind === 'data') {
+                if (!header.direction || header.sequence === undefined) return;
+                frame = {
+                    v: 1,
+                    kind: 'data',
+                    tunnelId: header.tunnelId,
+                    direction: header.direction,
+                    sequence: header.sequence,
+                    payload,
+                };
+            } else if (header.kind === 'ack') {
+                if (!header.direction || header.ack === undefined || header.window === undefined) return;
+                frame = {
+                    v: 1,
+                    kind: 'ack',
+                    tunnelId: header.tunnelId,
+                    direction: header.direction,
+                    nextSequence: header.ack,
+                    windowBytes: header.window,
+                };
+            } else if (header.kind === 'close') {
+                if (!header.reasonCode) return;
+                frame = {
+                    v: 1,
+                    kind: 'close',
+                    tunnelId: header.tunnelId,
+                    ...(header.direction ? { direction: header.direction } : {}),
+                    halfClose: header.halfClose ?? false,
+                    reasonCode: header.reasonCode,
+                };
+            } else if (header.kind === 'abort') {
+                if (!header.reasonCode) return;
+                frame = {
+                    v: 1,
+                    kind: 'abort',
+                    tunnelId: header.tunnelId,
+                    reasonCode: header.reasonCode,
+                };
+            } else {
+                return;
+            }
+            tunnelId = header.tunnelId;
         }
 
         const active = activeTunnels.get(tunnelId);

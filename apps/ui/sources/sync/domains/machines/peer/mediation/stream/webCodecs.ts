@@ -93,12 +93,24 @@ export function createBrowserLiveStreamWebCodecsAdapter(input: Readonly<{
 }> = {}): LiveStreamWebCodecsAdapter {
     const scope = input.scope ?? globalThis;
     let decoder: BrowserVideoDecoder | null = null;
-    const pendingDecodes: PendingDecode[] = [];
+    let encodedVideoChunkCtor: BrowserEncodedVideoChunkConstructor | null = null;
+    let cachedCanvas: BrowserCanvasSurface | null = null;
+    let cachedContext: CanvasRenderingContext2D | null = null;
+    const pendingDecodes: Array<PendingDecode | undefined> = [];
+    let pendingHead = 0;
 
     const rejectPendingDecodes = (error: Error): void => {
-        const pending = pendingDecodes.splice(0);
+        const start = pendingHead;
+        const end = pendingDecodes.length;
+        pendingHead = 0;
+        if (start >= end) {
+            pendingDecodes.length = 0;
+            return;
+        }
+        const pending = pendingDecodes.slice(start, end);
+        pendingDecodes.length = 0;
         for (const decode of pending) {
-            decode.reject(error);
+            decode?.reject(error);
         }
     };
 
@@ -108,19 +120,31 @@ export function createBrowserLiveStreamWebCodecsAdapter(input: Readonly<{
             decoder.close();
         } finally {
             decoder = null;
+            encodedVideoChunkCtor = null;
+            cachedCanvas = null;
+            cachedContext = null;
             rejectPendingDecodes(new Error('webcodecs_decoder_closed'));
         }
     };
 
     const drawFrame = (frame: BrowserVideoFrame): void => {
-        const canvas = input.getCanvas?.();
-        const context = canvas?.getContext?.('2d');
-        if (!canvas || !context) return;
+        const canvas = input.getCanvas?.() ?? null;
+        if (!canvas) {
+            cachedCanvas = null;
+            cachedContext = null;
+            return;
+        }
+        if (canvas !== cachedCanvas || cachedContext === null) {
+            cachedCanvas = canvas;
+            cachedContext = canvas.getContext?.('2d') ?? null;
+        }
+        const context = cachedContext;
+        if (!context) return;
 
         const width = Math.max(1, Math.floor(frame.displayWidth ?? frame.codedWidth ?? 1));
         const height = Math.max(1, Math.floor(frame.displayHeight ?? frame.codedHeight ?? 1));
-        canvas.width = width;
-        canvas.height = height;
+        if (canvas.width !== width) canvas.width = width;
+        if (canvas.height !== height) canvas.height = height;
         context.drawImage(frame as unknown as CanvasImageSource, 0, 0, width, height);
     };
 
@@ -130,8 +154,19 @@ export function createBrowserLiveStreamWebCodecsAdapter(input: Readonly<{
         } finally {
             frame.close?.();
         }
-        const pending = pendingDecodes.shift();
-        pending?.resolve();
+        while (pendingHead < pendingDecodes.length) {
+            const pending = pendingDecodes[pendingHead];
+            pendingDecodes[pendingHead] = undefined;
+            pendingHead += 1;
+            if (pendingHead === pendingDecodes.length) {
+                pendingDecodes.length = 0;
+                pendingHead = 0;
+            }
+            if (pending) {
+                pending.resolve();
+                return;
+            }
+        }
     };
 
     const handleDecoderError = (): void => {
@@ -147,7 +182,9 @@ export function createBrowserLiveStreamWebCodecsAdapter(input: Readonly<{
 
             const webCodecsScope = getWebCodecsScope(scope);
             const VideoDecoderCtor = webCodecsScope.VideoDecoder as BrowserVideoDecoderConstructor;
+            const chunkCtor = webCodecsScope.EncodedVideoChunk as BrowserEncodedVideoChunkConstructor;
             close();
+            encodedVideoChunkCtor = chunkCtor;
             decoder = new VideoDecoderCtor({
                 output: handleOutputFrame,
                 error: handleDecoderError,
@@ -159,18 +196,19 @@ export function createBrowserLiveStreamWebCodecsAdapter(input: Readonly<{
             return {};
         },
         decode: async ({ type, payload, timestampUs }) => {
-            const support = resolveBrowserLiveStreamWebCodecsSupport(scope);
-            if (!support.ok) throw new Error(support.reasonCode);
-            if (decoder === null) throw new Error('webcodecs_decoder_not_configured');
+            if (decoder === null || encodedVideoChunkCtor === null) {
+                const support = resolveBrowserLiveStreamWebCodecsSupport(scope);
+                if (!support.ok) throw new Error(support.reasonCode);
+                throw new Error('webcodecs_decoder_not_configured');
+            }
 
-            const webCodecsScope = getWebCodecsScope(scope);
-            const EncodedVideoChunkCtor = webCodecsScope.EncodedVideoChunk as BrowserEncodedVideoChunkConstructor;
+            const EncodedVideoChunkCtor = encodedVideoChunkCtor;
             await new Promise<void>((resolveDecode, rejectDecode) => {
                 const pending: PendingDecode = {
                     resolve: resolveDecode,
                     reject: rejectDecode,
                 };
-                pendingDecodes.push(pending);
+                const slot = pendingDecodes.push(pending) - 1;
                 try {
                     decoder?.decode(new EncodedVideoChunkCtor({
                         type: type === 'keyframe' ? 'key' : 'delta',
@@ -178,9 +216,12 @@ export function createBrowserLiveStreamWebCodecsAdapter(input: Readonly<{
                         data: payload,
                     }));
                 } catch (error) {
-                    const index = pendingDecodes.indexOf(pending);
-                    if (index >= 0) {
-                        pendingDecodes.splice(index, 1);
+                    if (pendingDecodes[slot] === pending) {
+                        pendingDecodes[slot] = undefined;
+                        if (slot === pendingDecodes.length - 1 && pendingHead === slot) {
+                            pendingDecodes.length = 0;
+                            pendingHead = 0;
+                        }
                     }
                     rejectDecode(error instanceof Error ? error : new Error('webcodecs_decode_failed'));
                 }
