@@ -108,6 +108,8 @@ import { resolveConfiguredAcpBackendFromAccountSettings } from '@/agent/acp/cata
 import { createHostDeclarativeAcpAgentRuntimeFactory } from '@/plugins/runtime/runner/createHostDeclarativeAcpAgentRuntimeFactory';
 import { PLUGIN_MANIFEST as ANTIGRAVITY_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/antigravity/src/manifest';
 import { QWEN_ACP_RUNTIME_DEFINITION } from '../../../../../../../packages/plugins/qwen/src/agent/acp/definition';
+import { DEVIN_ACP_RUNTIME_DECLARATION } from '../../../../../../../packages/plugins/devin/src/agent/acp/runtimeDeclaration';
+import { normalizePluginDeclarativeAcpRuntime } from '../definition/plugin';
 
 import {
   createPublicAcpExecutionRun,
@@ -429,6 +431,9 @@ function writePublicComposerAgent(dir: string): string {
             const promptRequestId = successorPrompt;
             successorPrompt = null;
             setTimeout(() => ok(promptRequestId, { stopReason: 'end_turn' }), 100);
+          } else if (request.method === '_cognition.ai/subagent/cancel' && scenario.startsWith('sidechain-devin')) {
+            writeFileSync(join(process.cwd(), 'devin-stop.json'), JSON.stringify(request.params));
+            ok(request.id, {});
           } else if (request.method === 'session/cancel' && scenario === 'kimi-plan-review') {
             planReviewCancelled = true;
           } else if (request.method === undefined && request.id === 'permission-1' && permissionPrompt !== null) {
@@ -443,6 +448,9 @@ function writePublicComposerAgent(dir: string): string {
             }
             lifecycleMethods.push('initialize');
             initializeMetadata = request.params.clientCapabilities?._meta ?? null;
+            if (scenario.startsWith('sidechain-devin')) {
+              writeFileSync(join(process.cwd(), 'devin-initialize.json'), JSON.stringify(initializeMetadata));
+            }
             ok(request.id, {
               protocolVersion: 1,
               ...(scenario.startsWith('agy-api-key-') ? {
@@ -451,7 +459,9 @@ function writePublicComposerAgent(dir: string): string {
               ...(scenario.startsWith('qwen-rewind') ? {
                 agentInfo: { name: 'qwen-code', version: scenario === 'qwen-rewind-legacy' ? '0.27.3' : '0.29.7' },
               } : {}),
-              agentCapabilities: scenario.startsWith('declared-steer')
+              agentCapabilities: scenario.startsWith('sidechain-devin')
+                ? { _meta: { 'cognition.ai/subagentControl': true } }
+                : scenario.startsWith('declared-steer')
                 ? { _meta: { acme: { steering: scenario !== 'declared-steer-unavailable' } } }
                 : scenario === 'media' || scenario === 'structured-steer'
                 ? { promptCapabilities: { image: true } }
@@ -980,6 +990,42 @@ function writePublicComposerAgent(dir: string): string {
               updateRaw(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'call_kilo123', status: 'completed', rawOutput });
               update(sessionId, 'parent output');
               ok(request.id, { stopReason: 'end_turn' });
+            } else if (scenario.startsWith('sidechain-devin')) {
+              const parentId = request.params.sessionId;
+              const parentFinishesFirst = scenario === 'sidechain-devin-background';
+              for (const agentId of ['devin-child-one', 'devin-child-two']) {
+                updateRaw(parentId, { sessionUpdate: 'tool_call_update', toolCallId: agentId,
+                  _meta: { 'cognition.ai/subagent_started': { agentId, title: agentId, task: 'Read one line' } } });
+                updateRaw(parentId, { sessionUpdate: 'agent_message_chunk',
+                  content: { type: 'text', text: 'live ' + agentId },
+                  _meta: { 'cognition.ai/subagent_context': { parentAgentId: agentId } } });
+              }
+              updateRaw(parentId, { sessionUpdate: 'tool_call', title: 'Read README',
+                toolCallId: 'devin-read', kind: 'read', status: 'pending', rawInput: { path: 'README.md' },
+                _meta: { 'cognition.ai/subagent_context': { parentAgentId: 'devin-child-one' } } });
+              updateRaw(parentId, { sessionUpdate: 'tool_call_update', toolCallId: 'devin-read', status: 'completed', rawOutput: 'First line' });
+              updateRaw(parentId, { sessionUpdate: 'tool_call', toolCallId: 'foreign', title: 'Uncorrelated note',
+                kind: 'other', status: 'in_progress', rawInput: { prompt: 'Not a child' },
+                toolMetadata: { nativeSubagent: { kind: 'launch' } } });
+              const finishParent = () => {
+                update(parentId, 'Devin parent done');
+                ok(request.id, { stopReason: 'end_turn' });
+              };
+              if (parentFinishesFirst) finishParent();
+              const complete = setInterval(() => {
+                if (!existsSync(join(process.cwd(), 'devin-release'))) return;
+                clearInterval(complete);
+                if (parentFinishesFirst) updateRaw(parentId, { sessionUpdate: 'agent_message_chunk',
+                  content: { type: 'text', text: 'Child still working after parent' },
+                  _meta: { 'cognition.ai/subagent_context': { parentAgentId: 'devin-child-two' } } });
+                for (const agentId of ['devin-child-one', 'devin-child-two']) {
+                  updateRaw(parentId, { sessionUpdate: 'tool_call_update', toolCallId: agentId,
+                    _meta: { 'cognition.ai/subagent_completed': {
+                      agentId, success: agentId === 'devin-child-two', summary: agentId === 'devin-child-one' ? 'Stopped' : 'Sibling done',
+                    } } });
+                }
+                if (!parentFinishesFirst) finishParent();
+              }, 10);
             } else if (scenario === 'sidechain-structured-child-observations') {
               const callId = 'delegation-batch';
               updateRaw(sessionId, { sessionUpdate: 'tool_call', toolCallId: callId, title: 'Delegate work', kind: 'other', status: 'pending', rawInput: { delegate: true } });
@@ -6575,6 +6621,73 @@ describe('createPublicAcpSession', () => {
         await session.drainPendingPublications();
         expect(imported).toEqual([]);
         expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', turnId, text: 'parent output' }));
+      } finally { subscription.dispose(); await session.dispose(); }
+    });
+  });
+
+  it.each(['foreground', 'background'] as const)('inspects and stops an exact %s Devin ACP child', async scope => {
+    await withTempDir('happier-public-acp-devin-child-', async dir => {
+      const fixture = createFixture(dir, `sidechain-devin-${scope}`);
+      const sessionId = 'host-devin-parent';
+      const turnId = 'devin-turn';
+      const runtime = normalizePluginDeclarativeAcpRuntime(DEVIN_ACP_RUNTIME_DECLARATION);
+      const session = await createPublicAcpSession({ kind: 'create', sessionId, cwd: dir }, {
+        ...runtime,
+        transport: fixture.options.transport,
+      }, {
+        ...fixture.dependencies,
+        sidechainSession: { enqueueAgentMessageCommitted: async () => ({ persisted: true, delivered: false }) },
+      });
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+      const exactAddress = (toolCallId: string) => createAcpToolIdentity({
+        sessionId, turnId, sidechainId: null, toolCallId,
+      }).callLocalId;
+      try {
+        await expect(session.send({ inputIds: ['inspect-devin-child'], delivery: { kind: 'newTurn', turnId },
+          input: { text: 'Read one line in a child' } })).resolves.toEqual({ status: 'admitted' });
+        await waitForCondition(() => events.some(event => event.kind === 'message-delta' && event.text === 'live devin-child-two'),
+          { timeoutMs: 5000, intervalMs: 10, label: 'live Devin child output' });
+        const first = exactAddress('devin-child-one');
+        const second = exactAddress('devin-child-two');
+        expect(events).toContainEqual(expect.objectContaining({
+          kind: 'tool-call', toolName: 'SubAgent', toolCallId: 'devin-child-one',
+          input: expect.objectContaining({ prompt: 'Read one line', sidechainId: first, nativeChildControl: { stop: true } }),
+        }));
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'live devin-child-one', sidechainId: first }));
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'live devin-child-two', sidechainId: second }));
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-call', toolCallId: 'devin-read', sidechainId: first }));
+        if (scope === 'foreground') {
+          expect(events).not.toContainEqual(expect.objectContaining({ kind: 'turn-complete' }));
+        } else {
+          await collectUntil(events, 'turn-complete');
+          expect(events).not.toContainEqual(expect.objectContaining({ kind: 'tool-result', toolCallId: 'devin-child-one' }));
+        }
+        expect(JSON.parse(readFileSync(path.join(dir, 'devin-initialize.json'), 'utf8'))).toMatchObject({
+          'cognition.ai/subagentSupport': true,
+          'cognition.ai/subagentControl': true,
+        });
+        const stop = { kind: 'stop' } as const;
+        const stopReceipt = path.join(dir, 'devin-stop.json');
+        expect(await session.controlNativeSubagent?.({ toolId: exactAddress('foreign'), command: stop })).toEqual({ status: 'not_running' });
+        expect(events).not.toContainEqual(expect.objectContaining({ kind: 'tool-call', toolCallId: 'foreign', toolName: 'SubAgent' }));
+        expect(await session.controlNativeSubagent?.({ toolId: first, command: { kind: 'steer', text: 'Do something else' } })).toEqual({ status: 'unsupported' });
+        expect(existsSync(stopReceipt)).toBe(false);
+        expect(await session.controlNativeSubagent?.({ toolId: first, command: stop })).toEqual({ status: 'requested' });
+        expect(JSON.parse(readFileSync(stopReceipt, 'utf8'))).toEqual({ sessionId: 'provider-created', agentId: 'devin-child-one' });
+        await writeFile(path.join(dir, 'devin-release'), '');
+        await collectUntil(events, 'turn-complete');
+        await waitForCondition(() => events.some(event => event.kind === 'tool-result' && event.toolCallId === 'devin-child-two'),
+          { timeoutMs: 5000, intervalMs: 10, label: 'Devin sibling completes' });
+        if (scope === 'background') {
+          expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', turnId, sidechainId: second,
+            text: 'Child still working after parent' }));
+        }
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-result', toolCallId: 'devin-child-one', isError: true }));
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-result', toolCallId: 'devin-child-two', isError: false }));
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'Devin parent done' }));
+        expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(1);
+        expect(await session.controlNativeSubagent?.({ toolId: first, command: stop })).toEqual({ status: 'not_running' });
       } finally { subscription.dispose(); await session.dispose(); }
     });
   });

@@ -205,6 +205,23 @@ const PluginAgentAcpMcpInputPolicyV2Schema = lazyZodSchema(() => z.strictObject(
 }));
 export type PluginAgentAcpMcpInputPolicyV2 = z.infer<typeof PluginAgentAcpMcpInputPolicyV2Schema>;
 
+/** Wire field names for an ACP dialect that reports native children on the parent connection. */
+const PluginAgentAcpChildActivityV2Schema = lazyZodSchema(() => {
+  const field = z.string().check(z.trim(), z.minLength(1));
+  return z.strictObject({
+    clientCapability: field,
+    context: z.strictObject({ metaKey: field, childIdKey: field, rootId: z.optional(field) }),
+    started: z.strictObject({ metaKey: field, childIdKey: field, labelKey: field, promptKey: field }),
+    completed: z.strictObject({ metaKey: field, childIdKey: field, successKey: field, summaryKey: field }),
+    stop: z.optional(z.strictObject({
+      clientCapability: field,
+      method: field,
+      sessionIdKey: field,
+      childIdKey: field,
+    }).check(z.refine(value => value.sessionIdKey !== value.childIdKey, 'Child control requires distinct session and child fields.'))),
+  });
+});
+
 export const PluginAgentAcpDefinitionV2Schema = lazyZodSchema(() => z.strictObject({
   auth: z.optional(z.strictObject({
     methodId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
@@ -214,6 +231,7 @@ export const PluginAgentAcpDefinitionV2Schema = lazyZodSchema(() => z.strictObje
     })),
   })),
   modelConfigOptionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  nativeChildActivity: z.optional(PluginAgentAcpChildActivityV2Schema),
   stderrRules: z.optional(PluginAgentAcpStderrRulesV2Schema),
   mcp: z.optional(PluginAgentAcpMcpInputPolicyV2Schema),
   skills: z.optional(z.strictObject({ sessionDelivery: PluginAgentAcpSkillsSessionDeliveryV2Schema })),
@@ -231,6 +249,7 @@ export const PluginAgentAcpDefinitionV2Schema = lazyZodSchema(() => z.strictObje
 }).check(z.refine((value) => (
     value.auth !== undefined
     || value.modelConfigOptionId !== undefined
+    || value.nativeChildActivity !== undefined
     || value.stderrRules !== undefined
     || value.mcp !== undefined
     || value.skills !== undefined

@@ -37,8 +37,10 @@ export function buildInitializeRequest(params: {
   terminalEnabled?: boolean;
   elicitationEnabled?: boolean;
   parameterizedModelPicker?: boolean;
+  nativeChildCapabilities?: Readonly<Record<string, true>>;
 }): InitializeRequest {
   const fsEnabled = params.fsEnabled ?? isAcpFsEnabled();
+  const picker = params.parameterizedModelPicker;
   return {
     protocolVersion: 1,
     clientCapabilities: {
@@ -48,8 +50,8 @@ export function buildInitializeRequest(params: {
       },
       ...(params.terminalEnabled ? { terminal: true } : {}),
       ...(params.elicitationEnabled ? { elicitation: { form: {} } } : {}),
-      ...(typeof params.parameterizedModelPicker === 'boolean'
-        ? { _meta: { parameterizedModelPicker: params.parameterizedModelPicker } }
+      ...(params.nativeChildCapabilities || typeof picker === 'boolean'
+        ? { _meta: { ...params.nativeChildCapabilities, ...(typeof picker === 'boolean' ? { parameterizedModelPicker: picker } : {}) } }
         : {}),
     },
     clientInfo: {

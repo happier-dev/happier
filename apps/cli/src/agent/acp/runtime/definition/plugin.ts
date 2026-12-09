@@ -35,6 +35,9 @@ export function normalizePluginDeclarativeAcpRuntime(
       ...(parsed.definition.modelConfigOptionId
         ? { modelConfigOptionId: parsed.definition.modelConfigOptionId }
         : {}),
+      ...(parsed.definition.nativeChildActivity
+        ? { nativeChildActivity: parsed.definition.nativeChildActivity }
+        : {}),
       ...(parsed.definition.usageLimitDiagnostic
         ? { usageLimitDiagnostic: parsed.definition.usageLimitDiagnostic }
         : {}),

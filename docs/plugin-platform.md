@@ -1999,6 +1999,16 @@ are closed known-field projections; diagnostic admission retains its existing
 strict schema and informational transcript messages keep their existing reader
 contract. See the [author example](../apps/docs/content/docs/plugins/agent-runtimes/acp.mdx#native-update-metadata).
 
+A declarative ACP runtime can use `nativeChildActivity` when the vendor's
+metadata identifies each child independently. The declaration names the
+client capability and the fields for child start, context, and completion.
+The host resolves those updates to the existing tool sidechain and preserves
+the original parent turn when a child continues after it ends. An optional
+Stop declaration names the native method and request field names. The host
+advertises Stop only for an acknowledged capability and routes the existing
+Session Action to the exact running child. The vendor acknowledgement means
+the request was accepted. The child's own completion update settles the row.
+
 The existing `AgentAcpToolNameResolver` also accepts a `{ toolName, input }`
 projection when a native wrapper needs both fields decoded. The same plugin
 codec supplies updates and permissions, including the awaitable runtime bridge;

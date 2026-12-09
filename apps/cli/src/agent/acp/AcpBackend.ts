@@ -409,6 +409,7 @@ export interface AcpBackendOptions {
 
   /** Whether the ACP agent should advertise its parameterized model picker. */
   parameterizedModelPicker?: boolean;
+  nativeChildCapabilities?: Readonly<Record<string, true>>;
 
   /** Declarative ACP config-option id used instead of legacy session/set_model. */
   modelConfigOptionId?: string;
@@ -1489,6 +1490,7 @@ export class AcpBackend implements CatalogAcpBackend {
       fsEnabled,
       terminalEnabled: workspaceTerminal !== undefined,
       elicitationEnabled: typeof this.options.permissionHandler?.handleElicitation === 'function',
+      nativeChildCapabilities: this.options.nativeChildCapabilities,
       ...(typeof this.options.parameterizedModelPicker === 'boolean'
         ? { parameterizedModelPicker: this.options.parameterizedModelPicker }
         : {}),
@@ -2183,6 +2185,22 @@ export class AcpBackend implements CatalogAcpBackend {
     return new Set(this.toolCalls.activeCalls().map((call) => call.toolCallId));
   }
 
+  isRunningNativeChild(toolCallId: string): boolean {
+    return this.toolCalls.readRunningNativeChild(toolCallId) !== null;
+  }
+
+  private isRetainedNativeChildUpdate(update: unknown): boolean {
+    const record = asRecord(update);
+    const type = record?.sessionUpdate;
+    const childId = type === 'tool_call_update' && typeof record?.toolCallId === 'string'
+      ? record.toolCallId
+      : type === 'agent_message_chunk' || type === 'agent_thought_chunk'
+        ? this.options.readMessageLaunchToolCallId?.(update) : null;
+    if (!childId) return false;
+    const child = this.toolCalls.readRunningNativeChild(childId);
+    return child !== null && (this.isCurrentTurnGenerationClosed() || child.fromPriorTurn);
+  }
+
   /** Normalize updates through shared publishers, excluding competing ACP prompt output while a journal continuation owns the turn. */
   private async handleSessionUpdate(params: SessionNotification, source: 'live' | 'provider' | 'released' = 'live'): Promise<void> {
     const replayCapture = this.replayCapture;
@@ -2206,6 +2224,10 @@ export class AcpBackend implements CatalogAcpBackend {
       for (const update of sourceUpdates) {
         const record = asRecord(update);
         const sessionUpdateType = typeof record?.sessionUpdate === 'string' ? record.sessionUpdate : undefined;
+        if (this.options.nativeChildCapabilities && this.isRetainedNativeChildUpdate(update)) {
+          processable.push(update);
+          continue;
+        }
         const isRetainedClosedTurnToolUpdate =
           dropClosedTurnUpdates
           && sessionUpdateType === 'tool_call_update'
@@ -2317,6 +2339,9 @@ export class AcpBackend implements CatalogAcpBackend {
       },
       ...(this.options.readMessageLaunchToolCallId
         ? { readMessageLaunchToolCallId: this.options.readMessageLaunchToolCallId }
+        : {}),
+      ...(this.options.nativeChildCapabilities
+        ? { isRetainedNativeChildUpdate: (update: unknown) => this.isRetainedNativeChildUpdate(update) }
         : {}),
       ...(this.options.prepareToolUpdate
         ? { prepareToolUpdate: this.options.prepareToolUpdate }
@@ -2725,6 +2750,13 @@ export class AcpBackend implements CatalogAcpBackend {
         ? { kind: 'completed' as const }
         : outcome.kind === 'aborted' ? { kind: 'cancelled' as const } : { kind: 'failed' as const };
       retainToolCallIds = this.providerTurns.onForegroundTurnFinished(foregroundOutcome);
+    }
+    if (outcome.kind === 'completed' && this.options.nativeChildCapabilities) {
+      const liveChildren = this.toolCalls.activeCalls()
+        .filter(call => call.status === 'running' && call.toolMetadata?.nativeSubagent?.kind === 'launch');
+      if (liveChildren.length > 0) {
+        retainToolCallIds = [...(retainToolCallIds ?? []), ...liveChildren.map(call => call.toolCallId)];
+      }
     }
     this.clearTurnTimers();
     this.clearResponseCompletionTimeout();

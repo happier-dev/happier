@@ -266,6 +266,12 @@ export class LegacyAcpToolRuntime {
         return this.readCallInTurn(toolCallId, this.options.turnId());
     }
 
+    readRunningNativeChild(toolCallId: string): Readonly<{ fromPriorTurn: boolean }> | null {
+        const { turnId, known } = this.resolveCorrelationTurnAndKnown({ sessionUpdate: 'tool_call_update', toolCallId });
+        return known?.status === 'running' && known.toolMetadata?.nativeSubagent?.kind === 'launch'
+            ? { fromPriorTurn: turnId !== this.options.turnId() } : null;
+    }
+
     diagnostics(): Readonly<{
         active: number;
         tombstones: number;

@@ -250,6 +250,19 @@ The host retains the tool correlation after the parent result and publishes the
 children to the existing Session transcript. Older retained calls can omit
 `tool.input` after the host releases the original payload.
 
+For host-owned declarative ACP runtimes, `nativeChildActivity` describes a
+vendor metadata format for live children. Its `started` and `completed` sections
+map the fields of native tool updates. The child ID from either update must
+match its `toolCallId`. Its `context` section names the metadata field that
+links child output to that ID. The host publishes the output to the parent
+Session's existing child transcript, including output from an identified child
+that continues after the parent turn completes.
+
+If the Agent negotiates child Stop, declare its capability, full wire method
+name, and the request keys for the provider Session and child IDs in `stop`.
+Happier checks the child is still running before sending Stop. An accepted
+request leaves the child active until its native lifecycle update arrives.
+
 In 0.3 development, `toolNameResolver` can return a tool-name string or a
 `{ toolName, input }` projection when your native wrapper also changes the input.
 The host applies that same projection to tool updates and permission requests,

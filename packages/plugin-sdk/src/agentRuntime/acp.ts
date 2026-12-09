@@ -1,5 +1,6 @@
 import type { DaemonProviderModelProjectionRowV1 } from '@happier-dev/protocol/rpc/providers';
 import type { AgentAcpProviderTurnSourceFactory } from './acpProviderTurns.js';
+import type { PluginAgentAcpDefinitionV2 } from '@happier-dev/protocol/plugins/contributions/v2';
 import type { PluginAgentAcpTransport, PluginAgentAcpSkillsSessionDeliveryV2 } from '@happier-dev/protocol';
 
 import type { SessionTaskSnapshotEntry } from '../sessions/taskSnapshotPublisher.js';
@@ -331,6 +332,8 @@ export type AgentAcpRuntimeDefinition = Readonly<{
   auth?: AgentAcpAuthenticationDefinition;
   parameterizedModelPicker?: boolean;
   modelConfigOptionId?: string;
+  /** Native child wire declaration compiled by the host's shared ACP Session owner. */
+  nativeChildActivity?: NonNullable<PluginAgentAcpDefinitionV2['nativeChildActivity']>;
   /** Forward explicit unlisted choices for native acceptance/refusal; inherited choices still use the advertised catalog. */
   allowExplicitUnlistedModels?: boolean;
   /** Ordered candidates require an advertised Session mode; no match refuses configuration. */

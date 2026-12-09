@@ -32,6 +32,19 @@ export const DEVIN_ACP_RUNTIME_DECLARATION = {
   },
   definition: {
     modelConfigOptionId: 'model',
+    // Devin 3000.16.16 advertises this child-control extension in ACP initialize.
+    nativeChildActivity: {
+      clientCapability: 'cognition.ai/subagentSupport',
+      context: { metaKey: 'cognition.ai/subagent_context', childIdKey: 'parentAgentId', rootId: 'root' },
+      started: { metaKey: 'cognition.ai/subagent_started', childIdKey: 'agentId', labelKey: 'title', promptKey: 'task' },
+      completed: { metaKey: 'cognition.ai/subagent_completed', childIdKey: 'agentId', successKey: 'success', summaryKey: 'summary' },
+      stop: {
+        clientCapability: 'cognition.ai/subagentControl',
+        method: '_cognition.ai/subagent/cancel',
+        sessionIdKey: 'sessionId',
+        childIdKey: 'agentId',
+      },
+    },
     skills: { sessionDelivery: { kind: 'native_config_skills_dir', subdirectory: 'skills' } },
     permissionModeMapping: {
       default: null,

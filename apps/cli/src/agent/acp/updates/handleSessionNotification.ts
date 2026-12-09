@@ -75,6 +75,7 @@ export async function handleAcpSessionNotification(params: Readonly<{
   onResponseTrafficObserved: (observedPromptTurnEffect: boolean) => void;
   onAssistantMessageObserved: () => void;
   readMessageLaunchToolCallId?: (update: unknown) => string | null;
+  isRetainedNativeChildUpdate?: (update: unknown) => boolean;
   prepareToolUpdate?: (
     update: SessionUpdate,
     context: Readonly<{ toolCallCountSincePrompt: number }>,
@@ -118,7 +119,9 @@ export async function handleAcpSessionNotification(params: Readonly<{
   }
 
   if (params.waitingForResponse) {
-    params.onResponseTrafficObserved(updateCandidates.some(isPromptTurnSessionUpdate));
+    const currentUpdates = params.isRetainedNativeChildUpdate
+      ? updateCandidates.filter(update => !params.isRetainedNativeChildUpdate?.(update)) : updateCandidates;
+    if (currentUpdates.length > 0) params.onResponseTrafficObserved(currentUpdates.some(isPromptTurnSessionUpdate));
   }
 
   const handleOneUpdate = (rawUpdate: SessionUpdate): void => {
