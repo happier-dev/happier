@@ -54,7 +54,6 @@ function SandboxChip(
     workspace: Readonly<{ agent: 'workspace' | 'controller' }> | null;
   }>,
 ) {
-  const { theme } = useUnistyles();
   const router = useRouter();
   const serverIds = React.useMemo(() => [props.serverId], [props.serverId]);
   // The managed inventory's own addressed read (shared with the detail it opens); presentation-gated by its owner.
@@ -67,27 +66,51 @@ function SandboxChip(
     props.controllerMachineId,
     (machine) => (machine ? getMachineSentenceName(machine) : null),
   );
-  const launchName = sandbox?.launch?.name;
-  // A sandbox reads "name · host" (it runs on host). A workspace names itself alone; only an Agent running from the
-  // controller adds the controller, in words, so the chip never says the workspace runs on it.
-  const label = props.workspace
-    ? props.workspace.agent === 'controller' && host
-      ? t('newSession.remoteWorkspaceWhere.sessionHeaderOnController', {
-        machine: host, workspace: launchName ?? t('newSession.remoteWorkspaceWhere.theWorkspace') })
-      : launchName ?? t('newSession.remoteWorkspaceWhere.workspaceFallbackName')
-    : host ? `${launchName ?? t('common.machine')} · ${host}` : launchName ?? t('common.machine');
+  const label = formatSessionPlaceChipLabel({ workspace: props.workspace, launchName: sandbox?.launch?.name, host });
   const open = React.useCallback(() => {
     router.push(
       `/settings/machines/managed/${encodeURIComponent(props.managedId)}?serverId=${encodeURIComponent(props.serverId)}` as never,
     );
   }, [props.managedId, props.serverId, router]);
   return (
+    <SessionPlaceChipView label={label} onPress={open} leading={sandbox ? (
+      <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        <ManagedPresetMark serverId={props.serverId} preset={{ launch: sandbox.launch, controller: sandbox.controller }}
+          size={ICON_SIZE.xs} />
+      </View>
+    ) : undefined} />
+  );
+}
+
+/**
+ * A sandbox reads "name · host" (it runs on host). A workspace names itself alone; only an Agent running from the
+ * controller adds the controller, in words, so the chip never says the workspace runs on it.
+ */
+export function formatSessionPlaceChipLabel(input: Readonly<{
+  workspace: Readonly<{ agent: 'workspace' | 'controller' }> | null;
+  launchName: string | undefined;
+  host: string | null;
+}>): string {
+  const { workspace, launchName, host } = input;
+  return workspace
+    ? workspace.agent === 'controller' && host
+      ? t('newSession.remoteWorkspaceWhere.sessionHeaderOnController', {
+        machine: host, workspace: launchName ?? t('newSession.remoteWorkspaceWhere.theWorkspace') })
+      : launchName ?? t('newSession.remoteWorkspaceWhere.workspaceFallbackName')
+    : host ? `${launchName ?? t('common.machine')} · ${host}` : launchName ?? t('common.machine');
+}
+
+/** The place chip itself, from its label: the header renders it from the Session's placement, the dev specimen at fixed props. */
+export function SessionPlaceChipView(props: Readonly<{ label: string; onPress: () => void; leading?: React.ReactNode }>) {
+  const { theme } = useUnistyles();
+  const { label } = props;
+  return (
     <View style={styles.anchor}>
       <HappierPressable
         testID="session-header-sandbox-chip"
         accessibilityRole="link"
         accessibilityLabel={label}
-        onPress={open}
+        onPress={props.onPress}
         style={({ focused, pressed }) => [
           styles.chip,
           focusRingStyle({ focused, color: theme.colors.border.focus }),
@@ -101,23 +124,7 @@ function SandboxChip(
           labelVariant="phrase"
           labelNumberOfLines={1}
           style={styles.anchor}
-          leading={
-            sandbox ? (
-              <View
-                accessibilityElementsHidden
-                importantForAccessibility="no-hide-descendants"
-              >
-                <ManagedPresetMark
-                  serverId={props.serverId}
-                  preset={{
-                    launch: sandbox.launch,
-                    controller: sandbox.controller,
-                  }}
-                  size={ICON_SIZE.xs}
-                />
-              </View>
-            ) : undefined
-          }
+          leading={props.leading}
         />
       </HappierPressable>
     </View>

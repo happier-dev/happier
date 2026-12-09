@@ -4,13 +4,15 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { AgentInput } from '@/components/sessions/agentInput/AgentInput';
 import { SessionIsolationOutcomeLine } from '@/components/sessions/new/placement/SessionIsolationOutcomeLine';
+import { formatSessionPlaceChipLabel, SessionPlaceChipView } from '@/components/sessions/shell/view/SessionHeaderSandboxChip';
 import type { RemoteWorkspaceOutcomeProps } from '@/components/sessions/new/placement/remoteWorkspacePlacementPresentation';
 import { describeSessionIsolationOutcome } from '@/components/sessions/new/placement/sessionIsolationOutcome';
 import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { t } from '@/text';
 
-export type RemoteWorkspaceAgentSpecimenScene = 'workspace' | 'controller' | 'ssh' | 'offline' | 'refusal';
+export type RemoteWorkspaceAgentSpecimenScene =
+    | 'workspace' | 'controller' | 'ssh' | 'offline' | 'refusal' | 'long' | 'unavailable' | 'chip';
 
 const noop = () => {};
 const noSuggestions = async () => [];
@@ -21,14 +23,19 @@ const CODER: Omit<RemoteWorkspaceOutcomeProps, 'agent' | 'onSelectAgent'> = {
     workspaceName: 'api-dev', controllerName: 'nl3', rootPath: '/home/coder/api', providerTitle: 'Coder',
     providerPluginId: 'happier.machine.coder', isSsh: false, providerGlyph: 'terminal', placement: 'in_place', copyOptionId: null,
 };
+// A real fixture's names: the longest the line has to hold on a phone.
+const LONG: typeof CODER = { ...CODER, workspaceName: 'qa-rws-workspace', controllerName: 'NLDW3-5-36-33',
+    rootPath: '/home/coder/qa-rws-repo' };
 const SSH: typeof CODER = { ...CODER, workspaceName: 'gpu-box', rootPath: '~/train', providerTitle: null,
     providerPluginId: 'happier.machine.ssh', isSsh: true, providerGlyph: 'hard-drives' };
 
 /** Real composer, outcome line and refusal presenter for #890's "Run the agent" (lab remote-ws-agent-1209). No RPC. */
 export function RemoteWorkspaceAgentSpecimen({ scene }: Readonly<{ scene: RemoteWorkspaceAgentSpecimenScene }>) {
-    const [agent, setAgent] = React.useState<'workspace' | 'controller'>(scene === 'workspace' ? 'workspace' : 'controller');
-    const remoteWorkspace = React.useMemo<RemoteWorkspaceOutcomeProps>(() => ({ ...(scene === 'ssh' ? SSH : CODER),
-        agent, onSelectAgent: setAgent }), [agent, scene]);
+    const [agent, setAgent] = React.useState<'workspace' | 'controller'>(
+        scene === 'workspace' || scene === 'unavailable' ? 'workspace' : 'controller');
+    const remoteWorkspace = React.useMemo<RemoteWorkspaceOutcomeProps>(() => ({
+        ...(scene === 'ssh' ? SSH : scene === 'long' ? LONG : CODER), agent, onSelectAgent: setAgent,
+        ...(scene === 'unavailable' ? { controllerUnavailable: true as const } : {}) }), [agent, scene]);
     const outcome = describeSessionIsolationOutcome({ machineName: 'nl3', snapshot: UNSET, remoteWorkspace,
         offline: scene === 'offline' });
     const send = React.useCallback(() => {
@@ -37,6 +44,7 @@ export function RemoteWorkspaceAgentSpecimen({ scene }: Readonly<{ scene: Remote
         alertActionFailure({ reason: resolveSessionSpawnNewResultFailureMessage(result, undefined, 'details'), code: result.launchError.code });
     }, []);
     React.useEffect(() => { if (scene === 'refusal') send(); }, [scene, send]);
+    if (scene === 'chip') return <SessionPlaceChips />;
     return <View style={styles.root}><View style={styles.composer}>
         <AgentInput autocompleteKinds={noKinds} autocompleteSuggestions={noSuggestions} voiceAffordance="none" engineControls="none"
             value="Fix the flaky token refresh test in internal/auth" placeholder={t('newSession.title')} onChangeText={noop}
@@ -45,7 +53,22 @@ export function RemoteWorkspaceAgentSpecimen({ scene }: Readonly<{ scene: Remote
     </View></View>;
 }
 
+/** The Session header's place chip in both Agent locations, at the fixture's names. */
+function SessionPlaceChips() {
+    const chips = [
+        formatSessionPlaceChipLabel({ workspace: { agent: 'workspace' }, launchName: CODER.workspaceName ?? undefined, host: 'nl3' }),
+        formatSessionPlaceChipLabel({ workspace: { agent: 'controller' }, launchName: CODER.workspaceName ?? undefined, host: 'nl3' }),
+        formatSessionPlaceChipLabel({ workspace: { agent: 'controller' }, launchName: LONG.workspaceName ?? undefined,
+            host: LONG.controllerName }),
+    ];
+    return <View style={styles.root}><View style={[styles.composer, styles.chips]}>
+        {chips.map(label => <View key={label} style={styles.chipRow}><SessionPlaceChipView label={label} onPress={noop} /></View>)}
+    </View></View>;
+}
+
 const styles = StyleSheet.create(theme => ({
+    chips: { rowGap: theme.space.s12 },
+    chipRow: { flexDirection: 'row' },
     root: { flex: 1, justifyContent: 'center', backgroundColor: theme.colors.surface.base, padding: theme.space.s16 },
     composer: { width: '100%', maxWidth: 720, alignSelf: 'center' },
 }));
