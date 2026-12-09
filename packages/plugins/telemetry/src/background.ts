@@ -208,7 +208,6 @@ export function createCaptureBackgroundOwner() {
    async ({ payload }) => {
     if (opening) return (await opening).runtime.removeWorktree(payload.physicalRoot);
     if (await context.services.storage.daemon.databaseExists?.('capture', { signal: context.signal }) === false) return;
-    if (opening) return (await opening).runtime.removeWorktree(payload.physicalRoot);
     const lease = await acquireRuntime(context);
     try { await lease.runtime.removeWorktree(payload.physicalRoot); }
     finally { await lease.release(); }
