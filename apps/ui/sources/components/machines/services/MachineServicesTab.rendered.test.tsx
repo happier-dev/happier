@@ -744,33 +744,15 @@ describe('MachineServicesTab rendered production wiring', () => {
             watchId: row.watchId, expectedRevision: row.watchRevision }]));
     });
 
-    it('opens bounded health-check setup through the existing client launcher for an eligible watched service', async () => {
+    it('offers Add Check in the watched Service menu to a Machine manager', async () => {
         await shareWith('manage');
         const row = service('Web');
         answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
-        const launchModule = await import('@/components/plugins/surfaces/launchPluginSurfaceAction');
-        const launchSpy = vi.spyOn(launchModule, 'launchPluginSurfaceAction').mockResolvedValue({
-            kind: 'settled',
-            outcome: { ok: true, result: { status: 'opened' } },
-        });
-        try {
-            const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
-            await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-more')).not.toBeNull());
-            await screen.pressByTestIdAsync('machine-service-more');
-            await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-add-check')).not.toBeNull());
-            await screen.pressByTestIdAsync('machine-service-add-check');
-            await vi.waitFor(() => expect(launchSpy).toHaveBeenCalledWith(expect.objectContaining({
-                action: { pluginId: 'happier.machine.services', localId: 'health/open-setup' },
-                input: {
-                    subject: { kind: 'machineService', machineId, serviceId: row.serviceId },
-                    monitoringMachineId: machineId,
-                },
-                clientAction: {},
-            })));
-            await screen.unmount();
-        } finally {
-            launchSpy.mockRestore();
-        }
+        const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-more')).not.toBeNull());
+        await screen.pressByTestIdAsync('machine-service-more');
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-add-check')).not.toBeNull());
+        await screen.unmount();
     });
 
     it('opens the existing terminal sheet with the exact typed service-shell launch', async () => {

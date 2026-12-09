@@ -205,7 +205,7 @@ function MachineServicePresent(props: Readonly<{
   const menuStart = !props.offline && offered.start && visible !== 'start';
   const menuStop = !props.offline && offered.stop;
   const serviceActions = useMachineServiceActions({ serverId: props.serverId, machineId: props.machineId,
-    machineName, service, offline: props.offline });
+    machineName, service, offline: props.offline, active: props.active });
   // Run a command (P30 §463) reaches the service's own container at the generation the page shows; a watched
   // Compose project with several members asks which one.
   const generation = service.generation;

@@ -2,16 +2,23 @@ import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import * as React from 'react';
 import { MachineServiceWatchMutationResultV1Schema, type MachineServiceRowV1 } from '@happier-dev/protocol/actions/specs/machine/services';
 import { HEALTH_CHECK_SETUP_OPEN_ACTION_REF_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { daemonProjectionPluginSectionId } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
+import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
+import { useMountedClientActionDemand } from '@/components/appShell/plugins/mountedClientActionDemand';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { launchPluginSurfaceAction } from '@/components/plugins/surfaces/launchPluginSurfaceAction';
 import { showMachineTerminalSheet } from '@/components/machines/terminal/MachineTerminalSheet';
 import { useServerScopedMachine } from '@/sync/store/hooks';
 
 /** A project-level watch's own Compose members, only when there is a choice to make; one member needs no selector. */
 const NO_MEMBERS: readonly string[] = Object.freeze([]);
+const HEALTH_SETUP_SECTIONS = [
+  daemonProjectionPluginSectionId('actionsById', HEALTH_CHECK_SETUP_OPEN_ACTION_REF_V1.pluginId),
+  daemonProjectionPluginSectionId('familiesById.pluginUi', HEALTH_CHECK_SETUP_OPEN_ACTION_REF_V1.pluginId),
+] as const;
 
 type UnwatchOutcome = Readonly<{ kind: 'unwatched' }>
   | Readonly<{ kind: 'conflict' }>
@@ -24,7 +31,7 @@ type UnwatchOutcome = Readonly<{ kind: 'unwatched' }>
  * the set the exec owner validates a selection against.
  */
 export function useMachineServiceActions(input: Readonly<{
-  serverId: string; machineId: string; machineName: string; service: MachineServiceRowV1; offline: boolean;
+  serverId: string; machineId: string; machineName: string; service: MachineServiceRowV1; offline: boolean; active: boolean;
 }>) {
   const manage = useServerScopedMachine(input.serverId, input.machineId, canManageMachine);
   const execution = useMountedActionExecution(input.serverId);
@@ -50,6 +57,17 @@ export function useMachineServiceActions(input: Readonly<{
   }) : null;
   const watchId = service.watchId;
   const watchRevision = service.watchRevision;
+  const canAddCheck = input.active && enabled && Boolean(watchId);
+  const healthProjection = useDaemonMergedProjectionInputs({
+    serverId: input.serverId, machineId: input.machineId, enabled: canAddCheck,
+    accountLifetime: execution.binding, sections: HEALTH_SETUP_SECTIONS,
+  });
+  const healthUiProjection = healthProjection.phase === 'ready' ? healthProjection.inputs?.pluginUiProjection : null;
+  const healthActionSource = React.useMemo(() => canAddCheck && healthUiProjection
+    ? { projection: healthUiProjection,
+      directMachineAuthority: { machineId: input.machineId, serverId: input.serverId } } : null,
+  [canAddCheck, healthUiProjection, input.machineId, input.serverId]);
+  useMountedClientActionDemand(execution.binding, healthActionSource);
   const unwatch = enabled && watchId && watchRevision ? async () => {
     if (flight.current === key) return;
     flight.current = key;
@@ -78,36 +96,22 @@ export function useMachineServiceActions(input: Readonly<{
     }
     if (currentKey.current === key && execution.isCurrent()) setRecord({ key, binding, pending: false, outcome });
   } : null;
-  const addCheck = enabled && Boolean(watchId) && execution.binding ? async () => {
+  const addCheck = canAddCheck && healthProjection.phase !== 'idle' && healthProjection.phase !== 'loading' && execution.binding ? async () => {
     const binding = execution.binding;
     if (!binding?.isCurrent()) return;
-    const launched = await launchPluginSurfaceAction({
+    const outcome = await execution.executeForPresentation(ACTION_INVOKE_ACTION_ID_V1, {
       action: HEALTH_CHECK_SETUP_OPEN_ACTION_REF_V1,
       input: {
         subject: { kind: 'machineService', machineId: input.machineId, serviceId: service.serviceId },
         monitoringMachineId: input.machineId,
       },
-      clientAction: {},
-      actionAccountLifetime: binding,
-      contributedAction: { serverId: input.serverId, machineId: input.machineId, accountLifetime: binding },
-    });
-    if (!launched.outcome.ok && currentKey.current === key && execution.isCurrent()) {
+    }, { externalActionTarget: { kind: 'machine', machineId: input.machineId } });
+    if (outcome && !outcome.ok && currentKey.current === key && execution.isCurrent()) {
       setRecord({
         key,
         binding,
         pending: false,
-        outcome: {
-          kind: 'failed',
-          code: launched.outcome.code,
-          failure: {
-            ok: false,
-            errorCode: launched.outcome.code,
-            error: launched.outcome.message ?? launched.outcome.code,
-            details: launched.outcome.details,
-            requestId: launched.outcome.requestId,
-            failureCause: launched.outcome.failureCause,
-          },
-        },
+        outcome: { kind: 'failed', code: outcome.errorCode, failure: outcome },
       });
     }
   } : null;
