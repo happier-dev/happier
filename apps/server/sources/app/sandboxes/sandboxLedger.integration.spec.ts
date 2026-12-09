@@ -158,6 +158,30 @@ it('blocks by provider dollars for the UTC day and admits again after midnight',
     await expect(reserve('daytona', new Date('2029-01-02T00:00:00Z'))).resolves.toMatchObject({ status: 'reserved' });
 });
 
+it('counts prior measured overrun after the same Machine resumes', async () => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const start = new Date('2029-01-03T08:00:00Z');
+    await inTx(tx => recordSandboxCreditEntryInTx(tx, { key: randomUUID(), accountId: account.id,
+        kind: 'purchased', credits: 5000, createdAt: start }));
+    const managedMachineId = randomUUID();
+    const reserve = (now: Date, id = managedMachineId, globalDailyLimitUsd = 0.35) => reserveHostedSandboxLease({
+        funding: { kind: 'happierCredits', meter: 'awakeSeconds' }, accountId: account.id,
+        managedMachineId: id, provider: 'fly', resourceTier: 'large_4vcpu_8gb', now,
+        maxLeaseSeconds: 3600, globalDailyLimitUsd, providerRates, allowReopenHibernated: true,
+    });
+    const first = await reserve(start);
+    await inTx(tx => beginHostedSandboxLeaseInTx(tx, { leaseId: first.id, fenceToken: first.fenceToken,
+        providerResourceId: 'resumable', resource: { machineId: 'resumable' }, startedAt: start }));
+    const stoppedAt = new Date('2029-01-03T10:00:00Z');
+    await inTx(tx => settleHostedSandboxLeaseInTx(tx, { leaseId: first.id, fenceToken: first.fenceToken,
+        endedAt: stoppedAt, status: 'hibernated' }));
+    const next = await reserve(stoppedAt);
+    expect(next.id).toBe(first.id);
+
+    await expect(reserve(stoppedAt, randomUUID())).rejects.toMatchObject({ code: 'spend_limit_reached' });
+    await expect(reserve(new Date('2029-01-04T00:00:00Z'), randomUUID())).resolves.toMatchObject({ status: 'reserved' });
+});
+
 it('fails closed without a rate for a declared provider', async () => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     await inTx(tx => recordSandboxCreditEntryInTx(tx, { key: randomUUID(), accountId: account.id,

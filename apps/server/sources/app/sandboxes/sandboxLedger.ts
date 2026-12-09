@@ -65,11 +65,25 @@ export class SandboxCreditError extends Error {
 }
 
 const activeStatuses = ['reserved', 'running'] as const;
+const measuredSpendKind = 'provider_spend';
+
+function utcDayStart(date: Date): Date {
+    const start = new Date(date);
+    start.setUTCHours(0, 0, 0, 0);
+    return start;
+}
+
+function nextUtcDay(date: Date): Date {
+    const next = new Date(date);
+    next.setUTCDate(next.getUTCDate() + 1);
+    return next;
+}
 
 /** Available balance is the ledger total less credits held by active leases. */
 export async function readSandboxWalletInTx(tx: Tx, accountId: string, now: Date = new Date()) {
     const [entries, active] = await Promise.all([
-        tx.sandboxCreditEntry.findMany({ where: { accountId }, select: { bucket: true, credits: true, createdAt: true } }),
+        tx.sandboxCreditEntry.findMany({ where: { accountId, bucket: { in: ['included', 'purchased'] } },
+            select: { bucket: true, credits: true, createdAt: true } }),
         tx.hostedSandboxLease.findMany({ where: { accountId, status: { in: [...activeStatuses] } },
             select: { reservedCredits: true, includedReservedCredits: true, createdAt: true } }),
     ]);
@@ -182,27 +196,26 @@ async function assertGlobalDailySandboxSpendInTx(tx: Tx, input: Readonly<{
         return Math.ceil(credits / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR * microsPerHour);
     };
     let projected = cost(input.provider, input.reservedCredits);
-    const dayStart = new Date(input.now);
-    dayStart.setUTCHours(0, 0, 0, 0);
-    const dayEnd = new Date(dayStart);
-    dayEnd.setUTCDate(dayEnd.getUTCDate() + 1);
-    const [activeLeases, settledTodayLeases, todayDebits] = await Promise.all([
+    const dayStart = utcDayStart(input.now);
+    const dayEnd = nextUtcDay(dayStart);
+    const [activeLeases, settledTodayLeases, spendEntries] = await Promise.all([
         tx.hostedSandboxLease.findMany({
             where: { status: { in: [...activeStatuses] } },
             select: { provider: true, resourceTier: true, reservedCredits: true, startedAt: true },
         }),
         tx.hostedSandboxLease.findMany({
             where: { status: { in: ['settled', 'hibernated'] }, endedAt: { gt: dayStart }, startedAt: { lt: dayEnd } },
-            select: { id: true, provider: true, resourceTier: true, startedAt: true, endedAt: true },
+            select: { id: true, provider: true, resourceTier: true, startedAt: true, endedAt: true, fenceToken: true },
         }),
         tx.sandboxCreditEntry.findMany({
             where: {
-                kind: 'adjustment',
-                credits: { lt: 0 },
                 createdAt: { gte: dayStart, lt: dayEnd },
-                key: { startsWith: 'sandbox:lease:' },
+                OR: [
+                    { kind: measuredSpendKind },
+                    { kind: 'adjustment', credits: { lt: 0 }, key: { startsWith: 'sandbox:lease:' } },
+                ],
             },
-            select: { key: true, credits: true },
+            select: { key: true, kind: true, bucket: true, credits: true },
         }),
     ]);
     for (const lease of activeLeases) {
@@ -214,7 +227,13 @@ async function assertGlobalDailySandboxSpendInTx(tx: Tx, input: Readonly<{
         if (credits > 0) projected += cost(lease.provider, credits);
     }
     const debitsByLeaseId = new Map<string, number>();
-    for (const entry of todayDebits) {
+    const measuredIntervals = new Set<string>();
+    for (const entry of spendEntries) {
+        if (entry.kind === measuredSpendKind) {
+            measuredIntervals.add(entry.key);
+            projected += cost(entry.bucket, entry.credits);
+            continue;
+        }
         const leaseId = entry.key.split(':')[2];
         if (!leaseId) continue;
         debitsByLeaseId.set(leaseId, (debitsByLeaseId.get(leaseId) ?? 0) + (-entry.credits));
@@ -231,14 +250,14 @@ async function assertGlobalDailySandboxSpendInTx(tx: Tx, input: Readonly<{
     }
     const countedLeaseIds = new Set<string>();
     for (const lease of settledTodayLeases) {
+        if (measuredIntervals.has(providerSpendKey(lease.id, lease.fenceToken, dayStart))) continue;
         countedLeaseIds.add(lease.id);
         const endAt = Math.min((lease.endedAt ?? input.now).getTime(), dayEnd.getTime());
         const seconds = lease.startedAt ? Math.ceil(Math.max(0, endAt
             - Math.max(dayStart.getTime(), lease.startedAt.getTime())) / 1000) : 0;
         const measuredCredits = sandboxCreditsForAwakeSeconds(seconds, lease.resourceTier);
         const debitedCredits = debitsByLeaseId.get(lease.id) ?? 0;
-        // Take max of measured today overlap and today's cumulative debit entries (never under-count
-        // same-day re-wakes or leases whose debit entries are absent/capped).
+        // Existing leases may have only the last measured interval and capped debit entries.
         const credits = Math.max(measuredCredits, debitedCredits);
         if (credits > 0) projected += cost(lease.provider, credits);
     }
@@ -248,6 +267,10 @@ async function assertGlobalDailySandboxSpendInTx(tx: Tx, input: Readonly<{
         projected += cost(provider, debitedCredits);
     }
     if (projected > limit) throw new SandboxCreditError('spend_limit_reached');
+}
+
+function providerSpendKey(leaseId: string, fenceToken: string, day: Date): string {
+    return `sandbox:provider-spend:${leaseId}:${fenceToken}:${day.toISOString().slice(0, 10)}`;
 }
 
 export async function beginHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
@@ -306,13 +329,24 @@ export async function settleHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
     const debit = Math.min(sessionCredits, lease.reservedCredits);
     const includedDebit = Math.min(debit, lease.includedReservedCredits);
     const purchasedDebit = debit - includedDebit;
-    const isReopened = lease.settledCredits > 0 || lease.hibernatedAt !== null;
     const changed = await tx.hostedSandboxLease.updateMany({ where: {
         id: lease.id, fenceToken: input.fenceToken, status: lease.status,
     }, data: { status: input.status, endedAt: input.endedAt, settledCredits: lease.settledCredits + sessionCredits,
         ...(input.status === 'hibernated' ? { hibernatedAt: input.endedAt } : {}) } });
     if (changed.count !== 1) throw new SandboxCreditError('lease_unavailable');
-    const keyBase = isReopened ? `sandbox:lease:${lease.id}:${lease.fenceToken}` : `sandbox:lease:${lease.id}`;
+    if (lease.startedAt && sessionCredits > 0) {
+        const entries: { key: string; accountId: string; kind: string; bucket: string; credits: number; createdAt: Date }[] = [];
+        for (let day = utcDayStart(lease.startedAt); day < input.endedAt; day = nextUtcDay(day)) {
+            const overlap = Math.min(input.endedAt.getTime(), nextUtcDay(day).getTime())
+                - Math.max(lease.startedAt.getTime(), day.getTime());
+            entries.push({ key: providerSpendKey(lease.id, lease.fenceToken, day), accountId: lease.accountId,
+                kind: measuredSpendKind, bucket: lease.provider,
+                credits: sandboxCreditsForAwakeSeconds(Math.ceil(overlap / 1000), lease.resourceTier), createdAt: day });
+        }
+        await tx.sandboxCreditEntry.createMany({ data: entries });
+    }
+    // Breaker accounting for these intervals comes from measured spend. The customer debit is capped independently.
+    const keyBase = `sandbox:customer-debit:${lease.id}:${lease.fenceToken}`;
     if (includedDebit > 0) await recordSandboxCreditEntryInTx(tx, { key: `${keyBase}:included`,
         accountId: lease.accountId, kind: 'adjustment', bucket: 'included', credits: -includedDebit,
         createdAt: lease.createdAt });
