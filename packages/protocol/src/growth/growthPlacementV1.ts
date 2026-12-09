@@ -83,6 +83,7 @@ export const growthSeoCrawlResponseSchema = z.discriminatedUnion('ok', [
 export type GrowthSeoCrawlResponse = z.infer<typeof growthSeoCrawlResponseSchema>;
 
 export const growthSiteRowsPageSchema = z.object({ rows: z.array(growthRowSchema) });
+export const growthSiteRowsCountSchema = z.object({ count: z.number().int().nonnegative() });
 export const growthCloudImportPageSchema = z.strictObject({
     revision: growthPlacementRevisionSchema,
     rows: z.array(growthRowSchema),

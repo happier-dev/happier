@@ -79,6 +79,7 @@ export interface GrowthStore {
     writeGscSnapshot(siteId: string, revision: number, property: string, rows: readonly GrowthRow[]): Promise<WriteResult>;
     listSiteRows(siteId: string, kind: GrowthRow['kind'], page: Page): Promise<GrowthRow[]>;
     listPlacedSiteRows(siteId: string, kind: GrowthRow['kind'], page: Page): Promise<GrowthRow[] | null>;
+    countPlacedSiteRows(siteId: string, kind: GrowthRow['kind'], idPrefix: string): Promise<number | null>;
 }
 
 const namespace = `${ACCOUNT_SCOPED_KV_RESERVED_PREFIX}growth/v1/`;
@@ -568,6 +569,12 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             const placement = await readGrowthPlacementInTx(tx, accountId, siteId);
             if (!growthPlacementHasCloudHistory(placement)) return null;
             return listInTx(tx, `${historyPrefix(siteId)}${kind}/`, page);
+        }),
+        countPlacedSiteRows: (siteId, kind, idPrefix) => inReadSnapshot(async tx => {
+            const placement = await readGrowthPlacementInTx(tx, accountId, siteId);
+            if (!growthPlacementHasCloudHistory(placement)) return null;
+            return tx.userKVStore.count({ where: { accountId,
+                key: { startsWith: `${historyPrefix(siteId)}${kind}/${encodeId(idPrefix)}` } } });
         }),
     };
 }

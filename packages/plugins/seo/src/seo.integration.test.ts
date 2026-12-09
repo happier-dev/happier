@@ -278,7 +278,7 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
 async function hostFixture(baseUrl: string, options: { request?: HttpService['request']; sitemapPageLimit?: number;
     vendorRequest?: HttpService['request']; siteOptions?: Record<string, JsonValue>; cloudPlacement?: boolean;
     placementUnavailable?: boolean; cloudRows?: readonly JsonValue[]; cloudHistoryMoving?: boolean;
-    cloudHistoryReads?: Array<{ kind: GrowthRow['kind']; idPrefix?: string }>;
+    cloudHistoryReads?: Array<{ kind: GrowthRow['kind']; idPrefix?: string; afterId?: string }>;
     growthPlacementService?: GrowthPlacementService; ambientMachineId?: string } = {}) {
     const { services, ...state } = storageAndHttpFixture(baseUrl, options.request, options.vendorRequest,
         options.cloudPlacement);
@@ -303,11 +303,16 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
             } }; } } : {}),
             async listGscRows() { return options.cloudRows; },
             async listSiteRows(_siteId: string, kind: GrowthRow['kind'], page: { take: number; afterId?: string; idPrefix?: string }) {
-                options.cloudHistoryReads?.push({ kind, ...(page.idPrefix === undefined ? {} : { idPrefix: page.idPrefix }) });
+                options.cloudHistoryReads?.push({ kind, ...(page.idPrefix === undefined ? {} : { idPrefix: page.idPrefix }),
+                    ...(page.afterId === undefined ? {} : { afterId: page.afterId }) });
                 return (options.cloudRows as readonly GrowthRow[])
                     .filter(row => row.kind === kind && (page.afterId === undefined || row.id > page.afterId)
                         && (page.idPrefix === undefined || row.id.startsWith(page.idPrefix)))
                     .sort((a, b) => a.id.localeCompare(b.id)).slice(0, page.take);
+            },
+            async countSiteRows(_siteId: string, kind: GrowthRow['kind'], idPrefix: string) {
+                return (options.cloudRows as readonly GrowthRow[])
+                    .filter(row => row.kind === kind && row.id.startsWith(idPrefix)).length;
             } } } : {}),
         ...(options.growthPlacementService ? { growthPlacement: options.growthPlacementService } : {}),
         ...(options.placementUnavailable ? { growthPlacement: undefined } : {}) } as unknown as PluginTestServicesFixture;
@@ -444,6 +449,7 @@ it('roundtrips retained SEO history through Cloud and reconciles the daily trigg
         .resolves.toMatchObject({ daily: expect.arrayContaining([expect.objectContaining({ date: '2026-12-05', impressions: 10 })]) });
     expect(triggers.size).toBe(1);
     await sqlite.db.execute('DELETE FROM search_daily WHERE site_id=?', [site.id]);
+    cloudHistoryPageReads = 0;
     const returned = await action('sites/move', { siteId: site.id, destination: machine });
     expect(returned).toMatchObject({ placement: machine });
     expect(cloudHistoryPageReads).toBeLessThanOrEqual(2);
@@ -1165,6 +1171,49 @@ describe('SEO backend with SQLite and HTTP', () => {
         { surface: 'ui', requesterAccount: { accountId: 'requester' } }))
             .resolves.toMatchObject({ deployComparison: { status: 'comparable' } });
         expect(sqlite.statements.length).toBe(before);
+    });
+
+    it('pages Cloud crawl details and diffs from the requested cursor', async () => {
+        const baseUrl = 'https://paged.example';
+        const reads: Array<{ kind: GrowthRow['kind']; idPrefix?: string; afterId?: string }> = [];
+        const urls = Array.from({ length: 5 }, (_, index) => `${baseUrl}/page-${index}`);
+        const crawl = (id: string, startedAt: number, pagesTotal = urls.length): GrowthRow => ({ kind: 'crawl', id,
+            value: { header: { trigger: 'manual', servingUrl: baseUrl, startedAt, finishedAt: startedAt + 1 },
+                summary: { state: 'succeeded', pagesTotal, truncated: false } } });
+        const page = (crawlId: string, url: string, title: string): GrowthRow => ({ kind: 'crawlPage',
+            id: JSON.stringify([crawlId, url]), value: { crawlId, page: { url, title, statusCode: 200,
+                fetchError: null, redirectUrl: null, metaDescription: null, canonicalUrl: null, h1: null,
+                robotsMeta: null, inSitemap: false, ogTitle: null, ogDescription: null, ogImage: null,
+                schemaTypes: [], jsonLd: '[]', canonicalStatus: null, ttfbMs: null, fetchedAt: 3 } } });
+        const currentId = 'current-crawl';
+        const previousId = 'previous-crawl';
+        const cloudRows = [crawl(currentId, 2), crawl(previousId, 1),
+            ...urls.flatMap(url => [page(currentId, url, 'New'), page(previousId, url, 'Old')])];
+        const { site, host } = await hostFixture(baseUrl, { cloudPlacement: true, cloudRows, cloudHistoryReads: reads });
+        const invoke = (id: string, input: JsonValue) => host.invokeAction(id, input,
+            { surface: 'ui', requesterAccount: { accountId: 'requester' } });
+        const first = await invoke(SEO_ACTION_IDS.pagesList, { siteId: site.id, crawlId: currentId, limit: 2 });
+        expect(first).toMatchObject({ items: [{ url: urls[0] }, { url: urls[1] }], nextCursor: urls[1] });
+        reads.length = 0;
+        const second = await invoke(SEO_ACTION_IDS.pagesList, { siteId: site.id, crawlId: currentId,
+            after: urls[1], limit: 2 });
+        expect(second).toMatchObject({ items: [{ url: urls[2] }, { url: urls[3] }], nextCursor: urls[3] });
+        expect(reads.filter(read => read.kind === 'crawlPage')).toEqual([{
+            kind: 'crawlPage', idPrefix: crawlMemberPrefix(currentId), afterId: JSON.stringify([currentId, urls[1]]),
+        }]);
+
+        const firstDiff = await invoke(SEO_ACTION_IDS.crawlDiff, { siteId: site.id, crawlId: currentId });
+        expect(firstDiff).toMatchObject({ changes: expect.arrayContaining([expect.objectContaining({ url: urls[0] })]),
+            nextCursor: null });
+        reads.length = 0;
+        await invoke(SEO_ACTION_IDS.crawlDiff, { siteId: site.id, crawlId: currentId, after: urls[1] });
+        expect(reads.filter(read => read.kind === 'crawlPage')).toEqual(expect.arrayContaining([
+            { kind: 'crawlPage', idPrefix: crawlMemberPrefix(currentId), afterId: JSON.stringify([currentId, urls[1]]) },
+            { kind: 'crawlPage', idPrefix: crawlMemberPrefix(previousId), afterId: JSON.stringify([previousId, urls[1]]) },
+        ]));
+        cloudRows[0] = crawl(currentId, 2, urls.length + 1);
+        await expect(invoke(SEO_ACTION_IDS.crawlDiff, { siteId: site.id, crawlId: currentId }))
+            .resolves.toMatchObject({ banners: ['detail_pruned'], changes: [], nextCursor: null });
     });
 
     it('reads a Machine GSC report on the site Machine when the ambient Machine differs', async () => {

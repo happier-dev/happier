@@ -69,6 +69,26 @@ it('does not expose inline Cloud Search Console execution', async () => {
     expect(response.statusCode).toBe(404);
 });
 
+it('counts only the requested Cloud history prefix for its Account', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const neighbor = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const siteId = randomUUID();
+    const store = createHostedGrowthStore(owner.id);
+    await store.createPlacement(siteId, { kind: 'cloud' });
+    await store.writeSiteRows(siteId, 1, [
+        { kind: 'crawlPage', id: 'crawl-1/page-a', value: { crawlId: 'crawl-1', page: { url: 'https://example.com/a' } } },
+        { kind: 'crawlPage', id: 'crawl-1/page-b', value: { crawlId: 'crawl-1', page: { url: 'https://example.com/b' } } },
+        { kind: 'crawlPage', id: 'crawl-2/page-a', value: { crawlId: 'crawl-2', page: { url: 'https://example.com/c' } } },
+    ]);
+    const path = `/v1/growth/sites/${siteId}/row-count?kind=crawlPage&idPrefix=crawl-1%2F`;
+    const read = async (accountId: string) => app.inject({ method: 'GET', url: path,
+        headers: { authorization: `Bearer ${await createAccountTokenForTests(accountId,
+            { kind: 'account', authority: 'present_user' })}` } });
+    expect((await read(owner.id)).json()).toEqual({ count: 2 });
+    expect((await read(neighbor.id)).statusCode).toBe(409);
+    expect((await app.inject({ method: 'GET', url: path })).statusCode).toBe(401);
+});
+
 async function scheduleGsc(accountId: string, siteId: string, target: {
     gscProperty: string; connectedAccountId: string; secret: { resourceId: string; revision: number };
 }) {

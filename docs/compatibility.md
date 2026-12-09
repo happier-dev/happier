@@ -33,6 +33,11 @@ Retained page analysis can carry typed DOM observations. Older rows remain
 readable. Audit reports whether it has complete retained edge evidence
 independently of its graph coverage. The contributor finding schema stays stable.
 
+Cloud crawl page and diff reads now use cursor-scoped history pages. The matching
+0.3 Home exposes a placement-checked row count by kind and ID prefix so diff
+continues to mark imported crawls whose retained detail was pruned. Matching
+0.3 UI and SEO plugin source are required for that count read.
+
 SEO Keyword Save accepts a closed `operation` input for Search & add with AI.
 Append adds approved terms to the current list and assigns operation-scoped
 term IDs. Undo removes that operation's terms from the current revision. The

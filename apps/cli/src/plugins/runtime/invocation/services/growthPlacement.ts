@@ -6,7 +6,7 @@ import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { growthGscRowsV1Schema } from '@happier-dev/protocol/growth/gscRowsV1';
 import { growthPlacementAdmissionRefusalSchema, growthPlacementRecordSchema, growthPlacementResultSchema, growthPlacementWriteResultSchema,
-    growthSiteEraseResultSchema, growthSiteRowsPageSchema,
+    growthSiteEraseResultSchema, growthSiteRowsCountSchema, growthSiteRowsPageSchema,
     type GrowthPlacementDestination, type GrowthPlacementTransfer, type GrowthRow } from '@happier-dev/protocol/growth/growthPlacementV1';
 
 /** Use the invocation's captured requester Home, never the daemon's installed Account. */
@@ -111,6 +111,22 @@ export function bindGrowthPlacement(seed: PluginInvocationServicesSeed): PluginS
             throw new PluginError({ code: 'gsc_invalid_response' });
         }
         return parsed.data.rows;
+    }, async countSiteRows(siteId: string, kind: GrowthRow['kind'], idPrefix: string,
+        options?: { signal?: AbortSignal }) {
+        const signal = options?.signal ?? seed.signal;
+        if (!await requester.isCurrent(signal)) throw new PluginError({ code: 'gsc_placement_unavailable' });
+        const query = new URLSearchParams({ kind, idPrefix });
+        let response;
+        try {
+            response = await axios.get(`${requester.serverHttpBaseUrl}/v1/growth/sites/${encodeURIComponent(siteId)}/row-count?${query}`, {
+                headers: { authorization: `Bearer ${requester.credentials.token}` }, signal,
+                maxRedirects: 0, validateStatus: () => true,
+            });
+        } catch { throw new PluginError({ code: 'gsc_placement_unavailable' }); }
+        if (response.status === 409) throw new PluginError({ code: 'placement_conflict' });
+        const parsed = growthSiteRowsCountSchema.safeParse(response.data);
+        if (response.status !== 200 || !parsed.success) throw new PluginError({ code: 'gsc_invalid_response' });
+        return parsed.data.count;
     }, async listGscRows(siteId: string, kind: 'gscDay' | 'gscDimension', page: { take: number; afterId?: string },
         options?: { signal?: AbortSignal }) {
         const signal = options?.signal ?? seed.signal;

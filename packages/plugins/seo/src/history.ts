@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { defineProtocolArray, defineProtocolNumber, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import type { NotificationBatchResult } from '@happier-dev/plugin-sdk/notifications';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type DaemonDatabase } from '@happier-dev/plugin-sdk/storage';
@@ -7,7 +8,7 @@ import { crawlSite, noindex, type Page } from './crawler.js';
 import { collectPages, DIFF_HEADER_SQL, DIFF_PAGE_SQL, jsonRow, openSeoDatabase, readJsonPage } from './database.js';
 import {
     cloudCrawlHeaders, createCrawlRecord, persistMachineCrawl, projectCrawl, projectPage,
-    readCloudCrawlPageRows, readCrawlPages, readPage,
+    crawlMemberPrefix, readCloudCrawlPage, readCrawlPages, readPage, transferPrefix,
     type CloudHistoryReader, type Crawl, type PageRow,
 } from './crawlRepository.js';
 import { httpUrl, integer, readSite, text, writeSiteHistory, type Site } from './sites.js';
@@ -113,8 +114,9 @@ function cloudResultPage<T extends { url: string }>(rows: readonly T[], after: s
 export async function listCloudPages(input: ReturnType<typeof pagesInput.parse>, service: CloudHistoryReader, signal: AbortSignal) {
     const headers = await cloudCrawlHeaders(service, input.siteId, signal);
     const crawl = headers.find(({ row }) => row.id === input.crawlId);
-    const rows = crawl ? await readCloudCrawlPageRows(service, input.siteId, crawl, signal) : [];
-    const page = cloudResultPage(rows, input.after ?? '', input.limit);
+    const page = crawl ? await readCloudCrawlPage(service, input.siteId, crawl, signal,
+        input.after ?? '', input.limit ?? PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows)
+        : { items: [], hasMore: false };
     return { items: page.items.map(row => projectPage(readPage(row))), nextCursor: page.hasMore ? page.items.at(-1)!.url : null };
 }
 
@@ -207,33 +209,44 @@ export async function diffCrawl(siteId: string, crawlId: string, db: DaemonDatab
     return { ...projectDiffHeader(crawlId, header), ...await readDiffPage(crawlId, header, db, signal, after) };
 }
 
-export async function diffCloudCrawl(siteId: string, crawlId: string, service: CloudHistoryReader, signal: AbortSignal, after = '') {
+export async function diffCloudCrawl(siteId: string, crawlId: string,
+    service: CloudHistoryReader & Pick<NonNullable<PluginAccountActionContext['services']['growthPlacement']>, 'countSiteRows'>,
+    signal: AbortSignal, after = '') {
     const crawls = await cloudCrawlHeaders(service, siteId, signal);
     const index = crawls.findIndex(({ row }) => row.id === crawlId);
     const selection = crawls[index];
     if (!selection) throw new PluginError({ code: 'seo_crawl_not_found' });
     const previous = crawls.slice(index + 1).find(({ row }) => row.state === 'succeeded');
-    const [currentPages, previousPages] = await Promise.all([
-        readCloudCrawlPageRows(service, siteId, selection, signal),
-        previous ? readCloudCrawlPageRows(service, siteId, previous, signal) : [],
+    const [currentPage, previousPage, currentCount, previousCount] = await Promise.all([
+        readCloudCrawlPage(service, siteId, selection, signal, after,
+            PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows),
+        previous ? readCloudCrawlPage(service, siteId, previous, signal, after,
+            PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows) : { items: [], hasMore: false },
+        service.countSiteRows(siteId, selection.native ? 'crawlPage' : 'seoHistory',
+            selection.native ? crawlMemberPrefix(selection.row.id) : transferPrefix('crawl_pages', selection.row.id), { signal }),
+        previous ? service.countSiteRows(siteId, previous.native ? 'crawlPage' : 'seoHistory',
+            previous.native ? crawlMemberPrefix(previous.row.id) : transferPrefix('crawl_pages', previous.row.id), { signal }) : 0,
     ]);
     const current = selection.row;
     const header: DiffHeader = { currentState: current.state, previousId: previous?.row.id ?? null,
         truncated: current.truncated, previousTruncated: previous?.row.truncated ?? null,
         currentSitemap: current.sitemap_status, previousSitemap: previous?.row.sitemap_status ?? null,
-        currentDiscovery: current.discovery, currentPruned: Number(currentPages.length < current.pages_total),
-        previousPruned: previous ? Number(previousPages.length < previous.row.pages_total) : null };
+        currentDiscovery: current.discovery, currentPruned: Number(currentCount < current.pages_total),
+        previousPruned: previous ? Number(previousCount < previous.row.pages_total) : null };
     const rows = new Map<string, DiffRow>();
     if (canCompare(header)) {
-        for (const current of currentPages) rows.set(current.url, { url: current.url, current, previous: null });
-        for (const previous of previousPages) {
+        for (const current of currentPage.items) rows.set(current.url, { url: current.url, current, previous: null });
+        for (const previous of previousPage.items) {
             const row = rows.get(previous.url);
             if (row) row.previous = previous;
             else rows.set(previous.url, { url: previous.url, current: null, previous });
         }
     }
     const ordered = [...rows.keys()].sort().map(url => rows.get(url)!);
-    return { ...projectDiffHeader(crawlId, header), ...projectDiffPage(header, cloudResultPage(ordered, after)) };
+    const page = cloudResultPage(ordered, '');
+    return { ...projectDiffHeader(crawlId, header), ...projectDiffPage(header, canCompare(header)
+        ? { ...page, hasMore: page.hasMore || currentPage.hasMore || previousPage.hasMore }
+        : { items: [], hasMore: false }) };
 }
 
 async function notifyCriticalRegression(

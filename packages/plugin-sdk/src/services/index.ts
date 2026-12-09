@@ -438,6 +438,8 @@ export type GrowthPlacementService = Readonly<{
         options: Readonly<{ idempotencyKey: string; signal?: AbortSignal }>): Promise<GrowthSeoCrawlResponse>;
     listSiteRows(siteId: string, kind: GrowthRow['kind'], page: Readonly<{ take: number; afterId?: string; idPrefix?: string }>,
         options?: Readonly<{ signal?: AbortSignal }>): Promise<readonly GrowthRow[]>;
+    countSiteRows(siteId: string, kind: GrowthRow['kind'], idPrefix: string,
+        options?: Readonly<{ signal?: AbortSignal }>): Promise<number>;
     listGscRows(siteId: string, kind: GrowthGscRowV1['kind'], page: Readonly<{ take: number; afterId?: string }>,
         options?: Readonly<{ signal?: AbortSignal }>): Promise<readonly GrowthGscRowV1[]>;
 }>;

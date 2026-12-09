@@ -4,7 +4,7 @@ import { HostedTermsAcceptanceSchema } from '@happier-dev/protocol/auth/hostedTe
 import { growthGscRowsV1Schema } from '@happier-dev/protocol/growth/gscRowsV1';
 import { growthCloudImportPageSchema, growthPlacementAdmissionRefusalSchema, growthPlacementRevisionSchema,
     growthPlacementWriteResultSchema, growthRowKindSchema, growthSeoCrawlAdmissionSchema, growthSiteEraseResultSchema,
-    growthSiteRowsPageSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
+    growthSiteRowsCountSchema, growthSiteRowsPageSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
 
 import type { Fastify } from '@/app/api/types';
 import { isPresentUserAuthTokenKind, requirePresentUser } from '@/app/api/utils/requirePresentUser';
@@ -115,6 +115,20 @@ export function growthPlacementRoutes(app: Fastify): void {
             { take: request.query.take, afterId: request.query.afterId, idPrefix: request.query.idPrefix });
         if (rows === null) return reply.code(409).send({ ok: false, error: 'placement_conflict' });
         return reply.code(200).send({ rows });
+    });
+
+    app.get('/v1/growth/sites/:siteId/row-count', {
+        preHandler: app.authenticate,
+        schema: {
+            params: z.strictObject({ siteId: z.string().min(1) }),
+            querystring: z.strictObject({ kind: growthRowKindSchema, idPrefix: z.string().min(1) }),
+            response: { 200: growthSiteRowsCountSchema, 409: syncFailure },
+        },
+    }, async (request, reply) => {
+        const count = await createHostedGrowthStore(request.userId).countPlacedSiteRows(
+            request.params.siteId, request.query.kind, request.query.idPrefix);
+        if (count === null) return reply.code(409).send({ ok: false, error: 'placement_conflict' });
+        return reply.code(200).send({ count });
     });
 
     app.post('/v1/growth/sites/:siteId/placement/cloud-import-page', {

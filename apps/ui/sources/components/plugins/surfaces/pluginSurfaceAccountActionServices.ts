@@ -21,7 +21,7 @@ import { createManagedBootstrapCredentialByteService, createManagedNativeObserva
 import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
 import { growthGscRowsV1Schema } from '@happier-dev/protocol/growth/gscRowsV1';
 import { growthPlacementAdmissionRefusalSchema, growthPlacementRecordSchema, growthPlacementResultSchema, growthPlacementWriteResultSchema,
-    growthSiteEraseResultSchema, growthSiteRowsPageSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
+    growthSiteEraseResultSchema, growthSiteRowsCountSchema, growthSiteRowsPageSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
 
 const declarationRowsByKeyCache = new WeakMap<
     readonly TargetedContributionManifestDeclaration[],
@@ -370,6 +370,23 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
                 }
                 assertCurrent();
                 return parsed.data.rows;
+            } catch (error) {
+                if (error instanceof PluginError) throw error;
+                throw new PluginError({ code: 'gsc_placement_unavailable' });
+            } finally { transport.dispose(); }
+        },
+        async countSiteRows(siteId, kind, idPrefix, options) {
+            assertCurrent();
+            const transport = await captureActionAccountTransport(input.accountLifetime.scope, options?.signal ?? invocation.signal);
+            try {
+                const query = new URLSearchParams({ kind, idPrefix });
+                const response = await transport.request(`/v1/growth/sites/${encodeURIComponent(siteId)}/row-count?${query}`,
+                    { signal: options?.signal ?? invocation.signal }, { includeAuth: true });
+                if (response.status === 409) throw new PluginError({ code: 'placement_conflict' });
+                const parsed = growthSiteRowsCountSchema.safeParse(await response.json());
+                if (!response.ok || !parsed.success) throw new PluginError({ code: 'gsc_invalid_response' });
+                assertCurrent();
+                return parsed.data.count;
             } catch (error) {
                 if (error instanceof PluginError) throw error;
                 throw new PluginError({ code: 'gsc_placement_unavailable' });
