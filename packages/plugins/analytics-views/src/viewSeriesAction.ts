@@ -9,15 +9,22 @@ import type { AnalyticsViewSeriesInputV1 } from './viewContract.js';
 import { projectAnalyticsViewSeries, type AnalyticsViewSeriesResult } from './viewSeries.js';
 import { readAnalyticsView } from './viewStorage.js';
 
+export async function readAnalyticsViewSeriesDefinition(
+    context: PluginInvocationContext, viewRef: AnalyticsViewSeriesInputV1['viewRef'],
+) {
+    const view = await readAnalyticsView(context, viewRef.artifactId);
+    if (!pluginJsonValuesEqual(view.revision, viewRef.revision)) {
+        throw new PluginError({ code: 'version_mismatch' });
+    }
+    return view;
+}
+
 export async function readAnalyticsViewSeries(
     context: PluginInvocationContext,
     { viewRef, range }: AnalyticsViewSeriesInputV1,
     runStatement: PluginContributionRef,
 ): Promise<AnalyticsViewSeriesResult> {
-    const view = await readAnalyticsView(context, viewRef.artifactId);
-    if (!pluginJsonValuesEqual(view.revision, viewRef.revision)) {
-        throw new PluginError({ code: 'version_mismatch' });
-    }
+    const view = await readAnalyticsViewSeriesDefinition(context, viewRef);
     const queryRef = view.source.savedQuery;
     const provenance = { queryRef };
     const mapping = view.presentation.series;

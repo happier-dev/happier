@@ -74,6 +74,47 @@ describe('saved database query save Action', () => {
 describe('saved database query read Action', () => {
     const ref = { ownerAccountId: 'owner', rowId: 'quarterly-sales-v1', revision: 1 };
 
+    it('rereads only the observed saved query revision after a committed row change', async () => {
+        const { collection } = createWorkbenchAccountCollectionFixture({
+            definition: savedDatabaseQueries, pluginId: plugin.manifest.id,
+        });
+        const value = SavedDatabaseQueryV1Schema.parse({
+            ...ref, queryId: 'quarterly-sales', label: 'Quarterly sales',
+            connectionRef: { ownerAccountId: 'owner', connectionId: 'sales' },
+            sql: 'select count(*) from sales', parameters: [], visibility: 'private',
+        });
+        await storeRevision(collection, value);
+        const storage: PluginAccountStorageScope = {
+            get kv(): never { throw new Error('Saved queries must not read account KV'); },
+            collection<TDefinition extends PluginAccountCollectionDefinition>(declared: TDefinition) {
+                return resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, collection);
+            },
+        };
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin,
+            services: { storage: { ...createMemoryDaemonStorageFixture().storage, account: storage } } });
+        const invocation = { requesterAccount: { accountId: ref.ownerAccountId } };
+        const action = SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1;
+        const rereads: Promise<unknown>[] = [];
+        const invalidate = Object.assign(() => {
+            rereads.push(kit.invokeAction(action, ref, invocation));
+        }, { retire() {} });
+        try {
+            await expect(kit.invokeAction(action, ref, invocation)).resolves.toMatchObject({ status: 'draft' });
+            await expect(kit.observeAction(action, ref, invalidate, {
+                requesterAccount: { accountId: 'unrelated-account' }, agentCaller: true, sessionId: 'unrelated-session',
+            })).rejects.toMatchObject({ code: 'unavailable' });
+            const subscription = await kit.observeAction(action, ref, invalidate, invocation);
+            try {
+                expect(rereads).toHaveLength(0);
+                await storeRevision(collection, { ...value, rowId: 'unrelated-v1' });
+                expect(rereads).toHaveLength(0);
+                await kit.invokeAction(SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1, ref, invocation);
+                expect(rereads).toHaveLength(1);
+                await expect(rereads[0]).resolves.toMatchObject({ status: 'deprecated' });
+            } finally { await subscription.dispose(); }
+        } finally { await kit.dispose(); }
+    });
+
     it('saves an executable edit as a Draft without modifying the Verified revision', async () => {
         const { collection, control } = createWorkbenchAccountCollectionFixture({
             definition: savedDatabaseQueries, pluginId: plugin.manifest.id,

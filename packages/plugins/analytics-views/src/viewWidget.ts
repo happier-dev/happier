@@ -122,8 +122,10 @@ const runtime: PluginDynamicResourceRuntime = {
         }
         return JSON.stringify(definePluginDeclarativeDocumentV1(document));
     },
-    // The mounted surface owns the refresh lifetime for this finite result.
-    observe() { return { dispose() {} }; },
+    observe(invalidate, { context, observeAction, signal }) {
+        const input = AnalyticsViewReadInputV1Schema.parse(context.kind === 'surface' ? context.launchInput : null);
+        return observeAction(readAction, { ...input, includeTrust: true }, invalidate, { signal });
+    },
 };
 
 export const analyticsViewDocumentResource = {

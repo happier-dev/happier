@@ -89,9 +89,11 @@ import { readRequesterAccountEncryptionMaterialSnapshot } from '@/daemon/session
 import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import type { PluginAccountStorageRequester, StablePluginAccountStorageHost } from './storage';
+import { observeAccountChangeRows } from '@/api/observeAccountChanges';
 import {
     subscribePluginAccountCollectionWatchInvalidation,
     readPluginAccountAvailabilityChangeKey,
+    readPluginAccountCollectionWatchInvalidations,
     readPluginAccountKvChangeKey,
     type PluginAccountCollectionWatchInvalidation,
     type PluginAccountCollectionWatchSubscription,
@@ -1317,6 +1319,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
         return Object.freeze({
             accountBaseUrl,
             accountScopeKey,
+            permitsTransportCustody: Boolean(transport && permitsTransportCustody),
             accountRequestConfig,
             automation,
             needsLocalAdmission,
@@ -2037,6 +2040,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             const {
                 accountBaseUrl,
                 accountScopeKey: resolveBoundScopeKey,
+                permitsTransportCustody,
                 accountRequestConfig,
                 automation,
                 needsLocalAdmission,
@@ -3010,10 +3014,6 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         // content-free wakeup immediately so async admission
                         // cannot lose a notice; every author callback still
                         // waits for its canonical Account-owner check.
-                        const accountScopeKey = resolveBoundScopeKey();
-                        if (!accountScopeKey) {
-                            throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Collection watch requires the installed Account change stream');
-                        }
                         const initialCurrentness = checkBoundCurrent(lifecycle);
                         if (!('kind' in requestInput) && !collection.contract.indexes.some((index) => index.id === requestInput.index)) {
                             throw dataError(COLLECTION_INVALID_VALUE_CODE, 'Collection watch names an undeclared index');
@@ -3023,6 +3023,41 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             : undefined;
                         if (row && !row.success) {
                             throw dataError(COLLECTION_INVALID_VALUE_CODE, 'Collection row identity is invalid');
+                        }
+                        const accountScopeKey = resolveBoundScopeKey();
+                        if (!accountScopeKey) {
+                            if (!row?.success || !permitsTransportCustody) {
+                                throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Collection watch requires Account change custody');
+                            }
+                            let disposed = false;
+                            let subscription: ReturnType<typeof observeAccountChangeRows> | undefined;
+                            const dispose = () => {
+                                if (disposed) return;
+                                disposed = true;
+                                lifecycle.signal.removeEventListener('abort', dispose);
+                                if (subscription) void subscription.dispose().catch(() => undefined);
+                            };
+                            lifecycle.signal.addEventListener('abort', dispose, { once: true });
+                            void currentCredentials().then(credentials => {
+                                if (disposed) return;
+                                subscription = observeAccountChangeRows({
+                                    token: credentials.token, serverUrl: accountBaseUrl(), kinds: ['pluginDomain'],
+                                }, {
+                                    onRows(rows) {
+                                        if (disposed) return;
+                                        const change = readPluginAccountCollectionWatchInvalidations(rows).find(hint =>
+                                            hint.pluginId === lifecycle.pluginId
+                                            && hint.collectionId === collection.contract.collectionId
+                                            && hint.contractDigest === collection.contract.contractDigest
+                                            && hint.rowIds?.includes(row.data));
+                                        if (change) listener(Object.freeze({ kind: 'changed', changeCursor: change.changeCursor,
+                                            rowIds: Object.freeze([row.data]) }));
+                                    },
+                                    onError: dispose,
+                                });
+                            }).catch(dispose);
+                            if (initialCurrentness !== undefined) void initialCurrentness.catch(dispose);
+                            return Object.freeze({ dispose });
                         }
                         const indexSelection = 'kind' in requestInput ? undefined : (() => {
                             const index = collection.contract.indexes.find(index => index.id === requestInput.index)!;

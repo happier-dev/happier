@@ -186,7 +186,11 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                 ...(sessionId ? { sessionId, agentCaller: true, surface: 'agent' as const } : {}),
                 signal, services: { actions: {
                     execute: execute as ActionsService['execute'],
-                    observe: unavailable,
+                    async observe(action, input) {
+                        expect(action).toBe('artifact.get');
+                        expect(input).toEqual({ artifactId });
+                        return { dispose() {} };
+                    },
                     executeAdmittedTargetedOperation: unavailable,
                     observeAdmittedTargetedOperation: unavailable,
                     executeWithExecutionOrigin: unavailable,
@@ -236,6 +240,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                     expect(ref).toEqual({ pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.read });
                     return { ok: true, result: await kit.invokeAction(ref.localId, input, viewer) };
                 },
+                observeAction: (ref, input, invalidate) => kit.observeAction(ref.localId, input, invalidate, viewer),
             });
             const subscription = await resource.observe(() => {}, demand);
             expect(statementRequests).toEqual([]);

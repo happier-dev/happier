@@ -1,11 +1,26 @@
 import { UpdateContainerSchema, type UpdateContainer } from '@happier-dev/protocol/updates';
-import { ChangeKindSchema, type ChangeKind } from '@happier-dev/protocol/changes';
+import { ChangeKindSchema, type ChangeEntry, type ChangeKind } from '@happier-dev/protocol/changes';
 import { observeSessionSocketEvents } from '@/session/transport/socket/sessionSocketAgentState';
 import { resolveServerHttpBaseUrl } from './client/serverHttpBaseUrl';
 
 export type AccountChangeNotification = Extract<UpdateContainer['body'], {
   t: 'account-change' | 'new-artifact' | 'update-artifact' | 'delete-artifact';
 }>;
+
+/** Consume only the authorized rows of the Home feed, without coarse or reconnect invalidations. */
+export function observeAccountChangeRows(
+  opts: Readonly<{ token: string; serverUrl: string; kinds: readonly ChangeKind[] }>,
+  handlers: Readonly<{ onRows: (rows: readonly ChangeEntry[]) => void; onError: (error: unknown) => void }>,
+): Readonly<{ dispose(): Promise<void> }> {
+  return observeAccountChanges({ ...opts, accountChangeRows: opts.kinds }, {
+    onError: handlers.onError,
+    onChange(change) {
+      if (change?.t === 'account-change' && change.rows?.page.changes.length) {
+        handlers.onRows(change.rows.page.changes);
+      }
+    },
+  });
+}
 
 /**
  * Demand-scoped observation over the incumbent Home socket. The wake is content-free;

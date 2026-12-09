@@ -9,6 +9,41 @@ const queryRef = { ownerAccountId: 'data-owner', rowId: 'hourly-orders-v1', revi
 const mapping = { periodColumn: 'bucket', measureColumn: 'orders', granularity: 'hour' } as const;
 
 describe('analytics-views performance cost contracts', () => {
+    it('rereads a pinned widget once when its saved View changes', async () => {
+        let title = 'Orders';
+        let publish = (_artifactId: string) => {};
+        const reads = vi.fn(async () => ({
+            ok: true as const,
+            result: {
+                title, source: { kind: 'database-query', savedQuery: queryRef },
+                result: { ok: true, operation: 'statement.run', results: [] },
+            },
+        }));
+        const context = createTestResourceInvocationContext({
+            context: { kind: 'surface', mountInstanceKey: 'board-view', launchInput: { artifactId: 'view-1' } },
+            readAction: reads,
+            async observeAction(_ref, input, invalidate) {
+                const artifactId = typeof input === 'object' && input && 'artifactId' in input ? input.artifactId : undefined;
+                publish = (changed) => { if (changed === artifactId) invalidate(); };
+                return { dispose() { publish = () => {}; } };
+            },
+        });
+        const resource = analyticsViewDocumentResource.runtime;
+        const rereads: Promise<Uint8Array | string>[] = [];
+        expect(String(await resource.read(context))).toContain('Orders');
+        reads.mockClear();
+        const subscription = await resource.observe(() => { rereads.push(Promise.resolve(resource.read(context))); }, context);
+        try {
+            expect(reads).not.toHaveBeenCalled();
+            publish('view-2');
+            expect(reads).not.toHaveBeenCalled();
+            title = 'Updated orders';
+            publish('view-1');
+            expect(reads).toHaveBeenCalledTimes(1);
+            expect(String(await rereads[0])).toContain('Updated orders');
+        } finally { await subscription.dispose(); }
+    });
+
     it('projectAnalyticsViewSeries avoids sort and Date.parse on ordered UTC series while preserving out-of-order exactness', () => {
         const start = Date.UTC(2026, 9, 5, 0, 0, 0);
         const count = 1_000;

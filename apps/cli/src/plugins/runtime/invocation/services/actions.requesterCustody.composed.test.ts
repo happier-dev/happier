@@ -15,6 +15,7 @@ import {
   registerAccountArtifactRoutes,
 } from '@/session/actions/widgetApproval.testkit';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { createCommittedContributedActionInvoker } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { createDaemonExternalActionContributedInvoker } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
@@ -159,8 +160,36 @@ describe("nested host Actions inside a requester agent Session's contributed Act
     };
     let invocationInput: unknown;
     let nested: Readonly<{ view?: unknown; source?: unknown }> = {};
+    let observeView: (() => ReturnType<typeof createRequesterCurrentnessSocketHarness>) | undefined;
     const runtime = createExternalActionRuntime('global', 'happier.analytics-views', async context => {
       if ((invocationInput as { source?: true } | undefined)?.source) return;
+        if (observeView) {
+            const channel = await observeView();
+            const invalidate = vi.fn();
+            try {
+                const connected = new Promise<import('socket.io').Socket>(resolve => channel.server.once('connection', resolve));
+                const subscription = await context.services.actions.observe('artifact.get', { artifactId }, invalidate).catch(settle);
+                nested = { view: subscription && 'dispose' in subscription ? { observing: true } : subscription };
+                if (!subscription || !('dispose' in subscription)) return;
+                const peer = await connected;
+                expect(peer.handshake.auth.token).toBe(requester.token);
+                expect(invalidate).toHaveBeenCalledTimes(0);
+                const emit = (kind: string, entityId: string, cursor: number) => new Promise<void>(resolve => {
+                    peer.emit('update', { id: `row-${cursor}`, createdAt: cursor, seq: cursor, body: {
+                        t: 'account-change', rows: { v: 1, after: cursor - 1, page: { full: false, nextCursor: cursor,
+                            changes: [{ cursor, kind, entityId, changedAt: cursor }] } },
+                    } });
+                    peer.emit('fx56-delivered', resolve);
+                });
+                await emit('artifact', 'other-view', 1);
+                await emit('account', artifactId, 2);
+                expect(invalidate).toHaveBeenCalledTimes(0);
+                await emit('artifact', artifactId, 3);
+                expect(invalidate).toHaveBeenCalledTimes(1);
+                await subscription.dispose();
+            } finally { await channel.close(); }
+            return;
+        }
       const view = await context.services.actions.execute('artifact.get', { artifactId }).catch(settle);
       nested = { view };
       const source = await context.services.actions.execute({ pluginId: 'happier.analytics-views', localId: 'read' },
@@ -222,6 +251,17 @@ describe("nested host Actions inside a requester agent Session's contributed Act
         expect(
           bearers.filter((bearer) => bearer === `Bearer ${installed.token}`),
         ).toEqual([]);
+        observeView = createRequesterCurrentnessSocketHarness;
+        const observed = await readView(admitted!);
+        expect(observed, JSON.stringify(observed)).toMatchObject({
+          outcome: { ok: true }, nested: { view: { observing: true } },
+        });
+        expect(sessionChildren).toEqual(['action.invoke']);
+        const foreignObserver = await readView(rootFor('foreign-actor'));
+        expect(foreignObserver, JSON.stringify(foreignObserver)).toMatchObject({
+          nested: { view: { pluginError: 'plugin_action_read_observation_unavailable' } },
+        });
+        observeView = undefined;
         // The contributed child ran through the requester's Session executor re-entry.
         expect(sessionChildren).toEqual(['action.invoke']);
         // Another person's root without admitted custody gets a typed refusal

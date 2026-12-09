@@ -2514,6 +2514,60 @@ describe('Account plugin Data storage host', () => {
         }
     });
 
+    it('observes an exact Collection row with the requester Session Account instead of the installed Account', async () => {
+        const { AccountSettingsSchema } = await import('@happier-dev/protocol');
+        const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');
+        const { resolveAccountSettingsScopeKeyForToken } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+        const channel = await createRequesterCurrentnessSocketHarness();
+        const accountId = 'collection-requester';
+        const credentials = { ...plainCredentials,
+            token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature` };
+        const lifetime = new AbortController();
+        const host = createAccountPluginDataStorageHost({
+            contracts: [admitted], readCredentials: async () => plainCredentials,
+            isCurrentAccount: () => true, resolveAccountScopeKey: () => ACCOUNT_SCOPE_KEY,
+            resolveBaseUrl: () => 'https://installed.example.test',
+        });
+        const observed = vi.fn();
+        const sessionAccount = createInvocationSavedSecretOperationContextV1({
+            credentials, serverHttpBaseUrl: channel.serverUrl, isCurrent: async () => true,
+            snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
+                loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), settingsSecretsReadKeys: [] },
+        });
+        const bind = (id: string) => host.bind({ pluginId: PLUGIN_ID, occurrenceId: '1',
+            signal: lifetime.signal, isOccurrenceCurrent: () => true,
+            requester: { accountId: id, agentCaller: true, sessionAccount },
+        })!.collection(collectionDefinition);
+        const connected = new Promise<import('socket.io').Socket>(resolve => channel.server.once('connection', resolve));
+        try {
+            const subscription = bind(accountId).watch({ kind: 'row', rowId: 'task-1' }, observed);
+            const peer = await connected;
+            expect(peer.handshake.auth.token).toBe(credentials.token);
+            const publish = (cursor: number, rowId: string) => new Promise<void>(resolve => {
+                peer.emit('update', { id: `change-${cursor}`, seq: cursor, createdAt: cursor,
+                    body: { t: 'account-change', rows: { v: 1, after: cursor - 1, page: { full: false, nextCursor: cursor,
+                        changes: [{ cursor, kind: 'pluginDomain', changedAt: cursor, entityId: `pluginDomain/${PLUGIN_ID}/data-collection/${COLLECTION_ID}`,
+                            hint: { pluginDomain: 'dataCollection', pluginId: PLUGIN_ID, collectionId: COLLECTION_ID,
+                                contractDigest: admitted.contractDigest, revision: cursor, rowIds: [rowId] } }] } } },
+                });
+                peer.emit('fx56-delivered', resolve);
+            });
+            expect(observed).toHaveBeenCalledTimes(0);
+            await publish(1, 'task-2');
+            expect(observed).toHaveBeenCalledTimes(0);
+            await publish(2, 'task-1');
+            expect(observed.mock.calls).toEqual([[{ kind: 'changed', changeCursor: 2, rowIds: ['task-1'] }]]);
+            expect(() => bind('different-account').watch({ kind: 'row', rowId: 'task-1' }, observed)).toThrow(
+                expect.objectContaining({ code: 'plugin_account_storage_unavailable' }),
+            );
+            expect(channel.clients).toHaveLength(1);
+            subscription.dispose();
+        } finally {
+            lifetime.abort();
+            await channel.close();
+        }
+    });
+
     it('delivers row IDs for exact Collection changes and a reset when coalescing loses earlier IDs', async () => {
         retirePluginAccountCollectionWatchScope(ACCOUNT_SCOPE_KEY);
         const account = bindHost({ post: async () => { throw new Error('Unexpected mutation'); } });

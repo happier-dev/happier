@@ -4139,7 +4139,15 @@ export async function resolveExecutablePluginRuntimeRegistry(
             ? { accountSettingsRecordAdapter }
             : {}),
         ...(accountCredentialAuthority ? { accountCredentialAuthority } : {}),
-        ...(pluginActionExecutor ? { actionExecutor: pluginActionExecutor } : {}),
+        ...(pluginActionExecutor ? { actionExecutor: {
+            ...pluginActionExecutor,
+            async readLocalObservationAccount() {
+                const credentials = await readSessionCredentials();
+                if (!credentials || credentials.token !== sessionCredentials?.token
+                    || (!accountExecution && configuration.activeServerId !== sessionCredentialsServerId)) return null;
+                return { token: credentials.token, serverUrl: notificationServerHttpBaseUrl, serverId: sessionCredentialsServerId };
+            },
+        } } : {}),
         resolveCurrentPluginMaterializationRef,
         ...(params?.resolveCurrentMachineExecutionOriginContext ? { resolveCurrentPluginExecutionOrigin } : {}),
         invokeContributedAction,

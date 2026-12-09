@@ -35,6 +35,41 @@ import { createWorkflowRunStorageClient, type WorkflowRunStorageOperation } from
 import { observeAccountChanges } from './observeAccountChanges';
 
 describe('Entity-scoped Account observation cost', () => {
+  it('only wakes for an exact Artifact row on the requesting Account socket', async () => {
+    vi.useFakeTimers();
+    const wake = vi.fn();
+    const { observeAccountChangeRows } = await import('./observeAccountChanges');
+    const subscription = observeAccountChangeRows({ token: 'requester-token', serverUrl: 'https://exact-home.test',
+      kinds: ['artifact'] }, {
+      onRows: rows => { if (rows.some(row => row.kind === 'artifact' && row.entityId === 'view')) wake(); },
+      onError: error => { throw error; },
+    });
+    const emit = (kind: string, entityId: string, cursor: number) => wire.emit('update', {
+      id: `wake-${cursor}`, seq: cursor, createdAt: cursor,
+      body: { t: 'account-change', rows: { v: 1, after: cursor - 1,
+        page: { full: false, nextCursor: cursor, changes: [{ kind, entityId, cursor, changedAt: cursor }] } } },
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(wire.io).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+        auth: expect.objectContaining({ token: 'requester-token' }),
+      }));
+      expect(wake).toHaveBeenCalledTimes(0);
+      emit('artifact', 'other-view', 1);
+      emit('account', 'view', 2);
+      wire.emit('update', { id: 'legacy', seq: 3, createdAt: 3, body: { t: 'update-artifact', artifactId: 'view' } });
+      expect(wake).toHaveBeenCalledTimes(0);
+      emit('artifact', 'view', 4);
+      expect(wake).toHaveBeenCalledTimes(1);
+      await subscription.dispose();
+      emit('artifact', 'view', 5);
+      expect(wake).toHaveBeenCalledTimes(1);
+    } finally {
+      await subscription.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('wakes only addressed readers and preserves coarse and reconnect recovery', async () => {
     vi.useFakeTimers();
     const scopes = Array.from({ length: 64 }, (_, index) => index < 32 ? `approval-${index}` : `workflow-run:${index}`);

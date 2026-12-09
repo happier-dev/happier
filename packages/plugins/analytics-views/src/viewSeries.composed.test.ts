@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { SAVED_DATABASE_QUERY_READ_ACTION_V1 } from '@happier-dev/database-protocol/v1';
 import type { JsonValue, PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { databaseActionLocalIdV1, type ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, type DatabaseStatementResultV1 } from '@happier-dev/plugin-sdk/database';
@@ -59,21 +60,52 @@ async function seriesFixture({ mode = 'complete' }: {
         if (mode === 'refused') throw new PluginError({ code: 'collection_unavailable' });
         return { ok: true, operation: 'statement.run', results: [source] };
     };
+    let publishQueryChange = (_rowId: string) => {};
+    const invocation = {
+        requesterAccount, sessionId, agentCaller: true, surface: 'agent',
+        services: { actions: {
+            execute: execute as ActionsService['execute'],
+            async observe(action, input, invalidate) {
+                expect(action).toEqual(SAVED_DATABASE_QUERY_READ_ACTION_V1);
+                expect(input).toEqual(queryRef);
+                if (mode === 'refused') throw new PluginError({ code: 'collection_unavailable' });
+                publishQueryChange = (rowId) => { if (rowId === queryRef.rowId) invalidate(); };
+                return { dispose() { publishQueryChange = () => {}; } };
+            },
+            executeAdmittedTargetedOperation: unused, observeAdmittedTargetedOperation: unused,
+            executeWithExecutionOrigin: unused, executeAdmittedTargetedOperationWithExecutionOrigin: unused,
+        } satisfies ActionsService },
+    } as const;
     return {
         kit,
-        read: () => kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.readSeries, { viewRef, range }, {
-            requesterAccount, sessionId, agentCaller: true, surface: 'agent',
-            services: { actions: {
-                execute: execute as ActionsService['execute'],
-                observe: unused, executeAdmittedTargetedOperation: unused, observeAdmittedTargetedOperation: unused,
-                executeWithExecutionOrigin: unused, executeAdmittedTargetedOperationWithExecutionOrigin: unused,
-            } satisfies ActionsService },
-        }),
+        read: () => kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.readSeries, { viewRef, range }, invocation),
+        observe: (invalidate: Parameters<typeof kit.observeAction>[2]) =>
+            kit.observeAction(ANALYTICS_VIEW_ACTION_IDS.readSeries, { viewRef, range }, invalidate, invocation),
+        changeQuery: (rowId: string) => publishQueryChange(rowId),
         databaseCalls: () => calls,
     };
 }
 
 describe('declared analytics view series Action', () => {
+    it('runs the series only when the observed query revision invalidates', async () => {
+        const fixture = await seriesFixture();
+        const rereads: Promise<unknown>[] = [];
+        try {
+            const subscription = await fixture.observe(Object.assign(() => {
+                rereads.push(fixture.read());
+            }, { retire() {} }));
+            try {
+                expect(fixture.databaseCalls()).toHaveLength(0);
+                fixture.changeQuery('unrelated-query');
+                expect(rereads).toHaveLength(0);
+                fixture.changeQuery(queryRef.rowId);
+                expect(rereads).toHaveLength(1);
+                await expect(rereads[0]).resolves.toMatchObject({ provenance: { queryRef } });
+                expect(fixture.databaseCalls()).toHaveLength(1);
+            } finally { await subscription.dispose(); }
+        } finally { await fixture.kit.dispose(); }
+    });
+
     it.each(['complete', 'truncated'] as const)('uses one Workbench statement Action for a %s response', async (mode) => {
         const fixture = await seriesFixture({ mode });
         try {
@@ -105,6 +137,16 @@ describe('declared analytics view series Action', () => {
         try {
             await expect(fixture.read()).rejects.toMatchObject({ code: 'collection_unavailable' });
             expect(fixture.databaseCalls()).toHaveLength(1);
+        } finally { await fixture.kit.dispose(); }
+    });
+
+    it('does not install a series observer when the invoking Session lacks saved-query access', async () => {
+        const fixture = await seriesFixture({ mode: 'refused' });
+        const invalidate = Object.assign(() => { throw new Error('Unadmitted observation'); }, { retire() {} });
+        try {
+            await expect(fixture.observe(invalidate)).rejects.toMatchObject({ code: 'collection_unavailable' });
+            fixture.changeQuery(queryRef.rowId);
+            expect(fixture.databaseCalls()).toHaveLength(0);
         } finally { await fixture.kit.dispose(); }
     });
 });

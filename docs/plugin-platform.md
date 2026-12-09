@@ -3018,8 +3018,7 @@ selected Session's Collection query; the calling Resource receives invalidation
 and a disposable rather than another plugin's private storage. Cancellation,
 Account or occurrence retirement disposes the observation and fences late
 callbacks. A target or transport without read observation reports a typed
-unavailable failure; it does not silently substitute polling or execute a native
-read to establish a watch. These source extensions are under integration;
+unavailable failure; it does not silently substitute polling. These source extensions are under integration;
 package publication and loaded-runtime validation are not yet established.
 
 In unreleased 0.3 source, the mounted Resource store settles unsupported and
@@ -3194,9 +3193,11 @@ invalidation does not abort or reacquire it.
 
 An Action observer can compose another contributed read through
 `services.actions.observe(ref, input, invalidate, { signal })`, returning the
-same asynchronous disposable contract. This accepts contributed references,
-not host Action ids, and retains caller, read-only and registered-observer
-admission without running the read. Declared Session operands must already be
+same asynchronous disposable contract. Contributed references retain caller,
+read-only and registered-observer admission without running the read. The
+built-in `artifact.get` address accepts `{ artifactId }`, admits that Artifact
+read as the requester, and invalidates on exact Artifact rows from the
+requester's existing AccountChange socket. Declared Session operands must already be
 exact host-resolved string ids, not selectors or reserved shorthand. Expected
 execution-origin/routing pins are preserved; a transport unable to enforce them
 or retain callbacks returns typed observation-unavailable rather than dropping

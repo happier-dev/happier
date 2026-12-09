@@ -258,14 +258,16 @@ export interface ActionsService {
   >;
 
   /**
-   * Observes an admitted contributed read without running its handler. Session
+   * Observes an admitted contributed read without running its handler, or watches
+   * the exact Artifact address admitted by artifact.get. Session
    * operands must already be host-resolved exact Session ids; unresolved selectors
    * are refused by the read boundary. Cancellation retires the observer.
    */
-  observe<TRef extends PluginContributionRef>(
+  observe<TRef extends PluginContributionRef | 'artifact.get'>(
     action: TRef,
     input: NoInfer<
-      TRef extends ActionContract<infer TInput, JsonValue | void> ? TInput : JsonValue
+      TRef extends 'artifact.get' ? Pick<PluginActionInputById['artifact.get'], 'artifactId'>
+        : TRef extends ActionContract<infer TInput, JsonValue | void> ? TInput : JsonValue
     >,
     invalidate: () => void,
     options?: ContributedActionReadObservationOptions,

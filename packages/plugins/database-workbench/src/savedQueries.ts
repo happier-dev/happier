@@ -5,7 +5,7 @@ import {
     type SavedDatabaseQueryTrustStatusV1, type SavedDatabaseQueryV1,
 } from '@happier-dev/database-protocol/v1';
 import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
+import type { PluginActionDefinition, PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
 import { defineAccountCollection, type PluginAccountCollectionForDefinition } from '@happier-dev/plugin-sdk/collections';
 import {
     DatabaseConnectionRefV1Schema, DatabaseValueV1Schema, SavedDatabaseQueryRevisionContentV1Schema, type DatabaseStatementV1, type DatabaseValueV1,
@@ -209,6 +209,10 @@ export const readSavedDatabaseQueryAction = {
     async run(input: JsonValue, context: PluginInvocationContext): Promise<SavedDatabaseQueryReadResultV1> {
         const { revision } = await readRevisionForRequester(input as SavedDatabaseQueryRefV1, context);
         return projectSavedDatabaseQuery(revision, true);
+    },
+    async observeRead(input: JsonValue, invalidate: PluginActionReadInvalidation, context: PluginInvocationContext) {
+        const { collection, row } = await readRevisionForRequester(input as SavedDatabaseQueryRefV1, context);
+        return collection.watch({ kind: 'row', rowId: row.rowId }, () => invalidate());
     },
 } satisfies PluginActionDefinition;
 

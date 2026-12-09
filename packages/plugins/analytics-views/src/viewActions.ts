@@ -1,6 +1,6 @@
 import type { DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
 import type { PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { databaseActionLocalIdV1, isPluginActionApprovalRequestCreated, type ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { databaseActionLocalIdV1, isPluginActionApprovalRequestCreated, type ActionsService, type PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
 import {
     DATABASE_PLUGIN_ID_V1,
     DATABASE_STATEMENT_RUN_ACTION_ID_V1,
@@ -21,7 +21,7 @@ import {
     type AnalyticsViewDefinitionInputV1, type AnalyticsViewSeriesInputV1,
     type AnalyticsViewHostedConsentInputV1, type AnalyticsViewUpdateInputV1,
 } from './viewContract.js';
-import { readAnalyticsViewSeries } from './viewSeriesAction.js';
+import { readAnalyticsViewSeries, readAnalyticsViewSeriesDefinition } from './viewSeriesAction.js';
 import {
     consentToHostedAnalyticsView, createAnalyticsView, listAnalyticsViews, readAnalyticsView, updateAnalyticsView,
     type HostedAnalyticsViewsTransport,
@@ -76,6 +76,9 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
         [ANALYTICS_VIEW_ACTION_IDS.read]: {
             ...readOnly, title: 'Read analytics view',
             inputSchema: AnalyticsViewReadInputV1Schema,
+            observeRead({ artifactId }: ReturnType<typeof AnalyticsViewReadInputV1Schema.parse>, invalidate: PluginActionReadInvalidation, context: PluginInvocationContext) {
+                return context.services.actions.observe('artifact.get', { artifactId }, invalidate, { signal: context.signal });
+            },
             async run({ artifactId, parameters, includeTrust }: ReturnType<typeof AnalyticsViewReadInputV1Schema.parse>, context: ActionContext) {
                 const view = await readAnalyticsView(context, artifactId);
                 const operand: DatabaseStatementReadSavedQueryInputV1 = {
@@ -101,6 +104,10 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
             resultSchema: WorkflowMetricSeriesResultV1ProtocolSchema,
             run(input: AnalyticsViewSeriesInputV1, context: PluginInvocationContext) {
                 return readAnalyticsViewSeries(context, input, runStatement);
+            },
+            async observeRead({ viewRef }: AnalyticsViewSeriesInputV1, invalidate: PluginActionReadInvalidation, context: PluginInvocationContext) {
+                const view = await readAnalyticsViewSeriesDefinition(context, viewRef);
+                return context.services.actions.observe(queryReadAction, view.source.savedQuery, invalidate, { signal: context.signal });
             },
         },
         [ANALYTICS_VIEW_ACTION_IDS.update]: {
