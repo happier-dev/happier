@@ -550,7 +550,7 @@ jobs:
           IROH_COMPILED_SMOKE_SUFFIX: ${{ matrix.platform_key == 'windows-x64' && '.exe' || '' }}
         run: |
           set -euo pipefail
-          pnpm --filter @happier-dev/iroh-native run build
+          pnpm --filter @happier-dev/iroh-native... run build
           pnpm --filter @happier-dev/iroh-native run build:native
           pnpm --filter @happier-dev/iroh-native run verify:native
           pnpm --filter @happier-dev/iroh-native run verify:native:bun

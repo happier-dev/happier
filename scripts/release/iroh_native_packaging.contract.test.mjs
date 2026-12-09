@@ -26,6 +26,23 @@ test('the Iroh package owns one pinned Rust command and existing CI consumes it'
   assert.equal(wasmBindgenAction.match(/WASM_BINDGEN_VERSION: '([^']+)'/u)?.[1], lockedVersion);
 });
 
+test('native packaging smoke builds the Iroh workspace dependency closure before verification', async () => {
+  for (const [file, stepName] of [
+    ['publish-cli-binaries.yml', 'Build and load the target Iroh lifecycle addon'],
+    ['publish-server-runtime.yml', 'Build and load the target Iroh lifecycle addon'],
+    ['tests.yml', 'Prepare the native Iroh runtime through its package owner'],
+  ]) {
+    const workflow = await read(`.github/workflows/${file}`);
+    const step = workflow.split(`      - name: ${stepName}\n`)[1]?.split('\n      - name: ')[0];
+    assert.ok(step, `${file} has the native Iroh preparation step`);
+    assert.match(
+      step,
+      /^\s*pnpm --filter @happier-dev\/iroh-native\.\.\. run build\s*\n\s*pnpm --filter @happier-dev\/iroh-native run build:native\s*\n\s*pnpm --filter @happier-dev\/iroh-native run verify:native$/mu,
+      `${file} builds the declared workspace dependencies before loading the native entry`,
+    );
+  }
+});
+
 test('CLI native release matrix builds and loads the Iroh addon from the packaged payload', async () => {
   const [workflow, builder, packageJsonSource] = await Promise.all([
     read('.github/workflows/publish-cli-binaries.yml'),
@@ -98,7 +115,7 @@ test('server release builds and loads one native Iroh leaf on each supported tar
   assert.match(workflow, /rustup default 1\.94\.1/u);
   assert.match(
     workflow,
-    /pnpm --filter @happier-dev\/iroh-native run build[\s\S]*?pnpm --filter @happier-dev\/iroh-native run build:native[\s\S]*?pnpm --filter @happier-dev\/iroh-native run verify:native/u,
+    /pnpm --filter @happier-dev\/iroh-native run build:native[\s\S]*?pnpm --filter @happier-dev\/iroh-native run verify:native/u,
   );
   assert.match(workflow, /verify:native:lifecycle/u);
   assert.match(

@@ -4030,7 +4030,7 @@ jobs:
           cross-target-optionals: 'true'
       - name: Prepare the native Iroh runtime through its package owner
         run: |
-          pnpm --filter @happier-dev/iroh-native run build
+          pnpm --filter @happier-dev/iroh-native... run build
           pnpm --filter @happier-dev/iroh-native run build:native
           pnpm --filter @happier-dev/iroh-native run verify:native
       - name: Compile Windows service launcher
