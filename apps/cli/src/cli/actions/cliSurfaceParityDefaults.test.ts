@@ -1,0 +1,350 @@
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+
+import { getActionSpec } from '@happier-dev/protocol';
+import { configuration } from '@/configuration';
+import { captureConsoleJsonOutput, captureConsoleText } from '@/testkit/logger/captureOutput';
+import { seedTestServerProfile } from '@/testkit/serverProfiles';
+import { getServerProfile } from '@/server/serverProfiles';
+
+import { handleActionsCommand } from '@/cli/commands/actions';
+import { actionCliCommandPattern, findCompiledActionCliCommand, listCompiledActionCliCommands } from './compiledCommands';
+import { runCompiledActionCliCommand } from './executeCommand';
+import { composeActionCliInput, parseActionCliInput } from './parseCommandInput';
+
+beforeAll(async () => {
+  await seedTestServerProfile({
+    id: configuration.activeServerId,
+    homeId: 'srv_parity_cloud_home',
+    serverUrl: configuration.serverUrl,
+  });
+  await seedTestServerProfile({
+    id: 'selected-home',
+    homeId: 'srv_parity_selected_home',
+    serverUrl: 'https://selected.parity.test',
+    localServerUrl: 'http://127.0.0.1:43199',
+  });
+});
+
+function commandFor(path: readonly string[]) {
+  const command = findCompiledActionCliCommand(path, listCompiledActionCliCommands());
+  if (!command || actionCliCommandPattern(command).length !== path.length) {
+    throw new Error(`No compiled command for "${path.join(' ')}"`);
+  }
+  return command;
+}
+
+describe('CLI action surface parity defaults (canonical owner)', () => {
+  it('defaults protocol wire version v=1 on teams list without --v 1 while rejecting invalid explicit --v', async () => {
+    const command = commandFor(['teams', 'list']);
+    const execute = vi.fn(async () => ({ ok: true as const, result: { items: [], nextCursor: null } }));
+    const createExecutorFn = vi.fn(() => ({ resolveSessionTarget: vi.fn(), execute }));
+    const output = captureConsoleJsonOutput();
+    try {
+      await runCompiledActionCliCommand({
+        command,
+        argv: [...command.path, '--scope', 'member', '--archived', 'active', '--server-id', 'selected-home', '--json'],
+        deps: {
+          readCredentialsFn: vi.fn(),
+          readCredentialsForServerIdFn: vi.fn(async () => ({ token: 'selected-token' } as never)),
+          getServerProfileFn: getServerProfile,
+          createServerFeaturesSnapshotStoreFn: vi.fn(() => ({ refresh: vi.fn(async () => ({})) } as never)),
+          createExecutorFn,
+        },
+      });
+      expect(output.json()).toMatchObject({
+        ok: true,
+        kind: 'teams_list',
+        data: { items: [], nextCursor: null },
+      });
+    } finally {
+      output.restore();
+    }
+
+    expect(execute).toHaveBeenCalledWith(
+      'teams.list',
+      { v: 1, scope: 'member', archived: 'active' },
+      expect.objectContaining({ surface: 'cli', serverId: 'selected-home', serverIdentityId: 'srv_parity_selected_home' }),
+    );
+
+    // Explicit wrong --v 2 must still be rejected before reading credentials.
+    const readCredentialsForServerIdFn = vi.fn();
+    const invalidOutput = captureConsoleJsonOutput();
+    try {
+      await runCompiledActionCliCommand({
+        command,
+        argv: [...command.path, '--v', '2', '--scope', 'member', '--archived', 'active', '--server-id', 'selected-home', '--json'],
+        deps: {
+          readCredentialsFn: vi.fn(),
+          readCredentialsForServerIdFn,
+          getServerProfileFn: getServerProfile,
+          createExecutorFn: vi.fn(),
+        },
+      });
+      expect(invalidOutput.json()).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
+    } finally {
+      invalidOutput.restore();
+    }
+    expect(readCredentialsForServerIdFn).not.toHaveBeenCalled();
+    process.exitCode = undefined;
+  });
+
+  it('never auto-defaults boolean consent or destructive scope literals', () => {
+    const consentSpec = getActionSpec('growth.social.post.create');
+    const parsedConsent = parseActionCliInput({ fields: [], positionals: [] }, ['--input-json', JSON.stringify({
+      text: 'hello',
+    })]);
+    expect(parsedConsent.ok).toBe(true);
+    if (!parsedConsent.ok) throw new Error(parsedConsent.message);
+    const composedConsent = composeActionCliInput({
+      parsed: parsedConsent,
+      canonicalSchema: consentSpec.inputSchema,
+      callerSchema: consentSpec.cli?.inputSchema ?? consentSpec.inputSchema,
+      context: { actionId: consentSpec.id, invocationId: 'consent-check' },
+    });
+    expect(composedConsent.ok).toBe(false);
+
+    const destructiveSpec = getActionSpec('account.credentials.forgetAll');
+    const composedDestructive = composeActionCliInput({
+      parsed: { ok: true, canonicalBase: null, callerOverlay: { serverId: 'srv_1' } },
+      canonicalSchema: destructiveSpec.inputSchema,
+      callerSchema: destructiveSpec.cli?.inputSchema ?? destructiveSpec.inputSchema,
+      context: { actionId: destructiveSpec.id, invocationId: 'destructive-check' },
+    });
+    expect(composedDestructive.ok).toBe(false);
+  });
+
+  it('defaults reviews list page limit to 50 when --limit is omitted and preserves explicit --limit', async () => {
+    const command = commandFor(['reviews', 'list']);
+    const execute = vi.fn(async () => ({ ok: true as const, result: { items: [], cursor: null } }));
+    const createExecutorFn = vi.fn(() => ({ resolveSessionTarget: vi.fn(), execute }));
+    const output = captureConsoleJsonOutput();
+    try {
+      await runCompiledActionCliCommand({
+        command,
+        argv: [...command.path, '--json'],
+        deps: {
+          readCredentialsFn: vi.fn(async () => ({ token: 'active-token' } as never)),
+          getServerProfileFn: getServerProfile,
+          createServerFeaturesSnapshotStoreFn: vi.fn(() => ({ refresh: vi.fn(async () => ({})) } as never)),
+          createExecutorFn,
+        },
+      });
+      expect(output.json()).toMatchObject({ ok: true, kind: 'reviews_list', data: { items: [], cursor: null } });
+    } finally {
+      output.restore();
+    }
+    expect(execute).toHaveBeenCalledWith(
+      'reviews.list',
+      { limit: 50 },
+      expect.objectContaining({ surface: 'cli' }),
+    );
+
+    execute.mockClear();
+    const explicitOutput = captureConsoleJsonOutput();
+    try {
+      await runCompiledActionCliCommand({
+        command,
+        argv: [...command.path, '--limit', '10', '--json'],
+        deps: {
+          readCredentialsFn: vi.fn(async () => ({ token: 'active-token' } as never)),
+          getServerProfileFn: getServerProfile,
+          createServerFeaturesSnapshotStoreFn: vi.fn(() => ({ refresh: vi.fn(async () => ({})) } as never)),
+          createExecutorFn,
+        },
+      });
+      expect(explicitOutput.json()).toMatchObject({ ok: true, kind: 'reviews_list' });
+    } finally {
+      explicitOutput.restore();
+    }
+    expect(execute).toHaveBeenCalledWith(
+      'reviews.list',
+      { limit: 10 },
+      expect.objectContaining({ surface: 'cli' }),
+    );
+  });
+
+  it('binds active Home serverIdentityId automatically for deployments environments list when omitted or selected via --server-id', async () => {
+    const command = commandFor(['deployments', 'environments', 'list']);
+    const execute = vi.fn(async () => ({ ok: true as const, result: { ok: true, items: [], nextCursor: null } }));
+    const createExecutorFn = vi.fn(() => ({ resolveSessionTarget: vi.fn(), execute }));
+
+    // 1. Ambient active Home (no --server-id, no --action-server-id)
+    const ambientOutput = captureConsoleJsonOutput();
+    try {
+      await runCompiledActionCliCommand({
+        command,
+        argv: [...command.path, '--json'],
+        deps: {
+          readCredentialsFn: vi.fn(async () => ({ token: 'active-token' } as never)),
+          getServerProfileFn: getServerProfile,
+          createServerFeaturesSnapshotStoreFn: vi.fn(() => ({ refresh: vi.fn(async () => ({})) } as never)),
+          createExecutorFn,
+        },
+      });
+      expect(ambientOutput.json()).toMatchObject({ ok: true, kind: 'deployments_environments_list' });
+    } finally {
+      ambientOutput.restore();
+    }
+    expect(execute).toHaveBeenCalledWith(
+      'deployments.environments.list',
+      { serverId: 'srv_parity_cloud_home' },
+      expect.objectContaining({ surface: 'cli', serverIdentityId: 'srv_parity_cloud_home' }),
+    );
+
+    // 2. Explicit transport --server-id binds the selected Home identity into input.serverId
+    execute.mockClear();
+    const selectedOutput = captureConsoleJsonOutput();
+    try {
+      await runCompiledActionCliCommand({
+        command,
+        argv: [...command.path, '--server-id', 'selected-home', '--json'],
+        deps: {
+          readCredentialsFn: vi.fn(),
+          readCredentialsForServerIdFn: vi.fn(async () => ({ token: 'selected-token' } as never)),
+          getServerProfileFn: getServerProfile,
+          createServerFeaturesSnapshotStoreFn: vi.fn(() => ({ refresh: vi.fn(async () => ({})) } as never)),
+          createExecutorFn,
+        },
+      });
+      expect(selectedOutput.json()).toMatchObject({ ok: true, kind: 'deployments_environments_list' });
+    } finally {
+      selectedOutput.restore();
+    }
+    expect(execute).toHaveBeenCalledWith(
+      'deployments.environments.list',
+      { serverId: 'srv_parity_selected_home' },
+      expect.objectContaining({ surface: 'cli', serverId: 'selected-home', serverIdentityId: 'srv_parity_selected_home' }),
+    );
+
+    // 3. Invalid flags still fail fast before reading credentials
+    const readCredentialsFn = vi.fn();
+    const badFlagOutput = captureConsoleJsonOutput();
+    try {
+      await runCompiledActionCliCommand({
+        command,
+        argv: [...command.path, '--limit', '0', '--json'],
+        deps: { readCredentialsFn, getServerProfileFn: getServerProfile, createExecutorFn: vi.fn() },
+      });
+      expect(badFlagOutput.json()).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
+    } finally {
+      badFlagOutput.restore();
+    }
+    expect(readCredentialsFn).not.toHaveBeenCalled();
+
+    // 4. Session MCP mode still refuses missing serverId instead of borrowing ambient CLI Home
+    const mcpExecute = vi.fn();
+    const mcpOutput = captureConsoleJsonOutput();
+    try {
+      await runCompiledActionCliCommand({
+        command,
+        argv: [...command.path, '--json'],
+        deps: {
+          hasSessionMcpContextFn: () => true,
+          executeSessionMcpActionFn: mcpExecute,
+        },
+      });
+      expect(mcpOutput.json()).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
+    } finally {
+      mcpOutput.restore();
+    }
+    expect(mcpExecute).not.toHaveBeenCalled();
+    process.exitCode = undefined;
+  });
+
+  it('still refuses ambient Home when requiresServerId is true while binding serverId once --server-id is given', async () => {
+    const command = commandFor(['projects', 'workspace', 'forget']);
+    const readCredentialsFn = vi.fn();
+    const missingOutput = captureConsoleText();
+    try {
+      await runCompiledActionCliCommand({
+        command,
+        argv: [...command.path, '--workspace-id', 'ws_1'],
+        deps: { readCredentialsFn, createExecutorFn: vi.fn() } as never,
+      });
+    } finally {
+      missingOutput.restore();
+    }
+    expect(missingOutput.text()).toContain('--server-id');
+    expect(readCredentialsFn).not.toHaveBeenCalled();
+
+    // Once --server-id IS explicitly supplied, the selected Home identity binds into input.serverId.
+    const execute = vi.fn(async () => ({ ok: true as const, result: { ok: true, forgotten: true } }));
+    const boundOutput = captureConsoleJsonOutput();
+    try {
+      await runCompiledActionCliCommand({
+        command,
+        argv: [...command.path, '--workspace-id', 'ws_1', '--server-id', 'selected-home', '--json'],
+        deps: {
+          readCredentialsFn: vi.fn(),
+          readCredentialsForServerIdFn: vi.fn(async () => ({ token: 'selected-token' } as never)),
+          getServerProfileFn: getServerProfile,
+          createServerFeaturesSnapshotStoreFn: vi.fn(() => ({ refresh: vi.fn(async () => ({})) } as never)),
+          createExecutorFn: () => ({ resolveSessionTarget: vi.fn(), execute }),
+        },
+      });
+      expect(boundOutput.json()).toMatchObject({ ok: true, kind: 'projects_workspace_forget' });
+    } finally {
+      boundOutput.restore();
+    }
+    expect(execute).toHaveBeenCalledWith(
+      'projects.workspace.forget',
+      { serverId: 'srv_parity_selected_home', workspaceId: 'ws_1' },
+      expect.objectContaining({ surface: 'cli', serverId: 'selected-home', serverIdentityId: 'srv_parity_selected_home' }),
+    );
+    process.exitCode = undefined;
+  });
+
+  it('shares wire-version, limit, and active-Home serverId binding through actions invoke', async () => {
+    const execute = vi.fn(async () => ({ ok: true as const, result: { ok: true, items: [], nextCursor: null } }));
+    const createExecutorFn = vi.fn(() => ({ resolveSessionTarget: vi.fn(), execute }));
+    const deps = {
+      readCredentialsFn: vi.fn(async () => ({ token: 'active-token' } as never)),
+      readCredentialsForServerIdFn: vi.fn(async () => ({ token: 'selected-token' } as never)),
+      getServerProfileFn: getServerProfile,
+      createExecutorFn,
+    };
+
+    const deployOut = captureConsoleJsonOutput();
+    try {
+      await handleActionsCommand(['invoke', 'deployments.environments.list', '--json'], deps);
+      expect(deployOut.json()).toMatchObject({ ok: true, kind: 'actions_invoke' });
+    } finally {
+      deployOut.restore();
+    }
+    expect(execute).toHaveBeenCalledWith(
+      'deployments.environments.list',
+      { serverId: 'srv_parity_cloud_home' },
+      expect.objectContaining({ surface: 'cli', serverIdentityId: 'srv_parity_cloud_home' }),
+    );
+
+    execute.mockClear();
+    const teamsOut = captureConsoleJsonOutput();
+    try {
+      await handleActionsCommand([
+        'invoke', 'teams.list', '--scope', 'member', '--archived', 'active', '--server-id', 'selected-home', '--json',
+      ], deps);
+      expect(teamsOut.json()).toMatchObject({ ok: true, kind: 'actions_invoke' });
+    } finally {
+      teamsOut.restore();
+    }
+    expect(execute).toHaveBeenCalledWith(
+      'teams.list',
+      { v: 1, scope: 'member', archived: 'active' },
+      expect.objectContaining({ surface: 'cli', serverId: 'selected-home', serverIdentityId: 'srv_parity_selected_home' }),
+    );
+
+    execute.mockClear();
+    const reviewsOut = captureConsoleJsonOutput();
+    try {
+      await handleActionsCommand(['invoke', 'reviews.list', '--json'], deps);
+      expect(reviewsOut.json()).toMatchObject({ ok: true, kind: 'actions_invoke' });
+    } finally {
+      reviewsOut.restore();
+    }
+    expect(execute).toHaveBeenCalledWith(
+      'reviews.list',
+      { limit: 50 },
+      expect.objectContaining({ surface: 'cli' }),
+    );
+  });
+});
