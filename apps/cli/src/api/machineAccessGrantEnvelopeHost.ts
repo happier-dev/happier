@@ -83,6 +83,7 @@ export async function prepareMachineAccessKeyEnvelopes(
           const client = await ApiClient.create(credentials);
           custodianKey = await client.prepareMachineContentKey(params.machineId, {
             serverHttpBaseUrl: params.serverHttpBaseUrl,
+            serverIdentityId: params.serverIdentityId,
             initialMachineRow: observedMachine,
             signal: params.signal, isCurrent: async () => { await assertCurrent(); return current; },
             request: async request => {

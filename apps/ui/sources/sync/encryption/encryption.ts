@@ -976,6 +976,7 @@ export class Encryption {
         readAccountMode: () => Promise<'plain' | 'e2ee'>;
         /** This device's custody of the Account keys; an own row's plain mode is admitted with it. */
         accountE2eeCustody: AccountE2eeCustody;
+        accountRecipient?: Parameters<typeof prepareMachineContentKeyV1>[0]['accountRecipient'];
         observe: (signal?: AbortSignal) => Promise<MachinePublishedRowV1>;
         transition: (input: MachineContentKeyTransitionInputV1, signal?: AbortSignal) => Promise<MachineContentKeyTransitionResultV1<MachinePublishedRowV1>>;
         isCurrent: () => boolean;

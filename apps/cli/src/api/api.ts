@@ -16,7 +16,7 @@ import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protoc
 import { AccessibleMachineAccessV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MACHINE_INSTALLATION_BINDING_STALE, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE, type MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachineRegistrationReplacementResultSchema } from '@happier-dev/protocol/machines/identity/machineReplacement';
-import { MachineKeyBasisV1Schema, MachinePublishedRowV1Schema, MachineContentKeyTransitionResultV1Schema, prepareMachineContentKeyV1, MachineContentKeyPreparationErrorV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { MachineKeyBasisV1Schema, MachinePublishedRowV1Schema, MachineContentKeyTransitionResultV1Schema, MachineContentKeyTransitionSnapshotV1Schema, prepareMachineContentKeyV1, MachineContentKeyPreparationErrorV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { readAccountIdFromToken, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';
 import { renewStoredCredentialsForActiveHome, tokenExpiresSoon } from '@/auth/refreshStoredCredentials';
 import { join } from 'node:path';
@@ -1261,6 +1261,7 @@ export class ApiClient {
 
   /** Owner preparation converts historical content once; an ambiguous POST is never replayed. */
   async prepareMachineContentKey(machineId: string, options?: Readonly<{
+    serverIdentityId?: string;
     signal?: AbortSignal;
     /** A captured Home/Account transport, including private Action continuation authority. */
     request?: (request: Readonly<{ method: 'GET' | 'POST'; path: string; body?: unknown; signal?: AbortSignal }>) => Promise<Readonly<{ status: number; data: unknown }>>;
@@ -1335,7 +1336,15 @@ export class ApiClient {
     const custodianAccountId = readAccountIdFromToken(this.credential.token);
     if (!custodianAccountId) throw new MachineContentKeyUnavailableError(machineId);
     try {
+      const homeId = pqcWriterActivationEnabled
+        ? options?.request ? options.serverIdentityId : await resolveServerProfileHomeIdentityId(configuration.activeServerId)
+        : undefined;
       return await prepareMachineContentKeyV1({ machineId,
+        ...(homeId ? { accountRecipient: { homeId, read: async (signal?: AbortSignal) => {
+          const response = await request('GET', `/v1/machines/${encodeURIComponent(machineId)}/content-key/transition`, undefined, signal);
+          const snapshot = MachineContentKeyTransitionSnapshotV1Schema.safeParse(response.data);
+          return response.status === 200 && snapshot.success ? snapshot.data.accountRecipient ?? null : null;
+        } } } : {}),
         custodianAccountId, targetMode: accountMode, material: resolveCliAccountScopedCryptoMaterial(this.credential),
         ...(this.credential.encryption?.type === 'dataKey' ? { dataKeyPublicKey: this.credential.encryption.publicKey } : {}),
         randomBytes: getRandomBytes, observe, signal: options?.signal, isCurrent: options?.isCurrent,

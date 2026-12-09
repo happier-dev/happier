@@ -1,10 +1,11 @@
 import { MachineAccessRecipientCensusResponseV1Schema, MachineAccessRefusalV1Schema, MachineRecipientKeyEnvelopeCommitInputV1Schema, MachineRecipientKeyEnvelopeCommitResponseV1Schema, type MachineAccessRecipientCensusResponseV1, type MachineKeyPreparationResultV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { isMachineRetiredForKeyPreparationV1, MachineDataKeyPreparationErrorV1 } from '@happier-dev/protocol/machines/prepareMachineDataKeyEnvelopesV1';
-import { MachineContentKeyTransitionResultV1Schema, MachinePublishedRowV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { MachineContentKeyTransitionResultV1Schema, MachineContentKeyTransitionSnapshotV1Schema, MachinePublishedRowV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { runSessionDataKeyPreparationDetached } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyPreparationPass';
 import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { captureEncryptionGenerationCurrentness } from '@/sync/encryption/encryption';
 import { resolveScopedMachineContentKeyPreparation } from '@/sync/encryption/scopedAccountEncryption';
 import { prepareCurrentMachineDataKeyEnvelopes } from '@/sync/encryption/prepareCurrentMachineDataKeyEnvelopes';
@@ -97,8 +98,14 @@ export async function prepareMachineDataKeyEnvelopesForScope(params: Readonly<{
                         accountId: authority.scope.accountId,
                         observeMachine,
                         prepareContentKey: async () => {
+                            const homeId = resolvePortableServerIdentityForRoutingId(authority.scope.serverId);
                             preparedOwner = await contentKeyPreparation.prepare({ machineId: params.machineId,
                                 custodianAccountId: authority.scope.accountId, isCurrent, signal: guard.signal,
+                                ...(homeId ? { accountRecipient: { homeId, read: async () => {
+                                    const received = await request(`/v1/machines/${encodeURIComponent(params.machineId)}/content-key/transition`);
+                                    const snapshot = MachineContentKeyTransitionSnapshotV1Schema.safeParse(received);
+                                    return snapshot.success ? snapshot.data.accountRecipient ?? null : null;
+                                } } } : {}),
                                 observe: async () => {
                                     if (contentKeyPreparation.accountMode === 'plain') {
                                         observedOwner = null;

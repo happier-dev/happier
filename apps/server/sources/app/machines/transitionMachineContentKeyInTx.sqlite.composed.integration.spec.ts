@@ -15,12 +15,21 @@ import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { machinesRoutes } from "@/app/api/routes/machines/machinesRoutes";
 import { eventRouter } from "@/app/events/eventRouter";
 
+import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
+import { computeMachineContentRootRequestIdV1, createMachineContentRootDirectAcknowledgementInputV1,
+    signMachineContentRootRequestV1, type MachineContentRootUpgradeSlotV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
+
+const writer = vi.hoisted(() => ({ active: false }));
+vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({ get pqcWriterActivationEnabled() { return writer.active; } }));
+
 describe("Machine content key transition (real route and SQLite)", () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: "happier-machine-key-transition-", initAuth: false });
     }, 120_000);
-    afterEach(async () => { vi.restoreAllMocks(); await db.machine.deleteMany(); await db.account.deleteMany(); });
+    afterEach(async () => { writer.active = false; vi.restoreAllMocks(); await db.machine.deleteMany(); await db.account.deleteMany(); });
     afterAll(async () => { if (harness) await harness.close(); });
 
     it("commits the complete basis once, identifies post-state on replay and leaves all content untouched on a stale envelope", async () => {
@@ -65,6 +74,53 @@ describe("Machine content key transition (real route and SQLite)", () => {
             expect(replay.json().kind).toBe("conflict");
             expect(await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).toEqual(stored);
             expect((await send({ machineId: "another-id", expected, next })).statusCode).toBe(400);
+        });
+    });
+
+    it("commits an admitted protected proposal only for the current recipient after installation acknowledgement", async () => {
+        writer.active = true;
+        const { accountId, retiredContent, currentRecipient } = await createRotatedE2eeAccount();
+        const homeId = await getOrCreateServerIdentityId();
+        const installation = tweetnacl.sign.keyPair();
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        const key = randomBytes(32);
+        const encode = (value: Uint8Array) => Buffer.from(value).toString("base64url");
+        const oldEnvelope = sealEncryptedDataKeyEnvelopeV1({ purpose: "machine", suite: "legacy", dataKey: key,
+            recipientPublicKey: retiredContent.publicKey, randomBytes });
+        const dataEncryptionKey = Buffer.from(oldEnvelope).toString("base64");
+        const metadata = Buffer.from(encryptWithDataKey({ host: "machine" }, key)).toString("base64");
+        const machine = await db.machine.create({ data: { id: machineId, accountId, metadata,
+            dataEncryptionKey: Buffer.from(oldEnvelope), installationId, installationPublicKey: installation.publicKey } });
+        const request = { v: 1 as const, homeId, accountId, machineId, installationId, signInId: null,
+            installationEd25519Pk: encode(installation.publicKey), xwingPk: encode(currentRecipient.publicKey) };
+        const acknowledgement = { v: 1 as const, requestId: computeMachineContentRootRequestIdV1(request),
+            accountXWingPk: encode(currentRecipient.publicKey), source: "local-recovery" as const };
+        const ready = { phase: "ready", request: { op: "request", request,
+            installationSignature: signMachineContentRootRequestV1(request, installation.secretKey) }, acknowledgement,
+            installationSignature: encode(tweetnacl.sign.detached(createMachineContentRootDirectAcknowledgementInputV1(acknowledgement),
+                installation.secretKey)) } satisfies MachineContentRootUpgradeSlotV1;
+        const path = `/v1/machines/${machineId}/content-key/transition`;
+        const headers = { "x-test-user-id": accountId };
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const snapshot = await app.inject({ method: "GET", url: path, headers });
+            expect(snapshot.statusCode, snapshot.body).toBe(200);
+            const recipient = await resolveVerifiedResourceRecipientV1({ ...snapshot.json().accountRecipient, homeId, accountId });
+            if (!recipient) throw new Error("Expected Home's independently qualified current recipient");
+            const sealed = await sealAccountRecipientDataKey({ purpose: "machine", dataKey: key, recipient: { kind: "other", recipient }, randomBytes });
+            const send = (envelope: string, fingerprint?: string) => app.inject({ method: "POST", url: path, headers, payload: {
+                machineId, expected: { dataEncryptionKey, metadataVersion: machine.metadataVersion, daemonStateVersion: machine.daemonStateVersion },
+                next: { dataEncryptionKey: envelope, metadata, daemonState: null },
+                ...(fingerprint ? { recipientContentPublicKeyFingerprint: fingerprint } : {}),
+            } });
+            const refusal = { kind: "refused", code: "encryption_material_unavailable" };
+            const envelope = sealed.encryptedDataKey;
+            expect((await send(envelope, recipient.bindingFingerprint)).json()).toEqual(refusal);
+            await db.machine.update({ where: { id: machineId }, data: { contentRootUpgradeV1: ready } });
+            expect((await send(envelope, computeContentPublicKeyFingerprint(randomBytes(32)))).json()).toEqual(refusal);
+            expect((await send(dataEncryptionKey)).json()).toEqual(refusal);
+            expect((await db.machine.findUniqueOrThrow({ where: { id: machineId } })).metadataVersion).toBe(machine.metadataVersion);
+            expect((await send(envelope, recipient.bindingFingerprint)).json()).toMatchObject({ kind: "committed", machine: { dataEncryptionKey: envelope } });
         });
     });
 

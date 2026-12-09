@@ -6034,6 +6034,11 @@ secretbox. A present envelope that fails to open leaves the Machine key
 unavailable. The released absent-envelope history read continues. Protected
 writes require the enrolled Account and the applicable recipient custody gate.
 
+The protected explicit Machine content-key conversion uses the signed current
+Account recipient from the custodian snapshot. The proposal names that
+binding’s fingerprint. Home checks it and the exact installation’s root
+acknowledgement before committing the new envelope and ciphertext together.
+
 With the protected writer profile active, the Home refuses classical recipient
 key writes after Account recovery rotation. Machine grants, signed-in Artifact
 links and Workflow Runs use the same Account check. Task and Collection

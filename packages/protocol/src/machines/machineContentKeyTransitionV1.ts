@@ -1,5 +1,5 @@
 import { z } from '../zodRuntimePolicy.js';
-import { ResourceTeamShareScopeV1Schema } from '../teams/resourceGrantAccessV1.js';
+import { ResourceCurrentAccountRecipientV1Schema, ResourceTeamShareScopeV1Schema, type ResourceCurrentAccountRecipientV1 } from '../teams/resourceGrantAccessV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 import { AccessibleMachineAccessV1Schema, MachineAccessClassV1Schema } from './machineAccessV1.js';
@@ -9,11 +9,14 @@ import { MachineOperationProtocolCapabilitiesV1Schema } from './operationProtoco
 import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
 import type { AccountScopedContentCryptoMaterial } from '../crypto/accountScopedCipher.js';
 import { pqcWriterActivationEnabled } from '../crypto/pqcWriterActivation.js';
-import { deriveAccountXWingSeedV1 } from '../crypto/keyDerivation.js';
-import { createXWingDraft11Recipient } from '../crypto/xWingDraft11.js';
+import tweetnacl from 'tweetnacl';
+import { deriveAccountXWingDraft11PublicKey } from '../crypto/xWingDraft11.js';
+import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from '../teams/resourceRecipientKeyPreparationV1.js';
+import { ContentPublicKeyFingerprintSchema } from './identity/contentPublicKeyFingerprint.js';
 import { MachineInstallationXWingPublicKeySchema } from './identity/installationKeySchemas.js';
 import { MachineInstallationBindingV1Schema } from './identity/machineInstallationBindingV1.js';
-import { encodeBase64 } from '../crypto/base64.js';
+import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { createMachineDataEncryptionKeyV1, isMachineDataEncryptionKeyTransferableV1, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from './machineStoredContent.js';
 import { DevcontainerChildProjectionV1Schema } from './managed/devcontainerV1.js';
 import { DeploymentAppMachineAssociationV1Schema } from './enrollmentV1.js';
@@ -45,6 +48,7 @@ export const MachineContentKeyTransitionInputV1Schema = lazyZodSchema(() => z.st
   }),
   /** A current-format owner wrap names the Account X-Wing key of the root that sealed it. */
   accountXWingPk: z.optional(z.string().check(z.minLength(1))),
+  recipientContentPublicKeyFingerprint: z.optional(ContentPublicKeyFingerprintSchema),
 }));
 export type MachineContentKeyTransitionInputV1 = z.infer<typeof MachineContentKeyTransitionInputV1Schema>;
 
@@ -114,6 +118,12 @@ export const MachinePublishedRowV1Schema = createStoredReadSchema(MachinePublish
 export type MachinePublishedRowV1 = z.infer<typeof MachinePublishedRowV1Schema>;
 /** The same row parser with a closed wire envelope and a bounded public declaration. */
 export const MachinePublishedRowWireV1Schema: z.ZodMiniType<MachinePublishedRowV1> = MachinePublishedRowCanonicalV1Schema;
+export const MachineContentKeyTransitionSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
+  machine: MachinePublishedRowV1Schema,
+  accountRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema),
+}));
+export type MachineContentKeyTransitionSnapshotV1 = z.infer<typeof MachineContentKeyTransitionSnapshotV1Schema>;
+
 export const MachineContentKeyTransitionResultV1Schema = lazyZodSchema(() =>
   createMachineContentKeyTransitionResultV1Schema(MachinePublishedRowV1Schema));
 
@@ -132,7 +142,8 @@ export async function prepareMachineContentKeyV1<T extends Readonly<{
   custodianAccountId: string;
   /** Persisted Account mode, captured by the authenticated caller. */
   targetMode?: 'plain' | 'e2ee';
-  /** Content-root custody seals the current-format owner proposal once the PQ writers are on. */
+  accountRecipient?: Readonly<{ homeId: string; read: (signal?: AbortSignal) => Promise<ResourceCurrentAccountRecipientV1 | null> }>;
+  /** Content-root custody corroborates the recipient when the PQ writers are on. */
   material: AccountScopedContentCryptoMaterial | null;
   dataKeyPublicKey?: Uint8Array;
   randomBytes: (length: number) => Uint8Array;
@@ -173,29 +184,30 @@ export async function prepareMachineContentKeyV1<T extends Readonly<{
   const toPlain = params.targetMode === 'plain';
   if (!toPlain && transferable(raw, machine)) return machine;
   let proposed: ReturnType<typeof createMachineDataEncryptionKeyV1> | null = null;
-  let accountXWingPk: string | undefined;
+  let recipientContentPublicKeyFingerprint: string | undefined;
   if (!toPlain) {
     const refusal = () => new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
     const produce = (create: () => ReturnType<typeof createMachineDataEncryptionKeyV1>) => {
       try { return create(); } catch { throw refusal(); }
     };
-    // Once the PQ writers are on, the Home refuses a new owner wrap in the old format, so a
-    // custodian without the current content root gets the typed refusal instead of a legacy proposal.
-    const contentRoot = pqcWriterActivationEnabled ? material.contentRoot : undefined;
-    if (contentRoot) {
-      // The wrap is opaque to the Home, so the proposal names the Account binding of this root.
-      const seed = deriveAccountXWingSeedV1(contentRoot);
-      try {
-        const recipient = await createXWingDraft11Recipient(seed);
-        recipient.secretKey.fill(0);
-        accountXWingPk = encodeBase64(recipient.publicKey, 'base64url');
-      } catch {
-        throw refusal();
-      } finally {
-        seed.fill(0);
-      }
-      proposed = produce(() => createMachineDataEncryptionKeyV1({ contentRoot, randomBytes: params.randomBytes }));
-    } else if (pqcWriterActivationEnabled || material.type === 'contentRoot') {
+    if (pqcWriterActivationEnabled) {
+      const { contentRoot } = material;
+      const input = params.accountRecipient;
+      if (!contentRoot || !input) throw refusal();
+      const projected = await input.read(params.signal);
+      await assertCurrent();
+      const recipient = projected && await resolveVerifiedResourceRecipientV1({
+        ...projected, homeId: input.homeId, accountId: params.custodianAccountId,
+      });
+      if (!recipient || !tweetnacl.verify(recipient.publicKey, await deriveAccountXWingDraft11PublicKey(contentRoot))) throw refusal();
+      const encryptionKey = params.randomBytes(ENCRYPTED_DATA_KEY_V1_BYTES);
+      if (encryptionKey.length !== ENCRYPTED_DATA_KEY_V1_BYTES) throw refusal();
+      const envelope = await sealAccountRecipientDataKey({
+        recipient: { kind: 'other', recipient }, purpose: 'machine', dataKey: encryptionKey, randomBytes: params.randomBytes,
+      });
+      recipientContentPublicKeyFingerprint = envelope.recipientContentPublicKeyFingerprint;
+      proposed = { encryptionVariant: 'dataKey', encryptionKey, dataEncryptionKey: decodeBase64(envelope.encryptedDataKey) };
+    } else if (material.type === 'contentRoot') {
       throw refusal();
     } else {
       proposed = produce(() => createMachineDataEncryptionKeyV1({ material,
@@ -213,7 +225,7 @@ export async function prepareMachineContentKeyV1<T extends Readonly<{
     expected: raw.keyBasis ?? { dataEncryptionKey: raw.dataEncryptionKey ?? null, metadataVersion: raw.metadataVersion, daemonStateVersion: raw.daemonStateVersion },
     next: { dataEncryptionKey: proposed ? encodeBase64(proposed.dataEncryptionKey) : MACHINE_PLAIN_DATA_KEY_MARKER, metadata: await encodeNext(metadata),
       daemonState: daemonState === null ? null : await encodeNext(daemonState) },
-    ...(accountXWingPk ? { accountXWingPk } : {}) });
+    ...(recipientContentPublicKeyFingerprint ? { recipientContentPublicKeyFingerprint } : {}) });
   const corresponds = (row: MachinePublishedRowV1) => row.id === params.machineId && row.dataEncryptionKey === input.next.dataEncryptionKey
     && row.metadata === input.next.metadata && row.daemonState === input.next.daemonState
     && row.metadataVersion === input.expected.metadataVersion + 1 && row.daemonStateVersion === input.expected.daemonStateVersion + 1;

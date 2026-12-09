@@ -81,7 +81,7 @@ import { registerManagedMachineRoutes } from "@/app/machines/managed/managedRout
 import { requireMachineEnrollmentInTx, linkMachineEnrollmentInTx } from "@/app/machines/machineEnrollment";
 import { requiresLegacyMachineRegistrationRePairInTx } from "@/app/machines/machineContentRootReadiness";
 import { ManagedMachineError, projectMachineDevcontainerChildrenInTx, type StoredManagedMachine } from "@/app/machines/managed/managedRows";
-import { MachineContentKeyTransitionInputV1Schema, MachineContentKeyTransitionResultV1Schema, MachinePublishedRowV1Schema } from "@happier-dev/protocol/machines/machineContentKeyTransitionV1";
+import { MachineContentKeyTransitionInputV1Schema, MachineContentKeyTransitionResultV1Schema, MachineContentKeyTransitionSnapshotV1Schema, MachinePublishedRowV1Schema } from "@happier-dev/protocol/machines/machineContentKeyTransitionV1";
 import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MACHINE_PREPARED_BIRTH_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
@@ -319,14 +319,14 @@ export function machinesRoutes(app: Fastify) {
         preHandler: app.authenticate,
         schema: {
             params: z.strictObject({ id: z.string().check(z.minLength(1)) }),
-            response: { 200: z.strictObject({ machine: MachinePublishedRowV1Schema }),
+            response: { 200: MachineContentKeyTransitionSnapshotV1Schema,
                 404: z.strictObject({ error: z.literal("machine_unavailable") }) },
         },
     }, async (request, reply) => {
-        const machine = await inReadSnapshot(tx => readMachineContentKeySnapshotInTx({
+        const snapshot = await inReadSnapshot(tx => readMachineContentKeySnapshotInTx({
             tx, accountId: request.userId, machineId: request.params.id,
         }));
-        return machine ? reply.send({ machine }) : reply.code(404).send({ error: "machine_unavailable" });
+        return snapshot ? reply.send(snapshot) : reply.code(404).send({ error: "machine_unavailable" });
     });
 
     app.post('/v1/machines/:id/content-key/transition', {
