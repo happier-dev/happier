@@ -130,12 +130,33 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
 }>) {
   const targetKey = buildBackendTargetKeyV2(input.agentTarget);
   const declarations = readAgentPurposeDefaults({ agentId: params.agentId });
-  const explicitPurposes = declarations.flatMap((entry): ManagedConnectedServiceDefaultV1[] => {
-    if (input.connectedServices === null) return [{ ...entry, target: null, teamResource: null }];
-    const binding = input.connectedServices?.bindingsByServiceId[buildQualifiedPluginContributionKey(entry.service)];
-    const slot = input.teamCredentialBindings?.find(intent => intent.slot.kind === 'connected_service_purpose'
-      && qualifiedPurposeKey(intent.slot.purpose) === qualifiedPurposeKey(entry.purpose));
-    if (!binding && !slot) return [];
+  const indexedDeclarations = declarations.map((entry) => ({
+    entry,
+    purposeKey: qualifiedPurposeKey(entry.purpose),
+    serviceKey: buildQualifiedPluginContributionKey(entry.service),
+  }));
+  let teamBindingPurposeKeys: Set<string> | undefined;
+  if (input.teamCredentialBindings && input.teamCredentialBindings.length > 0) {
+    teamBindingPurposeKeys = new Set<string>();
+    for (let i = 0; i < input.teamCredentialBindings.length; i += 1) {
+      const intent = input.teamCredentialBindings[i]!;
+      if (intent.slot.kind === 'connected_service_purpose') {
+        teamBindingPurposeKeys.add(qualifiedPurposeKey(intent.slot.purpose));
+      }
+    }
+  }
+  const explicitPurposes: ManagedConnectedServiceDefaultV1[] = [];
+  const explicitPurposeKeys = new Set<string>();
+  for (let i = 0; i < indexedDeclarations.length; i += 1) {
+    const { entry, purposeKey, serviceKey } = indexedDeclarations[i]!;
+    if (input.connectedServices === null) {
+      explicitPurposes.push({ ...entry, target: null, teamResource: null });
+      explicitPurposeKeys.add(purposeKey);
+      continue;
+    }
+    const binding = input.connectedServices?.bindingsByServiceId[serviceKey];
+    const hasSlot = teamBindingPurposeKeys?.has(purposeKey) === true;
+    if (!binding && !hasSlot) continue;
     const target = binding?.source === 'connected'
       ? binding.selection === 'group'
         ? { kind: 'group' as const, service: entry.service, groupId: binding.groupId }
@@ -143,8 +164,9 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
       : null;
     // Session Team bindings omit teamId; retain the authored selection below
     // only when the canonical decision actually selected explicit intent.
-    return [{ purpose: entry.purpose, service: entry.service, target, teamResource: null }];
-  });
+    explicitPurposes.push({ purpose: entry.purpose, service: entry.service, target, teamResource: null });
+    explicitPurposeKeys.add(purposeKey);
+  }
   if (explicitPurposes.length > 0) {
     // An explicit authentication source leaves unchosen optional sources native,
     // rather than adding saved alternatives. Required additive purposes still default.
@@ -152,10 +174,11 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
     const requiredPurposes = new Set(resolveAgentSpawnPurposeDeclarations({
       agentId: params.agentId, contributions: readCurrentContributionRegistry(),
     })?.declarations.filter(entry => entry.required).map(entry => entry.purpose));
-    const explicitKeys = new Set(explicitPurposes.map(entry => qualifiedPurposeKey(entry.purpose)));
-    for (const entry of declarations) {
-      if (explicitKeys.has(qualifiedPurposeKey(entry.purpose)) || requiredPurposes.has(entry.purpose.purpose)) continue;
+    for (let i = 0; i < indexedDeclarations.length; i += 1) {
+      const { entry, purposeKey } = indexedDeclarations[i]!;
+      if (explicitPurposeKeys.has(purposeKey) || requiredPurposes.has(entry.purpose.purpose)) continue;
       explicitPurposes.push({ ...entry, target: null, teamResource: null });
+      explicitPurposeKeys.add(purposeKey);
     }
   }
   const sharedTeamIds = new Set(input.initialAccess?.grants.flatMap(({ subject }) => subject.kind === 'account' ? [] : [subject.teamId]));
@@ -163,12 +186,17 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   // Explicit choices (including the native disposition for other optional
   // sources) outrank saved member values. A policy lock also settles its
   // purpose without consulting the member catalog.
-  const settledPurposes = new Set([
-    ...explicitPurposes,
-    ...(policy?.locked ? policy.values.connectedServicesByAgentTargetKey?.[targetKey] ?? [] : []),
-  ].map(entry => qualifiedPurposeKey(entry.purpose)));
+  const settledPurposes = new Set<string>(explicitPurposeKeys);
+  if (policy?.locked) {
+    const lockedEntries = policy.values.connectedServicesByAgentTargetKey?.[targetKey];
+    if (lockedEntries) {
+      for (let i = 0; i < lockedEntries.length; i += 1) {
+        settledPurposes.add(qualifiedPurposeKey(lockedEntries[i]!.purpose));
+      }
+    }
+  }
   const needsPurposeCatalog = params.purposeCatalog?.status !== 'ready'
-    && declarations.some(entry => !settledPurposes.has(qualifiedPurposeKey(entry.purpose)))
+    && indexedDeclarations.some(({ purposeKey }) => !settledPurposes.has(purposeKey))
     && Boolean(params.readPurposeCatalog);
   const needsCapturedDefaults = !params.capturedContext && readSessionSpawnConfigurationSource(input) !== 'retained';
   const [purposeCatalogResult, capturedResult] = await Promise.allSettled([
@@ -236,15 +264,16 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
     ? [[qualifiedPurposeKey(decision.value.purpose), decision] as const] : []));
   const teamDefaultsUnscoped = params.startContext !== undefined && isSignedSessionSpawnWithoutRequesterTeam(params.startContext);
   // Managed purposes cannot introduce an undeclared consumer or service.
-  const selectedPurposes = declarations.flatMap(entry => {
-    const decision = decisions.get(qualifiedPurposeKey(entry.purpose));
-    if (!decision?.value) return [];
+  const selectedPurposes: ManagedConnectedServiceDefaultV1[] = [];
+  for (let i = 0; i < indexedDeclarations.length; i += 1) {
+    const decision = decisions.get(indexedDeclarations[i]!.purposeKey);
+    if (!decision?.value) continue;
     if (teamDefaultsUnscoped && decision.value.teamResource) {
       if (decision.lock) throw new ConnectedServicesDefaultUnavailableError('connected_services_team_default_requires_current_resource');
-      return [];
+      continue;
     }
-    return [decision.value];
-  });
+    selectedPurposes.push(decision.value);
+  }
   const payload = selectedPurposes.length > 0 ? await materializeSessionSpawnConnectedServicesDefaults({
     agentId: params.agentId, purposeDefaults: selectedPurposes,
     ...(params.resolveTeamCredentialResourceCatalog ? { resolveTeamCredentialResourceCatalog: params.resolveTeamCredentialResourceCatalog } : {}),
@@ -254,13 +283,13 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
     ...input.connectedServices?.bindingsByServiceId,
     ...(payload?.connectedServices ?? projectAgentConnectedAccountPurposeDefaultsToSessionBindings(selectedPurposes))?.bindingsByServiceId,
   };
-  for (const entry of declarations) {
-    const serviceId = buildQualifiedPluginContributionKey(entry.service);
-    const decision = decisions.get(qualifiedPurposeKey(entry.purpose));
-    const explicit = input.connectedServices?.bindingsByServiceId[serviceId];
+  for (let i = 0; i < indexedDeclarations.length; i += 1) {
+    const { purposeKey, serviceKey } = indexedDeclarations[i]!;
+    const decision = decisions.get(purposeKey);
+    const explicit = input.connectedServices?.bindingsByServiceId[serviceKey];
     if (decision?.source !== 'explicit') continue;
-    if (explicit) bindingsByServiceId[serviceId] = explicit;
-    else delete bindingsByServiceId[serviceId];
+    if (explicit) bindingsByServiceId[serviceKey] = explicit;
+    else delete bindingsByServiceId[serviceKey];
   }
   const selectedModel = resolved.model.value;
   const modelBinding = selectedModel?.v === 2 && selectedModel.ref.source === 'team_resource'

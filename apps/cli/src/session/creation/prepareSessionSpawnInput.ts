@@ -84,11 +84,6 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
         authorization: context.externalActionExecutionAuthorization, operationContext: params.savedSecretOperationContext })
       : { credentials: params.credentials, operation: undefined };
     const requesterServerHttpBaseUrl = custody.operation?.serverHttpBaseUrl ?? home.serverHttpBaseUrl;
-    const loader = createCliManagedSessionDefaultsContextLoader({ credentials: custody.credentials,
-      serverId: home.serverId, serverHttpBaseUrl: requesterServerHttpBaseUrl, context,
-      serverIdentityId: params.serverIdentityId, externalActionMachineInstallationId: params.externalActionMachineInstallationId,
-      externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey,
-      ...(context.signal ? { signal: context.signal } : {}) });
     const retained = readSessionSpawnConfigurationSource(input,
       isAgentCaller(context) ? context.defaultSessionId : undefined) !== 'defaults';
     const couldUsePool = couldUseMultiProviderPoolOnSessionSpawnV2(input);
@@ -108,7 +103,11 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       sharedTeamIds: [...new Set(input.initialAccess?.grants.flatMap(({ subject }) =>
         subject.kind === 'account' ? [] : [subject.teamId]))],
       policyDefaults: getOrganizationPolicySessionDefaults(configuration.organizationPolicy),
-    }, loader);
+    }, createCliManagedSessionDefaultsContextLoader({ credentials: custody.credentials,
+      serverId: home.serverId, serverHttpBaseUrl: requesterServerHttpBaseUrl, context,
+      serverIdentityId: params.serverIdentityId, externalActionMachineInstallationId: params.externalActionMachineInstallationId,
+      externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey,
+      ...(context.signal ? { signal: context.signal } : {}) }));
     const agentFallback = input.agentTarget ?? readDefaultSessionAgentTarget();
     if (!agentFallback) return unavailable('agent_contribution_unavailable');
     const authoredPlacement = input.sessionPlacement && input.sessionPlacement.kind !== 'managed'
@@ -149,6 +148,15 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       if (!machineId) return unavailable('machine_target_unavailable');
       executionTarget = { serverId: home.serverId, machineId };
     }
+    // When multi-provider pool cannot apply, remote Machine agent projection does
+    // not depend on memberSnapshot; overlap it with the Account settings fetch.
+    const prefetchedAgentPromise = !couldUsePool
+      ? readSessionCreationAgentTarget({ agentTarget, executionTarget, context,
+          localMachineId: params.sessionSpawnDirectTargetTransport?.machineId ?? params.machineActionDirectTargetTransport?.machineId,
+          readMachineAgentProjection: inventory.readMachineAgentProjection,
+        })
+      : null;
+    void prefetchedAgentPromise?.catch(() => undefined);
     let memberSnapshot = !needsPrivateMemberSnapshot ? null
       : custody.operation ? custody.operation.readSnapshot() : null;
     if (memberSnapshotPromise) {
@@ -163,10 +171,14 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
     const multiProviderPool = captureSessionSpawnMultiProviderPoolV1(input, memberSnapshot?.settings);
     if (multiProviderPool === undefined) return unavailable('multi_provider_pool_unavailable');
     const mayUsePool = multiProviderPool !== null;
-    const resolvedAgent = mayUsePool ? null : await readSessionCreationAgentTarget({ agentTarget, executionTarget, context,
-      localMachineId: params.sessionSpawnDirectTargetTransport?.machineId ?? params.machineActionDirectTargetTransport?.machineId,
-      readMachineAgentProjection: inventory.readMachineAgentProjection,
-    });
+    const resolvedAgent = mayUsePool
+      ? null
+      : prefetchedAgentPromise !== null
+        ? await prefetchedAgentPromise
+        : await readSessionCreationAgentTarget({ agentTarget, executionTarget, context,
+            localMachineId: params.sessionSpawnDirectTargetTransport?.machineId ?? params.machineActionDirectTargetTransport?.machineId,
+            readMachineAgentProjection: inventory.readMachineAgentProjection,
+          });
     if (!mayUsePool && !resolvedAgent) return unavailable('agent_contribution_unavailable');
     const completeContext = buildManagedSessionDefaultsContext({ context: captured.context,
       ...(memberSnapshot && resolvedAgent ? { memberDefaults: readSessionSpawnMemberDefaults(agentTarget, {
@@ -174,13 +186,14 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
         purposeCatalog: memberSnapshot.connectedPurposeCatalog,
       }) } : {}),
     });
+    const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
     const selectedDefaults = resolveManagedSessionDefaults({ ...completeContext,
-      agentTargetKey: buildBackendTargetKeyV2(agentTarget),
+      agentTargetKey,
     });
     const selectedModel = selectedDefaults.model.value;
     const { modelSelectionInput, connectedServicesAuthIntent, ...authoredInput } = input;
     const modelSelectionRef = modelSelectionInput ? resolveSessionModelSelectionInputRefV1({
-      agentTargetKey: buildBackendTargetKeyV2(agentTarget),
+      agentTargetKey,
       providerConnectionId: modelSelectionInput.providerConnectionId ?? null,
       modelId: modelSelectionInput.modelId,
     }) : undefined;

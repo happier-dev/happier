@@ -241,17 +241,20 @@ export async function createSessionController(params: LiveParams): Promise<Happi
     if (opened.status !== 'ready') throw new HappierTransportError('The Session field could not be opened.', { code: opened.status });
     return opened.value;
   };
-  const applyAgentState = (value: unknown, version: number) => {
-    if (version <= agentStateVersion) return;
+  const applyAgentState = (value: unknown, version: number, deferPublish = false): boolean => {
+    if (version <= agentStateVersion) return false;
     const parsed = value === null ? null : AgentStateSchema.safeParse(value);
     if (parsed && !parsed.success) throw new HappierTransportError('Invalid opened Agent state.', { code: 'invalid_session_snapshot' });
     agentStateVersion = version;
     facts = { ...facts, agentState: parsed?.success ? parsed.data : null };
-    publish({ agentState: facts.agentState });
-    reduce([]);
+    if (!deferPublish) {
+      publish({ agentState: facts.agentState });
+      reduce([]);
+    }
+    return true;
   };
-  const applyMetadata = (value: unknown, version: number) => {
-    if (version <= metadataVersion) return;
+  const applyMetadata = (value: unknown, version: number, deferPublish = false): { changed: true; metadata: HappierSessionSnapshot['metadata'] } | { changed: false } => {
+    if (version <= metadataVersion) return { changed: false };
     const parsed = value === null ? null : MetadataSchema.safeParse(value);
     if (parsed && !parsed.success) throw new HappierTransportError('Invalid opened Session metadata.', { code: 'invalid_session_snapshot' });
     metadataVersion = version;
@@ -262,13 +265,19 @@ export async function createSessionController(params: LiveParams): Promise<Happi
         ? { agentId: sharedMetadata?.success ? sharedMetadata.data.agentPresentation?.agentId : null }
         : { metadata: value }),
       presentationCompletedRequests: readSharedMetadataPresentationCompletedRequests(value, metadataLayoutVersion) };
-    publish({ metadata: parsed?.success ? parsed.data : null });
-    refreshPending();
+    const nextMetadata = parsed?.success ? parsed.data : null;
+    if (!deferPublish) {
+      publish({ metadata: nextMetadata });
+      refreshPending();
+    }
+    return { changed: true, metadata: nextMetadata };
   };
   const updateSnapshot = async (raw: SessionSnapshot, captured: AbortSignal, forceRefreshTurns = false) => {
     assertCurrent(captured);
     if (raw.encryptionMode !== content.mode && selected === 'socket') throw new HappierTransportError('The Session encryption mode changed.', { code: 'session_content_mode_mismatch' });
-    if ((typeof raw.metadataVersion === 'number' ? raw.metadataVersion : 0) > metadataVersion) metadataLayoutVersion = raw.metadataLayoutVersion;
+    const nextMetadataVersion = typeof raw.metadataVersion === 'number' ? raw.metadataVersion : 0;
+    const nextAgentStateVersion = typeof raw.agentStateVersion === 'number' ? raw.agentStateVersion : 0;
+    if (nextMetadataVersion > metadataVersion) metadataLayoutVersion = raw.metadataLayoutVersion;
     const numberOrNull = (value: unknown) => typeof value === 'number' ? value : null;
     const archivedAt = numberOrNull(raw.archivedAt);
     const latestTurnId = typeof raw.latestTurnId === 'string' ? raw.latestTurnId : null;
@@ -278,12 +287,16 @@ export async function createSessionController(params: LiveParams): Promise<Happi
       permissionCount: numberOrNull(raw.pendingPermissionRequestCount), userActionCount: numberOrNull(raw.pendingUserActionRequestCount),
       observedAt: numberOrNull(raw.pendingRequestObservedAt), referenceAt: numberOrNull(raw.updatedAt),
     };
+    const prevProjected = facts.projected;
     const archivedChanged = facts.archivedAt !== archivedAt;
     const cancelledTurnChanged = latestTurnStatus === 'cancelled'
       && (facts.latestTurnStatus !== 'cancelled' || facts.latestTurnId !== latestTurnId);
     const factsChanged = facts.active !== (raw.active === true) || archivedChanged
-      || facts.latestTurnId !== latestTurnId || facts.latestTurnStatus !== latestTurnStatus || !facts.projected
-      || Object.keys(projected).some((key) => projected[key as keyof typeof projected] !== facts.projected![key as keyof typeof projected]);
+      || facts.latestTurnId !== latestTurnId || facts.latestTurnStatus !== latestTurnStatus || !prevProjected
+      || projected.permissionCount !== prevProjected.permissionCount
+      || projected.userActionCount !== prevProjected.userActionCount
+      || projected.observedAt !== prevProjected.observedAt
+      || projected.referenceAt !== prevProjected.referenceAt;
     facts = { ...facts, active: raw.active === true, archivedAt, latestTurnId, latestTurnStatus, projected };
     const access = SessionEffectiveAccessV1Schema.safeParse(raw.effectiveAccess);
     const nextCapabilities = access.success ? access.data.capabilities : null;
@@ -291,11 +304,47 @@ export async function createSessionController(params: LiveParams): Promise<Happi
       || capabilities?.approveRuntimePermissions !== nextCapabilities?.approveRuntimePermissions;
     capabilities = nextCapabilities;
     // C01's Send evaluator admits agent-question answers with message.send (R-X2).
+    let metadataUpdated = false;
+    let agentStateUpdated = false;
+    let nextMetadataValue: HappierSessionSnapshot['metadata'] = snapshot.metadata;
     if (selected === 'socket') {
-      applyMetadata(await openField(raw.metadata, captured), typeof raw.metadataVersion === 'number' ? raw.metadataVersion : 0);
-      applyAgentState(await openField(raw.agentState, captured), typeof raw.agentStateVersion === 'number' ? raw.agentStateVersion : 0);
+      const shouldOpenMetadata = nextMetadataVersion > metadataVersion;
+      const shouldOpenAgentState = nextAgentStateVersion > agentStateVersion;
+      if (shouldOpenMetadata && shouldOpenAgentState) {
+        const [openedMetadata, openedAgentState] = await Promise.all([
+          openField(raw.metadata, captured),
+          openField(raw.agentState, captured),
+        ]);
+        const metaResult = applyMetadata(openedMetadata, nextMetadataVersion, true);
+        if (metaResult.changed) { metadataUpdated = true; nextMetadataValue = metaResult.metadata; }
+        agentStateUpdated = applyAgentState(openedAgentState, nextAgentStateVersion, true);
+      } else if (shouldOpenMetadata) {
+        const metaResult = applyMetadata(await openField(raw.metadata, captured), nextMetadataVersion, true);
+        if (metaResult.changed) { metadataUpdated = true; nextMetadataValue = metaResult.metadata; }
+      } else if (shouldOpenAgentState) {
+        agentStateUpdated = applyAgentState(await openField(raw.agentState, captured), nextAgentStateVersion, true);
+      }
     }
-    if (factsChanged || capabilitiesChanged) refreshPending();
+    if (metadataUpdated || agentStateUpdated || factsChanged || capabilitiesChanged) {
+      let transcript = snapshot.transcript;
+      if (agentStateUpdated) {
+        const changed = reducer(reducerState, [], facts.agentState, [], { requestCoverage: facts.requestCoverage });
+        transcript = applyReducedMessages(snapshot.transcript, changed.messages);
+      }
+      const messages = getOrderedMessages(transcript);
+      publish({
+        ...(metadataUpdated ? { metadata: nextMetadataValue } : {}),
+        ...(agentStateUpdated ? { agentState: facts.agentState } : {}),
+        transcript,
+        pendingRequests: listPendingRequests(facts, messages),
+        actions: {
+          send: facts.active && capabilities?.submitAgentInput === true,
+          respondToPermission: facts.active && capabilities?.approveRuntimePermissions === true,
+          answerUserAction: facts.active && capabilities?.submitAgentInput === true,
+          abort: facts.active && capabilities?.submitAgentInput === true,
+        },
+      });
+    }
     await refreshQuestionTurns(captured, forceRefreshTurns || archivedChanged || cancelledTurnChanged);
   };
   const fetchPage = (afterSeq: number, captured: AbortSignal) => fetchSessionMessagesPage({
@@ -388,7 +437,7 @@ export async function createSessionController(params: LiveParams): Promise<Happi
         ...(update.latestTurnStatus !== undefined ? { latestTurnStatus: update.latestTurnStatus } : {}),
       };
       if (event.agentState?.status === 'ready' && update.agentState) applyAgentState(event.agentState.value, update.agentState.version);
-      if (update.metadata) void openField(update.metadata.value, captured).then((value) => {
+      if (update.metadata && update.metadata.version > metadataVersion) void openField(update.metadata.value, captured).then((value) => {
         if (!captured.aborted) applyMetadata(value, update.metadata!.version);
       }).catch((error: unknown) => { if (!captured.aborted) supervisor?.reportProbeResult?.(probeFailure(error), scope); });
       if (lifecycleChanged) refreshPending();
@@ -435,10 +484,12 @@ export async function createSessionController(params: LiveParams): Promise<Happi
     assertCurrent();
     // Capture invalidations before reading state so an activity/access change
     // during bootstrap is included in subsequent change-feed reconciliation.
+    const controlContractPromise = loadSessionControlContractModule();
+    void controlContractPromise.catch(() => undefined);
     if (params.options?.transport !== 'action') changesCursor = CurrentCursorResponseSchema.parse(await params.read('/v2/cursor', signal)).cursor;
     assertCurrent();
     const [{ V2SessionByIdResponseSchema }, rawInitial] = await Promise.all([
-      loadSessionControlContractModule(),
+      controlContractPromise,
       params.read(sessionPath, signal),
     ]);
     assertCurrent();

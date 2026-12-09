@@ -71,6 +71,8 @@ const readBuiltInActionToolIds = memoizeActionSpecValue(() => {
   return byToolName;
 });
 
+const readBuiltInActionIdSet = memoizeActionSpecValue(() => new Set<string>(readBuiltInActionToolIds().values()));
+
 const readBuiltInActionTools = memoizeActionSpecValue(() => {
   const entries = Object.freeze(Array.from(readBuiltInActionToolIds(), ([toolName, id]) => {
     const spec = getActionSpec(id);
@@ -188,17 +190,46 @@ function readPluginToolCatalog(params?: Readonly<{
     : [];
 }
 
+type QualifiedPluginActionSettingsId = ReturnType<typeof formatQualifiedPluginActionId>;
+
+type PluginToolAvailabilityMeta = Readonly<{
+  surfaces: Readonly<ActionSurfaces>;
+  availableSurfaces: readonly (keyof ActionSurfaces)[];
+  settingsActionId: QualifiedPluginActionSettingsId | null;
+}>;
+
 type PluginToolCatalogLookup = Readonly<{
   byToolName: ReadonlyMap<string, ProjectedPluginToolCatalogEntry>;
   byActionId: ReadonlyMap<string, ProjectedPluginToolCatalogEntry>;
+  metaByActionId: ReadonlyMap<string, PluginToolAvailabilityMeta>;
 }>;
 
 const EMPTY_PLUGIN_TOOL_CATALOG_LOOKUP: PluginToolCatalogLookup = Object.freeze({
   byToolName: new Map(),
   byActionId: new Map(),
+  metaByActionId: new Map(),
 });
 
 const cachedPluginToolLookupByCatalog = new WeakMap<readonly ProjectedPluginToolCatalogEntry[], PluginToolCatalogLookup>();
+
+function buildPluginToolAvailabilityMeta(tool: ProjectedPluginToolCatalogEntry): PluginToolAvailabilityMeta {
+  const surfaces: Readonly<ActionSurfaces> = Object.freeze({
+    mcp: tool.surfaces.includes('mcp'),
+    cli: tool.surfaces.includes('cli'),
+    agent: tool.surfaces.includes('agent'),
+    voice: false,
+    ui: false,
+    rpc: false,
+    api: false,
+    plugin: false,
+  });
+  const identity = parseQualifiedPluginActionId(tool.actionId);
+  return Object.freeze({
+    surfaces,
+    availableSurfaces: Object.freeze(getActionAvailableSurfaces(surfaces)),
+    settingsActionId: identity ? formatQualifiedPluginActionId(identity) : null,
+  });
+}
 
 /** Lightweight O(1) index over an admitted plugin tool snapshot without materializing built-in ActionSpecs. */
 export function readPluginToolCatalogLookup(
@@ -209,12 +240,16 @@ export function readPluginToolCatalogLookup(
   if (cached) return cached;
   const byToolName = new Map<string, ProjectedPluginToolCatalogEntry>();
   const byActionId = new Map<string, ProjectedPluginToolCatalogEntry>();
+  const metaByActionId = new Map<string, PluginToolAvailabilityMeta>();
   for (let i = 0; i < pluginToolCatalog.length; i += 1) {
     const tool = pluginToolCatalog[i]!;
     if (!byToolName.has(tool.name)) byToolName.set(tool.name, tool);
-    if (!byActionId.has(tool.actionId)) byActionId.set(tool.actionId, tool);
+    if (!byActionId.has(tool.actionId)) {
+      byActionId.set(tool.actionId, tool);
+      metaByActionId.set(tool.actionId, buildPluginToolAvailabilityMeta(tool));
+    }
   }
-  const built: PluginToolCatalogLookup = Object.freeze({ byToolName, byActionId });
+  const built: PluginToolCatalogLookup = Object.freeze({ byToolName, byActionId, metaByActionId });
   cachedPluginToolLookupByCatalog.set(pluginToolCatalog, built);
   return built;
 }
@@ -269,9 +304,13 @@ function getPluginActionContributionById(
 function getActionAvailableSurfaces(
   surfaces: Readonly<Record<HappierBuiltInToolSurface, boolean>> | Readonly<ActionSurfaces>,
 ): readonly (keyof ActionSurfaces)[] {
-  return Object.entries(surfaces)
-    .filter((entry): entry is [keyof ActionSurfaces, true] => entry[1] === true)
-    .map(([surface]) => surface);
+  const available: (keyof ActionSurfaces)[] = [];
+  for (const key in surfaces) {
+    if (Object.prototype.hasOwnProperty.call(surfaces, key) && (surfaces as Readonly<Record<string, unknown>>)[key] === true) {
+      available.push(key as keyof ActionSurfaces);
+    }
+  }
+  return available;
 }
 
 function resolvePluginActionSettings(
@@ -279,14 +318,20 @@ function resolvePluginActionSettings(
   surface: HappierBuiltInToolSurface,
   settings: ActionsSettingsV1 | null | undefined,
   toolExposure?: ProjectedPluginToolCatalogEntry['toolExposure'],
+  precomputedSettingsActionId?: QualifiedPluginActionSettingsId | null,
 ): Readonly<{
   enabled: boolean;
   settingsState: ActionToolCatalogAvailability['settingsState'];
   defaultToolExposureMode: 'direct' | 'discoverable_only';
   effectiveToolExposureMode: 'direct' | 'discoverable_only';
 }> {
-  const identity = parseQualifiedPluginActionId(actionId);
-  const settingsActionId = identity ? formatQualifiedPluginActionId(identity) : null;
+  let settingsActionId: QualifiedPluginActionSettingsId | null;
+  if (precomputedSettingsActionId !== undefined) {
+    settingsActionId = precomputedSettingsActionId;
+  } else {
+    const identity = parseQualifiedPluginActionId(actionId);
+    settingsActionId = identity ? formatQualifiedPluginActionId(identity) : null;
+  }
   const enabled = settingsActionId !== null && (
     !settings
     || isActionEnabledByActionsSettings(settingsActionId, settings, { surface })
@@ -313,14 +358,22 @@ export function resolveDiscoveredPluginActionAvailability(params: Readonly<{
   actionsSettings?: ActionsSettingsV1 | null;
   provenance?: ResolvedContributionProvenance;
   toolExposure?: ProjectedPluginToolCatalogEntry['toolExposure'];
+  precomputedAvailableSurfaces?: readonly (keyof ActionSurfaces)[];
+  precomputedSettingsActionId?: QualifiedPluginActionSettingsId | null;
 }>): ActionToolCatalogAvailability {
   const { actionId, surface } = params;
-  const availableSurfaces = getActionAvailableSurfaces(params.surfaces);
+  const availableSurfaces = params.precomputedAvailableSurfaces ?? getActionAvailableSurfaces(params.surfaces);
   const provenance = params.provenance ?? 'external';
   if (params.surfaces[surface] !== true) return {
     available: false, reason: 'unsupported_surface', actionId, surface, availableSurfaces, provenance,
   };
-  const settings = resolvePluginActionSettings(actionId, surface, params.actionsSettings, params.toolExposure);
+  const settings = resolvePluginActionSettings(
+    actionId,
+    surface,
+    params.actionsSettings,
+    params.toolExposure,
+    params.precomputedSettingsActionId,
+  );
   return {
     available: settings.enabled,
     reason: settings.enabled ? 'available' : 'disabled_by_settings',
@@ -360,21 +413,33 @@ export function resolveActionToolCatalogAvailability(params: Readonly<{
     };
   }
 
-  const projectedTool = catalog
-    ? (params.toolName ? catalog.byToolName.get(params.toolName) : catalog.byId.get(actionId))
-    : (() => {
-        const pluginTools = readPluginToolCatalog(params);
-        if (pluginTools.length === 0) return undefined;
-        const lookup = readPluginToolCatalogLookup(pluginTools);
-        const match = params.toolName ? lookup.byToolName.get(params.toolName) : lookup.byActionId.get(actionId);
-        return match ? toPluginToolEntry(match) : undefined;
-      })();
-  if (projectedTool?.id === actionId) {
-    return resolveDiscoveredPluginActionAvailability({
-      actionId, surface, actionsSettings: params.actionsSettings,
-      surfaces: { ...projectedTool.surfaces, ui: false, voice: false, rpc: false, api: false, plugin: false },
-      toolExposure: projectedTool.toolExposure,
-    });
+  if (catalog) {
+    const projectedTool = params.toolName ? catalog.byToolName.get(params.toolName) : catalog.byId.get(actionId);
+    if (projectedTool?.id === actionId) {
+      return resolveDiscoveredPluginActionAvailability({
+        actionId, surface, actionsSettings: params.actionsSettings,
+        surfaces: { ...projectedTool.surfaces, ui: false, voice: false, rpc: false, api: false, plugin: false },
+        toolExposure: projectedTool.toolExposure,
+      });
+    }
+  } else {
+    const pluginTools = readPluginToolCatalog(params);
+    if (pluginTools.length > 0) {
+      const lookup = readPluginToolCatalogLookup(pluginTools);
+      const match = params.toolName ? lookup.byToolName.get(params.toolName) : lookup.byActionId.get(actionId);
+      if (match && match.actionId === actionId) {
+        const meta = lookup.metaByActionId.get(actionId)!;
+        return resolveDiscoveredPluginActionAvailability({
+          actionId,
+          surface,
+          actionsSettings: params.actionsSettings,
+          surfaces: meta.surfaces,
+          toolExposure: match.toolExposure,
+          precomputedAvailableSurfaces: meta.availableSurfaces,
+          precomputedSettingsActionId: meta.settingsActionId,
+        });
+      }
+    }
   }
 
   // An explicitly supplied catalog is a bounded admission snapshot (for
@@ -452,7 +517,11 @@ export function isActionKnownToToolCatalog(
     pluginToolCatalog?: readonly ProjectedPluginToolCatalogEntry[];
   }>,
 ): boolean {
-  return getActionToolEntryById(String(actionId), params) !== null;
+  const id = String(actionId);
+  if (readBuiltInActionIdSet().has(id)) return true;
+  const pluginTools = readPluginToolCatalog(params);
+  if (pluginTools.length === 0) return false;
+  return readPluginToolCatalogLookup(pluginTools).byActionId.has(id);
 }
 
 export function getActionToolIdForToolName(
@@ -488,26 +557,55 @@ export function listPluginActionBackedTools(params?: Readonly<{
   registry?: ResolvedContributionRegistry;
   pluginToolCatalog?: readonly ProjectedPluginToolCatalogEntry[];
 }>, catalog?: ActionToolCatalog): readonly HappierBuiltInToolDefinition[] {
-  return Object.freeze(
-    (catalog ?? createActionToolCatalog(params)).entries
-      .filter((entry) => entry.provenance === 'external')
-      .map((entry) => ({
-        name: entry.toolName,
-        title: entry.title,
-        description: entry.description,
-        ...(entry.toolId === undefined ? {} : { toolId: entry.toolId }),
-        actionId: entry.id,
-        inputSchema: entry.inputSchema,
-        ...(entry.contextualDefaults ? { contextualDefaults: entry.contextualDefaults } : {}),
-        ...(entry.outputSchema === undefined ? {} : { outputSchema: entry.outputSchema }),
-        ...(entry.safety === undefined ? {} : { safety: entry.safety }),
-        ...(entry.inputHints === undefined ? {} : { inputHints: entry.inputHints }),
-        ...(entry.examples === undefined ? {} : { examples: entry.examples }),
-        ...(entry.promptSnippet === undefined ? {} : { promptSnippet: entry.promptSnippet }),
-        ...(entry.promptGuidelines === undefined ? {} : { promptGuidelines: entry.promptGuidelines }),
-        ...(entry.availability === undefined ? {} : { availability: entry.availability }),
-      })),
-  );
+  if (catalog) {
+    return Object.freeze(
+      catalog.entries
+        .filter((entry) => entry.provenance === 'external')
+        .map((entry) => ({
+          name: entry.toolName,
+          title: entry.title,
+          description: entry.description,
+          ...(entry.toolId === undefined ? {} : { toolId: entry.toolId }),
+          actionId: entry.id,
+          inputSchema: entry.inputSchema,
+          ...(entry.contextualDefaults ? { contextualDefaults: entry.contextualDefaults } : {}),
+          ...(entry.outputSchema === undefined ? {} : { outputSchema: entry.outputSchema }),
+          ...(entry.safety === undefined ? {} : { safety: entry.safety }),
+          ...(entry.inputHints === undefined ? {} : { inputHints: entry.inputHints }),
+          ...(entry.examples === undefined ? {} : { examples: entry.examples }),
+          ...(entry.promptSnippet === undefined ? {} : { promptSnippet: entry.promptSnippet }),
+          ...(entry.promptGuidelines === undefined ? {} : { promptGuidelines: entry.promptGuidelines }),
+          ...(entry.availability === undefined ? {} : { availability: entry.availability }),
+        })),
+    );
+  }
+  const pluginTools = readPluginToolCatalog(params);
+  if (pluginTools.length === 0) return Object.freeze([]);
+  const builtInToolNames = readBuiltInActionToolIds();
+  const seenNames = new Set<string>();
+  const definitions: HappierBuiltInToolDefinition[] = [];
+  for (let i = 0; i < pluginTools.length; i += 1) {
+    const tool = pluginTools[i]!;
+    if (builtInToolNames.has(tool.name) || seenNames.has(tool.name)) continue;
+    seenNames.add(tool.name);
+    definitions.push({
+      name: tool.name,
+      title: tool.title,
+      description: tool.description,
+      ...(tool.toolId === undefined ? {} : { toolId: tool.toolId }),
+      actionId: tool.actionId,
+      inputSchema: tool.inputSchema,
+      ...(tool.contextualDefaults ? { contextualDefaults: tool.contextualDefaults } : {}),
+      ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
+      ...(tool.safety === undefined ? {} : { safety: tool.safety }),
+      ...(tool.inputHints === undefined ? {} : { inputHints: tool.inputHints }),
+      ...(tool.examples === undefined ? {} : { examples: tool.examples }),
+      ...(tool.promptSnippet === undefined ? {} : { promptSnippet: tool.promptSnippet }),
+      ...(tool.promptGuidelines === undefined ? {} : { promptGuidelines: tool.promptGuidelines }),
+      ...(tool.availability === undefined ? {} : { availability: tool.availability }),
+    });
+  }
+  return Object.freeze(definitions);
 }
 
 export function isActionAvailableOnToolSurface(params: Readonly<{
@@ -675,7 +773,7 @@ export function filterBuiltInToolsForSurface(
   }>,
   admittedCatalog?: ActionToolCatalog,
 ): readonly HappierBuiltInToolDefinition[] {
-  const catalog = admittedCatalog ?? createActionToolCatalog(params);
+  const catalog = admittedCatalog;
   return tools.filter((tool) => {
     const actionId = getEquivalentActionIdForBuiltInTool(tool.name, {
       registry: params?.registry,

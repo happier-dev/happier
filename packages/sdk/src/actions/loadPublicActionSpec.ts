@@ -9,7 +9,8 @@ export type ActionSchemaParser = Readonly<{
 }>;
 
 let asyncLoaderModulePromise: Promise<typeof import('@happier-dev/protocol/actions/actionSpecsAsync')> | undefined;
-const resolvedActionSpecs = new Map<string, ActionSpec>();
+const resolvedActionSpecs = new Map<string, ActionSpec | null>();
+const pendingActionSpecs = new Map<string, Promise<ActionSpec | undefined>>();
 
 function loadAsyncSpecLoaderModule() {
   asyncLoaderModulePromise ??= import('@happier-dev/protocol/actions/actionSpecsAsync');
@@ -22,23 +23,37 @@ function loadAsyncSpecLoaderModule() {
  */
 export async function loadSdkActionSpec(actionId: string): Promise<ActionSpec | undefined> {
   const cached = resolvedActionSpecs.get(actionId);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) return cached ?? undefined;
 
-  const { loadActionSpecAsync } = await loadAsyncSpecLoaderModule();
-  const spec = await loadActionSpecAsync(actionId);
-  if (spec) {
-    resolvedActionSpecs.set(actionId, spec);
-    return spec;
-  }
+  const existing = pendingActionSpecs.get(actionId);
+  if (existing !== undefined) return existing;
 
-  const { ActionIdSchema } = await import('@happier-dev/protocol/actions/actionIds');
-  if (!ActionIdSchema.safeParse(actionId).success) return undefined;
+  const loadPromise = (async (): Promise<ActionSpec | undefined> => {
+    try {
+      const { loadActionSpecAsync } = await loadAsyncSpecLoaderModule();
+      const spec = await loadActionSpecAsync(actionId);
+      if (spec) {
+        resolvedActionSpecs.set(actionId, spec);
+        return spec;
+      }
 
-  // Fallback only when a valid ActionId is not yet routed by the async family index.
-  const { findActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
-  const fallback = findActionSpec(actionId);
-  if (fallback) resolvedActionSpecs.set(actionId, fallback);
-  return fallback;
+      const { ActionIdSchema } = await import('@happier-dev/protocol/actions/actionIds');
+      if (!ActionIdSchema.safeParse(actionId).success) {
+        resolvedActionSpecs.set(actionId, null);
+        return undefined;
+      }
+
+      // Fallback only when a valid ActionId is not yet routed by the async family index.
+      const { findActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+      const fallback = findActionSpec(actionId);
+      resolvedActionSpecs.set(actionId, fallback ?? null);
+      return fallback;
+    } finally {
+      pendingActionSpecs.delete(actionId);
+    }
+  })();
+  pendingActionSpecs.set(actionId, loadPromise);
+  return loadPromise;
 }
 
 /** Matches Protocol's `PUBLIC_ACTION_SPECS` projection (`surfaces.api === true` with an output schema). */
@@ -70,10 +85,10 @@ export function doesActionSpecConsumeRequesterAccountContent(
   input: unknown,
   target?: ExternalActionTargetV1,
 ): boolean {
-  if (!isPublicActionSpec(spec)) return false;
+  if (!isPublicActionSpec(spec) || !spec.requesterAccountContentDemandForInput) return false;
   const parsed = getPublicActionInputSchema(spec).safeParse(input);
   if (!parsed.success) return false;
-  return spec.requesterAccountContentDemandForInput?.(parsed.data, {
+  return spec.requesterAccountContentDemandForInput(parsed.data, {
     ...(target ? { externalActionTarget: target } : {}),
     ...(target?.kind === 'session' ? { defaultSessionId: target.sessionId } : {}),
   }) === true;

@@ -2,7 +2,29 @@ import { buildHappierToolsShellBridgeCommand } from '@/agent/tools/happierTools/
 import { HAPPIER_VISUAL_ACTION_GUIDANCE, buildHappierVisualAuthoringGuidance } from '@/agent/tools/happierTools/runtime/visualActionPromptGuidance';
 import { DEFAULT_CODING_PROMPT_BEHAVIOR_V1, type CodingPromptSessionTitleUpdatesModeV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 import { buildHappierSessionTitleGuidanceV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { SESSION_BOARD_ACTION_SPECS } from '@happier-dev/protocol/actions/specs/session/boards';
+import { SESSION_BOARD_ACTION_MCP_TOOL_NAMES_V1 } from '@happier-dev/protocol/sessions/board/actionIds';
+
+let cachedVisualPromptBinding: Readonly<{
+  actionId: 'session.board.item.upsert';
+  mcpToolName: string;
+  visualExample: Readonly<Record<string, unknown>>;
+}> | undefined;
+
+function getVisualPromptBinding() {
+  if (!cachedVisualPromptBinding) {
+    const spec = SESSION_BOARD_ACTION_SPECS.find((entry) => entry.id === 'session.board.item.upsert');
+    if (!spec?.examples?.mcp?.argsExample) {
+      throw new Error('Missing canonical session.board.item.upsert MCP example');
+    }
+    cachedVisualPromptBinding = Object.freeze({
+      actionId: 'session.board.item.upsert' as const,
+      mcpToolName: SESSION_BOARD_ACTION_MCP_TOOL_NAMES_V1['session.board.item.upsert'],
+      visualExample: Object.freeze(JSON.parse(spec.examples.mcp.argsExample) as Record<string, unknown>),
+    });
+  }
+  return cachedVisualPromptBinding;
+}
 
 export function buildHappierToolsPromptAppendix(params: Readonly<{
   sessionId: string;
@@ -134,16 +156,15 @@ Do not use provider-native memory files or ad-hoc workspace search as a substitu
   const renameCommandGuidance = titleGuidance
     ? `Use \`${renameCommand}\` to perform a title update when the title guidance above permits it.`
     : '';
-  const visualSpec = getActionSpec('session.board.item.upsert');
-  const visualExample: Record<string, unknown> = JSON.parse(visualSpec.examples!.mcp!.argsExample!);
+  const { actionId: visualActionId, mcpToolName: visualMcpToolName, visualExample } = getVisualPromptBinding();
   const visualCommand = buildHappierToolsShellBridgeCommand([
     'call', '--session-id', params.sessionId, '--directory', params.directory,
     '--source', 'happier', '--tool', 'action_execute',
-    '--args-json', JSON.stringify({ actionId: visualSpec.id, input: { ...visualExample, sessionId: params.sessionId } }), '--json',
+    '--args-json', JSON.stringify({ actionId: visualActionId, input: { ...visualExample, sessionId: params.sessionId } }), '--json',
   ]);
   const usageCommand = buildHappierToolsShellBridgeCommand([
     'call', '--session-id', params.sessionId, '--directory', params.directory,
-    '--source', 'happier', '--tool', visualSpec.bindings!.mcpToolName!,
+    '--source', 'happier', '--tool', visualMcpToolName,
     '--args-json', JSON.stringify({
       itemId: 'daily-usage', expectedItemRevision: null, destination: 'transcript',
       item: { v: 1, title: 'Daily usage', frame: 'frameless', height: { mode: 'auto', fallback: 'regular' },

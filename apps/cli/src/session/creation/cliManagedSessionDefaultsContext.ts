@@ -56,19 +56,27 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
 }> & Pick<Parameters<typeof createAccountServerActionDeps>[0],
   'serverIdentityId' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey'>
 ): ManagedSessionDefaultsContextLoaderV1 {
-  const home = createAccountServerActionDeps({ credentials: input.credentials, token: input.credentials.token,
-    serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl,
-    serverIdentityId: input.serverIdentityId, externalActionMachineInstallationId: input.externalActionMachineInstallationId,
-    externalActionMachineRequestPrivateKey: input.externalActionMachineRequestPrivateKey });
   const context = { ...input.context, surface: input.context?.surface ?? 'cli' as const, serverId: input.serverId, ...(input.signal ? { signal: input.signal } : {}) };
-  const sources = createCliProjectSourceActionDeps({ serverHttpBaseUrl: input.serverHttpBaseUrl,
-    admitAccount: async serverId => await isServerProfileHomeIdentity(input.serverId, serverId) ? null
-      : { ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' },
-    resolveRequestHeaders: (context, actionId, request) => requireExternalActionHeaders(resolveExternalActionServerRequestHeaders({
-      context, effectActionId: actionId, ...request, daemonToken: input.credentials.token, serverIdentityId: input.serverIdentityId,
-      privateKey: input.externalActionMachineRequestPrivateKey, installationId: input.externalActionMachineInstallationId,
-    })),
-  });
+  let home: ReturnType<typeof createAccountServerActionDeps> | undefined;
+  const getHome = () => {
+    home ??= createAccountServerActionDeps({ credentials: input.credentials, token: input.credentials.token,
+      serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl,
+      serverIdentityId: input.serverIdentityId, externalActionMachineInstallationId: input.externalActionMachineInstallationId,
+      externalActionMachineRequestPrivateKey: input.externalActionMachineRequestPrivateKey });
+    return home;
+  };
+  let sources: ReturnType<typeof createCliProjectSourceActionDeps> | undefined;
+  const getSources = () => {
+    sources ??= createCliProjectSourceActionDeps({ serverHttpBaseUrl: input.serverHttpBaseUrl,
+      admitAccount: async serverId => await isServerProfileHomeIdentity(input.serverId, serverId) ? null
+        : { ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' },
+      resolveRequestHeaders: (context, actionId, request) => requireExternalActionHeaders(resolveExternalActionServerRequestHeaders({
+        context, effectActionId: actionId, ...request, daemonToken: input.credentials.token, serverIdentityId: input.serverIdentityId,
+        privateKey: input.externalActionMachineRequestPrivateKey, installationId: input.externalActionMachineInstallationId,
+      })),
+    });
+    return sources;
+  };
   const privateAccountAvailable = canReadPrivateSessionDefaults(input.credentials, context);
   const binding = context.externalActionExecutionAuthorization?.binding;
   const requesterAccount = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
@@ -96,13 +104,13 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
           ...project, ...(input.signal ? { signal: input.signal } : {}) })),
     } : {}),
     readSource: async source => {
-      const raw = await sources.projectSourcesRead!(source, context);
+      const raw = await getSources().projectSourcesRead!(source, context);
       const failure = ActionExecuteFailureSchema.safeParse(raw);
       return failure.success ? failure.data : ProjectSourcesReadOutputV1Schema.parse(raw);
     },
     ...(teamAvailable ? {
       readTeam: async (teamId: string) => {
-        const raw = await home.homeDomainAction!({ actionId: 'teams.get', input: { v: 1, teamId }, context,
+        const raw = await getHome().homeDomainAction!({ actionId: 'teams.get', input: { v: 1, teamId }, context,
           ...(input.signal ? { signal: input.signal } : {}) });
         const failure = ActionExecuteFailureSchema.safeParse(raw);
         return failure.success ? failure.data : TeamSummaryV1Schema.parse(raw);
@@ -111,7 +119,7 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
     ...(homeAvailable ? {
       readHome: async () => {
         const readSigned = async (signal?: AbortSignal) => HomeSessionDefaultsProjectionV1Schema.parse(
-          governanceValue(await home.homeDomainAction!({
+          governanceValue(await getHome().homeDomainAction!({
             actionId: 'home.governance.get', input: { projection: 'session_defaults' }, context,
             ...(signal ? { signal } : {}) })));
         if (!requesterHome) return await readSigned(input.signal);

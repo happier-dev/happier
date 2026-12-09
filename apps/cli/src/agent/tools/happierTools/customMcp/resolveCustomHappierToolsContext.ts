@@ -35,11 +35,6 @@ export async function resolveCustomHappierToolsContext(params: Readonly<{
 }>> {
   const snapshot = params.accountSettingsSnapshot ?? null;
   const context = params.operationContext;
-  const executionSource = params.readExecutionSource ? await params.readExecutionSource(params.signal)
-    : await readMcpExecutionSource({ credentials: params.credentials,
-    localWorkflow: params.localWorkflow,
-    catalogCredentials: context.credentials, machineId: params.machineId,
-    serverHttpBaseUrl: context.serverHttpBaseUrl, signal: params.signal });
   const scopeKey = runWithServerHttpBaseUrl(context.serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(params.credentials));
   if (!await context.isCurrent() || context.credentials.token !== params.credentials.token
     || snapshot?.scopeKey !== scopeKey || context.readSnapshot()?.scopeKey !== scopeKey) {
@@ -61,11 +56,17 @@ export async function resolveCustomHappierToolsContext(params: Readonly<{
           ? { [params.onlyServerName]: fullResolved.serversByName[params.onlyServerName]! }
           : {},
       };
-  if (!params.admittedStdio && Object.values(resolved.serversByName).some(server => server.enabled)) {
+  const enabledServers = Object.values(resolved.serversByName).filter(server => server.enabled === true);
+  if (!params.admittedStdio && enabledServers.length > 0) {
+    const executionSource = params.readExecutionSource ? await params.readExecutionSource(params.signal)
+      : await readMcpExecutionSource({ credentials: params.credentials,
+      localWorkflow: params.localWorkflow,
+      catalogCredentials: context.credentials, machineId: params.machineId,
+      serverHttpBaseUrl: context.serverHttpBaseUrl, signal: params.signal });
     await assertMcpStdioExecutionSupported(executionSource, params.isolationEnabled, params.signal);
   }
-  const references = [...new Set(listMcpServerCatalogSavedSecretRefsV1({ v: 1, bindings: [], servers:
-    Object.values(resolved.serversByName).filter(server => server.enabled === true).map(server => server.config),
+  const references = enabledServers.length === 0 ? [] : [...new Set(listMcpServerCatalogSavedSecretRefsV1({ v: 1, bindings: [], servers:
+    enabledServers.map(server => server.config),
   }).map(reference => reference.secretId))];
   const admitted = await runWithServerHttpBaseUrl(context.serverHttpBaseUrl, () => readSavedSecretMaterializerForOperation({
     expectedScopeKey: scopeKey, operationContext: context, references: references.map(ref => ({ ref })), signal: params.signal,

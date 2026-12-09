@@ -99,6 +99,33 @@ function loadOpenSessionDataKeyModule() {
   return openSessionDataKeyModulePromise;
 }
 
+let actionExecutionResultPromise: Promise<typeof import('@happier-dev/protocol/actions/actionExecutionResult')> | undefined;
+function loadActionExecutionResult() {
+  actionExecutionResultPromise ??= import('@happier-dev/protocol/actions/actionExecutionResult');
+  return actionExecutionResultPromise;
+}
+
+let actionInputJsonSchemaValidationPromise: Promise<typeof import('@happier-dev/protocol/actions/actionInputJsonSchemaValidation')> | undefined;
+function loadActionInputJsonSchemaValidation() {
+  actionInputJsonSchemaValidationPromise ??= import('@happier-dev/protocol/actions/actionInputJsonSchemaValidation');
+  return actionInputJsonSchemaValidationPromise;
+}
+
+let sessionReadsModulePromise: Promise<typeof import('@happier-dev/protocol/actions/specs/session/reads')> | undefined;
+function loadSessionReadsModule() {
+  sessionReadsModulePromise ??= import('@happier-dev/protocol/actions/specs/session/reads');
+  return sessionReadsModulePromise;
+}
+
+let qualifiedActionIdModulePromise: Promise<typeof import('@happier-dev/protocol/plugins/actions/qualifiedActionId')> | undefined;
+function loadQualifiedActionIdModule() {
+  qualifiedActionIdModulePromise ??= import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+  return qualifiedActionIdModulePromise;
+}
+
+const utf8Decoder = new TextDecoder();
+const admittedExternalActionTargets = new WeakSet<object>();
+
 let childTokenCreateInputSchema: z.ZodMiniType | undefined;
 async function getChildTokenCreateInputSchema() {
   if (!childTokenCreateInputSchema) {
@@ -209,13 +236,19 @@ async function readExternalActionResponseJson(
     chunks.push(chunk);
   }
 
-  const bytes = new Uint8Array(byteLength);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
+  let bytes: Uint8Array;
+  if (chunks.length === 1) {
+    bytes = chunks[0]!;
+  } else {
+    bytes = new Uint8Array(byteLength);
+    let offset = 0;
+    for (let i = 0; i < chunks.length; i += 1) {
+      const chunk = chunks[i]!;
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
   }
-  return JSON.parse(new TextDecoder().decode(bytes));
+  return JSON.parse(utf8Decoder.decode(bytes));
 }
 
 async function projectTransportError(
@@ -272,7 +305,7 @@ async function parseDeferredApprovalRequest(
   const candidate = value as Readonly<Record<string, unknown>>;
   if (candidate.kind !== 'approval_request_created') return null;
 
-  const { ActionApprovalRequestCreatedResultSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+  const { ActionApprovalRequestCreatedResultSchema } = await loadActionExecutionResult();
   const parsed = ActionApprovalRequestCreatedResultSchema.safeParse(value);
   if (!parsed.success || parsed.data.actionId !== actionId) {
     throw new HappierTransportError(
@@ -479,6 +512,7 @@ function assertMachineBoundTarget(
 async function bindMachineActionExecutionOptions(
   options: ActionExecutionOptions | HappierMachineActionExecutionOptions | undefined,
   boundTarget: MachineActionTarget,
+  getBareTarget: () => Promise<MachineActionTarget>,
 ): Promise<ActionExecutionOptions> {
   const runtimeOptions = options as Readonly<
     ActionExecutionOptions & { project?: WorkflowProjectTargetV1 }
@@ -488,26 +522,33 @@ async function bindMachineActionExecutionOptions(
     ? runtimeOptions.target
     : undefined;
   const project = runtimeOptions?.project ?? targetFromRuntime?.project;
-  const { ExternalActionTargetV1Schema } = await loadExternalActionApi();
-  const parsedTarget = ExternalActionTargetV1Schema.safeParse({
-    kind: 'machine',
-    machineId: boundTarget.machineId,
-    ...(project ? { project } : {}),
-  });
-  if (!parsedTarget.success || parsedTarget.data.kind !== 'machine') {
-    throw new HappierTransportError(
-      'A machine-bound Happier client cannot execute an Action against a project on a different Machine.',
-      {
-        code: 'machine_target_conflict',
-        details: { requestedProject: project, boundTarget },
-        requestId: runtimeOptions?.requestId,
-      },
-    );
+  let target: MachineActionTarget;
+  if (project === undefined) {
+    target = await getBareTarget();
+  } else {
+    const { ExternalActionTargetV1Schema } = await loadExternalActionApi();
+    const parsedTarget = ExternalActionTargetV1Schema.safeParse({
+      kind: 'machine',
+      machineId: boundTarget.machineId,
+      project,
+    });
+    if (!parsedTarget.success || parsedTarget.data.kind !== 'machine') {
+      throw new HappierTransportError(
+        'A machine-bound Happier client cannot execute an Action against a project on a different Machine.',
+        {
+          code: 'machine_target_conflict',
+          details: { requestedProject: project, boundTarget },
+          requestId: runtimeOptions?.requestId,
+        },
+      );
+    }
+    target = Object.freeze(parsedTarget.data);
+    admittedExternalActionTargets.add(target);
   }
   return {
     ...(runtimeOptions?.signal ? { signal: runtimeOptions.signal } : {}),
     ...(runtimeOptions?.requestId !== undefined ? { requestId: runtimeOptions.requestId } : {}),
-    target: parsedTarget.data,
+    target,
   };
 }
 
@@ -524,7 +565,7 @@ function createActions(execute: RawActionExecute): HappierActions {
     ),
     invoke: async (action: ContributedActionId, input: PublicActionInputById['action.invoke']['input'], options?: ActionExecutionOptions) => {
       const identity = typeof action === 'string'
-        ? (await import('@happier-dev/protocol/plugins/actions/qualifiedActionId')).parseQualifiedPluginActionId(action)
+        ? (await loadQualifiedActionIdModule()).parseQualifiedPluginActionId(action)
         : action;
       if (identity === null) {
         throw new TypeError(
@@ -557,6 +598,14 @@ function createClient(
   lifecycle: ClientLifecycle,
   defaultTarget?: MachineActionTarget,
 ): HappierClient | HappierMachineClient {
+  const baseHeaders: Readonly<Record<string, string>> = Object.freeze({
+    ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+    authorization: `Bearer ${credential.bearer}`,
+  });
+  const jsonHeaders: Readonly<Record<string, string>> = Object.freeze({
+    ...baseHeaders,
+    'content-type': 'application/json',
+  });
   const requestJson = async (params: Readonly<{
     path: string;
     method: 'GET' | 'POST';
@@ -576,11 +625,7 @@ function createClient(
     try {
       response = await lifecycle.http.request(new URL(params.path, endpoint), {
         method: params.method,
-        headers: {
-          ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
-          authorization: `Bearer ${credential.bearer}`,
-          ...(params.body === undefined ? {} : { 'content-type': 'application/json' }),
-        },
+        headers: params.body === undefined ? baseHeaders : jsonHeaders,
         ...(params.body === undefined ? {} : { body: params.body }),
         ...(requestSignal === undefined ? {} : { signal: requestSignal }),
       });
@@ -750,15 +795,18 @@ function createClient(
     options.signal?.throwIfAborted();
     let loadedActionSpec: ActionSpec | undefined;
     let actionSpecResolved = false;
-    const ensureActionSpec = async (): Promise<ActionSpec | undefined> => {
-      if (!actionSpecResolved) {
-        loadedActionSpec = await loadSdkActionSpec(actionId);
+    let actionSpecPromise: Promise<ActionSpec | undefined> | undefined;
+    const ensureActionSpec = (): Promise<ActionSpec | undefined> => {
+      if (actionSpecResolved) return Promise.resolve(loadedActionSpec);
+      actionSpecPromise ??= loadSdkActionSpec(actionId).then((spec) => {
+        loadedActionSpec = spec;
         actionSpecResolved = true;
-      }
-      return loadedActionSpec;
+        return spec;
+      });
+      return actionSpecPromise;
     };
     const sessionListInput = actionId === 'session.list'
-      ? (await import('@happier-dev/protocol/actions/specs/session/reads')).SessionListActionInputV1Schema.parse(input)
+      ? (await loadSessionReadsModule()).SessionListActionInputV1Schema.parse(input)
       : undefined;
     // Only inspected structurally, parsed and serialized. Assigning instead of `??` keeps the compiler from
     // building the union of every Action's input (TS2590).
@@ -776,7 +824,10 @@ function createClient(
     const requiresStructuredInputSupport = requestInput !== null && typeof requestInput === 'object'
       && 'structuredInput' in requestInput && requestInput.structuredInput !== undefined;
     if (actionId === 'session.message.send' && (requiresReplySupport || requiresStructuredInputSupport)) {
-      const sendSpec = await ensureActionSpec();
+      const [sendSpec, { readCompleteActionSpecV1, supportsSessionMessageInputJsonSchema }] = await Promise.all([
+        ensureActionSpec(),
+        loadActionInputJsonSchemaValidation(),
+      ]);
       const parsed = isPublicActionSpec(sendSpec)
         ? getPublicActionInputSchema(sendSpec).safeParse(requestInput)
         : { success: false as const };
@@ -784,9 +835,6 @@ function createClient(
       // Discovery reaches the same endpoint and execution target as the send.
       // A predecessor passthrough schema accepting an unknown field proves no
       // support: its declared parser must reject an invalid value for that field.
-      const { readCompleteActionSpecV1, supportsSessionMessageInputJsonSchema } = await import(
-        '@happier-dev/protocol/actions/actionInputJsonSchemaValidation'
-      );
       const definition = await readCompleteActionSpecV1({
         actionId: 'session.message.send', includeOutputSchema: false, signal: options.signal,
         read: async discoveryInput => await executeRequest('action.spec.get', discoveryInput,
@@ -808,8 +856,11 @@ function createClient(
     let cachedMachineTargetKey: string | undefined;
     try {
       const encryption = credential.encryption;
+      const effectiveTarget = options.target ?? defaultTarget;
       const target = encryption
-        ? (await loadExternalActionApi()).ExternalActionTargetV1Schema.safeParse(options.target ?? defaultTarget)
+        ? (effectiveTarget !== undefined && admittedExternalActionTargets.has(effectiveTarget)
+          ? { success: true as const, data: effectiveTarget }
+          : (await loadExternalActionApi()).ExternalActionTargetV1Schema.safeParse(effectiveTarget))
         : undefined;
       if (encryption && target && !target.success) {
         const actionSpec = await ensureActionSpec();
@@ -957,6 +1008,11 @@ function createClient(
             });
           }
         }
+      }
+      // Overlap cold response-parser and ActionSpec family loading with the HTTP round-trip.
+      if (!protectedInvocation) {
+        void loadExternalActionApi().catch(() => undefined);
+        void ensureActionSpec().catch(() => undefined);
       }
       let body: unknown;
       try {
@@ -1165,11 +1221,34 @@ function createClient(
     machineId: requireMachineId(machineId),
   });
   if (defaultTarget !== undefined) {
+    let validatedBareTarget: MachineActionTarget | undefined;
+    let bareTargetPromise: Promise<MachineActionTarget> | undefined;
+    const getBareTarget = (): Promise<MachineActionTarget> => {
+      if (validatedBareTarget !== undefined) return Promise.resolve(validatedBareTarget);
+      bareTargetPromise ??= (async () => {
+        const { ExternalActionTargetV1Schema } = await loadExternalActionApi();
+        const parsedTarget = ExternalActionTargetV1Schema.safeParse({
+          kind: 'machine',
+          machineId: defaultTarget.machineId,
+        });
+        if (!parsedTarget.success || parsedTarget.data.kind !== 'machine') {
+          bareTargetPromise = undefined;
+          throw new HappierTransportError(
+            'A machine-bound Happier client cannot execute an Action against a project on a different Machine.',
+            { code: 'machine_target_conflict', details: { requestedProject: undefined, boundTarget: defaultTarget } },
+          );
+        }
+        validatedBareTarget = Object.freeze(parsedTarget.data);
+        admittedExternalActionTargets.add(validatedBareTarget);
+        return validatedBareTarget;
+      })();
+      return bareTargetPromise;
+    };
     const machineRawExecute: RawActionExecute = async (actionId, input, options) => {
       return await executeRequest(
         actionId,
         input,
-        await bindMachineActionExecutionOptions(options, defaultTarget),
+        await bindMachineActionExecutionOptions(options, defaultTarget, getBareTarget),
       );
     };
     const machineExecute: ActionExecute = async <K extends PublicActionId>(
@@ -1180,7 +1259,7 @@ function createClient(
       return await executeRequest(
         actionId,
         input,
-        await bindMachineActionExecutionOptions(options, defaultTarget),
+        await bindMachineActionExecutionOptions(options, defaultTarget, getBareTarget),
         false,
         false,
       ) as PublicActionResultById[K];

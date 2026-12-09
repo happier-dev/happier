@@ -53,12 +53,13 @@ function readProjectedNativeToolInputSchema(params: Readonly<{
     const cached = projectedNativeToolInputSchemas.get(cacheTarget)?.get(cacheKey);
     if (cached !== undefined) return cached;
   }
-  const projectedSchema = params.actionId
+  const projectedSchema = params.actionId && fields.length > 0
     ? projectSessionBoundActionToolInputSchema({
         actionId: params.actionId,
         inputSchema: params.inputSchema,
         contextualDefaults: params.contextualDefaults,
         context: params.context,
+        optionalFieldNames: fields,
       })
     : params.inputSchema;
   const projected = projectJsonSchema(projectedSchema);

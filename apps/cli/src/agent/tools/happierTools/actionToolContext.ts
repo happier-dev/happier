@@ -169,6 +169,62 @@ export function bindContextualActionToolInput(params: Readonly<{
   return bindActionInput({ ...params, contextualDefaults: params.contextualDefaults ?? resolveActionToolContextualDefaults(params) });
 }
 
+function projectSchemaWithOptionalFields(inputSchema: unknown, optionalFields: ReadonlySet<string>): unknown {
+  // Each declared union arm owns its scope and refinements. Project only the
+  // host-supplied fields in those existing arms, rather than flattening them.
+  if (inputSchema instanceof z.core.$ZodUnion) {
+    const options = inputSchema._zod.def.options.map((arm: unknown) => (
+      projectSchemaWithOptionalFields(arm, optionalFields)
+    ));
+    return options.every((option): option is z.core.$ZodType => option instanceof z.core.$ZodType)
+      ? z.core.clone(inputSchema, { ...inputSchema._zod.def, options })
+      : inputSchema;
+  }
+
+  // Browser automation combines the strict request with its action-kind refinement. Project
+  // both sides so host defaults are accepted without dropping either validation contract.
+  if (inputSchema instanceof z.core.$ZodIntersection) {
+    const left = projectSchemaWithOptionalFields(inputSchema._zod.def.left, optionalFields);
+    const right = projectSchemaWithOptionalFields(inputSchema._zod.def.right, optionalFields);
+    return left instanceof z.core.$ZodType && right instanceof z.core.$ZodType
+      ? z.core.clone(inputSchema, { ...inputSchema._zod.def, left, right }) : inputSchema;
+  }
+
+  // Keep preprocessing and its canonical parser together while projecting
+  // host-supplied operands, just as for intersections and union arms above.
+  if (inputSchema instanceof z.core.$ZodPipe) {
+    const input = projectSchemaWithOptionalFields(inputSchema._zod.def.in, optionalFields);
+    const output = projectSchemaWithOptionalFields(inputSchema._zod.def.out, optionalFields);
+    return input instanceof z.core.$ZodType && output instanceof z.core.$ZodType
+      ? z.core.clone(inputSchema, { ...inputSchema._zod.def, in: input, out: output }) : inputSchema;
+  }
+
+  if (inputSchema instanceof z.core.$ZodObject) {
+    const shape = inputSchema._zod.def.shape;
+    let optionalShape: Record<string, z.core.$ZodType> | undefined;
+    for (const field of optionalFields) {
+      if (Object.prototype.hasOwnProperty.call(shape, field)) {
+        optionalShape ??= {};
+        optionalShape[field] = z.optional(shape[field]!);
+      }
+    }
+    return optionalShape === undefined
+      ? inputSchema
+      // Preserve the original Classic/Mini constructor, checks and strictness.
+      : z.core.clone(inputSchema, { ...inputSchema._zod.def, shape: { ...shape, ...optionalShape } });
+  }
+
+  if (!inputSchema || typeof inputSchema !== 'object' || Array.isArray(inputSchema)) {
+    return inputSchema;
+  }
+  const schema = inputSchema as Readonly<Record<string, unknown>>;
+  if (schema.type !== 'object' || !Array.isArray(schema.required)) return inputSchema;
+  const required = schema.required.filter((field) => (
+    typeof field !== 'string' || !optionalFields.has(field)
+  ));
+  return required.length === schema.required.length ? inputSchema : { ...schema, required };
+}
+
 export function projectSessionBoundActionToolInputSchema(params: Readonly<{
   actionId: string;
   inputSchema: unknown;
@@ -176,59 +232,10 @@ export function projectSessionBoundActionToolInputSchema(params: Readonly<{
   registry?: ResolvedContributionRegistry;
   pluginToolCatalog?: readonly ProjectedPluginToolCatalogEntry[];
   contextualDefaults?: ActionContextualDefaults | null;
+  optionalFieldNames?: readonly string[];
 }>): unknown {
-  const optionalFields = new Set(Object.keys(bindContextualActionToolInput({ ...params, input: {} }) as Record<string, unknown>));
-  if (optionalFields.size === 0) return params.inputSchema;
-
-  // Each declared union arm owns its scope and refinements. Project only the
-  // host-supplied fields in those existing arms, rather than flattening them.
-  if (params.inputSchema instanceof z.core.$ZodUnion) {
-    const options = params.inputSchema._zod.def.options.map((inputSchema: unknown) => (
-      projectSessionBoundActionToolInputSchema({ ...params, inputSchema })
-    ));
-    return options.every((option): option is z.core.$ZodType => option instanceof z.core.$ZodType)
-      ? z.core.clone(params.inputSchema, { ...params.inputSchema._zod.def, options })
-      : params.inputSchema;
-  }
-
-  // Browser automation combines the strict request with its action-kind refinement. Project
-  // both sides so host defaults are accepted without dropping either validation contract.
-  if (params.inputSchema instanceof z.core.$ZodIntersection) {
-    const left = projectSessionBoundActionToolInputSchema({ ...params, inputSchema: params.inputSchema._zod.def.left });
-    const right = projectSessionBoundActionToolInputSchema({ ...params, inputSchema: params.inputSchema._zod.def.right });
-    return left instanceof z.core.$ZodType && right instanceof z.core.$ZodType
-      ? z.core.clone(params.inputSchema, { ...params.inputSchema._zod.def, left, right }) : params.inputSchema;
-  }
-
-  // Keep preprocessing and its canonical parser together while projecting
-  // host-supplied operands, just as for intersections and union arms above.
-  if (params.inputSchema instanceof z.core.$ZodPipe) {
-    const input = projectSessionBoundActionToolInputSchema({ ...params, inputSchema: params.inputSchema._zod.def.in });
-    const output = projectSessionBoundActionToolInputSchema({ ...params, inputSchema: params.inputSchema._zod.def.out });
-    return input instanceof z.core.$ZodType && output instanceof z.core.$ZodType
-      ? z.core.clone(params.inputSchema, { ...params.inputSchema._zod.def, in: input, out: output }) : params.inputSchema;
-  }
-
-  if (params.inputSchema instanceof z.core.$ZodObject) {
-    const shape = params.inputSchema._zod.def.shape;
-    const optionalShape = Object.fromEntries(
-      [...optionalFields]
-        .filter((field) => Object.prototype.hasOwnProperty.call(shape, field))
-        .map((field) => [field, z.optional(shape[field]!)]),
-    );
-    return Object.keys(optionalShape).length === 0
-      ? params.inputSchema
-      // Preserve the original Classic/Mini constructor, checks and strictness.
-      : z.core.clone(params.inputSchema, { ...params.inputSchema._zod.def, shape: { ...shape, ...optionalShape } });
-  }
-
-  if (!params.inputSchema || typeof params.inputSchema !== 'object' || Array.isArray(params.inputSchema)) {
-    return params.inputSchema;
-  }
-  const schema = params.inputSchema as Readonly<Record<string, unknown>>;
-  if (schema.type !== 'object' || !Array.isArray(schema.required)) return params.inputSchema;
-  const required = schema.required.filter((field) => (
-    typeof field !== 'string' || !optionalFields.has(field)
-  ));
-  return required.length === schema.required.length ? params.inputSchema : { ...schema, required };
+  const fieldNames = params.optionalFieldNames
+    ?? Object.keys(bindContextualActionToolInput({ ...params, input: {} }) as Record<string, unknown>);
+  if (fieldNames.length === 0) return params.inputSchema;
+  return projectSchemaWithOptionalFields(params.inputSchema, new Set(fieldNames));
 }
