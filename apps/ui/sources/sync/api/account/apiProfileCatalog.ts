@@ -6,7 +6,7 @@ import {
     type ProfileRecordV1, type ProfileRowMutationV1, type ProfileRowsListResponseV1,
 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { loadProfileCatalogV1, type ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { usesAccountScopedV2Writes, type AccountScopedCryptoMaterial, type AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { classifyAccountStorageReadFailure, resolveAccountStorageContext, resolveAccountStorageContextForDisclosure } from '@/sync/encryption/accountStorageContext';
@@ -52,20 +52,21 @@ export class ProfileRowOperationError extends Error {
 export type ProfileAccountContext = Awaited<ReturnType<typeof import('@/sync/ops/actions/actionAccountContext').captureLazyActionAccountContext>>;
 
 export async function admitProfileAccount<T>(context: ProfileAccountContext,
-    operation: (context: ProfileAccountContext, mode: 'plain' | 'e2ee', material: AccountScopedCryptoMaterial | null) => Promise<T>,
+    operation: (context: ProfileAccountContext, mode: 'plain' | 'e2ee', material: AccountScopedCryptoMaterial | null, writePolicy: AccountScopedWritePolicy) => Promise<T>,
     usage: 'identity' | 'fresh-authority' = 'fresh-authority'): Promise<T> {
     const { encryption } = await context.resolveAccountEncryption();
     // This admission also serves transfer/skill-migration writers. Those paths
     // must not replace their sealing authority with an observed socket identity.
     const storage = await resolveAccountStorageContext(context.credentials, { encryption, request: context.request, usage });
     context.assertCurrent();
-    const material = storage.mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(context.credentials);
-    return operation(context, storage.mode, material);
+    const material = storage.mode === 'plain' ? null
+        : resolveAccountScopedCryptoMaterialFromCredentials(context.credentials, usesAccountScopedV2Writes(storage));
+    return operation(context, storage.mode, material, storage);
 }
 
 /** The incumbent Action context captures Home, Account, credential and key lifetime once. */
 export async function withProfileAccount<T>(scope: ServerAccountScope, signal: AbortSignal | undefined,
-    operation: (context: ProfileAccountContext, mode: 'plain' | 'e2ee', material: AccountScopedCryptoMaterial | null) => Promise<T>,
+    operation: (context: ProfileAccountContext, mode: 'plain' | 'e2ee', material: AccountScopedCryptoMaterial | null, writePolicy: AccountScopedWritePolicy) => Promise<T>,
     usage: 'identity' | 'fresh-authority' = 'fresh-authority'): Promise<T> {
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const context = await captureLazyActionAccountContext(scope.serverId, signal);
@@ -107,9 +108,9 @@ async function readCapturedProfileCatalog(context: ProfileAccountContext, mode: 
             },
             writeRecord: async (record: ProfileRecordV1, expectedRevision: number) => {
                 // A descriptive read becomes a migration write only here.
-                return await admitProfileAccount(context, async (captured, currentMode, currentMaterial) => {
+                return await admitProfileAccount(context, async (captured, currentMode, currentMaterial, writePolicy) => {
                     if (currentMode !== mode) return { status: 'unavailable' as const };
-                    const written = await writeCapturedProfileRecord(captured, currentMode, currentMaterial,
+                    const written = await writeCapturedProfileRecord(captured, currentMode, currentMaterial, writePolicy,
                         { record, expectedRevision, operation: 'update' }, signal);
                     return written.status === 'updated' ? { status: 'updated' as const, revision: written.revision }
                         : { status: written.status === 'conflict' ? 'conflict' as const : 'unavailable' as const };
@@ -439,7 +440,7 @@ function readProfileMutationReferences(record: ProfileRecordV1, artifactsById: R
 }
 type ProfileMutationReferences = ReturnType<typeof readProfileMutationReferences>;
 async function writeCapturedProfileRecord(context: ProfileAccountContext, mode: 'plain' | 'e2ee', material: AccountScopedCryptoMaterial | null,
-    input: ProfileWriteInput, signal?: AbortSignal): Promise<ProfileRowMutationResponseV1> {
+    writePolicy: AccountScopedWritePolicy, input: ProfileWriteInput, signal?: AbortSignal): Promise<ProfileRowMutationResponseV1> {
     let record = input.record;
     let settingsCleanup: ProfileRowMutationV1['settingsCleanup'];
     if (input.operation === 'clone-legacy') {
@@ -470,7 +471,7 @@ async function writeCapturedProfileRecord(context: ProfileAccountContext, mode: 
         const prepared = prepareBuiltinProfileAttachmentV1(record, baseline.raw ?? {});
         record = prepared.record;
         if (mode === 'e2ee' && !material) throw new ProfileRowOperationError('encryption-material-unavailable');
-        settingsCleanup = sealAccountSettingsCleanup(mode, material, baseline.version, prepared.nextSettings);
+        settingsCleanup = sealAccountSettingsCleanup(mode, material, writePolicy, baseline.version, prepared.nextSettings);
     }
     const artifactsById = record.definition.kind === 'artifact'
         ? await loadAiLaunchProfileArtifacts([record], { read: (id, options) => context.workflowArtifacts.read(id, options) }, signal)
@@ -565,11 +566,11 @@ export function prepareProfileRecordMutationsInContext(context: ProfileAccountCo
     });
 }
 export function writeProfileRecordInContext(context: ProfileAccountContext, input: ProfileWriteInput, signal?: AbortSignal): Promise<ProfileRowMutationResponseV1> {
-    return admitProfileAccount(context, (captured, mode, material) => writeCapturedProfileRecord(captured, mode, material, input, signal));
+    return admitProfileAccount(context, (captured, mode, material, writePolicy) => writeCapturedProfileRecord(captured, mode, material, writePolicy, input, signal));
 }
 
 export async function writeProfileRecord(scope: ServerAccountScope, input: ProfileWriteInput, signal?: AbortSignal): Promise<ProfileRowMutationResponseV1> {
-    return withProfileAccount(scope, signal, (context, mode, material) => writeCapturedProfileRecord(context, mode, material, input, signal));
+    return withProfileAccount(scope, signal, (context, mode, material, writePolicy) => writeCapturedProfileRecord(context, mode, material, writePolicy, input, signal));
 }
 
 type ProfileDeleteInput = Readonly<{
@@ -577,7 +578,7 @@ type ProfileDeleteInput = Readonly<{
     settingsCleanup?: ProfileRowMutationV1['settingsCleanup'];
 }>;
 async function deleteCapturedProfileRecord(context: ProfileAccountContext, mode: 'plain' | 'e2ee', material: AccountScopedCryptoMaterial | null,
-    input: ProfileDeleteInput, signal?: AbortSignal): Promise<ProfileRowMutationResponseV1> {
+    writePolicy: AccountScopedWritePolicy, input: ProfileDeleteInput, signal?: AbortSignal): Promise<ProfileRowMutationResponseV1> {
         let settingsCleanup = input.settingsCleanup;
         if (!settingsCleanup) {
             const { encryption } = await context.resolveAccountEncryption();
@@ -586,7 +587,7 @@ async function deleteCapturedProfileRecord(context: ProfileAccountContext, mode:
             context.assertCurrent();
             const raw = removeProfilePreferenceReferencesV1(baseline.raw ?? {}, input.id, input.previousDefinition);
             if (JSON.stringify(raw) !== JSON.stringify(baseline.raw ?? {})) {
-                settingsCleanup = sealAccountSettingsCleanup(mode, material, baseline.version, raw);
+                settingsCleanup = sealAccountSettingsCleanup(mode, material, writePolicy, baseline.version, raw);
             }
         }
         return mutateWithContext(context, {
@@ -595,8 +596,8 @@ async function deleteCapturedProfileRecord(context: ProfileAccountContext, mode:
         }, signal, null);
 }
 export function deleteProfileRecordInContext(context: ProfileAccountContext, input: ProfileDeleteInput, signal?: AbortSignal): Promise<ProfileRowMutationResponseV1> {
-    return admitProfileAccount(context, (captured, mode, material) => deleteCapturedProfileRecord(captured, mode, material, input, signal));
+    return admitProfileAccount(context, (captured, mode, material, writePolicy) => deleteCapturedProfileRecord(captured, mode, material, writePolicy, input, signal));
 }
 export function deleteProfileRecord(scope: ServerAccountScope, input: ProfileDeleteInput, signal?: AbortSignal): Promise<ProfileRowMutationResponseV1> {
-    return withProfileAccount(scope, signal, (context, mode, material) => deleteCapturedProfileRecord(context, mode, material, input, signal));
+    return withProfileAccount(scope, signal, (context, mode, material, writePolicy) => deleteCapturedProfileRecord(context, mode, material, writePolicy, input, signal));
 }

@@ -2,7 +2,7 @@ import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema, AcpCatalo
     AcpCatalogRowMutationResponseV1Schema, AcpCatalogRecordV1Schema, openAcpCatalogContentV1, sealAcpCatalogContentV1,
     readFreshAcpCatalogSourceV1, listAcpCatalogSavedSecretRefsV1, rewriteAcpCatalogSavedSecretRefsV1,
     type AcpCatalogRecordV1, type AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { usesAccountScopedV2Writes, type AccountScopedCryptoMaterial, type AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { prepareAcpCatalogTransferV2, readAcpCatalogTransferSourceV2 } from '@happier-dev/protocol/acp/catalog/transferAcpCatalogV2';
 import type { AcpCatalogCleanupV1 } from '@happier-dev/protocol/acp/catalog/catalogMutationsV1';
 import { BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
@@ -35,11 +35,13 @@ export class AcpCatalogOperationError extends Error {
     constructor(readonly code: string, readonly cause?: unknown) { super(code); this.name = 'AcpCatalogOperationError'; }
 }
 async function admit<T>(context: AcpCatalogAccountContext, usage: 'identity' | 'fresh-authority',
-    operation: (mode: 'plain' | 'e2ee', material: AccountScopedCryptoMaterial | null) => Promise<T>): Promise<T> {
+    operation: (mode: 'plain' | 'e2ee', material: AccountScopedCryptoMaterial | null, writePolicy: AccountScopedWritePolicy) => Promise<T>): Promise<T> {
     const { encryption } = await context.resolveAccountEncryption();
     const storage = await resolveAccountStorageContext(context.credentials, { encryption, request: context.request, usage });
     context.assertCurrent();
-    return operation(storage.mode, storage.mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(context.credentials));
+    const material = storage.mode === 'plain' ? null
+        : resolveAccountScopedCryptoMaterialFromCredentials(context.credentials, usesAccountScopedV2Writes(storage));
+    return operation(storage.mode, material, storage);
 }
 async function withAccount<T>(scope: ServerAccountScope, signal: AbortSignal | undefined,
     operation: (context: AcpCatalogAccountContext) => Promise<T>): Promise<T> {
@@ -172,7 +174,7 @@ async function prepareAcpCatalogSourceForMutationInContext(context: AcpCatalogAc
 /** Pure preparation borrows the admitted Account and never activates or transfers a source. */
 export function prepareAcpCatalogMutationInContext(context: AcpCatalogAccountContext, input: AcpCatalogRecordWriteInput,
     signal?: AbortSignal): Promise<ReturnType<typeof AcpCatalogRowMutationV1Schema.parse>> {
-    return admit(context, 'fresh-authority', async (mode, material) => {
+    return admit(context, 'fresh-authority', async (mode, material, writePolicy) => {
         const { catalog, source } = await readAcpCatalogInContext(context, signal);
         context.assertCurrent();
         if (catalog.status !== 'ready') throw new AcpCatalogOperationError(catalog.status === 'loading' ? 'loading' : catalog.reason);
@@ -189,7 +191,7 @@ export function prepareAcpCatalogMutationInContext(context: AcpCatalogAccountCon
         if (catalog.revision === 'absent' && source && Object.hasOwn(source.raw, 'acpCatalogSettingsV1')) {
             const nextSettings = { ...source.raw };
             delete nextSettings.acpCatalogSettingsV1;
-            settingsCleanup = sealAccountSettingsCleanup(mode, material, source.version, nextSettings);
+            settingsCleanup = sealAccountSettingsCleanup(mode, material, writePolicy, source.version, nextSettings);
         }
         const mutation = AcpCatalogRowMutationV1Schema.parse({ expectedRevision: input.expectedRevision, ...proofs,
             content: sealAcpCatalogContentV1({ mode, material, record: input.record, randomBytes: getRandomBytes }),
