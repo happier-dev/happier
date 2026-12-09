@@ -780,6 +780,7 @@ jobs:
     permissions:
       contents: read
     outputs:
+      any_suite_selected: ${{ steps.profile.outputs.any_suite_selected }}
       run_installers_smoke: ${{ steps.profile.outputs.run_installers_smoke }}
       run_artifact_verify: ${{ steps.profile.outputs.run_artifact_verify }}
       run_binary_smoke: ${{ steps.profile.outputs.run_binary_smoke }}
@@ -840,7 +841,7 @@ jobs:
       actions: read
       pull-requests: read
     name: Verify (tests.yml)
-    if: ${{ !cancelled() && needs.resolve_validation_profile.result == 'success' }}
+    if: ${{ !cancelled() && needs.resolve_validation_profile.result == 'success' && needs.resolve_validation_profile.outputs.any_suite_selected == 'true' }}
     needs: [verify_candidate_identity, resolve_validation_profile]
     uses: ./.github/workflows/tests.yml
     with:
@@ -881,7 +882,7 @@ jobs:
   product_results:
     name: Project independent product results from verified artifacts and shared suites
     needs: [verify_candidate_identity, resolve_validation_profile, verify]
-    if: ${{ !cancelled() && (needs.resolve_validation_profile.result == 'success' || needs.verify_candidate_identity.outputs.needs_verification == 'false') }}
+    if: ${{ !cancelled() && ((needs.resolve_validation_profile.result == 'success' && (needs.verify.result == 'success' || needs.verify.result == 'failure' || (needs.verify.result == 'skipped' && needs.resolve_validation_profile.outputs.any_suite_selected == 'false'))) || needs.verify_candidate_identity.outputs.needs_verification == 'false') }}
     timeout-minutes: 15
     runs-on: ubuntu-24.04
     outputs:

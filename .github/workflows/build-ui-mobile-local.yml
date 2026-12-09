@@ -473,9 +473,9 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             ~/.ccache
-          key: android-native-v1-${{ runner.os }}-${{ hashFiles('apps/ui/eas.json', 'pnpm-lock.yaml', 'patches/**') }}-${{ steps.candidate.outputs.candidate_sha }}
+          key: android-native-v1-${{ runner.os }}-${{ hashFiles('apps/ui/eas.json', 'pnpm-lock.yaml', 'patches/**') }}
           restore-keys: |
-            android-native-v1-${{ runner.os }}-${{ hashFiles('apps/ui/eas.json', 'pnpm-lock.yaml', 'patches/**') }}-
+            android-native-v1-${{ runner.os }}-
       - name: Resolve patched React Native Android artifact key
         id: rn_android_artifact
         working-directory: apps/ui
@@ -589,6 +589,8 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
+      - name: Install APK signing dependencies
+        uses: ./.github/actions/install-signing-dependencies
       - name: Download built APK candidate
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:

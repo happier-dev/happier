@@ -228,7 +228,10 @@ export async function main(argv = process.argv.slice(2)) {
     includeSuiteIds: csv(values['include-suites']),
     waiveSuiteIds: csv(values['waive-suites']),
   });
+  // Candidate identity verification already owns artifact verification.
+  const anySuiteSelected = OUTPUT_KEYS.some((key) => key !== 'run_artifact_verify' && result[key] === 'true');
   const lines = [
+    `any_suite_selected=${anySuiteSelected}`,
     ...OUTPUT_KEYS.map((key) => `${key}=${result[key]}`),
     `waived_suite_ids=${result.waivedSuiteIds.join(',')}`,
   ].join('\n');

@@ -294,3 +294,16 @@ test('APK publication keeps fingerprint metadata from its separate native build'
   assert.match(publish.run, /--build-json "dist\/ui-mobile\/native-build_android.json"/);
   assert.equal(publish.env.RELEASE_MESSAGE, '${{ inputs.release_message }}');
 });
+
+test('APK publication installs signing dependencies and native cache survives candidate changes', () => {
+  const workflow = YAML.parse(fs.readFileSync(path.join(repoRoot, '.github/workflows/build-ui-mobile-local.yml'), 'utf8'));
+  const publish = workflow.jobs.publish_android_apk.steps;
+  assert.ok(publish.some(step => step.uses === './.github/actions/install-signing-dependencies'));
+  const download = publish.find(step => step.uses?.startsWith('actions/download-artifact@'));
+  assert.ok(download.with.name);
+  assert.equal(download.with.path, 'dist/ui-mobile');
+  const cache = workflow.jobs.build_android.steps.find(step => step.name === 'Cache Android native build inputs');
+  assert.ok(cache.with.key.includes('pnpm-lock.yaml'));
+  assert.ok(cache.with.key.includes('patches/**'));
+  assert.ok(!cache.with.key.includes('candidate_sha'));
+});
