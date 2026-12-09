@@ -97,18 +97,37 @@ async function recordVerifiedPolarOrderEntriesBatchInTx(
 /** A signed refund event carries the distinct movement identity and financial date. */
 export async function recordVerifiedPolarRefund(order: PolarOrder, refund: PolarRefund,
     eventType: 'refund.created' | 'refund.updated', env: NodeJS.ProcessEnv): Promise<string | undefined> {
-    if (!isServerFeatureEnabledForRequest('plans', env) || refund.status !== 'succeeded' || refund.order_id !== order.id) return;
+    const reversed = eventType === 'refund.updated' && (refund.status === 'failed' || refund.status === 'canceled');
+    if (!isServerFeatureEnabledForRequest('plans', env) || refund.order_id !== order.id
+        || (refund.status !== 'succeeded' && !reversed)) return;
     const currency = verifiedCurrency(refund.currency);
-    const occurredAt = verifiedDate(eventType === 'refund.updated'
-        ? refund.modified_at ?? refund.created_at : refund.created_at);
+    const occurredAt = reversed
+        ? refund.modified_at && verifiedDate(refund.modified_at)
+        : verifiedDate(eventType === 'refund.updated' ? refund.modified_at ?? refund.created_at : refund.created_at);
     if (!currency || !occurredAt || !Number.isSafeInteger(refund.amount) || refund.amount <= 0) return;
     const candidateId = order.metadata?.reference_id;
     const accountId = typeof candidateId === 'string' && isAccountIdForStorageKey(candidateId)
         && order.customer?.external_id === candidateId ? candidateId : null;
     return inTx(async tx => {
+        const id = `polar:refund:${refund.id}`;
+        if (reversed) {
+            const debit = await tx.billingRevenueEntry.findUnique({
+                where: { id, relatedEntryId: `polar:order:${order.id}`, currency, grossCents: { lt: 0 } },
+                select: { accountId: true, grossCents: true, feeCents: true, feeEstimated: true,
+                    netCents: true, featureKey: true },
+            });
+            if (!debit) return;
+            const reversalId = `polar:refund-reversed:${refund.id}`;
+            await tx.billingRevenueEntry.upsert({ where: { id: reversalId }, create: {
+                id: reversalId, accountId: debit.accountId, provider: 'polar', kind: 'refund_reversed', externalId: refund.id,
+                relatedEntryId: id, grossCents: -debit.grossCents, feeCents: -debit.feeCents,
+                feeEstimated: debit.feeEstimated, netCents: -debit.netCents,
+                currency, featureKey: debit.featureKey, occurredAt,
+            }, update: {} });
+            return;
+        }
         const presentAccountId = accountId && await tx.account.findUnique({ where: { id: accountId }, select: { id: true } }) ? accountId : null;
         if (!await recordVerifiedPolarOrderInTx(tx, order, env, presentAccountId)) return;
-        const id = `polar:refund:${refund.id}`;
         const grossCents = -refund.amount;
         await tx.billingRevenueEntry.upsert({ where: { id }, create: {
             id, accountId: presentAccountId, provider: 'polar', kind: 'refund', externalId: refund.id,

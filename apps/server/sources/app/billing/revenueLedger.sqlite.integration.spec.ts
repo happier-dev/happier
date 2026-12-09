@@ -83,10 +83,23 @@ describe('verified revenue movements on SQLite', () => {
                 _sum: { grossCents: true } });
             expect([januaryRefunds._sum.grossCents, februaryRefunds._sum.grossCents]).toEqual([-300, -300]);
             await db.account.delete({ where: { id: account.id } });
-            expect(await db.billingRevenueEntry.findMany({ orderBy: { occurredAt: 'asc' }, select: { accountId: true, grossCents: true } }))
-                .toEqual([{ accountId: null, grossCents: 1200 }, { accountId: null, grossCents: -300 },
-                    { accountId: null, grossCents: -200 }, { accountId: null, grossCents: -100 },
-                    { accountId: null, grossCents: 1400 }]);
+            const reversedAt = '2026-03-03T12:00:00.000Z';
+            const reversal = { ...transitioningRefund, status: 'failed', modified_at: reversedAt };
+            for (const event of [reversal, reversal, {
+                ...reversal, id: 'refund-feb', amount: 200, status: 'canceled', created_at: '2026-02-02T12:00:00.000Z',
+            }, { ...reversal, id: 'never-succeeded' }]) {
+                expect((await deliver('refund.updated', event)).statusCode).toBe(200);
+            }
+            const retained = await db.billingRevenueEntry.findMany({ where: { provider: 'polar' },
+                orderBy: [{ occurredAt: 'asc' }, { grossCents: 'asc' }],
+                select: { accountId: true, grossCents: true, netCents: true, occurredAt: true, relatedEntryId: true } });
+            expect(retained.map(entry => entry.accountId)).toEqual(Array(7).fill(null));
+            expect(retained.map(entry => entry.grossCents)).toEqual([1200, -300, -200, -100, 1400, 100, 200]);
+            expect(retained.filter(entry => entry.occurredAt.toISOString() === reversedAt)
+                .map(entry => [entry.netCents, entry.relatedEntryId])).toEqual([
+                [100, 'polar:refund:refund-transition'],
+                [200, 'polar:refund:refund-feb'],
+            ]);
         } finally { await app.close(); }
     });
 
