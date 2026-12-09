@@ -52,7 +52,7 @@ import {
     readMachineAvailabilityState,
 } from "@/app/machines/machineStateGuards";
 import { readVerifiedMachineSocketInstallationIdFromSocketData } from "./machineSocketInstallationProof";
-import { TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1, TeamCredentialExternalProviderOperationRetireV1Schema } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
+import { TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1, TeamCredentialExternalProviderOperationRetireV1Schema, type TeamCredentialExternalProviderOperationRetireResponseV1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import { retireExternalBrokerOperationInTx } from "@/app/teams/credentials/externalBrokerOperation";
 import { verifyExternalActionMachineRpcExecution, verifyExternalActionMachinePublicationRequester, hasCurrentAgentSessionMessageReceiver } from "@/app/auth/externalActionExecutionAuthorization";
 import { HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1, type ExternalActionAuthorizationRefusalPhase } from "@happier-dev/protocol/actions/externalActionAuthorizationRefusalPhase";
@@ -190,6 +190,7 @@ export function machineUpdateHandler(
     if (clientType === "user-scoped" || clientType === "machine-scoped" || clientType === undefined) {
         registerMachineMetadataHandler(userId, socket);
     }
+    socket.on(TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1, retireBrokerOperation);
     if (!readAuthenticatedMachineId(socket)) return;
 
     socket.on(SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, async (
@@ -280,19 +281,19 @@ export function machineUpdateHandler(
             respond({ v: 1, ok: false, error: 'outcome_unknown' });
         }
     });
-    socket.on(TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1, async (
+    async function retireBrokerOperation(
         request: unknown,
-        callback?: (response: unknown) => void,
-    ) => {
-        const parsed = TeamCredentialExternalProviderOperationRetireV1Schema.safeParse(request);
-        if (!parsed.success) { callback?.({ ok: false, reasonCode: "invalid_request" }); return; }
+        callback?: (response: TeamCredentialExternalProviderOperationRetireResponseV1) => void,
+    ) {
         const machineId = readAuthenticatedMachineId(socket);
         const installationId = readVerifiedMachineSocketInstallationIdFromSocketData(socket.data);
+        if (!machineId || !installationId || !socket.connected) {
+            callback?.({ ok: false, reasonCode: "resource_forbidden" });
+            return;
+        }
+        const parsed = TeamCredentialExternalProviderOperationRetireV1Schema.safeParse(request);
+        if (!parsed.success) { callback?.({ ok: false, reasonCode: "invalid_request" }); return; }
         try {
-            if (!machineId || !installationId || !socket.connected) {
-                callback?.({ ok: false, reasonCode: "resource_forbidden" });
-                return;
-            }
             const result = await inTx(async tx => {
                 const machine = await tx.machine.findFirst({
                     where: { id: machineId, accountId: userId, installationId }, select: { id: true },
@@ -308,7 +309,7 @@ export function machineUpdateHandler(
             // No acknowledgement on an indeterminate storage failure: custody
             // keeps its retirement pending and can retry through its owner.
         }
-    });
+    }
     socket.on(SESSION_SERVER_START_INGRESS_EVENT_V1, async (
         request: unknown,
         callback?: (response: unknown) => void,
