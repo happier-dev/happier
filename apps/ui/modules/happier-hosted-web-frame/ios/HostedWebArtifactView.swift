@@ -15,6 +15,7 @@ private final class HostedWebArtifactSchemeHandler: NSObject, WKURLSchemeHandler
   private let inlineDocument: Bool
   private let lock = NSLock()
   private var stoppedTasks = Set<ObjectIdentifier>()
+  private var revoked = false
 
   init(token: String, origin: HostedWebArtifactOrigin, inlineDocument: Bool = false) {
     self.token = token
@@ -22,55 +23,105 @@ private final class HostedWebArtifactSchemeHandler: NSObject, WKURLSchemeHandler
     self.inlineDocument = inlineDocument
   }
 
+  func revoke() {
+    lock.lock()
+    revoked = true
+    lock.unlock()
+  }
+
+  private func finishOutcome(
+    _ outcome: HostedWebArtifactAsyncReadOutcome,
+    url: URL?,
+    to urlSchemeTask: WKURLSchemeTask,
+    identifier: ObjectIdentifier
+  ) {
+    // Keep a stop tombstone through every response callback (synchronous or
+    // async main-thread completion), then discard it on every terminal path so
+    // a later WebKit task cannot inherit a recycled object identity.
+    defer { clearStoppedTask(identifier) }
+    guard !isStopped(identifier) else {
+      return
+    }
+    let sink = WKURLSchemeTaskSink(
+      task: urlSchemeTask,
+      url: url,
+      isStoppedCheck: { [weak self] in
+        self?.isStopped(identifier) ?? true
+      }
+    )
+    HostedWebArtifactRegistry.deliverOutcome(outcome, to: sink)
+  }
+
   func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
     let identifier = ObjectIdentifier(urlSchemeTask as AnyObject)
-    // Keep a stop tombstone through every synchronous response callback, then
-    // discard it on every terminal path so a later WebKit task cannot inherit
-    // a recycled object identity.
-    defer { clearStoppedTask(identifier) }
-    guard !isStopped(identifier), let url = urlSchemeTask.request.url, origin.matches(url) else {
-      sendRejected(status: 404, to: urlSchemeTask, identifier: identifier)
+    if isStopped(identifier) {
+      clearStoppedTask(identifier)
+      return
+    }
+    if isRevoked() {
+      finishOutcome(.revoked, url: urlSchemeTask.request.url, to: urlSchemeTask, identifier: identifier)
+      return
+    }
+    guard let url = urlSchemeTask.request.url, origin.matches(url) else {
+      finishOutcome(
+        .response(.rejected(404), isCurrent: { [weak self] in self?.isRevoked() == false }),
+        url: urlSchemeTask.request.url,
+        to: urlSchemeTask,
+        identifier: identifier
+      )
       return
     }
     guard (urlSchemeTask.request.httpMethod ?? "GET").uppercased() == "GET" else {
-      sendRejected(status: 405, to: urlSchemeTask, identifier: identifier)
+      finishOutcome(
+        .response(.rejected(405), isCurrent: { [weak self] in self?.isRevoked() == false }),
+        url: url,
+        to: urlSchemeTask,
+        identifier: identifier
+      )
       return
     }
 
     let encodedPath = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath
     let requestPath = encodedPath?.isEmpty == false ? encodedPath! : "/"
-    let response = inlineDocument
-      ? HostedInlineDocumentRegistry.shared.readResponse(token: token, requestPath: requestPath)
-      : HostedWebArtifactRegistryOwner.shared.readResponse(token: token, requestPath: requestPath)
-    guard response.status == 200,
-          let contentType = response.contentType,
-          let bytes = response.bytes else {
-      sendRejected(status: response.status, to: urlSchemeTask, identifier: identifier)
+    if inlineDocument {
+      let response = HostedInlineDocumentRegistry.shared.readResponse(token: token, requestPath: requestPath)
+      finishOutcome(
+        .response(response, isCurrent: { [weak self] in
+          guard let self, !self.isRevoked() else { return false }
+          return HostedInlineDocumentRegistry.shared.origin(for: self.token) != nil
+        }),
+        url: url,
+        to: urlSchemeTask,
+        identifier: identifier
+      )
       return
     }
-    guard !isStopped(identifier), let httpResponse = HTTPURLResponse(
-      url: url,
-      statusCode: 200,
-      httpVersion: "HTTP/1.1",
-      headerFields: response.headers.merging(["Content-Type": contentType]) { current, _ in current },
-    ) else {
-      return
-    }
-    urlSchemeTask.didReceive(httpResponse)
-    guard !isStopped(identifier) else {
-      return
-    }
-    urlSchemeTask.didReceive(bytes)
-    guard !isStopped(identifier) else {
-      return
-    }
-    urlSchemeTask.didFinish()
+
+    HostedWebArtifactRegistryOwner.shared.loadResponseAsync(
+      token: token,
+      requestPath: requestPath,
+      isTaskCancelled: { [weak self] in
+        self?.isStopped(identifier) ?? true
+      },
+      isHandlerRevoked: { [weak self] in
+        self?.isRevoked() ?? true
+      },
+      deliver: { [weak self] outcome in
+        self?.finishOutcome(outcome, url: url, to: urlSchemeTask, identifier: identifier)
+      }
+    )
   }
 
   func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
     lock.lock()
     stoppedTasks.insert(ObjectIdentifier(urlSchemeTask as AnyObject))
     lock.unlock()
+  }
+
+  private func isRevoked() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return revoked
   }
 
   private func isStopped(_ identifier: ObjectIdentifier) -> Bool {
@@ -85,40 +136,40 @@ private final class HostedWebArtifactSchemeHandler: NSObject, WKURLSchemeHandler
     lock.unlock()
   }
 
-  private func sendRejected(status: Int, to task: WKURLSchemeTask, identifier: ObjectIdentifier) {
-    guard !isStopped(identifier), let url = task.request.url else {
-      return
+  private struct WKURLSchemeTaskSink: HostedWebArtifactResponseDelivering {
+    let task: WKURLSchemeTask
+    let url: URL?
+    let isStoppedCheck: () -> Bool
+
+    func isStopped() -> Bool {
+      isStoppedCheck()
     }
-    let reason: String
-    switch status {
-    case 400:
-      reason = "Bad Request"
-    case 404:
-      reason = "Not Found"
-    case 405:
-      reason = "Method Not Allowed"
-    case 415:
-      reason = "Unsupported Media Type"
-    default:
-      reason = "Unavailable"
+
+    func didReceiveResponse(status: Int, contentType: String, headers: [String: String]) -> Bool {
+      guard let url,
+            let httpResponse = HTTPURLResponse(
+              url: url,
+              statusCode: status,
+              httpVersion: "HTTP/1.1",
+              headerFields: headers.merging(["Content-Type": contentType]) { current, _ in current }
+            ) else {
+        return false
+      }
+      task.didReceive(httpResponse)
+      return true
     }
-    guard let response = HTTPURLResponse(
-      url: url,
-      statusCode: status,
-      httpVersion: "HTTP/1.1",
-      headerFields: [
-        "Cache-Control": "no-store",
-        "Content-Type": "text/plain; charset=utf-8",
-        "X-Content-Type-Options": "nosniff",
-      ],
-    ) else {
-      return
+
+    func didReceiveData(_ data: Data) {
+      task.didReceive(data)
     }
-    task.didReceive(response)
-    guard !isStopped(identifier) else {
-      return
+
+    func didFinish() {
+      task.didFinish()
     }
-    task.didFinish()
+
+    func didFailWithError(_ error: Error) {
+      task.didFailWithError(error)
+    }
   }
 }
 
@@ -337,6 +388,7 @@ final class HostedWebArtifactView: ExpoView, WKNavigationDelegate, WKScriptMessa
     historyObservation = nil
     activeOrigin = nil
     activeInlineDocument = false
+    activeSchemeHandler?.revoke()
     activeSchemeHandler = nil
     loadedKey = nil
     guard let webView else {

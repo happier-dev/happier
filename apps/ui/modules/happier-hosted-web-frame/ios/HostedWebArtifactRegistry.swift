@@ -10,13 +10,20 @@ import Foundation
  or request-path/MIME policy input.
 
  `unregister` is synchronous: after it returns true, a later scheme request
- cannot resolve the token. A request already copying response bytes is
- linearized before that acknowledgement, so the Artifact cache owner may delete
- physical files only after native denies the token.
+ cannot resolve the token, and any in-flight off-main-thread persistent disk
+ read for that registration generation is re-checked on the delivery queue and
+ denied without delivering bytes.
  */
 final class HostedWebArtifactRegistry {
+  static let defaultIOQueue = DispatchQueue(
+    label: "dev.happier.hostedWebArtifact.io",
+    qos: .userInitiated,
+    attributes: .concurrent
+  )
+
   private let cacheDirectory: URL
   private let lock = NSLock()
+  private var nextGeneration: UInt64 = 1
   private var registrations = [String: Registration]()
 
   init(cacheDirectory: URL) {
@@ -31,7 +38,12 @@ final class HostedWebArtifactRegistry {
       guard registrations[registration.token] == nil else {
         return false
       }
-      registrations[registration.token] = registration
+      let generation = nextGeneration
+      nextGeneration &+= 1
+      if nextGeneration == 0 {
+        nextGeneration = 1
+      }
+      registrations[registration.token] = registration.withGeneration(generation)
       return true
     }
   }
@@ -62,25 +74,211 @@ final class HostedWebArtifactRegistry {
   }
 
   /**
+   Synchronously validates the token and resolves the PolicyTable under the
+   registry lock without performing disk I/O. In-memory responses (`.currentLoad`
+   and rejections) return `.immediate`; persistent cache files return
+   `.persistent` carrying the registration's monotonic generation so disk I/O
+   can run off the main thread and linearize against synchronous revocation.
+   */
+  func prepareRead(token: String, requestPath: String) -> HostedWebArtifactPreparedRead {
+    withLock {
+      prepareReadLocked(token: token, requestPath: requestPath)
+    }
+  }
+
+  func isCurrent(token: String, generation: UInt64) -> Bool {
+    withLock {
+      registrations[token]?.generation == generation
+    }
+  }
+
+  /**
    Resolves and copies a request while holding the registry lock. The returned
    bytes are safe to hand to WebKit after the lock is released; no native file
    descriptor or cache path escapes this owner across revocation.
    */
   func readResponse(token: String, requestPath: String) -> HostedWebArtifactLoadedResponse {
     withLock {
-      resolveLocked(token: token, requestPath: requestPath)
+      switch prepareReadLocked(token: token, requestPath: requestPath) {
+      case .immediate(let response, _):
+        return response
+      case .persistent(let pending):
+        guard let bytes = Self.loadPersistentBytes(pending) else {
+          return .rejected(404)
+        }
+        return .content(
+          contentType: pending.contentType,
+          headers: pending.headers,
+          bytes: bytes
+        )
+      }
     }
   }
 
-  private func resolveLocked(token: String, requestPath: String) -> HostedWebArtifactLoadedResponse {
+  /**
+   Canonical off-main-thread loader for Artifact scheme requests. Resolves the
+   token and policy synchronously under the registry lock on the caller's queue,
+   runs only persistent cache disk I/O on `ioQueue`, and re-validates both
+   handler revocation and the registration generation on `deliveryQueue` right
+   before delivery so synchronous revocation always wins against an in-flight
+   read.
+   */
+  func loadResponseAsync(
+    token: String,
+    requestPath: String,
+    ioQueue: DispatchQueue = HostedWebArtifactRegistry.defaultIOQueue,
+    deliveryQueue: DispatchQueue = .main,
+    isTaskCancelled: @escaping () -> Bool,
+    isHandlerRevoked: @escaping () -> Bool,
+    readBytes: @escaping (HostedWebArtifactPendingFileRead) -> Data? = HostedWebArtifactRegistry.loadPersistentBytes,
+    deliver: @escaping (HostedWebArtifactAsyncReadOutcome) -> Void
+  ) {
+    if isHandlerRevoked() {
+      deliver(.revoked)
+      return
+    }
+    switch prepareRead(token: token, requestPath: requestPath) {
+    case .immediate(let response, let generation):
+      deliver(.response(response, isCurrent: { [weak self] in
+        guard !isHandlerRevoked() else { return false }
+        guard let generation else { return true }
+        guard let self else { return false }
+        return self.isCurrent(token: token, generation: generation)
+      }))
+    case .persistent(let pending):
+      ioQueue.async { [weak self] in
+        guard let self else {
+          deliveryQueue.async {
+            deliver(.revoked)
+          }
+          return
+        }
+        // Short-circuit before touching disk if already stopped or revoked.
+        if isTaskCancelled()
+            || isHandlerRevoked()
+            || !self.isCurrent(token: pending.token, generation: pending.generation) {
+          deliveryQueue.async {
+            deliver(.revoked)
+          }
+          return
+        }
+        let bytes = readBytes(pending)
+        deliveryQueue.async { [weak self] in
+          guard let self else {
+            deliver(.revoked)
+            return
+          }
+          // Linearization point on deliveryQueue (DispatchQueue.main): re-check
+          // revocation after disk I/O and before delivering a single byte.
+          guard !isHandlerRevoked(),
+                self.isCurrent(token: pending.token, generation: pending.generation) else {
+            deliver(.revoked)
+            return
+          }
+          guard let bytes else {
+            deliver(.response(.rejected(404), isCurrent: { !isHandlerRevoked() }))
+            return
+          }
+          let response = HostedWebArtifactLoadedResponse.content(
+            contentType: pending.contentType,
+            headers: pending.headers,
+            bytes: bytes
+          )
+          deliver(.response(response, isCurrent: { [weak self] in
+            guard let self else { return false }
+            return !isHandlerRevoked() && self.isCurrent(token: pending.token, generation: pending.generation)
+          }))
+        }
+      }
+    }
+  }
+
+  static func loadPersistentBytes(_ pending: HostedWebArtifactPendingFileRead) -> Data? {
+    let candidate = pending.baseDirectory
+      .appendingPathComponent(pending.storedFileName, isDirectory: false)
+      .standardizedFileURL.resolvingSymlinksInPath()
+    guard candidate.deletingLastPathComponent() == pending.baseDirectory else {
+      return nil
+    }
+    var isDirectory: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDirectory),
+          !isDirectory.boolValue,
+          let loaded = try? Data(contentsOf: candidate),
+          loaded.count == pending.byteSize else {
+      return nil
+    }
+    return loaded
+  }
+
+  static func deliverOutcome(
+    _ outcome: HostedWebArtifactAsyncReadOutcome,
+    to sink: HostedWebArtifactResponseDelivering
+  ) {
+    guard !sink.isStopped() else {
+      return
+    }
+    switch outcome {
+    case .revoked:
+      sink.didFailWithError(NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled))
+    case .response(let response, let isCurrent):
+      guard response.status == 200,
+            let contentType = response.contentType,
+            let bytes = response.bytes else {
+        guard sink.didReceiveResponse(
+          status: response.status,
+          contentType: "text/plain; charset=utf-8",
+          headers: [
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+          ]
+        ) else {
+          return
+        }
+        guard !sink.isStopped() else {
+          return
+        }
+        sink.didFinish()
+        return
+      }
+      guard isCurrent() else {
+        sink.didFailWithError(NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled))
+        return
+      }
+      guard sink.didReceiveResponse(
+        status: 200,
+        contentType: contentType,
+        headers: response.headers
+      ) else {
+        return
+      }
+      guard !sink.isStopped() else {
+        return
+      }
+      guard isCurrent() else {
+        sink.didFailWithError(NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled))
+        return
+      }
+      sink.didReceiveData(bytes)
+      guard !sink.isStopped() else {
+        return
+      }
+      guard isCurrent() else {
+        sink.didFailWithError(NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled))
+        return
+      }
+      sink.didFinish()
+    }
+  }
+
+  private func prepareReadLocked(token: String, requestPath: String) -> HostedWebArtifactPreparedRead {
     guard let registration = registrations[token] else {
-      return .rejected(404)
+      return .immediate(.rejected(404), generation: nil)
     }
     guard let normalized = Self.normalizeRequestPath(requestPath) else {
-      return .rejected(400)
+      return .immediate(.rejected(400), generation: nil)
     }
     if normalized.directoryRequest && !normalized.path.isEmpty {
-      return .rejected(404)
+      return .immediate(.rejected(404), generation: nil)
     }
 
     let selection: (outcome: PolicyOutcome, fallback: Bool)
@@ -89,22 +287,42 @@ final class HostedWebArtifactRegistry {
     } else if let fallback = registration.table.pathFallback, !Self.hasFileExtension(normalized.path) {
       selection = (fallback, true)
     } else {
-      return .rejected(404)
+      return .immediate(.rejected(404), generation: nil)
     }
 
     switch selection.outcome {
     case .rejected(let status):
-      return .rejected(status)
+      return .immediate(.rejected(status), generation: nil)
     case .content(let resourceId, let contentType, let headers):
-      guard let resource = registration.resources[resourceId],
-            let bytes = registration.readResourceBytes(resource) else {
-        return .rejected(404)
+      guard let resource = registration.resources[resourceId] else {
+        return .immediate(.rejected(404), generation: nil)
       }
-      return .content(
-        contentType: contentType,
-        headers: headers,
-        bytes: bytes,
-      )
+      switch (registration.storage, resource.source) {
+      case (.persistent(let baseDirectory), .persistent(let storedFileName)):
+        return .persistent(HostedWebArtifactPendingFileRead(
+          token: token,
+          generation: registration.generation,
+          baseDirectory: baseDirectory,
+          storedFileName: storedFileName,
+          byteSize: resource.byteSize,
+          contentType: contentType,
+          headers: headers
+        ))
+      case (.currentLoad, .currentLoad(let currentBytes)):
+        guard currentBytes.count == resource.byteSize else {
+          return .immediate(.rejected(404), generation: nil)
+        }
+        return .immediate(
+          .content(
+            contentType: contentType,
+            headers: headers,
+            bytes: currentBytes
+          ),
+          generation: registration.generation
+        )
+      default:
+        return .immediate(.rejected(404), generation: nil)
+      }
     }
   }
 
@@ -116,36 +334,21 @@ final class HostedWebArtifactRegistry {
 
   private struct Registration {
     let token: String
+    let generation: UInt64
     let origin: HostedWebArtifactOrigin
     let storage: Storage
     let resources: [String: Resource]
     let table: PolicyTable
 
-    func readResourceBytes(_ resource: Resource) -> Data? {
-      let bytes: Data
-      switch (storage, resource.source) {
-      case (.persistent(let baseDirectory), .persistent(let storedFileName)):
-        let candidate = baseDirectory.appendingPathComponent(storedFileName, isDirectory: false)
-          .standardizedFileURL.resolvingSymlinksInPath()
-        guard candidate.deletingLastPathComponent() == baseDirectory else {
-          return nil
-        }
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDirectory),
-              !isDirectory.boolValue,
-              let loaded = try? Data(contentsOf: candidate) else {
-          return nil
-        }
-        bytes = loaded
-      case (.currentLoad, .currentLoad(let currentBytes)):
-        bytes = currentBytes
-      default:
-        return nil
-      }
-      guard bytes.count == resource.byteSize else {
-        return nil
-      }
-      return bytes
+    func withGeneration(_ generation: UInt64) -> Registration {
+      Registration(
+        token: token,
+        generation: generation,
+        origin: origin,
+        storage: storage,
+        resources: resources,
+        table: table
+      )
     }
 
     static func parse(_ input: [String: Any], cacheDirectory: URL) -> Registration? {
@@ -164,6 +367,7 @@ final class HostedWebArtifactRegistry {
       }
       return Registration(
         token: token,
+        generation: 0,
         origin: HostedWebArtifactOrigin.artifact(partitionId: partition),
         storage: storage,
         resources: resources,
@@ -644,6 +848,34 @@ struct HostedWebArtifactOrigin: Hashable {
   }
 }
 
+struct HostedWebArtifactPendingFileRead {
+  let token: String
+  let generation: UInt64
+  let baseDirectory: URL
+  let storedFileName: String
+  let byteSize: Int64
+  let contentType: String
+  let headers: [String: String]
+}
+
+enum HostedWebArtifactPreparedRead {
+  case immediate(HostedWebArtifactLoadedResponse, generation: UInt64?)
+  case persistent(HostedWebArtifactPendingFileRead)
+}
+
+enum HostedWebArtifactAsyncReadOutcome {
+  case response(HostedWebArtifactLoadedResponse, isCurrent: () -> Bool)
+  case revoked
+}
+
+protocol HostedWebArtifactResponseDelivering {
+  func isStopped() -> Bool
+  func didReceiveResponse(status: Int, contentType: String, headers: [String: String]) -> Bool
+  func didReceiveData(_ data: Data)
+  func didFinish()
+  func didFailWithError(_ error: Error)
+}
+
 struct HostedWebArtifactLoadedResponse {
   let status: Int
   let contentType: String?
@@ -696,5 +928,25 @@ final class HostedWebArtifactRegistryOwner {
 
   func readResponse(token: String, requestPath: String) -> HostedWebArtifactLoadedResponse {
     registry?.readResponse(token: token, requestPath: requestPath) ?? .rejected(404)
+  }
+
+  func loadResponseAsync(
+    token: String,
+    requestPath: String,
+    isTaskCancelled: @escaping () -> Bool,
+    isHandlerRevoked: @escaping () -> Bool,
+    deliver: @escaping (HostedWebArtifactAsyncReadOutcome) -> Void
+  ) {
+    guard let registry else {
+      deliver(.response(.rejected(404), isCurrent: { !isHandlerRevoked() }))
+      return
+    }
+    registry.loadResponseAsync(
+      token: token,
+      requestPath: requestPath,
+      isTaskCancelled: isTaskCancelled,
+      isHandlerRevoked: isHandlerRevoked,
+      deliver: deliver
+    )
   }
 }
