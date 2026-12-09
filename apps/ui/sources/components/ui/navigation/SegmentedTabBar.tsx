@@ -566,7 +566,9 @@ const stylesheet = StyleSheet.create((theme) => ({
  * measured). It mounts AT that first rect: a thumb mounted earlier starts zero-wide and paints one
  * frame as a stray hairline on the track's leading edge before its first placement lands.
  */
-function SlidingThumb(props: Readonly<{
+const SEGMENT_HIT_REACH = Object.freeze({ left: 0, right: 0 });
+
+const SlidingThumb = React.memo(function SlidingThumb(props: Readonly<{
     rect: TabRect;
     /** The chosen segment. The thumb travels only when the choice changes; layout settling snaps. */
     tabId: string;
@@ -614,7 +616,7 @@ function SlidingThumb(props: Readonly<{
     const animatedStyle = useAnimatedStyle(() => ({
         transform: [{ translateX: thumbX.value }],
         width: thumbWidth.value,
-    }));
+    }), [thumbWidth, thumbX]);
 
     return (
         <Animated.View
@@ -633,7 +635,7 @@ function SlidingThumb(props: Readonly<{
             />}
         </Animated.View>
     );
-}
+});
 
 /**
  * One segment's press target. The segment keeps its designed height under every pointer; the shared
@@ -647,7 +649,7 @@ const SegmentedTabPressable = React.forwardRef<React.ElementRef<typeof Pressable
     const hitArea = useHappierHitArea({
         restingStyle: () => style,
         hitTarget: HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE,
-        hitReach: { left: 0, right: 0 },
+        hitReach: SEGMENT_HIT_REACH,
     });
     const measure = hitArea.onLayout;
     const handleLayout = React.useCallback((event: LayoutChangeEvent) => {

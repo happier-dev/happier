@@ -34,19 +34,24 @@ export type GaugeRingProps = Readonly<{
 
 export const GaugeRing = React.memo(function GaugeRing(props: GaugeRingProps) {
     const { theme } = useUnistyles();
-    const size = props.size;
+    const { fillPct, strokeColor, size } = props;
     const { radius, circumference } = ringGeometry(size, GAUGE_RING_STROKE_WIDTH);
 
     const sweepProps = useAnimatedProps(() => ({
-        strokeDashoffset: sweepDashOffset(circumference, props.fillPct.value),
-        stroke: props.strokeColor.value,
-    }));
+        strokeDashoffset: sweepDashOffset(circumference, fillPct.value),
+        stroke: strokeColor.value,
+    }), [circumference, fillPct, strokeColor]);
+
+    const rootSizeStyle = React.useMemo(
+        () => ({ width: size, height: size, borderRadius: size / 2 }),
+        [size],
+    );
 
     return (
         <View
             testID={props.testID}
             pointerEvents="none"
-            style={[styles.root, { width: size, height: size, borderRadius: size / 2 }]}
+            style={[styles.root, rootSizeStyle]}
         >
             <Svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
                 <Circle

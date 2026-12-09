@@ -1,3 +1,4 @@
+import * as React from 'react';
 import { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 
 import { motionTokens } from '@/components/ui/motion/motionTokens';
@@ -46,19 +47,30 @@ export function usePressFeedback(options?: PressFeedbackOptions) {
         if (scaleDelta === 0) return { opacity: 1 - p * opacityDelta };
         const transform = [{ scale: 1 - p * scaleDelta }];
         return opacityDelta === 0 ? { transform } : { opacity: 1 - p * opacityDelta, transform };
-    });
-    const settle = (target: 0 | 1, duration: number) => {
+    }, [opacityDelta, progress, scaleDelta]);
+    const onPressIn = React.useCallback(() => {
         progress.value = reducedMotion
-            ? target
-            : withTiming(target, { duration, easing: reanimatedMotionTokens.easing.standard });
-    };
+            ? 1
+            : withTiming(1, {
+                duration: reanimatedMotionTokens.durationMs.press,
+                easing: reanimatedMotionTokens.easing.standard,
+            });
+    }, [progress, reducedMotion]);
+    const onPressOut = React.useCallback(() => {
+        progress.value = reducedMotion
+            ? 0
+            : withTiming(0, {
+                duration: reanimatedMotionTokens.durationMs.release,
+                easing: reanimatedMotionTokens.easing.standard,
+            });
+    }, [progress, reducedMotion]);
 
     return {
         animatedStyle,
         progress,
         scaleDelta,
         opacityDelta,
-        onPressIn: () => settle(1, reanimatedMotionTokens.durationMs.press),
-        onPressOut: () => settle(0, reanimatedMotionTokens.durationMs.release),
+        onPressIn,
+        onPressOut,
     };
 }

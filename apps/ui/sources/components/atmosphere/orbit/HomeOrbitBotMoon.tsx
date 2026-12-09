@@ -120,7 +120,7 @@ export const HomeOrbitBotMoon = React.memo(function HomeOrbitBotMoon(
         { scale },
       ],
     };
-  });
+  }, [angle, cx, cy, orbit, park, parkX, parkY, pr, size]);
   const sparkProgress = useSharedValue(0);
   const [sparking, setSparking] = React.useState(false);
   const firstSpark = React.useRef(props.spark);
@@ -245,8 +245,8 @@ type OrbitDotProps = Readonly<{
   ink: string;
 }>;
 
-function TrailDot(props: OrbitDotProps) {
-  const { index, angle, cx, cy, pr, orbit } = props;
+const TrailDot = React.memo(function TrailDot(props: OrbitDotProps) {
+  const { index, angle, cx, cy, pr, orbit, ink } = props;
   const style = useAnimatedStyle(() => {
     const p = homeOrbitBotPoint(
       cx,
@@ -263,16 +263,17 @@ function TrailDot(props: OrbitDotProps) {
         { translateY: p.y - TRAIL_DOT_PX / 2 },
       ],
     };
-  });
+  }, [angle, cx, cy, index, orbit, pr]);
+  const inkStyle = React.useMemo(() => ({ backgroundColor: ink }), [ink]);
   return (
     <Animated.View
       pointerEvents="none"
-      style={[styles.dot, { backgroundColor: props.ink }, style]}
+      style={[styles.dot, inkStyle, style]}
     />
   );
-}
+});
 
-function SparkDot(
+const SparkDot = React.memo(function SparkDot(
   props: OrbitDotProps &
     Readonly<{
       progress: SharedValue<number>;
@@ -281,7 +282,7 @@ function SparkDot(
       parkY: number;
     }>,
 ) {
-  const { index, angle, cx, cy, orbit, progress, park, parkX, parkY } = props;
+  const { index, angle, cx, cy, pr, orbit, progress, park, parkX, parkY, ink } = props;
   const style = useAnimatedStyle(() => {
     // Lab R6: the spark leaves the moon after a beat, arcs up and falls into the planet, its trail behind it.
     const t = progress.get();
@@ -294,7 +295,7 @@ function SparkDot(
     const ty = cy + (sy - cy) * 0.35;
     const x = sx + (tx - sx) * q * q;
     const y =
-      sy + (ty - sy) * q * q - Math.sin(q * Math.PI) * props.pr * 0.15;
+      sy + (ty - sy) * q * q - Math.sin(q * Math.PI) * pr * 0.15;
     const fade =
       t < 0.24 ? 0 : t > 0.72 ? Math.max(0, 1 - (t - 0.72) / 0.28) : 1;
     return {
@@ -305,14 +306,15 @@ function SparkDot(
         { scale: 1 - index * 0.08 },
       ],
     };
-  });
+  }, [angle, cx, cy, index, orbit, park, parkX, parkY, pr, progress]);
+  const inkStyle = React.useMemo(() => ({ backgroundColor: ink }), [ink]);
   return (
     <Animated.View
       pointerEvents="none"
-      style={[styles.spark, { backgroundColor: props.ink }, style]}
+      style={[styles.spark, inkStyle, style]}
     />
   );
-}
+});
 
 const TRAIL_DOT_PX = 3;
 const SPARK_DOT_PX = 5;

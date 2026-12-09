@@ -292,15 +292,17 @@ const StageViewer = React.forwardRef<ViewerHandle, StageViewerProps>(
     const viewportRef = React.useRef<View>(null);
     useWheelZoom(viewportRef, zoom.wheelHandlers);
 
+    const { dragProgress, immersive: immersiveProgress, progress: stageProgress } = props;
     useAnimatedReaction(
       () => zoom.dismissY.value,
-      (dy) => {
-        props.dragProgress.value = Math.min(
+      (dy, previous) => {
+        if (previous == null && dy === 0) return;
+        dragProgress.value = Math.min(
           1,
           Math.abs(dy) / (0.33 * Math.max(1, viewportSize.height)),
         );
       },
-      [viewportSize.height],
+      [dragProgress, viewportSize.height, zoom.dismissY],
     );
 
     React.useImperativeHandle(
@@ -340,12 +342,12 @@ const StageViewer = React.forwardRef<ViewerHandle, StageViewerProps>(
 
     const backdropStyle = useAnimatedStyle(() => ({
       opacity:
-        props.progress.value *
+        stageProgress.value *
         dismissPresentation(zoom.dismissY.value, viewportSize.height).backdrop,
-    }));
+    }), [stageProgress, viewportSize.height, zoom.dismissY]);
     const immersiveStyle = useAnimatedStyle(() => ({
-      opacity: props.immersive.value,
-    }));
+      opacity: immersiveProgress.value,
+    }), [immersiveProgress]);
 
     const neighboursEnabled = props.phase === 'open';
     // Annotating holds one picture (paging is off), so its neighbours stay out of the room the steps panel frees.
@@ -1066,7 +1068,7 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
 
   const chromeStyle = useAnimatedStyle(() => ({
     opacity: chromeValue.value * Math.max(0, 1 - dragProgress.value * 4),
-  }));
+  }), [chromeValue, dragProgress]);
   const chromeInteractive = phase === 'open' && !immersive;
   const counter = multiple
     ? t('files.viewer.stageCounter', {

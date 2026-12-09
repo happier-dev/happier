@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { StyleSheet as RNStyleSheet, View, type StyleProp, type TextStyle } from 'react-native';
+import { StyleSheet as RNStyleSheet, View, type LayoutChangeEvent, type StyleProp, type TextStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import Animated, {
     interpolateColor,
@@ -96,7 +96,7 @@ const GlyphCell = React.memo(function GlyphCell(props: GlyphCellProps) {
             transform: [{ translateY: travel }],
             color: interpolateColor(flash.value, [0, 1], [baseColor, flashColor]),
         };
-    });
+    }, [baseColor, cellHeight, dir, flash, flashColor, isDigit, progress]);
 
     const outgoingStyle = useAnimatedStyle(() => {
         const travel = isDigit ? -progress.value * cellHeight.value * dir.value : 0;
@@ -105,16 +105,21 @@ const GlyphCell = React.memo(function GlyphCell(props: GlyphCellProps) {
             transform: [{ translateY: travel }],
             color: interpolateColor(flash.value, [0, 1], [baseColor, flashColor]),
         };
-    });
+    }, [baseColor, cellHeight, dir, flash, flashColor, isDigit, progress]);
+
+    const handleLayout = React.useCallback((event: LayoutChangeEvent) => {
+        const nextHeight = event.nativeEvent.layout.height;
+        if (cellHeight.value !== nextHeight) {
+            cellHeight.value = nextHeight;
+        }
+    }, [cellHeight]);
 
     return (
         <View style={styles.cell}>
             {/* Width/height driver: keeps the column sized by the (tabular) glyph. */}
             <Text
                 style={[styles.glyph, textStyle, styles.widthDriver]}
-                onLayout={(event) => {
-                    cellHeight.value = event.nativeEvent.layout.height;
-                }}
+                onLayout={handleLayout}
             >
                 {char}
             </Text>
@@ -165,7 +170,7 @@ export const AnimatedNumber = React.memo(function AnimatedNumber(props: Animated
 
     const pulseStyle = useAnimatedStyle(() => ({
         transform: [{ scale: pulseScale.value }],
-    }));
+    }), [pulseScale]);
 
     const baseColor = React.useMemo(() => {
         const flat = RNStyleSheet.flatten(props.textStyle) as TextStyle | undefined;

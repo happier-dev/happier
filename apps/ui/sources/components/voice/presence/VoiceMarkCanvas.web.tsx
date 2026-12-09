@@ -43,24 +43,27 @@ export const VoiceMarkCanvas = React.memo(function VoiceMarkCanvas(props: VoiceM
     useAnimatedReaction(
         () => [morph.value, pose.value, energy.value, flow.value, gather.value, leave.value] as const,
         (next, previous) => {
-            if (previous && next.every((value, index) => value === previous[index])) return;
+            if (previous == null) return;
+            if (next.every((value, index) => value === previous[index])) return;
             paint(next[0], next[1], next[2], next[3], next[4], next[5]);
         },
         [paint],
     );
+
+    const canvasStyle = React.useMemo(() => ({
+        position: 'absolute' as const,
+        left: to.minX,
+        top: to.minY,
+        width,
+        height,
+        pointerEvents: 'none' as const,
+    }), [height, to.minX, to.minY, width]);
 
     return React.createElement('canvas', {
         ref: canvasRef,
         width: Math.ceil(width * ratio),
         height: Math.ceil(height * ratio),
         'aria-hidden': true,
-        style: {
-            position: 'absolute',
-            left: to.minX,
-            top: to.minY,
-            width,
-            height,
-            pointerEvents: 'none',
-        },
+        style: canvasStyle,
     });
 });

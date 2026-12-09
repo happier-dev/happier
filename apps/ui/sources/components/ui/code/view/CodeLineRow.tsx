@@ -821,17 +821,19 @@ export function CodeLineRow(props: {
 }
 
 /** The live-edit tint (P3-R8): one compositor-only layer behind the line's text, driven by a shared clock. */
-function CodeLineLiveTint(
+const CodeLineLiveTint = React.memo(function CodeLineLiveTint(
   props: Readonly<{ opacity: SharedValue<number>; color: string }>,
 ) {
-  const style = useAnimatedStyle(() => ({ opacity: props.opacity.value }));
+  const { opacity, color } = props;
+  const style = useAnimatedStyle(() => ({ opacity: opacity.value }), [opacity]);
+  const tintColorStyle = React.useMemo(() => ({ backgroundColor: color }), [color]);
   return (
     <Reanimated.View
       pointerEvents="none"
-      style={[StyleSheet.absoluteFill, { backgroundColor: props.color }, style]}
+      style={[StyleSheet.absoluteFill, tintColorStyle, style]}
     />
   );
-}
+});
 
 const stylesheet = StyleSheet.create({
   row: {

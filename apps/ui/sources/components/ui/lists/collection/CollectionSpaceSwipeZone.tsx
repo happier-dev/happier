@@ -127,16 +127,16 @@ export const CollectionSpaceSwipeTitle = React.memo(function CollectionSpaceSwip
   const track = props.track;
   const rideStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: track.value }],
-  }));
+  }), [track]);
   const currentStyle = useAnimatedStyle(() => ({
     opacity: interpolate(Math.abs(track.value), [0, PEEK_FULL_PX], [1, 0.45], Extrapolation.CLAMP),
-  }));
+  }), [track]);
   const previousStyle = useAnimatedStyle(() => ({
     opacity: interpolate(track.value, [0, PEEK_FULL_PX], [0, 0.6], Extrapolation.CLAMP),
-  }));
+  }), [track]);
   const nextStyle = useAnimatedStyle(() => ({
     opacity: interpolate(-track.value, [0, PEEK_FULL_PX], [0, 0.6], Extrapolation.CLAMP),
-  }));
+  }), [track]);
   const peek = (label: string | null, side: 'previous' | 'next', style: typeof nextStyle) => label ? (
     <Animated.View
       pointerEvents="none"

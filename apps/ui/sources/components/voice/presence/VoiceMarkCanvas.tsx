@@ -28,11 +28,15 @@ export const VoiceMarkCanvas = React.memo(function VoiceMarkCanvas(props: VoiceM
             paint.setColor(colour);
             canvas.drawCircle(x - offsetX, y - offsetY, radius, paint);
         }, gather.value, leave.value);
-    }, { width, height }));
+    }, { width, height }), [energy, flow, from, gather, height, leave, morph, offsetX, offsetY, pose, to, width]);
+    const canvasStyle = React.useMemo(
+        () => ({ position: 'absolute' as const, left: offsetX, top: offsetY, width, height }),
+        [height, offsetX, offsetY, width],
+    );
     return (
         <Canvas
             pointerEvents="none"
-            style={{ position: 'absolute', left: offsetX, top: offsetY, width, height }}
+            style={canvasStyle}
         >
             <Picture picture={picture} />
         </Canvas>

@@ -29,6 +29,8 @@ export type BotFaceMotionLayers = Readonly<{
   mutter: BotFaceMutter | null;
 }>;
 const STILL_LAYERS: BotFaceMotionLayers = { look: 0, smile: null, turn: null, mutter: null };
+const FROM_LAYER_STYLE = Object.freeze({ position: 'absolute' as const });
+const MARKER_OVERLAY_STYLE = Object.freeze({ position: 'absolute' as const, inset: 0 });
 /** A loop drawing's layers: the same mapping from a look as the live face's, with Dots' smile slide held still. */
 function loopLayers(look: BotFaceLook, turns: BotFaceTurnKind, slide: boolean): BotFaceMotionLayers {
   const turned = look.yaw !== 0 || look.pitch !== 0 || look.roll !== 0;
@@ -295,6 +297,17 @@ export function BotFaceMotion(props: Readonly<{
   const size = props.size;
   const step = props.step;
   const stepMoments = props.stepMoments === true;
+  const handlePointerEnter = React.useCallback(
+    (event: Readonly<{ nativeEvent?: { pointerType?: string } }>) => perk(event, false),
+    [perk],
+  );
+  const handlePointerLeave = React.useCallback(() => {
+    hovered.current = false;
+  }, []);
+  const handlePointerDown = React.useCallback(
+    (event: Readonly<{ nativeEvent?: { pointerType?: string } }>) => perk(event, true),
+    [perk],
+  );
   const style = useAnimatedStyle(() => {
     const kind = reaction.get();
     // A posed moment is drawn by the face itself; the leaf only moves a drawing at rest or for the other styles.
@@ -302,7 +315,7 @@ export function BotFaceMotion(props: Readonly<{
     const stepped = step !== undefined && (stepMoments || !kind);
     const pose = botFaceMotionPose(kind, elapsed.get(), size, from.get(), stepped, step ?? 1);
     return { transformOrigin: '50% 90%', transform: [{ translateX: pose.x }, { translateY: pose.y }, { rotate: `${pose.rotation}deg` }, { scaleX: pose.sx }, { scaleY: pose.sy }] };
-  });
+  }, [elapsed, from, posed, reaction, size, step, stepMoments]);
   // The incoming mouth fades over the outgoing face, which stays opaque underneath. Each updater reads its shared
   // values itself: Reanimated subscribes a style only to the values in its own closure.
   // The live layer keeps this one animated style: on the web Reanimated writes the opacity to the element itself, so a
@@ -310,12 +323,12 @@ export function BotFaceMotion(props: Readonly<{
   // settled early stayed at 0, blank (UISYS-POLISH-1201: the demo's third Bot face). Outside a fade it answers 1.
   const newMouthStyle = useAnimatedStyle(() => ({
     opacity: mouthFading.get() ? botFaceMouthLayers(reaction.get(), elapsed.get(), restingFade.get()).incoming : 1,
-  }));
+  }), [elapsed, mouthFading, reaction, restingFade]);
   const smileStyle = useAnimatedStyle<ViewStyle>(() => {
     const slide = reaction.get() ? botFaceSmileSlide(currentPose.get()) : { x: 0, y: 0 };
     const turned = brainSlide.get();
     return { transform: [{ translateX: slide.x + turned.x }, { translateY: slide.y + turned.y }] };
-  });
+  }, [brainSlide, currentPose, reaction]);
   const turned = brainLook.yaw !== 0 || brainLook.pitch !== 0 || brainLook.roll !== 0;
   const sliding = props.slide === true && (playing || turned);
   const shownLook = look !== 0 ? look : turns === 'look' ? (brainLook.yaw as -1 | 0 | 1) : 0;
@@ -340,19 +353,19 @@ export function BotFaceMotion(props: Readonly<{
   const markerStyle = useAnimatedStyle(() => {
     const kind = reaction.get();
     return { opacity: kind && elapsed.get() < (botFaceMoment(kind).markerAtMs ?? 0) ? 0 : 1 };
-  });
+  }, [elapsed, reaction]);
   return <>
     <Animated.View ref={ref} collapsable={false} onLayout={measure} style={style}
-      onPointerEnter={event => perk(event, false)} onPointerLeave={() => { hovered.current = false; }}
-      onPointerDown={event => perk(event, true)}>
+      onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave}
+      onPointerDown={handlePointerDown}>
     {/* One keyed live layer holds the face through rest, a posed moment and a mouth cross-fade, so the drawing leaf
         (its canvas) stays mounted; the outgoing mouth is an extra layer under it only while it fades. */}
     {showsLoop && loop ? <BotFaceLoopPlayer key="loop" loop={loop} seed={seed} size={size} raster={loopDrawing}>{loopFrame}</BotFaceLoopPlayer> : null}
-    {!showsLoop && fading ? <View key="from" style={{ position: 'absolute' }}>{props.children(mouths.from, null, layers)}</View> : null}
+    {!showsLoop && fading ? <View key="from" style={FROM_LAYER_STYLE}>{props.children(mouths.from, null, layers)}</View> : null}
     {!showsLoop ? <Animated.View key="live" style={newMouthStyle}>
       {props.children(mouths.to, pose ? { channels: pose.channels, from: mouths.from, to: mouths.to, u: pose.u } : null, layers)}
     </Animated.View> : null}
     </Animated.View>
-    {props.marker ? <Animated.View pointerEvents="none" style={[{ position: 'absolute', inset: 0 }, markerStyle]}>{props.marker}</Animated.View> : null}
+    {props.marker ? <Animated.View pointerEvents="none" style={[MARKER_OVERLAY_STYLE, markerStyle]}>{props.marker}</Animated.View> : null}
   </>;
 }
