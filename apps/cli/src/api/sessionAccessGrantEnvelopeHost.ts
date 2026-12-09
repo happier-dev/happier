@@ -11,10 +11,9 @@ import {
   ENCRYPTED_DATA_KEY_SELF_TAG,
   readEncryptedDataKeyEnvelopeV1Base64Tag,
 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import {
-  prepareVerifiedOtherResourceRecipientEnvelopeV1,
   projectVerifiedOtherResourceRecipientV1,
+  sealAccountRecipientDataKey,
 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -284,12 +283,12 @@ export async function materializeSessionAccessGrantEnvelope(params: Readonly<{
       homeId: params.serverIdentityId, accountId: recipientAccountId, ed25519Pk: projection.data.recipientEd25519Pk,
     });
     if (!verified) throw new SessionAccessGrantEnvelopeHostError('session_access_invalid_recipient_envelope');
-    const kem = await loadXWingDraft11();
     await assertCurrent();
-    const accountEnvelopeInput = prepareVerifiedOtherResourceRecipientEnvelopeV1({
-      recipient: projectVerifiedOtherResourceRecipientV1(verified.binding),
-      dataKey: sessionDataKey, kem, purpose: 'session', randomBytes: getRandomBytes,
+    const accountEnvelopeInput = await sealAccountRecipientDataKey({
+      recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(verified.binding) },
+      dataKey: sessionDataKey, purpose: 'session', randomBytes: getRandomBytes,
     });
+    await assertCurrent();
     return { input: { ...logical, accountEnvelopeInput: { v: 1, ...accountEnvelopeInput } }, retainedEnvelopeFallback: false };
   }
 

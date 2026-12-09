@@ -5,8 +5,7 @@ import { SessionGrantMutationV1Schema, type SessionGrantIntentV1, type SessionGr
 import { verifyAccountPqCurrentBinding } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import { decodeEncryptedDataKeyEnvelopeV1Base64 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { prepareVerifiedOtherResourceRecipientEnvelopeV1, projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { UserRecipientEnvelopeResponseSchema } from '@happier-dev/protocol/social/friends';
 import { PrepareSessionGrantRecipientRequestV1Schema, PrepareSessionGrantRecipientResponseV1Schema, SessionAccessGrantsListResponseV1Schema, SetSessionAccessContextRequestV1Schema, SetSessionAccessGrantResponseV1Schema, RemoveSessionAccessGrantResponseV1Schema, SetSessionAccessContextResponseV1Schema, ResolveSessionAccessPrincipalsRequestV1Schema, ResolveSessionAccessPrincipalsResponseV1Schema, type SessionAccessPrincipalSummaryV1, type SessionAccessCreationDecisionV1, type SessionAccessCreationRefusalV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { SessionPublicLinkGetActionResultV1Schema, SessionPublicLinkRemoveActionResultV1Schema, SessionPublicLinkCreateActionInputV1Schema, SessionPublicLinkCreateActionResultV1Schema, projectSessionPublicLinkActionResultV1, projectSessionPublicLinkCreateActionResultV1 } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
@@ -222,11 +221,9 @@ async function materializeSessionGrant(params: Readonly<{
         const dataKey = await readTransferableKey();
         checkEncryptionScope();
         if (!dataKey) throw new SessionAccessApiError('session_data_key_unavailable');
-        const kem = await loadXWingDraft11();
-        checkEncryptionScope();
-        const { encryptedDataKey, recipientContentPublicKeyFingerprint } = prepareVerifiedOtherResourceRecipientEnvelopeV1({
-            recipient: projectVerifiedOtherResourceRecipientV1(verified.binding),
-            dataKey, kem, purpose: 'session', randomBytes: getRandomBytes,
+        const { encryptedDataKey, recipientContentPublicKeyFingerprint } = await sealAccountRecipientDataKey({
+            recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(verified.binding) },
+            dataKey, purpose: 'session', randomBytes: getRandomBytes,
         });
         checkEncryptionScope();
         return {
