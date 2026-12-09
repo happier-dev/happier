@@ -539,6 +539,38 @@ describe('createSessionModelTransitionCoordinator', () => {
     } finally { await harness.coordinator.dispose(); }
   });
 
+  it('requires an explicit restart for a different exact Pool on the same purpose and model', async () => {
+    const selection = native('anthropic/claude-sonnet');
+    const purpose = { consumer: { pluginId: 'provider.test', localId: 'gateway' }, purpose: 'inference' };
+    const ref = ConnectedAccountSessionModelRefV2Schema.parse({
+      source: 'connected_account', purpose, endpointTemplateId: 'messages',
+      agentTargetKey: selection.agentTargetKey, modelId: selection.modelId,
+    });
+    const connectedAccountBinding = {
+      purpose,
+      target: { kind: 'group' as const,
+        service: { pluginId: 'account.test', localId: 'subscription' }, groupId: 'alpha',
+      },
+    };
+    const initialTarget = { ...authorized(selection), connectedAccountSelection: ref, connectedAccountBinding };
+    const harness = createHarness({ initialTarget });
+    try {
+      const currentChoice = { source: 'command' as const, connectedAccountBinding };
+      await expect(harness.coordinator.submit(ref, currentChoice)).resolves.toMatchObject({ ok: true, status: 'already_active' });
+      const differentPool = {
+        source: 'command' as const,
+        connectedAccountBinding: {
+          ...connectedAccountBinding,
+          target: { ...connectedAccountBinding.target, groupId: 'beta' },
+        },
+      };
+      await expect(harness.coordinator.submit(ref, differentPool)).resolves.toMatchObject({
+        ok: false, status: 'restart_required', reason: 'provider_binding_changed',
+      });
+      expect(harness.applyRuntime).not.toHaveBeenCalled();
+    } finally { await harness.coordinator.dispose(); }
+  });
+
   it('opens a restart-only Provider model after next_prompt intent before checking its materialized binding', async () => {
     const selection = provider('pc_work', 'next');
     const initial = authorized(provider('pc_work', 'old'), 'restart_session');

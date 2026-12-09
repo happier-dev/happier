@@ -3,6 +3,7 @@ import type { StoredCredentials } from '@/persistence';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ProviderBoundModelRefSchema, SessionActiveModelSelectionV1Schema, SessionModelSelectionResolutionError } from '@happier-dev/protocol/providers/model-selection';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { SessionModelTransitionResultV1Schema, projectSessionModelTransitionRequestedSelectionV1, type SessionModelMutationExpectedV1, type SessionModelMutationReversalV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SessionModelSelectionV2Schema, type ConnectedAccountSessionModelRefV2, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
@@ -159,6 +160,7 @@ async function invokeActiveModelTransition(params: Readonly<{
   credentials: StoredCredentials;
   sessionTarget: ResolvedSessionTransportContext;
   selection: PersonalSessionModelRef;
+  connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
   currentSelection: ProviderBoundModelRef;
   metadata: ReturnType<typeof tryDecryptSessionOwnerMetadataView>;
   applyTiming?: 'immediate' | 'next_prompt';
@@ -202,6 +204,7 @@ async function invokeActiveModelTransition(params: Readonly<{
         method:
           `${params.sessionTarget.sessionId}:${SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION}`,
         request: { v: 1, selection: params.selection,
+          ...(params.connectedAccountBinding ? { connectedAccountBinding: params.connectedAccountBinding } : {}),
           ...(params.applyTiming ? { applyTiming: params.applyTiming } : {}),
           ...(params.captureBefore !== undefined ? { captureBefore: params.captureBefore } : {}),
           ...(params.expected ? { expected: params.expected } : {}) },
@@ -232,6 +235,7 @@ export async function setSessionModel(params: Readonly<{
   serverId?: string;
   modelId?: string;
   modelSelection?: ConnectedAccountSessionModelRefV2;
+  connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
   applyTiming?: 'immediate' | 'next_prompt';
   captureBefore?: boolean;
   unarm?: true;
@@ -421,6 +425,7 @@ export async function setSessionModel(params: Readonly<{
         credentials: params.credentials,
         sessionTarget,
         selection: request.selection,
+        connectedAccountBinding: params.connectedAccountBinding,
         currentSelection: request.currentSelection,
         metadata,
         applyTiming: params.applyTiming,
@@ -430,6 +435,10 @@ export async function setSessionModel(params: Readonly<{
         externalAction: params.externalAction,
       }),
     updateInactiveIntent: async () => {
+      if (params.connectedAccountBinding) {
+        return { ok: false as const, status: 'unsupported' as const, sessionId: sessionTarget.sessionId,
+          activeSelection: request.currentSelection, requestedSelection, reason: 'exact_binding_requires_active_session' };
+      }
       if (params.expected?.owner === 'active') return { ok: false as const, status: 'superseded' as const,
         sessionId: sessionTarget.sessionId, activeSelection: request.currentSelection,
         requestedSelection, reason: 'model_mutation_owner_changed' };

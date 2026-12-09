@@ -1,3 +1,5 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 import type { SessionModelRefV2 } from '@happier-dev/protocol/providers/selection/v2';
 import type { SavedSecretSlotBindingsV1 } from '@happier-dev/protocol/providers/settings/v1';
@@ -189,11 +191,12 @@ export function readProviderRouteConnectionId(selection: RouteSelection): string
 
 /** Match projected rows by the full authored source, including the Provider purpose and endpoint. */
 export function readProjectedConnectedAccountRoute(selection: Extract<SessionModelRefV2, { source: 'connected_account' }>,
-    sources: readonly ProviderRouteSource[] | undefined) {
+    sources: readonly ProviderRouteSource[] | undefined, binding?: QualifiedConnectedAccountPurposeBindingV1) {
     const key = sessionModelSelectionKey(selection);
     let match: { source: ProviderRouteSource; row: NonNullable<ProviderRouteSource['rows']>[number] } | null = null;
     for (const source of sources ?? []) {
-        const row = source.rows?.find(row => sessionModelSelectionKey(row.ref) === key);
+        const row = source.rows?.find(row => sessionModelSelectionKey(row.ref) === key
+            && (!binding || row.gatewaySlots?.some(slot => sameStrictJsonValue(slot, binding))));
         if (!row) continue;
         // A purpose-only ref can appear under more than one Account or Pool.
         if (match && match.source.connectionId !== source.connectionId) return null;

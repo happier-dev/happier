@@ -762,6 +762,43 @@ describe('requestPlannedRunnerRestart shared refresh completion', () => {
     }
   });
 
+  it('does not acknowledge an admitted requester Provider replacement as an ordinary refresh', async () => {
+    const tracked = makeTracked();
+    const handoff = createVersionRuntimeRefreshAttemptHandoff<RestartSessionRunnerCompletion, { requesterAccountId: string }>({
+      timeoutMs: null, timeoutCompletion: { ok: false, status: 'partial_failure' },
+      supersededCompletion: { ok: false, status: 'partial_failure' },
+      cancelledCompletion: { ok: false, status: 'partial_failure' },
+    });
+    const target = { sessionId: 'sess-1', previousPid: tracked.pid, tracked };
+    const requesterTarget = { ...target, preparedProviderRestart: { requesterAccountId: 'bob' } };
+    const restartRequestedSessions = new Set<SessionTrackingKey>();
+    const expectedCompletion = { ok: true, next: { pid: 4343 } } as const;
+    const signaled: number[] = [];
+    const common = { sessionId: target.sessionId, tracked, deferral: { kind: 'none' } as const,
+      restartRequestedSessions, trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+      isProcessSafeToSignal: async () => true,
+      requestSignal: async (input: PlannedRunnerRestartSignalRequest) => {
+        if (!await input.shouldSignal()) return { status: 'skipped_stale_owner' } as const;
+        signaled.push(input.tracked.pid);
+        expect(handoff.readPreparedProviderRestart(target.sessionId, target.previousPid, { ...tracked })).toBeUndefined();
+        expect(handoff.readPreparedProviderRestart(target.sessionId, target.previousPid, tracked)).toBe(requesterTarget.preparedProviderRestart);
+        handoff.settle(target.sessionId, target.previousPid, expectedCompletion);
+        return { status: 'requested' } as const;
+      } };
+    const completion = (exact: typeof target) => ({
+      hasPending: () => handoff.has(target.sessionId, target.previousPid),
+      join: () => handoff.join(exact), create: () => handoff.create(exact),
+    });
+    const first = requestPlannedRunnerRestart({ ...common, completion: completion(requesterTarget) });
+    try {
+      await expect(requestPlannedRunnerRestart({ ...common, completion: completion(target) }))
+        .resolves.toEqual({ signaled: false, notSignaledReason: 'restart_already_running' });
+      await expect(first).resolves.toEqual({ signaled: true, completion: expectedCompletion });
+      expect(signaled).toEqual([tracked.pid]);
+      expect(handoff.readPreparedProviderRestart(target.sessionId, target.previousPid, tracked)).toBeUndefined();
+    } finally { await first; }
+  });
+
   it('joins equivalent requests without replacing the original completion or signaling again', async () => {
     const tracked = makeTracked();
     const handoff = makeHandoff();

@@ -9,7 +9,7 @@ import { SessionTargetV1Schema, SessionTargetPreviewV1Schema, withSessionTargetF
 import { SessionCoordinatorEnableInputV1Schema, SessionCoordinatorEnableResultV1Schema } from '../../../sessions/follow/sessionCoordinatorActionsV1.js';
 import { SessionStatusActionResultV1Schema, SessionArchiveActionInputV1Schema, SessionArchiveActionResultV1Schema, SessionDeleteResultSchema } from '../../../sessions/control/contract.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../../../connect/connectedAccountPurposeIdentity.js';
-import { QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema } from '../../../connect/connectedAccountPurposeBindings.js';
+import { QualifiedConnectedAccountPurposeBindingV1Schema, QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema } from '../../../connect/connectedAccountPurposeBindings.js';
 import { SessionModelMutationExpectedV1Schema, SessionModelSetResultV1Schema } from '../../../sessions/control/modelTransitionV1.js';
 import { BotSetInputSchema, BotFaceSetInputSchema, BotFaceStyleSchema, BotFaceBodySchema, BotFacePaletteSchema } from '../../../sessions/identity/sessionBotV1.js';
 import { SessionTitleSetInputSchema, SessionStatusReasonSetInputSchema, SessionStatusReasonSetResultSchema, SessionToolCallsSetInputSchema, SessionMemorySetInputV1Schema, SessionVoicePreferenceSetInputV1Schema, SessionContextUpdateInputV1Schema, SessionInstructionsSetInputV1Schema } from '../../sessionStateFieldActions.js';
@@ -65,6 +65,7 @@ const SessionModelSetActionInputSchema = lazyZodSchema(() => z.looseObject({
   modelId: z.optional(NonBlankOpaqueIdentifierSchema),
   providerConnectionId: z.optional(z.nullable(ProviderConnectionIdSchema)),
   modelSelection: z.optional(ConnectedAccountSessionModelRefV2Schema),
+  connectedAccountBinding: z.optional(QualifiedConnectedAccountPurposeBindingV1Schema),
   teamCredentialModel: z.optional(TeamCredentialProviderModelSelectionV1Schema),
   teamVisibilityGrantConsent: z.optional(z.strictObject({ teamId: z.string().check(z.minLength(1)) })),
   captureBefore: z.optional(z.boolean()),
@@ -84,6 +85,9 @@ const SessionModelSetActionInputSchema = lazyZodSchema(() => z.looseObject({
   }
   if (value.providerConnectionId != null && value.modelId !== undefined && !ProviderModelIdSchema.safeParse(value.modelId).success) {
     context.addIssue({ code: 'custom', path: ['modelId'], message: 'Invalid Provider model id' });
+  }
+  if (value.connectedAccountBinding && !value.modelSelection) {
+    context.addIssue({ code: "custom", path: ['connectedAccountBinding'], message: 'An exact binding requires a Connected Account model' });
   }
   if (value.modelSelection && (value.captureBefore || value.expected)) {
     context.addIssue({ code: 'custom', path: ['modelSelection'], message: 'Conditional mutations require a flat model selection' });

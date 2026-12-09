@@ -79,7 +79,8 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { logger } from '@/ui/logger';
 import { SessionStatusActionResultV1Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { projectSessionBoardGetResultV1, SessionBoardGetInputV1Schema } from '@happier-dev/protocol/sessions/board/actions';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { SESSION_RUNTIME_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
@@ -1589,6 +1590,96 @@ describe('executeExternalAction', () => {
         ok: true, result: { row: { hidden: false }, revision: 3 },
       } } });
     } finally { get.mockRestore(); post.mockRestore(); resetActiveAccountSettingsSnapshotForTests(); }
+  });
+  it('uses the exact signed Session effect instead of opening the owner’s Session as the selecting Account', async () => {
+    const actionId = SESSION_RUNTIME_REFRESH_ACTION_ID_V1;
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(22));
+    const target = { kind: 'machine', machineId: 'alice-machine' } as const;
+    const effectTarget = { kind: 'session', sessionId: 'alice-session' } as const;
+    const authentication = { kind: 'account', tokenEpoch: 1 } as const;
+    const principal = { accountId: 'bob', authority: 'present_user', authentication } as const;
+    const purpose = { consumer: { pluginId: 'provider.test', localId: 'gateway' }, purpose: 'inference' };
+    const connectedAccountModel = {
+      modelRef: { source: 'connected_account', purpose, endpointTemplateId: 'messages',
+        agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'exact-model' },
+      binding: { purpose, target: { kind: 'account', account: {
+        service: { pluginId: 'account.test', localId: 'subscription' }, accountId: 'bob-connection' } } },
+    } as const;
+    const credentials = { token: 'bob-private', encryption: null };
+    let acceptsEffect = true;
+    const checkedTargets: Array<{ kind: string }> = [];
+    const executedWith = vi.fn(async () => ({ ok: true as const,
+      status: 'restarted' as const, sessionId: effectTarget.sessionId }));
+    const executor = createActionExecutor({ ...createUnavailableHostActionDeps(), actionAutomations: createEmptyActionAutomationPort(principal.accountId), sessionRuntimeRefresh: async input => {
+      expect(input.context.externalActionExecutionAuthorization?.requesterAccountProjection?.accountId).toBe('bob');
+      expect(input.context.externalActionTarget).toEqual(effectTarget);
+      expect(input.connectedAccountModel).toEqual(connectedAccountModel);
+      return await executedWith();
+    } });
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (String(url).endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
+      if (String(url).endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+      if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      } };
+      // Bob lacks Alice's owner Session metadata, even though Home can verify write placement.
+      if (String(url).endsWith('/v2/sessions/alice-session')) return { status: 404, data: { error: 'not_found' } };
+      throw new Error('Unexpected receiver fixture read');
+    });
+    const post = vi.spyOn(axios, 'post').mockImplementation(async url => {
+      expect(String(url)).toBe(`https://home.test/v1/actions/${actionId}/execution-authorization/verify`);
+      return { status: 200, data: { ok: true } };
+    });
+    const run = (withSelection: boolean) => {
+      const envelope = { v: 1 as const, requestId: 'restart-bob', target, input: { sessionId: effectTarget.sessionId,
+        machineId: target.machineId, mode: 'force_current_cli', ...(withSelection ? { connectedAccountModel } : {}) } };
+      const root = { v: 1, token: 'home-root', binding: { accountId: 'bob', custodianAccountId: 'alice',
+        authentication, accountEncryptionMode: 'plain', serverIdentityId: 'home', machineId: target.machineId,
+        installationId: 'installation', actionId, requestId: envelope.requestId, target,
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } as const;
+      const requiresRequester = doesExternalActionConsumeRequesterAccountContentV1({ actionId, target, input: envelope.input });
+      expect(requiresRequester).toBe(withSelection);
+      const authorization = requiresRequester ? sealExternalActionRequesterAccountContextV1({
+        authorization: root,
+        credentials: { token: credentials.token }, purpose: { kind: 'external_action' },
+        installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes,
+      }) : root;
+      return executeExternalAction({ actionId, envelope, principal, surface: 'ui', currentMachineId: target.machineId,
+        currentServerId: 'profile', currentAccountId: 'alice', currentInstallationId: 'installation',
+        executionAuthorization: authorization, externalActionMachineRequestPrivateKey: installation.secretKey,
+        verifyExecutionAuthorization: async request => {
+          checkedTargets.push(request.target);
+          expect(request.effectActionId).toBe(actionId);
+          return request.target.kind === 'machine' || acceptsEffect && request.target.sessionId === effectTarget.sessionId;
+        },
+        resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'alice-custodian', encryption: null } }),
+        executor: createActionExecutor(createUnavailableHostActionDeps()),
+        prepareRequesterAccountContext: async ({ authorization: root }) => {
+          const admitted = await prepareRequesterAccountActionContext({ authorization: root, purpose: { kind: 'external_action' },
+            machineId: target.machineId, installationId: 'installation', installationPrivateKey: installation.secretKey,
+            serverId: 'profile', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true,
+            createExecutor: () => executor });
+          return admitted ? { ...admitted, resolveTarget: createDaemonExternalActionTargetResolver({ credentials }) } : null;
+        },
+      });
+    };
+    try {
+      expect(doesExternalActionConsumeRequesterAccountContentV1({ actionId: 'session.compact', target,
+        input: { sessionId: effectTarget.sessionId } })).toBe(false);
+      const accepted = await run(true);
+      expect(accepted, JSON.stringify({ accepted, checkedTargets })).toMatchObject({ kind: 'response', response: { execution: { ok: true,
+        result: { status: 'restarted', sessionId: effectTarget.sessionId } } } });
+      expect(checkedTargets).toEqual([effectTarget]);
+      expect(executedWith).toHaveBeenCalledTimes(1);
+      checkedTargets.length = 0;
+      acceptsEffect = false;
+      expect(await run(true)).toMatchObject({ kind: 'response', response: { execution: { ok: false, errorCode: 'not_authenticated' } } });
+      expect(checkedTargets).toEqual([effectTarget]);
+      checkedTargets.length = 0;
+      expect(await run(false)).toMatchObject({ kind: 'response', response: { execution: { ok: false } } });
+      expect(checkedTargets).toEqual([]);
+      expect(executedWith).toHaveBeenCalledTimes(1);
+    } finally { get.mockRestore(); post.mockRestore(); }
   });
   it('opens arbitrary requester custody only after Home admission and supplies Bob private crypto to the real executor', async () => {
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(22));

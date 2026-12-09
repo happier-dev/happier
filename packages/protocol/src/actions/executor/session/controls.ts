@@ -232,7 +232,7 @@ export async function dispatchSessionControls1(inv: Pick<CoreInvocation, 'action
           if (!deps.sessionModelSet) {
             return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.model.set' };
           }
-          const { modelSelection, teamCredentialModel } = input;
+          const { modelSelection, connectedAccountBinding, teamCredentialModel } = input;
           const modelId = readNonBlankOpaqueIdentifier(input.modelId);
           if (!modelSelection && !teamCredentialModel && !modelId) {
             return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
@@ -256,6 +256,7 @@ export async function dispatchSessionControls1(inv: Pick<CoreInvocation, 'action
             } } : {}),
             ...(modelId ? { modelId } : {}),
             ...(modelSelection !== undefined ? { modelSelection } : {}),
+            ...(connectedAccountBinding !== undefined ? { connectedAccountBinding } : {}),
             ...(teamCredentialModel !== undefined ? { teamCredentialModel } : {}),
             ...(input.teamVisibilityGrantConsent !== undefined ? { teamVisibilityGrantConsent: input.teamVisibilityGrantConsent } : {}),
             ...(input.providerConnectionId !== undefined ? { providerConnectionId } : {}),

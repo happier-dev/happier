@@ -771,11 +771,16 @@ import {
 } from '../connectedServices/connectedServiceTurnLifecycleContract';
 import { requestPlannedRunnerRestart } from '../plannedRunnerRestart/requestPlannedRunnerRestart';
 import { restartStaleRunnersAfterDaemonStart } from '../plannedRunnerRestart/restartStaleRunnersAfterDaemonStart';
-import { createVersionRuntimeRefreshAttemptHandoff } from '../plannedRunnerRestart/versionRuntimeRefreshAttemptHandoff';
+import { buildSessionRunnerProviderBindingRestartRequestV2 } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
+import { readSessionRunnerRuntimeStateForRestartV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
+import { prepareProviderLaunch } from '@/providers/lifecycle/prepareLaunch';
+import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
+import { createVersionRuntimeRefreshAttemptHandoff, type PreparedConnectedAccountModelRestart } from '../plannedRunnerRestart/versionRuntimeRefreshAttemptHandoff';
 import { buildVersionRuntimeRefreshTerminalCompletion } from '../plannedRunnerRestart/buildVersionRuntimeRefreshTerminalCompletion';
 import type {
   PlannedRunnerRestartNotSignaledReason,
   PlannedRunnerRestartSignalGateResult,
+  RestartSessionRunnerRequest,
   RestartSessionRunnerResult,
 } from '../plannedRunnerRestart/types';
 import {
@@ -4242,6 +4247,7 @@ export async function startDaemonSessionControlRuntime(
     behavior: Readonly<{
       nudgeAlreadyRunningPendingQueue: boolean;
       automaticExistingSessionResume: boolean;
+      preparedProviderRestart?: PreparedConnectedAccountModelRestart;
       isLaunchAdmissionCurrent: () => boolean;
       callerSignal?: AbortSignal;
       currentResumeAdmission?: ReturnType<SessionRunnerRespawnManager['prepareFreshExplicitResumeAdmission']>;
@@ -4625,6 +4631,7 @@ export async function startDaemonSessionControlRuntime(
                 readAccountChangesCheckpoint: () => spawnParams.getApiMachineForSessions()?.readAccountChangesCheckpoint(),
                 machineId: spawnParams.machineId,
                 freshCallerDemand,
+                ...(behavior.preparedProviderRestart ? { preparedProviderRestart: behavior.preparedProviderRestart } : {}),
                 prepareAgentIsolationMember: prepareSessionAgentIsolationMember(requesterRuntime,
                   shutdownCancellationDomains.daemonWorkSignal, ordinaryAgentIsolationAccountSource
                     ?? (!requesterRuntime && !existingSessionId
@@ -4801,7 +4808,8 @@ export async function startDaemonSessionControlRuntime(
   const spawnSessionWithAdmission = async (
     options: SpawnSessionOptions,
     behavior: Readonly<{ freshExplicitResume: boolean; freshLaunchRequest?: boolean; completingPlannedRestart?: boolean;
-      pendingActivation?: PendingSessionResumeAdmission; admissionSignal?: AbortSignal }>,
+      pendingActivation?: PendingSessionResumeAdmission; admissionSignal?: AbortSignal;
+      preparedProviderRestart?: PreparedConnectedAccountModelRestart }>,
   ): Promise<SpawnSessionResult> => {
     const canCompletePlannedRestart = () => behavior.completingPlannedRestart === true
       && !controlRuntimeResourcesDisposed
@@ -4946,6 +4954,7 @@ export async function startDaemonSessionControlRuntime(
       {
         nudgeAlreadyRunningPendingQueue: true,
         automaticExistingSessionResume,
+        ...(behavior.preparedProviderRestart ? { preparedProviderRestart: behavior.preparedProviderRestart } : {}),
         isLaunchAdmissionCurrent,
         callerSignal: signal,
         ...(currentResumeAdmission ? { currentResumeAdmission } : {}),
@@ -5241,7 +5250,7 @@ export async function startDaemonSessionControlRuntime(
     { min: 1_000, max: 10 * 60_000 },
   );
   const versionRuntimeRefreshAttemptHandoff =
-    createVersionRuntimeRefreshAttemptHandoff<RestartSessionRunnerCompletion>({
+    createVersionRuntimeRefreshAttemptHandoff<RestartSessionRunnerCompletion, PreparedConnectedAccountModelRestart>({
       // The respawn owner settles success/failure under its existing spawn
       // lifecycle. A second handoff deadline cannot expire healthy retirement
       // or replacement preparation before that owner has finished.
@@ -5544,6 +5553,9 @@ export async function startDaemonSessionControlRuntime(
     // An existing version handoff must also retain this exact predecessor.
     spawnSession: (options, predecessor) => spawnSessionWithAdmission(options, {
       freshExplicitResume: false,
+      preparedProviderRestart: predecessor.intended ? versionRuntimeRefreshAttemptHandoff.readPreparedProviderRestart(
+        predecessor.sessionId, predecessor.previousPid, predecessor.trackedSession,
+      ) : undefined,
       completingPlannedRestart: predecessor.intended && (
         versionRuntimeRefreshAttemptHandoff.has(
           predecessor.sessionId, predecessor.previousPid, predecessor.trackedSession,
@@ -5908,6 +5920,7 @@ export async function startDaemonSessionControlRuntime(
       reason: 'version_runtime_refresh';
       requesterReason?: Parameters<typeof restartSessionRunnerOnCurrentRuntime>[0]['request']['reason'] | 'request_auth_source_cutover';
       transientSpawnOptions?: SpawnSessionOptions;
+      preparedProviderRestart?: PreparedConnectedAccountModelRestart;
       completionTimeoutMs?: number | null;
       canSignal?: () =>
         | PlannedRunnerRestartSignalGateResult
@@ -5936,6 +5949,7 @@ export async function startDaemonSessionControlRuntime(
       tracked: input.tracked,
       ...(input.completionTimeoutMs !== undefined ? { timeoutMs: input.completionTimeoutMs } : {}),
       ...(input.transientSpawnOptions ? { transientSpawnOptions: input.transientSpawnOptions } : {}),
+      ...(input.preparedProviderRestart ? { preparedProviderRestart: input.preparedProviderRestart } : {}),
     };
     return await requestPlannedRunnerRestart({
       reason: input.requesterReason ?? input.reason,
@@ -7707,7 +7721,12 @@ export async function startDaemonSessionControlRuntime(
       await params.observeSessionScopeExit?.(tracked);
     },
     ownerRemainder,
-    spareHeldAgent: tracked => sparedHeldAgents.spare(tracked),
+    spareHeldAgent: tracked => {
+      if (tracked.happySessionId && versionRuntimeRefreshAttemptHandoff.readPreparedProviderRestart(
+        tracked.happySessionId, tracked.pid, tracked,
+      )) return null;
+      return sparedHeldAgents.spare(tracked);
+    },
     endStrandedHeldAgent: tracked => sparedHeldAgents.endStranded(tracked),
     trackedSessionsByKey: params.trackedSessionsByKey,
     spawnResourceCleanupByKey: params.spawnResourceCleanupByKey,
@@ -11870,6 +11889,122 @@ export async function startDaemonSessionControlRuntime(
     const { state, tracked } = await resolveSessionRunnerStatusState(input);
     return await resolveSessionRunnerRuntimeStatusV2({ state, tracked });
   };
+  const handleSessionRunnerRestart = async (
+    request: RestartSessionRunnerRequest,
+    options?: Readonly<{ allowNativeBackgroundInterruption: true }>,
+    requestRestart: Parameters<typeof restartSessionRunnerOnCurrentRuntime>[0]['requestRestart'] = requestSessionRunnerVersionRuntimeRefresh,
+  ): Promise<RestartSessionRunnerResult> => {
+    const tracked = findTrackedSessionByHappySessionId(
+      params.trackedSessionsByKey.values(),
+      request.sessionId,
+    );
+    const expectedRunnerProcessIdentity =
+      tracked && !('v' in request)
+        ? captureRunnerRestartIdentityWitness(tracked)
+        : undefined;
+    const currentIdentity = resolveCurrentSessionRunnerLaunchIdentity();
+    const agentRuntimeCurrentness =
+      await resolveTrackedRunnerRuntimeCurrentness(tracked);
+    return await restartSessionRunnerOnCurrentRuntime({
+      request,
+      expectedRunnerProcessIdentity,
+      tracked,
+      currentIdentity,
+      resolveCurrentIdentity: resolveCurrentSessionRunnerLaunchIdentity,
+      agentRuntimeVersionState: agentRuntimeCurrentness.versionState,
+      agentRuntimeRestartUnavailableReason:
+        agentRuntimeCurrentness.restartUnavailableReason,
+      resolveAgentRuntimeCurrentness:
+        resolveTrackedRunnerRuntimeCurrentness,
+      requestRestart,
+      readNativeRuntimeActivity: readSessionRunnerNativeRuntimeActivity,
+      ...options,
+      resolveActivityDisabledReason:
+        resolveSessionRunnerActivity,
+      refreshTrackedSessionRuntimeSnapshot:
+        refreshTrackedSessionRuntimeSnapshotForPlannedRestart,
+    });
+  };
+  const restartSessionWithConnectedAccount: NonNullable<Parameters<typeof createDaemonExternalActionExecution>[0]['restartSessionWithConnectedAccount']> = async (input, owner) => {
+    const { connectedAccountModel, sessionId, machineId, signal } = input;
+    const leaseScope = createProviderLaunchResourceScope({
+      onCleanupError: () => logger.warn('[DAEMON] Failed to release replacement Provider custody'),
+    });
+    leaseScope.register(owner.releaseAccount);
+    let references = 1;
+    const release = async () => { if (--references === 0) await leaseScope.release().catch(() => undefined); };
+    const retain = () => {
+      references++;
+      let held = true;
+      return async () => {
+        if (!held) return;
+        held = false;
+        await release();
+      };
+    };
+    try {
+      if (!connectedAccountModel) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      signal?.throwIfAborted();
+      const status = await resolveSessionRunnerStatusV2({ sessionId });
+      const state = readSessionRunnerRuntimeStateForRestartV1(status.state, { sessionId, machineId });
+      if ('ok' in state) return state;
+      const request = buildSessionRunnerProviderBindingRestartRequestV2({ runtimeState: state, runnerProcessIdentity: status.runnerProcessIdentity });
+      if ('ok' in request) return request;
+      let providerRefusal: Readonly<{ ok: false; errorCode: string; error: string; failureCause?: unknown }> | undefined;
+      const result = await handleSessionRunnerRestart(request, undefined, async planned => {
+        signal?.throwIfAborted();
+        const tracked = planned.tracked;
+        const options = tracked.spawnOptions;
+        const agentId = resolveTrackedSessionCatalogAgentId(tracked);
+        const backendTarget = options?.backendTarget;
+        if (!agentId || !backendTarget) {
+          providerRefusal = { ok: false, errorCode: 'provider_incompatible_with_agent', error: 'provider_incompatible_with_agent' };
+          return { signaled: false };
+        }
+        const connectedServices = ConnectedServiceBindingsV2IngressSchema.safeParse(options?.connectedServices);
+        const registry = await acquireDaemonPluginRuntimeRegistryLease();
+        leaseScope.register(registry.release);
+        const lifetime = shutdownCancellationDomains.daemonWorkSignal;
+        const selection = { v: 2 as const, ref: connectedAccountModel.modelRef, updatedAt: Date.now() };
+        const prepareNonPurposeProvider = async (): Promise<never> => { throw new Error('Expected Connected Account purpose launch'); };
+        const prepared = await prepareProviderLaunch({
+          selection, agentId, machineId, sessionId,
+          backendTarget,
+          previousBinding: options?.providerBindingMetadataV1 ?? null,
+          confirmation: null,
+          connectedServices: connectedServices.success ? connectedServices.data : null,
+          featureEnabled: () => resolveDaemonProvidersFeatureEnabled({ api: params.api, env: params.processEnv,
+            resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot }),
+          managedPurposeContext: {
+            lease: registry, happyHomeDir: configuration.happyHomeDir, signal: lifetime,
+            readProviderSettings: () => prepareProviderSettingsForCli({ readSnapshot: owner.provider.getAccountSettingsSnapshot,
+              operationContext: owner.provider.savedSecretOperationContext, signal: lifetime }),
+            resolveManagedPurposeBindingIntentSelection: owner.provider.resolveManagedPurposeBindingIntentSelection,
+            ...(params.projectProviderModelsForAccount ? { readModelProjection: (query, querySignal) =>
+              params.projectProviderModelsForAccount!(query, { ...owner.provider, signal: querySignal }) } : {}),
+            purposeBindings: owner.purposeBindings, connectedAccountRequestAuth: connectedAccountRequestAuthService,
+            accountAuthority: owner.provider.managedRuntimeAccount,
+            restartCredentialAdmission: { operationId: sessionId, binding: connectedAccountModel.binding,
+              requestAuth: connectedAccountRequestAuthService, signal },
+          },
+          resolvePrerequisites: prepareNonPurposeProvider,
+          createAuthorizationAttempt: prepareNonPurposeProvider,
+        });
+        signal?.throwIfAborted();
+        if (!prepared.ok) {
+          providerRefusal = { ok: false, errorCode: prepared.error.code, error: prepared.error.code,
+            failureCause: prepared.error.failureCause };
+          return { signaled: false };
+        }
+        if (prepared.kind !== 'managedPurpose') return { signaled: false };
+        return await requestSessionRunnerVersionRuntimeRefresh({ ...planned,
+          canSignal: async () => !signal?.aborted && (await planned.canSignal?.() ?? true),
+          preparedProviderRestart: { purpose: prepared, modelSelection: { ...selection, ref: prepared.selection }, retain },
+        });
+      });
+      return providerRefusal ?? result;
+    } finally { await release(); }
+  };
   const onSessionStartupFailure = createOnDaemonSessionStartupFailure({
     trackedSessionsByKey: params.trackedSessionsByKey,
     spawnAwaiterByKey: params.spawnAwaiterByKey,
@@ -12288,6 +12423,7 @@ export async function startDaemonSessionControlRuntime(
     };
   };
   const externalActionExecutionInput: Parameters<typeof createDaemonExternalActionExecution>[0] = {
+    restartSessionWithConnectedAccount,
     openTeamCredentialQuotaTunnel: params.openTeamCredentialQuotaTunnel,
     resolveTransitionConnectedServiceAdmission: (credentials, requester, { sessionId, signal }) =>
       sessionId ? resolveConnectedServiceAdmission(credentials, requester, { sessionId, signal }) : Promise.resolve(undefined),
@@ -15306,38 +15442,7 @@ export async function startDaemonSessionControlRuntime(
         });
       },
       handleSessionConnectedServiceRuntimeAuthRefresh,
-      handleSessionRunnerRestart: async (request, options) => {
-        const tracked = findTrackedSessionByHappySessionId(
-          params.trackedSessionsByKey.values(),
-          request.sessionId,
-        );
-        const expectedRunnerProcessIdentity =
-          tracked && !('v' in request)
-            ? captureRunnerRestartIdentityWitness(tracked)
-            : undefined;
-        const currentIdentity = resolveCurrentSessionRunnerLaunchIdentity();
-        const agentRuntimeCurrentness =
-          await resolveTrackedRunnerRuntimeCurrentness(tracked);
-        return await restartSessionRunnerOnCurrentRuntime({
-          request,
-          expectedRunnerProcessIdentity,
-          tracked,
-          currentIdentity,
-          resolveCurrentIdentity: resolveCurrentSessionRunnerLaunchIdentity,
-          agentRuntimeVersionState: agentRuntimeCurrentness.versionState,
-          agentRuntimeRestartUnavailableReason:
-            agentRuntimeCurrentness.restartUnavailableReason,
-          resolveAgentRuntimeCurrentness:
-            resolveTrackedRunnerRuntimeCurrentness,
-          requestRestart: requestSessionRunnerVersionRuntimeRefresh,
-          readNativeRuntimeActivity: readSessionRunnerNativeRuntimeActivity,
-          ...options,
-          resolveActivityDisabledReason:
-            resolveSessionRunnerActivity,
-          refreshTrackedSessionRuntimeSnapshot:
-            refreshTrackedSessionRuntimeSnapshotForPlannedRestart,
-        });
-      },
+      handleSessionRunnerRestart,
       handleSessionRunnerRestartAll: async (request) => {
         return await restartAllSessionRunnersOnCurrentRuntime({
           shouldContinue: () => !isRuntimePublicationQuiescing(),

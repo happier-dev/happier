@@ -39,7 +39,7 @@ export function createCliSessionModelActionDeps(
       const { sessionId: _sessionId, ...transition } = result;
       return SessionModelTransitionResultV1Schema.parse(transition);
     },
-    sessionModelSet: async ({ context, callerInputConstraints, sessionId, modelId, providerConnectionId, modelSelection, teamCredentialModel, teamVisibilityGrantConsent, captureBefore, expected, applyTiming }) => {
+    sessionModelSet: async ({ context, callerInputConstraints, sessionId, modelId, providerConnectionId, modelSelection, connectedAccountBinding, teamCredentialModel, teamVisibilityGrantConsent, captureBefore, expected, applyTiming }) => {
       const credentials = params.credentials;
       if (!credentials) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
@@ -67,6 +67,7 @@ export function createCliSessionModelActionDeps(
         ...(normalizedModelId ? { modelId: normalizedModelId } : {}),
         ...(providerConnectionId !== undefined ? { providerConnectionId } : {}),
         ...(modelSelection !== undefined ? { modelSelection } : {}),
+        ...(connectedAccountBinding !== undefined ? { connectedAccountBinding } : {}),
         ...(teamCredentialModel !== undefined ? { teamCredentialModel } : {}),
         ...(teamVisibilityGrantConsent !== undefined ? { teamVisibilityGrantConsent } : {}),
         ...(callerInputConstraints ? { callerInputConstraints } : {}),

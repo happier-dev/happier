@@ -2931,6 +2931,7 @@ export type ActionExecutorDeps = Readonly<{
     captureBefore?: boolean;
     expected?: SessionModelMutationExpectedV1;
     modelSelection?: import('../../providers/selection/v2.js').ConnectedAccountSessionModelRefV2;
+    connectedAccountBinding?: import('../../connect/connectedAccountPurposeBindings.js').QualifiedConnectedAccountPurposeBindingV1;
     providerConnectionId?: string | null;
     teamCredentialModel?: import('../../teams/credentials/resourceV1.js').TeamCredentialProviderModelSelectionV1;
     teamVisibilityGrantConsent?: Readonly<{ teamId: string }>;

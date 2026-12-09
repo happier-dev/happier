@@ -1511,6 +1511,12 @@ export function createCliActionDeps(params: CliActionDepsParams,
         provisionerAccount: { token: params.token, credentials: params.credentials, serverUrl: todoHomeBaseUrl },
         managedMachineAction: (readEffectiveDeps?.() ?? actionDeps).managedMachineAction,
         readSessionMachineId: async (target, context) => {
+          // The signed receiver has already resolved this exact Session's Machine.
+          // Wake preparation consumes placement without opening owner metadata as the requester.
+          if (context.externalActionExecutionAuthorization && context.externalActionTarget?.kind === 'session'
+            && context.externalActionTarget.sessionId === target.sessionId && context.expectedSessionMachineId) {
+            return context.expectedSessionMachineId;
+          }
           if (target.sessionId === readCliActionBoundSessionId(params.sessionId)
             && !context.expectedSessionAddress) {
             return await resolveCurrentSessionValue('machineId', context.signal);

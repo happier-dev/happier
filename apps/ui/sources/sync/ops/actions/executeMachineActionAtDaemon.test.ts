@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { SESSION_RUNTIME_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -10,6 +11,29 @@ const reviewDigest = 'M'.repeat(43);
 const refused = (actionArgs: unknown): ActionExecuteResult => ({ ok: false,
     errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',
     details: { reviewDigest, review: { actionArgs, preview: { summary: 'Review the prepared effect' } } } });
+
+it('uses signed Machine admission for an exact Connected Account restart and preserves its typed refusal', async () => {
+    const actionId = SESSION_RUNTIME_REFRESH_ACTION_ID_V1;
+    const purpose = { consumer: { pluginId: 'provider.test', localId: 'gateway' }, purpose: 'inference' };
+    const connectedAccountModel = {
+        modelRef: { source: 'connected_account', purpose, endpointTemplateId: 'messages',
+            agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'anthropic/claude-sonnet' },
+        binding: { purpose, target: { kind: 'group',
+            service: { pluginId: 'account.test', localId: 'subscription' }, groupId: 'beta' } },
+    };
+    const previous = { sessionId: 'session', machineId: 'owner-machine', mode: 'force_current_cli' };
+    const exact = { ...previous, connectedAccountModel };
+    expect(isUiMachineOwnedAdmissionAction(actionId, previous)).toBe(false);
+    expect(isUiMachineOwnedAdmissionAction(actionId, { ...exact, mode: 'if_stale' })).toBe(false);
+    const refusal = { ok: false, errorCode: 'provider_binding_not_current', error: 'provider_binding_not_current' } as const;
+    const reply = isUiMachineOwnedAdmissionAction(actionId, exact)
+        ? await executeMachineActionAtDaemon(actionId, exact, context, async input => {
+            expect(input).toEqual(exact);
+            return refusal;
+        })
+        : { ok: false, errorCode: 'legacy_machine_rpc' };
+    expect(reply).toEqual(refusal);
+});
 
 it('returns the exact Environment creation repair issues before dispatching the Machine Action', async () => {
     const execute = vi.fn();

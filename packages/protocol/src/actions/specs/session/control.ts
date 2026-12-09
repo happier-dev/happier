@@ -75,6 +75,7 @@ function createSessionLifetimeControlActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.runtime.refresh', executionPlacement: 'session', approval: { result: 'none' },
+    requesterAccountContentDemandForInput: input => input.connectedAccountModel !== undefined,
     // Restarting a runner drives the Session's Machine.
     machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     title: 'Refresh Session runtime',

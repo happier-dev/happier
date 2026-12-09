@@ -1,5 +1,16 @@
 import { readProviderSettingsForCli } from '../settings/read';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { once } from 'node:events';
+import { createConnectedAccountPurposeMaterializer } from '@happier-dev/cli-common/connectedAccounts';
+import { createConnectedAccountRequestAuthService } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthService';
+import { createDaemonQualifiedRequestAuthCallbacks } from '@/daemon/connectedServices/requestAuth/createDaemonQualifiedRequestAuthCallbacks';
+import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
+import { createAccountSettingsConnectedAccountSecrets, createQualifiedConnectedAccountDaemonPersistence } from '@/daemon/connectedServices/qualifiedConnectedAccountDaemonPersistence';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
@@ -194,6 +205,158 @@ describe('Provider-managed Connected Account purpose launch', () => {
       } finally { await resources.retire(); targetLifetime.abort(); redaction.close(); await fixture.cleanup(); }
     });
   });
+  it('refuses the exact requester Provider launch when V4 withdraws an otherwise listed grant before restart', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'purpose-restart-grant-' }, async ({ homeDir }) => {
+      const directory = join(homeDir, 'fixture');
+      let authenticateRequest: (capability: unknown) => Promise<boolean> = async () => false;
+      let upstreamEffects = 0;
+      const upstream = createServer(async (request, response) => {
+        request.resume();
+        if (!await authenticateRequest(request.headers['x-fixture-capability'])) {
+          response.writeHead(403).end();
+          return;
+        }
+        upstreamEffects++;
+        response.writeHead(200).end('authorized Bob');
+      });
+      upstream.listen(0, '127.0.0.1');
+      await once(upstream, 'listening');
+      const address = upstream.address();
+      if (!address || typeof address === 'string') throw new Error('Expected TCP Provider fixture');
+      const fixture = await createManagedRunLaunchFixture({ directory, happyHomeDir: homeDir,
+        physicalGateway: true, sourceEnvelopeTransport: 'cpx-v1',
+        useSavedAccountToken: true, upstreamUrl: `http://127.0.0.1:${address.port}/responses`,
+        connectedAccountModels: [{ id: 'example', name: 'Example' }] });
+      const gateway = fixture.gateway!;
+      const credentials = { token: 'bob-token', encryption: null };
+      const getAccountEncryptionMode = async () => 'plain' as const;
+      const persistence = createQualifiedConnectedAccountDaemonPersistence({ credentials, getAccountEncryptionMode,
+        secrets: createAccountSettingsConnectedAccountSecrets({ expectedScopeKey: resolveAccountSettingsScopeKey(credentials) }) });
+      const established = createQualifiedConnectedAccountEstablishedRuntimeOwner({ credentials,
+        reloadController: gateway.controller, getAccountEncryptionMode, configuration: persistence.configuration });
+      const unused = async (): Promise<never> => { throw new Error('Unrelated Account operation'); };
+      const accountTarget = connectedAccountTarget.account;
+      const bob = createConnectedAccountPurposeBindingOwner({ credentialOwnerAccountId: 'bob',
+        store: { read: async () => ({ v: 1, bindings: [] }), update: unused, subscribe: () => ({ dispose() {} }) },
+        selectTarget: unused,
+        resolveTarget: async (target, signal) => (await gateway.purposeBindingOwner.resolveBindingIntentSelection({
+          purpose, target, serviceRefs: [service], signal,
+        })).resolved,
+        resolveCredentialRevision: (ref, signal) => established.readCredentialRevision({ account: ref, signal }),
+        materializeAccount: createConnectedAccountPurposeMaterializer(established),
+        projectTargetAccounts: unused, assertTargetAccountMaterializable: unused,
+      });
+      const readSession = vi.fn(unused);
+      const callbacks = createDaemonQualifiedRequestAuthCallbacks({ withSessionAccountContext: readSession });
+      const materializeHeaders = vi.fn(callbacks.materializeHeaders);
+      const requestAuth = createConnectedAccountRequestAuthService({ ...callbacks, materializeHeaders,
+        refreshAfterAuthFailure: unused, reportQuotaFailure: unused });
+      const expectedToken = 'synthetic-requester-credential';
+      authenticateRequest = async capability => {
+        const subject = gateway.requestAuthRegistry.authenticate(capability);
+        if (!subject) return false;
+        try {
+          const material = await requestAuth.lookupRequestAuth({ subject, purpose });
+          return material.headers.authorization === `Bearer ${expectedToken}`;
+        } catch { return false; }
+      };
+      let revoked = false;
+      const snapshotAccounts: unknown[] = [];
+      const transport = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+        expect(new URL(String(url)).pathname).toBe('/v4/connect/qualified/credential');
+        snapshotAccounts.push(config?.headers?.Authorization);
+        if (revoked) return { status: 404, data: null };
+        return { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref: accountTarget,
+          authenticationModeId: 'manual', revisionSemantics: 'revisioned', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
+          configurationRevision: null, metadata: { scopes: [] }, content: { t: 'plain', v: { v: 1,
+            values: { token: expectedToken } } } }) };
+      });
+      const prepare = (exactRestart: boolean) => {
+        const managedPurposeContext = { lease: fixture.lease, happyHomeDir: homeDir,
+          resolveManagedPurposeBindingIntentSelection: bob.resolveBindingIntentSelection,
+          purposeBindings: bob,
+          accountAuthority: { readCredentials: async () => credentials, connectedAccountsOwner: bob,
+            operationAuthority: gateway.operationAuthority.forPurposeBindingOwner(bob) },
+          ...(exactRestart ? { restartCredentialAdmission: { operationId: 'alice-session:previous-runner',
+            binding: { purpose, target: connectedAccountTarget }, requestAuth } } : {}) };
+        return prepareProviderLaunch({ selection: selectSource(fixture.agentTargetKey, 'example'),
+          backendTarget: { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
+          machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null, confirmation: null,
+          connectedServices: exactRestart ? null : retainedServices, featureEnabled: true, resolvePrerequisites: async () => ({ ok: true }),
+          createAuthorizationAttempt: unused, managedPurposeContext });
+      };
+      try {
+        revoked = true;
+        await expect(prepare(false)).resolves.toMatchObject({ ok: true, kind: 'managedPurpose' });
+        expect(snapshotAccounts).toEqual([]);
+        await expect(prepare(true)).resolves.toMatchObject({ ok: false, error: { code: 'provider_authorization_changed',
+          failureCause: { phase: 'providers.restart_credential_admission', errorCode: 'request_auth_binding_unavailable' } } });
+        revoked = false;
+        const prepared = await prepare(true);
+        expect(prepared).toMatchObject({ ok: true, kind: 'managedPurpose',
+          selection: { source: 'connected_account', purpose, modelId: 'example' } });
+        if (!prepared.ok || prepared.kind !== 'managedPurpose') throw new Error('Requester launch unavailable');
+        expect(snapshotAccounts).toEqual(['Bearer bob-token', 'Bearer bob-token']);
+        expect(readSession).not.toHaveBeenCalled();
+        expect(materializeHeaders).not.toHaveBeenCalled();
+        await expect(readFile(join(directory, 'gateway-starts'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+        // The retiring Session's Account still owns durable options. Its catalog
+        // and current model must not answer the requester-authored restart again.
+        const backendTarget = { kind: 'backend' as const, backendId: fixture.agentId };
+        const resources = createProviderLaunchResourceScope();
+        const redaction = createProviderRedactionLease({ values: [] });
+        const oldCatalog = vi.fn(async () => { throw new Error('Retiring Session catalog is unavailable'); });
+        const input = { options: { directory: homeDir, backendTarget, machineId: fixture.machineId,
+          existingSessionId: 'alice-session', connectedServices: retainedServices },
+          effectiveBackendTarget: backendTarget, catalogAgentId: fixture.agentId,
+          modelSelection: selectSource(fixture.agentTargetKey, 'retiring-model'),
+          profileEnvironmentVariables: {}, daemonSpawnHooks: null, persistedProviderBinding: null,
+          normalizedExistingSessionId: 'alice-session', processEnv: {}, accountSettingsSnapshot: fixture.snapshot,
+          providerRuntimeHomeDir: homeDir, resolveProvidersFeatureEnabled: () => true,
+          resolveManagedPurposeBindingIntentSelection: oldCatalog,
+          pluginRuntimeLease: { currentRegistry: fixture.lease.registry, acquire: async () => fixture.lease, release: async () => {} },
+          launchResourceScope: resources,
+          preparedManagedPurpose: prepared };
+        try {
+          const replacement = await prepareDaemonProviderLaunch(input);
+          expect(replacement).toMatchObject({ ok: true, managedPurpose: prepared });
+          expect(oldCatalog).not.toHaveBeenCalled();
+          if (!replacement.ok || !replacement.managedPurpose) throw new Error('Captured launch unavailable');
+          const child = await prepareDaemonSpawnChildEnvironment({ options: replacement.options,
+            effectiveModelSelection: selectSource(fixture.agentTargetKey, 'example'), terminal: undefined,
+            resolvedAgentId: fixture.agentId, profileEnvironmentVariables: {}, daemonSpawnHooks: null,
+            pluginRuntimeRegistry: fixture.lease.registry, processEnv: {}, connectedServiceAuth: null,
+            connectedServiceMaterializationIdentity: null, providerBindingAttempt: null,
+            managedPurpose: replacement.managedPurpose, providerAgentTargetKey: replacement.agentTargetKey,
+            providerDiagnosticRedactionLease: redaction, launchResourceScope: resources });
+          if (!child.ok) throw new Error(JSON.stringify({ code: child.result.errorCode, detail: child.result.errorDetail, message: child.result.errorMessage }));
+          expect(child.spawnEnvironment.providerBindingLaunchHandoff).toMatchObject({
+            selection: { modelId: 'example' }, providerBinding: { source: { account: accountTarget }, model: { id: 'example' } },
+          });
+          expect(snapshotAccounts.every(account => account === 'Bearer bob-token')).toBe(true);
+          const readsBeforeVendor = snapshotAccounts.length;
+          expect(readsBeforeVendor).toBe(4);
+          expect((await readFile(join(directory, 'gateway-starts'), 'utf8')).trim().split('\n')).toHaveLength(1);
+          const response = await fetch(child.extraEnvForChild.RUN_PROVIDER_URL + '/responses', {
+            method: 'POST', headers: { authorization: 'Bearer ' + child.extraEnvForChild.RUN_PROVIDER_TOKEN,
+              'content-type': 'application/json' }, body: JSON.stringify({ model: 'example', input: 'after retirement' }) });
+          expect(response.status).toBe(200);
+          expect(await response.text()).toBe('authorized Bob');
+          expect(upstreamEffects).toBe(1);
+          expect(materializeHeaders).toHaveBeenCalledTimes(1);
+          expect(snapshotAccounts.slice(readsBeforeVendor)).toEqual(Array(4).fill('Bearer bob-token'));
+          expect(readSession).not.toHaveBeenCalled();
+        } finally { await resources.retire(); redaction.close(); }
+      } finally {
+        transport.mockRestore();
+        await fixture.cleanup();
+        upstream.closeAllConnections();
+        await new Promise<void>(resolve => upstream.close(() => resolve()));
+      }
+    });
+  });
+
   it('refuses a managed source selected for a mismatched Agent target', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'purpose-target-' }, async ({ homeDir }) => {
       const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,

@@ -4,11 +4,18 @@ import { readSessionRunnerRestartIdentityGuardV1, RestartSessionRunnerRequestV1S
 
 import { SessionProviderBindingSecurityChangeConfirmationV1Schema, type SessionProviderBindingSecurityChangeConfirmationV1 } from '../../providers/sessions/bindingMetadataV1.js';
 import { SessionRunnerProcessIdentityV2Schema, type SessionRunnerProcessIdentityV2 } from './sessionRunnerRuntimeV2.js';
+import { QualifiedConnectedAccountPurposeBindingV1Schema, qualifiedPurposeKey } from '../../connect/connectedAccountPurposeBindings.js';
+import { ConnectedAccountSessionModelRefV2Schema } from '../../providers/selection/v2.js';
 import type { SessionRunnerRuntimeStateV1 } from './sessionRunnerRuntimeV1.js';
 
 const SessionRunnerSessionIdV2Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const SessionRunnerIdentityV2Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const SessionRunnerPidV2Schema = lazyZodSchema(() => z.number().check(z.int(), z.positive()));
+
+const ConnectedAccountRestartModelV1Schema = lazyZodSchema(() => z.strictObject({
+  modelRef: ConnectedAccountSessionModelRefV2Schema,
+  binding: QualifiedConnectedAccountPurposeBindingV1Schema,
+}).check(z.refine(value => qualifiedPurposeKey(value.modelRef.purpose) === qualifiedPurposeKey(value.binding.purpose))));
 
 /** Process-attested restart on current peers. V1 retains its exact predecessor wire. */
 export const RestartSessionRunnerRequestV2Schema = lazyZodSchema(() => {
@@ -52,7 +59,11 @@ export const SessionRunnerRuntimeRefreshActionInputV1Schema = lazyZodSchema(() =
   serverId: z.optional(SessionRunnerIdentityV2Schema),
   mode: z.optional(SessionRunnerRestartModeV1Schema),
   providerBindingSecurityChangeConfirmationV1: z.optional(SessionProviderBindingSecurityChangeConfirmationV1Schema),
+  connectedAccountModel: z.optional(ConnectedAccountRestartModelV1Schema),
 }).check(z.superRefine((value, ctx) => {
+  if (value.connectedAccountModel && (value.mode !== 'force_current_cli' || value.providerBindingSecurityChangeConfirmationV1)) {
+    ctx.addIssue({ code: 'custom', path: ['connectedAccountModel'], message: 'A Connected Account selection requires a separate forced restart' });
+  }
   const confirmation = value.providerBindingSecurityChangeConfirmationV1;
   if (confirmation && (value.mode !== 'force_current_cli' || confirmation.sessionId !== value.sessionId)) {
     ctx.addIssue({ code: 'custom', path: ['providerBindingSecurityChangeConfirmationV1'],

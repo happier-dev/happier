@@ -3555,6 +3555,7 @@ async function runHostedSessionRuntime(
   const initialActiveTargetBasis: AuthorizedSessionModelTransitionTarget = {
     selection: initialActiveSelection,
     ...(activeProviderBindingHandoff?.selection ? { connectedAccountSelection: activeProviderBindingHandoff.selection } : {}),
+    ...(activeProviderBindingHandoff?.connectedAccountBinding ? { connectedAccountBinding: activeProviderBindingHandoff.connectedAccountBinding } : {}),
     ...(hookRuntime.readAppliedTeamCredentialModel
       ? { readAppliedTeamCredentialModel: hookRuntime.readAppliedTeamCredentialModel.bind(hookRuntime) }
       : {}),
@@ -4033,6 +4034,7 @@ async function runHostedSessionRuntime(
     const admittedTarget = authorizeModelTransition.bindCurrentAuthorizationProof({
       selection: activeTarget.selection,
       ...(handoff.selection ? { connectedAccountSelection: handoff.selection } : {}),
+      ...(handoff.connectedAccountBinding ? { connectedAccountBinding: handoff.connectedAccountBinding } : {}),
       policy: activeTarget.policy,
       providerBinding: handoff.providerBinding ?? projectAgentSessionProviderBindingV1({
         metadata: handoff.sessionBindingMetadata,

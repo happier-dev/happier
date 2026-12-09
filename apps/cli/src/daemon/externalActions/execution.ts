@@ -44,6 +44,8 @@ import { createClientActionReverseDispatcher } from "@/session/actions/clientAct
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createHostExternalSessionActionAdapter } from '@/session/actions/externalSessions/hostExternalSessionActionTransport';
 import type { ApiMachineClient } from "@/api/apiMachine";
+import type { RuntimeProviderAccountModelProjectionContext } from '@/providers/modelManagement/runtimeServices';
+import type { ConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createProviderErrorV1 as createForegroundProviderError } from "@happier-dev/protocol/providers/errors";
 import { configuration } from "@/configuration";
 import { runWithServerHttpBaseUrl } from "@/api/client/serverHttpBaseUrl";
@@ -136,8 +138,16 @@ export function offersAccountPluginRealm(actionId: string, knownExecutionPlaceme
 
 export function createDaemonExternalActionExecution({
   readGuestHomeHostIdentity,
-  params, requiresPortableSessionSpawnServerIdentity, requesterAccountOperationContext, acquireDaemonPluginRuntimeRegistryLease, shutdownCancellationDomains, isSessionCallerCurrent, externalActionApprovalExecutionOriginCurrentness, externalActionIngressOwner, externalActionContributedApprovalReplay, observeContributedPluginExecution, relayDiscussionAgentPublication, externalActionInstallationIdentity, ownerRemainder, isRuntimePublicationQuiescing, pluginRuntimeController, connectedAccountRequestAuthRegistry, requireConnectedAccountRequestAuthHttpPort, localServicesActionFeatureGate, localServicesRuntimeActionRoutes, localServicesRuntime, externalActionContributedInvoker, externalActionContributedDefinitionLister, externalActionTranscriptFollowLeaseRegistry, resolveTransitionConnectedServiceAdmission,
+  params, requiresPortableSessionSpawnServerIdentity, requesterAccountOperationContext, acquireDaemonPluginRuntimeRegistryLease, shutdownCancellationDomains, isSessionCallerCurrent, externalActionApprovalExecutionOriginCurrentness, externalActionIngressOwner, externalActionContributedApprovalReplay, observeContributedPluginExecution, relayDiscussionAgentPublication, externalActionInstallationIdentity, ownerRemainder, isRuntimePublicationQuiescing, pluginRuntimeController, connectedAccountRequestAuthRegistry, requireConnectedAccountRequestAuthHttpPort, localServicesActionFeatureGate, localServicesRuntimeActionRoutes, localServicesRuntime, externalActionContributedInvoker, externalActionContributedDefinitionLister, externalActionTranscriptFollowLeaseRegistry, resolveTransitionConnectedServiceAdmission, restartSessionWithConnectedAccount,
 }: Readonly<{
+  restartSessionWithConnectedAccount?: (
+    request: Parameters<NonNullable<ActionExecutorDeps['sessionRuntimeRefresh']>>[0],
+    owner: Readonly<{
+      provider: RuntimeProviderAccountModelProjectionContext;
+      purposeBindings: Pick<ConnectedAccountPurposeBindingOwner, 'activatePurposeBindings'>;
+      releaseAccount: () => Promise<void>;
+    }>,
+  ) => Promise<unknown>;
   readGuestHomeHostIdentity?: Parameters<typeof createDaemonManagedMachineActionAdapter>[0]['readGuestHomeHostIdentity'];
   params: Readonly<{
 machineId: string;
@@ -1235,6 +1245,36 @@ resolveServerFeaturesSnapshot?: () =>
         ...(resolveAuthenticatedAccountId ? { resolveAuthenticatedAccountId } : {}),
         ...(requesterAccountContext ? { admittedAccountEncryptionMode: requesterAccountContext.accountEncryptionCurrentness?.mode ?? 'unknown' } : {}),
         ...(sessionStopEffect ? { sessionStop: sessionStopEffect } : {}),
+        ...(restartSessionWithConnectedAccount ? { restartSessionWithConnectedAccount: async request => {
+          const authority = request.context.externalActionExecutionAuthorization;
+          const target = request.context.externalActionTarget;
+          const requester = readRequesterAccountActionContext(authority);
+          const refusal = { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' } as const;
+          if (!requester?.retainForOperation || !authority || !('authentication' in authority.binding) || authority.binding.authentication.kind !== 'account'
+            || authority.binding.target.kind !== 'machine' || authority.binding.target.machineId !== params.machineId
+            || request.machineId !== params.machineId || request.context.expectedSessionMachineId !== request.machineId
+            || target?.kind !== 'session' || target.sessionId !== request.sessionId) return refusal;
+          const retained = await requester.retainForOperation(shutdownCancellationDomains.daemonWorkSignal);
+          let handedOff = false;
+          try {
+            const selected = readRequesterAccountActionContext(retained.authorization);
+            if (!selected) return refusal;
+            const readers = createRequesterAccountReaders({ operationContext: selected.savedSecretOperationContext,
+              accountId: retained.authorization.binding.accountId, custodianAccountId: retained.authorization.binding.custodianAccountId,
+              isCurrent: selected.isCurrent });
+            // The replacement outlives the incoming Action transport. Its native
+            // credential owner keeps the already admitted installed custody.
+            const lifetime = shutdownCancellationDomains.daemonWorkSignal;
+            const runtime = await readers.readRequesterPurposeRuntime(lifetime);
+            const provider = runtime && await readers.createProviderReadContext({ signal: lifetime }, runtime);
+            if (!provider || !runtime) return refusal;
+            handedOff = true;
+            return await restartSessionWithConnectedAccount(request, { provider, purposeBindings: runtime.purposes,
+              releaseAccount: retained.dispose });
+          } finally {
+            if (!handedOff) await retained.dispose().catch(() => logger.warn('[DAEMON] Failed to release requester Provider Action custody'));
+          }
+        } } : {}),
         postWorkflowDiscussionMessage: createApprovedWorkflowDiscussionPublisher({
           credentials, machineId: params.machineId, serverId: params.serverId,
           serverUrl: requesterAccountContext?.serverHttpBaseUrl ?? requesterRuntime?.bootstrap.serverHttpBaseUrl ?? params.serverBaseUrl,

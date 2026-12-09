@@ -155,6 +155,46 @@ describe('setSessionModel caller constraints at the effective selection boundary
     expect(output.safeParse({ ...result.result, unexpected: true }).success).toBe(false);
   });
 
+  it('carries the picker-admitted exact Connected Account target to the running Session RPC', async () => {
+    const selection = {
+      source: 'connected_account' as const,
+      purpose: { consumer: { pluginId: 'provider.test', localId: 'gateway' }, purpose: 'inference' },
+      endpointTemplateId: 'messages',
+      agentTargetKey: modelA.agentTargetKey,
+      modelId: 'test-model',
+    };
+    const connectedAccountBinding = {
+      purpose: selection.purpose,
+      target: { kind: 'account' as const, account: {
+        service: { pluginId: 'account.test', localId: 'subscription' }, accountId: 'work',
+      } },
+    };
+    const activeSession = { ...session, active: true };
+    network.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      } };
+      if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: activeSession } };
+      throw new Error(`Unexpected GET ${url}`);
+    });
+    sessionRpc.callSessionRpc.mockResolvedValue({ ok: true, status: 'armed', activeSelection: modelA, requestedSelection: {
+      agentTargetKey: selection.agentTargetKey, providerConnectionId: null, modelId: selection.modelId,
+    } });
+    const credentials = { token: 'account-token', encryption: null };
+    const executor = createActionExecutor(createCliActionDeps({ credentials, token: credentials.token,
+      serverId: 'home', serverHttpBaseUrl: 'https://home.example.test', sessionId, mode: 'plain', ctx: null }));
+
+    await expect(executor.execute('session.model.set', {
+      sessionId, modelSelection: selection, connectedAccountBinding, applyTiming: 'next_prompt',
+    }, {
+      surface: 'cli', authority: 'present_user', serverId: 'home', actionCaller: { kind: 'host' },
+    })).resolves.toMatchObject({ ok: true, result: { status: 'armed' } });
+
+    expect(sessionRpc.callSessionRpc).toHaveBeenCalledWith(expect.objectContaining({
+      request: { v: 1, selection, connectedAccountBinding, applyTiming: 'next_prompt' },
+    }));
+  });
+
   it('refuses a restricted mode before metadata mutation and preserves an unrestricted caller', async () => {
     await runWithServerHttpBaseUrl('https://home.example.test', async () => {
       const input = { credentials: { token: 'account-token', encryption: null }, idOrPrefix: sessionId, permissionMode: 'yolo' as const };

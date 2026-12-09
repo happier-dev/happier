@@ -41,6 +41,7 @@ export function createSharedGatewayRegistryTestkit(input: Readonly<{
     sourceEnvelopeTransport?: 'cpx-v1';
     holdResponseForInput?: string;
     upstreamUrl?: string;
+    useSavedAccountToken?: boolean;
 }>) {
     const { directory } = input;
     const happyHomeDir = input.happyHomeDir ?? join(directory, 'home');
@@ -130,7 +131,10 @@ export function createSharedGatewayRegistryTestkit(input: Readonly<{
                 async refresh() { return { status: 'unavailable' }; },
                 async revoke() { return { status: 'remoteUnsupported' }; },
                 async status() { return { status: 'connected', displayName: 'Fixture' }; },
-                async materialize() { return { kind: 'httpHeaders', headers: {} }; }
+                async materialize(_request, context) {
+                    const token = ${input.useSavedAccountToken ? "await context.credentials.get('token')" : 'null'};
+                    return { kind: 'httpHeaders', headers: token ? { authorization: 'Bearer ' + token } : {} };
+                }
             });
             api.providers.register('gateway', { async start(request, context) {
                 const service = await context.managedServices.supervise({

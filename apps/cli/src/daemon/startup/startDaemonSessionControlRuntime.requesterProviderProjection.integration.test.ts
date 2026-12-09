@@ -33,6 +33,7 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { createCurrentSessionProjectionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
+import { executeExternalAction } from '../externalActions/executeExternalAction';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 
 // Only the daemon's OS listener is substituted. The installed requester opener,
@@ -55,7 +56,9 @@ it.each([
   ['providers.binding.status', 'withdrawn grant'],
   ['providers.binding.status', 'custodian only'],
   ['sessions.spawn.connected_services.list', 'requester'],
+  ['session.runtime.refresh', 'exact Provider restart'],
 ] as const)('uses requester Account policy through the real daemon factory (%s, %s)', async (actionId, catalogOwner) => {
+  const exactRestart = actionId === 'session.runtime.refresh';
   const inventory = actionId === 'sessions.spawn.connected_services.list';
   const enable = actionId === 'providers.connections.enabled.set';
   const bindingStatus = actionId === 'providers.binding.status';
@@ -274,7 +277,12 @@ it.each([
     }
     const target = { kind: 'machine', machineId: fixture.machineId } as const;
     {
-      const actionInput = inventory ? { machineId: fixture.machineId, agentId: fixture.agentId, includeDefaults: true }
+      const purpose = { consumer: { pluginId: fixture.gateway!.pluginId, localId: 'gateway' }, purpose: 'upstream' };
+      const actionInput = exactRestart ? { sessionId: 'binding-session', machineId: fixture.machineId, mode: 'force_current_cli',
+        connectedAccountModel: { modelRef: { source: 'connected_account', purpose, endpointTemplateId: 'http',
+          agentTargetKey: fixture.agentTargetKey, modelId: 'example' }, binding: { purpose,
+          target: { kind: 'account', account: { service: { pluginId: fixture.gateway!.pluginId, localId: 'accounts' },
+            accountId: 'upstream-account' } } } } } : inventory ? { machineId: fixture.machineId, agentId: fixture.agentId, includeDefaults: true }
         : actionId === 'providers.models.refresh' ? { ...input, forceRefresh: true as const }
         : enable ? { action: 'setEnabled', enabled: true, scope: 'machine', machineId: fixture.machineId, connectionId: 'run-gateway' }
         : bindingStatus ? { machineId: fixture.machineId, sessionId: 'binding-session' }
@@ -302,6 +310,27 @@ it.each([
       expect(requesterSourceReads).toBe(0);
       expect(providerDispatches).toBe(0);
       authorizationAccepted = true;
+      if (exactRestart) {
+        const ingress = host.runtime.externalActionIngressOwner!;
+        const verifiedTargets: string[] = [];
+        const execution = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization,
+          principal: { accountId: 'requester-a', authentication: root.binding.authentication, authority: 'present_user' },
+          currentMachineId: fixture.machineId, currentAccountId: 'worker-b', currentServerId: homeId,
+          currentServerHttpBaseUrl: endpoint, currentInstallationId: installation.installationId,
+          externalActionMachineRequestPrivateKey: installation.privateKey, surface: 'ui',
+          executor: ingress.executor, resolveTarget: ingress.resolveTarget, prepareRequesterAccountContext: prepare,
+          verifyExecutionAuthorization: async ({ target }) => {
+            if (target.kind !== 'session') return false;
+            verifiedTargets.push(target.sessionId);
+            return authorizationAccepted && target.sessionId === 'binding-session';
+          } });
+        expect(verifiedTargets).toEqual(['binding-session']);
+        expect(execution).toMatchObject({ kind: 'response', response: { execution: { ok: true, result: {
+          ok: false, sessionId: 'binding-session', status: 'runner_not_active', reasonCode: 'no_tracked_process',
+        } } } });
+        expect(privateCustodianReads).toBe(0);
+        return;
+      }
       const admitted = await prepare({ authorization });
       expect(admitted).not.toBeNull();
       if (!admitted) throw new Error('Expected admitted requester Account');

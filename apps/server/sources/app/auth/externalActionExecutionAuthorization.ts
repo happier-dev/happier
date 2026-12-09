@@ -140,7 +140,7 @@ import { getActionSpec, resolveActionExecutionPlacementForInput, isPluginProvena
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { ActionIdSchema, SESSION_ORGANIZATION_PIN_SET_ACTION_ID_V1,
     isMachineDeploymentEnvironmentAccessActionIdV1, SESSION_MESSAGE_SEND_ACTION_ID_V1, isReviewApplySessionMessageEffectV1,
-    SESSION_SPAWN_NEW_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1, getManagedBoundSetupReportActionIdsV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+    SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1, getManagedBoundSetupReportActionIdsV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { MachineAccessActionIdSchema } from '@happier-dev/protocol/actions';
 import { isMachineGrantSetAccessReadV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
 import { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewActionInputV2Schema, SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -230,6 +230,8 @@ import { readDiscussionSecondOpinionModelChildV1 } from '@happier-dev/protocol/d
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { SessionInputSourceSessionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readCurrentCommittedSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
+import { resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
 import { isSessionInputSourceCurrentInTx, readSessionMessageReplyInTx } from '@/app/session/messages/sessionMessageReply';
 
 import { auth, type VerifiedApiTokenPrincipal } from "./auth";
@@ -808,6 +810,12 @@ async function resolveExternalActionExecutionMachineAccessInTx(
     const accountPlaced = spec?.executionPlacement === 'account' && input.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1
         && !placements.includes('machine') && !placements.includes('client');
     const clientCarrier = spec?.executionPlacement === 'client' && !spec.bindings?.rpcMethod && !placements.includes('machine');
+    // A real Account requester can reach the restart's installed host with Use.
+    // The host proves the decrypted Session target before the restart can execute.
+    const accountRefreshCarrier = input.actionId === SESSION_RUNTIME_REFRESH_ACTION_ID_V1
+        && !input.sessionActionOrigin && !native?.sessionActionOrigin && !native?.workflowActionOrigin
+        && (native ? 'authentication' in native && native.authentication.kind === 'account'
+            : input.authentication?.authenticationAuthority === 'present_user');
     let contributedMachineRole: ReturnType<typeof readContributedActionMachineAdmissionV1>;
     if (input.actionId === ACTION_INVOKE_ACTION_ID_V1 && input.envelope?.target?.kind === 'machine'
         && input.envelope.target.machineId === input.machineId) {
@@ -844,7 +852,7 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         ...(input.actionId === 'approval.request.decide'
             ? { rpcMethod: RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED }
             : contributedMachineRole ? { requiredRole: contributedMachineRole, operationRpcMethod: input.actionId }
-                : accountPlaced || clientCarrier ? {} : { actionId: input.actionId }) });
+                : accountPlaced || clientCarrier || accountRefreshCarrier ? {} : { actionId: input.actionId }) });
     if (ordinary.kind === 'denied' && ordinary.code === 'machine_reach_denied') return ordinary;
     if (sessionSpawnAdmission?.managedPresetAcquisition) {
         if (sessionSpawnAdmission.executionTarget.serverId !== sessionSpawnAdmission.managedPresetAcquisition.selection.homeId
@@ -1245,6 +1253,17 @@ export async function hasCurrentOriginalSessionActionTargetInTx(
         && binding.target.kind === 'session' && target.kind === 'session' && target.sessionId === binding.target.sessionId
         && hasCurrentMachineAccessForSessionInTx({ tx: reader, accountId: binding.accountId, sessionId: target.sessionId });
     if (target.kind === 'machine') return target.machineId === binding.machineId;
+    if (binding.actionId === SESSION_RUNTIME_REFRESH_ACTION_ID_V1 && binding.authentication.kind === 'account'
+        && !binding.sessionActionOrigin) {
+        const host = await readCurrentCommittedSessionInputMachineTargetInTx(reader, target.sessionId);
+        if (!host || host.machineId !== binding.machineId || host.installationId !== binding.installationId) return false;
+        const access = await resolveSessionAccessForOperation(reader, {
+            accountId: binding.accountId, sessionId: target.sessionId, capability: 'submitAgentInput',
+            authentication: { env: process.env, authority: readExternalActionBindingAuthority(binding),
+                authenticationEvidence: binding.authentication.evidence, tokenEpoch: binding.authentication.tokenEpoch },
+        });
+        return access.status === 'allowed';
+    }
     if (spec.originalExecution?.sessionReceiver === 'linked_source_machine'
         && !binding.sessionActionOrigin && binding.target.kind === 'session') {
         if (target.sessionId !== binding.target.sessionId || binding.custodianAccountId !== binding.accountId) return false;
@@ -2437,7 +2456,8 @@ async function verifyCommon(
         resolvedTarget: target,
         selectedMachineId: binding.machineId,
     })) return refuse('resolved_target');
-    if (!await hasCurrentOriginalSessionActionTargetInTx(db, binding, target)) return refuse('original_target');
+    const sessionRefreshTarget = binding.actionId === SESSION_RUNTIME_REFRESH_ACTION_ID_V1 && target.kind === 'session';
+    if (!sessionRefreshTarget && !await hasCurrentOriginalSessionActionTargetInTx(db, binding, target)) return refuse('original_target');
     if (binding.actionId === 'session.pending.resetStart.set' && !binding.pendingResetStartAdmission) return refuse('pending_reset_admission');
     const childPurpose = await readSignedChildPurpose(binding, effectActionId.data, target, proof, binding.custodianAccountId);
     const { createPreparationEffect, targetRetentionPurpose, reviewedMachineSetupChild,
@@ -2592,6 +2612,10 @@ async function verifyCommon(
         return refuse('machine_identity');
     }
     if (!signatureCurrent) return refuse('machine_signature');
+    if (sessionRefreshTarget) {
+        if (!boundMachineSigned) return refuse('machine_signature');
+        if (!await hasCurrentOriginalSessionActionTargetInTx(db, binding, target)) return refuse('original_target');
+    }
 
     // Accepted roots retain finite controller custody for every signed call.
     // A transition additionally binds the receipt identity and settlement purpose.

@@ -2,15 +2,16 @@ import type { ConnectedAccountSessionModelRefV2, SessionModelSelection } from '@
 import { join } from 'node:path';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createProviderErrorV1, providerBindingIncompatibilityCodeV1, ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/metadataOverridesV1';
 import { resolveProviderBindingCompatibilityFromSourceFactsV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import type { ConnectedServiceBindingsV2, PluginExecutionScopeV1, SessionEnvOverlayV1 } from '@happier-dev/protocol';
+import { qualifiedPurposeKey, type QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { activateAgentRuntimeContributionOnDemand } from '@/agent/runtime/registry/activationDemand';
-import type { ConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
-import type { ConnectedAccountRequestAuthService } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthService';
+import { scopeConnectedAccountPurposeBindingLease, type ConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { ConnectedAccountRequestAuthError, type ConnectedAccountRequestAuthService } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthService';
 import { openConnectedAccountProviderTransport } from '@/providers/broker/connectedAccountTransport';
 import type { ProviderConnectionHttpTransport } from '@/providers/broker/providerConnectionHttpTransport';
 import { bindBackgroundTaskGeneration, bindManagedBackgroundTaskBrokerRequest, type GenerateBackgroundTaskText } from '@/providers/broker/backgroundTaskRequest';
@@ -44,6 +45,12 @@ export type ManagedPurposeLaunchContext = Readonly<{
   resolveManagedPurposeBindingIntentSelection?: ResolveManagedProviderPurposeBindingIntentSelection;
   purposeBindings?: Pick<ConnectedAccountPurposeBindingOwner, 'activatePurposeBindings'>;
   connectedAccountRequestAuth?: Pick<ConnectedAccountRequestAuthService, 'lookupRequestAuth' | 'refreshAfterAuthFailure'>;
+  restartCredentialAdmission?: Readonly<{
+    operationId: string;
+    binding: QualifiedConnectedAccountPurposeBindingV1;
+    signal?: AbortSignal;
+    requestAuth: Pick<ConnectedAccountRequestAuthService, 'validateRequestAuth'>;
+  }>;
   providerConnectionHttpTransport?: ProviderConnectionHttpTransport;
   observeConnectedAccountSourceModels?: ObserveConnectedAccountSourceModels;
   resolveProviderAddresses?: typeof resolveProviderAddresses;
@@ -74,6 +81,7 @@ export type PreparedManagedPurposeLaunch = Readonly<{
   kind: 'managedPurpose';
   agentTargetKey: string;
   selection: ConnectedAccountSessionModelRefV2;
+  connectedAccountBinding: import('@happier-dev/protocol/connect/connectedAccountPurposeBindings').QualifiedConnectedAccountPurposeBindingV1;
   model: AgentSessionProviderBinding['model'];
   connectedServices: ConnectedServiceBindingsV2;
   /** Agent-side selection after the Provider takes custody of its source binding. */
@@ -105,9 +113,12 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
   const machineId = input.machineId;
   const signal = input.signal ?? new AbortController().signal;
   const registry = resolveProviderContributionRegistryView(input.lease.registry.contributes, undefined);
-  const candidates = readProviderConnectedAccountSessionBindings({
-    registry, connectedServices: input.connectedServices, purpose: connectedRef.purpose,
-  });
+  const restart = input.restartCredentialAdmission;
+  const exactProvider = restart && registry.providersByContributionKey.get(buildQualifiedPluginContributionKey(connectedRef.purpose.consumer));
+  const candidates = restart
+    ? exactProvider && qualifiedPurposeKey(restart.binding.purpose) === qualifiedPurposeKey(connectedRef.purpose)
+      ? [{ provider: exactProvider, binding: restart.binding }] : []
+    : readProviderConnectedAccountSessionBindings({ registry, connectedServices: input.connectedServices, purpose: connectedRef.purpose });
   if (!candidates.length) return refuse('provider_authorization_changed');
   await activateAgentRuntimeContributionOnDemand(input.lease.registry, input.agentId);
   const adapter = readLeasedAgentProviderBindingAdapter(input);
@@ -161,7 +172,34 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
   if (!chosen) return catalogError ? { ok: false, error: catalogError }
     : refuse(unconfirmed ? 'provider_compatibility_unverified' : 'provider_model_not_found');
   const { candidate, provider, group, row, selection, catalog, transport, compatibility } = chosen;
-  const connectedServices = input.connectedServices!;
+  if (input.restartCredentialAdmission) {
+    const { purposeBindings } = input;
+    if (!purposeBindings) return refuse('provider_endpoint_unavailable');
+    const purpose = candidate.binding.purpose;
+    const use = group.source.requestAuthUses.find(use => use.purpose === purpose.purpose);
+    if (!use) return refuse('provider_authorization_changed');
+    const { operationId, requestAuth } = input.restartCredentialAdmission;
+    const admissionSignal = input.restartCredentialAdmission.signal ?? signal;
+    // The remaining Session still belongs to the incumbent. Validate the incoming
+    // exact source as a finite requester operation before publishing a broker.
+    const credentialLease = purposeBindings.activatePurposeBindings({
+      subject: { kind: 'managed_provider_operation', operationId, pluginId: provider.identity.pluginId,
+        providerLocalId: provider.identity.localId, isCurrent: () => !admissionSignal.aborted },
+      purposes: [purpose], bindings: [selection.binding], bindingSelections: [selection],
+    });
+    try {
+      const subject = scopeConnectedAccountPurposeBindingLease({ lease: credentialLease,
+        subjectId: credentialLease.subjectId, uses: [{ purpose, materialization: use.materialization }],
+        registerRedaction: () => undefined });
+      await requestAuth.validateRequestAuth({ subject, purpose, signal: admissionSignal });
+    } catch (error) {
+      admissionSignal.throwIfAborted();
+      if (!(error instanceof ConnectedAccountRequestAuthError)) throw error;
+      return refuse('provider_authorization_changed', { failureCause: projectActionFailureCauseV1(
+        error, 'providers.restart_credential_admission', { allowUnknownErrorCode: true }) });
+    } finally { credentialLease.dispose(); }
+  }
+  const connectedServices = input.connectedServices ?? { v: 2 as const, bindingsByServiceId: {} };
   const agentConnectedServices = filterSuppressedConnectedServiceBindings({
     bindings: connectedServices,
     suppressConnectedServiceIds: [buildQualifiedPluginContributionKey(group.source.family.service)],
@@ -241,7 +279,7 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
   };
   const route = readProviderBrokerGenerationRouteV1(group.application.protocol);
   return { ok: true, kind: 'managedPurpose', agentTargetKey, selection: selectedModelRef, backgroundTaskRoute: route,
-    model: row.descriptor, connectedServices, agentConnectedServices,
+    model: row.descriptor, connectedAccountBinding: candidate.binding, connectedServices, agentConnectedServices,
     async prepareBackgroundTask(scope, configOptions) {
       if (!route) return refuse('provider_incompatible_with_agent');
       return await withSource<BackgroundManagedPurposeLaunch>(scope, (source, endpointUrl, resources) => {

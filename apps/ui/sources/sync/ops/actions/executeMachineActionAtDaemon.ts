@@ -1,6 +1,6 @@
 import { completeActionResult, settleActionOutput } from '@happier-dev/protocol/actions/actionExecutor';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isSessionSpawnNewActionIdV1, isWorkspaceSyncRelationshipWriteActionId, REVIEW_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { getActionSpec, hasDeclaredActionDaemonIngress, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isSessionSpawnNewActionIdV1, isWorkspaceSyncRelationshipWriteActionId, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, hasDeclaredActionDaemonIngress, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { DEPLOYMENT_TEARDOWN_ACTION_ID_V1, isDeploymentAccountMachineTransportActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
@@ -26,6 +26,9 @@ export function isUiMachineOwnedAdmissionAction(actionId: string, input: unknown
     if (!parsed.success) return false;
     if (isSessionSpawnNewActionIdV1(parsed.data)) return true;
     if (isDeploymentAccountMachineTransportActionIdV1(parsed.data)) return true;
+    if (parsed.data === SESSION_RUNTIME_REFRESH_ACTION_ID_V1) {
+        return doesExternalActionConsumeRequesterAccountContentV1({ actionId: parsed.data, input });
+    }
     const spec = getActionSpec(parsed.data);
     if (!hasDeclaredActionDaemonIngress(spec, 'ui')) return false;
     const placement = resolveActionExecutionPlacementForInput(spec, input, undefined, 'ui');

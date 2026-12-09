@@ -926,7 +926,8 @@ export async function prepareForegroundAgentRuntimeAdmission(
               activeProviderLaunch.kind === 'managedPurpose'
                 ? serializeProviderBindingLaunchHandoffForEnv({ v: 1,
                     materialization: activeProviderLaunch.launchMaterialization,
-                    providerBinding: activeProviderLaunch.providerBinding, selection: activeProviderLaunch.selection })
+                    providerBinding: activeProviderLaunch.providerBinding, selection: activeProviderLaunch.selection,
+                    connectedAccountBinding: activeProviderLaunch.connectedAccountBinding })
                 : serializeProviderBindingLaunchHandoffForEnv(
                     activeProviderLaunch.launchMaterialization, activeProviderLaunch.bindingMetadata),
           })

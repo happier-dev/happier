@@ -6260,13 +6260,54 @@ describe('SessionView (direct sessions)', () => {
       runnerProcessIdentity: { pid: 123, processStartTimeMs: 1_000 },
     });
 
+    if (connectedAccount) {
+      const originalConnection = ProviderConnectionIdSchema.parse('pc_original');
+      storageState.sessions.s1.metadata.modelSelectionIntentV2 = { v: 2, updatedAt: 17, ref: {
+        source: 'account_provider_connection', agentTargetKey, providerConnectionId: originalConnection, modelId: 'original-model',
+      } };
+      storageState.sessions.s1.metadata.providerBindingV1 = {
+        v: 1, connectionId: originalConnection, contributionKey: null, connectionRevision: 1,
+        protocol: 'openai-responses', materialization: 'engineConfig',
+        compatibilityFingerprint: 'compatibility:v1:original', bindingSecurityFingerprint: 'binding-security:v1:original',
+        displaySnapshot: { providerName: 'Gateway', connectionName: 'Original', connectionRole: 'named',
+          connectionDisplayNameMode: 'custom' },
+      };
+      providerBindingStatusReply = { status: 'changed', nextBindingSecurityFingerprint: 'binding-security:v1:rotated' };
+    }
     const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+    if (connectedAccount) {
+      await waitForHomeGovernance(() => expect(externalRpcRequests.some(request => request.method === 'daemon.providers.binding.status')).toBe(true));
+      await settleDirectSessionView();
+    }
     const modelContentOverride = await mountSessionModelPicker(screen);
+    const connectedAccountBinding = {
+      purpose, target: { kind: 'account' as const, account: { service, accountId: 'fixture-account' } },
+    };
     await act(async () => {
-      await modelContentOverride.props.onSelect(connectedAccount ? connectedRef : requestedSelection, connectedAccount
-        ? { purpose, target: { kind: 'account', account: { service, accountId: 'fixture-account' } } } : undefined);
+      await modelContentOverride.props.onSelect(connectedAccount ? connectedRef : requestedSelection,
+        connectedAccount ? connectedAccountBinding : undefined);
     });
     await settleDirectSessionView();
+
+    if (connectedAccount) {
+      expect(transitions).toEqual([expect.objectContaining({
+        selection: connectedRef, connectedAccountBinding, applyTiming: 'next_prompt',
+      })]);
+      expect(findAgentInput(screen).props.armedRouteContinuation).toBeFalsy();
+      const recovery = findAgentInput(screen).props.connectionStatus?.action;
+      expect(recovery).toMatchObject({ label: expect.stringMatching(/restart/i), onPress: expect.any(Function) });
+      expect(actionExecuteSpy.mock.calls.some(([id]) => id === 'session.runtime.refresh')).toBe(false);
+      await act(async () => { await recovery.onPress(); });
+      expect(transitions).toHaveLength(1);
+      expect(actionExecuteSpy).toHaveBeenCalledWith('session.runtime.refresh', expect.objectContaining({
+        sessionId: 's1', machineId: 'machine-1', mode: 'force_current_cli',
+        connectedAccountModel: { modelRef: connectedRef, binding: connectedAccountBinding },
+      }), expect.objectContaining({ surface: 'ui' }));
+      const restartInput = actionExecuteSpy.mock.calls.find(([id]) => id === 'session.runtime.refresh')?.[1];
+      expect(restartInput).not.toHaveProperty('providerBindingSecurityChangeConfirmationV1');
+      expect(actionExecuteSpy.mock.calls.some(([id]) => id === 'session.message.send')).toBe(false);
+      return;
+    }
 
     if (retryable === false) {
       expect(findAgentInput(screen).props.armedRouteContinuation).toBeFalsy();

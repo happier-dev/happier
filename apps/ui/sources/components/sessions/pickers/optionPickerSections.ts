@@ -12,7 +12,7 @@ export function optionPickerOptionKey<TValue>(
 ): string {
     return option.value === null && (option.disabled || option.onActivate)
         ? JSON.stringify(['section-status', option.key ?? sectionId])
-        : getValueKey(option.value);
+        : option.key ?? getValueKey(option.value);
 }
 
 /** Descriptor projection is separate from the mounted native row visuals. */

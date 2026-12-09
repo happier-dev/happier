@@ -5,7 +5,7 @@ import { z } from 'zod/mini';
 import { isDeepStrictEqual } from 'node:util';
 import { AgentSessionProviderBindingV1Schema } from '@happier-dev/protocol/providers/sessions/agentSessionProviderBindingV1';
 import { ConnectedAccountSessionModelRefV2Schema, type ConnectedAccountSessionModelRefV2 } from '@happier-dev/protocol/providers/selection/v2';
-import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import { QualifiedConnectedAccountPurposeBindingV1Schema, qualifiedPurposeKey, type QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
 
 export const HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY =
@@ -17,8 +17,8 @@ export type ProviderBindingLaunchHandoffV1 = Readonly<{
     v: 1;
     materialization: AgentProviderBindingLaunchMaterializationV1;
 }> & (
-    | Readonly<{ sessionBindingMetadata: SessionProviderBindingMetadataV1; providerBinding?: never; selection?: never }>
-    | Readonly<{ providerBinding: AgentSessionProviderBinding; selection: ConnectedAccountSessionModelRefV2; sessionBindingMetadata?: never }>
+    | Readonly<{ sessionBindingMetadata: SessionProviderBindingMetadataV1; providerBinding?: never; selection?: never; connectedAccountBinding?: never }>
+    | Readonly<{ providerBinding: AgentSessionProviderBinding; selection: ConnectedAccountSessionModelRefV2; connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1; sessionBindingMetadata?: never }>
 );
 
 const ProviderBindingLaunchHandoffV1Schema: z.ZodMiniType<ProviderBindingLaunchHandoffV1> = z.union([
@@ -32,8 +32,10 @@ const ProviderBindingLaunchHandoffV1Schema: z.ZodMiniType<ProviderBindingLaunchH
         materialization: AgentProviderBindingLaunchMaterializationV1Schema,
         providerBinding: AgentSessionProviderBindingV1Schema,
         selection: ConnectedAccountSessionModelRefV2Schema,
+        connectedAccountBinding: z.optional(QualifiedConnectedAccountPurposeBindingV1Schema),
     }).check(z.refine(value => 'source' in value.providerBinding && value.providerBinding.source.kind === 'connected_account'
         && qualifiedPurposeKey(value.selection.purpose) === qualifiedPurposeKey(value.providerBinding.source.purpose)
+        && (!value.connectedAccountBinding || qualifiedPurposeKey(value.selection.purpose) === qualifiedPurposeKey(value.connectedAccountBinding.purpose))
         && isDeepStrictEqual(value.materialization, value.providerBinding.materialization))),
 ]);
 

@@ -132,7 +132,7 @@ import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettin
 import { resolveFilesystemTransferCustodyFailure } from './filesystemTransferCustody';
 import { ensureCliActionPolicySettings } from './ensureCliActionPolicySettings';
 import { reconcileExternalActionTarget, requiresManagedMachineDaemonIngress, resolveManagedControlControllerTarget, resolveExternalActionMachineTarget, resolveSelectedExternalActionMachineTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
-import { dispatchLocalManagedMachineSetup, dispatchLocalManagedMachineSetupPlan, dispatchOriginalAccountAction, keepsOriginalWorkspaceSyncApprovalOnRequester, prepareOriginalAccountPresetAcquire, readExternalActionRequesterInvocation, requiresOriginalAccountMachineActionProof, resolveExternalActionServerRequestHeaders, resolveOriginalAccountActionPlacement, withScopedExternalActionAuthorizationVerification, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
+import { dispatchLocalManagedMachineSetup, dispatchLocalManagedMachineSetupPlan, dispatchOriginalAccountAction, keepsOriginalWorkspaceSyncApprovalOnRequester, prepareOriginalAccountPresetAcquire, readExactProviderRestartMachineId, readExternalActionRequesterInvocation, requiresOriginalAccountMachineActionProof, resolveExternalActionServerRequestHeaders, resolveOriginalAccountActionPlacement, withScopedExternalActionAuthorizationVerification, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import { prepareInstalledWorkflowActionAuthorizationResult } from '@/api/installedWorkflowActionAuthorization';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { observeManagedChildApprovalExecution } from '@/api/managedChildApproval';
@@ -1017,6 +1017,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   receivingMachineSetupPlan?: CliReceivingMachineSetupPlan;
   machineReachabilityAction?: ActionExecutorDeps['machineReachabilityAction'];
   sessionStop?: ActionExecutorDeps['sessionStop'];
+  restartSessionWithConnectedAccount?: ActionExecutorDeps['sessionRuntimeRefresh'];
   hostActionApprovalLifetime?: ActionExecutorDeps['hostActionApprovalLifetime'];
   runActionOperation?: ActionExecutorDeps['runActionOperation'];
   projectAction?: ActionExecutorDeps['projectAction'];
@@ -1394,6 +1395,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       ...(params.receivingMachineSetupPlan ? { receivingMachineSetupPlan: params.receivingMachineSetupPlan } : {}),
       ...(params.machineReachabilityAction ? { machineReachabilityAction: params.machineReachabilityAction } : {}),
       ...(params.sessionStop ? { sessionStop: params.sessionStop } : {}),
+      ...(params.restartSessionWithConnectedAccount ? { restartSessionWithConnectedAccount: params.restartSessionWithConnectedAccount } : {}),
       ...((approvalLifetime ?? params.hostActionApprovalLifetime) ? { hostActionApprovalLifetime: approvalLifetime ?? params.hostActionApprovalLifetime } : {}),
       ...(params.runActionOperation ? { runActionOperation: params.runActionOperation } : {}),
       ...(params.projectAction ? { projectAction: params.projectAction } : {}),
@@ -2363,7 +2365,15 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           invocation: createOneShotPatInvocation(async () => reconciliation.execution) };
       const sessionTarget = sessionPlaced && reconciliation.kind === 'ready' && reconciliation.target?.kind === 'session'
         ? reconciliation.target.sessionId : null;
-      if (sessionTarget && originalCliCaller && !machineAdmissionTransport
+      // The exact Provider choice already names its receiving Machine. Home
+      // verifies the committed Session placement without the CLI opening its owner metadata.
+      const exactRestartMachineId = originalCliCaller && ordinary
+        ? readExactProviderRestartMachineId(actionId, admittedInput) : undefined;
+      if (exactRestartMachineId && ((params.machineId && params.machineId !== exactRestartMachineId)
+        || (context.externalActionTarget?.kind === 'machine' && context.externalActionTarget.machineId !== exactRestartMachineId))) {
+        return { context, invocation: createOneShotPatInvocation(async () => actionFailure('target_unavailable')) };
+      }
+      if (!exactRestartMachineId && sessionTarget && originalCliCaller && !machineAdmissionTransport
         && allowsDaemonIngress
         && hasStoredSessionCredentialProvenance(credentials)) {
         const signal = combineInvocationSignals(invocationSignal, context.signal);
@@ -2450,7 +2460,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       }
       // A semantic Machine selector needs the same admitted delivery as an
       // outer CLI selector, even for Machine-placed friendly commands.
-      const needsDaemonIngress = managedMachineDaemonIngress || Boolean(boundWorkflowSession) || requiresSessionDaemonAdmission
+      const needsDaemonIngress = Boolean(exactRestartMachineId) || managedMachineDaemonIngress || Boolean(boundWorkflowSession) || requiresSessionDaemonAdmission
         || selectedOriginalMachine?.kind === 'ready' || workspaceMachineId !== undefined && allowsDaemonIngress || liveResultCustody || requireDaemonIngress || declaredDaemonIngress;
       const usesDaemonIngress = needsDaemonIngress || params.externalActionClient && allowsDaemonIngress;
       const originalDaemonTarget = usesDaemonIngress && originalCliCaller
@@ -2514,7 +2524,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         };
         // A deployment read is minted for the Machine its admission names, wherever this CLI runs.
         const readReceiverMachineId = readDeploymentReadReceiverMachineId(actionId, admittedInput);
-        let target = context?.externalActionTarget
+        let target = (exactRestartMachineId ? { kind: 'machine' as const, machineId: exactRestartMachineId } : undefined)
+          ?? context.externalActionTarget
           ?? (readReceiverMachineId ? { kind: 'machine' as const, machineId: readReceiverMachineId } : undefined)
           ?? (params.machineId ? { kind: 'machine' as const, machineId: params.machineId } : undefined)
           ?? (liveResultMachineId ? { kind: 'machine' as const, machineId: liveResultMachineId } : undefined)

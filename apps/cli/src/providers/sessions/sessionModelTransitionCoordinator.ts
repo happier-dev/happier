@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { isModelRefGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { CallerInputConstraintsV1, ModelSelectionApplyPolicy, ProviderBoundModelRef, ProviderRuntimeBindingBasisV1, SessionModelTransitionResultV1, SessionProviderBindingMetadataV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { areConnectedAccountSessionModelRefsEqual, SessionModelRefSchema, type ConnectedAccountSessionModelRefV2, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
@@ -27,6 +28,7 @@ export type AuthorizedSessionModelTransitionTarget = Readonly<{
   runtimeBindingBasis: ProviderRuntimeBindingBasisV1 | null;
   /** Exact model route from the runtime's admitted Provider binding handoff. */
   connectedAccountSelection?: ConnectedAccountSessionModelRefV2;
+  connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
   /** Custody actually opened by the native runtime, distinct from native auth. */
   readAppliedTeamCredentialModel?: () => TeamCredentialProviderModelSelectionV1 | null | undefined;
   revalidateBeforeEffect: () => Promise<boolean>;
@@ -127,6 +129,7 @@ export type HostedSessionModelTransitionResult = SessionModelTransitionResultV1 
 
 type Proposal = {
   modelRef: SessionModelRef;
+  connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
   restartRuntime?: SessionModelTransitionRestart;
   callerInputConstraints?: CallerInputConstraintsV1;
   captureBefore?: boolean;
@@ -1073,7 +1076,9 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     const connectedAccountSelection = desiredModel?.ref.source === 'connected_account' ? desiredModel.ref : null;
     const carriesActiveConnectedAccountSelection = connectedAccountSelection !== null
       && sameSelection(activeTarget.selection, proposal.selection)
-      && areConnectedAccountSessionModelRefsEqual(activeTarget.connectedAccountSelection, connectedAccountSelection);
+      && areConnectedAccountSessionModelRefsEqual(activeTarget.connectedAccountSelection, connectedAccountSelection)
+      && (proposal.connectedAccountBinding === undefined
+        || isDeepStrictEqual(activeTarget.connectedAccountBinding, proposal.connectedAccountBinding));
     const requiresConnectedAccountRestart = connectedAccountSelection !== null && !carriesActiveConnectedAccountSelection;
     if (requiresConnectedAccountRestart && proposal.source === 'prompt') {
       await settleBeforeRuntimeEffect(proposal, failure('restart_required', activeTarget.selection,
@@ -1996,6 +2001,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     rawSelection: SessionModelRef,
     context: Readonly<{
       source: Proposal['source'];
+      connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
       reuseInitialAdmission?: boolean;
       applyTiming?: 'immediate' | 'next_prompt';
       callerInputConstraints?: CallerInputConstraintsV1;
@@ -2093,6 +2099,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     });
     const proposal: Proposal = {
       modelRef,
+      ...(context.connectedAccountBinding ? { connectedAccountBinding: context.connectedAccountBinding } : {}),
       ...(context.callerInputConstraints ? { callerInputConstraints: context.callerInputConstraints } : {}),
       ...(context.captureBefore ? { captureBefore: true } : {}),
       ...(context.expected ? { expected: context.expected } : {}),

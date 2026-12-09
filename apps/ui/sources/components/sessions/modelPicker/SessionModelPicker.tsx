@@ -653,19 +653,28 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         const favoriteEntries = props.favoriteEntries ?? [];
         if (favoriteEntries.length === 0) return reportedModelPresentation.sections;
 
-        const optionByKey = new Map(reportedModelPresentation.sections.flatMap((section) => (
-            section.options.flatMap(option => section.id === 'current-selection-recovery' && isTeamCredentialProviderModelPickerValue(option.value)
-                ? [] : [[favoriteModelPickerKey(option.value), option] as const])
-        )));
+        const optionByKey = new Map<string, SessionModelPickerOption | null>();
+        for (const section of reportedModelPresentation.sections) {
+            for (const option of section.options) {
+                if (section.id === 'current-selection-recovery' && isTeamCredentialProviderModelPickerValue(option.value)) continue;
+                const key = favoriteModelPickerKey(option.value);
+                const previous = optionByKey.get(key);
+                const source = option.connectedAccountGroup?.connectionId;
+                if (previous === null) continue;
+                optionByKey.set(key, source && previous?.connectedAccountGroup && previous.connectedAccountGroup.connectionId !== source
+                    ? null : option);
+            }
+        }
         const favoriteKeys = new Set<string>();
         const favoriteOptions = favoriteEntries.flatMap((entry) => {
             const value = sessionModelPickerValueFromRef(entry.ref);
             const key = favoriteModelPickerKey(value);
-            if (favoriteKeys.has(key)) return [];
+            const projected = optionByKey.get(key);
+            // A saved model without a source cannot replace rows that select different Accounts or Pools.
+            if (projected === null || favoriteKeys.has(key)) return [];
             favoriteKeys.add(key);
             // A favourite names the Thinking it was saved with after its name ("Opus 5.5 High", lab r4).
             const effort = entry.reasoningEffort ? formatReasoningEffortTierLabel(entry.reasoningEffort) : undefined;
-            const projected = optionByKey.get(key);
             if (projected) return [effort ? { ...projected, labelSuffix: effort } : projected];
             const unavailableReason = 'source' in entry.ref && entry.ref.source === 'team_resource'
                 ? retainedTeamModelUnavailableReason(entry.ref, props)
@@ -681,11 +690,11 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             }];
         });
         return [
-            {
+            ...(favoriteOptions.length > 0 ? [{
                 id: 'favorites',
                 title: t('profiles.groups.favorites'),
                 options: favoriteOptions,
-            },
+            }] : []),
             ...reportedModelPresentation.sections.flatMap((section) => {
                 const options = section.options.filter((option) => (
                     !favoriteKeys.has(favoriteModelPickerKey(option.value))
@@ -828,10 +837,17 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             suppressionNote: t('settingsProviders.models.connectedServiceSuppressed'),
         });
     }, [hasDiscoveryErrorLine, hostApplyTiming?.notes, props.notes, props.providerGroups, props.selected, unavailableNote]);
-    const readConnectedAccountBinding = React.useCallback((ref: Extract<PersonalSessionModelRef, { source: 'connected_account' }>) => {
+    const readConnectedAccountBinding = React.useCallback((
+        ref: Extract<PersonalSessionModelRef, { source: 'connected_account' }>,
+        group?: SessionModelProjectionGroup,
+    ) => {
         const purposeKey = qualifiedPurposeKey(ref.purpose);
-        const row = findSessionModelProjectionRow(props.providerGroups, sessionModelSelectionKey(ref));
-        return row?.gatewaySlots?.find(slot => qualifiedPurposeKey(slot.purpose) === purposeKey);
+        const modelKey = sessionModelSelectionKey(ref);
+        const bindings = (group ? [group] : props.providerGroups).flatMap(source =>
+            source.rows.flatMap(row => sessionModelSelectionKey(row.ref) === modelKey
+                ? (row.gatewaySlots ?? []).filter(slot => qualifiedPurposeKey(slot.purpose) === purposeKey)
+                : []));
+        return bindings.length === 1 ? bindings[0] : undefined;
     }, [props.providerGroups]);
     const commitSelection = React.useCallback((ref: SessionModelPickerOptionValue) => {
         props.experimentalConfirmation?.clear();
@@ -851,8 +867,8 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         return props.onSelect(!props.clearOption && ref && isNativeAutomaticModelSelectionInputV1(ref) ? null : ref);
     }, [props.clearOption, props.experimentalConfirmation, props.onSelect, props.onSelectTeamCredentialModel, props.providerGroups, readConnectedAccountBinding]);
     // Both a card press and a favorite shortcut use the same confirmation.
-    const selectModel = (ref: SessionModelPickerOptionValue, commit = () => commitSelection(ref)) => {
-        const resolution = resolveSessionModelPickerSelection({ purpose: props.purpose, groups: props.providerGroups, ref });
+    const selectModel = (ref: SessionModelPickerOptionValue, commit = () => commitSelection(ref), group?: SessionModelProjectionGroup) => {
+        const resolution = resolveSessionModelPickerSelection({ purpose: props.purpose, groups: group ? [group] : props.providerGroups, ref });
         if (resolution.kind === 'select') {
             commit();
             return;
@@ -861,6 +877,45 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         if (props.experimentalConfirmation?.pending) return;
         void props.experimentalConfirmation?.confirm(resolution, commit);
     };
+    const selectOption = useEventCallback((option: SessionModelPickerOption) => {
+        const { value, connectedAccountGroup } = option;
+        if (!connectedAccountGroup || !value || !('source' in value) || value.source !== 'connected_account') {
+            selectModel(value);
+            return;
+        }
+        const binding = readConnectedAccountBinding(value, connectedAccountGroup);
+        if (!binding) return;
+        selectModel(value, () => {
+            props.experimentalConfirmation?.clear();
+            props.onSelect(value, binding);
+        }, connectedAccountGroup);
+    });
+    const selectionSections = React.useMemo(() => {
+        const modelGroups = new Map<string, Set<string>>();
+        for (const section of presentedSections) {
+            for (const option of section.options) {
+                if (!option.connectedAccountGroup) continue;
+                const modelKey = sessionModelSelectionKey(option.value);
+                const groups = modelGroups.get(modelKey) ?? new Set<string>();
+                groups.add(option.connectedAccountGroup.connectionId);
+                modelGroups.set(modelKey, groups);
+            }
+        }
+        if (modelGroups.size === 0) return presentedSections;
+        return presentedSections.map(section => ({
+            ...section,
+            options: section.options.map(option => {
+                if (!option.connectedAccountGroup) return option;
+                const modelKey = sessionModelSelectionKey(option.value);
+                const sharesModel = (modelGroups.get(modelKey)?.size ?? 0) > 1;
+                return {
+                    ...option,
+                    ...(sharesModel ? { key: JSON.stringify([modelKey, option.connectedAccountGroup.connectionId]) } : {}),
+                    onActivate: () => selectOption(option),
+                };
+            }),
+        }));
+    }, [presentedSections, selectOption]);
     const hostClose = React.useContext(AgentInputChipPickerCloseContext);
     const close = props.onRequestClose ?? hostClose;
     const selectFavoriteModel = props.onSelectFavoriteModel;
@@ -873,6 +928,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         selectModel(ref, () => {
             props.experimentalConfirmation?.clear();
             const binding = 'source' in ref ? readConnectedAccountBinding(ref) : undefined;
+            if ('source' in ref && !binding) return;
             const result = binding
                 ? selectFavoriteModel?.(ref, effort, binding)
                 : selectFavoriteModel?.(ref, effort);
@@ -893,9 +949,10 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             const digit = favoriteSlots.get(key);
             if (digit === undefined || seen.has(key)) return [];
             seen.add(key);
+            if ('source' in ref && ref.source === 'connected_account' && !readConnectedAccountBinding(ref)) return [];
             return [{ key, ref, digit }];
         });
-    }, [close, favoriteSlots, presentedSections, props.onSelectTeamCredentialModel, selectFavoriteModel]);
+    }, [close, favoriteSlots, presentedSections, props.onSelectTeamCredentialModel, readConnectedAccountBinding, selectFavoriteModel]);
     const favoriteSlotByKey = React.useMemo(
         () => favoriteBindings && new Map(favoriteBindings.map(({ ref, digit }) => [sessionModelSelectionKey(ref), digit])),
         [favoriteBindings],
@@ -928,7 +985,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         const option = source.state === 'ready'
             ? source.options.find(candidate => candidate.disabled !== true && candidate.availability !== 'unavailable')
             : undefined;
-        if (option) return selectModel(option.value);
+        if (option) return selectOption(option);
         if (source.providerConnectionId === null) return;
         // A hidden source offers this model only through browsing it; one that needs sign-in or a key opens its recovery.
         if (source.state === 'ready' && props.onBrowseSource) {
@@ -1119,7 +1176,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
                 onPress={props.scope.onExit} controlRef={props.scope.attachEntry} /> : undefined}
             notes={notes}
             options={[]}
-            sections={presentedSections}
+            sections={selectionSections}
             selectedValue={selectedValue}
             nothingSelected={props.mixedSelection !== undefined}
             getValueKey={sessionModelSelectionKey}

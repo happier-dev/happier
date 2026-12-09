@@ -121,6 +121,7 @@ export type DirectProviderLaunchResult<PrerequisiteFailure extends Readonly<{ ok
       kind: 'managedPurpose';
       agentTargetKey: string;
       selection: ConnectedAccountSessionModelRefV2;
+      connectedAccountBinding: import('./managedPurposeLaunch').PreparedManagedPurposeLaunch['connectedAccountBinding'];
       connectedServices: ConnectedServiceBindingsV2 | null;
       environment: Readonly<Record<string, string>>;
       unsetEnvKeys: readonly string[];
@@ -258,7 +259,8 @@ export async function prepareDirectProviderLaunch<PrerequisiteFailure extends Re
       scope.register(redaction.close);
       scope.setSanitizer(redaction.redact);
       return { ok: true, kind: 'managedPurpose', agentTargetKey: prepared.agentTargetKey,
-        selection: prepared.selection, connectedServices: prepared.agentConnectedServices,
+        selection: prepared.selection, connectedAccountBinding: prepared.connectedAccountBinding,
+        connectedServices: prepared.agentConnectedServices,
         ...projectLaunchEnvironment(materialized.environmentOverlay), providerBinding: materialized.providerBinding,
         launchMaterialization: materialized.providerBinding.materialization,
         memberNativeConfig: materialized.memberNativeConfig,

@@ -226,6 +226,7 @@ export type CliActionDepsParams = Readonly<{
   consumeArtifactSignedInLinkSecret?: (lookupId: string) => Promise<string | null>;
   onArtifactSignedInLinkOpened?: (opened: import('@happier-dev/protocol/actions/executor/artifactPublicLinkActions').ArtifactSignedInLinkOpenedV1) => void | Promise<void>;
   credentials?: StoredCredentials;
+  restartSessionWithConnectedAccount?: ActionExecutorDeps['sessionRuntimeRefresh'];
   readOwnedMachine?: (machineId: string, options?: Readonly<{ signal?: AbortSignal }>) => Promise<import('@/api/types').Machine | null>;
   resolveTransitionConnectedServiceAdmission?: (params: Readonly<{
     sessionId: string;

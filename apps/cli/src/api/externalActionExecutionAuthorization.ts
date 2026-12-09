@@ -10,7 +10,7 @@ import { projectActionFailureCauseV1, readActionFailureCauseV1 } from '@happier-
 import { parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { type ExternalActionHeaderRefusal, refuseExternalActionHeaders } from './externalActionHeaderRefusal';
 import type { ExternalActionIssuerRefusal } from './externalActionIssuerRefusal';
-import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { resolveWorkflowProjectTargetMachineV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { ConnectedAccountActionFormTeamSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
@@ -943,12 +943,20 @@ export function resolveOriginalAccountMachineActionProof(
 /** Home-bound managed effects, Sync writes, native Agent inventory, finite work, owned-copy review and terminal access need Machine
  * admission even on an own target. Workflow birth also needs the authenticated
  * requester custody that private root control does not carry. */
+export function readExactProviderRestartMachineId(actionId: string, input: unknown): string | undefined {
+  if (actionId !== SESSION_RUNTIME_REFRESH_ACTION_ID_V1
+    || !doesExternalActionConsumeRequesterAccountContentV1({ actionId, input })) return undefined;
+  const machineId = readRecord(input)?.machineId;
+  return typeof machineId === 'string' ? machineId.trim() : undefined;
+}
+
 export function requiresOriginalAccountMachineActionProof(actionId: string, input?: unknown,
   context?: Pick<ActionExecutorContext, 'actionCaller' | 'surface'>, placement?: OriginalActionPlacement,
   hasMachineReceiver = false): boolean {
   // A Machine-hosted Team quota read needs the exact share, requester, and recipient Machine under Home custody.
   // Without a Machine, the existing Account path can still read quota for a Plain lender.
-  if (hasMachineReceiver && projectExternalActionTeamQuotaResourceIdV1(actionId, input) !== undefined) return true;
+  if (hasMachineReceiver && (projectExternalActionTeamQuotaResourceIdV1(actionId, input) !== undefined
+    || readExactProviderRestartMachineId(actionId, input) !== undefined)) return true;
   const action = ActionIdSchema.safeParse(actionId);
   const spec = action.success ? getActionSpec(action.data) : null;
   const hasSession = input !== null && typeof input === 'object' && 'sessionId' in input

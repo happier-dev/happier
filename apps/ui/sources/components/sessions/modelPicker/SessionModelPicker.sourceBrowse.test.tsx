@@ -271,6 +271,36 @@ describe('SessionModelPicker source browsing', () => {
     await screen.pressByTestIdAsync(optionId);
     expect(choose).toHaveBeenCalledWith(selected, binding);
   });
+  it.each([false, true])('selects the second exact Connected Account when both expose the same model (saved favorite: %s)', async (savedFavorite) => {
+    const exact = ConnectedAccountSessionModelRefV2Schema.parse({ source: 'connected_account', agentTargetKey: AGENT,
+      modelId: 'openai/gpt-5', endpointTemplateId: 'vercel-responses',
+      purpose: { consumer: { pluginId: 'happier.provider.vercel-ai-gateway', localId: 'vercel-ai-gateway' }, purpose: 'model-inference' },
+    });
+    const accounts = ['personal', 'work'] as const;
+    const bindings = accounts.map(accountId => ({ purpose: exact.purpose, target: { kind: 'account', account: {
+      service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId,
+    } } } as const));
+    const groups = accounts.map((name, index) => {
+      const binding = bindings[index]!;
+      return createProviderModelProjectionGroupFixture({
+        connectionId: 'connected-source:vercel-' + name, providerName: 'Vercel AI Gateway', connectionName: 'Vercel ' + name,
+        connectionRole: 'named', connectionDisplayNameMode: 'custom',
+        connectedAccountTarget: binding.target, rows: [{ ...gatewayRow(exact.modelId, 'Vercel model'), ref: exact, gatewaySlots: [binding] }],
+      });
+    });
+    const choose = vi.fn();
+    const screen = await renderScreen(<SessionModelPicker agentTargetKey={AGENT}
+      declarationContext={{ kind: 'account' }} nativeModels={[]} providerGroups={groups}
+      favoriteEntries={savedFavorite ? [{ ref: exact, label: 'Saved Gateway favorite' }] : undefined}
+      providerProjectionAuthoritative selected={null} onSelect={choose} />);
+    const list = screen.findByType(SelectionList);
+    const rows = list.props.rootStep.sections.flatMap((section: import("@/components/ui/selectionList").SelectionListSectionDescriptor) => section.kind === 'static' ? section.options : []);
+    const offers = rows.filter(row => row.label === 'Vercel model');
+    expect(offers.map(row => row.accessibilityLabel)).toHaveLength(2);
+    const work = offers[1];
+    await act(async () => list.props.onSelect(work!.id));
+    expect(choose).toHaveBeenCalledExactlyOnceWith(exact, bindings[1]);
+  });
   it('reselects an unavailable intermediate tuple as the typed Provider-purpose model and binding', async () => {
     const modelId = 'openai/gpt-5';
     const legacy = { agentTargetKey: AGENT, providerConnectionId: ProviderConnectionIdSchema.parse('connected-source:previous-release'), modelId };

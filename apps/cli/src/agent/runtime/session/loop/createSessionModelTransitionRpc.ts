@@ -52,6 +52,7 @@ export function createSessionModelTransitionRpc(params: Readonly<{
         'unarm' in request ? await coordinator.unarm(rpcContext?.callerInputConstraints)
           : await coordinator.submit(request.selection, {
             source: 'command',
+            ...(request.connectedAccountBinding ? { connectedAccountBinding: request.connectedAccountBinding } : {}),
             ...(request.applyTiming ? { applyTiming: request.applyTiming } : {}),
             ...(request.captureBefore !== undefined ? { captureBefore: request.captureBefore } : {}),
             ...(request.expected ? { expected: request.expected } : {}),

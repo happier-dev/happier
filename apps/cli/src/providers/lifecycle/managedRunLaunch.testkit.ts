@@ -36,6 +36,7 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
   sessionRunnerFactoryModule?: string;
   holdResponseForInput?: string;
   upstreamUrl?: string;
+  useSavedAccountToken?: boolean;
   readUpstreamAnswer?: boolean;
   experimental?: boolean;
   runtimeCredentialHeader?: Readonly<{ name: string; format: 'raw' | 'bearer' }>;
@@ -60,6 +61,7 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
     ...(input.sourceEnvelopeTransport ? { sourceEnvelopeTransport: input.sourceEnvelopeTransport } : {}),
     ...(input.holdResponseForInput ? { holdResponseForInput: input.holdResponseForInput } : {}),
     ...(input.upstreamUrl ? { upstreamUrl: input.upstreamUrl } : {}),
+    ...(input.useSavedAccountToken ? { useSavedAccountToken: true } : {}),
     ...(input.controller ? { controller: input.controller } : {}),
     ...(input.probeCatalog ? { catalog: { source: 'static+probe' as const, manualModelPolicy: input.manualModelPolicy ?? 'catalog-only',
       staticModels: [{ id: 'example', name: 'Example' }], sourceRegistryVersion: 'fixture-registry:v1',

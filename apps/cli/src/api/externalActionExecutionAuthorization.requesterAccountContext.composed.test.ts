@@ -1260,6 +1260,43 @@ it('spends the same contributed requester custody through CLI and native HTTP po
 });
 
 describe('ordinary CLI requester Account custody on the existing Action carrier', () => {
+  it.each(['own installation', 'foreign installation without owner metadata'] as const)(
+    'signs the exact Connected Account runtime refresh from the ordinary CLI (%s)', async placement => {
+    const events: string[] = [];
+    const sessionId = 'existing-session';
+    const actionId = 'session.runtime.refresh';
+    const success = { ok: true, status: 'restarted', sessionId } as const;
+    const own = placement === 'own installation';
+    const sessionReads: string[] = [];
+    const target = await home('plain', events, { originalOwnAction: actionId, custodianAccountId: own ? 'bob' : 'alice',
+      publishedMachineContent: true, existingReviewSession: own, ownExecution: { ok: true, result: success },
+      onRequestPath: path => { if (path?.startsWith('/v2/sessions')) sessionReads.push(path); } });
+    const credentials: StoredCredentials = { token: token(), encryption: null, credentialProvenance: 'stored_session' };
+    const cli = createCliActionExecutorFromCredentials({ credentials, serverId: 'home', serverApiUrl: target.url,
+      serverIdentityId: homeIdentityId, machineId: 'alice-machine',
+      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) } });
+    const purpose = { consumer: { pluginId: 'provider.test', localId: 'gateway' }, purpose: 'inference' };
+    const connectedAccountModel = {
+      modelRef: { source: 'connected_account', purpose, endpointTemplateId: 'messages',
+        agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'exact-model' },
+      binding: { purpose, target: { kind: 'account', account: {
+        service: { pluginId: 'account.test', localId: 'subscription' }, accountId: 'bob-connection' } } },
+    };
+    const input = { sessionId, machineId: 'alice-machine', mode: 'force_current_cli', connectedAccountModel };
+    const result = await cli.execute(actionId, input, {
+      surface: 'cli', authority: 'present_user', serverId: 'home', serverIdentityId: homeIdentityId, actionRequestId: 'request-1',
+    });
+    expect(result).toMatchObject({ ok: true, result: success });
+    expect(events).toEqual(['home-authorized', 'dispatch']);
+    expect(sessionReads).toEqual([]);
+    const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+    expect(delivered.envelope).toMatchObject({ target: { kind: 'machine', machineId: 'alice-machine' }, input });
+    expect(openExternalActionRequesterAccountContextV1({ authorization: delivered.executionAuthorization,
+      installationPrivateKey: target.privateKey, purpose: { kind: 'external_action' }, machineId: 'alice-machine',
+      installationId: 'alice-installation', serverIdentityId: homeIdentityId, includeInvocation: true }))
+      .toMatchObject({ invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' } });
+  });
+
   it.each(['shared', 'withdrawn'] as const)('keeps a paired person Stop on its admitted Machine (%s)', async access => {
     const events: string[] = [];
     const sessionId = 'existing-session';

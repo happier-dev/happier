@@ -109,6 +109,7 @@ import { resolveSessionPluginProjectAdmissionV1 } from '@happier-dev/protocol/pl
 import { createSessionBirthProjectLookup } from '@/workspaces/resolveSessionProjectKey';
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { prepareDaemonProviderLaunch } from '../spawn/prepareDaemonProviderLaunch';
+import type { PreparedConnectedAccountModelRestart } from '../plannedRunnerRestart/versionRuntimeRefreshAttemptHandoff';
 import {
     prepareDaemonConnectedServices,
     type MissingConnectedServiceMaterializationIdentityRepair,
@@ -195,6 +196,7 @@ type SpawnApi = Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['api']
 type SpawnAccountUsageStore = Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['accountUsageStore'];
 type SpawnPredictiveSwitchGuard = Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['predictiveSwitchGuard'];
 export type ExecuteSpawnSessionRequestParams = Readonly<{
+    preparedProviderRestart?: PreparedConnectedAccountModelRestart;
     organizationPolicy?: import('@happier-dev/protocol/organizationPolicy/organizationPolicyV1').OrganizationPolicyLoadResult;
     prepareAgentIsolationMember?: import('../spawn/prepareDaemonConnectedServices').PrepareAgentIsolationMember;
     prepareNativeFilesystemEffect?: import('@/api/apiMachine').ApiMachineClient['prepareNativeSessionFilesystemEffect'];
@@ -848,7 +850,13 @@ export async function executeSpawnSessionRequest(
                     }),
                 } satisfies NonNullable<Parameters<typeof createAccountScopedProviderModelProjectionReader>[0]['localAdmittedProjection']>
                 : undefined;
+            const preparedProviderRestart = params.preparedProviderRestart;
+            if (preparedProviderRestart) {
+                modelSelection = preparedProviderRestart.modelSelection;
+                launchResourceScope.register(preparedProviderRestart.retain());
+            }
             const daemonProviderLaunch = await prepareDaemonProviderLaunch({
+                ...(preparedProviderRestart ? { preparedManagedPurpose: preparedProviderRestart.purpose } : {}),
                 agentIsolation: params.agentIsolation,
                 signal: params.signal,
                 readModelProjection: params.readRequesterModelProjection ?? createAccountScopedProviderModelProjectionReader({
@@ -872,7 +880,7 @@ export async function executeSpawnSessionRequest(
                 effectiveBackendTarget: effectiveBackendTargetV2,
                 catalogAgentId,
                 ...(modelSelection ? { modelSelection } : {}),
-                ...(teamModelRow ? { teamModelRow } : {}),
+                ...(!preparedProviderRestart && teamModelRow ? { teamModelRow } : {}),
                 profileEnvironmentVariables: profileLaunchEnvironment,
                 launchProfileArtifacts,
                 daemonSpawnHooks,

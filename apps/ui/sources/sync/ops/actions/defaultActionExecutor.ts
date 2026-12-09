@@ -4993,7 +4993,7 @@ function deferActionPort<T>(create: () => T): () => T {
       raw => setModelFavoriteV1(raw, input), { signal: context.signal, observeOutcome: true }),
     } : {}),
     sessionModelSet: async (args) => {
-      const { sessionId, modelId, providerConnectionId, modelSelection, serverId } = args;
+      const { sessionId, modelId, providerConnectionId, modelSelection, connectedAccountBinding, serverId } = args;
       if (args.captureBefore || args.expected) accountContext?.assertCurrent();
       if ((modelSelection || args.teamCredentialModel) && (args.captureBefore || args.expected)) {
         return { ok: false, errorCode: 'unsupported', error: 'unsupported' };
@@ -5100,6 +5100,7 @@ function deferActionPort<T>(create: () => T): () => T {
           ...(args.applyTiming ? { applyTiming: args.applyTiming } : {}),
           ...(args.captureBefore !== undefined ? { captureBefore: args.captureBefore } : {}),
           ...(args.expected ? { expected: args.expected } : {}),
+          ...(connectedAccountBinding ? { connectedAccountBinding } : {}),
           selection: modelSelection ?? {
             agentTargetKey,
             providerConnectionId: resolvedProviderConnectionId,
@@ -5176,6 +5177,10 @@ function deferActionPort<T>(create: () => T): () => T {
         invokeObservedActiveOwner: async () =>
           await invokeActiveOwner(initialRequest.request),
         updateInactiveIntent: async () => {
+          if (connectedAccountBinding) {
+            return { ok: false, errorCode: 'unsupported', error: 'unsupported',
+              details: { reason: 'exact_binding_requires_active_session' } };
+          }
           if (args.expected?.owner === 'active') {
             return { ok: false, errorCode: 'superseded', error: 'superseded' };
           }

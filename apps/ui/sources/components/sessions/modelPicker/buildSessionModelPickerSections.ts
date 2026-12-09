@@ -90,6 +90,7 @@ export type SessionNativeModelOption = Readonly<{
 export type SessionModelPickerOptionSource = Readonly<{ label: string; native: boolean; inDescription?: boolean }>;
 export type SessionModelPickerOption = OptionPickerOption<SessionModelPickerOptionValue> & Readonly<{
     source?: SessionModelPickerOptionSource;
+    connectedAccountGroup?: SessionModelProjectionGroup;
     upstreamRef?: ProviderModelDescriptorV1['upstreamRef'];
     sourceState?: SessionModelPickerSourceState;
     /** Recovery can be clickable while the model remains unavailable for selection. */
@@ -288,6 +289,7 @@ export function buildSessionModelPickerSections(input: Readonly<{
             });
             return [{ row, option: {
                 value: row.ref,
+                ...('source' in row.ref && row.ref.source === 'connected_account' ? { connectedAccountGroup: group } : {}),
                 label: presentation.label,
                 searchText: row.ref.modelId,
                 description: presentation.description,

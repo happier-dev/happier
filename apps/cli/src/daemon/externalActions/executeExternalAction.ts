@@ -43,6 +43,8 @@ import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/au
 import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 
 import { reconcileExternalActionTarget } from './reconcileExternalActionTarget';
+import { SESSION_RUNTIME_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SessionRunnerRuntimeRefreshActionInputV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
 import { projectExternalActionRequesterHttpAuthorization, resolveExternalActionAccountInvocationSurface,
   resolveExternalActionRootInvocationAuthority, withScopedExternalActionAuthorizationVerification } from '@/api/externalActionExecutionAuthorization';
 import { admitExternalActionRequesterInvocationAttributionV1, isManagedControllerCodecRootV1, isReviewedMachineSetupCodecV1, openManagedControllerActionCodecV1, openManagedCreationActionCodecV1,
@@ -791,6 +793,15 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     });
   }
 
+  // An exact Provider choice belongs to the requester; the Session metadata still
+  // belongs to its owner. Resolve placement through the signed Home effect below.
+  const selectedProviderRestart = actionId.data === SESSION_RUNTIME_REFRESH_ACTION_ID_V1
+    && !apiTokenPrincipal && accountPrincipal?.authentication.kind === 'account' && requesterContext
+    && rootAdmittedTarget?.kind === 'machine' && rootAdmittedTarget.machineId === input.currentMachineId
+    && reconciliation.target?.kind === 'session'
+    ? SessionRunnerRuntimeRefreshActionInputV1Schema.safeParse(decodedInput) : null;
+  const signedRestartTarget = selectedProviderRestart?.success && selectedProviderRestart.data.connectedAccountModel
+    && selectedProviderRestart.data.machineId === input.currentMachineId ? reconciliation.target : undefined;
   // The final target resolver is deliberately after parsed-input reconciliation
   // so an explicit or input-derived Session is proved current immediately
   // before the canonical Action executor runs.
@@ -798,7 +809,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let expectedSessionMachineId: string | undefined;
   trace('target_resolution.begin');
   try {
-    target = await timeApprovalPhase('approval.external.target_resolution', () => (requesterContext?.resolveTarget ?? input.resolveTarget)({
+    target = signedRestartTarget ?? await timeApprovalPhase('approval.external.target_resolution', () => (requesterContext?.resolveTarget ?? input.resolveTarget)({
       actionId: actionId.data,
       actionInput: decodedInput,
       target: reconciliation.target,
@@ -850,6 +861,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       });
     }
   }
+
+  if (signedRestartTarget) expectedSessionMachineId = input.currentMachineId;
 
   let admittedAuthorization: ExternalActionExecutionAuthorizationV1 | undefined = executionAuthorization?.success
     ? { ...(requesterContext?.authorization ?? executionAuthorization.data) } : undefined;

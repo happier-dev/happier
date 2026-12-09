@@ -3,6 +3,9 @@ import { MachineRowMark } from '@/components/sessions/new/components/machineSele
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { buildExistingSessionModeActionInput, buildExistingSessionConfigOptionActionInput, buildExistingSessionModelActionInput } from '@happier-dev/protocol/sessions/authoring/existingSessionActionInputs';
 import { isSessionModelRefSourceBound, projectSessionModelSelectionV2ToV1, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import type { SessionRunnerRuntimeRefreshActionInputV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
+import { readProjectedConnectedAccountRoute } from '@/providers/session/resolveSessionRoutePresentation';
 import { followSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { SessionSurfacePresenceSignal } from '@/components/sessions/shell/sessionSurfacePresence';
 import { resolveSessionContinuationDaemonGeneration } from '@/components/sessions/agentPicker/resolveSessionAgentContinuationEligibility';
@@ -1078,6 +1081,11 @@ export function useSessionComposerController({
         status: 'armed' | 'restart_required' | 'reconciliation_required';
         requestedSelection: NonNullable<SessionModelPickerOptionValue>;
         intentBaselineUpdatedAt: number;
+        exactRestart?: Readonly<{
+            scopeKey: string;
+            sessionId: string;
+            model: NonNullable<SessionRunnerRuntimeRefreshActionInputV1['connectedAccountModel']>;
+        }>;
         failureCause?: Extract<SessionModelTransitionResultV1, { status: 'reconciliation_required' }>['failureCause'];
         activeSelection?: ProviderBoundModelRef | null;
     }> | null>(null);
@@ -1178,13 +1186,16 @@ export function useSessionComposerController({
         || isTeamCredentialProviderModelPickerValue(pendingTransitionSelection)
         ? false
         : isSessionModelRefSourceBound(pendingTransitionSelection);
+    const localExactRestart = modelTransitionActionRequired?.exactRestart;
     const visibleLocalModelTransitionActionRequired =
-        pendingTransitionNeedsProvidersFeature && !providersFeatureEnabled
+        (localExactRestart && (localExactRestart.scopeKey !== sessionAccountScopeKey || localExactRestart.sessionId !== sessionId))
+            || (pendingTransitionNeedsProvidersFeature && !providersFeatureEnabled)
             ? null
             : modelTransitionActionRequired;
     const effectiveModelTransitionActionRequired =
         visibleLocalModelTransitionActionRequired
         ?? persistedModelTransitionActionRequired;
+    const exactConnectedAccountRestart = visibleLocalModelTransitionActionRequired?.exactRestart?.model;
     const modelPublicationRequiresRestart = visibleLocalModelTransitionActionRequired?.status === 'reconciliation_required'
         && visibleLocalModelTransitionActionRequired.failureCause?.retryable === false;
     const observedSelectionAfterPublicationRefusal = modelPublicationRequiresRestart && session.active === true
@@ -1192,9 +1203,9 @@ export function useSessionComposerController({
         : null;
     React.useEffect(() => {
         setModelTransitionActionRequired(null);
-    }, [sessionId]);
+    }, [sessionAccountScopeKey, sessionId]);
     React.useEffect(() => {
-        if (!modelTransitionActionRequired) return;
+        if (!modelTransitionActionRequired || modelTransitionActionRequired.exactRestart) return;
         if (
             durableModelSelectionIntentUpdatedAt
                 <= modelTransitionActionRequired.intentBaselineUpdatedAt
@@ -4124,14 +4135,18 @@ export function useSessionComposerController({
         fireAndForget(publishAcpConfigOptionOverride(configId, valueId), { tag: 'SessionView.updateAcpConfigOptionOverride' });
     }, [publishAcpConfigOptionOverride]);
 
-    const readSelectableModelActionInput = React.useCallback((ref: PersonalSessionModelRef | null, modelOptionsContext?: SessionModelOptionsContext) => {
+    const readSelectableModelActionInput = React.useCallback((
+        ref: PersonalSessionModelRef | null,
+        modelOptionsContext?: SessionModelOptionsContext,
+        binding?: QualifiedConnectedAccountPurposeBindingV1,
+    ) => {
         if (!agentId || !canSelectModel) return null;
         const mode = ref?.modelId ?? 'default';
         if (ref && !('source' in ref) && ref.providerConnectionId === null
             && !isModelSelectableForSession(agentId, composerOptionsInput, mode, modelOptionsContext)) return null;
         return buildExistingSessionModelActionInput({
             sessionId,
-            ...(ref && 'source' in ref ? { modelSelection: ref }
+            ...(ref && 'source' in ref ? { modelSelection: ref, ...(binding ? { connectedAccountBinding: binding } : {}) }
                 : { modelId: mode, providerConnectionId: ref?.providerConnectionId ?? null }),
             applyTiming: session.active === true ? 'next_prompt' : 'immediate',
         });
@@ -4139,14 +4154,18 @@ export function useSessionComposerController({
 
     // Resolves whether the Session took the model (applied, armed for the next message, or awaiting
     // its restart), so a card's option value is written only for a model the Session holds.
-    const publishModelSelection = React.useCallback(async (ref: PersonalSessionModelRef | null, modelOptionsContext?: SessionModelOptionsContext): Promise<boolean> => {
+    const publishModelSelection = React.useCallback(async (
+        ref: PersonalSessionModelRef | null,
+        modelOptionsContext?: SessionModelOptionsContext,
+        binding?: QualifiedConnectedAccountPurposeBindingV1,
+    ): Promise<boolean> => {
         if (!agentId || !canSelectModel) return false;
         setModelTransitionFailure(null);
         const failureFallback = t(ref && isSessionModelRefSourceBound(ref)
             ? 'settingsProviders.models.connectionUnavailable'
             : 'common.requestFailed');
         const intentBaselineUpdatedAt = durableModelSelectionIntentUpdatedAt;
-        const input = readSelectableModelActionInput(ref, modelOptionsContext);
+        const input = readSelectableModelActionInput(ref, modelOptionsContext, binding);
         if (!input) return false;
         try {
             const result = await actionExecutor.execute('session.model.set', input, {
@@ -4187,6 +4206,9 @@ export function useSessionComposerController({
                     status: transition.data.status,
                     requestedSelection: ref && 'source' in ref ? ref : transition.data.requestedSelection,
                     intentBaselineUpdatedAt,
+                    ...(transition.data.status === 'restart_required' && ref && 'source' in ref && binding
+                        ? { exactRestart: { scopeKey: sessionAccountScopeKey, sessionId, model: { modelRef: ref, binding } } }
+                        : {}),
                     ...(transition.data.status === 'reconciliation_required' ? {
                         failureCause: transition.data.failureCause,
                         activeSelection: transition.data.activeSelection,
@@ -4209,6 +4231,7 @@ export function useSessionComposerController({
         canSelectModel,
         presentUnavailableModelTransition,
         durableModelSelectionIntentUpdatedAt,
+        sessionAccountScopeKey,
         sessionId,
         sessionRouteServerId,
         readSelectableModelActionInput,
@@ -4541,7 +4564,7 @@ export function useSessionComposerController({
                         experimentalConfirmation={confirmExperimentalProviderModel}
                         onSelect={(ref, binding) => {
                             if (ref && 'source' in ref) {
-                                return binding ? publishModelSelection(ref, modelOptionsContext) : false;
+                                return binding ? publishModelSelection(ref, modelOptionsContext, binding) : false;
                             }
                             return selectModel(ref);
                         }}
@@ -5740,21 +5763,26 @@ export function useSessionComposerController({
             const requestedTeamResourceName = requestedTeamSelection
                 ? teamCredentialCatalog.displayNames[requestedTeamSelection.resourceId] ?? null
                 : null;
-            const transitionBanner = requestedTransitionSelection && (session.active !== true || modelPublicationRequiresRestart)
+            const exactRestartSource = exactConnectedAccountRestart
+                ? readProjectedConnectedAccountRoute(exactConnectedAccountRestart.modelRef,
+                    providerModelProjection.data?.groups, exactConnectedAccountRestart.binding)?.source
+                : null;
+            const transitionBanner = requestedTransitionSelection && (session.active !== true || modelPublicationRequiresRestart || exactConnectedAccountRestart)
                 ? {
                     kind: 'changed' as const,
                     action: 'restart' as const,
                     providerName: requestedTeamSelection
                         ? requestedTeamResourceName ?? requestedTeamSelection.agentTargetKey
-                        : requestedProviderGroup?.providerName
-                            ?? providerLaunchBinding?.displaySnapshot.providerName
-                            ?? agentId
-                            ?? requestedTransitionSelection.agentTargetKey,
+                        : exactConnectedAccountRestart
+                            ? exactRestartSource?.providerName ?? agentId ?? requestedTransitionSelection.agentTargetKey
+                            : requestedProviderGroup?.providerName ?? providerLaunchBinding?.displaySnapshot.providerName
+                                ?? agentId ?? requestedTransitionSelection.agentTargetKey,
                     connectionName: requestedTeamSelection
                         ? requestedTeamSelection.modelId
-                        : requestedProviderGroup?.connectionName
-                            ?? providerLaunchBinding?.displaySnapshot.connectionName
-                            ?? requestedTransitionSelection.modelId,
+                        : exactConnectedAccountRestart
+                            ? exactRestartSource?.connectionName ?? requestedTransitionSelection.modelId
+                            : requestedProviderGroup?.connectionName ?? providerLaunchBinding?.displaySnapshot.connectionName
+                                ?? requestedTransitionSelection.modelId,
                 }
                 : null;
             // A shared Team credential that refused this request is the most
@@ -5817,6 +5845,7 @@ export function useSessionComposerController({
             activeModelTransitionFailure,
             agentId,
             effectiveModelTransitionActionRequired,
+            exactConnectedAccountRestart,
             modelPublicationRequiresRestart,
             pendingProviderSwitchBanner,
             providerBindingPresentation?.banner,
@@ -6078,7 +6107,7 @@ export function useSessionComposerController({
                 // Ask the same transition owner to apply at Send. Live model changes
                 // settle here; a restart refusal or a still-armed result needs runner restart.
                 const requested = effectiveModelTransitionActionRequired?.requestedSelection;
-                if (!modelPublicationRequiresRestart && requested && !isTeamCredentialProviderModelPickerValue(requested)) {
+                if (!exactConnectedAccountRestart && !modelPublicationRequiresRestart && requested && !isTeamCredentialProviderModelPickerValue(requested)) {
                     const result = await actionExecutor.execute('session.model.set', buildExistingSessionModelActionInput({
                         sessionId,
                         ...('source' in requested ? { modelSelection: requested }
@@ -6119,7 +6148,8 @@ export function useSessionComposerController({
                     : null;
                 const actionResult = await actionExecutor.execute('session.runtime.refresh', {
                     sessionId, machineId: restartMachineId, mode: 'force_current_cli',
-                    ...(exactBindingChange && providerLaunchBinding ? {
+                    ...(exactConnectedAccountRestart ? { connectedAccountModel: exactConnectedAccountRestart } : {}),
+                    ...(!exactConnectedAccountRestart && exactBindingChange && providerLaunchBinding ? {
                         providerBindingSecurityChangeConfirmationV1: {
                             v: 1, sessionId, connectionId: providerLaunchBinding.connectionId,
                             previousBindingSecurityFingerprint: providerLaunchBinding.bindingSecurityFingerprint,
@@ -6147,6 +6177,7 @@ export function useSessionComposerController({
         }, [
             actionExecutor,
             effectiveModelTransitionActionRequired,
+            exactConnectedAccountRestart,
             modelPublicationRequiresRestart,
             openSessionModelPicker,
             presentMachineAgentRefusal,
@@ -6209,7 +6240,7 @@ export function useSessionComposerController({
         // D15: a route or model picked while the session runs is armed for the next message, exactly
         // like an Agent switch — the send control names it and the send applies it before dispatch.
         // The arm IS the session's pending model selection; its explicit cancel is the un-arm Action below.
-        const routeChangeArmed = Boolean(effectiveModelTransitionActionRequired) && session.active === true && !modelPublicationRequiresRestart;
+        const routeChangeArmed = Boolean(effectiveModelTransitionActionRequired) && session.active === true && !modelPublicationRequiresRestart && !exactConnectedAccountRestart;
         // A model picked from the source the session already runs through changes only the model:
         // the send control names that model, never the unchanged source as if it were switching.
         const armedRequestedSelection = effectiveModelTransitionActionRequired?.requestedSelection ?? null;

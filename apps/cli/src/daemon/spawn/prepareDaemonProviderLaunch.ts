@@ -63,6 +63,8 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
     effectiveBackendTarget: BackendTargetRefV2;
     catalogAgentId: CatalogAgentId | null;
     modelSelection?: SessionModelSelection;
+    /** Exact requester-owned Provider launch retained by the planned restart owner. */
+    preparedManagedPurpose?: PreparedManagedPurposeLaunch;
     /** Exact offered source row resolved by Session launch composition. Not authentication authority. */
     teamModelRow?: TeamCredentialProviderModelCatalogEntryV1;
     profileEnvironmentVariables: Readonly<Record<string, string>>;
@@ -93,8 +95,9 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
         agentId: input.catalogAgentId,
         ...(sourceModel ? { sourceModel: sourceModel.descriptor } : {}),
         selection: {
-            modelId: input.modelSelection?.ref.modelId,
-            providerConnectionId: input.modelSelection ? readSessionModelSelectionProviderConnectionId(input.modelSelection) : undefined,
+            modelId: input.preparedManagedPurpose?.selection.modelId ?? input.modelSelection?.ref.modelId,
+            providerConnectionId: !input.preparedManagedPurpose && input.modelSelection
+                ? readSessionModelSelectionProviderConnectionId(input.modelSelection) : undefined,
             acpSessionModeId: input.options.agentModeId,
             sessionConfigOptionOverrides: input.options.sessionConfigOptionOverrides,
         },
@@ -150,7 +153,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
     };
     const providerSessionId = input.normalizedExistingSessionId || null;
     let providerToolPrerequisitesAdmitted: AdmittedProviderToolPrerequisites | undefined;
-    const prepared = await prepareProviderLaunch<DaemonProviderLaunchRefusal>({
+    const prepared = input.preparedManagedPurpose ?? await prepareProviderLaunch<DaemonProviderLaunchRefusal>({
         ...(input.options.callerInputConstraints ? { callerInputConstraints: input.options.callerInputConstraints } : {}),
         permissionMode: input.options.permissionMode ?? 'default',
         ...(input.modelSelection ? { selection: input.modelSelection } : {}),

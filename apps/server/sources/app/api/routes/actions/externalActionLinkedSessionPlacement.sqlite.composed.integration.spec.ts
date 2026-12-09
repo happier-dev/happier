@@ -2,17 +2,25 @@ import { Server } from 'socket.io';
 import nacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
 
-import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID as actionId } from '@happier-dev/protocol/actions/actionIds';
+import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID as actionId, SESSION_RUNTIME_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createExternalActionDaemonDispatchResponseV1, ExternalActionExecutionAuthorizationV1Schema,
-    prepareExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
+    prepareExternalActionResponseEnvelopeV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+    EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, bindExternalActionExecutionAuthorizationHttpPathV1,
+    bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { encodeExternalActionResolvedTargetV1,
+    signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { plainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { AUTH_TOKEN_KIND_AUTHORITIES } from '@happier-dev/protocol/auth/authToken';
 
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
 import { verifyCurrentExternalActionPrincipal } from '@/app/auth/externalActionExecutionAuthorization';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { inTx } from '@/storage/inTx';
+import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
@@ -87,6 +95,95 @@ it.each(['account', 'terminal'] as const)('signs the exact cold linked Session f
         await db.machine.update({ where: { id: machine.id }, data: { revokedAt: null } });
         await db.session.update({ where: { id: link.id }, data: { currentStorageState: 'hosted' } });
         expect(await verifyCurrentExternalActionPrincipal(binding)).toBeNull();
+    } finally {
+        await app.close();
+        await harness.close();
+    }
+}, 120_000);
+
+it('admits a signed Session restart for its current writer on the committed installation only', async () => {
+    const harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-session-restart-placement-', initAuth: true,
+        env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+    const app = createAuthenticatedTestApp({ authentication: 'real' });
+    registerExternalActionRoutes(app);
+    try {
+        const [installer, alice, bob] = await Promise.all(Array.from({ length: 3 }, () =>
+            db.account.create({ data: { encryptionMode: 'plain' } })));
+        const createMachine = async (accountIds: readonly string[]) => {
+            const keys = nacl.sign.keyPair();
+            const installationId = crypto.randomUUID();
+            const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: installer.id,
+                metadata: encodePlainMachineStoredContent({ host: 'restart-test', platform: 'linux', happyCliVersion: 'test',
+                    homeDir: '/home/restart-test', happyHomeDir: '/home/restart-test/.happier' }),
+                dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+                installationId, installationPublicKey: keys.publicKey, active: true, lastActiveAt: new Date(),
+                operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
+            } });
+            for (const accountId of accountIds) expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                actorAccountId: installer.id, machineId: machine.id, principal: { kind: 'account', accountId }, level: 'view',
+            }))).toMatchObject({ kind: 'saved' });
+            return { id: machine.id, installationId, privateKey: keys.secretKey };
+        };
+        const hosting = await createMachine([alice.id, bob.id]);
+        const different = await createMachine([bob.id]);
+        const session = await db.session.create({ data: { accountId: alice.id, tag: crypto.randomUUID(),
+            encryptionMode: 'plain', metadata: '{}', active: true } });
+        await db.accessKey.create({ data: { accountId: alice.id, sessionId: session.id,
+            machineId: hosting.id, data: 'opaque-session-key' } });
+        await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: {
+            homeId: await getOrCreateServerIdentityId(), accountId: alice.id, sessionId: session.id,
+            machineId: hosting.id, installationId: hosting.installationId,
+        } } });
+        const grant = await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id,
+            createdByAccountId: alice.id, accountId: bob.id, accessLevel: 'edit', canApprovePermissions: false } });
+        const token = await auth.createToken(bob.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const actionId = SESSION_RUNTIME_REFRESH_ACTION_ID_V1;
+        const issue = (machine: typeof hosting, bearer: string, requestId: string) =>
+            app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${bearer}` }, payload: { v: 1, machineId: machine.id,
+                    envelope: { v: 1, requestId, target: { kind: 'machine', machineId: machine.id },
+                        input: { sessionId: session.id, machineId: machine.id, mode: 'force_current_cli' } },
+                } });
+        const verify = async (machine: typeof hosting, privateKey = machine.privateKey) => {
+            const requestId = crypto.randomUUID();
+            const issued = await issue(machine, token, requestId);
+            expect(issued.statusCode, issued.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+            expect(authorization.binding).toMatchObject({ accountId: bob.id, custodianAccountId: installer.id });
+            const path = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId);
+            const target = { kind: 'session' as const, sessionId: session.id };
+            const body = { v: 1, admittedMachineRole: authorization.binding.admittedMachineRole };
+            const headers = {
+                [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                    authorizationToken: authorization.token, effectActionId: actionId, target, requestId,
+                    installationId: machine.installationId, method: 'POST', path, body, privateKey,
+                }),
+            };
+            return app.inject({ method: 'POST', url: path, headers, payload: body });
+        };
+        const accepted = await verify(hosting);
+        expect(accepted.statusCode, accepted.body).toBe(200);
+        const wrongSigner = await verify(hosting, different.privateKey);
+        expect(wrongSigner.statusCode, wrongSigner.body).toBe(401);
+        expect(wrongSigner.json()).toMatchObject({ authorizationRefusal: 'machine_signature' });
+        const pat = await auth.createApiToken({ accountId: bob.id, tokenId: crypto.randomUUID(),
+            label: plainPrivateLabel('Refresh regression') });
+        const unattended = await issue(hosting, pat.token, crypto.randomUUID());
+        expect(unattended.statusCode, unattended.body).toBe(409);
+        expect(unattended.json()).toMatchObject({ failureCause: { errorCode: 'unsupported_operation' } });
+        const wrongHost = await verify(different);
+        expect(wrongHost.statusCode, wrongHost.body).toBe(401);
+        expect(wrongHost.json()).toMatchObject({ authorizationRefusal: 'original_target' });
+
+        await db.sessionGrant.update({ where: { principalKind: 'account', id: grant.id }, data: { accessLevel: 'view' } });
+        const readOnly = await verify(hosting);
+        expect(readOnly.statusCode, readOnly.body).toBe(401);
+        expect(readOnly.json()).toMatchObject({ authorizationRefusal: 'original_target' });
     } finally {
         await app.close();
         await harness.close();
