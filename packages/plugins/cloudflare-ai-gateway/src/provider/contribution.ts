@@ -131,12 +131,12 @@ export const CLOUDFLARE_AI_GATEWAY_ACCOUNT_PROVIDER_CONTRIBUTION = {
     ...accountRoutingEndpoint,
     id: 'cloudflare-account-responses',
     protocol: 'openai-responses',
-    modelIdPattern: '^[^/\\s]+/[^\\s]+$',
+    modelIdPattern: '^(?!dynamic/)[^/\\s]+/[^\\s]+$',
   }, {
     ...accountRoutingEndpoint,
     id: 'cloudflare-account-messages',
     protocol: 'anthropic',
-    modelIdPattern: '^(?!@cf/)[^/\\s]+/[^\\s]+$',
+    modelIdPattern: '^(?!(?:@cf|dynamic)/)[^/\\s]+/[^\\s]+$',
   }],
   credential: {
     kind: 'apiKey',

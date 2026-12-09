@@ -7,6 +7,7 @@ import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Sc
 import { projectAccountProviderModelsV1 } from '@happier-dev/protocol/providers/catalog/accountModelProjectionV1';
 import { resolveProviderBindingCompatibilityWithFingerprintV1, selectProviderRuntimeCredentialTransportV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { PLUGIN_MANIFEST as CODEX_MANIFEST } from '../../codex/src/manifest.js';
+import { PLUGIN_MANIFEST as CLAUDE_MANIFEST } from '../../claude/src/manifest.js';
 import { CODEX_PROVIDER_BINDING_ADAPTER_V1 as adapter } from '../../codex/src/agent/providerBinding/adapter.js';
 import { PLUGIN_MANIFEST as OPENCODE_MANIFEST } from '../../opencode/src/manifest.js';
 import { OPENCODE_PROVIDER_BINDING_ADAPTER_V1 as openCodeAdapter } from '../../opencode/src/agent/providerBinding/adapter.js';
@@ -42,6 +43,31 @@ it.each(['openai-responses', 'anthropic'] as const)('uses the account bearer and
   const transport = provider.credential?.transports.find(row => row.protocols.includes(protocol));
   expect(transport).toMatchObject({ destination: { name: 'authorization', format: 'bearer' } });
   expect(transport?.additionalCredentials ?? []).toEqual([]);
+});
+
+it('admits published Cloudflare dynamic routes only on the account Chat wire', () => {
+  const model = { id: 'dynamic/support', name: 'Support route' };
+  const account = ProviderContributionV1Schema.parse(CLOUDFLARE_MANIFEST.contributes.providers.find(row => row.id === 'cloudflare-ai-gateway-account'));
+  const native = source();
+  const cases = [
+    { agent: OPENCODE_MANIFEST, contribution: native, expected: 'experimental' },
+    { agent: CODEX_MANIFEST, contribution: account, expected: 'incompatible' },
+    { agent: CLAUDE_MANIFEST, contribution: account, expected: 'incompatible' },
+  ];
+  for (const { agent, contribution, expected } of cases) {
+    const target = agent.contributes.agents[0]!;
+    if (!target.providerRequirements) throw new Error('Expected the Agent Provider requirements');
+    const { result } = resolveProviderBindingCompatibilityWithFingerprintV1({
+      agentTargetKey: `agent:${agent.id}/${target.id}`,
+      agent: target.providerRequirements,
+      adapterVersion: 1,
+      endpoints: contribution.endpointTemplates,
+      credential: contribution.credential,
+      model,
+    });
+    expect(result.status, agent.id).toBe(expected);
+    if (expected === 'experimental') expect(result).toMatchObject({ selectedProtocol: 'openai-chat' });
+  }
 });
 
 it('binds two independent keys for Cloudflare’s native OpenRouter Chat route', async () => {

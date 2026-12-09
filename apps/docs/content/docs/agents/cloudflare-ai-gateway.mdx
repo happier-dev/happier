@@ -91,6 +91,12 @@ identifiers use the `provider/model` prefix. Workers AI models require an
 endpoint that lists support for that model. Try a streaming turn through your
 selected Agent to verify its compatibility with your tenant and model.
 
+Enter a published `dynamic/<route>` as a manual model on the account Chat
+endpoint. A `custom/<alias>` can also use Responses or Messages when the alias
+has a target that supports the selected protocol. Set `cf-aig-gateway-id` to
+the gateway that owns the route or alias. [Dynamic routes](https://developers.cloudflare.com/ai-gateway/features/routing/dynamic-routing/) ·
+[Model aliases](https://developers.cloudflare.com/ai-gateway/features/routing/model-aliases/)
+
 ## Connect Kilo through OpenRouter
 
 1. In **Settings → Providers**, choose **Cloudflare AI Gateway (OpenRouter)** and add a connection.

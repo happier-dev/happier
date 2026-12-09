@@ -532,6 +532,12 @@ header and Workers AI Read bearer contract to OpenAI Responses and Anthropic
 Messages. It preserves the vendor model ID and uses the existing manual
 catalog until the Cloudflare catalog can be read through the configured
 credential. Actual protocol and tool support depend on the tenant and model.
+Use the account Chat endpoint for a published `dynamic/<route>` model. A
+`custom/<alias>` model can use account Chat, Responses or Messages when the
+alias has a target compatible with that protocol. Both names resolve within the
+configured gateway. [Dynamic routes](https://developers.cloudflare.com/ai-gateway/features/routing/dynamic-routing/)
+and [model aliases](https://developers.cloudflare.com/ai-gateway/features/routing/model-aliases/)
+are configured in Cloudflare.
 
 The same plugin also contributes **Cloudflare AI Gateway (OpenRouter)**. Its
 native Chat endpoint uses `https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/openrouter`
