@@ -240,6 +240,72 @@ it('recovers available draft media after checkout loss and refuses a missing bou
     } finally { await kit.dispose(); }
 });
 
+it('materializes linked repoTokenModes into frozen previews, Home copies, and offline recovery copies', async () => {
+    const repoTokenModes = [
+        { id: 'light', name: 'Light', kind: 'light' as const, tokens: { '--sc-ink': '#123456', '--sc-repo-font': 'Review Sans, sans-serif' } },
+        { id: 'dark', name: 'Dark', kind: 'dark' as const, tokens: { '--sc-ink': '#abcdef' } },
+    ];
+    const repoWork = DesignWorkV1Schema.parse({
+        v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['frame'], nodes: { frame: { kind: 'frame', title: 'Repo Tokens', children: [] } },
+        frames: { frame: { frameId: 'frame', frameRevision: 1, stylesheet: '', styles: { color: 'var(--sc-ink)', 'font-family': 'var(--sc-repo-font)' },
+            layerTree: { roots: ['image'], nodes: { image: {
+                kind: 'element', namespace: 'html', tag: 'img', children: [], attributes: { alt: 'Product' }, styles: {}, assetId: image.assetId,
+            } } } } },
+        viewports: [], themeModes: [],
+        assets: [image.assetId, font.assetId, unusedFont.assetId],
+    });
+    const { kit, created, goOffline } = await setup({
+        repo: true, denied: true,
+        repoTransport: async (localId) => {
+            if (localId !== DESIGN_ACTION_IDS.repoRead) throw new Error(`Unexpected repo action ${localId}`);
+            return {
+                ref: repoRef, title: 'Repo Tokens', diagnostics: [], repoSaveBasis, repoTokenModes, work: repoWork,
+                media: encodeDesignRepoActionMedia({ assets: [image, font, unusedFont], fontFaces }),
+            };
+        },
+    });
+    const context = { accountScope, surface: 'ui' } as const;
+    try {
+        // 1. Frozen preview materializes repoTokenModes and retains font referenced via var(--sc-repo-font)
+        const published = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref: repoRef, repoSaveBasis }, context) as { ref: { artifactId: string } };
+        const previewArtifact = created.get(published.ref.artifactId);
+        if (!previewArtifact || typeof previewArtifact.body === 'string') throw new Error('Expected packaged preview');
+        const previewPkg = decodeDesignPackageV1(previewArtifact.body);
+        const previewScene = JSON.parse(previewPkg.snapshot);
+        expect(previewScene.themeModes).toEqual([
+            { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': '#123456', '--sc-repo-font': 'Review Sans, sans-serif' } },
+            { id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-ink': '#abcdef', '--sc-repo-font': 'Review Sans, sans-serif' } },
+        ]);
+        expect(previewPkg.assets.has(font.assetId)).toBe(true);
+        expect(previewPkg.assets.has(unusedFont.assetId)).toBe(false);
+        expect(previewPkg.snapshot).not.toContain(repoRef.path);
+
+        // 2. Normal copyToAccount materializes repoTokenModes
+        const copied = await kit.invokeAction(DESIGN_ACTION_IDS.copyToAccount, { ref: repoRef }, context) as { ref: { artifactId: string } };
+        const copyArtifact = created.get(copied.ref.artifactId);
+        if (!copyArtifact || typeof copyArtifact.body === 'string') throw new Error('Expected packaged Home copy');
+        const copyScene = JSON.parse(decodeDesignPackageV1(copyArtifact.body).snapshot);
+        expect(copyScene.themeModes).toEqual([
+            { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': '#123456', '--sc-repo-font': 'Review Sans, sans-serif' } },
+            { id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-ink': '#abcdef', '--sc-repo-font': 'Review Sans, sans-serif' } },
+        ]);
+
+        // 3. Offline recovery draft copy materializes repoTokenModes without checkout access
+        goOffline();
+        const recovered = await kit.invokeAction(DESIGN_ACTION_IDS.copyToAccount, {
+            ref: repoRef, title: 'Recovered Tokens', draft: repoWork, repoTokenModes,
+            media: encodeDesignRepoActionMedia({ assets: [image, font, unusedFont], fontFaces }),
+        }, context) as { ref: { artifactId: string } };
+        const recoveredArtifact = created.get(recovered.ref.artifactId);
+        if (!recoveredArtifact || typeof recoveredArtifact.body === 'string') throw new Error('Expected packaged recovery copy');
+        const recoveredScene = JSON.parse(decodeDesignPackageV1(recoveredArtifact.body).snapshot);
+        expect(recoveredScene.themeModes).toEqual([
+            { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': '#123456', '--sc-repo-font': 'Review Sans, sans-serif' } },
+            { id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-ink': '#abcdef', '--sc-repo-font': 'Review Sans, sans-serif' } },
+        ]);
+    } finally { await kit.dispose(); }
+});
+
 it('round-trips an independent Account Work with its media and saves an agent edit from its own checkout read', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-design-copy-'));
     try {

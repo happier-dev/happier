@@ -15,14 +15,16 @@ export const uploadedPublicImageUrlReuseKeyPrefix = 'image-url:';
 /** Prepare file bytes outside the Account transaction; persist its FK only after Account insertion. */
 export async function prepareUploadedImage(userId: string, directory: string, prefix: string, url: string, src: Buffer): Promise<PreparedUploadedImage> {
 
-    // Check if image already exists
+    // Check if image already exists for this Account in the requested directory
+    const ownedPrefix = `public/users/${userId}/${directory}/`;
     const existing = await db.uploadedFile.findFirst({
         where: {
-            reuseKey: uploadedPublicImageUrlReuseKeyPrefix + url
+            accountId: userId,
+            reuseKey: uploadedPublicImageUrlReuseKeyPrefix + url,
         }
     });
 
-    if (existing && existing.thumbhash && existing.width && existing.height) {
+    if (existing && existing.path.startsWith(ownedPrefix) && existing.thumbhash && existing.width && existing.height) {
         return {
             image: {
                 path: existing.path,

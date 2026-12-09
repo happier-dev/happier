@@ -1,5 +1,5 @@
 import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
-import { RegistryCopyLineageV1Schema } from '../registries/registryCopyLineageV1.js';
+import { RegistryCopyLineageV1Schema, StorePublishedAsV1Schema } from '../registries/registryCopyLineageV1.js';
 import { StoreWorkflowAutomationRecipeV1Schema } from '../registries/registryWorkflowPublicationV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema  } from '../lazyZodSchema.js';
@@ -118,6 +118,8 @@ export const WorkflowDefinitionMetadataV1Schema = lazyZodSchema(() => z.strictOb
     lineage: RegistryCopyLineageV1Schema,
     automations: z.array(StoreWorkflowAutomationRecipeV1Schema),
   })),
+  /** Publisher-owned source listing identity so later edits publish v2 to the same listing. */
+  publishedAs: z.optional(StorePublishedAsV1Schema),
 }));
 export type WorkflowDefinitionMetadataV1 = z.infer<typeof WorkflowDefinitionMetadataV1Schema>;
 

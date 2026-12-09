@@ -7,6 +7,7 @@ import { z } from 'zod/v4';
 
 import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { freezeDesignPreview } from '../artifacts/freezeDesignPreview.js';
+import { designWorkWithEffectiveTokens } from '../render/resolveDesignRenderScene.js';
 import { designWorkWithEffectiveViewports } from '../ui/editor/designWorkProjection.js';
 import { DESIGN_COLLECTION_MIGRATIONS, DESIGN_COLLECTION_MIGRATIONS_ARTIFACT_ID } from '../collectionMigrations.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
@@ -102,7 +103,11 @@ export const designPreviewActions = {
             const title = typeof sourceHeader.title === 'string' ? sourceHeader.title : 'Design preview';
             const header = { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title };
             const viewports = await readWorkBreakpoints(context, serverId, basis);
-            const { snapshot, media } = freezeDesignPreview(designWorkWithEffectiveViewports(work, viewports), basis.media);
+            const effectiveWork = designWorkWithEffectiveTokens(
+                designWorkWithEffectiveViewports(work, viewports),
+                'repoSaveBasis' in basis ? basis.repoTokenModes : undefined,
+            );
+            const { snapshot, media } = freezeDesignPreview(effectiveWork, basis.media);
             if (preview) {
                 const current = preview.artifact;
                 const wasPackaged = current.body && typeof current.body === 'object' && 'mime' in current.body

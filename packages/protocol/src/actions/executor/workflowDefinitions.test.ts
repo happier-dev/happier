@@ -34,6 +34,42 @@ const definition = WorkflowDefinitionV1Schema.parse({ version: 1,
   blocks: [{ kind: 'step', id: 'review', document: { text: 'Review', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
 });
 
+it('preserves Store copy lineage and inert Automation recipes across ordinary Workflow edits', async () => {
+  const storeCopy = {
+    lineage: {
+      source: { sourceId: 'community', itemId: 'release-review', version: '2' },
+      baseContentHash: 'a'.repeat(64),
+      memberKey: '2e6b5368-15d2-48bc-b2f4-bee5f67bd03f',
+    },
+    automations: [{ name: 'Release rehearsal', triggers: [{ kind: 'schedule' as const,
+      schedule: { kind: 'once' as const, scheduledAt: 1800000000000 } }] }],
+  };
+  let row: Awaited<ReturnType<WorkflowDefinitionArtifactOperations['read']>> = null;
+  const actions = createWorkflowDefinitionActions({
+    artifactStore: {
+      read: async () => row, list: async () => ({ items: [] }),
+      create: async ({ artifactId, header, body }) => { row = { artifactId, header, body, ownerAccountId: 'recipient',
+        access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 } }; },
+      update: async ({ header, body }) => {
+        const revision = { headerVersion: row!.revision.headerVersion + 1, bodyVersion: row!.revision.bodyVersion + 1 };
+        row = { ...row!, header, body, revision };
+        return { ok: true, revision };
+      },
+      delete: async () => { throw new Error('unexpected_delete'); },
+    },
+    encodeListCursor: () => 'cursor', assertDefinitionWriteAllowed: () => {},
+  });
+  const publishedAs = { indexUrl: 'https://community.happier.dev', listingId: 'release-review' };
+  const created = await actions.create({ definitionId, definition, metadata: { title: 'Review', storeCopy, publishedAs } }, undefined, { surface: 'ui' });
+  await actions.update({ definitionId, definition, expectedRevision: created.revision,
+    metadata: { title: 'My review' } }, undefined, { surface: 'ui' });
+  await expect(actions.get({ definitionId })).resolves.toMatchObject({ metadata: { title: 'My review', storeCopy, publishedAs } });
+  const upgradedCopy = { ...storeCopy, lineage: { ...storeCopy.lineage, source: { ...storeCopy.lineage.source, version: '3' } } };
+  await actions.update({ definitionId, definition, expectedRevision: { headerVersion: 2, bodyVersion: 2 },
+    metadata: { title: 'My review', storeCopy: upgradedCopy } }, undefined, { surface: 'ui' });
+  await expect(actions.get({ definitionId })).resolves.toMatchObject({ metadata: { title: 'My review', storeCopy: upgradedCopy, publishedAs } });
+});
+
 function readEmptyTriggerSummaries() {
   const unused = (): never => { throw new Error('unexpected_trigger_operation'); };
   // Automation persistence is a boundary; the canonical census projection remains real.

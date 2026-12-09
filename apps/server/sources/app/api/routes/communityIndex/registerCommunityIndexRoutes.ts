@@ -41,7 +41,7 @@ import { requirePresentUser } from '@/app/api/utils/requirePresentUser';
 import { recordCommunityIndexAdoption, setCommunityIndexCreatorFollow } from '@/app/communityIndex/adoption';
 import { moderateCommunityIndex, readCommunityIndexOperatorReports, submitCommunityIndexReport } from '@/app/communityIndex/moderation';
 import {
-    addCommunityIndexVersion, publishCommunityIndexListing, readOwnedCommunityIndexListings,
+    addCommunityIndexVersion, deleteCommunityIndexListing, publishCommunityIndexListing, readOwnedCommunityIndexListings,
     updateCommunityIndexListing, withdrawCommunityIndexListing,
 } from '@/app/communityIndex/publish';
 import {
@@ -129,7 +129,7 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
     } }, async (request, reply) =>
         sendResult(reply, await withdrawCommunityIndexListing(request.userId, request.params.slug)));
     app.delete(listing, { ...publisher, schema: { params } }, async (request, reply) =>
-        sendResult(reply, await withdrawCommunityIndexListing(request.userId, request.params.slug)));
+        sendResult(reply, await deleteCommunityIndexListing(request.userId, request.params.slug)));
     app.get(`${root}/mine`, { ...publisher, schema: { response: { 200: CommunityIndexMineV1Schema } } }, async (request, reply) =>
         reply.header('Cache-Control', 'no-store').send(await readOwnedCommunityIndexListings(request.userId)));
 
@@ -187,7 +187,7 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
     }, async (request, reply) => sendResult(reply, await submitCommunityIndexReport({
         ...request.body, slug: request.params.slug, reporterAccountId: request.userId,
     })));
-    app.post(homeDomainActionPathForMethod(action.appeal, 'POST'), { ...native,
+    app.post(homeDomainActionPathForMethod(action.appeal, 'POST'), { ...publisher,
         schema: { params, body: CommunityIndexReportDetailsInputV1Schema, response: reportResponses },
     }, async (request, reply) => sendResult(reply, await submitCommunityIndexReport({
         ...request.body, slug: request.params.slug, kind: 'appeal_counter_notice', reporterAccountId: request.userId,

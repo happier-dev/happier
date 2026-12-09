@@ -249,6 +249,8 @@ describe('Community Index through the server API', () => {
             const outsiderAppeal = await send('POST', `${path}/appeal`, readerToken, { details: 'Outsider' });
             expect(outsiderAppeal.statusCode).toBe(404);
             expect(outsiderAppeal.json()).toEqual({ error: 'community_index_not_found' });
+            const scopedAppeal = await send('POST', `${path}/appeal`, credential.json().token, { details: 'Scoped publisher counter-notice' });
+            expect(scopedAppeal.statusCode, scopedAppeal.body).toBe(201);
 
             const audit = await send('POST', '/v1/home/audit/list', operatorToken, {});
             expect(audit.statusCode).toBe(200);

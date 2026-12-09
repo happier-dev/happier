@@ -331,7 +331,10 @@ it('fetches scene media through the Studio read without opening unrelated asset 
         const openStudio = () => readRepoDesignEditor((id, inputs) => account.invokeAction(id, inputs,
             { surface: 'ui', accountScope }), ref, new AbortController().signal);
         io.reads.length = 0;
+        io.listings.length = 0;
         const opened = await openStudio();
+        expect(io.reads).toHaveLength(2);
+        expect(io.listings).toEqual([]);
         expect(Array.from(opened.media?.assets.keys() ?? [])).toEqual([image.assetId]);
         expect(io.reads.flat()).toContain(folder + manifest.assets[image.assetId]!.file);
         expect(io.reads.flat()).not.toContain(folder + manifest.assets[unused.assetId]!.file);

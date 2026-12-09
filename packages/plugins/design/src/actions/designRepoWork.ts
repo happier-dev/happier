@@ -7,7 +7,7 @@ import {
     createDesignPackageAssetV1, type DesignPackageAssetV1, type DesignPackageFontFaceV1,
 } from '../artifacts/designPackageV1.js';
 import {
-    computeRepoFrameRevision, createDesignRepoFrameEntries, decodeDesignRepoFrame, decodeDesignRepoManifest, decodeDesignRepoWork,
+    collectDesignFrameAssetIds, computeRepoFrameRevision, createDesignRepoFrameEntries, decodeDesignRepoFrame, decodeDesignRepoManifest, decodeDesignRepoWork,
     encodeDesignRepoFrame, encodeDesignRepoManifest, type DesignRepoManifest,
 } from '../artifacts/designRepoFormat.js';
 import { collectDesignSceneAssetIds, type DesignFrameV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
@@ -76,6 +76,17 @@ async function readOperands(checkout: DesignRepoCheckout, ref: DesignRepoRef, pa
     return new Map(paths.map((path, index) => [path, raw[index]] as const));
 }
 
+function collectManifestSceneAssetIds(manifest: DesignRepoManifest): ReadonlySet<string> {
+    const assets = new Set(manifest.fontFaces.map(face => face.assetId));
+    for (const frame of Object.values(manifest.frames)) {
+        for (const assetId of frame.assetIds ?? []) assets.add(assetId);
+    }
+    for (const parameter of manifest.parameters ?? []) {
+        if (parameter.kind === 'image' && parameter.defaultAssetId) assets.add(parameter.defaultAssetId);
+    }
+    return assets;
+}
+
 export async function openDesignRepoWork(checkout: DesignRepoCheckout, ref: DesignRepoRef,
     options: Readonly<{ includeAssets?: DesignRepoAssetDemand; repoSaveBasis?: DesignRepoSaveBasis; verifyAllObserved?: boolean }> = {}) {
     const { includeAssets = true, repoSaveBasis: expected, verifyAllObserved = true } = options;
@@ -83,10 +94,14 @@ export async function openDesignRepoWork(checkout: DesignRepoCheckout, ref: Desi
     const { value: manifest, manifestHash } = await readManifest(checkout, ref, expected?.manifestHash);
     const assets = Object.entries(manifest.assets);
     const observed = expected?.files ?? {};
+    const manifestSceneAssets = includeAssets === 'scene' ? collectManifestSceneAssetIds(manifest) : undefined;
     const operandPaths = [
         ...Object.values(manifest.frames).flatMap(frameFiles),
-        ...assets.filter(([, { file }]) => includeAssets === true || includeAssets !== 'scene' && verifyAllObserved && Object.hasOwn(observed, file))
-            .map(([, { file }]) => file),
+        ...assets.filter(([id, { file }]) =>
+            includeAssets === true
+            || (includeAssets === 'scene' && manifestSceneAssets?.has(id))
+            || (includeAssets !== 'scene' && verifyAllObserved && Object.hasOwn(observed, file)),
+        ).map(([, { file }]) => file),
     ];
     const system = verifyAllObserved ? manifest.designSystemRef : undefined;
     const systemPaths = system ? [system.designMdPath, ...(system.tokensCssPath ? [system.tokensCssPath] : [])] : [];
@@ -122,7 +137,10 @@ export async function openDesignRepoWork(checkout: DesignRepoCheckout, ref: Desi
     if (includeAssets === 'scene') {
         const demanded = collectDesignSceneAssetIds(work, manifest.fontFaces);
         mediaAssets = assets.filter(([id]) => demanded.has(id));
-        for (const [file, value] of await readOperands(checkout, ref, mediaAssets.map(([, { file }]) => file))) addOperand(file, value);
+        const missingAssets = mediaAssets.filter(([, { file }]) => !files.has(file)).map(([, { file }]) => file);
+        if (missingAssets.length) {
+            for (const [file, value] of await readOperands(checkout, ref, missingAssets)) addOperand(file, value);
+        }
     }
     if (verifyAllObserved && includeAssets !== 'scene') {
         for (const [file, hash] of Object.entries(observed)) {
@@ -389,6 +407,8 @@ export async function saveDesignRepoWork(checkout: DesignRepoCheckout, input: Sa
             ...(entry && !meta ? entry : frameMapping(next)),
             file: entry?.file ?? immutablePath('frames/frame.html'),
             ...(entry?.stylesheetFile ? { stylesheetFile: entry.stylesheetFile } : {}),
+            ...(entry ? (entry.assetIds ? { assetIds: entry.assetIds } : {})
+                : (collectDesignFrameAssetIds(next).length ? { assetIds: collectDesignFrameAssetIds(next) } : {})),
         };
         frames[next.frameId] = frame;
         frameRevisions[next.frameId] = old?.frameRevision ?? next.frameRevision;
@@ -451,6 +471,11 @@ export async function saveDesignRepoWork(checkout: DesignRepoCheckout, input: Sa
             })];
         }),
     ]);
+    for (const [id, frame] of Object.entries(frames)) {
+        const nextAssets = collectDesignFrameAssetIds(work.frames[id]!);
+        if (nextAssets.length) frame.assetIds = nextAssets;
+        else delete frame.assetIds;
+    }
     const savedHash = await write(ref.path, encodeDesignRepoManifest(manifest, eol), manifestHash, pathsToGuard);
     const retained = new Set([...Object.values(frames).flatMap(frameFiles), ...Object.values(assets).map(asset => asset.file)]);
     return { repoSaveBasis: { ...repoSaveBasis, manifestHash: savedHash, files: Object.fromEntries(Object.entries(files).filter(([file]) => retained.has(file))) },

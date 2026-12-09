@@ -15,6 +15,7 @@ import { checkArtifactStorageBudgetInTx, type ArtifactQuotaExceeded } from '@/ap
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { isPrismaErrorCode } from '@/storage/db';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { removeCommunityIndexListingsInTx } from './erase';
 
 const notFound = { status: 404, body: { error: 'not_found' } } as const;
 const invalidPayload = { status: 400, body: { error: 'invalid_payload' } } as const;
@@ -166,6 +167,29 @@ export async function withdrawCommunityIndexListing(accountId: string, slug: str
             where: { slug, publisherAccountId: accountId, status: 'withdrawn' }, select: { id: true },
         });
         return existing ? updated(slug) : notFound;
+    });
+}
+
+/** Owner deletion hides discovery and byline while preserving published message assets; non-asset listings withdraw so moderation reports remain reviewable. */
+export async function deleteCommunityIndexListing(accountId: string, slug: string) {
+    return inTx(async tx => {
+        await admitPublisher(tx, accountId);
+        const listing = await tx.communityIndexListing.findFirst({
+            where: { slug, publisherAccountId: accountId },
+            select: { id: true, kind: true, status: true },
+        });
+        if (!listing) return notFound;
+        if (listing.kind === 'asset') {
+            await removeCommunityIndexListingsInTx(tx, { accountId, slug });
+            return updated(slug);
+        }
+        if (listing.status !== 'withdrawn') {
+            await tx.communityIndexListing.update({
+                where: { id: listing.id },
+                data: { status: 'withdrawn' },
+            });
+        }
+        return updated(slug);
     });
 }
 

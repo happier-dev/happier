@@ -22,6 +22,11 @@ export function projectDesignSceneTokenModes(work: DesignWorkV1, repoTokenModes?
     }));
 }
 
+export function designWorkWithEffectiveTokens(work: DesignWorkV1, repoTokenModes?: readonly DesignTokenModeV1[]): DesignWorkV1 {
+    const themeModes = projectDesignSceneTokenModes(work, repoTokenModes);
+    return themeModes === work.themeModes ? work : { ...work, themeModes };
+}
+
 /** Use the same scene selection for rendering and code. Rendering supplies an exact viewport and mode. */
 export function resolveDesignRenderScene(work: DesignWorkV1, target: SceneTarget, projection?: DesignBreakpointProjection,
     repoTokenModes?: readonly DesignTokenModeV1[]) {

@@ -60,7 +60,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
                 const { signal } = request;
                 const fallback = t('capabilities.store.community.publish.errors.invalid_payload');
                 try {
-                    const [{ freezeArtifactForStore }, { showStorePublishSheet }] = await Promise.all([
+                    const [{ freezeArtifactForStore, recordArtifactPublishedAs }, { showStorePublishSheet }] = await Promise.all([
                         import('@/components/store/publish/freezeArtifactForStore'),
                         import('@/components/store/publish/showStorePublishSheet'),
                     ]);
@@ -70,7 +70,20 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
                         Modal.alert(t('common.error'), fallback);
                         return;
                     }
-                    showStorePublishSheet({ scope: props.scope, name: props.name ?? frozen.name, publication: frozen.publication });
+                    showStorePublishSheet({
+                        scope: props.scope,
+                        name: props.name ?? frozen.name,
+                        publication: frozen.publication,
+                        ...(frozen.publishedAs ? { publishedAs: frozen.publishedAs } : {}),
+                        onPublished: frozen.publishedAs
+                            ? undefined
+                            : async (receipt) => {
+                                await recordArtifactPublishedAs(props.scope, props.artifactId, {
+                                    indexUrl: props.scope.serverId,
+                                    listingId: receipt.slug,
+                                });
+                            },
+                    });
                 } catch (error) {
                     if (!signal.aborted) Modal.alert(t('common.error'),
                         resolveActionExecutionErrorMessage(parseActionExecuteFailure(error), fallback));

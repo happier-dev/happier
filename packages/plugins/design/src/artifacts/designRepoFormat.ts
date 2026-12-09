@@ -16,6 +16,7 @@ const frameEntrySchema = z.strictObject({
     id: designId, viewportId: z.optional(designId), modeId: z.optional(designId), rootOrder: z.array(designId),
     file: relativePath.refine(path => /^frames\/[^/]+\.html$/u.test(path)),
     stylesheetFile: relativePath.refine(path => /^frames\/[^/]+\.css$/u.test(path)).optional(),
+    assetIds: z.array(designId).optional(),
 });
 
 export const DesignRepoManifestSchema = z.strictObject({
@@ -65,6 +66,14 @@ export function encodeDesignRepoManifest(value: DesignRepoManifest, eol: Eol = '
     return utf8.encode(JSON.stringify(ordered, null, 2).replaceAll('\n', eol) + eol);
 }
 
+export function collectDesignFrameAssetIds(frame: DesignFrameV1): string[] {
+    const ids = new Set<string>();
+    for (const node of Object.values(frame.layerTree.nodes)) {
+        if (node.kind === 'element' && node.assetId !== undefined) ids.add(node.assetId);
+    }
+    return [...ids].sort();
+}
+
 export function createDesignRepoFrameEntries(frames: DesignWorkV1['frames']): DesignRepoManifest['frames'] {
     const paths = createPortablePathCollisionRegistry();
     return Object.fromEntries(Object.keys(frames).sort().map(id => {
@@ -76,8 +85,10 @@ export function createDesignRepoFrameEntries(frames: DesignWorkV1['frames']): De
             file = `${stem}.html`;
             for (let suffix = 2; paths.add(file, 'file') !== null; suffix++) file = `${stem}-${suffix}.html`;
         }
+        const assetIds = collectDesignFrameAssetIds(frame);
         return [id, { id, viewportId: frame.viewportId, modeId: frame.modeId, rootOrder: frame.layerTree.roots, file,
-            ...(frame.stylesheet ? { stylesheetFile: file.replace(/\.html$/u, '.css') } : {}) }];
+            ...(frame.stylesheet ? { stylesheetFile: file.replace(/\.html$/u, '.css') } : {}),
+            ...(assetIds.length ? { assetIds } : {}) }];
     }));
 }
 

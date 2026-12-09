@@ -21,8 +21,10 @@ import type { CustomModalInjectedProps } from '@/modal/types';
 import { useProfile } from '@/sync/store/hooks';
 import {
   publishCommunityListing,
+  publishCommunityListingVersion,
   type CommunityIndexPublisherFailure,
 } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
+import type { StorePublishedAsV1 } from '@happier-dev/protocol/registries';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -48,6 +50,9 @@ export type StorePublishSheetProps = CustomModalInjectedProps &
     /** The private item's own name; the listing title starts from it. */
     name: string;
     publication: StorePublication;
+    /** Present when this source item was already published to a listing; submits the next immutable version. */
+    publishedAs?: StorePublishedAsV1;
+    onPublished?: (receipt: Readonly<{ slug: string; version: string }>) => Promise<void> | void;
     onOpenMyListings?: () => void;
   }>;
 
@@ -96,21 +101,34 @@ export function StorePublishSheet(
   );
   const input = buildStorePublishInput(draft, props.publication);
   const byline = draft.byline.trim();
-  const { setChrome, onClose, scope, onOpenMyListings } = props;
+  const { setChrome, onClose, scope, onOpenMyListings, publishedAs, onPublished, publication } = props;
 
   const publish = React.useCallback(async () => {
-    if (!input || !consent) return;
+    if (!consent) return;
+    if (!publishedAs && !input) return;
     setPhase({ kind: 'publishing' });
-    const result = await publishCommunityListing(scope, input);
+    const result = publishedAs
+      ? await publishCommunityListingVersion(scope, publishedAs.listingId, {
+          version: publication.payload.version,
+          payload: publication.payload,
+        })
+      : await publishCommunityListing(scope, input!);
+    if (result.ok) {
+      try {
+        await onPublished?.(result.value);
+      } catch {
+        // Recording source identity must never hide an already-committed publication receipt.
+      }
+    }
     setPhase(
       result.ok
         ? { kind: 'published', ...result.value }
         : { kind: 'draft', failure: result },
     );
-  }, [consent, input, scope]);
+  }, [consent, input, onPublished, publication.payload, publishedAs, scope]);
 
   const published = phase.kind === 'published';
-  const canPublish = phase.kind === 'draft' && consent && input !== null;
+  const canPublish = phase.kind === 'draft' && consent && (publishedAs !== undefined || input !== null);
   const title = draft.title.trim() || props.name;
   React.useEffect(() => {
     setChrome?.({

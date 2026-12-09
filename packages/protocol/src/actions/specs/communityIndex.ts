@@ -96,12 +96,12 @@ export const COMMUNITY_INDEX_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.
     inputSchema: lazyZodSchema(() => z.strictObject({
       ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexPresentUserReportInputV1Schema.shape,
     })) }), requiredAuthority: 'present_user' as const },
-  { ...homeDomainActionRow({ ...presentUserReport, id: ids.appeal, title: 'Appeal Store listing restriction',
+  homeDomainActionRow({ ...presentUserReport, id: ids.appeal, title: 'Appeal Store listing restriction',
     description: 'Send the publisher’s appeal or counter-notice to the Community Index operator.',
     cliPath: ['store', 'listing', 'appeal'], path: `${listing}/appeal`,
     inputSchema: lazyZodSchema(() => z.strictObject({
       ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexReportDetailsInputV1Schema.shape,
-    })) }), requiredAuthority: 'present_user' as const },
+    })) }),
   homeDomainActionRow({ id: ids.reports, title: 'List Community Index reports',
     description: 'Read open Community Index reports as a Home operator.', cliPath: ['operator', 'community-index', 'reports', 'list'],
     approval: { result: 'required' }, safety: 'safe', sideEffectClass: 'read', agent: false,

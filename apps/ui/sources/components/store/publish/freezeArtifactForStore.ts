@@ -1,7 +1,7 @@
 import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { decodeRegistryAssetPackBodyV1, freezeRegistryWorkflowV1, freezeStoreWorkflowAutomationV1,
-  type StoreWorkflowAutomationV1 } from '@happier-dev/protocol/registries';
+  StorePublishedAsV1Schema, type StorePublishedAsV1, type StoreWorkflowAutomationV1 } from '@happier-dev/protocol/registries';
 import { WorkflowDefinitionArtifactBodyV1ReadSchema,
   WorkflowDefinitionArtifactHeaderV1ReadSchema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
@@ -61,10 +61,51 @@ async function freezeWorkflow(account: LazyActionAccountContext, artifact: Decry
   return freezeRegistryWorkflowV1({ version, definition: root.definition, members, automations });
 }
 
+function readArtifactPublishedAs(header: Readonly<Record<string, unknown>>): StorePublishedAsV1 | undefined {
+  const metadata = header.metadata;
+  const candidate = metadata && typeof metadata === 'object' && 'publishedAs' in metadata
+    ? (metadata as Record<string, unknown>).publishedAs
+    : header.publishedAs;
+  const parsed = StorePublishedAsV1Schema.safeParse(candidate);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/** Record source-item publication identity on the owning Artifact so later edits publish the next version. */
+export async function recordArtifactPublishedAs(
+  scope: ServerAccountScope,
+  artifactId: string,
+  publishedAs: StorePublishedAsV1,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const valid = StorePublishedAsV1Schema.parse(publishedAs);
+  const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+  try {
+    const artifact = await account.readArtifact(artifactId, { fresh: true, ownerOnly: true, signal });
+    if (!artifact || artifact.access !== 'owner' || !artifact.rawHeader || artifact.headerVersion === undefined || artifact.bodyVersion === undefined) {
+      return false;
+    }
+    const rawHeader = artifact.rawHeader;
+    const isWorkflow = rawHeader.kind === 'workflow-definition.v1' && rawHeader.metadata && typeof rawHeader.metadata === 'object';
+    const nextHeader: Record<string, unknown> = isWorkflow
+      ? { ...rawHeader, metadata: { ...(rawHeader.metadata as Record<string, unknown>), publishedAs: valid } }
+      : { ...rawHeader, publishedAs: valid };
+    const expectedRevision = { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion };
+    const result = await account.updateArtifact({
+      artifactId,
+      expectedRevision,
+      header: nextHeader,
+      body: artifact.body ?? '',
+    });
+    return result.ok;
+  } finally {
+    account.dispose();
+  }
+}
+
 /** Freeze exactly the saved revision in the Account that opened Share. */
 export async function freezeArtifactForStore(
   scope: ServerAccountScope, artifactId: string, signal: AbortSignal,
-): Promise<Readonly<{ name: string; publication: StorePublication }> | null> {
+): Promise<Readonly<{ name: string; publication: StorePublication; publishedAs?: StorePublishedAsV1 }> | null> {
   const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
   try {
     const artifact = await account.readArtifact(artifactId, { fresh: true, ownerOnly: true, signal });
@@ -93,9 +134,11 @@ export async function freezeArtifactForStore(
       return null;
     }
     account.assertCurrent();
+    const publishedAs = readArtifactPublishedAs(header);
     return payload ? {
       name: artifact.title ?? '',
       publication: { registryKind, payload, ...(registryKind === 'asset' ? { removed: [] } : {}) },
+      ...(publishedAs ? { publishedAs } : {}),
     } : null;
   } finally { account.dispose(); }
 }

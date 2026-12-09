@@ -248,14 +248,25 @@ export function createWorkflowDefinitionActions(params: Readonly<{
     destinations: deriveWorkflowDestinationsV1({ definition: value.definition }) });
   const get = async (input: Readonly<{ definitionId: string; signal?: AbortSignal }>) => {
     const value = await read(input);
-    return { ...value, destinations: await destinations(value.definition, input.signal ? { signal: input.signal } : {}) };
+    const { definition, editability } = prepareEditableWorkflowDefinitionV1(value.definition);
+    return { ...value, definition, ...(editability ? { editability } : {}),
+      destinations: await destinations(definition, input.signal ? { signal: input.signal } : {}) };
   };
   const save = async (input: Pick<UpdateInput, 'definitionId' | 'expectedRevision' | 'metadata'>, definition: WorkflowDefinitionV1,
     existing: Awaited<ReturnType<typeof read>>, caller?: DefinitionCaller) => {
-    if (sameWorkflowDefinitionAuthoringContentV1(existing.definition, definition) && sameStrictJsonValue(existing.metadata, input.metadata)) return receipt(existing);
+    const metadata = {
+      ...input.metadata,
+      ...(input.metadata.storeCopy !== undefined
+        ? { storeCopy: input.metadata.storeCopy }
+        : existing.metadata.storeCopy ? { storeCopy: existing.metadata.storeCopy } : {}),
+      ...(input.metadata.publishedAs !== undefined
+        ? { publishedAs: input.metadata.publishedAs }
+        : existing.metadata.publishedAs ? { publishedAs: existing.metadata.publishedAs } : {}),
+    };
+    if (sameWorkflowDefinitionAuthoringContentV1(existing.definition, definition) && sameStrictJsonValue(existing.metadata, metadata)) return receipt(existing);
     const nextRevision = { headerVersion: input.expectedRevision.headerVersion + 1, bodyVersion: input.expectedRevision.bodyVersion + 1 };
     const result = await params.artifactStore.update({ artifactId: input.definitionId,
-      expectedRevision: input.expectedRevision, header: header(input.definitionId, nextRevision, input.metadata, definition),
+      expectedRevision: input.expectedRevision, header: header(input.definitionId, nextRevision, metadata, definition),
       body: JSON.stringify({ kind: 'workflow-definition.v1', definition }), savedBy: savedBy(caller) });
     if (!result.ok) throw createActionExecuteFailureError({
       ok: false, error: result.error,

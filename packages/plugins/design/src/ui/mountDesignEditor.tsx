@@ -668,6 +668,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const result = await input.executeAction(DESIGN_ACTION_IDS.copyToAccount, {
         ref: repo.ref, ...(repo.failure ? {
           title, draft: work as unknown as JsonValue,
+          ...(repoTokenModes ? { repoTokenModes: repoTokenModes as unknown as JsonValue } : {}),
           ...(media ? { media: encodeDesignRepoActionMedia({ assets: media.assets.values(), fontFaces: media.fontFaces }) } : {}),
         } : {}),
       }, options);

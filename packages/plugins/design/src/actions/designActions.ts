@@ -34,7 +34,7 @@ import {
     DesignBreakpointsV1Schema, DesignTokenModesV1Schema, DesignTokensV1Schema,
     projectDesignMarkdown, projectDesignTokensCss,
 } from '../artifacts/designSystemV1.js';
-import { projectDesignSceneTokenModes, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
+import { designWorkWithEffectiveTokens, projectDesignSceneTokenModes, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 
 const positive = z.number().int().positive();
 export const designArtifactRef = z.strictObject({ kind: z.literal('artifact').optional(), serverId: designId, artifactId: designId });
@@ -526,7 +526,10 @@ export const designActions = {
     }, { surfaces: [...copySurfaces] }),
     [ids.copyToAccount]: action(ids.copyToAccount, 'Save Design copy to Happier Home', z.union([
         z.strictObject({ ref: designRepoWorkRef, title: z.string().min(1).optional() }),
-        z.strictObject({ ref: designRepoWorkRef, title: z.string().min(1), draft: DesignWorkV1Schema, media: DesignRepoActionMediaSchema.optional() }),
+        z.strictObject({
+            ref: designRepoWorkRef, title: z.string().min(1), draft: DesignWorkV1Schema,
+            media: DesignRepoActionMediaSchema.optional(), repoTokenModes: DesignTokenModesV1Schema.optional(),
+        }),
     ]), true, async (input, context) => {
         const { serverId } = context.accountScope ?? {};
         if (!serverId) fail('design_content_unavailable', 'Open Happier Home to save a Design copy.');
@@ -538,10 +541,10 @@ export const designActions = {
                 if (!media?.assets.has(id)) fail('design_invalid_snapshot', 'The Design draft is missing its image or font data.');
             }
             const assets = input.draft.assets.filter(id => media?.assets.has(id));
-            contents = { title: input.title, work: { ...input.draft, assets }, media };
+            contents = { title: input.title, work: designWorkWithEffectiveTokens({ ...input.draft, assets }, input.repoTokenModes), media };
         } else {
-            const { header, work, media } = await openWork(context, input.ref);
-            contents = { title: input.title ?? header.title, work, media };
+            const { header, work, media, repoTokenModes } = await openWork(context, input.ref);
+            contents = { title: input.title ?? header.title, work: designWorkWithEffectiveTokens(work, repoTokenModes), media };
         }
         const saved = await createDesignWork(context, contents);
         return { ...saved, ref: { serverId, artifactId: saved.artifactId } };

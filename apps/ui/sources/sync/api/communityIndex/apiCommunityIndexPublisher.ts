@@ -14,6 +14,7 @@ import {
   type CommunityIndexPresentUserReportInputV1Schema,
   type CommunityIndexMetadataPatchV1,
   type CommunityIndexPublishInputV1,
+  type CommunityIndexVersionInputV1,
 } from '@happier-dev/protocol/registries';
 import { z } from 'zod/mini';
 
@@ -100,6 +101,22 @@ async function executeCommunityIndexAction<T>(
 /** Publishes the bytes the person confirmed; Home validates the prepared payload. */
 export function publishCommunityListing(scope: ServerAccountScope, input: CommunityIndexPublishInputV1, signal?: AbortSignal) {
   return executeCommunityIndexAction(scope, COMMUNITY_INDEX_ACTION_IDS_V1.publish, input, CommunityIndexPublishReceiptV1Schema, signal);
+}
+
+/** Publishes a new immutable version to an existing listing from the same source item. */
+export function publishCommunityListingVersion(
+  scope: ServerAccountScope,
+  slug: string,
+  input: CommunityIndexVersionInputV1,
+  signal?: AbortSignal,
+) {
+  return executeCommunityIndexAction(
+    scope,
+    COMMUNITY_INDEX_ACTION_IDS_V1.publishVersion,
+    { ...input, slug },
+    CommunityIndexPublishReceiptV1Schema,
+    signal,
+  );
 }
 
 export function updateCommunityListingMetadata(
