@@ -40,6 +40,8 @@ export const MACHINE_PROVISIONER = {
 export const PLUGIN = definePlugin({
   id: CONTRIBUTION.pluginId, version: '0.0.0', displayName: 'Freestyle Machines' satisfies PluginLocalizedStringV2,
   description: 'Create and manage Freestyle VMs as ordinary Happier Machines.',
+  brand: { iconResourceId: 'brand-icon', monochrome: true },
+  resources: { 'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' } },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: { required: [
     { id: 'native-api', capability: 'network', reason: 'Manage the selected Freestyle VM.',
