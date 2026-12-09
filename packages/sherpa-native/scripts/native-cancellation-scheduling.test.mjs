@@ -58,6 +58,7 @@ const FUNCTION_KIND = {
   createVadDetector: "control",
   pushVadAudioFrame: "control",
   cancelVadDetector: "control",
+  excludeFromBackup: "control",
 };
 
 /**
