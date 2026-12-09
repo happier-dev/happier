@@ -933,6 +933,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
         processEnv: effectiveAgentEnvironment,
         ...(nativeHome ? { nativeHome } : {}),
         authEnvironmentVariables: selectedAgentCredentialEnvironmentVariables,
+        forLaunch: true,
         ...(params.pluginRuntimeRegistry ? { authSpec: await authCatalogEntry?.getCliAuthSpec?.() ?? null } : {}),
       });
     if (auth?.state === 'logged_out') {
