@@ -499,7 +499,7 @@
     "fake-indexeddb": "^6.2.5",
     "openai": "7.71.0",
     "pkgroll": "^2.27.0",
-    "release-it": "^19.0.6",
+    "release-it": "21.2.0",
     "shx": "^0.3.3",
     "socket.io": "^4.8.4",
     "tmp": "^0.2.6",
