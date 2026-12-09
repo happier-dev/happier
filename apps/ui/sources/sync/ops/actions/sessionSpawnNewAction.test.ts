@@ -8,7 +8,7 @@ import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionO
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { SessionSpawnNewResultV1Schema, projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionSpawnNewResultV1Schema, projectSessionSpawnNewActionResultV1, projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
 import { clearBugReportUserActionTrail, getBugReportUserActionTrail } from '@/utils/system/bugReportActionTrail';
@@ -283,8 +283,8 @@ describe('Session directory preflight through the Action and Machine transport o
                 { surface: 'ui', authority: 'present_user' }, executor);
             const failure = SessionSpawnNewResultV1Schema.parse({ type: 'error', code: 'spawn_failed', retryable: false,
                 launchError: { kind: 'launch_error', code, message: code } });
-            expect(action).toEqual({ ok: true, result: failure });
             if (failure.type !== 'error') throw new Error('Expected the strict isolation refusal');
+            expect(action).toEqual(projectSessionSpawnNewRefusalFailureV1(failure));
             expect(sessionSpawnNewAction.resolveSessionSpawnNewResultFailureMessage(failure)).toBe(
                 t('errors.errorWithCode', { message: t('errors.agentIsolationUnavailable'), code }));
             expect(JSON.stringify(action)).not.toContain('private requester directory detail');
@@ -314,7 +314,7 @@ describe('Session directory preflight through the Action and Machine transport o
         try {
             const result = await sessionSpawnNewAction.executeSessionSpawnNewAction(input,
                 { surface: 'ui', authority: 'present_user' }, executor);
-            expect(result).toEqual({ ok: true, result: SessionSpawnNewResultV1Schema.parse(failure) });
+            expect(result).toEqual(projectSessionSpawnNewRefusalFailureV1(failure));
             expect(boundary.requests.map(request => request.method))
                 .toEqual([RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT]);
         } finally { account.dispose(); }
@@ -339,7 +339,7 @@ describe('Session directory preflight through the Action and Machine transport o
         try {
             const result = await sessionSpawnNewAction.executeSessionSpawnNewAction(input,
                 { surface: 'ui', authority: 'present_user' }, executor);
-            expect(result).toMatchObject({ ok: true, result: { type: 'error', code: 'spawn_failed', retryable: true,
+            expect(result).toMatchObject({ ok: false, errorCode: 'spawn_failed', details: { type: 'error', code: 'spawn_failed', retryable: true,
                 launchError: { kind: 'launch_error', code: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE,
                     rpcErrorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE } } });
             expect(boundary.requests.map(request => request.method)).toEqual([RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT]);
@@ -349,8 +349,8 @@ describe('Session directory preflight through the Action and Machine transport o
                 metadata: { phase: 'setup', spawnIssued: false, errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE,
                     rpcErrorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE, requestDisposition: 'outcomeUnknown' },
             }));
-            if (!result.ok) throw new Error('Expected a typed pre-effect refusal');
-            expect(SessionSpawnNewResultV1Schema.parse(result.result)).toEqual(result.result);
+            if (result.ok) throw new Error('Expected a typed pre-effect refusal');
+            expect(SessionSpawnNewResultV1Schema.parse(result.details)).toEqual(result.details);
             expect(JSON.stringify(result)).not.toContain('private directory read detail');
             expect(JSON.stringify(getBugReportUserActionTrail())).not.toContain('private directory read detail');
             expect(JSON.stringify(getBugReportUserActionTrail())).not.toContain(input.creationKey);
@@ -393,12 +393,12 @@ describe('Session directory preflight through the Action and Machine transport o
         }));
         const result = await sessionSpawnNewAction.executeSessionSpawnNewAction(input,
             { surface: 'ui', authority: 'present_user' }, executor);
-        expect(result).toMatchObject({ ok: true, result: { type: 'error', code: 'spawn_failed', retryable: true,
+        expect(result).toMatchObject({ ok: false, errorCode: 'spawn_failed', details: { type: 'error', code: 'spawn_failed', retryable: true,
             launchError: { kind: 'launch_error', code: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE,
                 rpcErrorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE } } });
         expect(boundary.requests.map(request => request.method)).toEqual([RPC_METHODS.SESSION_SPAWN_NEW]);
-        if (!result.ok) throw new Error('Expected a typed pre-effect refusal');
-        expect(SessionSpawnNewResultV1Schema.parse(result.result)).toEqual(result.result);
+        if (result.ok) throw new Error('Expected a typed pre-effect refusal');
+        expect(SessionSpawnNewResultV1Schema.parse(result.details)).toEqual(result.details);
         expect(JSON.stringify(result)).not.toContain('private transport refusal detail');
     });
 
@@ -429,12 +429,12 @@ describe('Session directory preflight through the Action and Machine transport o
             await vi.waitFor(() => expect(reading).toBe(true));
             await vi.advanceTimersByTimeAsync(DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS);
             const result = await action;
-            expect(result).toMatchObject({ ok: true, result: {
+            expect(result).toMatchObject({ ok: false, errorCode: 'spawn_failed', details: {
                 type: 'error', code: 'spawn_failed', retryable: true,
                 launchError: { kind: 'launch_error', code: 'MACHINE_RPC_TIMEOUT' },
             } });
-            if (!result.ok) throw new Error('Expected a typed Session creation result');
-            expect(SessionSpawnNewResultV1Schema.parse(result.result)).toEqual(result.result);
+            if (result.ok) throw new Error('Expected a typed Session creation refusal');
+            expect(SessionSpawnNewResultV1Schema.parse(result.details)).toEqual(result.details);
             expect(JSON.stringify(result)).not.toContain('private request detail');
             expect(boundary.requests).toEqual([]);
         } finally {
@@ -466,12 +466,12 @@ describe('Session directory preflight through the Action and Machine transport o
         try {
             const result = await sessionSpawnNewAction.executeSessionSpawnNewAction(input,
                 { surface: 'ui', authority: 'present_user' }, executor);
-            expect(result).toMatchObject({ ok: true, result: { type: 'error', code, retryable: false } });
-            if (errorCode === RPC_ERROR_CODES.FORBIDDEN) expect(result).toMatchObject({ result: { failureCause } });
+            expect(result).toMatchObject({ ok: false, errorCode: code, details: { type: 'error', code, retryable: false } });
+            if (errorCode === RPC_ERROR_CODES.FORBIDDEN) expect(result).toMatchObject({ details: { failureCause } });
             expect(new Set(boundary.requests.map(request => request.method))).toEqual(new Set([RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT]));
             expect(JSON.stringify(result)).not.toContain('operation has timed out');
-            if (!result.ok) throw new Error('Expected a typed Session creation refusal');
-            expect(SessionSpawnNewResultV1Schema.parse(result.result)).toEqual(result.result);
+            if (result.ok) throw new Error('Expected a typed Session creation refusal');
+            expect(SessionSpawnNewResultV1Schema.parse(result.details)).toEqual(result.details);
         } finally {
             account.dispose();
         }
@@ -715,12 +715,12 @@ describe('session.spawn_new Action failure presentation', () => {
             type: 'error',
             code: 'recipient_key_unavailable',
             retryable: false,
-        })).toBe('session.access.repairBody');
+        })).toBe('session.access.setup');
         expect(resolveResultFailureMessageKey?.({
             type: 'error',
             code: 'session_access_invalid_recipient_envelope',
             retryable: false,
-        })).toBe('session.access.repairBody');
+        })).toBe('session.access.preparationKeyUnavailable');
         expect(resolveResultFailureMessageKey?.({
             type: 'error',
             code: 'session_data_key_unavailable',
