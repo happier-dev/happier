@@ -4247,6 +4247,7 @@ export async function startDaemonSessionControlRuntime(
     behavior: Readonly<{
       nudgeAlreadyRunningPendingQueue: boolean;
       automaticExistingSessionResume: boolean;
+      pendingActivation: boolean;
       preparedProviderRestart?: PreparedConnectedAccountModelRestart;
       isLaunchAdmissionCurrent: () => boolean;
       callerSignal?: AbortSignal;
@@ -4393,7 +4394,7 @@ export async function startDaemonSessionControlRuntime(
       }
       const explicitRequestedAt = options.executionAuthorization?.provenance === 'user_request'
         ? options.executionAuthorization.requestedAt : undefined;
-      const key = computeDaemonSpawnRequestKey(options);
+      const key = computeDaemonSpawnRequestKey(options, { pendingActivation: behavior.pendingActivation });
       const run = async () =>
         await spawnRequestCoalescer.run(key, async freshCallerDemand => {
           // The Stop barrier has settled. Reject a dated explicit wake before the
@@ -4954,6 +4955,7 @@ export async function startDaemonSessionControlRuntime(
       {
         nudgeAlreadyRunningPendingQueue: true,
         automaticExistingSessionResume,
+        pendingActivation: pendingActivation !== undefined,
         ...(behavior.preparedProviderRestart ? { preparedProviderRestart: behavior.preparedProviderRestart } : {}),
         isLaunchAdmissionCurrent,
         callerSignal: signal,

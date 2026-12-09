@@ -173,7 +173,10 @@ export type DaemonSpawnRequestKey =
   | Readonly<{ kind: 'existing'; key: string; serializationKey: string; authorizationKey?: string }>
   | Readonly<{ kind: 'new'; key: string }>;
 
-export function computeDaemonSpawnRequestKey(options: SpawnSessionOptions): DaemonSpawnRequestKey {
+export function computeDaemonSpawnRequestKey(
+  options: SpawnSessionOptions,
+  admission?: Readonly<{ pendingActivation: boolean }>,
+): DaemonSpawnRequestKey {
   const existingSessionId = normalizeNonEmptyString(options.existingSessionId);
   if (existingSessionId) {
     const serializationKey = `existing:${existingSessionId}`;
@@ -186,6 +189,11 @@ export function computeDaemonSpawnRequestKey(options: SpawnSessionOptions): Daem
             requestedAt: executionAuthorization.requestedAt,
           }))}`
       : null;
+    // The verified Pending owner can observe newer Session state while the same
+    // input is already waking its runner. That state does not identify a new wake.
+    if (admission?.pendingActivation && authorizationKey) {
+      return { kind: 'existing', key: `${authorizationKey}:pending`, serializationKey, authorizationKey };
+    }
     const requestKey = `:request:${sha256Hex(stableJsonStringify({
       ...(executionAuthorization ? { executionAuthorization } : {}),
       spawnSemantics: buildSpawnSemanticFingerprint(options),

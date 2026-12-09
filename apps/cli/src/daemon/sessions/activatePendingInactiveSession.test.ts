@@ -21,6 +21,7 @@ import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedService
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 
 import { activatePendingInactiveSession, type PendingInactiveSessionActivationRejected } from './activatePendingInactiveSession';
+import { computeDaemonSpawnRequestKey, createSpawnRequestCoalescer } from '../spawn/spawnRequestCoalescer';
 import { createActivityLog } from '../guard/activityLog';
 import { createMachineVitalsSampler } from '../vitals/createMachineVitalsSampler';
 import { createMinuteHistoryStore } from '../vitals/history/minuteHistoryStore';
@@ -91,6 +92,40 @@ function createSession(active: boolean) {
 }
 
 describe('activatePendingInactiveSession', () => {
+  it('joins overlapping Pending wakes for the same input after the runner publishes newer Session state', async () => {
+    const session = createSession(false);
+    const coalescer = createSpawnRequestCoalescer();
+    const started = Promise.withResolvers<void>();
+    const secondWake = Promise.withResolvers<ResumeOptions>();
+    const runner = Promise.withResolvers<SpawnSessionResult>();
+    const adoptRunner = vi.fn(() => {
+      started.resolve();
+      return runner.promise;
+    });
+    vi.mocked(fetchSessionByIdCompat).mockResolvedValue(session);
+    vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockResolvedValue('eligible');
+    const spawnSessionForInternalResume: Parameters<typeof activatePendingInactiveSession>[0]['spawnSessionForInternalResume'] =
+      (options, pendingActivation) => {
+        const joined = coalescer.run(computeDaemonSpawnRequestKey(options, { pendingActivation: Boolean(pendingActivation) }), adoptRunner);
+        if (options.initialTranscriptAfterSeq !== session.seq) secondWake.resolve(options);
+        return joined;
+      };
+    const input = { credentials: tokenOnlyCredentials, machineId: session.machineId, sessionId: session.id,
+      requestId: session.pendingActivationAuthorization.requestId, pendingVersion: session.pendingVersion,
+      spawnSessionForInternalResume };
+    const first = activatePendingInactiveSession(input);
+    await started.promise;
+    vi.mocked(fetchSessionByIdCompat).mockResolvedValue({ ...session, active: true, seq: session.seq + 1 });
+    const second = activatePendingInactiveSession(input);
+    const ordinaryOptions = await secondWake.promise;
+    const ordinarySpawn = coalescer.run(computeDaemonSpawnRequestKey(ordinaryOptions), adoptRunner);
+    runner.resolve({ type: 'success', sessionId: session.id });
+    await expect(Promise.all([first, second])).resolves.toEqual([{ status: 'activated' }, { status: 'activated' }]);
+    await expect(ordinarySpawn).resolves.toMatchObject({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST });
+    expect(adoptRunner).toHaveBeenCalledOnce();
+    expect(reportPendingSessionActivationFailure).not.toHaveBeenCalled();
+  });
+
   it.each(['recovery', 'paired'] as const)('uses the current installed native %s credential only for the admitted own Session SELF target', async (kind) => {
     const accountId = 'owner';
     const token = `test.${Buffer.from(JSON.stringify({ sub: accountId,
