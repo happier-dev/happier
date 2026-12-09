@@ -7,7 +7,6 @@ import { useAgentSignIn } from '@/agents/machineAgents/signIn/useAgentSignIn';
 import { EmbeddedTerminalPane } from '@/components/terminal/embedded/EmbeddedTerminalPane';
 import type { EmbeddedTerminalRendererHandle } from '@/components/terminal/embedded/embeddedTerminalRendererHandle';
 import { useMachineTerminalSession } from '@/hooks/machine/useMachineTerminalSession';
-import { useMachine } from '@/sync/domains/state/storage';
 import { useMachineField } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
@@ -38,7 +37,7 @@ export const AgentSignInTerminal = React.memo(function AgentSignInTerminal(props
     const reviewNativeSignInLaunch = React.useMemo(() => reviewMachineSignInLaunch({ tool: props.agentTitle,
         account: props.agentTitle, machine: props.machineName, hostUser }), [hostUser, props.agentTitle, props.machineName]);
     const signIn = useAgentSignIn(target, { reviewNativeSignInLaunch });
-    const machine = useMachine(props.machineId);
+    const machineHomeDir = useMachineField(props.machineId, 'metadata', 'homeDir', { serverId: props.serverId });
     const presence = useMachinePresenceSummary(props.serverId, props.machineId);
     const terminalRef = React.useRef<EmbeddedTerminalRendererHandle | null>(null);
     const notifiedExitTerminalRef = React.useRef<string | null>(null);
@@ -56,7 +55,7 @@ export const AgentSignInTerminal = React.memo(function AgentSignInTerminal(props
     const controller = useMachineTerminalSession({
         machineId: props.machineId,
         serverId: props.serverId,
-        cwd: machine?.metadata?.homeDir?.trim() || null,
+        cwd: machineHomeDir?.trim() || null,
         launch,
         machineReachable: presence.reachability === 'unknown' ? null : presence.reachability === 'reachable',
         machineRpcTargetAvailable: true,

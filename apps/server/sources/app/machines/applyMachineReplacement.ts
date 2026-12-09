@@ -2,7 +2,6 @@ import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWrit
 import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
 import { MachineContentRootUpgradeSlotV1Schema } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
 import { getActivePrismaRuntime } from "@/storage/db";
-import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { acquireAccountChangePublicationLocksInTx, markAccountChanged } from "@/app/changes/markAccountChanged";
 import { buildUpdateMachineUpdate, eventRouter } from "@/app/events/eventRouter";
 import { afterTx, TransactionReplayRequiredError } from "@/storage/inTx";
@@ -44,7 +43,23 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
     await acquireAccountChangePublicationLocksInTx(params.tx, [params.accountId, ...guestAccountIds], {
         includeSingleAccount: true, intent: pqcWriterActivationEnabled ? 'exclusive' : 'serializing',
     });
-    const machines = await params.tx.machine.findMany({ where: { id: { in: [params.oldMachineId, params.replacementMachineId] } } }).then(decodeMachineStoredContent);
+    const machines = await params.tx.machine.findMany({
+        where: { id: { in: [params.oldMachineId, params.replacementMachineId] } },
+        select: {
+            id: true,
+            accountId: true,
+            kind: true,
+            active: true,
+            revokedAt: true,
+            installationId: true,
+            installationPublicKey: true,
+            contentPublicKeyFingerprint: true,
+            replacedByMachineId: true,
+            signInId: true,
+            deploymentAppDeploymentId: true,
+            contentRootUpgradeV1: true,
+        },
+    });
     const oldMachine = machines.find(machine => machine.id === params.oldMachineId) ?? null;
     const validation = validateMachineReplacement({ accountId: params.accountId,
         oldMachine,
@@ -106,6 +121,7 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
             await params.tx.machine.update({
                 where: { accountId_id: { accountId: params.accountId, id: params.replacementMachineId } },
                 data: { signInId: transferredSignInId, contentRootUpgradeV1: getActivePrismaRuntime().DbNull },
+                select: { id: true },
             });
         }
     } else {
@@ -178,6 +194,7 @@ export async function clearMachineReplacement(params: Readonly<{
             replacementSource: null,
             replacementActorUserId: null,
         },
+        select: { id: true },
     });
 
     await catchUpAutomationRunLifecycleSourcesForRestoredMachineTx(params.tx, params.accountId, params.oldMachineId,

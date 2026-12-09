@@ -80,6 +80,29 @@ function formatDiagnosticsCollectionError(error: unknown): string {
   return trimBugReportTextToMaxBytes(redactBugReportSensitiveText(message), 256).trim() || 'unknown error';
 }
 
+const BUG_REPORT_EXTRA_ATTACHMENT_CONCURRENCY = 6;
+
+async function mapWithBoundedConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(Math.max(1, concurrency), items.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const index = nextIndex;
+        nextIndex += 1;
+        results[index] = await worker(items[index]!, index);
+      }
+    }),
+  );
+  return results;
+}
+
 export async function collectBugReportDiagnosticsArtifacts(
   input: CollectBugReportDiagnosticsArtifactsInput,
 ): Promise<CollectBugReportDiagnosticsArtifactsResult> {
@@ -114,22 +137,26 @@ export async function collectBugReportDiagnosticsArtifacts(
     lastUsedAt: number;
   }> = [];
 
-  try {
-    const credentials = await readStoredCredentials();
-    credentialsToken = credentials?.token ?? null;
+  const [credentialsOutcome, settingsBundleOutcome] = await Promise.all([
+    readStoredCredentials().catch(() => null),
+    Promise.all([
+      readSettings(),
+      readServerProfileObservations(),
+      readAccountChangesCursors(),
+    ]).catch(() => null),
+  ]);
+
+  if (credentialsOutcome) {
+    credentialsToken = credentialsOutcome.token ?? null;
     if (credentialsToken) {
       accountId = readAccountIdFromToken(credentialsToken) ?? accountId;
     }
-  } catch {
-    // optional
   }
 
-  try {
-    const settings = await readSettings();
-    const observations = await readServerProfileObservations();
+  if (settingsBundleOutcome) {
+    const [settings, observations, byServer] = settingsBundleOutcome;
     settingsActiveServerId = settings.activeServerId ? String(settings.activeServerId).trim() : null;
 
-    const byServer = await readAccountChangesCursors();
     const accountIds: string[] = [];
     for (const map of Object.values(byServer)) {
       if (!map || typeof map !== 'object') continue;
@@ -155,8 +182,6 @@ export async function collectBugReportDiagnosticsArtifacts(
       }))
       .filter((entry) => entry.id && entry.name && entry.serverUrl && entry.webappUrl)
       .sort((a, b) => (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0));
-  } catch {
-    // optional
   }
 
   const diagnosticsCollection: Record<string, DiagnosticsCollectionEntry> = {
@@ -165,35 +190,39 @@ export async function collectBugReportDiagnosticsArtifacts(
     extraAttachments: { status: 'skipped', detail: 'no attachments provided' },
   };
   const logSelection = resolveBugReportLogSelection(input.logSelection);
-  let sessionDiagnostics: BugReportSessionDiagnostics | undefined;
-  try {
-    const snapshot = await collectBugReportMachineDiagnosticsOnHost({
-      sessionId: input.sessionId,
-      logSelection: {
-        daemon: logSelection.daemon && hasAcceptedBugReportArtifactKind(input.acceptedKinds, BUG_REPORT_LOG_SOURCE_KINDS.daemon),
-        session: logSelection.session && hasAcceptedBugReportArtifactKind(input.acceptedKinds, BUG_REPORT_LOG_SOURCE_KINDS.session),
-        provider: logSelection.provider && hasAcceptedBugReportArtifactKind(input.acceptedKinds, BUG_REPORT_LOG_SOURCE_KINDS.provider),
-      },
-    }, { maxArtifactBytes: input.maxArtifactBytes });
-    sessionDiagnostics = snapshot.sessionDiagnostics;
-    diagnosticsCollection.machineDiagnostics = { status: 'collected' };
-    for (const entry of sessionDiagnostics?.logs ?? []) {
-      if (entry.status === 'collected' && entry.artifact) pushBugReportArtifact(artifacts, entry.artifact, limits);
-    }
-    pushBugReportArtifact(artifacts, {
-      filename: 'daemon-summary.json', sourceKind: 'daemon', contentType: 'application/json',
-      content: JSON.stringify({ daemonState: snapshot.daemonState, runtime: snapshot.runtime }, null, 2),
-    }, limits);
-  } catch (error) {
-    diagnosticsCollection.machineDiagnostics = { status: 'error', detail: formatDiagnosticsCollectionError(error) };
-  }
+  const acceptedExtraAttachments = (input.extraAttachments ?? []).filter((attachment) =>
+    hasAcceptedBugReportArtifactKind(input.acceptedKinds, attachment.sourceKind),
+  );
 
-  if (logSelection.daemon && hasAcceptedBugReportArtifactKind(input.acceptedKinds, 'server')) {
-    diagnosticsCollection.serverDiagnostics = { status: 'skipped', detail: 'missing credentials token' };
-    try {
-      if (credentialsToken) {
-        diagnosticsCollection.serverDiagnostics = { status: 'skipped', detail: 'server diagnostics endpoint unavailable' };
+  const [machineOutcome, serverOutcome, extraAttachmentOutcomes] = await Promise.all([
+    (async () => {
+      try {
+        const snapshot = await collectBugReportMachineDiagnosticsOnHost({
+          sessionId: input.sessionId,
+          logSelection: {
+            daemon: logSelection.daemon && hasAcceptedBugReportArtifactKind(input.acceptedKinds, BUG_REPORT_LOG_SOURCE_KINDS.daemon),
+            session: logSelection.session && hasAcceptedBugReportArtifactKind(input.acceptedKinds, BUG_REPORT_LOG_SOURCE_KINDS.session),
+            provider: logSelection.provider && hasAcceptedBugReportArtifactKind(input.acceptedKinds, BUG_REPORT_LOG_SOURCE_KINDS.provider),
+          },
+        }, { maxArtifactBytes: input.maxArtifactBytes });
+        return { ok: true as const, snapshot };
+      } catch (error) {
+        return { ok: false as const, error };
+      }
+    })(),
+    (async () => {
+      if (!(logSelection.daemon && hasAcceptedBugReportArtifactKind(input.acceptedKinds, 'server'))) {
+        return { kind: 'skipped_disabled' as const };
+      }
+      if (!credentialsToken) {
+        return { kind: 'missing_token' as const };
+      }
+      try {
         const lines = resolveBugReportServerDiagnosticsLines(input.contextWindowMs);
+        let outcome:
+          | { kind: 'collected'; content: string }
+          | { kind: 'disabled_404' }
+          | { kind: 'http_error'; status: number } = { kind: 'disabled_404' };
         await withAbortTimeout(6_000, async (signal) => {
           const response = await fetchWithCredentialRedirectRefusal(`${normalizeBaseUrl(input.serverUrl)}/v1/diagnostics/bug-report-snapshot?lines=${lines}`, {
             method: 'GET',
@@ -204,37 +233,82 @@ export async function collectBugReportDiagnosticsArtifacts(
             signal,
           });
           if (response.ok) {
-            pushBugReportArtifact(artifacts, {
-              filename: 'server-diagnostics.json',
-              sourceKind: 'server',
-              contentType: 'application/json',
-              content: await response.text(),
-            }, limits);
-            diagnosticsCollection.serverDiagnostics = { status: 'collected' };
+            outcome = { kind: 'collected', content: await response.text() };
           } else if (response.status === 404) {
-            diagnosticsCollection.serverDiagnostics = { status: 'skipped', detail: 'server diagnostics endpoint disabled (404)' };
+            outcome = { kind: 'disabled_404' };
           } else {
-            diagnosticsCollection.serverDiagnostics = { status: 'error', detail: `server responded with status ${response.status}` };
+            outcome = { kind: 'http_error', status: response.status };
           }
         });
+        return outcome;
+      } catch (error) {
+        if (error instanceof CredentialRequestRedirectError) {
+          return { kind: 'redirect_error' as const, error };
+        }
+        return { kind: 'error' as const, error };
       }
-    } catch (error) {
-      if (error instanceof CredentialRequestRedirectError) throw error;
-      diagnosticsCollection.serverDiagnostics = { status: 'error', detail: formatDiagnosticsCollectionError(error) };
-    }
+    })(),
+    mapWithBoundedConcurrency(
+      acceptedExtraAttachments,
+      BUG_REPORT_EXTRA_ATTACHMENT_CONCURRENCY,
+      async (attachment) => {
+        try {
+          const content = await readBugReportLogTail(attachment.path, Math.min(input.maxArtifactBytes, 1_000_000));
+          return { ok: true as const, attachment, content };
+        } catch (error) {
+          return { ok: false as const, error };
+        }
+      },
+    ),
+  ]);
+
+  if (serverOutcome.kind === 'redirect_error') {
+    throw serverOutcome.error;
   }
 
-  for (const attachment of input.extraAttachments ?? []) {
-    if (!hasAcceptedBugReportArtifactKind(input.acceptedKinds, attachment.sourceKind)) continue;
-    try {
-      const content = await readBugReportLogTail(attachment.path, Math.min(input.maxArtifactBytes, 1_000_000));
+  let sessionDiagnostics: BugReportSessionDiagnostics | undefined;
+  if (machineOutcome.ok) {
+    const { snapshot } = machineOutcome;
+    sessionDiagnostics = snapshot.sessionDiagnostics;
+    diagnosticsCollection.machineDiagnostics = { status: 'collected' };
+    for (const entry of sessionDiagnostics?.logs ?? []) {
+      if (entry.status === 'collected' && entry.artifact) pushBugReportArtifact(artifacts, entry.artifact, limits);
+    }
+    pushBugReportArtifact(artifacts, {
+      filename: 'daemon-summary.json', sourceKind: 'daemon', contentType: 'application/json',
+      content: JSON.stringify({ daemonState: snapshot.daemonState, runtime: snapshot.runtime }, null, 2),
+    }, limits);
+  } else {
+    diagnosticsCollection.machineDiagnostics = { status: 'error', detail: formatDiagnosticsCollectionError(machineOutcome.error) };
+  }
+
+  if (serverOutcome.kind === 'missing_token') {
+    diagnosticsCollection.serverDiagnostics = { status: 'skipped', detail: 'missing credentials token' };
+  } else if (serverOutcome.kind === 'collected') {
+    pushBugReportArtifact(artifacts, {
+      filename: 'server-diagnostics.json',
+      sourceKind: 'server',
+      contentType: 'application/json',
+      content: serverOutcome.content,
+    }, limits);
+    diagnosticsCollection.serverDiagnostics = { status: 'collected' };
+  } else if (serverOutcome.kind === 'disabled_404') {
+    diagnosticsCollection.serverDiagnostics = { status: 'skipped', detail: 'server diagnostics endpoint disabled (404)' };
+  } else if (serverOutcome.kind === 'http_error') {
+    diagnosticsCollection.serverDiagnostics = { status: 'error', detail: `server responded with status ${serverOutcome.status}` };
+  } else if (serverOutcome.kind === 'error') {
+    diagnosticsCollection.serverDiagnostics = { status: 'error', detail: formatDiagnosticsCollectionError(serverOutcome.error) };
+  }
+
+  for (const outcome of extraAttachmentOutcomes) {
+    if (outcome.ok) {
       pushBugReportArtifact(artifacts, {
-        filename: sanitizeBugReportArtifactFileSegment(basename(attachment.path)),
-        sourceKind: attachment.sourceKind, contentType: 'text/plain', content,
+        filename: sanitizeBugReportArtifactFileSegment(basename(outcome.attachment.path)),
+        sourceKind: outcome.attachment.sourceKind, contentType: 'text/plain', content: outcome.content,
       }, limits);
       diagnosticsCollection.extraAttachments = { status: 'collected' };
-    } catch (error) {
-      diagnosticsCollection.extraAttachments = { status: 'error', detail: formatDiagnosticsCollectionError(error) };
+    } else {
+      diagnosticsCollection.extraAttachments = { status: 'error', detail: formatDiagnosticsCollectionError(outcome.error) };
     }
   }
 

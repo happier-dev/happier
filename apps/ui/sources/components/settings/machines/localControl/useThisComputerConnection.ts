@@ -15,8 +15,8 @@ export function useAppAccountIdentity(): Readonly<{ accountId: string | null; ac
     const accountId = useStorage((state) => {
         const id = state.profile?.id?.trim();
         return id ? id : null;
-    });
-    const accountLabel = useStorage((state) => (state.profile ? formatAccountDisplayName(state.profile) : null));
+    }, { profile: ['id'] });
+    const accountLabel = useStorage((state) => (state.profile ? formatAccountDisplayName(state.profile) : null), { profile: ['name', 'username'] });
     return React.useMemo(() => ({ accountId, accountLabel }), [accountId, accountLabel]);
 }
 

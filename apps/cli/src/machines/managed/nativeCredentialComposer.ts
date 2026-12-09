@@ -76,6 +76,8 @@ export async function composeManagedNativeCredentials(input: ComposeManagedNativ
   return result.kind === 'confirmed' ? { kind: 'confirmed', binding: target.safeFacet } : result;
 }
 
+const NATIVE_CREDENTIAL_PREPARE_CONCURRENCY = 6;
+
 /** The same whole-policy owner also converges an empty census after FK cascade. */
 export async function applyManagedNativeCredentialPolicy(input: Omit<ComposeManagedNativeCredentialsInput, 'request'>):
   Promise<Exclude<ManagedCredentialDeliveryResultV1, { kind: 'confirmed' }> | Readonly<{ kind: 'confirmed' }>> {
@@ -89,28 +91,67 @@ export async function applyManagedNativeCredentialPolicy(input: Omit<ComposeMana
     const desiredKeys = new Set(input.desiredBindingKeys);
     if (keys.size !== input.bindings.length || desiredKeys.size !== input.desiredBindingKeys.length
       || input.desiredBindingKeys.some(key => !keys.has(key))) return refused();
-    const bindings: MachineProvisionerNativeCredentialBindingV1[] = [];
+    const planned: Array<{ binding: ManagedNativeCredentialBindingV1; descriptor: MachineProvisionerNativeCredentialBindingV1 }> = [];
     for (const binding of input.bindings) {
       if (!desiredKeys.has(binding.safeFacet.bindingKey)) continue;
       const descriptor = describeBinding(binding, machine, controller);
       if (!descriptor) return refused();
-      const { delivery, providerModelSelection: selected } = binding;
-      const prepared = await input.prepareSource({ machineId: controller.machineId,
-        agentTargetKey: selected.agentTargetKey, sourceCatalog: true, refreshPolicy: 'current_only',
-        currentSelection: { providerConnectionId: delivery.providerAuthorizationTicket.connectionId,
-          agentTargetKey: selected.agentTargetKey, modelId: selected.modelId },
-        application: selected.application, providerConnection: { connectionId: delivery.providerAuthorizationTicket.connectionId,
-          expectedConnectionSecurityFingerprint: delivery.providerAuthorizationTicket.connectionSecurityFingerprint },
-        nativeSource: { resourceId: binding.resourceId, expectedResourceRevision: binding.resourceRevision } }, input.signal);
-      if (!prepared.ok) return refused(prepared.error.code);
-      const source = prepared.source;
-      sources.set(descriptor.bindingKey, source);
-      const { resolvedAddresses: _dns, ...endpoint } = source.endpoint;
-      if (!pluginJsonValuesEqual(source.authorizationTicket, delivery.providerAuthorizationTicket)
-        || source.providerTicket !== binding.safeFacet.providerTicket || source.sourceRevision !== binding.safeFacet.sourceRevision
-        || !pluginJsonValuesEqual(endpoint, delivery.endpoint) || !pluginJsonValuesEqual(source.credentialTransport, delivery.credentialTransport)) return refused();
-      bindings.push(descriptor);
+      planned.push({ binding, descriptor });
     }
+    type PreparedOutcome =
+      | { kind: 'ok'; descriptor: MachineProvisionerNativeCredentialBindingV1 }
+      | { kind: 'refused'; code?: string }
+      | { kind: 'error'; error: unknown };
+    const outcomes = new Array<PreparedOutcome | undefined>(planned.length);
+    let nextIndex = 0;
+    let failed = false;
+    const workerCount = Math.min(NATIVE_CREDENTIAL_PREPARE_CONCURRENCY, planned.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      while (!failed && !input.signal?.aborted) {
+        const index = nextIndex;
+        if (index >= planned.length) return;
+        nextIndex += 1;
+        const { binding, descriptor } = planned[index]!;
+        const { delivery, providerModelSelection: selected } = binding;
+        try {
+          const prepared = await input.prepareSource({ machineId: controller.machineId,
+            agentTargetKey: selected.agentTargetKey, sourceCatalog: true, refreshPolicy: 'current_only',
+            currentSelection: { providerConnectionId: delivery.providerAuthorizationTicket.connectionId,
+              agentTargetKey: selected.agentTargetKey, modelId: selected.modelId },
+            application: selected.application, providerConnection: { connectionId: delivery.providerAuthorizationTicket.connectionId,
+              expectedConnectionSecurityFingerprint: delivery.providerAuthorizationTicket.connectionSecurityFingerprint },
+            nativeSource: { resourceId: binding.resourceId, expectedResourceRevision: binding.resourceRevision } }, input.signal);
+          if (!prepared.ok) {
+            failed = true;
+            outcomes[index] = { kind: 'refused', code: prepared.error.code };
+            return;
+          }
+          const source = prepared.source;
+          sources.set(descriptor.bindingKey, source);
+          const { resolvedAddresses: _dns, ...endpoint } = source.endpoint;
+          if (!pluginJsonValuesEqual(source.authorizationTicket, delivery.providerAuthorizationTicket)
+            || source.providerTicket !== binding.safeFacet.providerTicket || source.sourceRevision !== binding.safeFacet.sourceRevision
+            || !pluginJsonValuesEqual(endpoint, delivery.endpoint) || !pluginJsonValuesEqual(source.credentialTransport, delivery.credentialTransport)) {
+            failed = true;
+            outcomes[index] = { kind: 'refused' };
+            return;
+          }
+          outcomes[index] = { kind: 'ok', descriptor };
+        } catch (error) {
+          failed = true;
+          outcomes[index] = { kind: 'error', error };
+          return;
+        }
+      }
+    }));
+    const bindings: MachineProvisionerNativeCredentialBindingV1[] = [];
+    for (const outcome of outcomes) {
+      if (!outcome) return refused();
+      if (outcome.kind === 'error') throw outcome.error;
+      if (outcome.kind === 'refused') return refused(outcome.code);
+      bindings.push(outcome.descriptor);
+    }
+    if (input.signal?.aborted) return refused();
     issued = true;
     const applied = MachineProvisionerNativeCredentialApplyResultV1Schema.safeParse(await input.invoke('nativeCredentialApply', {
       resource: machine.resource, baseline: { kind: 'allow-all' }, bindings, ownedBindings: bindings,

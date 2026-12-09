@@ -10,7 +10,7 @@ import {
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
-import { useStorage } from '@/sync/domains/state/storage';
+import { storage } from '@/sync/domains/state/storage';
 import { MachineAgentMark } from '@/components/machines/agents/MachineAgentMark';
 import { MachineOfflineNotice } from '@/components/machines/page/MachineOfflineNotice';
 import { showAgentSignInTerminalSheet } from '@/components/machines/agents/AgentSignInTerminalSheet';
@@ -20,7 +20,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SkeletonItem } from '@/components/ui/lists/SkeletonRows';
-import { useMachineField, useSetting } from '@/sync/store/hooks';
+import { useMachineField } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -168,10 +168,15 @@ export const MachineSignInsSection = React.memo(function MachineSignInsSection(
     },
     [hostUser, isCurrent, props.machineId, props.machineName, props.serverId, start, terminalHost],
   );
-  const accounts = useStorage((state) => state.profile.connectedAccountsV4);
-  const defaultAccounts = useSetting('connectedServicesDefaultProfileByServiceId');
   const useConnected = React.useCallback((row: MachineCliSignInRow, serviceId: string) => {
-    const choice = row.connectedLaunch ? resolveMachineSignInConnectedChoice(row.connectedLaunch, accounts, defaultAccounts) : null;
+    const state = storage.getState();
+    const choice = row.connectedLaunch
+      ? resolveMachineSignInConnectedChoice(
+          row.connectedLaunch,
+          state.profile.connectedAccountsV4,
+          state.settings.connectedServicesDefaultProfileByServiceId,
+        )
+      : null;
     if (choice?.kind === 'set') {
       fireAndForget((async () => {
         const result = await execution.execute('connectedServices.purposes.default.set', choice.input);
@@ -193,7 +198,7 @@ export const MachineSignInsSection = React.memo(function MachineSignInsSection(
       intent: 'link',
       initialMachineTarget: { serverIdentityId: captureServerProfileScopeResolver()(props.serverId), machineId: props.machineId },
     }), { tag: 'MachineSignIns.useConnected' });
-  }, [accounts, defaultAccounts, execution, props.machineId, props.serverId, router]);
+  }, [execution, props.machineId, props.serverId, router]);
   // The owner lists only CLIs installed on this Machine (512b12e307d); each row says what the Machine reported.
   // Until every CLI has reported, the owner publishes no rows and the section holds one row's shape; the rows then land
   // together. A Machine that reports none drops the held section.

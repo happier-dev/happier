@@ -6,9 +6,9 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useMachineCapabilitiesCache } from '@/hooks/server/useMachineCapabilitiesCache';
-import { useMachine } from '@/sync/domains/state/storage';
 import { useSettingsSelector } from '@/sync/store/hooks';
 import { useServerScopedMachine } from '@/sync/store/hooks';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
@@ -35,18 +35,25 @@ function buildAutoUpdateModeOptions(): ReadonlyArray<SegmentedChoiceOption<Insta
  * version, state and next action; each row opens in place into its auto-install and auto-update policy.
  * Agents and their parts install from the machine's Agents page (lab agent-setup M1).
  */
+function selectMachineInstallablesFlags(machine: Machine | null): number {
+    if (!machine) return 0;
+    return canManageMachine(machine) ? 3 : 1;
+}
+
 export function MachineInstallablesSection(props: Readonly<{ machineId: string; serverId: string; machineSentenceName: string; canManage?: boolean }>) {
     const { machineId, serverId, machineSentenceName } = props;
-    const managedByOwner = useServerScopedMachine(serverId, machineId, canManageMachine);
+    const machineFlags = useServerScopedMachine(serverId, machineId, selectMachineInstallablesFlags);
+    const hasMachine = (machineFlags & 1) !== 0;
+    const managedByOwner = (machineFlags & 2) !== 0;
     const canManage = props.canManage ?? managedByOwner;
-    const machine = useMachine(machineId);
     const presence = useMachinePresenceSummary(serverId, machineId);
-    const isOnline = !!machine && presence.reachability === 'reachable';
+    const isOnline = hasMachine && presence.reachability === 'reachable';
 
     const machinePolicy = useSettingsSelector(settings => Object.hasOwn(settings.installablesPolicyByMachineId, machineId)
         ? settings.installablesPolicyByMachineId[machineId] : undefined, ['installablesPolicyByMachineId']);
     const { executeForPresentation } = useMountedActionExecution(serverId);
-    const accountBindings = useServerCredentialAccountScopeBindings([serverId]);
+    const accountBindingServerIds = React.useMemo(() => [serverId], [serverId]);
+    const accountBindings = useServerCredentialAccountScopeBindings(accountBindingServerIds);
     const accountLifetime = accountBindings.values().next().value ?? null;
 
     const { state: detectedCapabilities, refresh: refreshDetectedCapabilities } = useMachineCapabilitiesCache({
@@ -172,7 +179,7 @@ export function MachineInstallablesSection(props: Readonly<{ machineId: string; 
     return (
         <>
             <ItemGroup
-                description={machine ? t('machineDetailPage.toolsPage.description', { machine: machineSentenceName }) : undefined}
+                description={hasMachine ? t('machineDetailPage.toolsPage.description', { machine: machineSentenceName }) : undefined}
                 action={isOnline && canManage ? (
                     // The section's quiet text action, as Security's Updates "Check again".
                     <TextLinkButton

@@ -107,52 +107,55 @@ export async function collectBugReportMachineDiagnosticsSnapshotForBugReport(
     daemonLogs: [], doctorSnapshot: null, stackContext: null,
     runtime: { cwd: '', platform: process.platform, nodeVersion: process.version }, sessionDiagnostics,
   };
-  for (const kind of ['daemon', 'session', 'provider'] as const) {
-    if (!selection[kind]) {
-      sessionDiagnostics.logs.push({ kind, status: 'disabled' });
-      continue;
-    }
-    if (!onSelectedMachine || (kind !== 'daemon' && !metadata)) {
-      sessionDiagnostics.logs.push({ kind, status: 'unavailable', detail: requestedSessionId ? 'Selected session is unavailable on this machine' : 'No session selected' });
-      continue;
-    }
-    try {
-      scope.signal?.throwIfAborted();
-      let path: string | null = null;
-      if (kind === 'daemon') {
-        const files = daemonState?.daemonLogPath ? [] : await listDaemonLogFiles(1);
-        path = await containedFile(daemonState?.daemonLogPath ?? files[0]?.path, configuration.logsDir);
-      } else if (kind === 'session') {
-        path = await containedFile(metadata?.sessionLogPath, configuration.logsDir);
-      } else if (metadata) {
-        const agentId = resolveAgentIdFromSessionMetadata(metadata);
-        const identity = agentId ? resolveAgentNativeResumeIdentityFromSessionMetadata(agentId, metadata) : null;
-        const descriptor = readAgentSurfaceRuntimeDescriptorV1FromSessionMetadata(metadata);
-        if (agentId && identity && descriptor?.agentId === agentId) {
-          const runtime = await getSessionHostBridge().resolveCurrentExecutionSurfacesForCatalogAgent(agentId);
-          const resolveCandidate = runtime?.agentId === agentId ? runtime.executionSurfaces.handoff?.resolveNativeTranscriptPathCandidate : null;
-          const candidate = resolveCandidate ? await resolveCandidate({ identity, runtimeDescriptorV1: descriptor }) : null;
-          if (candidate) path = await containedFile(candidate.path, candidate.containmentRoot);
+  const collectedLogs = await Promise.all(
+    (['daemon', 'session', 'provider'] as const).map(async (kind): Promise<BugReportSessionDiagnostics['logs'][number]> => {
+      if (!selection[kind]) {
+        return { kind, status: 'disabled' };
+      }
+      if (!onSelectedMachine || (kind !== 'daemon' && !metadata)) {
+        return { kind, status: 'unavailable', detail: requestedSessionId ? 'Selected session is unavailable on this machine' : 'No session selected' };
+      }
+      try {
+        scope.signal?.throwIfAborted();
+        let path: string | null = null;
+        if (kind === 'daemon') {
+          const files = daemonState?.daemonLogPath ? [] : await listDaemonLogFiles(1);
+          path = await containedFile(daemonState?.daemonLogPath ?? files[0]?.path, configuration.logsDir);
+        } else if (kind === 'session') {
+          path = await containedFile(metadata?.sessionLogPath, configuration.logsDir);
+        } else if (metadata) {
+          const agentId = resolveAgentIdFromSessionMetadata(metadata);
+          const identity = agentId ? resolveAgentNativeResumeIdentityFromSessionMetadata(agentId, metadata) : null;
+          const descriptor = readAgentSurfaceRuntimeDescriptorV1FromSessionMetadata(metadata);
+          if (agentId && identity && descriptor?.agentId === agentId) {
+            const runtime = await getSessionHostBridge().resolveCurrentExecutionSurfacesForCatalogAgent(agentId);
+            const resolveCandidate = runtime?.agentId === agentId ? runtime.executionSurfaces.handoff?.resolveNativeTranscriptPathCandidate : null;
+            const candidate = resolveCandidate ? await resolveCandidate({ identity, runtimeDescriptorV1: descriptor }) : null;
+            if (candidate) path = await containedFile(candidate.path, candidate.containmentRoot);
+          }
         }
+        if (!path) {
+          return { kind, status: 'unavailable', detail: 'No matching local log file' };
+        }
+        const content = await readBugReportLogTail(path, scope.maxArtifactBytes, { signal: scope.signal });
+        if (!content.trim()) {
+          return { kind, status: 'unavailable', detail: 'Log file is empty' };
+        }
+        return {
+          kind,
+          status: 'collected',
+          artifact: {
+            filename: kind === 'provider' ? 'provider-transcript.jsonl' : `${kind}.log`,
+            sourceKind: BUG_REPORT_LOG_SOURCE_KINDS[kind], contentType: 'text/plain', content,
+          },
+        };
+      } catch {
+        scope.signal?.throwIfAborted();
+        return { kind, status: 'unavailable', detail: 'Log file could not be read' };
       }
-      if (!path) {
-        sessionDiagnostics.logs.push({ kind, status: 'unavailable', detail: 'No matching local log file' });
-        continue;
-      }
-      const content = await readBugReportLogTail(path, scope.maxArtifactBytes, { signal: scope.signal });
-      if (!content.trim()) {
-        sessionDiagnostics.logs.push({ kind, status: 'unavailable', detail: 'Log file is empty' });
-        continue;
-      }
-      sessionDiagnostics.logs.push({ kind, status: 'collected', artifact: {
-        filename: kind === 'provider' ? 'provider-transcript.jsonl' : `${kind}.log`,
-        sourceKind: BUG_REPORT_LOG_SOURCE_KINDS[kind], contentType: 'text/plain', content,
-      } });
-    } catch {
-      scope.signal?.throwIfAborted();
-      sessionDiagnostics.logs.push({ kind, status: 'unavailable', detail: 'Log file could not be read' });
-    }
-  }
+    }),
+  );
+  sessionDiagnostics.logs.push(...collectedLogs);
   scope.signal?.throwIfAborted();
   return result;
 }

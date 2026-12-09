@@ -394,8 +394,9 @@ export function filterMachineCollection(collection: MachineCollection, rawQuery:
  */
 export function reconcileMachineCollection(previous: MachineCollection | null, next: MachineCollection): MachineCollection {
     if (!previous) return next;
+    const previousSectionsByKey = new Map(previous.sections.map(section => [section.key, section]));
     const sections = reconcileStableRows(previous.sections, next.sections.map(section => {
-        const before = previous.sections.find(candidate => candidate.key === section.key);
+        const before = previousSectionsByKey.get(section.key);
         if (!before) return section;
         const beforeByKey = new Map(before.rows.map(row => [machineCollectionRowKey(row), row]));
         const presentationRows = section.rows.map(row => {
@@ -417,8 +418,9 @@ export function reconcileMachineCollection(previous: MachineCollection | null, n
         });
         return { ...section, rows };
     }), section => section.key);
+    const previousPresetSectionsByKey = new Map(previous.presetSections.map(section => [section.key, section]));
     const presetSections = reconcileStableRows(previous.presetSections, next.presetSections.map(section => {
-        const before = previous.presetSections.find(candidate => candidate.key === section.key);
+        const before = previousPresetSectionsByKey.get(section.key);
         return before ? { ...section, rows: reconcileStableRows(before.rows, section.rows, machinePresetCollectionRowKey),
             archivedRows: reconcileStableRows(before.archivedRows, section.archivedRows, machinePresetCollectionRowKey) } : section;
     }), section => section.key);

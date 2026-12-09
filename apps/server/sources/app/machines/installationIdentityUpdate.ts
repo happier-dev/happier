@@ -4,8 +4,9 @@ import { afterTx, type Tx } from "@/storage/inTx";
 import { eventRouter } from "@/app/events/eventRouter";
 import { machineInstallationPublicKeysEqual, type VerifiedMachineInstallationIdentity } from "./installationProof";
 import { isPlainMachineDataKeyMarker } from '@happier-dev/protocol/machines/machineStoredContent';
+import { AccountStatus, TeamMembershipStatus } from "@/storage/enums.generated";
 import { invalidateManagedMachinesInTx, readManagedAdmissionState } from "./managed/managedRows";
-import { invalidatePresetInTx, readStoredPresetPublicationAudienceInTx } from "./managed/machinePresetService";
+import { invalidatePresetsInTx } from "./managed/machinePresetService";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { readMachineAudienceAccountIdsForMachinesInTx } from "./machineRecipientWork";
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -131,8 +132,20 @@ export async function readInstallationReplacementPublicationAccountIdsInTx(tx: T
             if (creator) accounts.add(creator);
         }
     }
-    for (const owner of await readReplacedPresetOwnersInTx(tx, where)) {
-        for (const id of await readStoredPresetPublicationAudienceInTx(tx, owner)) accounts.add(id);
+    const presetOwners = await readReplacedPresetOwnersInTx(tx, where);
+    const presetTeamIds = new Set<string>();
+    for (const owner of presetOwners) {
+        if (owner.teamId) presetTeamIds.add(owner.teamId);
+        else if (owner.custodianAccountId) accounts.add(owner.custodianAccountId);
+    }
+    if (presetTeamIds.size > 0) {
+        for (const chunk of portableQueryChunks({ values: [...presetTeamIds], bindingsPerValue: 1, fixedBindings: 2 })) {
+            const members = await tx.teamMembership.findMany({
+                where: { teamId: { in: [...chunk] }, status: TeamMembershipStatus.active, account: { status: AccountStatus.active } },
+                select: { accountId: true },
+            });
+            for (const member of members) accounts.add(member.accountId);
+        }
     }
     return [...accounts];
 }
@@ -170,7 +183,7 @@ export async function updateMachineInstallationIdentityInTx(
         const owners = await readReplacedPresetOwnersInTx(tx, where);
         if (owners.length) {
             await tx.managedMachinePreset.updateMany({ where, data: { controllerInstallationId: data.installationId } });
-            for (const owner of owners) await invalidatePresetInTx(tx, owner);
+            await invalidatePresetsInTx(tx, owners);
         }
     }
     if (changesKey) {
