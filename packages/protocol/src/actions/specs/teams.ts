@@ -353,6 +353,8 @@ function approvalChoiceField(
   return { path, title, widget: 'select', options };
 }
 
+export const PRESENT_USER_TEAM_CREDENTIAL_ACTION_ID = 'teams.credentials.test';
+
 function teamCredentialActionRow<TActionId extends TeamCredentialHomeActionIdV1>(input: Readonly<{
   id: TActionId;
   approval: PreNormalizedActionSpec['approval'];
@@ -398,7 +400,7 @@ function teamCredentialActionRow<TActionId extends TeamCredentialHomeActionIdV1>
       approvalResultCustody: 'live_only' as const,
     };
   }
-  if (input.id === 'teams.credentials.test') return { ...row, requiredAuthority: 'present_user' as const };
+  if (input.id === PRESENT_USER_TEAM_CREDENTIAL_ACTION_ID) return { ...row, requiredAuthority: 'present_user' as const };
   return row;
 }
 

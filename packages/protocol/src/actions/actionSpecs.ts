@@ -348,6 +348,8 @@ import { SESSION_WORKSPACE_RETURN_INPUT_SCHEMAS_V1, SESSION_WORKSPACE_RETURN_OUT
   type SessionWorkspaceReturnActionIdV1 } from './specs/session/projectFilesReturn.js';
 export { SESSION_LIFECYCLE_ACTION_SPECS };
 export { projectSessionSpawnNewApiRequest } from './specs/session/lifecycle.js';
+import type { PRESENT_USER_TEAM_CREDENTIAL_ACTION_ID } from './specs/teams.js';
+import type { UnbackedRuntimeActionId } from './surfaces.js';
 import { EXECUTION_RUN_ACTION_SPECS } from './specs/executionRuns.js';
 import { createReviewCommentActionSpec } from './specs/reviewComments.js';
 import { createAutomationEventActionSpec, createAutomationConversationActionSpec } from './specs/automation.js';
@@ -1152,6 +1154,7 @@ type NonRuntimeActionSpecDefinition<TSpec> = TSpec extends Readonly<{
   ? TActionId extends RuntimeActionIdV1 | SessionTerminalActionId | SessionAgentTransitionActionId | SessionWorkspaceReturnActionIdV1 | ThemeActionId | MachineTerminalActionId | WorkspaceActionId | ProjectDefinitionActionId
     | WidgetInstanceActionIdV1 | WidgetDefinitionActionIdV1 | WidgetLayoutFragmentActionIdV1 | PluginCollectionSharingActionIdV1
     | ArtifactFolderActionIdV1 | ProfileActionIdV1 | ProviderActionIdV1 | RemoteHostActionIdV1 | HomeRuntimeActionIdV1 | ProjectActionIdV1 | WorkflowEffectActionIdV1 | UsageSourceActionId | AutomationOccurrenceActionId
+    | typeof PRESENT_USER_TEAM_CREDENTIAL_ACTION_ID
     ? never
     : TSpec
   : never;
@@ -1173,8 +1176,7 @@ type PluginDevLoopActionSpecDefinition = {
     TActionId,
     (typeof PluginDevLoopActionInputSchemas)[TActionId],
     (typeof PluginDevLoopActionOutputSchemas)[TActionId]
-  > & (TActionId extends 'plugins.install'
-    ? Readonly<{ surfaces: Readonly<{ api: false }> }> : unknown);
+  >;
 }[PluginDevLoopActionIdV1];
 
 type PluginSettingsAdministrationActionSpecDefinition = {
@@ -1434,7 +1436,7 @@ type TeamCredentialActionSpecDefinition = {
     (typeof TEAM_CREDENTIAL_ACTION_INPUT_SCHEMAS_V1)[TActionId],
     (typeof TEAM_CREDENTIAL_ACTION_OUTPUT_SCHEMAS_V1)[TActionId],
     never,
-    TActionId extends 'teams.credentials.test' ? 'present_user' : 'account_automation'
+    TActionId extends typeof PRESENT_USER_TEAM_CREDENTIAL_ACTION_ID ? 'present_user' : 'account_automation'
   >;
 }[TeamCredentialActionIdV1];
 
@@ -1699,7 +1701,7 @@ type DeclaredApiExcludedActionId = {
 
 export type PublicActionId = Exclude<Extract<SignedRootActionId,
   AccountAutomationActionId | typeof DECISION_ACTION_IDS[number] | typeof TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS[number]>,
-  PluginProvenanceOnlyActionId | DeclaredApiExcludedActionId>;
+  PluginProvenanceOnlyActionId | DeclaredApiExcludedActionId | UnbackedRuntimeActionId>;
 
 export type PluginInvocableActionSpecDefinition = Extract<
   CanonicalActionSpecBucketsById[PluginInvocableActionId],

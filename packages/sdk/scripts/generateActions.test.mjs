@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import ts from 'typescript';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
@@ -101,6 +102,32 @@ test('consumer typecheck consumes prepared source without publishing unrelated g
   );
 });
 
+test('the runtime catalog and public Action type expose exactly the same IDs', () => {
+  const protocolRoot = fileURLToPath(new URL('../../protocol/', import.meta.url));
+  const specPath = join(protocolRoot, 'src/actions/actionSpecs.ts');
+  const configPath = join(protocolRoot, 'tsconfig.json');
+  const config = ts.readConfigFile(configPath, ts.sys.readFile);
+  assert.equal(config.error, undefined);
+  const { options } = ts.parseJsonConfigFileContent(config.config, ts.sys, dirname(configPath));
+  const program = ts.createProgram([specPath], options);
+  const checker = program.getTypeChecker();
+  const module = checker.getSymbolAtLocation(program.getSourceFile(specPath));
+  const symbol = checker.getExportsOfModule(module).find(exported => exported.name === 'PublicActionId');
+  assert.ok(symbol);
+  const ids = checker.getDeclaredTypeOfSymbol(symbol);
+  assert.ok(ids.isUnion());
+
+  const typed = new Set(ids.types.map(id => {
+    assert.ok(id.isStringLiteral());
+    return id.value;
+  }));
+  const runtime = new Set(PUBLIC_ACTION_IDS);
+  assert.deepEqual({
+    runtimeOnly: [...runtime].filter(id => !typed.has(id)).sort(),
+    typeOnly: [...typed].filter(id => !runtime.has(id)).sort(),
+  }, { runtimeOnly: [], typeOnly: [] });
+});
+
 test('emits exactly the catalog public surface, once per Action', async () => {
   const emitted = emittedActionIds(await readGeneratedActionSource());
 
@@ -149,7 +176,6 @@ test('excludes every catalog-owned non-public Action class without generator pol
   assert.equal(emitted.has('account.security.get'), true);
   assert.equal(emitted.has('discussion.read_state.set'), false);
   assert.equal(emitted.has('approval.request.decide'), true);
-  assert.equal(emitted.has('plugins.install'), false);
   assert.equal(emitted.has('teams.directory.sources.remove.preview'), true);
 });
 

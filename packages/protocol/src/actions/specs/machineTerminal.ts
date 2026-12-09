@@ -80,7 +80,6 @@ function describeMachineTerminalApprovalSummary(actionId: MachineTerminalActionI
 function row<TId extends MachineTerminalActionId>(actionId: TId, title: string, rpcMethod: string, read = false): MachineTerminalSpec<TId> {
   return {
     id: actionId, approval: isMachineTerminalOpenOrRestartActionIdV1(actionId) ? { result: 'required', flow: 'deferred' } : { result: 'required' },
-    requiredAuthority: isMachineTerminalOpenOrRestartActionIdV1(actionId) ? 'account_automation' : 'present_user',
     ...(actionId === 'machines.terminal.close' ? { confirmVerb: { key: 'common.close', fallback: 'Close' } }
       : actionId === 'machines.terminal.restart' ? { confirmVerb: { key: 'localServices.effectReview.restart', fallback: 'Restart' } } : {}),
     // Open/restart also route typed package scripts through the finite Project

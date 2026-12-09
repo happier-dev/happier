@@ -42,6 +42,10 @@ import type {
   NormalizedActionSpec,
   PreNormalizedActionSpec,
 } from './specs/definition.js';
+import {
+  MACHINE_TERMINAL_ACTION_IDS,
+  isMachineTerminalOpenOrRestartActionIdV1,
+} from './specs/machineTerminalActionIdsV1.js';
 import { ACTION_VOICE_ARGS_EXAMPLES } from './specs/voiceExamples.js';
 import { isRuntimeActionExecutorReal } from './surfaces.js';
 
@@ -126,6 +130,20 @@ const PRESENT_USER_REQUIRED_ACTION_ID_VALUES = [
   'account.apiTokens.update',
   'account.apiTokens.revoke',
   'account.apiTokens.revokeAll',
+  'discussion.second_opinion.start',
+  'discussion.reaction.mutate',
+  'discussion.attachment.remove',
+  'discussion.create',
+  'discussion.rename',
+  'discussion.archive',
+  'discussion.restore',
+  'discussion.read_state.set',
+  'discussion.leave',
+  'discussion.owner.transfer',
+  'execution.run.permission.respond',
+  'secrets.shared.repair',
+  'secrets.shared.reveal',
+  ...MACHINE_TERMINAL_ACTION_IDS.filter(actionId => !isMachineTerminalOpenOrRestartActionIdV1(actionId)),
   'plugins.uninstall',
   'plugins.dev.submit',
   'plugins.dev.unregister',

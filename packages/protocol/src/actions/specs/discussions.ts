@@ -71,7 +71,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     id: 'discussion.second_opinion.start',
     title: 'Get a second opinion',
     description: 'Preview the quoted source and actual source access, then explicitly Ask reviewers in an anchored Discussion. Retry retains the original create, quote, question and participant identities. Multiple reviewers run the ordinary Fresh opinions Workflow with the accepted participants and source context.',
-    safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'account', requiredAuthority: 'present_user',
+    safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'account',
     safetyForInput: (input: unknown) => {
       const parsed = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.second_opinion.start'].safeParse(input);
       return parsed.success && parsed.data.intent === 'preview' ? 'safe' as const : 'danger' as const;
@@ -98,7 +98,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     id: 'discussion.reaction.mutate',
     title: 'React to a Discussion message',
     description: 'Add, remove or replace your own reaction on an exact Discussion message.',
-    safety: 'danger', sideEffectClass: 'write', executionPlacement: 'account', requiredAuthority: 'present_user',
+    safety: 'danger', sideEffectClass: 'write', executionPlacement: 'account',
     approval: { result: 'none' },
     approvalPolicy: { uiConfirmation: 'direct' },
     placements: [],
@@ -212,7 +212,6 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.attachment.remove', executionPlacement: 'account', approval: { result: 'optional', flow: 'deferred' },
-    requiredAuthority: 'present_user',
     title: 'Remove a Discussion attachment',
     description: 'Remove the file from storage and keep the message. The message author or Discussion owner can remove the file.',
     safety: 'danger',
@@ -230,7 +229,6 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
   {
     id: 'discussion.create', executionPlacement: 'account', approvalPolicy: { uiConfirmation: 'direct' }, approval: {result: 'optional',flow: 'deferred'},
     sessionTarget: { field: 'participants.*.sessionId', cardinality: 'one' },
-    requiredAuthority: 'present_user',
     title: 'Start a Discussion',
     description: 'Start one human discussion with its title and first message in a single atomic write. Agent and MCP callers request present-user approval. To upload attachment leaves in firstMessage.content, supply attachmentSources as [{blobId,path}] with absolute file paths on the invoking Machine; the CLI host verifies the declared size and SHA-256 before upload.',
     safety: 'danger',
@@ -292,7 +290,6 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.rename', executionPlacement: 'account', approval: {result: 'optional',flow: 'deferred'},
-    requiredAuthority: 'present_user',
     title: 'Rename a discussion',
     description: 'Change one human discussion’s title. It does not reorder the discussion or touch its messages.',
     safety: 'safe',
@@ -315,7 +312,6 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
   {
     id: 'discussion.archive', executionPlacement: 'account', approval: {result: 'optional',flow: 'deferred'},
     contextualDefaults: { discussionId: 'current_discussion' },
-    requiredAuthority: 'present_user',
     title: 'Archive a discussion',
     description: 'Archive one human discussion. It stays readable and restorable; new posts and title changes stop.',
     safety: 'safe',
@@ -337,7 +333,6 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
   {
     id: 'discussion.restore', executionPlacement: 'account', approval: {result: 'optional',flow: 'deferred'},
     contextualDefaults: { discussionId: 'current_discussion' },
-    requiredAuthority: 'present_user',
     title: 'Restore a discussion',
     description: 'Restore one archived human discussion so it accepts posts again.',
     safety: 'safe',
@@ -358,7 +353,6 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.read_state.set', executionPlacement: 'account', approval: {result: 'optional',flow: 'deferred'},
-    requiredAuthority: 'present_user',
     title: 'Mark a discussion read',
     description: 'Advance the executing Account’s own private read position in a discussion. Agent and MCP callers request present-user approval.',
     safety: 'safe',
@@ -527,7 +521,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     cli: { acceptsServerId: true, commands: [{ path: ['discussions', 'participants', 'remove'], positionals: ['discussionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'discussion.leave', executionPlacement: 'account', approval: { result: 'optional', flow: 'deferred' }, requiredAuthority: 'present_user',
+    id: 'discussion.leave', executionPlacement: 'account', approval: { result: 'optional', flow: 'deferred' },
     title: 'Leave a discussion',
     description: 'Remove only the present person’s direct invitation. An owner must transfer ownership or choose the existing archive operation; inherited access is not removed.',
     safety: 'safe', sideEffectClass: 'write', placements: [],
@@ -540,7 +534,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     cli: { acceptsServerId: true, commands: [{ path: ['discussions', 'leave'], positionals: ['discussionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'discussion.owner.transfer', executionPlacement: 'account', approval: { result: 'optional', flow: 'deferred' }, requiredAuthority: 'present_user',
+    id: 'discussion.owner.transfer', executionPlacement: 'account', approval: { result: 'optional', flow: 'deferred' },
     irreversible: true,
     title: 'Transfer discussion ownership',
     description: 'The current owner transfers ownership to an eligible person in the same grant transaction. Cancelling approval preserves ownership.',

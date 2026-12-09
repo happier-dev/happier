@@ -1,8 +1,9 @@
-import { ACTION_ID_FAMILIES_V1, type RuntimeActionIdV1 } from './actionIds.js';
+import { ACTION_ID_FAMILIES_V1, SIMULATOR_STATICALLY_UNBACKED_ACTION_IDS_V1, type RuntimeActionIdV1 } from './actionIds.js';
 import type { PreNormalizedActionSurfaces } from './actionSpecs.js';
 import {
   classifySimulatorRuntimeActionBackingV1,
   isSimulatorRuntimeActionIdV1,
+  type SimulatorRuntimeActionIdV1,
 } from '../devices/simulator/runtimeActionBacking.js';
 
 const RUNTIME_ACTION_DISABLED_SURFACES = Object.freeze({
@@ -24,7 +25,7 @@ const RUNTIME_ACTION_ENABLED_SURFACES = Object.freeze({
 // Per-family/per-action runtime-action surface enablement. Runtime specs are otherwise fail-closed
 // projection contracts; a runtime action is surfaced only where a real executor routes through the
 // ActionExecutor front door.
-export const RUNTIME_ACTION_REAL_EXECUTOR_SET: ReadonlySet<RuntimeActionIdV1> = new Set<RuntimeActionIdV1>([
+const RUNTIME_ACTION_REAL_EXECUTOR_IDS = [
   // Native confidential fill is deferred beyond 0.3. Keep its Protocol shape
   // readable without advertising or routing an executable implementation.
   ...ACTION_ID_FAMILIES_V1.computer.filter(actionId => actionId !== 'computer.secret.fill'),
@@ -40,7 +41,13 @@ export const RUNTIME_ACTION_REAL_EXECUTOR_SET: ReadonlySet<RuntimeActionIdV1> = 
   ...ACTION_ID_FAMILIES_V1.browser_recording,
   ...ACTION_ID_FAMILIES_V1.browser_diagnostics,
   ...ACTION_ID_FAMILIES_V1.local_services_preview,
-]);
+] as const satisfies readonly RuntimeActionIdV1[];
+
+export type UnbackedRuntimeActionId = Exclude<RuntimeActionIdV1,
+  typeof RUNTIME_ACTION_REAL_EXECUTOR_IDS[number]
+  | Exclude<SimulatorRuntimeActionIdV1, typeof SIMULATOR_STATICALLY_UNBACKED_ACTION_IDS_V1[number]>>;
+
+export const RUNTIME_ACTION_REAL_EXECUTOR_SET: ReadonlySet<RuntimeActionIdV1> = new Set(RUNTIME_ACTION_REAL_EXECUTOR_IDS);
 
 export function isRuntimeActionExecutorReal(actionId: RuntimeActionIdV1): boolean {
   if (RUNTIME_ACTION_REAL_EXECUTOR_SET.has(actionId)) return true;

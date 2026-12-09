@@ -852,7 +852,6 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     title: 'Answer detached run request',
     description: 'Approve or deny a permission request, or answer a structured question, on an exact detached execution run. Agent and MCP requests follow the user’s Action approval policy. The Run must belong to the requester’s Account.',
     safety: 'safe',
-    requiredAuthority: 'present_user',
     placements: [],
     bindings: { rpcMethod: RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND },
     sideEffectClass: 'write',
