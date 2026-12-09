@@ -100,6 +100,7 @@ import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { useDeploymentEnvironmentPluginPages } from './DeploymentEnvironmentPluginPages';
+import { isBundledEnvironmentDatabasePlacement } from '@/components/plugins/surfaces/pluginSurfaceExecutionOrigin';
 
 type Detail = DeploymentEnvironmentReadDetailV1;
 type TemplateData = NonNullable<
@@ -216,9 +217,10 @@ export function DeploymentDatabasePage(
     kind: 'deploymentEnvironment' as const, serverId: environment.serverId, projectSourceId: environment.projectSourceId,
     environmentId: environment.id, controllerMachineId: environment.controllerMachineId,
   } : null, [environment?.serverId, environment?.projectSourceId, environment?.id, environment?.controllerMachineId, environment?.deletedAtMs]);
-  const { binding: workbenchNavigation } = useDeploymentEnvironmentPluginPages({
+  const { pages: environmentPages, binding: workbenchNavigation } = useDeploymentEnvironmentPluginPages({
     target: workbenchTargetScope, lifetime, targetPluginIdsKey: '',
   });
+  const hasWorkbenchPage = environmentPages.some(page => isBundledEnvironmentDatabasePlacement(page.pluginId, page.placement));
   const id = 'project-deployments.database';
   const { theme } = useUnistyles();
 
@@ -641,23 +643,12 @@ export function DeploymentDatabasePage(
             />
           ) : null}
 
-          {database.kind === 'selfHosted' || (actions && workbenchNavigation) ? (
-            // One console row: it opens where this Home can open one, and otherwise says why it can't (a console
-            // opens only over a private route, never publicly; no private Domain provider serves one yet).
+          {actions && hasWorkbenchPage ? (
             <ItemGroup testID={`${id}.console`} title={t('projects.deployments.overviewStatus.consoleTitle')}>
-              {actions && workbenchNavigation ? (
-                <Item testID={`${id}.query`} title={t('common.open')}
-                  icon={<Icon name="terminal" size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
-                  loading={consoleOpen.running || workbenchTargetPending}
-                  onPress={() => { void openWorkbench(); }} />
-              ) : (
-                <Item
-                  testID={`${id}.console.access`}
-                  title={t('projects.deployments.overviewStatus.consolePrivateAccess')}
-                  mode="info"
-                  detail={t('projects.deployments.overviewStatus.consolePrivateUnavailable')}
-                />
-              )}
+              <Item testID={`${id}.query`} title={t('common.open')}
+                icon={<Icon name="terminal" size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
+                loading={consoleOpen.running || workbenchTargetPending}
+                onPress={() => { void openWorkbench(); }} />
               {consoleOpen.outcome ? <DeployOutcomeBanner controller={consoleOpen.banner}
                 machine={target ? machineName(target.machineId) : null} copy="setting" /> : null}
             </ItemGroup>

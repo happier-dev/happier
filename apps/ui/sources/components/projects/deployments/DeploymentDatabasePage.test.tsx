@@ -153,6 +153,7 @@ async function renderDatabase(
   input: Readonly<{
     answers?: Answers;
     workbenchDiscoveryRefused?: boolean | (() => boolean);
+    workbenchUnavailable?: boolean;
     /** Read the Database subject and Workbench target through the real selected-Environment transport. */
     readDatabaseAutomations?: boolean;
     /** Pre-warm the controller's environment entry and hold deployments.data.size on a deferred promise. */
@@ -585,7 +586,7 @@ async function renderDatabase(
     hostAccountOrigin: { ...account.accountLifetime.scope, custodyId: 'database-bundled',
       sourceCustody: { kind: 'bundled_first_party' as const,
         packagedRuntime: { kind: 'source_declaration' as const, packageName: '@happier-dev/plugins-database-workbench' } } } };
-  const projection = { ...EMPTY_PLUGIN_UI_PROJECTION,
+  const projection = input.workbenchUnavailable ? EMPTY_PLUGIN_UI_PROJECTION : { ...EMPTY_PLUGIN_UI_PROJECTION,
     actionsById: { [`${DATABASE_PLUGIN_ID_V1}/${localId}`]: projectedAction },
     surfacePlacementsById: { [placement.id]: placement } };
   const withdrawProjection = publishCommittedAppShellPluginUiProjection(() => projection);
@@ -921,6 +922,14 @@ describe('Environment → Database → Private console', () => {
         expect(view.screen.findByTestId(`${page}.console.${control}`)).toBeNull();
       }
       expect(view.effects.some(effect => effect.actionId === 'deployments.templates.instantiate')).toBe(false);
+    } finally { await view.dispose(); }
+  });
+
+  it('keeps database management available when there is no Workbench launcher', async () => {
+    const view = await renderDatabase({ storedDefinition: true, workbenchUnavailable: true });
+    try {
+      expect(await view.settle(`${page}.connection`)).not.toBeNull();
+      expect(view.screen.findByTestId(`${page}.console`)).toBeNull();
     } finally { await view.dispose(); }
   });
 });
