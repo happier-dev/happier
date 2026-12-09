@@ -669,7 +669,7 @@ function runExpoOtaUpdate({ repoRoot, env, args, dryRun }) {
  * @param {{ repoRoot: string; env: Record<string, string>; args: string[]; dryRun: boolean }} opts
  */
 function runExpoNativeBuild({ repoRoot, env, args, dryRun }) {
-  const scriptPath = path.join(repoRoot, 'scripts', 'pipeline', 'expo', 'native-build.mjs');
+  const scriptPath = fileURLToPath(new URL('./expo/native-build.mjs', import.meta.url));
   const fullArgs = [scriptPath, ...args];
   if (dryRun) {
     console.log(`[pipeline] exec: node ${fullArgs.map((a) => JSON.stringify(a)).join(' ')}`);
@@ -4700,7 +4700,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
 
           if (!dryRun) {
             if (deployEnvironment === 'dev') {
-              fail('Privileged dev publication is hosted by nightly-dev.yml; the local release command does not publish dev directly.');
+              fail('Privileged dev publication is hosted by release.yml; the local release command does not publish dev directly.');
             }
             if (!authorizedPromotionSourceSha) {
               fail('--source-sha is required for a hosted release dispatch.');
@@ -4917,7 +4917,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
               console.log(`- ${component.replace(/^deploy_/, '')}: needed=${String(plan?.needed === true)}`);
             }
             if (deployEnvironment === 'dev') {
-              console.log('[pipeline] dry-run: hosted dispatch is owned by nightly-dev.yml');
+              console.log('[pipeline] dry-run: hosted dispatch is owned by release.yml');
             } else {
               console.log('[pipeline] dry-run: hosted dispatch inputs');
               console.log('- workflow: release.yml');

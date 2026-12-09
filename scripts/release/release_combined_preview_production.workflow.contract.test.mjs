@@ -19,22 +19,24 @@ async function workflow(name) {
 test('all release selections share one static channel tree and one source-risk union', async () => {
   const [combined, release] = await Promise.all([workflow('release.yml'), workflow('release-channel.yml')]);
   await assert.rejects(readFile(join(repoRoot, '.github/workflows/release-preview-and-production.yml')), { code: 'ENOENT' });
-  assert.deepEqual(combined.on.workflow_dispatch.inputs.environment.options, ['production']);
+  // Run 2 leaves standard intent empty for dev; production remains the only non-empty standard choice.
+  assert.deepEqual(combined.on.workflow_dispatch.inputs.environment.options.filter(Boolean), ['production']);
   assert.equal(combined.jobs.source_validation.uses, './.github/workflows/release-source-validation.yml');
-  assert.equal(combined.jobs.source_validation.with.base_refs, "${{ inputs.validation_profile == 'hotfix' && needs.release_preflight.outputs.base_ref || inputs.environment == 'preview-and-production' && 'preview,main' || inputs.environment == 'preview' && 'preview' || 'main' }}");
+  for (const [environment, base] of [['preview', 'preview'], ['production', 'main'], ['preview-and-production', 'preview,main']]) assert.equal(evaluateCondition(combined.jobs.source_validation.with.base_refs, { environment }, { release_preflight: { outputs: {} } }, { event_name: 'workflow_dispatch' }), base);
+  assert.equal(evaluateCondition(combined.jobs.source_validation.with.base_refs, { environment: 'production', validation_profile: 'hotfix' }, { release_preflight: { outputs: { base_ref: 'server-v0.2.0' } } }, { event_name: 'workflow_dispatch' }), 'server-v0.2.0');
   const calls = Object.values(combined.jobs).filter(job => job.uses === './.github/workflows/release-channel.yml');
   assert.equal(calls.length, 1, 'conditional copies expand even when they are skipped at runtime');
   const channel = combined.jobs.release_channels;
   assert.equal(channel, calls[0]);
   assert.equal(channel.name, 'Release ${{ matrix.channel }} channel');
   assert.equal(channel.strategy['fail-fast'], false, 'a failed channel must not cancel its sibling');
-  assert.equal(channel.strategy.matrix.channel, '${{ fromJSON(needs.release_preflight.outputs.channels) }}');
   const evaluate = (expression, inputs, matrix = {}) => Function('inputs', 'matrix', 'format',
     `return ${expression.slice(3, -2).trim()};`)(inputs, matrix, (pattern, value) => pattern.replace('{0}', value));
   const planned = combined.jobs.release_preflight.outputs.channels;
   for (const [environment, expected] of [['preview', ['preview']], ['production', ['production']], ['preview-and-production', ['preview', 'production']]]) {
     const inputs = { environment, confirm: environment === 'production' ? 'reset main from preview' : 'release dev to preview' };
     assert.deepEqual(JSON.parse(evaluate(planned, inputs)), expected);
+    assert.deepEqual(evaluateCondition(channel.strategy.matrix.channel, inputs, { schedule_admission: { outputs: { channels: '' } }, release_preflight: { outputs: { channels: JSON.stringify(expected) } } }), expected);
     for (const selected of expected) {
       const matrix = { channel: selected };
       assert.equal(evaluate(channel.with.environment, inputs, matrix), selected);
@@ -44,9 +46,15 @@ test('all release selections share one static channel tree and one source-risk u
   }
   assert.ok(channel.needs.includes('source_validation'));
   assert.ok(channel.needs.includes('snapshot_release_issues'));
-  assert.equal(channel.with.shared_source_validation_sha, '${{ needs.source_validation.outputs.source_sha }}');
-  assert.equal(channel.with.authorized_promotion_source_sha, '${{ needs.release_preflight.outputs.source_sha }}');
-  assert.equal(channel.with.ci_run_id, '${{ inputs.ci_run_id }}');
+  const standardSource = { source_validation: { outputs: { source_sha: 'a'.repeat(40) } }, release_preflight: { outputs: { source_sha: 'a'.repeat(40) } }, prepare_release_candidate: { outputs: {} }, verify_source_ci: { outputs: {} } };
+  assert.equal(evaluateCondition(channel.with.shared_source_validation_sha, {}, standardSource), 'a'.repeat(40));
+  assert.equal(evaluateCondition(channel.with.authorized_promotion_source_sha, {}, standardSource), 'a'.repeat(40));
+  assert.equal(evaluateCondition(channel.with.ci_run_id, { ci_run_id: '123' }, standardSource), '123');
+  const devSource = { schedule_admission: { outputs: { channels: '["dev"]' } }, release_preflight: { outputs: {} }, prepare_release_candidate: { outputs: { source_sha: 'b'.repeat(40), ci_run_id: '456' } }, source_validation: { outputs: { source_sha: 'b'.repeat(40) } } };
+  assert.deepEqual(evaluateCondition(channel.strategy.matrix.channel, {}, devSource), ['dev']);
+  assert.equal(evaluateCondition(channel.with.shared_source_validation_sha, {}, devSource), 'b'.repeat(40));
+  assert.equal(evaluateCondition(channel.with.authorized_promotion_source_sha, {}, devSource), 'b'.repeat(40));
+  assert.equal(evaluateCondition(channel.with.ci_run_id, {}, devSource), '456');
   assert.equal(channel.with.resume_run_id, '${{ inputs.resume_run_id }}');
   for (const name of ['ci', 'mysql_db_contract', 'platform_service_validation', 'trust_root_validation']) assert.equal(release.jobs[name], undefined);
   assert.equal(release.on.workflow_call.inputs.combined_preview_production.default, false);

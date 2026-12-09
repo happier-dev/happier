@@ -7,6 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
@@ -70,7 +71,7 @@ test('release workflow resolves the public profile internally before CI and plan
   assert.doesNotMatch(resolverStep?.run ?? '', /CHECKS_PROFILE/);
 
   assert.equal(parsed.jobs.source_validation.uses, './.github/workflows/release-source-validation.yml');
-  assert.equal(parsed.jobs.source_validation.with.ci_run_id, '${{ inputs.ci_run_id }}');
+  assert.equal(evaluate(parsed.jobs.source_validation.with.ci_run_id, { ci_run_id: '123' }, { prepare_release_candidate: { outputs: {} } }), '123');
   const sourceValidation = parse(await readFile(join(repoRoot, '.github/workflows/release-source-validation.yml'), 'utf8'));
   const ci = sourceValidation.jobs.ci;
   assert.equal(ci.permissions.actions, 'read');
@@ -78,8 +79,9 @@ test('release workflow resolves the public profile internally before CI and plan
   const channel = parse(await readFile(join(repoRoot, '.github/workflows/release-channel.yml'), 'utf8'));
   assert.equal(parsed.jobs.supported_old_relay_compatibility, undefined);
   assert.equal(channel.jobs.release_preflight, undefined);
-  assert.equal(channelPlan.outputs.validation_profile, '${{ steps.profile.outputs.profile }}');
-  assert.equal(channelPlan.outputs.checks_profile, '${{ steps.profile.outputs.checks_profile }}');
+  assert.equal(channelPlan.outputs.validation_profile, '${{ fromJSON(steps.request.outputs.request_json).validation_profile }}');
+  assert.equal(channelPlan.outputs.checks_profile, '${{ fromJSON(steps.request.outputs.request_json).checks_profile }}');
+  assert.equal(channelPlan.steps.find(step => step.id === 'profile'), undefined, 'standard planning consumes the root admitted profile');
   assert.doesNotMatch(raw, /inputs\.checks_profile/, 'no workflow path may retain a caller-selected checks profile');
 });
 
@@ -87,7 +89,9 @@ test('release workflow derives promote mode from confirm and uses compact defaul
   const raw = await readFile(join(repoRoot, '.github/workflows/release-channel-plan.yml'), 'utf8');
 
   assert.match(raw, /CONFIRM:\s*\$\{\{ fromJSON\(steps\.request\.outputs\.request_json\)\.confirm \}\}/, 'confirm should cross the workflow boundary as environment data');
-  assert.match(raw, /node scripts\/pipeline\/release\/validate-release-dispatch\.mjs/, 'the canonical dispatch validator should own promotion selection');
+  const root = (await loadWorkflow()).parsed;
+  assert.match(root.jobs.release_preflight.steps.find(step => step.id === 'dispatch').run, /node scripts\/pipeline\/release\/validate-release-dispatch\.mjs/, 'root admission owns promotion selection');
+  assert.doesNotMatch(raw, /node scripts\/pipeline\/release\/validate-release-dispatch\.mjs/, 'the planner consumes the admitted promotion selection');
   assert.doesNotMatch(raw, /confirm="\$\{\{ fromJSON\(steps\.request\.outputs\.request_json\)\.confirm \}\}"/, 'workflow input must not be interpolated into shell source');
   assert.doesNotMatch(raw, /fromJSON\(steps\.request\.outputs\.request_json\)\.promote_mode/, 'workflow should not read promote_mode input anymore');
 

@@ -13,20 +13,20 @@ assert.ok(job.steps.some(s=>s.uses?.startsWith('actions/upload-artifact@')&&s.wi
 }
 assert.doesNotMatch(JSON.stringify(job),/install-yarn-dependencies|install-pnpm-dependencies/);
 });
-test('nightly admission yields to a running release before candidate work',()=>{
-const job=YAML.parse(readFileSync(`${root}/.github/workflows/nightly-dev.yml`,'utf8')).jobs.resolve_resume;
+test('scheduled admission yields to a running standard release before candidate work',()=>{
+const job=YAML.parse(readFileSync(`${root}/.github/workflows/release.yml`,'utf8')).jobs.schedule_admission;
 assert.ok(job.needs.includes('release_priority'));assert.match(job.if,/admitted/);
 });
 
-test('nightly admission consumes the release API result and propagates transport failure', async () => {
-  const job=YAML.parse(readFileSync(`${root}/.github/workflows/nightly-dev.yml`,'utf8')).jobs.release_priority;
+test('scheduled admission ignores itself, yields to standard dispatch, and propagates API failure', async () => {
+  const job=YAML.parse(readFileSync(`${root}/.github/workflows/release.yml`,'utf8')).jobs.release_priority;
   const step=job.steps.find(s=>s.id==='release');
   const execute=new (Object.getPrototypeOf(async function(){}).constructor)('github','context','core',step.with.script);
   for(const count of [0,1]) {
     const outputs={};
     await execute({rest:{actions:{listWorkflowRuns:async request=>{
-      assert.equal(request.workflow_id,'release.yml');assert.equal(request.status,'in_progress');
-      return {data:{total_count:count}};
+      assert.equal(request.workflow_id,'release.yml');assert.equal(request.status,'in_progress');assert.equal(request.event,'workflow_dispatch');
+      return {data:{total_count:count, workflow_runs:count ? [{id:987,event:'workflow_dispatch'}] : []}};
     }}}},{repo:{owner:'owner',repo:'repo'}},{setOutput:(key,value)=>outputs[key]=value,notice:()=>{}});
     assert.equal(outputs.admitted,String(count===0));
   }

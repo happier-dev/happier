@@ -3,6 +3,25 @@ import assert from 'node:assert/strict';
 
 import { projectReleaseStatus } from './project-release-status.mjs';
 
+test('shared dev status preserves independent mobile and desktop outcomes beside a failed binary sibling', () => {
+  const status = projectReleaseStatus('standard', {
+    RELEASE_RUN: '42', RELEASE_RUN_URL: 'https://github.com/happier-dev/happier/actions/runs/42',
+    RELEASE_RUN_NAME: 'RELEASE', RELEASE_CHANNEL: 'dev', SOURCE_SHA: 'a'.repeat(40),
+    CANDIDATE_RESULT: 'success', IMMUTABLE_VERIFICATION_RESULT: 'failure',
+    REQUEST_CLI: 'true', CLI_CANDIDATE_RESULT: 'success', CLI_VERSION: '1.2.3-dev.4', CLI_RESUME_VERIFIED: 'true',
+    REQUEST_SERVER: 'true', SERVER_CANDIDATE_RESULT: 'failure',
+    REQUEST_UI_MOBILE: 'true', MOBILE_RESULT: 'skipped', UI_MOBILE_RESUME_COMPLETE: 'true',
+    REQUEST_UI_DESKTOP: 'true', DESKTOP_RESULT: 'failure', DESKTOP_ORIGIN_RUN_ID: '37',
+  });
+  assert.equal(status.channel, 'dev');
+  assert.equal(status.surfaces.find(surface => surface.id === 'cli-immutable-candidate').state, 'complete');
+  assert.equal(status.surfaces.find(surface => surface.id === 'ui_mobile').state, 'published');
+  assert.equal(status.surfaces.find(surface => surface.id === 'ui_desktop').state, 'failed');
+  assert.equal(status.surfaces.find(surface => surface.id === 'ui_desktop').identity.candidateOriginRunId, 37);
+  assert.equal(status.surfaces.find(surface => surface.id === 'deploy_ui').requested, false);
+  assert.equal(status.terminal, 'failed');
+});
+
 test('a published web product remains complete beside a failed CLI and pending deployment', () => {
   const status = projectReleaseStatus('standard', {
     RELEASE_RUN: '42', RELEASE_RUN_URL: 'https://github.com/happier-dev/happier/actions/runs/42',
