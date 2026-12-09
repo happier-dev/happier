@@ -24,6 +24,7 @@ const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_deepseek',
   role: 'named', displayName: 'Work', displayNameMode: 'custom', revision: 3, createdAt: 1, updatedAt: 2 });
 const definitions = [{ contributionKey: 'happier.provider.deepseek/deepseek',
   definition: ProviderContributionV1Schema.parse(DEEPSEEK_PROVIDER_CONTRIBUTION), provenance: 'first_party' as const }];
+const staticDeepSeekModelIds = DEEPSEEK_PROVIDER_CONTRIBUTION.catalog.staticModels.map(model => model.id);
 const catalog = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection],
   manualModelsByConnectionId: { pc_deepseek: [{ id: 'private-model', name: 'Private', addedAt: 2 }] } };
 const request = { agentTargetKey, mode: 'management' as const };
@@ -110,7 +111,7 @@ describe('Account Provider model projection', () => {
     expect(result.status).toBe('success');
     if (result.status !== 'success') return;
     expect(DaemonProviderModelProjectionResponseV1Schema.safeParse(result).success).toBe(true);
-    expect(result.groups[0]?.rows.map(row => row.ref.modelId)).toEqual(['deepseek-v4-flash', 'deepseek-v4-pro', 'private-model']);
+    expect(result.groups[0]?.rows.map(row => row.ref.modelId)).toEqual([...staticDeepSeekModelIds, 'private-model']);
     expect(result.groups[0]?.authorization.authorized).toBe(false);
     for (const row of result.groups[0]!.rows) {
       expect(row.compatibility.result.status).toBe('experimental');
@@ -161,7 +162,7 @@ describe('Account Provider model projection', () => {
         error: { code: 'provider_model_not_found', connectionId: connection.id } } });
   });
   it('preserves source-off when every model is retained as a favorite, default or current selection', () => {
-    const refs = ['deepseek-v4-flash', 'deepseek-v4-pro', 'private-model'].map(modelId => ({
+    const refs = [...staticDeepSeekModelIds, 'private-model'].map(modelId => ({
       agentTargetKey, providerConnectionId: connection.id, modelId,
     }));
     const input = { catalog: { ...catalog, modelPickerVisibilityByConnectionId: { pc_deepseek: false } },
