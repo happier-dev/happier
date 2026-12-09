@@ -1,6 +1,6 @@
 # The 1.1.0 crates are published before an upstream 1.1.0 container image.
 # Build the published relay source against its lock with the rustls security update.
-FROM rust:1.94.0-bookworm@sha256:365468470075493dc4583f47387001854321c5a8583ea9604b297e67f01c5a4f AS builder
+FROM rust:1.100.1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS builder
 ARG IROH_RELAY_VERSION=1.1.0
 RUN cargo info "iroh-relay@${IROH_RELAY_VERSION}" --registry crates-io \
     && cp -R "${CARGO_HOME}"/registry/src/*/"iroh-relay-${IROH_RELAY_VERSION}" /tmp/iroh-relay \
@@ -11,7 +11,7 @@ RUN cargo info "iroh-relay@${IROH_RELAY_VERSION}" --registry crates-io \
     && cp LICENSE-BSD3 /licenses/THIRD-PARTY-NOTICES \
     && cp README.md /licenses/UPSTREAM-README.md
 
-FROM debian:bookworm-slim@sha256:88200866dfff7ea7f5cbcb6ec7c8a701889efe6fe859fe64d6990e4b07ea4171
+FROM debian:13.8-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
