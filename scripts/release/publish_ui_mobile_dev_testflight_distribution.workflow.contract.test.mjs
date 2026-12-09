@@ -17,11 +17,10 @@ test('publish-ui-mobile-dev defers TestFlight processing through the canonical r
   assert.match(src, /APP_STORE_CONNECT_PUBLICDEV_PROCESSING_TIMEOUT_SECONDS:\s*\$\{\{\s*vars\.APP_STORE_CONNECT_PUBLICDEV_PROCESSING_TIMEOUT_SECONDS\s*\}\}/);
   assert.doesNotMatch(src, /node scripts\/pipeline\/run\.mjs expo-testflight-distribute/);
   assert.match(src, /--build-json "\/tmp\/eas_build\.ios\.json"/);
-  assert.equal(src.match(/--preflight-only/g)?.length, 2);
+  assert.equal(src.match(/--preflight-only/g)?.length, 1);
 
   const iosCloud = src.slice(src.indexOf('  ios_cloud:'), src.indexOf('  ios_local:'));
-  const iosLocal = src.slice(src.indexOf('  ios_local:'));
-  for (const job of [iosCloud, iosLocal]) {
+  for (const job of [iosCloud]) {
     assert.match(job, /name: Checkout trusted TestFlight preflight control bytes/);
     assert.match(job, /repository: \$\{\{ job\.workflow_repository \}\}/);
     assert.match(job, /ref: \$\{\{ job\.workflow_sha \}\}/);
@@ -35,11 +34,24 @@ test('publish-ui-mobile-dev defers TestFlight processing through the canonical r
   const workflow = YAML.parse(src);
   assert.ok(workflow.on.workflow_dispatch.inputs.environment.options.includes('alpha'));
   assert.equal(workflow.on.workflow_call.inputs.environment.default, 'dev');
-  for (const job of [workflow.jobs.ios_cloud, workflow.jobs.ios_local]) {
+  for (const job of [workflow.jobs.ios_cloud]) {
     const submit = job.steps.find((step) => step.run?.includes('--testflight-distribution-mode deferred'));
     const dispatch = job.steps.find((step) => step.run?.includes('dispatch-testflight-reconciliation.mjs'));
     assert.notEqual(submit['continue-on-error'], true);
     assert.equal(dispatch.if, "inputs.environment == 'dev' && success()", 'external groups are configured for dev submissions');
     assert.ok(job.steps.indexOf(dispatch) > job.steps.indexOf(submit));
   }
+});
+
+test('dev local TestFlight consumes the canonical deferred recovery owner', () => {
+  const workflow = YAML.parse(fs.readFileSync(path.join(repoRoot, '.github/workflows/publish-ui-mobile-dev.yml'), 'utf8'));
+  assert.equal(workflow.jobs.ios_local.uses, './.github/workflows/build-ui-mobile-local.yml');
+  const owner = YAML.parse(fs.readFileSync(path.join(repoRoot, '.github/workflows/build-ui-mobile-local.yml'), 'utf8'));
+  const job = owner.jobs.build_ios;
+  const submit = job.steps.find(step => step.run?.includes('--testflight-distribution-mode deferred'));
+  const dispatch = job.steps.find(step => step.run?.includes('dispatch-testflight-reconciliation.mjs'));
+  assert.ok(submit);
+  assert.ok(job.steps.indexOf(dispatch) > job.steps.indexOf(submit));
+  assert.match(dispatch.if, /inputs.action == 'build_and_submit'/);
+  assert.equal(job.permissions.actions, 'write');
 });
