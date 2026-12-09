@@ -17,7 +17,7 @@ import type {
   AgentSessionRuntimeContext,
   AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { createExecutionRunHostBackendFromConversationRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import { compareVersions, createExecutionRunHostBackendFromConversationRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { claudeHandoffSurface } from '../surfaces/sessions/handoff/providerOps.js';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
@@ -144,6 +144,7 @@ type ClaudeNativePromptCustodyOperations =
 
 export type ClaudeNativeSessionOperations = ClaudeRuntimeTurnOperations & Readonly<{
   codeModeActive?: boolean;
+  conversationRollback?: AgentSessionRuntime['conversationRollback'];
   compact?: AgentSessionRuntime['compact'];
   refreshSkills?: AgentSessionRuntime['refreshSkills'];
   prepareTerminalPresentation?: AgentSessionRuntime['prepareTerminalPresentation'];
@@ -323,6 +324,9 @@ function mapEvent(event: ClaudeProviderEvent, runtimeAuthServiceId: string | nul
         ...(event.retry ? { retry: event.retry } : {}) };
     case 'turn-agent-id-observed':
       return { kind: event.kind, turnId: event.turnId, agentTurnId: event.agentTurnId };
+    case 'sdk-file-checkpoint':
+      return { kind: 'turn-rollback-boundary', turnId: event.turnId,
+        providerCheckpoint: { kind: 'claude_sdk_user_message_id', userMessageId: event.userMessageId } };
     case 'turn-complete':
       return { kind: event.kind, turnId: event.turnId, ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}) };
     case 'turn-failed': {
@@ -633,6 +637,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
   };
   const runtimeAuthServiceId = readClaudeConnectedServiceRuntimeServiceFromEnv(request.launchEnvironment?.values);
   const unsubscribeEvents = operations.subscribeProviderEvents((event) => {
+    if (event.kind === 'sdk-file-checkpoint' && bufferedEvents?.delivery.kind === 'followUp') return;
     const mapped = mapEvent(event, runtimeAuthServiceId, event.kind === 'turn-failed' ? operations.runtimeAuthIdentity?.readFailure(event.issue.occurredAt, operations.readProviderIdentity().sessionId) : undefined);
     if (mapped) enqueueOrEmit(mapped, event.emittedAtMs);
   });
@@ -791,6 +796,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
 
   return {
     nativeGoalControlsSupported: typeof operations.setGoal === 'function' && typeof operations.clearGoal === 'function',
+    ...(operations.conversationRollback ? { conversationRollback: operations.conversationRollback } : {}),
     ...(operations.compact ? { compact: operations.compact } : {}),
     ...(request.skills ? { skillsDelivered: true } : {}),
     ...(operations.refreshSkills ? {
@@ -1427,15 +1433,24 @@ async function openClaudeNativeAgentSdkSession(input: Readonly<{
       message: 'Claude Agent SDK supports conversation forks only.' });
   }
   const sdkContext = createClaudeNativeAgentSdkContext(input.context);
-  const launchSettings = await resolveClaudeNativeLaunchSettings({
-    settings: input.context.services.settings.forScope({ kind: 'account' }),
-    launchEnv: resolveClaudeNativeBaseLaunchEnvironment({
-      launchEnvironment: input.request.launchEnvironment,
-      exec: input.context.services.exec,
+  const [launchSettings, readiness] = await Promise.all([
+    resolveClaudeNativeLaunchSettings({
+      settings: input.context.services.settings.forScope({ kind: 'account' }),
+      launchEnv: resolveClaudeNativeBaseLaunchEnvironment({
+        launchEnvironment: input.request.launchEnvironment,
+        exec: input.context.services.exec,
+      }),
+      includeAdvancedOptions: true,
+      providerBinding: input.request.providerBinding,
     }),
-    includeAdvancedOptions: true,
-    providerBinding: input.request.providerBinding,
-  });
+    input.context.services.exec.agentCli.checkReadiness({
+      candidates: [AGENT_DEFINITION.id], requirement: 'all', includeVersion: true,
+      cwd: input.request.cwd, signal: input.context.signal,
+    }).catch(() => undefined),
+  ]);
+  const installedVersion = readiness?.launchable[0]?.version;
+  // Claude 2.1.216 introduced defenses against rewinding through links and replaced parents.
+  const supportsFileCheckpointing = installedVersion !== undefined && compareVersions(installedVersion, '2.1.216') >= 0;
   const initialModelId = input.request.providerBinding?.model.id
     ?? input.request.configuration?.model.value
     ?? null;
@@ -1484,6 +1499,7 @@ async function openClaudeNativeAgentSdkSession(input: Readonly<{
     publishTranscriptMessages: true,
     enableSessionWorkState: true,
     enableSessionResumability: true,
+    enableFileCheckpointing: supportsFileCheckpointing,
     publishGoalWorkState: createClaudeNativeGoalWorkStatePublisher(input.context),
     observeTodoWrite: createClaudeTodoWriteObserver(input.context),
   });

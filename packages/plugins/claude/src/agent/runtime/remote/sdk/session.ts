@@ -6,6 +6,8 @@ import {
     type AgentSessionHostServices,
     type AgentExecutionRunHooksServiceV1,
     type AgentSessionHookServerStartRequest,
+    type AgentSessionConversationRollbackControl,
+    projectAgentSessionRollbackReceipt,
     type AgentSessionProviderBinding,
     type AgentSessionRuntime,
     type AgentSessionRuntimeEvent,
@@ -809,6 +811,7 @@ export type ClaudeAgentSdkTurnOperationsParams = Readonly<{
      * Execution runtimes intentionally leave this off because they do not own resumable sessions.
      */
     enableSessionResumability?: boolean;
+    enableFileCheckpointing?: boolean;
     /** Native AgentRuntime work-state projection; omitting it preserves the legacy metadata owner. */
     publishGoalWorkState?: (snapshot: SessionWorkStateV1) => void | Promise<void>;
 }>;
@@ -817,6 +820,7 @@ export type ClaudeAgentSdkNativeOperations = ClaudeRuntimeTurnOperations & Reado
     setGoal?: ReturnType<typeof createClaudeUnifiedGoalRuntime>['setGoal'];
     clearGoal?: ReturnType<typeof createClaudeUnifiedGoalRuntime>['clearGoal'];
     compact: NonNullable<AgentSessionRuntime['compact']>;
+    conversationRollback?: AgentSessionConversationRollbackControl;
     isTurnInFlight(): boolean;
     refreshSkills: NonNullable<AgentSessionRuntime['refreshSkills']>;
     observeSourceTranscript: NonNullable<AgentSessionRuntime['observeSourceTranscript']>;
@@ -1498,6 +1502,44 @@ export function createClaudeAgentSdkTurnOperations(
     async function requestContextUsageOnDemand(): Promise<boolean> {
         return await withControlQuery(requestAndPublishContextUsage) ?? false;
     }
+
+    const conversationRollback: AgentSessionConversationRollbackControl = {
+        supportedModes: ['workspace_only'],
+        async rollback(request, options) {
+            const checkpoint = request.affectedTurns[0].providerCheckpoint;
+            if (!isRecord(checkpoint) || checkpoint.kind !== 'claude_sdk_user_message_id'
+                || typeof checkpoint.userMessageId !== 'string' || !checkpoint.userMessageId) {
+                return { status: 'unavailable', retryable: false,
+                    diagnostic: { code: 'claude_sdk_file_checkpoint_unavailable', severity: 'error' } };
+            }
+            const { userMessageId } = checkpoint;
+            try {
+                const result = await withControlQuery(query => query.rewindFiles(userMessageId, options?.signal));
+                if (!result?.canRewind) {
+                    return { status: 'unavailable', retryable: false,
+                        diagnostic: { code: 'claude_sdk_file_checkpoint_unavailable', severity: 'error' } };
+                }
+                return projectAgentSessionRollbackReceipt('workspace_only', result.skippedLinks
+                    ? {
+                        code: 'claude_sdk_file_rewind_skipped_paths', severity: 'error',
+                        message: 'Claude skipped some paths. Other files may have been restored.',
+                    }
+                    : true);
+            } catch (error) {
+                if (error instanceof Error && error.message === 'No file checkpoint found for this message.') {
+                    return { status: 'unavailable', retryable: false,
+                        diagnostic: { code: 'claude_sdk_file_checkpoint_unavailable', severity: 'error' } };
+                }
+                return { status: 'outcomeUnknown',
+                    diagnostic: { code: 'claude_sdk_file_rewind_outcome_unknown', severity: 'error' } };
+            }
+        },
+        async reconcile() {
+            // Claude does not expose a history of applied rewind_files requests.
+            return { status: 'unavailable', retryable: false,
+                diagnostic: { code: 'claude_sdk_file_rewind_outcome_unknown', severity: 'error' } };
+        },
+    };
 
     const sdkRequestClocks = new WeakMap<SDKMessage, number>();
     function createOwnedQuery(config: Parameters<typeof queryWithContext>[1], readTurnId?: () => string | null): ClaudeSdkQuery {
@@ -2700,6 +2742,7 @@ export function createClaudeAgentSdkTurnOperations(
             params.observeTodoWrite?.(input.row);
         },
         compact: compactionControl.compact,
+        ...(params.enableFileCheckpointing ? { conversationRollback } : {}),
         isTurnInFlight: () => turnInFlight,
         subscribeCanonicalAgentSessionEvents(listener) {
             compactionListeners.add(listener);
@@ -2789,7 +2832,12 @@ export function createClaudeAgentSdkTurnOperations(
                 const resumeProviderSessionId = readCurrentResumeProviderSessionId();
                 const publishTransportOutcome = (
                     outcome: ClaudeRuntimePromptSubmissionOutcome,
+                    nativeUserMessageId: string,
                 ): void => {
+                    if (params.enableFileCheckpointing && submittedTurnId && outcome.kind === 'accepted') {
+                        publishRuntimeEvent({ kind: 'sdk-file-checkpoint', turnId: submittedTurnId,
+                            sessionId: readRuntimeEventSessionId(), emittedAtMs: Date.now(), userMessageId: nativeUserMessageId });
+                    }
                     const localIds = [
                         ...(readClaudePendingLocalId(meta?.localId)
                             ? [readClaudePendingLocalId(meta?.localId)!]
@@ -2874,7 +2922,7 @@ export function createClaudeAgentSdkTurnOperations(
                     const transportOutcome = await retainedQuery.sendUserMessage(promptContent, nativeUserMessageId);
                     const outcome = projectPromptTransportOutcome(transportOutcome);
                     if (outcome.kind !== 'rejected_before_effect') {
-                        publishTransportOutcome(outcome);
+                        publishTransportOutcome(outcome, nativeUserMessageId);
                         if (retainedIdleQuery === retained) retainedIdleQuery = null;
                         activeCompletion = completion;
                         activeQuery = retainedQuery;
@@ -2916,7 +2964,7 @@ export function createClaudeAgentSdkTurnOperations(
                 void consumeTurnMessages(turnQuery, completion, submittedTurnId, launchEffort);
                 const transportOutcome = await turnQuery.promptTransportOutcome;
                 const outcome = projectPromptTransportOutcome(transportOutcome);
-                publishTransportOutcome(outcome);
+                publishTransportOutcome(outcome, nativeUserMessageId);
                 return outcome;
             } catch (error) {
                 turnInFlight = false;

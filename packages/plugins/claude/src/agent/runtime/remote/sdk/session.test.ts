@@ -57,6 +57,47 @@ type SessionParamsWithCredentials =
   }>;
 
 describe('bindClaudeAgentSdkFallbackSession', () => {
+  it('rewinds workspace files to the admitted native prompt and keeps the conversation usable', async () => {
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const operations = createClaudeAgentSdkProviderOperations({ ctx, directory: '/tmp/claude-project', launchEnv: {},
+      permissionMode: 'default', initialProviderSessionId: 'native-files', happierSessionId: 'happy-files',
+      enableFileCheckpointing: true });
+    const context = { session: { services: {
+      activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+    } } } as unknown as AgentSessionRuntimeContext;
+    const runtime = createClaudeNativeSessionRuntimeFromOperations(operations,
+      { kind: 'resume', sessionId: 'happy-files', cwd: '/tmp/claude-project', providerSessionId: 'native-files' }, context);
+    const events: unknown[] = [];
+    const subscription = runtime.watch(event => events.push(event));
+    try {
+      await expect(runtime.send({ inputIds: ['files-input'], input: { text: 'Change a file' },
+        delivery: { kind: 'newTurn', turnId: 'files-turn' } })).resolves.toEqual({ status: 'admitted' });
+      const user = exec.written.find(row => typeof row === 'object' && row !== null && Reflect.get(row, 'type') === 'user');
+      expect(user).toMatchObject({ uuid: expect.any(String) });
+      const uuid = Reflect.get(user as object, 'uuid') as string;
+      const providerCheckpoint = { kind: 'claude_sdk_user_message_id', userMessageId: uuid };
+      expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-rollback-boundary', turnId: 'files-turn', providerCheckpoint }));
+      const firstProcess = exec.processes[0]!;
+      await firstProcess.emit({ type: 'result', subtype: 'success', is_error: false, session_id: 'native-files' });
+      await vi.waitFor(() => expect(operations.isTurnInFlight()).toBe(false));
+      const control = runtime.conversationRollback;
+      expect(control?.supportedModes).toEqual(['workspace_only']);
+      if (!control) throw new Error('SDK file rewind control is missing');
+      const restored = control.rollback({ operationId: 'restore-files', target: { kind: 'beforeTurn', turnId: 'files-turn' },
+        affectedTurns: [{ turnId: 'files-turn', providerCheckpoint }], providerSessionId: 'native-files',
+        runtimeIncarnationId: 'runtime-instance', mode: 'workspace_only' });
+      const readVendorRequest = () => exec.written.find(row => typeof row === 'object' && row !== null
+        && Reflect.get(row, 'type') === 'control_request' && Reflect.get(row, 'request')?.subtype === 'rewind_files');
+      await vi.waitFor(() => expect(readVendorRequest()).toMatchObject({ request: { user_message_id: uuid } }));
+      await exec.emit({ type: 'control_response', response: { subtype: 'success',
+        request_id: Reflect.get(readVendorRequest() as object, 'request_id'), response: { canRewind: true } } });
+      await expect(restored).resolves.toEqual({ status: 'applied', effects: { restoredScopes: ['workspace'] } });
+      await expect(runtime.send({ inputIds: ['files-continuation'], input: { text: 'Continue the conversation' },
+        delivery: { kind: 'newTurn', turnId: 'next-turn' } })).resolves.toEqual({ status: 'admitted' });
+    } finally { subscription.dispose(); await runtime.dispose(); }
+  });
+
   it.each([90, 180])('aligns SDK permission hooks with the admitted Session ceiling (%s seconds)', async seconds => {
     const exec = createSdkExecFixture();
     const hooks = createSessionHooksFixture();

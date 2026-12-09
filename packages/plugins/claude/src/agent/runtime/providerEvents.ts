@@ -51,6 +51,10 @@ export const ClaudeProviderEventSchema = z.discriminatedUnion('kind', [
     turnId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   }),
   z.extend(ProviderTurnEventBaseSchema, {
+    kind: z.literal('sdk-file-checkpoint'),
+    userMessageId: providerIdentity(),
+  }),
+  z.extend(ProviderTurnEventBaseSchema, {
     kind: z.literal('turn-start'),
     startedBy: z.optional(z.string()),
   }),

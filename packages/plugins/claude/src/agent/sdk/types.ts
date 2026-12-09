@@ -107,6 +107,7 @@ export interface GetOAuthTokenCallback {
 export type QueryPrompt = string | AsyncIterable<SDKMessage>;
 
 export interface QueryOptions extends ClaudeRemoteAdvancedOptions {
+    enableFileCheckpointing?: boolean;
     outputFormat?: Readonly<{ type: 'json_schema'; schema: PluginJsonSchemaV2 }>;
     allowedTools?: readonly string[];
     unlistedTools?: 'ask' | 'deny';

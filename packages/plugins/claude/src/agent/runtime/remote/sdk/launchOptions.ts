@@ -63,6 +63,7 @@ export function buildClaudeSdkQueryLaunchOptions(params: ClaudeAgentSdkTurnOpera
             ...(params.unlistedTools !== 'deny' || !state.hookPluginDir ? { canCallTool: state.resolvePermission } : {}),
             ...(state.getOAuthToken ? { getOAuthToken: state.getOAuthToken } : {}),
             ...advancedOptions,
+            ...(params.enableFileCheckpointing ? { enableFileCheckpointing: true } : {}),
             allowedTools: params.allowedTools, unlistedTools: params.unlistedTools,
             settingSources: params.unlistedTools === 'deny' && !state.hookPluginDir ? [] : params.settingSources,
             ...(params.startupInstructions ? { appendSystemPrompt: params.startupInstructions, appendSystemPromptFile: true } : {}),

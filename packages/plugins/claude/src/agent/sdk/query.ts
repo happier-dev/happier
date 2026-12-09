@@ -550,6 +550,21 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         return response as ClaudeSdkContextUsageResponse;
     }
 
+    async rewindFiles(userMessageId: string, signal?: AbortSignal): Promise<Readonly<{ canRewind: boolean; skippedLinks?: number }>> {
+        const response = await this.requestControl({
+            subtype: 'rewind_files', user_message_id: userMessageId, dry_run: false,
+        }, undefined, signal);
+        if (!isRecord(response) || typeof response.canRewind !== 'boolean'
+            || (response.skippedLinks !== undefined && (typeof response.skippedLinks !== 'number'
+                || !Number.isSafeInteger(response.skippedLinks) || response.skippedLinks < 0))) {
+            throw new Error('Claude SDK rewind_files returned an invalid response.');
+        }
+        return {
+            canRewind: response.canRewind,
+            ...(response.skippedLinks === undefined ? {} : { skippedLinks: response.skippedLinks }),
+        };
+    }
+
     async setPermissionMode(mode: NonNullable<QueryOptions['permissionMode']>): Promise<void> {
         await this.requestControl({ subtype: 'set_permission_mode', mode });
     }
@@ -604,10 +619,11 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         };
         const materializationStartedAt = performance.now();
         const options = this.config.options ?? {};
-        const env = options.getOAuthToken
+        const env = options.getOAuthToken || options.enableFileCheckpointing
             ? {
                 ...(options.env ?? {}),
-                [CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH_ENV_KEY]: '1',
+                ...(options.getOAuthToken ? { [CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH_ENV_KEY]: '1' } : {}),
+                ...(options.enableFileCheckpointing ? { CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: 'true' } : {}),
             }
             : options.env;
         const materializedMcpConfig = materializeClaudeMcpConfigArgsForSpawn(
@@ -811,24 +827,29 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         this.messages.enqueue(record);
     }
 
-    private async requestControl(request: OutboundControlRequest, startedHandle?: ClaudeSdkExecClientHandle): Promise<unknown> {
+    private async requestControl(request: OutboundControlRequest, startedHandle?: ClaudeSdkExecClientHandle, signal?: AbortSignal): Promise<unknown> {
+        signal?.throwIfAborted();
         const handle = startedHandle ?? await this.handlePromise;
         this.controlRequestSequence += 1;
         const requestId = `claude-sdk-control-${this.controlRequestSequence}`;
         const response = new Promise<unknown>((resolve, reject) => {
             this.pendingControlResponses.set(requestId, { resolve, reject });
         });
+        const abort = () => this.pendingControlResponses.get(requestId)?.reject(signal?.reason);
+        signal?.addEventListener('abort', abort, { once: true });
         try {
             await this.writeRecordOrThrow(handle.client, {
                 type: 'control_request',
                 request_id: requestId,
                 request,
-            });
-        } catch (error) {
+            }, { signal });
+            const [, result] = await Promise.all([written, response]);
+            return result;
+        } finally {
+            signal?.removeEventListener('abort', abort);
             this.pendingControlResponses.delete(requestId);
             throw error;
         }
-        return await response;
     }
 
     private rejectPendingControlResponses(error: Error): void {

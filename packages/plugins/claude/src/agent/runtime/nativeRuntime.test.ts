@@ -385,15 +385,15 @@ describe('createClaudeNativeRuntime', () => {
   });
 
   it.each([
-    { unifiedTerminalEnabled: false, requestedHost: 'herdr' as const, placement: 'runner' },
-    { unifiedTerminalEnabled: true, requestedHost: 'herdr' as const, placement: 'runner' },
+    { unifiedTerminalEnabled: false, requestedHost: 'herdr' as const, placement: 'runner', installedVersion: '2.1.216', rollbackModes: ['workspace_only'] },
+    { unifiedTerminalEnabled: true, requestedHost: 'herdr' as const, placement: 'runner', installedVersion: '2.1.216' },
     { unifiedTerminalEnabled: true, requestedHost: 'tmux' as const, placement: 'managed_terminal' },
     { unifiedTerminalEnabled: true, requestedHost: 'tmux' as const, placement: 'managed_terminal', nativeModel: 'claude-haiku-4-5' },
-    { unifiedTerminalEnabled: false, requestedHost: 'herdr' as const, placement: 'runner', nativeModel: 'claude-opus-5-5', nativeEffort: 'medium' },
+    { unifiedTerminalEnabled: false, requestedHost: 'herdr' as const, placement: 'runner', nativeModel: 'claude-opus-5-5', nativeEffort: 'medium', installedVersion: '2.1.215' },
     { unifiedTerminalEnabled: true, requestedHost: 'tmux' as const, placement: 'managed_terminal', nativeModel: 'claude-opus-5-5', nativeEffort: 'medium' },
     // A2(a): a unified Windows hidden-console Session's TUI runs in the holder-held PTY; the runner only views it.
     { unifiedTerminalEnabled: true, requestedHost: 'windows_console' as const, placement: 'managed_terminal' },
-  ])('captures selected Claude presentation before opening the same Session ($placement, unified=$unifiedTerminalEnabled, $requestedHost, $nativeModel)', async ({ unifiedTerminalEnabled, requestedHost, placement, nativeModel, nativeEffort }) => {
+  ])('captures selected Claude presentation before opening the same Session ($placement, unified=$unifiedTerminalEnabled, $requestedHost, $nativeModel)', async ({ unifiedTerminalEnabled, requestedHost, placement, nativeModel, nativeEffort, installedVersion, rollbackModes }) => {
     const terminal = createTerminalHostFixture();
     const hooks = createSessionHooksFixture();
     const settingsValues = { claudeUnifiedTerminalEnabled: unifiedTerminalEnabled };
@@ -413,7 +413,7 @@ describe('createClaudeNativeRuntime', () => {
         spawn: async () => { throw new Error('This preparation case must not submit an SDK query'); },
         connectJsonRpc: async () => { throw new Error('This preparation case must not open a protocol connection'); },
       },
-      agentCli: { checkReadiness: async () => { throw new Error('Unexpected CLI readiness query'); } },
+      agentCli: { checkReadiness: async () => ({ launchable: [{ agentId: 'claude', ...(installedVersion ? { version: installedVersion } : {}) }] }) },
     } satisfies ExecService;
     // Reuse the canonical plugin host-port fixtures; no internal Claude opener,
     // runtime policy, terminal preparation or identity owner is replaced.
@@ -495,6 +495,7 @@ describe('createClaudeNativeRuntime', () => {
       } } : {}),
     }, selectedContext);
     try {
+      expect(session.conversationRollback?.supportedModes).toEqual(rollbackModes);
       if (unifiedTerminalEnabled) {
         // Unified's native terminal is the conversation, not an optional
         // client or the SDK's exclusive local/remote switch surface.

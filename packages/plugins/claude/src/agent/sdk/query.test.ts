@@ -821,6 +821,32 @@ describe('Claude plugin SDK query', () => {
         }
     });
 
+    it('enables native file checkpointing and restores the selected prompt UUID', async () => {
+        const { ctx, spawnClient, stream } = createContextFixture();
+        const sdkQuery = query(ctx, { prompt: prompt(), options: { enableFileCheckpointing: true } });
+        const outcome = sdkQuery.rewindFiles('native-user-checkpoint');
+        try {
+            expect(spawnClient.mock.calls[0]?.[0].launch.env)
+                .toMatchObject({ CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: 'true' });
+            let request: { request_id: string } | undefined;
+            await vi.waitFor(() => {
+                request = stream.written.find((record) =>
+                    (record as { request?: { subtype?: string } }).request?.subtype === 'rewind_files') as
+                    { request_id: string } | undefined;
+                expect(request).toMatchObject({
+                    request: { subtype: 'rewind_files', user_message_id: 'native-user-checkpoint', dry_run: false },
+                });
+            });
+            await stream.emit({ type: 'control_response', response: {
+                request_id: request!.request_id, subtype: 'success',
+                response: { canRewind: true, filesChanged: ['fixture.txt'], skippedLinks: 1 },
+            } });
+            await expect(outcome).resolves.toEqual({ canRewind: true, skippedLinks: 1 });
+        } finally {
+            await sdkQuery.dispose();
+        }
+    });
+
     it('requests and resolves Claude live context usage through the SDK control channel', async () => {
         const { ctx, spawnClient, stream } = createContextFixture();
         const sdkQuery = query(ctx, { prompt: prompt() });
