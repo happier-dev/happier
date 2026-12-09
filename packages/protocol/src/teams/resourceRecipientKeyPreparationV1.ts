@@ -5,6 +5,7 @@ import { createAccountPqCurrentBindingSigningInput, type AccountPqCurrentBinding
 import type { AdmittedAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import type { EncryptedDataKeyPurpose } from '../crypto/keyDerivation.js';
+import { pqcWriterActivationEnabled } from '../crypto/pqcWriterActivation.js';
 import type { XWingDraft11Kem } from '../crypto/xWingBoxV1.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 import type { ResourceAccessRecipientCensusV1, ResourceRecipientCensusRowV1,
@@ -80,7 +81,9 @@ export async function sealAccountRecipientDataKey(params: Readonly<{
       recipient: recipient.recipient, dataKey, purpose, randomBytes, kem: await loadXWingDraft11(),
     });
   }
-  if (writePolicy?.writeRule === 'current') throw new AccountRecipientKeyUnavailableError('update_required');
+  if (pqcWriterActivationEnabled || writePolicy?.writeRule === 'current') {
+    throw new AccountRecipientKeyUnavailableError('update_required');
+  }
   return {
     recipientAccountId: recipient.recipientAccountId,
     recipientContentPublicKeyFingerprint: recipient.contentPublicKeyFingerprint,

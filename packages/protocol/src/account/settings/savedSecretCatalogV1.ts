@@ -10,7 +10,7 @@ import {
 import { SavedSecretResourceStoredContentV1Schema, SavedSecretStorageDescriptorV1Schema } from './savedSecretResourceContentSchemaV1.js';
 import { readCanonicalPaddedBase64DecodedLength } from '../../crypto/base64.js';
 import { AccountPqCurrentBindingProofSchema } from '../../crypto/accountPqCurrentBinding.js';
-import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG,
+import { ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES, ENCRYPTED_DATA_KEY_OTHER_TAG,
   readEncryptedDataKeyEnvelopeV1Base64Tag } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { AccountDisplayProfileV1BaseSchema, readAccountNameFromLegacyProfileV1 } from '../accountDisplayProfileV1.js';
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../encryptionMode.js';
@@ -154,10 +154,10 @@ export type SavedSecretCatalogResourceV1 = Readonly<z.infer<typeof SavedSecretCa
 
 /** Canonical per-Account data-key envelope reused by opaque Account-scoped resources. */
 export const SavedSecretResourceRecipientEnvelopeV1Schema = lazyZodSchema(() => z.strictObject({
-  encryptedDataKey: z.string().check(z.refine(value => {
-    const tag = readEncryptedDataKeyEnvelopeV1Base64Tag(value);
-    return tag === ENCRYPTED_DATA_KEY_LEGACY_TAG || tag === ENCRYPTED_DATA_KEY_OTHER_TAG;
-  }, 'Expected one canonical Account recipient data-key envelope')),
+  encryptedDataKey: z.string().check(z.refine(value =>
+    readCanonicalPaddedBase64DecodedLength(value) === ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES
+    || readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_OTHER_TAG,
+  'Expected one canonical Account recipient data-key envelope')),
   recipientContentPublicKeyFingerprint: z.string().check(z.minLength(1)),
 }));
 export type SavedSecretResourceRecipientEnvelopeV1 = Readonly<

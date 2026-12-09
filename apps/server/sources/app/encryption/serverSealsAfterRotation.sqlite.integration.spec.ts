@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { AccountNoticeArtifactBodyV1Schema } from "@happier-dev/protocol/activity/usageNoticeArtifactV1";
-import { createAccountScopedCryptoMaterialSnapshotV1 } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { decodeBase64, encodeBase64 } from "@happier-dev/protocol/crypto/base64";
 import { openBoxBundle } from "@happier-dev/protocol/crypto/boxBundle";
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
@@ -65,6 +65,11 @@ describe("Home-written seals after Account recovery key rotation", () => {
         const envelopes = [{ accountId: recipientAccountId, encryptedDataKey: sealed,
             recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint }];
         expect(readResourceRecipientEnvelopeRejectionV1({ envelopes, recipientsById: census.accountsById })).toBeNull();
+        await expect(sealAccountRecipientDataKey({ recipient: { kind: "legacy", recipientAccountId,
+            contentPublicKey: retiredContent.publicKey, contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(retiredContent.publicKey) },
+            purpose: "saved-secret", dataKey, randomBytes: tweetnacl.randomBytes,
+            writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }),
+        })).rejects.toMatchObject({ code: "recipient_key_unavailable", reason: "update_required" });
         const legacy = sealEncryptedDataKeyEnvelopeV1({ suite: "legacy", purpose: "saved-secret", dataKey,
             recipientPublicKey: retiredContent.publicKey, randomBytes: tweetnacl.randomBytes });
         expect(readResourceRecipientEnvelopeRejectionV1({ envelopes: [{ ...envelopes[0]!, encryptedDataKey: legacy }],
