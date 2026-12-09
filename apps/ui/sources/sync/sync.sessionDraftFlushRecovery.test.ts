@@ -6,6 +6,7 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { flushHookEffects } from '@/dev/testkit';
+import { waitForTestEvent } from '@/dev/testkit/hooks/waitForTestEvent';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
@@ -75,6 +76,8 @@ describe('draft flush recovery through the connected Account', () => {
         });
         await upsertAndActivateServer({ serverUrl: home.serverUrl });
         await restoreConnectionToActiveServer({ token: home.token });
+        await waitForTestEvent(notify => storage.subscribe(notify),
+            () => storage.getState().socketStatus, status => status === 'connected');
         await flushHookEffects({ cycles: 8, turns: 2 });
         const scope = getActiveServerAccountScope();
         if (!scope) throw new Error('Expected the real active draft Account');

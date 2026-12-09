@@ -210,9 +210,12 @@ vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () =
     splitStreamingRevealTextParts: () => { throw new Error('Unexpected native Markdown render in terminal controller test'); },
 }));
 
-// Resolve the real controller during collection: cold source transforms must
+// Resolve the real controller and its lazy Action executor during collection: cold source transforms must
 // not consume the lifecycle test's fake-clock phase.
-await import('./useMachineTerminalSession');
+await Promise.all([
+    import('./useMachineTerminalSession'),
+    import('@/sync/ops/actions/defaultActionExecutor'),
+]);
 
 describe('terminal RPC recovery policy', () => {
     it('recognizes a no-handler refusal returned by terminal Action admission', () => {

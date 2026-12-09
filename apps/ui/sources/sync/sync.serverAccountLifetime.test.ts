@@ -983,10 +983,12 @@ describe('Sync Server/Account lifetime reset boundary', () => {
         } finally { await binding.unmount(); }
     });
 
-    it('submits current cancellation through Workflow storage without fabricating an occurrence projection', async () => {
+    it('publishes acknowledged cancellation through the incumbent Workflow storage projection', async () => {
         storage.getState().setAutomationRuns(eventRunDetail.automationId, [runSummary], null);
         const incumbent = storage.getState().workflowRunsById;
-        answer('/v3/automations/runs/workflow-storage', createCancellationResponse('account-a'), 'POST');
+        const cancellation = createCancellationResponse('account-a');
+        if (!('run' in cancellation) || !cancellation.run) throw new Error('Expected the canonical cancelled Run fixture');
+        answer('/v3/automations/runs/workflow-storage', cancellation, 'POST');
         await expect(executeOccurrenceRunAction('workflow.run.cancel', {
             runId: eventRunDetail.id, expectedRevision: eventRunDetail.revision,
         }, captureActiveServerAccountScopeLifetime())).resolves.toBe(true);
@@ -995,7 +997,22 @@ describe('Sync Server/Account lifetime reset boundary', () => {
                 runId: eventRunDetail.id, expectedRevision: eventRunDetail.revision,
             } }),
         ]);
-        expect(storage.getState().workflowRunsById).toBe(incumbent);
+        const key = workflowRunStoreKey(eventRunDetail.id);
+        expect(storage.getState().workflowRunsById).toEqual({
+            ...incumbent,
+            [key]: {
+                ...incumbent[key],
+                revision: cancellation.run.revision,
+                updatedAt: Date.parse(cancellation.run.updatedAt),
+                automation: {
+                    ...runSummary,
+                    state: 'cancelled',
+                    revision: cancellation.run.revision,
+                    finishedAt: Date.parse(cancellation.run.finishedAt!),
+                    updatedAt: Date.parse(cancellation.run.updatedAt),
+                },
+            },
+        });
     });
 
     it('projects reply handoff recovery through the incumbent Automation Run cache owner', async () => {
