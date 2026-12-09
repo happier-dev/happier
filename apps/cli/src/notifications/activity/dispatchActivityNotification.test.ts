@@ -799,6 +799,75 @@ describe('dispatchActivityNotificationAsync', () => {
     expect(JSON.stringify(delivered)).not.toContain('private-');
   });
 
+  it('scopes machine_guard_activity and guard_stop_warning deduplication per accountId', async () => {
+    const deliveredA: unknown[][] = [];
+    const deliveredB: unknown[][] = [];
+    const channels = { status: 'ready' as const, revision: 1, diagnostics: [], channels: [
+      NotificationChannelRecordV1Schema.parse({ v: 1, id: 'guard-push', kind: 'expo_push', topics: { machines: true } }),
+    ] };
+    const activityEvent = buildMachineGuardEpisodeNotificationEvent({
+      machineId: 'shared-machine-1',
+      episode: {
+        episodeId: 'episode-shared-1',
+        freedBytes: 4096,
+        outOfSteps: true,
+        entries: [{
+          v: 1, id: 'entry-1', at: 1, kind: 'stopped_session', rule: 'memory_guard',
+          subject: { kind: 'session', sessionId: 'sess-1', title: 'sess' },
+          outcome: 'done', note: 'note', attribution: { kind: 'unknown' },
+        }],
+      },
+    });
+    await expect(dispatchActivityNotification({
+      accountId: 'account-a',
+      settings: accountSettingsParse({}),
+      notificationChannelCatalog: channels,
+      event: activityEvent,
+      pluginNotifications: null,
+      expoPushSender: { sendToAllDevicesAsync: async (...args: unknown[]) => { deliveredA.push(args); return true; } },
+      nowMs: () => 1_000,
+    })).resolves.toMatchObject({ deliveredChannels: 1 });
+    await expect(dispatchActivityNotification({
+      accountId: 'account-b',
+      settings: accountSettingsParse({}),
+      notificationChannelCatalog: channels,
+      event: activityEvent,
+      pluginNotifications: null,
+      expoPushSender: { sendToAllDevicesAsync: async (...args: unknown[]) => { deliveredB.push(args); return true; } },
+      nowMs: () => 1_001,
+    })).resolves.toMatchObject({ deliveredChannels: 1 });
+    expect(deliveredA).toHaveLength(1);
+    expect(deliveredB).toHaveLength(1);
+
+    const warningEvent = {
+      topic: 'guard_stop_warning' as const,
+      machineId: 'shared-machine-1',
+      sessionId: 'shared-session-1',
+      stopAt: 300_000,
+      rule: 'memory_guard' as const,
+    };
+    await expect(dispatchActivityNotification({
+      accountId: 'account-a',
+      settings: accountSettingsParse({}),
+      notificationChannelCatalog: channels,
+      event: warningEvent,
+      pluginNotifications: null,
+      expoPushSender: { sendToAllDevicesAsync: async (...args: unknown[]) => { deliveredA.push(args); return true; } },
+      nowMs: () => 1_000,
+    })).resolves.toMatchObject({ deliveredChannels: 1 });
+    await expect(dispatchActivityNotification({
+      accountId: 'account-b',
+      settings: accountSettingsParse({}),
+      notificationChannelCatalog: channels,
+      event: warningEvent,
+      pluginNotifications: null,
+      expoPushSender: { sendToAllDevicesAsync: async (...args: unknown[]) => { deliveredB.push(args); return true; } },
+      nowMs: () => 1_001,
+    })).resolves.toMatchObject({ deliveredChannels: 1 });
+    expect(deliveredA).toHaveLength(2);
+    expect(deliveredB).toHaveLength(2);
+  });
+
   it('keeps idle-stop warning details private while retaining the action route', async () => {
     const delivered: unknown[][] = [];
     const event = { topic: 'guard_stop_warning' as const, machineId: 'machine-1', sessionId: 'tidy-session', stopAt: 300_001,

@@ -163,4 +163,35 @@ describe('useSessionHandoffExistingStateAvailability count contracts (W4-LOCAL-5
 
         await hook.unmount();
     });
+
+    it('isolates cached peer capabilities across account switches on the same serverId and machineId', async () => {
+        const serverId = 'srv-handoff-account-switch';
+        storage.setState({ profile: { ...storage.getState().profile, id: 'account-a' } });
+        seedMachines(serverId, { m_src: 1, m_t1: 1 });
+
+        const rpcSpy = vi.spyOn(serverScopedMachineRpc, 'machineRpcWithServerScope')
+            .mockResolvedValueOnce({ protocolVersion: 3, atomicTargetResume: true, targetCleanup: true, existingState: false })
+            .mockResolvedValueOnce({ protocolVersion: 3, atomicTargetResume: true, targetCleanup: true, existingState: false })
+            .mockResolvedValueOnce({ protocolVersion: 3, atomicTargetResume: true, targetCleanup: true, existingState: true })
+            .mockResolvedValueOnce({ protocolVersion: 3, atomicTargetResume: true, targetCleanup: true, existingState: true });
+
+        const hookA = await renderHook(() => useSessionHandoffExistingStateAvailability({
+            serverId,
+            sourceMachineId: 'm_src',
+            targetMachineId: 'm_t1',
+        }));
+        await vi.waitFor(() => expect(hookA.getCurrent()).toBe('unavailable'));
+        expect(rpcSpy).toHaveBeenCalledTimes(2);
+        await hookA.unmount();
+
+        storage.setState({ profile: { ...storage.getState().profile, id: 'account-b' } });
+        const hookB = await renderHook(() => useSessionHandoffExistingStateAvailability({
+            serverId,
+            sourceMachineId: 'm_src',
+            targetMachineId: 'm_t1',
+        }));
+        await vi.waitFor(() => expect(hookB.getCurrent()).toBe('available'));
+        expect(rpcSpy).toHaveBeenCalledTimes(4);
+        await hookB.unmount();
+    });
 });

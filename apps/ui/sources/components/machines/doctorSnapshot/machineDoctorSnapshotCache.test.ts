@@ -20,4 +20,10 @@ describe('machineDoctorSnapshotCache', () => {
         expect(readCachedMachineDoctorSnapshot({ serverId: 's1', machineId: 'm2' })).toBeNull();
         expect(storage.getString(key)).toBeUndefined();
     });
+
+    it('scopes cache keys per accountId so distinct accounts never share snapshots', () => {
+        const keyA = buildMachineDoctorSnapshotCacheKey({ serverId: 's1', machineId: 'm1', accountId: 'account-a' });
+        const keyB = buildMachineDoctorSnapshotCacheKey({ serverId: 's1', machineId: 'm1', accountId: 'account-b' });
+        expect(keyA).not.toBe(keyB);
+    });
 });

@@ -11,6 +11,7 @@ import { machineCollectLegacyDoctorDiagnostics } from '@/sync/ops/machines';
 import { t } from '@/text';
 
 import {
+    buildMachineDoctorSnapshotCacheKey,
     readCachedMachineDoctorSnapshot,
     writeCachedMachineDoctorSnapshot,
     type CachedMachineDoctorSnapshot,
@@ -85,7 +86,7 @@ export function seedMachineDoctorSnapshotState(machineRefs: readonly MachineDoct
 const inFlightSnapshots = new Map<string, Promise<MachineDoctorSnapshotState>>();
 
 export function fetchMachineDoctorSnapshot(input: FetchMachineDoctorSnapshotInput): Promise<MachineDoctorSnapshotState> {
-    const key = buildMachineDoctorSnapshotCollectionKey(input);
+    const key = buildMachineDoctorSnapshotCacheKey(input);
     const existing = inFlightSnapshots.get(key);
     if (existing) return existing;
     // Navigation joins the current daemon read; settled results still use the

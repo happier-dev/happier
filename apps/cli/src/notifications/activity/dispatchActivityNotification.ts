@@ -107,8 +107,8 @@ function notificationDedupeKey(event: ActivityNotificationEvent, accountId?: str
   if (event.topic === 'resource_limit') return accountId
     ? [event.topic, accountId, event.machineId, event.kind, 'volumeId' in event ? event.volumeId : '', event.phase, event.at].join('\0')
     : null;
-  if (event.topic === 'machine_guard_activity') return [event.topic, event.machineId, event.episodeId].join('\0');
-  if (event.topic === 'guard_stop_warning') return [event.topic, event.machineId, guardStopWarningNotificationIdV1(event)].join('\0');
+  if (event.topic === 'machine_guard_activity') return [event.topic, accountId ?? '', event.machineId, event.episodeId].join('\0');
+  if (event.topic === 'guard_stop_warning') return [event.topic, accountId ?? '', event.machineId, guardStopWarningNotificationIdV1(event)].join('\0');
   if (event.topic === 'connected_service_usage') return accountId
     ? [event.topic, accountId, event.kind, event.serviceId, event.profileId, event.issueFingerprint].join('\0')
     : null;
@@ -363,6 +363,7 @@ export async function dispatchSavedHealthAlertTestAsync(params: Omit<Parameters<
 }
 
 async function dispatchActivityNotification(params: Readonly<{
+  accountId?: string;
   settings: AccountSettings | null | undefined;
   /** Stops preparation; an admitted occurrence retains its delivery settlement. */
   signal?: AbortSignal;
@@ -466,7 +467,9 @@ async function dispatchActivityNotification(params: Readonly<{
   const nowMs = params.nowMs?.() ?? Date.now();
   pruneExpiredDedupeRecords(nowMs);
   const dedupeWindowMs = params.dedupeWindowMs ?? DEFAULT_ACTIVITY_DEDUPE_WINDOW_MS;
-  const accountId = params.usageNoticeArtifactStore?.accountId;
+  const accountId = params.accountId
+    ?? params.usageNoticeArtifactStore?.accountId
+    ?? (params.operationContext ? readAccountIdFromToken(params.operationContext.credentials.token) ?? undefined : undefined);
   if (!clearingLiveActivity && isSuppressedDuplicate({ event: params.event, accountId, nowMs, dedupeWindowMs })) {
     return;
   }

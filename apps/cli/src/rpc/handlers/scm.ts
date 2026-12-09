@@ -137,7 +137,7 @@ import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { currentWorkspaceSource, runWithWorkspaceSource, runWithWorkspaceSourceDemand, type WorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { runWithScmComparisonOperations } from '@/scm/comparisons/comparisonOperations';
 import { createMemberScmComparisonOperations } from '@/scm/rpc/memberScmComparison';
-import { readScmRequesterCredentials, runWithScmAccountScope, runWithScmRequesterCredentials, selectScmRequesterCustody, type ScmRequesterCredentialMaterial } from '@/scm/accountScope';
+import { readScmAccountScope, readScmRequesterCredentials, runWithScmAccountScope, runWithScmRequesterCredentials, selectScmRequesterCustody, type ScmRequesterCredentialMaterial } from '@/scm/accountScope';
 import { readRequesterAccountActionContext, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { reportRequesterMaterialCleanupFailure } from '@/daemon/connectedServices/purposeBindings/requesterOperationMaterial';
 import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -547,9 +547,10 @@ export function registerScmHandlers(
     const statusSnapshotKey = (request: ScmStatusSnapshotRequest): string => JSON.stringify({
         // The same path in two workspace sources is two working copies.
         source: currentWorkspaceSource().id,
-        // The same path read under another execution placement is another answer.
+        // The same path read under another execution placement or requester Account is another answer.
         requesterPlacement: isRequesterScmCommandRunnerSelected(),
         requesterAccountOnly: Boolean(readScmRequesterCredentials()),
+        requesterAccountId: readScmAccountScope() ?? readScmRequesterCredentials()?.account?.accountId ?? null,
         workingDirectory: routeBase.workingDirectory,
         accessPolicy: routeBase.accessPolicy,
         cwd: request.cwd ?? null,

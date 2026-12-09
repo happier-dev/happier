@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createNonRepositorySnapshot } from '@/scm/runtime';
+import { runWithScmAccountScope } from '@/scm/accountScope';
 import { registerScmHandlers } from './scm';
 
 function statusResponse(projectKey: string) {
@@ -157,5 +158,31 @@ describe('registerScmHandlers status snapshot coalescing', () => {
 
     await expect(statusHandler({ cwd: '.', includeWorktreeStatus: true })).resolves.toBe(freshResponse);
     expect(statusCallCount).toBe(2);
+  });
+
+  it('does not coalesce or serve cached status snapshots across distinct requester accounts', async () => {
+    process.env.HAPPIER_SCM_STATUS_SNAPSHOT_CACHE_TTL_MS = '60000';
+    const handlers = new Map<string, RpcHandler>();
+    const registrar: RpcHandlerRegistrar = {
+      registerHandler(method, handler) {
+        handlers.set(method, handler);
+      },
+    };
+    registerScmHandlers(registrar, '/workspace');
+    const handler = handlers.get(RPC_METHODS.SCM_STATUS_SNAPSHOT);
+    if (!handler) throw new Error('SCM status handler was not registered');
+
+    const responseA = statusResponse('project-a');
+    const responseB = statusResponse('project-b');
+    runScmRouteMock
+      .mockResolvedValueOnce(responseA)
+      .mockResolvedValueOnce(responseB);
+
+    const resultA = await runWithScmAccountScope('account-a', () => handler({ cwd: '.' }));
+    const resultB = await runWithScmAccountScope('account-b', () => handler({ cwd: '.' }));
+
+    expect(resultA).toBe(responseA);
+    expect(resultB).toBe(responseB);
+    expect(runScmRouteMock).toHaveBeenCalledTimes(2);
   });
 });

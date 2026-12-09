@@ -2,7 +2,7 @@ import * as React from 'react';
 import { SessionHandoffCapabilityV3Schema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
-import { useServerScopedMachine } from '@/sync/domains/state/storage';
+import { storage, useServerScopedMachine } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { resolveSessionHandoffRuntimeConfig } from './sessionHandoffRuntimeConfig';
@@ -18,8 +18,8 @@ const peerCapabilityInFlight = new Map<string, Promise<boolean>>();
 const selectMachineDaemonStateVersion = (machine: Machine | null): number | null =>
     machine?.daemonStateVersion ?? null;
 
-function buildPeerKey(serverId: string | null, machineId: string): string {
-    return `${serverId ?? ''}\0${machineId}`;
+function buildPeerKey(accountId: string, serverId: string | null, machineId: string): string {
+    return `${accountId}\0${serverId ?? ''}\0${machineId}`;
 }
 
 function buildCapabilityKey(peerKey: string, daemonStateVersion: number | null): string {
@@ -84,8 +84,9 @@ export function resetSessionHandoffExistingStateAvailabilityCacheForTests(): voi
 }
 
 function useExistingStatePeerCapability(serverId: string | null, machineId: string | null): boolean | null {
+    const accountId = storage((state) => state.profile?.id ?? '');
     const daemonStateVersion = useServerScopedMachine(serverId, machineId, selectMachineDaemonStateVersion);
-    const peerKey = machineId ? buildPeerKey(serverId, machineId) : null;
+    const peerKey = machineId ? buildPeerKey(accountId, serverId, machineId) : null;
     const capabilityKey = peerKey ? buildCapabilityKey(peerKey, daemonStateVersion) : null;
     const cached = peerKey ? readCachedPeerCapability(peerKey, daemonStateVersion) : undefined;
     const [result, setResult] = React.useState<Readonly<{

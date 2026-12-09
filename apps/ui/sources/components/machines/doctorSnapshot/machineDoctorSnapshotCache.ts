@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { MMKV } from 'react-native-mmkv';
+import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import {
     DoctorSnapshotSchema,
     sanitizeDoctorSnapshotUrls,
@@ -27,18 +28,24 @@ const decodedCache = new Map<string, Readonly<{ raw: string; value: CachedMachin
         decodedCache.clear();
     });
 
-export function buildMachineDoctorSnapshotCacheKey(input: Readonly<{ serverId: string; machineId: string }>): string {
-    return `${CACHE_PREFIX}:${input.serverId}:${input.machineId}`;
+function resolveDoctorSnapshotAccountId(accountId?: string | null): string {
+    if (typeof accountId === 'string') return accountId;
+    return readRegisteredStorageState()?.profile?.id ?? '';
 }
 
-export function readCachedMachineDoctorSnapshot(input: Readonly<{ serverId: string; machineId: string }>): CachedMachineDoctorSnapshot | null {
+export function buildMachineDoctorSnapshotCacheKey(input: Readonly<{ serverId: string; machineId: string; accountId?: string | null }>): string {
+    return `${CACHE_PREFIX}:${resolveDoctorSnapshotAccountId(input.accountId)}:${input.serverId}:${input.machineId}`;
+}
+
+export function readCachedMachineDoctorSnapshot(input: Readonly<{ serverId: string; machineId: string; accountId?: string | null }>): CachedMachineDoctorSnapshot | null {
     const key = buildMachineDoctorSnapshotCacheKey(input);
     return decodeMachineDoctorSnapshot(key, getStorage().getString(key));
 }
 
 /** Keep parsing local to the selected Machine's value and see replacements on the next render. */
 export function useCachedMachineDoctorSnapshot(serverId: string | undefined, machineId: string | undefined): CachedMachineDoctorSnapshot | null {
-    const key = serverId && machineId ? buildMachineDoctorSnapshotCacheKey({ serverId, machineId }) : null;
+    const accountId = resolveDoctorSnapshotAccountId();
+    const key = serverId && machineId ? buildMachineDoctorSnapshotCacheKey({ serverId, machineId, accountId }) : null;
     const raw = key ? getStorage().getString(key) : undefined;
     return useMemo(() => key ? decodeMachineDoctorSnapshot(key, raw) : null, [key, raw]);
 }
@@ -86,7 +93,7 @@ function decodeMachineDoctorSnapshot(key: string, raw: string | undefined): Cach
     return value;
 }
 
-export function writeCachedMachineDoctorSnapshot(input: Readonly<{ serverId: string; machineId: string; cachedAt: number; snapshot: DoctorSnapshot }>): void {
+export function writeCachedMachineDoctorSnapshot(input: Readonly<{ serverId: string; machineId: string; accountId?: string | null; cachedAt: number; snapshot: DoctorSnapshot }>): void {
     const key = buildMachineDoctorSnapshotCacheKey(input);
     const result = DoctorSnapshotSchema.safeParse(input.snapshot);
     if (!result.success) return;
@@ -100,7 +107,7 @@ export function writeCachedMachineDoctorSnapshot(input: Readonly<{ serverId: str
     decodedCache.set(key, { raw, value: { cachedAt: input.cachedAt, snapshot } });
 }
 
-export function clearCachedMachineDoctorSnapshot(input: Readonly<{ serverId: string; machineId: string }>): void {
+export function clearCachedMachineDoctorSnapshot(input: Readonly<{ serverId: string; machineId: string; accountId?: string | null }>): void {
     const key = buildMachineDoctorSnapshotCacheKey(input);
     decodedCache.delete(key);
     getStorage().delete(key);
