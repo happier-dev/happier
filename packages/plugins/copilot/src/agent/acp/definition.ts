@@ -11,7 +11,19 @@ export const COPILOT_ACP_RUNTIME_DEFINITION = Object.freeze({
   modelConfigOptionId: 'model',
   models: COPILOT_ACP_MODEL_CONTROLS,
   sessionUpdates: {
-    project: () => null,
+    readMessageLaunchToolCallId(update) {
+      const meta = isRecord(update) && isRecord(update._meta) ? update._meta['github.com/copilot'] : undefined;
+      return isRecord(meta) && typeof meta.agentId === 'string' ? meta.agentId : null;
+    },
+    project(update) {
+      if (!isRecord(update) || update.sessionUpdate !== 'tool_call' || !isRecord(update.rawInput)) return null;
+      // Copilot task notifications carry agent_type. Streamed child messages carry
+      // the task's toolCallId as github.com/copilot.agentId (Copilot CLI #4106).
+      const { name, agent_type: agentType, description, prompt } = update.rawInput;
+      if (typeof name !== 'string' || typeof agentType !== 'string'
+        || typeof description !== 'string' || typeof prompt !== 'string') return null;
+      return { toolMetadata: { nativeSubagent: { kind: 'launch' } } };
+    },
     projectOutputDiagnostic(text) {
       // Copilot emits terminal HTTP failures as assistant text and end_turn.
       // Match the complete native diagnostic, never quoted examples or prose.

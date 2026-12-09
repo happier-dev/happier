@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { COPILOT_ACP_RUNTIME_DEFINITION } from '@happier-dev/plugins-copilot/agent';
 import { activate as activateQwen, PLUGIN_MANIFEST as qwenManifest } from '@happier-dev/plugins-qwen/manifest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
@@ -93,6 +94,73 @@ describe('public ACP subagent activity', () => {
         .toBe('I asked a subagent to run `echo alpha` and it printed alpha.');
       expect(approvals).toHaveLength(1);
     });
+  });
+});
+
+it('keeps Copilot child text in the launched task while the parent is still running', async () => {
+  await withTempDir('happier-acp-copilot-child-', async dir => {
+    // github/copilot-cli#4106 documents the task handle and the vendor agentId annotation.
+    const script = writeAcpTestAgentScript({ dir, fileName: 'copilot.mjs', source: `
+      import { createInterface } from 'node:readline';
+      const send = value => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\\n');
+      const update = value => send({ method: 'session/update', params: { sessionId: 'native', update: value } });
+      const blockingTool = { toolCallId: 'blocking-tool', kind: 'read', title: 'Read README.md', status: 'pending' };
+      let promptId;
+      for await (const line of createInterface({ input: process.stdin })) {
+        const message = JSON.parse(line);
+        if (message.method === 'initialize') send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+        else if (message.method === 'session/new') send({ id: message.id, result: { sessionId: 'native' } });
+        else if (message.method === 'session/prompt') {
+          promptId = message.id;
+          update({ sessionUpdate: 'tool_call', toolCallId: 'launch', title: 'Explore', kind: 'other', status: 'pending',
+            rawInput: { name: 'explore-readme', agent_type: 'explore', description: 'Inspect the README', prompt: 'Read README.md' } });
+          update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Child inspecting' },
+            _meta: { 'github.com/copilot': { agentId: 'launch' } } });
+          send({ method: 'session/request_permission', id: 'release', params: { sessionId: 'native', toolCall: blockingTool,
+            options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }] } });
+        } else if (message.id === 'release') {
+          update({ sessionUpdate: 'tool_call_update', toolCallId: 'launch', status: 'completed', rawOutput: { content: 'Child result' } });
+          update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Parent completed' } });
+          send({ id: promptId, result: { stopReason: 'end_turn' } });
+        } else if (message.id !== undefined) send({ id: message.id, result: {} });
+      }
+    ` });
+    const permission = Promise.withResolvers<HostSessionInteractionResult>();
+    const runtime = await createPublicAcpSession({ kind: 'create', sessionId: 'host-session', cwd: dir }, {
+      transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'copilot-cli' } },
+      definition: COPILOT_ACP_RUNTIME_DEFINITION,
+    }, {
+      pluginId: 'happier.agent.copilot', agentId: 'copilot', signal: new AbortController().signal, isCurrent: () => true,
+      sidechainSession: { enqueueAgentMessageCommitted: async () => ({ persisted: true, delivered: true }) },
+      systemTools: { resolve: async ({ toolId }) => ({ toolId, launch: { kind: 'binary', executablePath: process.execPath, args: [script] } }) },
+      interactions: { request: (() => permission.promise) as PublicAcpComposerDependencies['interactions']['request'] },
+      media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
+      models: { bind: () => ({ dispose() {} }) }, modes: { bind: () => ({ dispose() {} }) },
+    });
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = runtime.watch(event => { events.push(event); });
+    try {
+      await runtime.send({ inputIds: ['input'], input: { text: 'Delegate' }, delivery: { kind: 'newTurn', turnId: 'turn' },
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } });
+      await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'Child inspecting' })));
+      const launch = events.find(event => event.kind === 'tool-call' && event.toolCallId === 'launch');
+      expect(launch).toMatchObject({ toolName: 'SubAgent', input: { sidechainId: expect.any(String) } });
+      const sidechainId = launch?.kind === 'tool-call' && launch.input && typeof launch.input === 'object'
+        && 'sidechainId' in launch.input ? launch.input.sidechainId : undefined;
+      expect(events.filter(event => event.kind === 'message-delta')).toEqual([
+        expect.objectContaining({ kind: 'message-delta', text: 'Child inspecting', sidechainId }),
+      ]);
+      expect(events.some(event => event.kind === 'turn-complete')).toBe(false);
+      permission.resolve({ requestId: 'approval', kind: 'approval', status: 'approved' });
+      await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete' })));
+      const parent = events.find(event => event.kind === 'message-delta' && event.text === 'Parent completed');
+      expect(parent).toBeDefined();
+      expect(parent).not.toHaveProperty('sidechainId');
+    } finally {
+      permission.resolve({ requestId: 'approval', kind: 'approval', status: 'approved' });
+      subscription.dispose();
+      await runtime.dispose();
+    }
   });
 });
 
