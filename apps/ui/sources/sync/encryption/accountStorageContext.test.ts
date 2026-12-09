@@ -16,6 +16,7 @@ import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import type { AccountStorageCurrentnessUnavailableError as CurrentnessFailure } from './accountStorageContext';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { AbortController as ReactNativeAbortController } from 'abort-controller';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 
 installConnectedServicesCommonModuleMocks();
 const home = createHomeGovernanceHarness();
@@ -369,4 +370,15 @@ describe('Account storage currentness failure fidelity', () => {
         expect(error).toMatchObject({ code: 'account_storage_currentness_unavailable', reason: 'unreachable' });
         expect(error.cause).toBe(cause);
     });
+
+    it.each(['account_storage_currentness_unavailable', 'action_home_signed_out'] as const)(
+        'preserves the storage owner refusal %s through Action normalization', code => {
+            const cause = new Error('Original storage failure');
+            const error = new AccountStorageCurrentnessUnavailableError(cause, 'unauthorized', code);
+            expect(error).toBeInstanceOf(AccountStorageCurrentnessUnavailableError);
+            expect(error.cause).toBe(cause);
+            expect(error.reason).toBe('unauthorized');
+            expect(normalizeActionExecutorThrownError(error)).toMatchObject({ errorCode: code, error: error.message });
+        },
+    );
 });

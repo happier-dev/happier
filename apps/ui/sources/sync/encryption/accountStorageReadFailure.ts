@@ -3,6 +3,7 @@ import { core } from 'zod/mini';
 import { AccountEncryptionCurrentnessReadinessError } from '@/sync/api/account/accountEncryptionCurrentnessReadinessError';
 import { HappyError } from '@/utils/errors/errors';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/sync-client';
+import { projectActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 export type AccountStorageCurrentnessUnavailableReason =
     | 'encryption-material-unavailable'
@@ -21,6 +22,7 @@ export class AccountStorageCurrentnessUnavailableError extends Error {
     ) {
         super(code === 'action_home_signed_out' ? code : 'Account storage currentness is unavailable');
         this.name = 'AccountStorageCurrentnessUnavailableError';
+        Object.assign(this, projectActionExecuteFailure({ ok: false, errorCode: code, error: this.message }));
     }
 }
 
