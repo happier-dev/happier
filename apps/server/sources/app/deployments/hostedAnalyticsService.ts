@@ -41,15 +41,29 @@ function hostedPartition(owner: ProjectSourceOwnerV1, sourceCreatorAccountId: st
 const inFlightPrefix = (accountId: string, environmentId?: string) =>
     `hosted-analytics.inflight.v1:${accountId}:${environmentId ? `${environmentId}:` : ''}`;
 
+const preparedInsertPrefix = 'prepared:';
+const insertClaimSuperseded = new Error('Hosted Analytics event claim superseded');
+
+async function revokePreparedInsertsAndReadSubmitted(prefix: string) {
+    return inTx(async tx => {
+        const key = { startsWith: prefix };
+        // Retirement already closed admission. Deleting a prepared claim prevents its promotion to a write.
+        await tx.simpleCache.deleteMany({ where: { key, value: { startsWith: preparedInsertPrefix } } });
+        const submitted = await tx.simpleCache.findMany({ where: { key }, select: { value: true } });
+        return submitted.map(({ value }) => {
+            const bounded = /^(\d+):([a-f0-9-]{36})$/u.exec(value);
+            return bounded ? { queryId: bounded[2]!, writeBefore: Number(bounded[1]) } : { queryId: value };
+        });
+    }, usageTx);
+}
+
 /** Account retirement and Environment removal consume this admitted-write custody before external erasure. */
 export async function eraseHostedAnalyticsForAccount(accountId: string, env: NodeJS.ProcessEnv): Promise<boolean> {
-    const markers = await inReadSnapshot(tx => tx.simpleCache.findMany({
-        where: { key: { startsWith: inFlightPrefix(accountId) } }, select: { value: true },
-    }));
+    const submitted = await revokePreparedInsertsAndReadSubmitted(inFlightPrefix(accountId));
     const url = env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL?.trim();
-    if (!url) return markers.length === 0 && !requiresHappierCloudTerms(env);
+    if (!url) return submitted.length === 0 && !requiresHappierCloudTerms(env);
     const clickhouse = createClickHouseAnalyticsStore({ url });
-    if (!await clickhouse.hasTerminalInserts(markers.map(marker => marker.value))) return false;
+    if (!await clickhouse.hasQuiescentInserts(submitted)) return false;
     await clickhouse.clearAccount(accountId);
     await inTx(tx => tx.simpleCache.deleteMany({ where: { key: { startsWith: inFlightPrefix(accountId) } } }), usageTx);
     return true;
@@ -75,15 +89,13 @@ export async function finishHostedAnalyticsEnvironmentErasure(environmentId: str
         }), { singleStatementRead: true });
         if (!marker) return true;
         const inFlightPrefixForPartition = `hosted-analytics.inflight.v1:${marker.value.slice('hosted:'.length)}:`;
-        const inFlight = await inReadSnapshot(tx => tx.simpleCache.findMany({ where: {
-            key: { startsWith: inFlightPrefixForPartition },
-        }, select: { value: true } }));
+        const submitted = await revokePreparedInsertsAndReadSubmitted(inFlightPrefixForPartition);
         const url = env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL?.trim();
         if (url) {
             const clickhouse = createClickHouseAnalyticsStore({ url });
-            if (!await clickhouse.hasTerminalInserts(inFlight.map(write => write.value))) return false;
+            if (!await clickhouse.hasQuiescentInserts(submitted)) return false;
             await clickhouse.clear(marker.value);
-        } else if (inFlight.length || requiresHappierCloudTerms(env)) {
+        } else if (submitted.length || requiresHappierCloudTerms(env)) {
             return false;
         }
         await inTx(async tx => {
@@ -210,22 +222,19 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
             seenInBatch.add(event.id);
             return true;
         });
-        let existing: ReadonlySet<string>;
-        try {
-            existing = await clickhouse.existingEventIds(partition, uniqueEvents.map(event => event.id));
-        } catch {
-            return storeUnavailable;
-        }
-        const events = uniqueEvents.filter(event => !existing.has(event.id));
-        if (!events.length) return { status: 200, body: { ok: true, accepted: 0 } };
-        const delta = events.length;
         const key: HostedUsageBucketKey = {
             ownerKind: owner.kind, ownerId: owner.kind === 'account' ? owner.accountId : owner.teamId,
             metric: 'analytics_events', period: formatUtcUsagePeriod(now),
         };
         const queryId = randomUUID();
-        const markerKey = `${inFlightPrefix(partitionAccountId, environmentId)}${queryId}`;
-        const charged = await inTx(async tx => {
+        const prefix = inFlightPrefix(partitionAccountId, environmentId);
+        const prepared = `${preparedInsertPrefix}${queryId}`;
+        const claims = uniqueEvents.map(event => ({
+            event,
+            key: `${prefix}event:${createHash('sha256').update(event.id).digest('hex')}`,
+        }));
+        const claimKeys = claims.map(claim => claim.key);
+        const unavailableClaim = await inTx(async tx => {
             // The Account fence orders this admission before retirement on every replica.
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, partitionAccountId, 'content');
             const active = await tx.account.findUnique({ where: { id: partitionAccountId }, select: { status: true } });
@@ -234,34 +243,76 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
             const environment = await tx.deploymentEnvironment.findUnique({ where: { id: environmentId },
                 select: { deletedAt: true } });
             if (!environment || environment.deletedAt) return refuse(404, 'deployment_unavailable');
-            // The plan admits a batch against the entitlement. The bucket atomically settles remaining monthly capacity
-            // in one Read Committed write transaction; downstream failure refunds the settled delta.
-            const allowance = await admitHostedAnalyticsEventsInTx(tx, owner.kind === 'account' ? owner.accountId : owner,
-                0, delta, env, now);
-            if (!allowance.ok) {
-                return refuse(allowance.error === 'hosted_analytics_events_limit' ? 429 : 503,
-                    allowance.error, { limit: allowance.limit, current: allowance.current });
-            }
-            const limit = allowance.allowance.kind === 'unlimited' ? Infinity
-                : allowance.allowance.kind === 'limited' ? allowance.allowance.value : 0;
-            const settled = await reserveHostedUsageBucketInTx(tx, {
-                ...key, accountId, delta, limit, now, settleImmediately: true,
+            const submitted = await tx.simpleCache.findFirst({
+                where: { key: { in: claimKeys }, NOT: { value: { startsWith: preparedInsertPrefix } } },
+                select: { key: true },
             });
-            if (!settled.ok) return refuse(429, 'hosted_analytics_events_limit', { limit: settled.limit, current: settled.used });
-            await tx.simpleCache.create({ data: { key: markerKey, value: queryId } });
+            if (submitted) return storeUnavailable;
+            // A retry can take over a prepared claim. Only the owner that promotes it can charge or insert.
+            await tx.simpleCache.deleteMany({
+                where: { key: { in: claimKeys }, value: { startsWith: preparedInsertPrefix } },
+            });
+            await tx.simpleCache.createMany({ data: claimKeys.map(key => ({ key, value: prepared })) });
             return undefined;
         }, usageTx);
-        if (charged) return charged;
+        if (unavailableClaim) return unavailableClaim;
 
+        let submitted: string | undefined;
         let writeCompleted = false;
         try {
+            let existing: ReadonlySet<string>;
+            try {
+                existing = await clickhouse.existingEventIds(partition, uniqueEvents.map(event => event.id));
+            } catch {
+                return storeUnavailable;
+            }
+            const fresh = claims.filter(claim => !existing.has(claim.event.id));
+            if (!fresh.length) return { status: 200, body: { ok: true, accepted: 0 } };
+            const delta = fresh.length;
+            const freshKeys = fresh.map(claim => claim.key);
+            const writeBefore = Math.ceil((Date.now() + hostedInsertTimeoutMs) / 1000);
+            const submission = `${writeBefore}:${queryId}`;
+            const charged = await inTx(async tx => {
+                await lockDeploymentEnvironmentInTx(tx, environmentId);
+                // The bucket atomically settles the delta in the same commit that authorizes the insert.
+                const allowance = await admitHostedAnalyticsEventsInTx(tx, owner.kind === 'account' ? owner.accountId : owner,
+                    0, delta, env, now);
+                if (!allowance.ok) {
+                    return refuse(allowance.error === 'hosted_analytics_events_limit' ? 429 : 503,
+                        allowance.error, { limit: allowance.limit, current: allowance.current });
+                }
+                const limit = allowance.allowance.kind === 'unlimited' ? Infinity
+                    : allowance.allowance.kind === 'limited' ? allowance.allowance.value : 0;
+                const settled = await reserveHostedUsageBucketInTx(tx, {
+                    ...key, accountId, delta, limit, now, settleImmediately: true,
+                });
+                if (!settled.ok) return refuse(429, 'hosted_analytics_events_limit', { limit: settled.limit, current: settled.used });
+                const promoted = await tx.simpleCache.updateMany({
+                    where: { key: { in: freshKeys }, value: prepared }, data: { value: submission },
+                });
+                if (promoted.count !== freshKeys.length) throw insertClaimSuperseded;
+                return undefined;
+            }, usageTx).catch(error => {
+                if (error === insertClaimSuperseded) return storeUnavailable;
+                throw error;
+            });
+            if (charged) return charged;
+            submitted = submission;
+
             let accepted: number;
             try {
-                ({ accepted } = await clickhouse.ingest(partition, events, queryId));
+                ({ accepted } = await clickhouse.ingest(partition, fresh.map(claim => claim.event), queryId, writeBefore));
                 writeCompleted = true;
             } catch {
                 try {
-                    await inTx(tx => releaseSettledHostedUsageBucketInTx(tx, { ...key, accountId, delta, now }), usageTx);
+                    await inTx(async tx => {
+                        await releaseSettledHostedUsageBucketInTx(tx, { ...key, accountId, delta, now });
+                        // Allow another attempt after refund while retaining the uncertain query for erasure.
+                        const released = await tx.simpleCache.deleteMany({ where: { key: { in: freshKeys }, value: submission } });
+                        if (released.count) {
+                            await tx.simpleCache.create({ data: { key: `${prefix}${queryId}`, value: submission } });
+                        }
+                    }, usageTx);
                 } catch {
                     log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
                 }
@@ -276,14 +327,12 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
             }
             return { status: 200, body: { ok: true, accepted } };
         } finally {
-            // A transport failure can mean ClickHouse is still inserting. Keep the durable
-            // marker so erasure cannot report completion before that unknown write settles.
-            if (writeCompleted) {
-                try {
-                    await inTx(tx => tx.simpleCache.deleteMany({ where: { key: markerKey } }), usageTx);
-                } catch {
-                    log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_inflight_release_failed' });
-                }
+            try {
+                await inTx(tx => tx.simpleCache.deleteMany({
+                    where: { key: { in: claimKeys }, value: { in: writeCompleted && submitted ? [prepared, submitted] : [prepared] } },
+                }), usageTx);
+            } catch {
+                log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_inflight_release_failed' });
             }
         }
     }

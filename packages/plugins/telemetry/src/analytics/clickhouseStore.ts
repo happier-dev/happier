@@ -115,8 +115,8 @@ export function createClickHouseAnalyticsStore(options: {
     fetch?: typeof globalThis.fetch;
 }): AnalyticsStore & { existingEventIds(partition: string, ids: readonly string[]): Promise<ReadonlySet<string>>;
     clearAccount(accountId: string): Promise<void>;
-    ingest(partition: string, events: readonly AnalyticsEventV1[], queryId?: string): Promise<{ accepted: number }>;
-    hasTerminalInserts(queryIds: readonly string[]): Promise<boolean> } {
+    ingest(partition: string, events: readonly AnalyticsEventV1[], queryId?: string, writeBefore?: number): Promise<{ accepted: number }>;
+    hasQuiescentInserts(inserts: readonly Readonly<{ queryId: string; writeBefore?: number }>[]): Promise<boolean> } {
     const transport = options.fetch ?? globalThis.fetch;
 
     function connection() {
@@ -262,7 +262,7 @@ export function createClickHouseAnalyticsStore(options: {
         return row?.at ?? null;
     }
 
-    async function ingest(partition: string, events: readonly AnalyticsEventV1[], queryId?: string) {
+    async function ingest(partition: string, events: readonly AnalyticsEventV1[], queryId?: string, writeBefore?: number) {
         if (!events.length) return { accepted: 0 };
         const seen = new Set<string>();
         const rows = events.flatMap((event, position) => {
@@ -279,7 +279,8 @@ export function createClickHouseAnalyticsStore(options: {
         const { headers } = await request(`
             INSERT INTO analytics_events (${columns.join(', ')}, inserted_at, version)
             SELECT ${values.join(', ')}, now64(9), toUInt64(9223372036854775807 - toUnixTimestamp64Nano(now64(9)))
-            FROM incoming SETTINGS async_insert = 0`.trim(), { partition }, incoming,
+            FROM incoming ${writeBefore === undefined ? '' : 'WHERE throwIf(toUnixTimestamp(nowInBlock()) >= {writeBefore:UInt32}) = 0'}
+            SETTINGS async_insert = 0`.trim(), writeBefore === undefined ? { partition } : { partition, writeBefore }, incoming,
             options.ingestTimeoutMs === undefined ? undefined : AbortSignal.timeout(options.ingestTimeoutMs), queryId);
         const accepted = Number(JSON.parse(headers.get('X-ClickHouse-Summary') ?? '{}').written_rows);
         if (!Number.isSafeInteger(accepted) || accepted < 0 || accepted > rows.length) {
@@ -299,16 +300,35 @@ export function createClickHouseAnalyticsStore(options: {
             return new Set(rows.map(row => row.id));
         },
         ingest,
-        async hasTerminalInserts(queryIds) {
-            const distinct = new Set(queryIds);
-            if (!distinct.size) return true;
+        async hasQuiescentInserts(inserts) {
+            const pending = new Map(inserts.map(insert => [insert.queryId, insert.writeBefore]));
+            if (!pending.size) return true;
+            const bounded = [...pending].filter(([, writeBefore]) => writeBefore !== undefined);
+            if (bounded.length) {
+                // This sample is on the same single-node store as the insert. An expired query can
+                // still own a block admitted earlier, so require both expiry and absence from the process list.
+                const [sample] = await query<{ observedAt: number; runningIds: string[] }>(
+                    `SELECT toUnixTimestamp(now()) AS observedAt, groupArray(query_id) AS runningIds
+                    FROM system.processes WHERE query_id IN {queryIds:Array(String)}`,
+                    { queryIds: JSON.stringify(bounded.map(([queryId]) => queryId)) });
+                if (sample && Number.isSafeInteger(sample.observedAt) && Array.isArray(sample.runningIds)
+                    && sample.runningIds.every(id => typeof id === 'string')) {
+                    const running = new Set(sample.runningIds);
+                    for (const [queryId, writeBefore] of bounded) {
+                        if (writeBefore !== undefined && sample.observedAt >= writeBefore && !running.has(queryId)) {
+                            pending.delete(queryId);
+                        }
+                    }
+                }
+            }
+            if (!pending.size) return true;
             const rows = await query<{ query_id: string }>(
                 `SELECT DISTINCT query_id FROM system.query_log
                 WHERE query_id IN {queryIds:Array(String)} AND is_initial_query = 1
                 AND type IN ('QueryFinish', 'ExceptionBeforeStart', 'ExceptionWhileProcessing')`,
-                { queryIds: JSON.stringify([...distinct]) });
-            for (const row of rows) distinct.delete(row.query_id);
-            return distinct.size === 0;
+                { queryIds: JSON.stringify([...pending.keys()]) });
+            for (const row of rows) pending.delete(row.query_id);
+            return pending.size === 0;
         },
         queryTrend: trend,
         async queryWebVitals(input) {

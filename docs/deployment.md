@@ -103,6 +103,15 @@ The retained header records the operation, outcome and dates. Receipt detail
 shows that the private details were removed. Failed private-object cleanup
 leaves Account erasure pending so it can be retried.
 
+For Hosted Product Analytics, retirement closes ingest admission before clearing
+the Account or Environment partition. ClickHouse enforces a write deadline on
+each new insert. If an insert loses its response, erasure waits for its terminal
+query record or for the deadline to pass with no matching running query on the
+same single-node store. The configured user needs visibility into its own
+queries in [`system.processes`](https://clickhouse.com/docs/reference/system-tables/processes)
+and [`system.query_log`](https://clickhouse.com/docs/reference/system-tables/query_log).
+An older insert without a provider-enforced deadline still needs a terminal record.
+
 After teardown and sharing withdrawal, either Account can erase first. If the
 Environment owner goes first, their Receipts disappear with the Environment
 and the other Account keeps its own Artifact until it erases. In-progress

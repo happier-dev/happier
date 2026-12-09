@@ -403,7 +403,8 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
                 preflightTxCount: 1,
                 preflightOrmCount: 2,
                 ingestBlobOpens: 0,
-                ingestTxCount: 2,
+                // Public admission, event claims, atomic usage and submission, then claim cleanup.
+                ingestTxCount: 4,
             });
         } finally {
             openSpy.mockRestore();

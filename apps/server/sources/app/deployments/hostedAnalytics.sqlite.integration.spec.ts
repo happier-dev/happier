@@ -81,6 +81,10 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     let failInsert: boolean;
     let failClear: boolean;
     let terminalInsertIds: Set<string>;
+    let clickhouseNowSeconds: number;
+    let runningInsertIds: Set<string>;
+    let lastInsertId: string;
+    let onReadExisting: (() => Promise<void>) | undefined;
     let ttlSql: string[];
     let onInsert: (() => Promise<void>) | undefined;
 
@@ -94,6 +98,10 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         failInsert = false;
         failClear = false;
         terminalInsertIds = new Set();
+        clickhouseNowSeconds = Math.floor(Date.now() / 1000);
+        runningInsertIds = new Set();
+        lastInsertId = '';
+        onReadExisting = undefined;
         ttlSql = [];
         onInsert = undefined;
         // Stub only ClickHouse's HTTP boundary. Its SQL, parameters and multipart rows are produced by the real store.
@@ -106,10 +114,15 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             }
             if (sql.startsWith('INSERT INTO')) {
                 expect(input.searchParams.get('max_execution_time')).toBe('30');
-                expect(input.searchParams.get('query_id')).toMatch(/^[a-f0-9-]{36}$/u);
+                lastInsertId = input.searchParams.get('query_id') ?? '';
+                expect(lastInsertId).toMatch(/^[a-f0-9-]{36}$/u);
                 expect(init.signal).toBeDefined();
                 await onInsert?.();
                 if (failInsert) return new Response('', { status: 503 });
+                if (sql.includes('throwIf(toUnixTimestamp(nowInBlock()) >= {writeBefore:UInt32})')
+                    && clickhouseNowSeconds >= Number(input.searchParams.get('param_writeBefore'))) {
+                    return new Response('', { status: 500 });
+                }
                 const incoming = (init.body as FormData).get('incoming') as Blob;
                 const batch: Row[] = (await incoming.text()).split('\n').map(line => JSON.parse(line));
                 writes.push(batch);
@@ -131,13 +144,19 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 return new Response(queryIds.filter(id => terminalInsertIds.has(id))
                     .map(id => JSON.stringify({ query_id: id })).join('\n'));
             }
-            if (sql.includes('FROM system.processes')) return new Response('');
+            if (sql.includes('FROM system.processes')) {
+                const queryIds = JSON.parse(input.searchParams.get('param_queryIds') ?? '[]') as string[];
+                return new Response(JSON.stringify({
+                    observedAt: clickhouseNowSeconds, runningIds: queryIds.filter(id => runningInsertIds.has(id)),
+                }));
+            }
             expect(sql).toContain('partition = {partition:String}');
             expect(partition).toMatch(/^hosted:/u);
             const selected = [...rows.entries()].filter(([, row]) => row.partition === partition);
             if (sql.includes('SELECT DISTINCT id FROM analytics_events')) {
                 const ids = new Set(JSON.parse(input.searchParams.get('param_ids') ?? '[]') as string[]);
                 const existing = selected.filter(([, row]) => ids.has(row.id)).map(([, row]) => JSON.stringify({ id: row.id }));
+                await onReadExisting?.();
                 return new Response(existing.join('\n'));
             }
             if (sql.includes('DELETE WHERE')) {
@@ -232,9 +251,50 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         await db.simpleCache.update({ where: { key: writes[0]!.key }, data: { createdAt: new Date(0) } });
         await finishPendingAccountErasures();
         expect(await db.account.findUnique({ where: { id: retiring.ownerId } })).not.toBeNull();
-        terminalInsertIds.add(writes[0]!.value);
+        terminalInsertIds.add(lastInsertId);
         await finishPendingAccountErasures();
         expect(await db.account.findUnique({ where: { id: retiring.ownerId } })).toBeNull();
+    });
+
+    it('finishes erasure when a failed dispatch never reached ClickHouse', async () => {
+        await start();
+        const retiring = await fixture(false);
+        failInsert = true;
+        expect((await ingest(retiring)).statusCode).toBe(503);
+        expect(await deleteAccountForErasure({ accountId: retiring.ownerId }))
+            .toMatchObject({ status: 'disabled_pending_completion' });
+        clickhouseNowSeconds += 61;
+        await finishPendingAccountErasures();
+        expect(await db.account.findUnique({ where: { id: retiring.ownerId } })).toBeNull();
+    });
+
+    it('can finish erasure after the provider write window closes without allowing a late write', async () => {
+        await start();
+        const retiring = await fixture(false);
+        let started!: () => void;
+        let release!: () => void;
+        const dispatched = new Promise<void>(resolve => { started = resolve; });
+        const inTransit = new Promise<void>(resolve => { release = resolve; });
+        onInsert = async () => { started(); await inTransit; };
+        const inserting = ingest(retiring);
+        await dispatched;
+        try {
+            clickhouseNowSeconds += 61;
+            runningInsertIds.add(lastInsertId);
+            expect(await deleteAccountForErasure({ accountId: retiring.ownerId }))
+                .toMatchObject({ status: 'disabled_pending_completion' });
+            runningInsertIds.delete(lastInsertId);
+            await finishPendingAccountErasures();
+            expect(await db.account.findUnique({ where: { id: retiring.ownerId } })).toBeNull();
+        } finally {
+            release();
+            await inserting;
+        }
+        expect((await inserting).statusCode).toBe(503);
+        expect(rows.size).toBe(0);
+        expect(await db.simpleCache.count({
+            where: { key: { startsWith: `hosted-analytics.inflight.v1:${retiring.ownerId}:` } },
+        })).toBe(0);
     });
 
     it('keeps Environment erasure pending when an aged admitted insert is still in transit', async () => {
@@ -543,17 +603,45 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         await start();
         const f = await fixture();
         const event = [{ id: 'concurrent-event', name: 'purchase', actorId }];
-        let nested = false;
+        const secondReplica = createAuthenticatedTestApp({ authentication: 'real' });
+        registerHostedAnalyticsRoutes(secondReplica);
+        const retry = () => secondReplica.inject({
+            method: 'POST', url: `${endpoint}?key=${f.key}`, headers: { origin }, payload: { events: event },
+        });
         onInsert = async () => {
-            if (nested) return;
-            nested = true;
-            const duplicate = await ingest(f, { origin }, event);
-            expect(duplicate.statusCode, duplicate.body).toBe(200);
+            onInsert = undefined;
+            const duplicate = await retry();
+            expect(duplicate.statusCode, duplicate.body).toBe(503);
+            expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
         };
-        const first = await ingest(f, { origin }, event);
-        expect(first.statusCode, first.body).toBe(200);
+        try {
+            const first = await ingest(f, { origin }, event);
+            expect(first.statusCode, first.body).toBe(200);
+            const settledRetry = await retry();
+            expect(settledRetry.statusCode, settledRetry.body).toBe(200);
+            expect(settledRetry.json()).toMatchObject({ ok: true, accepted: 0 });
+            expect(writes).toHaveLength(1);
+            expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
+            expect((await query(f)).json()).toMatchObject({ result: { totalEvents: 1 } });
+        } finally {
+            await secondReplica.close();
+        }
+    });
+
+    it('does not charge a delayed retry whose prepared claim was taken over', async () => {
+        await start();
+        const f = await fixture();
+        const event = [{ id: 'prepared-retry', name: 'purchase', actorId }];
+        const submit = () => ingest(f, { origin }, event);
+        onReadExisting = async () => {
+            onReadExisting = undefined;
+            const retry = await submit();
+            expect(retry.statusCode, retry.body).toBe(200);
+            expect(retry.json()).toMatchObject({ ok: true, accepted: 1 });
+        };
+        expect((await submit()).statusCode).toBe(503);
+        expect(writes).toHaveLength(1);
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
-        expect((await query(f)).json()).toMatchObject({ result: { totalEvents: 1 } });
     });
 
     it('runs a funnel with caller-supplied steps without opening private Environment content', async () => {
