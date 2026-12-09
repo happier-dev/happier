@@ -510,6 +510,8 @@ describe('SessionListSearchChrome', () => {
             </PhoneTabNavRowProvider>,
         );
 
+        // The main-screen head loads its phone shell line lazily.
+        await vi.waitFor(() => expect(screen.root.findAllByProps({ testID: 'main-tab-nav-row' }).length).toBeGreaterThan(0));
         const navRow = firstByTestId(screen.root, 'main-tab-nav-row');
         for (const id of ['shell-home-line', 'shell-glyphs']) {
             expect(navRow.findAllByProps({ testID: id }).length).toBeGreaterThan(0);
