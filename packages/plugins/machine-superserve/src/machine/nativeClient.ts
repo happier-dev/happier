@@ -16,7 +16,7 @@ const dtoSchema = defineProtocolObject({ id: text, name: text, status: text,
 }, open);
 const executionSchema = defineProtocolObject({ exit_code: defineProtocolNumber({ integer: true }), stdout: defineProtocolString(), stderr: defineProtocolString(), truncated: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]).optional() }, open);
 const outputSchema = defineProtocolObject({ exitCode: defineProtocolNumber({ integer: true }), stdoutBase64: defineProtocolString(), stderrBase64: defineProtocolString() }, open);
-const resumeSchema = defineProtocolObject({ id: text, status: text }, open);
+const resumeSchema = defineProtocolObject({ id: text, status: text, access_token: text.optional(), routing_hint: text.optional() }, open);
 type Acquisition = MachineProvisionerAcquireResultV1<SuperserveResource, SuperserveOperation>;
 type Destruction = MachineProvisionerDestroyResultV1<SuperserveOperation>;
 const code = (error: unknown) => error instanceof NativeError ? error.code : error instanceof Error && error.message === 'credential_unavailable' ? 'credential_unavailable' : 'provider_unavailable';
@@ -50,6 +50,7 @@ export function createSuperserveNativeClient(request: typeof fetch, signal?: Abo
       const native = identity((await http(API_ORIGIN + '/sandboxes', 'POST', { name: operation.name,
         ...('snapshot' in launch ? { from_snapshot: launch.snapshot } : { from_template: launch.template }),
         metadata: { 'happier-managed-id': managedId }, preview_access: 'private' })).value, operation);
+      if (native.status === 'active') seedGuest(native.id, native.access_token, native.routing_hint);
       return { kind: 'bound', resource: { ...reference({ sandboxId: native.id, name: native.name, managedId }), origin: 'created' as const } };
     } catch (error) { return projectMachineProvisionerActionFailure(error, () => {
       if (error instanceof NativeError && isMachineProvisionerCreateRefusal(error.status, [409])) return { kind: 'rejected', code: error.code === 'credential_unavailable' ? 'credential_unavailable' : 'provider_unavailable' };
@@ -78,6 +79,8 @@ export function createSuperserveNativeClient(request: typeof fetch, signal?: Abo
     const resource = SuperserveResourceSchema.parse(input);
     try {
       const native = identity((await http(path(resource.sandboxId))).value, resource);
+      if (native.status === 'active') seedGuest(resource.sandboxId, native.access_token, native.routing_hint);
+      else evictGuest(resource.sandboxId);
       if (native.status === 'deleted') return observeMachineProvisionerNativeRead(observedAt, { kind: 'absent' });
       const expiry = native.auto_delete_at === undefined ? undefined : Date.parse(native.auto_delete_at);
       const nativeExpiry = expiry !== undefined && Number.isFinite(expiry) && expiry >= 0 ? expiry : undefined;
@@ -106,6 +109,14 @@ export function createSuperserveNativeClient(request: typeof fetch, signal?: Abo
   }
   const activeGuestSessions = new Map<string, Promise<Record<string, string>>>();
   function evictGuest(sandboxId: string) { activeGuestSessions.delete(sandboxId); }
+  function seedGuest(sandboxId: string, accessToken: string | undefined, routingHint: string | undefined) {
+    if (!accessToken) return;
+    activeGuestSessions.set(sandboxId, Promise.resolve({
+      'x-access-token': accessToken,
+      'x-superserve-sandbox-id': sandboxId,
+      ...(routingHint ? { 'x-superserve-routing-hint': routingHint } : {}),
+    }));
+  }
   async function fetchGuest(resource: SuperserveResource, allowWake?: false) {
     const native = identity((await (allowWake === false ? http(path(resource.sandboxId))
       : http(path(resource.sandboxId) + '/activate', 'POST'))).value, resource);
@@ -177,7 +188,7 @@ export function createSuperserveNativeClient(request: typeof fetch, signal?: Abo
     try {
       const response = await http(path(resource.sandboxId) + (intent === 'suspend' ? '/pause' : '/resume'), 'POST');
       if (intent === 'suspend' && response.status === 204) return { kind: 'confirmed' };
-      if (intent === 'resume' && response.status === 200) { const resumed = resumeSchema.safeParse(response.value); if (resumed.success && superserveSandboxIdentity(resumed.data.id) === superserveSandboxIdentity(resource.sandboxId) && resumed.data.status === 'active') return { kind: 'confirmed' }; }
+      if (intent === 'resume' && response.status === 200) { const resumed = resumeSchema.safeParse(response.value); if (resumed.success && superserveSandboxIdentity(resumed.data.id) === superserveSandboxIdentity(resource.sandboxId) && resumed.data.status === 'active') { seedGuest(resource.sandboxId, resumed.data.access_token, resumed.data.routing_hint); return { kind: 'confirmed' }; } }
       return { kind: 'unknown', code: 'superserve_power_unconfirmed' };
     } catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown', code: code(error) })); }
   }

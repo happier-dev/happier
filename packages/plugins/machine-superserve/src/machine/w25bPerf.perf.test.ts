@@ -84,8 +84,8 @@ describe('machine-superserve W25-B cost contracts', () => {
       },
     });
     expect(built).toMatchObject({ kind: 'ready' });
-    // Before: 12 /activate calls (1 mkdir + 10 putFile + 1 install). After: 1.
-    expect(activateCalls).toBe(1);
+    // Before W25-B: 12 /activate calls (1 mkdir + 10 putFile + 1 install); W25-B: 1; W60-P4: 0 (seeded from acquire/inspect).
+    expect(activateCalls).toBe(0);
 
     // Verify 401 refresh and power eviction on direct client.
     activateCalls = 0;

@@ -166,12 +166,16 @@ export async function resolveExistingSessionSpawnPreGate(params: Readonly<{
     return { shortCircuitResult: null };
   }
 
-  const restartUnavailable = Array.from(params.trackedSessionsByKey.values())
-    .some((tracked) => (
+  let restartUnavailable = false;
+  for (const tracked of params.trackedSessionsByKey.values()) {
+    if (
       tracked.happySessionId?.trim() === normalizedExistingSessionId
-      && tracked.agentRuntimeRunnerRestartDisposition
-        === 'runner_authority_unavailable'
-    ));
+      && tracked.agentRuntimeRunnerRestartDisposition === 'runner_authority_unavailable'
+    ) {
+      restartUnavailable = true;
+      break;
+    }
+  }
   if (restartUnavailable) {
     return {
       shortCircuitResult: {
@@ -203,9 +207,14 @@ export async function resolveExistingSessionSpawnPreGate(params: Readonly<{
       return { state: 'runner_unknown', reason: 'runner_presence_unproven' };
     }
   };
+  const hasUnboundPendingStartup = (): boolean => {
+    for (const tracked of params.trackedSessionsByKey.values()) {
+      if (isUnboundPendingStartup(tracked, params)) return true;
+    }
+    return false;
+  };
   let initialPresence = await probeExistingSessionPresence();
-  if (initialPresence.state === 'runner_absent'
-    && [...params.trackedSessionsByKey.values()].some((tracked) => isUnboundPendingStartup(tracked, params))) {
+  if (initialPresence.state === 'runner_absent' && hasUnboundPendingStartup()) {
     try {
       const associated = await associatePendingFreshStartup({
         sessionId: normalizedExistingSessionId, trackedSessionsByKey: params.trackedSessionsByKey,
@@ -219,18 +228,25 @@ export async function resolveExistingSessionSpawnPreGate(params: Readonly<{
   }
   if (initialPresence.state === 'runner_unknown') return refuseUnknownPresence();
   if (initialPresence.state === 'runner_absent') return { shortCircuitResult: null };
-  const pendingAccepted = [...params.trackedSessionsByKey.values()].some((tracked) =>
-    isPendingStartup(tracked, params)
-    && (tracked.happySessionId?.trim() === normalizedExistingSessionId
-      || tracked.spawnOptions?.existingSessionId?.trim() === normalizedExistingSessionId)
-    && typeof tracked.stopRequestedAtMs !== 'number');
+  let pendingAccepted = false;
+  let hasStopRequestedTracked = false;
+  for (const tracked of params.trackedSessionsByKey.values()) {
+    const matchesExisting = tracked.happySessionId?.trim() === normalizedExistingSessionId
+      || tracked.spawnOptions?.existingSessionId?.trim() === normalizedExistingSessionId;
+    if (!matchesExisting) continue;
+    if (typeof tracked.stopRequestedAtMs === 'number' && Number.isFinite(tracked.stopRequestedAtMs)) {
+      hasStopRequestedTracked = true;
+    } else if (isPendingStartup(tracked, params)) {
+      pendingAccepted = true;
+    }
+  }
   if (pendingAccepted) return { shortCircuitResult: { type: 'success', sessionId: normalizedExistingSessionId } };
 
   const waitStartedAtMs = Date.now();
   const waitBudgetMs = Math.max(0, params.waitForExitTimeoutMs);
   const remainingWaitMs = (): number => Math.max(0, waitBudgetMs - (Date.now() - waitStartedAtMs));
 
-  if (waitBudgetMs > 0) {
+  if (waitBudgetMs > 0 && hasStopRequestedTracked) {
     try {
       await waitForExistingSessionExitIfStopRequested({
         sessionId: normalizedExistingSessionId,
@@ -241,11 +257,10 @@ export async function resolveExistingSessionSpawnPreGate(params: Readonly<{
     } catch {
       params.logWarn('[DAEMON RUN] Failed while waiting for an existing session to exit; rechecking process presence');
     }
+    const presenceAfterStopWait = await probeExistingSessionPresence();
+    if (presenceAfterStopWait.state === 'runner_unknown') return refuseUnknownPresence();
+    if (presenceAfterStopWait.state === 'runner_absent') return { shortCircuitResult: null };
   }
-
-  const presenceAfterStopWait = await probeExistingSessionPresence();
-  if (presenceAfterStopWait.state === 'runner_unknown') return refuseUnknownPresence();
-  if (presenceAfterStopWait.state === 'runner_absent') return { shortCircuitResult: null };
 
   params.logDebug('[DAEMON RUN] Resume target is already running');
   let decision = await params.onAlreadyRunning?.(normalizedExistingSessionId);

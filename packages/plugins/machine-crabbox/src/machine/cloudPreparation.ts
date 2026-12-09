@@ -40,6 +40,10 @@ const checkpointSchema = defineProtocolObject({ id: text, leaseID: text, name: t
   retryAt: text.optional(),
   image: defineProtocolObject({ id: text, kind: text, architecture: text.optional() }, open).optional() }, open);
 const sourceSchema = defineProtocolObject({ id: text, provider: text, org: text, state: text }, open);
+const checkpointEnvelopeSchema = defineProtocolObject({ checkpoint: checkpointSchema }, open);
+const leaseEnvelopeSchema = defineProtocolObject({ lease: sourceSchema }, open);
+const verifiedImageEnvelopeSchema = defineProtocolObject({ image: defineProtocolObject({ id: text, state: text }, open) }, open);
+const deleteConfirmationSchema = defineProtocolObject({ checkpointID: text, deleted: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]) }, open);
 function failure(code: string) { return Object.assign(new Error(code), { code }); }
 function code(error: unknown) {
   return error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'native_preparation_unconfirmed';
@@ -121,7 +125,7 @@ export function createCrabboxCloudPreparation(context: PluginInvocationContext,
     if (op.coordinatorScope !== undefined && op.coordinatorScope !== coordinatorScope) throw failure('native_checkpoint_scope_mismatch');
   }
   function checkpoint(raw: unknown, op: Operation, imageId?: string) {
-    const value = defineProtocolObject({ checkpoint: checkpointSchema }, open).parse(raw).checkpoint;
+    const value = checkpointEnvelopeSchema.parse(raw).checkpoint;
     if (value.id !== op.checkpointId || value.leaseID !== op.leaseId || value.name !== op.name
       || value.provider !== op.launch.backendId || value.target !== op.launch.target || value.strategy !== 'image'
       || imageId !== undefined && value.state !== 'deleted' && value.image?.id !== imageId) throw failure('native_checkpoint_identity_mismatch');
@@ -135,7 +139,7 @@ export function createCrabboxCloudPreparation(context: PluginInvocationContext,
   async function observeSource(op: Operation): Promise<{ kind: 'absent' } | { kind: 'ended' } | { kind: 'present'; observation?: CrabboxObservation }> {
     const raw = await request('/v1/leases/' + op.leaseId);
     if (raw === undefined) return { kind: 'absent' };
-    const leasePayload = defineProtocolObject({ lease: sourceSchema }, open).parse(raw).lease;
+    const leasePayload = leaseEnvelopeSchema.parse(raw).lease;
     if (leasePayload.id !== op.leaseId || leasePayload.provider !== op.launch.backendId || leasePayload.org !== op.launch.namespace) throw failure('native_checkpoint_identity_mismatch');
     if (op.launch.backendId === 'aws' || op.launch.backendId === 'gcp') {
       const resource = { backendId: op.launch.backendId, transport: 'coordinator' as const, namespace: op.launch.namespace, leaseId: op.leaseId };
@@ -148,8 +152,8 @@ export function createCrabboxCloudPreparation(context: PluginInvocationContext,
   async function sourceState(op: Operation): Promise<'absent' | 'present' | 'ended'> {
     return (await observeSource(op)).kind;
   }
-  async function retire(op: Operation, removeState = false): Promise<'absent' | 'present' | 'ended'> {
-    const source = await observeSource(op);
+  async function retire(op: Operation, removeState = false, preObservedSource?: Awaited<ReturnType<typeof observeSource>>): Promise<'absent' | 'present' | 'ended'> {
+    const source = preObservedSource ?? await observeSource(op);
     if (source.kind === 'absent') return 'absent';
     if (source.kind === 'ended') { if (removeState) await rm(stateRoot(op), { recursive: true, force: true }); return 'ended'; }
     if (op.launch.backendId !== 'aws' && op.launch.backendId !== 'gcp') throw failure('crabbox_preparation_not_supported');
@@ -180,7 +184,7 @@ export function createCrabboxCloudPreparation(context: PluginInvocationContext,
     const verified = await request(checkpointPath(op) + '?verify=true');
     if (verified === undefined) return unknown(op);
     checkpoint(verified, op, value.image.id);
-    const image = defineProtocolObject({ image: defineProtocolObject({ id: text, state: text }, open) }, open).parse(verified).image;
+    const image = verifiedImageEnvelopeSchema.parse(verified).image;
     if (image.id !== value.image.id) throw failure('native_checkpoint_identity_mismatch');
     const imageState = image.state.toLowerCase();
     if (imageState === 'failed' || imageState === 'invalid') return { kind: 'failed', code: 'native_checkpoint_image_failed', nativeOperationRef: reference(op) };
@@ -247,9 +251,11 @@ export function createCrabboxCloudPreparation(context: PluginInvocationContext,
       if (!supported(launch)) throw failure('crabbox_preparation_not_supported');
       const imageEnvironment: Readonly<Record<string, string>> = launch.backendId === 'aws' ? { CRABBOX_AWS_AMI: launch.nativeImageId }
         : { CRABBOX_GCP_IMAGE: launch.nativeImageId, CRABBOX_GCP_PROJECT: launch.gcpProject, CRABBOX_GCP_ZONE: launch.gcpZone };
-      const run = await createCrabboxNativeStateExecution(context, root, { CRABBOX_COORDINATOR: connection.endpoint,
-        CRABBOX_COORDINATOR_TOKEN: connection.token, CRABBOX_COORDINATOR_MODE: 'managed', CRABBOX_ORG: connection.namespace, ...imageEnvironment });
-      await prepareState(root);
+      const [run] = await Promise.all([
+        createCrabboxNativeStateExecution(context, root, { CRABBOX_COORDINATOR: connection.endpoint,
+          CRABBOX_COORDINATOR_TOKEN: connection.token, CRABBOX_COORDINATOR_MODE: 'managed', CRABBOX_ORG: connection.namespace, ...imageEnvironment }),
+        prepareState(root),
+      ]);
       const warmed = await run(['warmup', '--provider', launch.backendId, '--target', launch.target, '--arch', 'amd64',
         '--lease-id', op.leaseId, '--keep', '--type', launch.nativeSizeId,
         '--ttl', `${launch.ttlSeconds}s`, '--idle-timeout', `${launch.idleTimeoutSeconds}s`]);
@@ -284,20 +290,35 @@ export function createCrabboxCloudPreparation(context: PluginInvocationContext,
     let op = operation(raw);
     try {
       checkLaunch(op);
-      const before = await readCheckpoint(op, raw.imageId);
-      if (op.coordinatorScope === undefined) {
+      let before: ProtocolSchemaOutput<typeof checkpointSchema> | undefined;
+      let preObservedSourceResult: PromiseSettledResult<Awaited<ReturnType<typeof observeSource>>> | undefined;
+      if (op.coordinatorScope !== undefined) {
+        const [checkpointResult, sourceResult] = await Promise.allSettled([
+          readCheckpoint(op, raw.imageId),
+          observeSource(op),
+        ]);
+        if (checkpointResult.status === 'rejected') throw checkpointResult.reason;
+        before = checkpointResult.value;
+        preObservedSourceResult = sourceResult;
+      } else {
+        before = await readCheckpoint(op, raw.imageId);
         if (!before) return unknown(op, 'native_checkpoint_scope_unproven');
         op = { ...op, coordinatorScope };
       }
       if (before && before.state !== 'deleted') {
         const deleted = await request(checkpointPath(op), 'DELETE');
         if (deleted !== undefined) {
-          const confirmation = defineProtocolObject({ checkpointID: text, deleted: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]) }, open).parse(deleted);
+          const confirmation = deleteConfirmationSchema.parse(deleted);
           if (confirmation.checkpointID !== op.checkpointId) throw failure('native_checkpoint_identity_mismatch');
           if (!confirmation.deleted) return { kind: 'pending', nativeOperationRef: reference(op) };
         }
       }
-      const retired = await retire(op, true);
+      let preObservedSource: Awaited<ReturnType<typeof observeSource>> | undefined;
+      if (preObservedSourceResult) {
+        if (preObservedSourceResult.status === 'rejected') throw preObservedSourceResult.reason;
+        preObservedSource = preObservedSourceResult.value;
+      }
+      const retired = await retire(op, true, preObservedSource);
       return retired === 'ended' || retired === 'absent' && !await stateExists(op)
         ? { kind: 'confirmed' } : { kind: 'pending', nativeOperationRef: reference(op) };
     } catch (error) { return caught(error, op); }

@@ -102,26 +102,39 @@ export function createDigitalOceanPreparationClient(options: DigitalOceanTranspo
     return result.status === 404 ? null : parse(snapshotEnvelopeSchema, result.body).snapshot;
   }
   async function locate(operation: Operation) {
-    const source = await sourceFor(operation);
-    const ids = operation.snapshotId ? [operation.snapshotId] : source ? source.snapshot_ids.map(String)
-      : (await collection('/images?tag_name=' + encodeURIComponent(operation.operationTag), 'images', imageIdEntrySchema)).map(image => String(image.id));
-    const fetched = new Array<Snapshot | null>(ids.length).fill(null);
-    let nextIndex = 0;
-    let firstError: unknown;
-    let hasError = false;
-    await Promise.all(Array.from({ length: Math.min(6, ids.length) }, async () => {
-      while (!hasError) {
-        const currentIndex = nextIndex++;
-        if (currentIndex >= ids.length) return;
-        try {
-          fetched[currentIndex] = await snapshotFor(ids[currentIndex]!);
-        } catch (error) {
-          if (!hasError) { hasError = true; firstError = error; }
-          return;
+    let source: Source | null;
+    let ids: string[];
+    let fetched: Array<Snapshot | null>;
+    if (operation.snapshotId) {
+      const [observedSource, observedSnapshot] = await Promise.all([
+        sourceFor(operation),
+        snapshotFor(operation.snapshotId),
+      ]);
+      source = observedSource;
+      ids = [operation.snapshotId];
+      fetched = [observedSnapshot];
+    } else {
+      source = await sourceFor(operation);
+      ids = source ? source.snapshot_ids.map(String)
+        : (await collection('/images?tag_name=' + encodeURIComponent(operation.operationTag), 'images', imageIdEntrySchema)).map(image => String(image.id));
+      fetched = new Array<Snapshot | null>(ids.length).fill(null);
+      let nextIndex = 0;
+      let firstError: unknown;
+      let hasError = false;
+      await Promise.all(Array.from({ length: Math.min(6, ids.length) }, async () => {
+        while (!hasError) {
+          const currentIndex = nextIndex++;
+          if (currentIndex >= ids.length) return;
+          try {
+            fetched[currentIndex] = await snapshotFor(ids[currentIndex]!);
+          } catch (error) {
+            if (!hasError) { hasError = true; firstError = error; }
+            return;
+          }
         }
-      }
-    }));
-    if (hasError) throw firstError;
+      }));
+      if (hasError) throw firstError;
+    }
     const candidates: Snapshot[] = [];
     for (let index = 0; index < ids.length; index++) {
       const snapshotId = ids[index]!;
@@ -187,8 +200,9 @@ export function createDigitalOceanPreparationClient(options: DigitalOceanTranspo
         region: launch.regionSlug, size: launch.sizeSlug, image: launch.imageId, ipv6: launch.publicNetworking.ipv6,
         tags: [operation.operationTag], user_data: cloudInit, with_droplet_agent: false });
       allocated = true;
-      operation = { ...operation, dropletId: parse(dropletIdEnvelopeSchema, created.body).droplet.id };
-      let source = await sourceFor(operation);
+      const createdFull = dropletEnvelopeSchema.safeParse(created.body);
+      operation = { ...operation, dropletId: createdFull.success ? createdFull.data.droplet.id : parse(dropletIdEnvelopeSchema, created.body).droplet.id };
+      let source: Source | null = createdFull.success ? checkSource(createdFull.data.droplet, operation) : await sourceFor(operation);
       while (source && source.status !== 'off') {
         if (source.status !== 'new' && source.status !== 'active') throw new PreparationError('digitalocean_preparation_source_state_unsupported');
         // No vendor cloud-init-result API exists. Only our successful script powers

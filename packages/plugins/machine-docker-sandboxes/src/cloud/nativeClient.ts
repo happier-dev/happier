@@ -69,6 +69,19 @@ export type CloudContext = Pick<PluginInvocationContext, 'signal' | 'invokedAtMs
 export function createCloudClient(context: CloudContext) {
   let managementToken: Promise<string> | undefined;
   const credentials = new Map<string, Promise<EndpointCredential>>();
+  const endpoints = new Map<string, Readonly<{ base: string; audience: string }>>();
+  function parseValidatedEndpoint(item: Sandbox): Readonly<{ base: string; audience: string }> {
+    const endpoint = object(item.endpoint), authentication = object(endpoint.authentication);
+    if (endpoint.protocol !== 'http' || endpoint.apiVersion !== 'v1' || authentication.scheme !== 'scopedBearer'
+      || endpoint.sandbox !== item.name || endpoint.sandboxUid !== item.name.slice('sandboxes/'.length)) return invalidResponse();
+    const uri = new URL(text(endpoint.uri));
+    if (uri.protocol !== 'https:' || uri.username || uri.password || uri.search || uri.hash) return invalidResponse();
+    return { base: uri.href.replace(/\/$/, ''), audience: text(endpoint.credentialAudience) };
+  }
+  function rememberEndpoint(item: Sandbox): void {
+    if (item.endpoint === undefined) return;
+    try { endpoints.set(item.name, parseValidatedEndpoint(item)); } catch { endpoints.delete(item.name); }
+  }
   async function request(url: string, method: HttpRequest['method'], token: string | undefined,
     body?: Uint8Array, headers: Record<string, string> = {}) {
     context.signal.throwIfAborted();
@@ -118,6 +131,7 @@ export function createCloudClient(context: CloudContext) {
   async function read(resource: Resource) {
     const item = sandbox(json((await management(resource.sandboxName)).body));
     if (item.name !== resource.sandboxName) return invalidResponse();
+    rememberEndpoint(item);
     return item;
   }
   async function listPage(path: 'sandboxes' | 'snapshots', query: URLSearchParams) {
@@ -139,6 +153,7 @@ export function createCloudClient(context: CloudContext) {
     }
   }
   function settle(item: Sandbox, operation: Operation): Reconciled {
+    rememberEndpoint(item);
     if (item.status === 'running') return { kind: 'bound', resource: { ...reference({ sandboxName: item.name }), origin: 'created' } };
     if (item.status === 'failed') return { kind: 'unknown', recovery: { reference: item.name, reason: 'docker_cloud_failed' } };
     return { kind: 'pending', nativeOperationRef: reference({ ...operation, sandboxName: item.name }) };
@@ -187,19 +202,20 @@ export function createCloudClient(context: CloudContext) {
     }
   }
   async function issueEndpointCredential(resource: Resource, scope: EndpointScope): Promise<EndpointCredential> {
-    const item = await read(resource), endpoint = object(item.endpoint), authentication = object(endpoint.authentication);
-    if (endpoint.protocol !== 'http' || endpoint.apiVersion !== 'v1' || authentication.scheme !== 'scopedBearer'
-      || endpoint.sandbox !== item.name || endpoint.sandboxUid !== item.name.slice('sandboxes/'.length)) return invalidResponse();
-    const uri = new URL(text(endpoint.uri));
-    if (uri.protocol !== 'https:' || uri.username || uri.password || uri.search || uri.hash) return invalidResponse();
+    let endpointInfo = endpoints.get(resource.sandboxName);
+    if (!endpointInfo) {
+      const item = await read(resource);
+      endpointInfo = parseValidatedEndpoint(item);
+      endpoints.set(item.name, endpointInfo);
+    }
     const permissions = endpointPermissions[scope];
-    const credential = object(json((await management(item.name + '/endpoint-credentials', 'POST', { permissions })).body));
+    const credential = object(json((await management(resource.sandboxName + '/endpoint-credentials', 'POST', { permissions })).body));
     const granted = credential.permissions;
-    if (credential.sandbox !== item.name || credential.audience !== text(endpoint.credentialAudience)
+    if (credential.sandbox !== resource.sandboxName || credential.audience !== endpointInfo.audience
       || !Array.isArray(granted) || !permissions.every(permission => granted.includes(permission))) return invalidResponse();
     const expiresAt = Date.parse(text(credential.expireTime));
     if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return invalidResponse();
-    return { base: uri.href.replace(/\/$/, ''), token: text(credential.token), expiresAt };
+    return { base: endpointInfo.base, token: text(credential.token), expiresAt };
   }
   async function withEndpoint<T>(resource: Resource, scope: EndpointScope, send: (credential: EndpointCredential) => Promise<T>): Promise<T> {
     context.signal.throwIfAborted();
@@ -210,7 +226,10 @@ export function createCloudClient(context: CloudContext) {
       return issued;
     };
     const invalidate = (issued: Promise<EndpointCredential>) => {
-      if (credentials.get(key) === issued) credentials.delete(key);
+      if (credentials.get(key) === issued) {
+        credentials.delete(key);
+        endpoints.delete(resource.sandboxName);
+      }
     };
     const resolve = async (issued: Promise<EndpointCredential>) => {
       try { return await issued; }
@@ -308,6 +327,7 @@ export function createCloudClient(context: CloudContext) {
     return response.status === 202 ? { kind: 'unknown' } : (await read(resource)).status === desired ? { kind: 'confirmed' } : { kind: 'unknown' };
   }
   async function destroy(resource: Resource, waitForObservation?: () => Promise<void>): Promise<MachineProvisionerPowerResultV1> {
+    endpoints.delete(resource.sandboxName);
     try {
       const item = await read(resource);
       if (item.status !== 'deleting') await management(item.name, 'DELETE', undefined, { 'If-Match': item.etag });

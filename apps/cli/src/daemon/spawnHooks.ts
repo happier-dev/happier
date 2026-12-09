@@ -245,6 +245,10 @@ export function createDaemonSpawnToolResolutionContext(params: Readonly<{
         let settled = false;
         let stdout = '';
         let stderr = '';
+        let stdoutBytes = 0;
+        let stderrBytes = 0;
+        const maxStdoutBytes = input.maxStdoutBytes;
+        const maxStderrBytes = input.maxStderrBytes;
         const stdoutDecoder = new TextDecoder('utf-8');
         const stderrDecoder = new TextDecoder('utf-8');
         let outputDecodersFlushed = false;
@@ -252,11 +256,48 @@ export function createDaemonSpawnToolResolutionContext(params: Readonly<{
         let forcedFailure: Extract<DaemonRunToolResultV1, { ok: false }> | null = null;
         let timeout: ReturnType<typeof setTimeout> | null = null;
 
+        const appendStdout = (text: string) => {
+          if (!text) return;
+          if (maxStdoutBytes === undefined || maxStdoutBytes < 0) {
+            stdout += text;
+            return;
+          }
+          if (stdoutBytes >= maxStdoutBytes) return;
+          const textBytes = Buffer.byteLength(text, 'utf8');
+          if (stdoutBytes + textBytes <= maxStdoutBytes) {
+            stdout += text;
+            stdoutBytes += textBytes;
+            return;
+          }
+          stdout = appendProcessOutput(stdout, text, maxStdoutBytes);
+          stdoutBytes = Buffer.byteLength(stdout, 'utf8');
+        };
+        const appendStderr = (text: string) => {
+          if (!text) return;
+          if (maxStderrBytes === undefined || maxStderrBytes < 0) {
+            stderr += text;
+            return;
+          }
+          if (stderrBytes >= maxStderrBytes) return;
+          const textBytes = Buffer.byteLength(text, 'utf8');
+          if (stderrBytes + textBytes <= maxStderrBytes) {
+            stderr += text;
+            stderrBytes += textBytes;
+            return;
+          }
+          stderr = appendProcessOutput(stderr, text, maxStderrBytes);
+          stderrBytes = Buffer.byteLength(stderr, 'utf8');
+        };
+
         const flushProcessOutputDecoders = () => {
           if (outputDecodersFlushed) return;
           outputDecodersFlushed = true;
-          stdout = appendProcessOutput(stdout, stdoutDecoder.decode(), input.maxStdoutBytes);
-          stderr = appendProcessOutput(stderr, stderrDecoder.decode(), input.maxStderrBytes);
+          if (maxStdoutBytes === undefined || maxStdoutBytes < 0 || stdoutBytes < maxStdoutBytes) {
+            appendStdout(stdoutDecoder.decode());
+          }
+          if (maxStderrBytes === undefined || maxStderrBytes < 0 || stderrBytes < maxStderrBytes) {
+            appendStderr(stderrDecoder.decode());
+          }
         };
 
         const finish = (createResult: () => DaemonRunToolResultV1) => {
@@ -321,18 +362,12 @@ export function createDaemonSpawnToolResolutionContext(params: Readonly<{
         }
 
         child.stdout.on('data', (chunk: string | Buffer | Uint8Array) => {
-          stdout = appendProcessOutput(
-            stdout,
-            decodeProcessOutputChunk(stdoutDecoder, chunk),
-            input.maxStdoutBytes,
-          );
+          if (maxStdoutBytes !== undefined && maxStdoutBytes >= 0 && stdoutBytes >= maxStdoutBytes) return;
+          appendStdout(decodeProcessOutputChunk(stdoutDecoder, chunk));
         });
         child.stderr.on('data', (chunk: string | Buffer | Uint8Array) => {
-          stderr = appendProcessOutput(
-            stderr,
-            decodeProcessOutputChunk(stderrDecoder, chunk),
-            input.maxStderrBytes,
-          );
+          if (maxStderrBytes !== undefined && maxStderrBytes >= 0 && stderrBytes >= maxStderrBytes) return;
+          appendStderr(decodeProcessOutputChunk(stderrDecoder, chunk));
         });
         child.on('error', (error) => {
           finish(() => ({

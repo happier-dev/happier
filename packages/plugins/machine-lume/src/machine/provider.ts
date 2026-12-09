@@ -108,10 +108,14 @@ export function createLumeProvider({ native, observedAt, signal, warn }: Readonl
       const selectedImage = resolveLumeOptionsImageCandidate(query);
       const nativeImageSelected = query.image?.kind === 'native-image';
       const customImage = selectedImage.success && selectedImage.data.kind === 'native-image' ? selectedImage.data : undefined;
-      const [catalogs, locations, inventory] = await Promise.all([
+      const selectedCatalogDiskId = query.diskBytes === undefined && query.cpu !== undefined && query.memoryBytes !== undefined
+        && selectedImage.success && selectedImage.data.kind === 'catalog' && qualifiedSshImage(selectedImage.data.id)
+        ? selectedImage.data.id : undefined;
+      const [catalogs, locations, inventory, selectedImageDisk] = await Promise.all([
         nativeImageSelected ? Promise.resolve([]) : Promise.all([native.catalog('macos', signal), native.catalog('macos-tahoe-cua', signal)]),
         native.locations(signal),
         native.inventory(signal),
+        selectedCatalogDiskId !== undefined ? native.imageDiskBytes(selectedCatalogDiskId, signal) : Promise.resolve(undefined),
       ]);
       if (catalogs.some(catalog => catalog.kind !== 'catalog') || locations.kind !== 'locations') {
         const nativeCause = [locations, ...catalogs].map(nativeCauseOf).find(cause => cause !== undefined);
@@ -120,12 +124,7 @@ export function createLumeProvider({ native, observedAt, signal, warn }: Readonl
       // Cache IDs lose the tag and truncate the manifest digest. Only native
       // registry-returned references form launch choices; the qualification
       // owner filters private-carrier support. No guessed sizes/headroom.
-      let diskBytes = query.diskBytes;
-      if (diskBytes === undefined && query.cpu !== undefined && query.memoryBytes !== undefined
-        && selectedImage.success && selectedImage.data.kind === 'catalog' && qualifiedSshImage(selectedImage.data.id)) {
-        const imageDisk = await native.imageDiskBytes(selectedImage.data.id, signal);
-        if (imageDisk.kind === 'image') diskBytes = imageDisk.diskBytes;
-      }
+      const diskBytes = query.diskBytes ?? (selectedImageDisk?.kind === 'image' ? selectedImageDisk.diskBytes : undefined);
       const size = query.cpu !== undefined && query.memoryBytes !== undefined && diskBytes !== undefined
         ? { cpu: query.cpu, memoryBytes: query.memoryBytes, diskBytes } : undefined;
       const storage = locations.locations.find(location => location.name === query.storage)?.name;
@@ -193,7 +192,8 @@ export function createLumeProvider({ native, observedAt, signal, warn }: Readonl
         return observed.vendorStatus === 'stopped' ? configureAndStart(launch, resource, observed) : pending(resource);
       }
       const reference = launch.image.kind === 'prepared' ? undefined : launch.image.kind === 'catalog' ? launch.image.id : launch.image.reference;
-      const [runtime, locations, images, disk, initialCacheState] = await Promise.all([
+      const preparedSource = launch.image.kind === 'prepared' ? { storage: launch.image.storage, vmName: launch.image.vmName } : undefined;
+      const [runtime, locations, images, disk, initialCacheState, preparedInspection] = await Promise.all([
         native.check(signal),
         native.locations(signal),
         launch.image.kind === 'catalog' && reference !== undefined
@@ -203,15 +203,16 @@ export function createLumeProvider({ native, observedAt, signal, warn }: Readonl
           ? native.imageDiskBytes(reference, signal)
           : Promise.resolve(undefined),
         launch.image.kind !== 'prepared' ? native.cacheState(signal) : Promise.resolve(undefined),
+        preparedSource !== undefined ? native.inspect(preparedSource, signal) : Promise.resolve(undefined),
       ]);
       if (runtime.kind !== 'runtime' || locations.kind !== 'locations') {
         const nativeCause = nativeCauseOf(runtime) ?? nativeCauseOf(locations);
         return { kind: 'rejected', code: 'provider_unavailable', ...(nativeCause ? { nativeCause } : {}) };
       }
       if (!locations.locations.some(location => location.name === launch.storage)) return { kind: 'rejected', code: 'invalid_request' };
-      if (launch.image.kind === 'prepared') {
-        const source = { storage: launch.image.storage, vmName: launch.image.vmName };
-        const prepared = await native.inspect(source, signal);
+      if (preparedSource !== undefined) {
+        const source = preparedSource;
+        const prepared = preparedInspection!;
         if (prepared.kind === 'absent') return { kind: 'rejected', code: MANAGED_PREPARED_INPUT_UNAVAILABLE_V1 };
         const cloned = await native.clone(source, nativeIdentity(resource), signal);
         if (cloned.kind !== 'clone-accepted') return pending(resource, nativeCauseOf(cloned));

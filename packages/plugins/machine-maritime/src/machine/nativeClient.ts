@@ -69,7 +69,10 @@ export function createMaritimeNativeClient(request: typeof fetch, signal: AbortS
     const native = identity(value, operation.launch.kind, operation.managedId);
     // Creation/deployment is asynchronous. The existing acquisition owner
     // schedules reconciliation; bootstrap must not run against a creating VM.
-    return nativePower(native.status) === 'unknown' ? pending(operation) : bound(native, operation);
+    const powerState = nativePower(native.status);
+    if (powerState === 'unknown') return pending(operation);
+    if (powerState === 'running') confirmedRunning.add(`${operation.launch.kind}:${native.id}`);
+    return bound(native, operation);
   }
   async function matches(kind: MaritimeLaunch['kind'], managedId: string) {
     const boxes = kind === 'agent-box';
@@ -97,8 +100,14 @@ export function createMaritimeNativeClient(request: typeof fetch, signal: AbortS
     try {
       const native = await read(resource);
       const billing = BILLING_BY_KIND[resource.kind];
-      return native ? { observedAt, availability: 'present', power: nativePower(native.status), storage: 'retained', billing }
-        : { observedAt, availability: 'absent', storage: 'lost', billing };
+      if (!native) {
+        confirmedRunning.delete(resourceKey(resource));
+        return { observedAt, availability: 'absent', storage: 'lost', billing };
+      }
+      const powerState = nativePower(native.status);
+      if (powerState === 'running') confirmedRunning.add(resourceKey(resource));
+      else confirmedRunning.delete(resourceKey(resource));
+      return { observedAt, availability: 'present', power: powerState, storage: 'retained', billing };
     } catch (error) { signal.throwIfAborted(); return projectMaritimeNativeFailure(error, () => observeMachineProvisionerNativeRead(observedAt, { kind: 'unknown', reason: safeCode(error) })); }
   }
   async function power(resource: MaritimeResource, intent: string): Promise<MachineProvisionerPowerResultV1> {

@@ -304,16 +304,19 @@ export function createCoderClient(input: { endpoint?: string; request: (path: st
         // another build merely because the earlier reply was uncertain.
         const build = native.latest_build.transition === intent && inProgress(native.latest_build.status)
           ? native.latest_build : await submitBuild(resource, intent);
+        let observed = build;
+        let polled = false;
         while (true) {
-          const observed = await buildObservation(resource, build.id);
           if (observed.transition !== intent) fail('coder_resource_mismatch');
           if (buildFailed(observed)) return { kind: 'unknown', code: 'coder_build_failed' };
-          if (observed.job.status === 'succeeded') {
+          if (observed.job.status === 'succeeded' && (polled || !inProgress(observed.status))) {
             native = await read(resource);
             if (!native) return { kind: 'unknown', code: 'managed_not_found' };
             if (powerOf(native) === (intent === 'start' ? 'running' : 'stopped')) return { kind: 'confirmed' };
           }
           await input.waitForObservation(); input.signal.throwIfAborted();
+          observed = await buildObservation(resource, build.id);
+          polled = true;
         }
       } catch (error) { input.signal.throwIfAborted(); return projectCoderFailure(error, () => ({ kind: issued ? 'unknown' : 'refused', code: coderFailureCode(error) })); }
     },

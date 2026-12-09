@@ -496,15 +496,30 @@ export function createDaemonSessionHost(params: Readonly<{
         const sessionId = tracked.happySessionId;
         reconciled.push(watched.admitted.then(async (admitted) => {
           if (!admitted || !sessionId) return admitted;
+          const liveWorkPromise = observeLiveWork
+            ? readLocalSessionHostLiveWork({ hostPid: host.pid, trackingKey: tracked.trackingKey })
+            : undefined;
+          const persistedLifecyclePromise = readPersistedLifecycle(sessionId, tracked).then(
+            (state) => ({ ok: true as const, state }),
+            () => ({ ok: false as const }),
+          );
+          const [rawLiveWork, lifecycleResult] = await Promise.all([
+            liveWorkPromise,
+            persistedLifecyclePromise,
+          ]);
           if (observeLiveWork) {
-            const liveWork = SessionInputLiveWorkSchema.safeParse(
-              await readLocalSessionHostLiveWork({ hostPid: host.pid, trackingKey: tracked.trackingKey }));
+            const liveWork = SessionInputLiveWorkSchema.safeParse(rawLiveWork);
             if (liveWork.success) observeLiveWork(tracked, liveWork.data);
           }
+          if (!lifecycleResult.ok) {
+            logger.warn('[DAEMON RUN] Could not apply recorded lifecycle to a reattached hosted Session', {
+              trackingKey: tracked.trackingKey,
+            });
+            return true;
+          }
           try {
-            const state = await readPersistedLifecycle(sessionId, tracked);
             const admission = resolveSessionAutoResumeAdmissionV1({
-              ...state, machineAvailable: true, authorityAvailable: state.metadata !== null,
+              ...lifecycleResult.state, machineAvailable: true, authorityAvailable: lifecycleResult.state.metadata !== null,
             });
             if (admission === 'archived' || admission === 'held_by_person') {
               await stopReattachedSession(sessionId, tracked);

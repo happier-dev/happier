@@ -10,7 +10,7 @@ import { executeEnvd, type EnvdSession } from './envd.js';
 // the upstream revision. No vendor SDK or lifecycle retry loop.
 const open = { policy: 'additive-open/drop' } as const;
 const text = defineProtocolString({ minLength: 1 });
-const identitySchema = defineProtocolObject({ sandboxID: text }, open);
+const identitySchema = defineProtocolObject({ sandboxID: text, envdAccessToken: text.optional() }, open);
 const listedSchema = defineProtocolObject({ sandboxID: text,
   metadata: defineProtocolObject({ 'happier-managed-id': text.optional() }, open).optional(),
 }, open);
@@ -42,7 +42,7 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
   async function http(path: string, method = 'GET', body?: unknown, headers?: HeadersInit) {
     signal.throwIfAborted();
     const response = await request(E2B_API_ORIGIN + path, { method, redirect: 'error', signal,
-      headers: { 'content-type': 'application/json', ...Object.fromEntries(new Headers(headers)) },
+      headers: headers === undefined ? { 'content-type': 'application/json' } : { 'content-type': 'application/json', ...Object.fromEntries(new Headers(headers)) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     return response;
   }
@@ -59,10 +59,15 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
     const result = detailSchema.safeParse(await json(response));
     if (!result.success || result.data.sandboxID !== resource.sandboxId || result.data.metadata?.['happier-managed-id'] !== resource.managedId
       || !Number.isFinite(Date.parse(result.data.endAt))) throw invalid();
+    if (result.data.state === 'running') seedGuest(result.data.sandboxID, result.data.envdAccessToken);
     return result.data;
   }
   const guestSessions = new Map<string, Promise<EnvdSession>>();
   function evictGuest(sandboxId: string) { guestSessions.delete(sandboxId); }
+  function seedGuest(sandboxId: string, envdAccessToken: string | undefined) {
+    if (!envdAccessToken || !/^[a-zA-Z0-9-]+$/u.test(sandboxId)) return;
+    guestSessions.set(sandboxId, Promise.resolve({ origin: `https://49983-${sandboxId}.e2b.app`, token: envdAccessToken }));
+  }
   async function fetchGuest(resource: E2bResource): Promise<EnvdSession> {
     const native = await read(resource);
     if (!native || native.state !== 'running' || !native.envdAccessToken) throw new E2bNativeError({ code: 'e2b_guest_unavailable' });
@@ -192,7 +197,10 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
       if (current.state === 'running') return { kind: 'confirmed' };
       const response = await http('/v2' + pathOf(resource) + '/connect', 'POST', { timeout: resource.timeoutSeconds });
       const decoded = identitySchema.safeParse(await json(response));
-      if (decoded.success && decoded.data.sandboxID === resource.sandboxId) return { kind: 'confirmed' };
+      if (decoded.success && decoded.data.sandboxID === resource.sandboxId) {
+        seedGuest(decoded.data.sandboxID, decoded.data.envdAccessToken);
+        return { kind: 'confirmed' };
+      }
     }
     return { kind: 'unknown', code: 'e2b_power_unconfirmed' };
   }
@@ -228,7 +236,9 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
         if (credentialRefusal) return { kind: 'rejected', code: credentialRefusal };
         if (isMachineProvisionerCreateRefusal(response.status, [409, 422])) return { kind: 'rejected', code: 'provider_unavailable' };
         const decoded = identitySchema.safeParse(await json(response));
-        return decoded.success ? { kind: 'bound', resource: { ...reference({ sandboxId: decoded.data.sandboxID, managedId, timeoutSeconds: launch.timeoutSeconds }), origin: 'created' as const } } : pending(operation);
+        if (!decoded.success) return pending(operation);
+        seedGuest(decoded.data.sandboxID, decoded.data.envdAccessToken);
+        return { kind: 'bound', resource: { ...reference({ sandboxId: decoded.data.sandboxID, managedId, timeoutSeconds: launch.timeoutSeconds }), origin: 'created' as const } };
       } catch (error) { return projectE2bNativeFailure(error, () => safeCode(error) === 'credential_unavailable' ? { kind: 'rejected', code: 'credential_unavailable' } : pending(operation)); }
     },
     recover, inspect, exec, power, destroy,
