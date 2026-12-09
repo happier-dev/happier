@@ -1995,23 +1995,29 @@ describe('Environment Telemetry capability views', () => {
       };
       return { body: { ok: true, result: answers[request.operation] } };
     } });
-    const { TelemetryCaptureTransportContext } = await import('./telemetryCaptureReads');
+    const receipt = {
+      ...createDeploymentReceiptDetailV1().deployment,
+      environmentId: hostedDetail.environment.id,
+      state: 'succeeded',
+      requestedAtMs: now - 60_000,
+      startedAtMs: now - 60_000,
+      settledAtMs: now - 45_000,
+    };
+    homes.answer(serverId, `/v1/deployments/environments/${hostedDetail.environment.id}/deployments`, {
+      body: { ok: true, items: [receipt], nextCursor: null },
+    });
     const screen = await renderScreen(
       <AppPresentationPlatformProvider>
         <ModalProvider>
           <TelemetryCaptureFixtureProvider invoke={collector(answers).invoke}>
-            <TelemetryCaptureTransportContext.Provider value={{
-              readReceipts: async () => ({ ok: true, items: [], nextCursor: null }),
-            }}>
-              <DeploymentTelemetryPanel
-                detail={hostedDetail}
-                lifetime={{ ...lifetime, scope }}
-                environmentName="Production"
-                active
-                eventsEndpoint={{ origin: 'https://api.happier.dev', publicKey: 'pub_hosted_123', serverTokenVariable: 'HAPPIER_TELEMETRY_TOKEN', hosted: true }}
-                onChanged={() => {}}
-              />
-            </TelemetryCaptureTransportContext.Provider>
+            <DeploymentTelemetryPanel
+              detail={hostedDetail}
+              lifetime={{ ...lifetime, scope }}
+              environmentName="Production"
+              active
+              eventsEndpoint={{ origin: 'https://api.happier.dev', publicKey: 'pub_hosted_123', serverTokenVariable: 'HAPPIER_TELEMETRY_TOKEN', hosted: true }}
+              onChanged={() => {}}
+            />
           </TelemetryCaptureFixtureProvider>
         </ModalProvider>
       </AppPresentationPlatformProvider>,
@@ -2019,6 +2025,7 @@ describe('Environment Telemetry capability views', () => {
     try {
       await waitForHomeGovernance(() => {
         expect(hostedCalls.map(c => c.operation)).toEqual(expect.arrayContaining(['trend', 'breakdown']));
+        expect(screen.findAll(node => node.props.children === t('deploymentTelemetry.product.deploy')).length).toBeGreaterThan(0);
       });
       expect(hostedCalls.map(c => c.operation)).not.toContain('funnel');
       expect(screen.findByTestId('project-deployments.telemetry.off')).toBeNull();

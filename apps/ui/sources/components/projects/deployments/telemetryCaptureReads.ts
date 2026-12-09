@@ -122,6 +122,19 @@ export type TelemetryUsagePricesRead = (
 ) => Promise<unknown>;
 type TelemetryReceiptsRead = (input: Readonly<{ serverId: string; environmentId: string; state: 'succeeded' }>, signal?: AbortSignal) => Promise<unknown>;
 
+async function readProductDeploymentReceipts(
+  readReceipts: TelemetryReceiptsRead,
+  input: Parameters<TelemetryReceiptsRead>[0],
+  signal?: AbortSignal,
+) {
+  const raw = await readReceipts(input, signal);
+  const failure = parseActionExecuteFailure(raw);
+  if (failure) throw createActionExecuteFailureError(failure);
+  const page = decodeDeploymentReceiptHistoryPageV1(raw, input.environmentId);
+  if (!page.ok) throw new HappyError(page.error, false, { code: page.error });
+  return page.items;
+}
+
 /** Both reads use the same front door scoped to the mounted caller. */
 export function createTelemetryCaptureTransport(execute: ReturnType<typeof createFrontDoorUiActionExecutor>): Readonly<{
   invoke: TelemetryCaptureInvoke;
@@ -359,14 +372,9 @@ export function createTelemetryCaptureReads(
     },
     async productReceipts(signal?: AbortSignal) {
       if (!readReceipts || environment.worktree) return [];
-      const raw = await readReceipts({
+      return readProductDeploymentReceipts(readReceipts, {
         serverId: environment.scope.serverId, environmentId: environment.environmentId, state: 'succeeded',
       }, signal);
-      const failure = parseActionExecuteFailure(raw);
-      if (failure) throw createActionExecuteFailureError(failure);
-      const page = decodeDeploymentReceiptHistoryPageV1(raw, environment.environmentId);
-      if (!page.ok) throw new HappyError(page.error, false, { code: page.error });
-      return page.items;
     },
     /** `funnelId` compares that named funnel's conversion; null compares the Environment's first funnel. */
     async compareProduct(windowMs: number, funnelId: string | null, signal?: AbortSignal) {
@@ -638,6 +646,12 @@ export function createHostedAnalyticsReads(
 ): TelemetryCaptureReads {
   const query = options?.queryHostedAnalytics ?? defaultQueryHostedAnalytics;
   const unsupported = () => Promise.reject(new HappyError('hosted_analytics_only', false, { code: 'hosted_analytics_only' }));
+  const readReceipts: TelemetryReceiptsRead = options?.readReceipts ?? (async (input, signal) => {
+    const result = await scopedHomeActionExecutor(environment.scope)(
+      DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1, input, { surface: 'ui', authority: 'present_user', signal },
+    );
+    return result.ok ? result.result : result;
+  });
   return {
     targetMachineId: '',
     statusReference: () => null,
@@ -651,15 +665,10 @@ export function createHostedAnalyticsReads(
     list: unsupported,
     costs: unsupported,
     metrics: unsupported,
-    receipts: async (signal?: AbortSignal) => {
-      if (!options?.readReceipts) return [];
-      const raw = await options.readReceipts(
-        { serverId: environment.serverIdentityId, environmentId: environment.environmentId, state: 'succeeded' },
-        signal,
-      );
-      const parsed = decodeDeploymentReceiptHistoryPageV1(raw);
-      return parsed.ok ? parsed.receipts : [];
-    },
+    productReceipts: signal => readProductDeploymentReceipts(readReceipts, {
+      serverId: environment.scope.serverId, environmentId: environment.environmentId, state: 'succeeded',
+    }, signal),
+    compareProduct: unsupported,
     appLlmCalls: unsupported,
     readFindingDismissal: unsupported,
     dismissFinding: unsupported,
