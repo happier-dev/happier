@@ -64,7 +64,7 @@ export function startRetentionWorker(params: Readonly<{
                     });
                     await params.reclaimStorage?.();
                 },
-            });
+            }).catch(error => logRetentionSweepFailed({ reason, error }));
             const today = new Date();
             await materializeDailyAccountCosts(env, today.toISOString().slice(0, 10));
             await refreshPriorDayVoiceCosts(env, new Date(today.getTime() - 86_400_000).toISOString().slice(0, 10));

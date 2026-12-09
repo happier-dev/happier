@@ -233,7 +233,7 @@ describe('operator cost sources on SQLite', () => {
             .toMatchObject([{ accountId: null, voiceCents: 20, totalCents: 20 }]);
     });
 
-    it('materializes a late conversation from yesterday in the existing retention sweep', async () => {
+    it.each(['successful sweep', 'failed sweep'] as const)('materializes current storage and late Voice costs after a %s', async (outcome) => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
         const today = new Date().toISOString().slice(0, 10);
@@ -252,18 +252,20 @@ describe('operator cost sources on SQLite', () => {
                 sttAudioBytes: 48_000 * 60, ttsCharacters: 0, llmUsageIncomplete: false,
             },
         } });
-        const worker = startRetentionWorker({ readEnv: async () => cloudEnv });
+        const reclaimStorage = vi.fn(async () => {
+            if (outcome === 'failed sweep') throw new Error('SQLite storage reclamation failed');
+        });
+        const worker = startRetentionWorker({ readEnv: async () => cloudEnv, reclaimStorage });
         try {
             await vi.waitFor(async () => {
-                const row = await db.accountDailyCostRollup.findUnique({
-                    where: { accountId_dayKey: { accountId: account.id, dayKey: today } },
-                });
-                expect(row?.artifactBytes).toBe(24n);
-                const prior = await db.accountDailyCostRollup.findUnique({
-                    where: { accountId_dayKey: { accountId: account.id, dayKey: yesterday } },
-                });
-                expect(prior?.voiceCents).toBeGreaterThan(0);
+                expect(reclaimStorage).toHaveBeenCalledTimes(1);
+                const lock = await db.globalLock.findUnique({ where: { key: 'server.retention.sweep' } });
+                expect(lock).toBeNull();
             }, { timeout: 30_000 });
+            const row = await db.accountDailyCostRollup.findUnique({
+                where: { accountId_dayKey: { accountId: account.id, dayKey: today } },
+            });
+            expect(row?.artifactBytes).toBe(24n);
             const prior = await db.accountDailyCostRollup.findUniqueOrThrow({
                 where: { accountId_dayKey: { accountId: account.id, dayKey: yesterday } },
             });
