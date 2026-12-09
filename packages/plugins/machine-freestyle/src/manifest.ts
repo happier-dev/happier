@@ -50,7 +50,7 @@ export const PLUGIN = definePlugin({
       scope: { serviceRefs: [ACCOUNT_ID], operations: ['use'], materializationKinds: ['httpHeaders'] } },
   ], optional: [] },
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
-    declaration: { title: 'Freestyle account', ui: { category: 'cloud-machines' }, authentication: {
+    declaration: { title: 'Freestyle', ui: { category: 'cloud-machines' }, authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'token', modes: [{
         id: 'token', title: 'API key', kind: 'manual', apiKey: true, outcomeReconciliation: 'none', credentialOrigin: 'authentication',
         browserReachability: 'unreachable',

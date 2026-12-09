@@ -42,6 +42,40 @@ describe('presentQualifiedConnectedAccountTarget', () => {
     expect(present('My cloud')).not.toHaveProperty('serviceFallback');
   });
 
+  it.each([
+    { name: 'E2B', load: () => import('../../../../../../packages/plugins/machine-e2b/src/manifest'),
+      account: () => import('../../../../../../packages/plugins/machine-e2b/src/account'), response: [] },
+    { name: 'Freestyle', load: () => import('../../../../../../packages/plugins/machine-freestyle/src/manifest'),
+      account: () => import('../../../../../../packages/plugins/machine-freestyle/src/account'), response: { vms: [], totalCount: 0 } },
+  ])('recognizes $name’s real unnamed connection as a service fallback while preserving a personal label', async ({ load, account, response }) => {
+    const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+    const { projectConnectedAccountDescriptorV1 } = await import('@happier-dev/protocol/connect/connectedAccountUiProjectionV1');
+    const { projectConnectedServiceRegistryEntries } = await import('./connectedServiceRegistry');
+    const { resolveQualifiedConnectedServiceRegistryDisplayName } = await import('@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName');
+    const manifest = PluginPortableReleaseManifestV1Schema.parse((await load()).PLUGIN.manifest);
+    const declaration = manifest.contributes.connectedAccountDescriptors[0]!;
+    const service = { pluginId: manifest.id, localId: declaration.id };
+    // The vendor HTTP/credential adapters are boundaries; the real probe produces the saved display facts.
+    const connected = await (await account()).connectedAccountRuntime.status({
+      signal: new AbortController().signal, credentials: { get: async () => 'fixture-token' },
+      services: { http: { request: async (request: { url: string }) => ({ status: 200, finalUrl: request.url,
+        headers: {}, body: new TextEncoder().encode(JSON.stringify(response)) }) } },
+    } as unknown as import('@happier-dev/plugin-sdk/connected-accounts').ConnectedAccountReadContext);
+    if (connected.status !== 'connected') throw new Error('Expected the provider’s default connected projection');
+    const descriptor = projectConnectedAccountDescriptorV1({ descriptor: declaration, pluginId: manifest.id, serviceId: declaration.id,
+      provenance: 'first_party', sourceKind: 'bundled', availability: { state: 'available', reason: 'resolved' }, diagnostics: [] });
+    const entries = projectConnectedServiceRegistryEntries({ scopeKey: 'home', status: 'ready', descriptors: [descriptor], conflicts: [], errorReason: null });
+    const ref = { service, accountId: 'unnamed-cloud-account' };
+    const input = { target: { kind: 'account' as const, account: ref }, accounts: [{ ref, displayName: connected.displayName }],
+      groups: [], labelsByKey: {}, serviceTitle: resolveQualifiedConnectedServiceRegistryDisplayName({ entries }, service, key => key) };
+    expect(presentQualifiedConnectedAccountTarget(input)).toMatchObject({ serviceFallback: true });
+    const named = presentQualifiedConnectedAccountTarget({ ...input, labelsByKey: {
+      [connectedServiceProfileKey({ serviceId: qualifiedConnectedAccountPreferenceServiceKey(service), profileId: ref.accountId })]: 'My cloud',
+    } });
+    expect(named.primaryLabel).toBe('My cloud');
+    expect(named).not.toHaveProperty('serviceFallback');
+  });
+
   it('hides the provider name in an account and its active pool summary while retaining a nickname', () => {
     const input = {
       accounts: [account],
