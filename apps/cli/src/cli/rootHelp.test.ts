@@ -50,6 +50,14 @@ describe('root help declaration projection', () => {
       .toBe(renderRootHelpText(listRegisteredCommandSurfaceEntries()));
   });
 
+  it('advertises Wait at the root without a positional Session argument', () => {
+    const entries = projectBundledRootHelpEntries(BUNDLED_FIRST_PARTY_PLUGIN_COMMAND_METADATA);
+    expect(entries.find((entry) => entry.command === 'wait')).toMatchObject({
+      rootHelpLabel: 'happier wait',
+      rootHelpDescription: 'Wait for a condition on an existing work item',
+    });
+  });
+
   it('uses the same Agent root reservations and collision admission', () => {
     const entries = projectBundledRootHelpEntries([{
       pluginId: 'acme.agents',

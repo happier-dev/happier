@@ -130,6 +130,7 @@ const handleSessionHelp = lazyCommandHandler(async () => async (context) => (awa
  * has no description for.
  */
 export const ACTION_CLI_ROOT_HELP: Readonly<Record<string, Readonly<{ label: string; description: string }>>> = {
+  wait: { label: 'happier wait', description: 'Wait for a condition on an existing work item' },
   teams: { label: 'happier teams', description: 'Manage Teams, members, and Team policy' },
   identity: { label: 'happier identity', description: 'Manage managed identity providers and GitHub Apps' },
   credentials: { label: 'happier credentials', description: 'Manage Team credential resources and usage' },
@@ -139,7 +140,7 @@ export const ACTION_CLI_ROOT_HELP: Readonly<Record<string, Readonly<{ label: str
 };
 
 /** First-class static entries that are only projections into these Actions. */
-const ACTION_OWNED_STATIC_PATHS = new Set(['list', 'ls', 'send', 'stop', 'wait', 'notify']);
+const ACTION_OWNED_STATIC_PATHS = new Set(['list', 'ls', 'send', 'stop', 'notify']);
 
 /**
  * Dedicated workflow leaves below multiplexed roots. They are intentionally

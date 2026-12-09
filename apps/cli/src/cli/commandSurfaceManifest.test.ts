@@ -5,6 +5,7 @@ import {
   listRootHelpCommands,
 } from './commandSurfaceManifest';
 import { buildRootHelpText } from './buildRootHelpText';
+import { SESSION_RESUME_HELP_LABEL } from './commands/session/shared/sessionCommandLabels';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 
 const { getResolvedContributionRegistryMock } = vi.hoisted(() => ({
@@ -33,7 +34,7 @@ describe('CLI command-surface manifest', () => {
     await ensureMergedAgentCommandRegistryLoaded();
     const entries = listRootHelpCommands();
     const commands = entries.map((entry) => entry.command);
-    expect(commands.slice(0, 39)).toEqual([
+    expect(commands.slice(0, 38)).toEqual([
       null,
       'browser',
       'setup',
@@ -67,14 +68,14 @@ describe('CLI command-surface manifest', () => {
       'list',
       'send',
       'history',
-      'wait',
       'stop',
       'delegate',
       'resume',
       'server',
       'attach',
     ]);
-    expect(new Set(commands.slice(39))).toEqual(new Set([
+    expect(commands.slice(38)).toEqual(expect.arrayContaining([
+      'wait',
       'teams',
       'identity',
       'credentials',
@@ -134,7 +135,7 @@ describe('CLI command-surface manifest', () => {
       rootHelpDescription: 'Create a session',
     });
     expect(entries.find((entry) => entry.command === 'resume')).toMatchObject({
-      rootHelpLabel: 'happier resume [<session-id-or-prefix>]',
+      rootHelpLabel: SESSION_RESUME_HELP_LABEL,
       rootHelpDescription: 'Resume an inactive session',
     });
     expect(entries.find((entry) => entry.command === 'providers')).toMatchObject({

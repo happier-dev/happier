@@ -29,7 +29,6 @@ describe('first-class CLI session command help', () => {
     ['ls', 'session_list'],
     ['send', 'session_send'],
     ['history', 'session_history'],
-    ['wait', 'wait'],
     ['stop', 'session_stop'],
     ['delegate', 'session_delegate_start'],
   ] as const)('keeps --json help parseable for %s', async (command, expectedKind) => {
@@ -80,7 +79,7 @@ describe('first-class CLI session command help', () => {
     }
   });
 
-  it.each(['list', 'send', 'history', 'wait', 'stop', 'delegate'] as const)(
+  it.each(['list', 'send', 'history', 'stop', 'delegate'] as const)(
     'advertises the shared machine selector for %s',
     async (command) => {
       const sessionCommand = FIRST_CLASS_SESSION_COMMANDS.find((entry) => entry.command === command);

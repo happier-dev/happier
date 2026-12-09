@@ -100,13 +100,6 @@ export const FIRST_CLASS_SESSION_COMMANDS: readonly FirstClassSessionCommandDesc
     handler: delegateToSessionCommand(['history']),
   },
   {
-    command: 'wait',
-    sessionPath: ['wait'],
-    rootHelpLabel: 'happier wait <session> [options]',
-    rootHelpDescription: 'Wait for a session to become idle',
-    handler: delegateToCompiledActionCliCommand(['wait']),
-  },
-  {
     command: 'stop',
     sessionPath: ['stop'],
     rootHelpLabel: 'happier stop <session>',
