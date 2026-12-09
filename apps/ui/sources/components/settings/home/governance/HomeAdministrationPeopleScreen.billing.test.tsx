@@ -181,14 +181,16 @@ describe('HomeAdministrationPeopleScreen on a Home that sells plans', () => {
     );
   });
 
-  it('sends a billing filter to the Home and lists the people it names', async () => {
+  it.each(['pro', 'free'])('sends the %s filter to the Home and lists the people it names', async (planId) => {
     const home = await addHome({ plans: true });
     harness.answer(home, BILLING_PEOPLE_PATH, {
       select: (input) =>
-        (input as { filter?: { planId?: string } }).filter?.planId === 'pro'
+        (input as { filter?: { planId?: string } }).filter?.planId === planId
           ? {
               body: {
-                items: [billingPerson('cleo', 'Cleo Park', 'pro', 'polar')],
+                items: [planId === 'free'
+                  ? billingPerson('cleo', 'Cleo Park', null, null)
+                  : billingPerson('cleo', 'Cleo Park', 'pro', 'polar')],
                 nextCursor: null,
               },
             }
@@ -222,7 +224,7 @@ describe('HomeAdministrationPeopleScreen on a Home that sells plans', () => {
     await act(async () => {
       menu().props.filter.onChange({
         type: 'add',
-        condition: { fieldId: 'planId', operator: 'is', values: ['pro'] },
+        condition: { fieldId: 'planId', operator: 'is', values: [planId] },
       });
     });
 
@@ -236,7 +238,7 @@ describe('HomeAdministrationPeopleScreen on a Home that sells plans', () => {
         .requestsFor(BILLING_PEOPLE_PATH)
         .map((request) => request.input)
         .at(-1),
-    ).toEqual({ filter: { planId: 'pro' } });
+    ).toEqual({ filter: { planId } });
     const ids = collectRenderedTestIds(screen.tree.toJSON());
     expect(ids).not.toContain('home-people-row:ana');
     expect(ids).toContain('home-people-filter-count');
@@ -244,7 +246,7 @@ describe('HomeAdministrationPeopleScreen on a Home that sells plans', () => {
     expect(screen.getTextContent()).toContain('homeGovernance.billing.people.count(count=1)');
   });
 
-  it('names each plan as this Home configured it and offers only its plans in the Plan filter', async () => {
+  it('names each plan as this Home configured it and offers its plans and the base tier in the Plan filter', async () => {
     const configured = homePlansFixture({ planIds: ['plus', 'pro'] });
     const home = await addHome({
       plans: true,
@@ -283,6 +285,7 @@ describe('HomeAdministrationPeopleScreen on a Home that sells plans', () => {
       ).valueOptions;
     // Lite is in the Cloud catalog; this Home does not sell it, so it is not a choice.
     expect(planChoices).toEqual([
+      { value: 'free', label: 'Cloud Free' },
       { value: 'plus', label: 'Studio' },
       { value: 'pro', label: 'Pro' },
     ]);

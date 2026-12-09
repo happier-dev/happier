@@ -45,6 +45,18 @@ describe("Home billing People", () => {
         }))).toEqual({ status: "rejected", code: "home_governance_forbidden" });
     });
 
+    it("filters for effective Cloud Free before paging People", async () => {
+        const env = { ...process.env, HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
+        const now = new Date("2026-12-06T12:00:00.000Z");
+        const page = await inReadSnapshot((tx) => listHomeBillingPeopleInTx(tx, {
+            actorAccountId: "owner", filter: { planId: "free" }, env, now,
+        }));
+        expect(page).toMatchObject({ status: "ok", result: { nextCursor: null, items: [
+            { accountId: "free", planId: null },
+            { accountId: "owner", planId: null },
+        ] } });
+    });
+
     it("names each person and projects only the asked page of people", async () => {
         const env = { ...process.env, HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
         const now = new Date("2026-12-06T12:00:00.000Z");

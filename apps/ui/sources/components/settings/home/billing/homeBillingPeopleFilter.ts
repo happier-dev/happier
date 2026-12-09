@@ -6,6 +6,8 @@ import {
 } from '@happier-dev/protocol/collections/filter/fieldRegistryV1';
 import { matchEntityFilterKnownV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
+
 import type { HomePlans } from '@/sync/api/home/apiHomePlans';
 import { t } from '@/text';
 
@@ -49,7 +51,7 @@ function scalarField(
 
 /**
  * The People billing filter: exactly what `home.billing.people.list` evaluates (one plan, one billing source, near a
- * limit). The Plan choices are the plans this Home sells, as it published them. The Home applies the filter before
+ * limit). The Plan choices include the base plan and the Home's published plans. The Home applies the filter before
  * paging, so the page never filters rows it holds; `match` only serves the shared editor's own bookkeeping.
  */
 export function homeBillingPeopleFilterRegistry(
@@ -57,7 +59,7 @@ export function homeBillingPeopleFilterRegistry(
 ): EntityFilterRegistryV1<HomeBillingPeopleFilter, Facts> {
   const planIds = homeBillingPlanIds(plans);
   return [
-    scalarField('planId', () => planIds, (facts) => facts.planId),
+    scalarField('planId', () => planIds, (facts) => facts.planId ?? HAPPIER_CLOUD_PLANS_CATALOG_V1.free.id),
     scalarField(
       'source',
       () => HOME_BILLING_SOURCES,

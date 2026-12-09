@@ -37,9 +37,12 @@ export function isHomeBillingPeopleFilterActive(
 
 const NO_PLAN_IDS: readonly string[] = Object.freeze([]);
 
-/** The plans this Home sells, in its own order: the Plan filter's choices. None until the Home has said them. */
+/** The base plan and the plans this Home sells, once the Home catalog has loaded. */
 export function homeBillingPlanIds(plans: HomePlans | null): readonly string[] {
-  return plans?.plans.map((plan) => plan.id) ?? NO_PLAN_IDS;
+  if (!plans) return NO_PLAN_IDS;
+  const ids = plans.plans.map((plan) => plan.id);
+  const freeId = HAPPIER_CLOUD_PLANS_CATALOG_V1.free.id;
+  return ids.includes(freeId) ? ids : [freeId, ...ids];
 }
 
 /**

@@ -1,3 +1,4 @@
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import type { Prisma } from '@prisma/client';
 
 import { TeamMembershipStatus, TeamRole } from '@/storage/enums.generated';
@@ -153,13 +154,17 @@ function accountEntitlementSelectionSql(table: LimitTable, input: AccountEntitle
     const { sql, identifier: id } = storageSql();
     const hasTeam = table.ok && table.teamPlan !== null;
     const effective = table.ok ? effectivePlanColumnsSql(table, input.now) : null;
+    const planMatch = input.planId === undefined || !table.ok || !effective ? sql.sql`FALSE`
+        : input.planId === HAPPIER_CLOUD_PLANS_CATALOG_V1.free.id && !table.plans.has(input.planId)
+            ? sql.sql`${effective.planId} IS NULL`
+            : sql.sql`${effective.planId} = ${input.planId}`;
     return { hasTeam, effective, matchingAccounts: sql.sql`
         FROM ${id('Account')} account ${winningTeamJoinSql(table, input.now)}
         WHERE 1 = 1
           ${input.accountId === undefined ? sql.sql`` : sql.sql`AND account.${id('id')} = ${input.accountId}`}
           ${input.afterAccountId === undefined ? sql.sql`` : sql.sql`AND account.${id('id')} > ${input.afterAccountId}`}
           ${input.accountIds === undefined ? sql.sql`` : sql.sql`AND account.${id('id')} IN (${sql.join(input.accountIds)})`}
-          ${input.planId === undefined ? sql.sql`` : sql.sql`AND ${effective?.planId ?? sql.sql`NULL`} = ${input.planId}`}
+          ${input.planId === undefined ? sql.sql`` : sql.sql`AND ${planMatch}`}
           ${input.source === undefined ? sql.sql`` : sql.sql`AND ${effective?.source ?? sql.sql`NULL`} = ${input.source}`}
           ${input.nearLimit ? sql.sql`AND ${table.ok ? nearLimitPredicateSql(table, input.now, hasTeam) : sql.sql`FALSE`}` : sql.sql``}
           ${table.ok && effective && input.billingQueueIssueAccountIds !== undefined
