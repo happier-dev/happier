@@ -137,11 +137,17 @@ export function domainHealthObserver(lifetime: ServerAccountScopeLifetime,
             if (!result.ok) { unavailable(result.failure.code); return; }
             const { environment, runtimeTargetLink: link } = result.value;
             if (!environment.controllerMachineId) { unavailable('machine_unavailable'); return; }
-            for (const targetLinkId of new Set(items.map(item => item.domain.targetLinkId))) {
-                const selected = items.filter(item => item.domain.targetLinkId === targetLinkId);
+            const itemsByTargetLink = new Map<string, typeof items[number][]>();
+            for (const item of items) {
+                const list = itemsByTargetLink.get(item.domain.targetLinkId);
+                if (list) list.push(item);
+                else itemsByTargetLink.set(item.domain.targetLinkId, [item]);
+            }
+            for (const [targetLinkId, selected] of itemsByTargetLink) {
                 const domainIds = selected.map(item => item.domain.id);
+                const domainIdSet = new Set(domainIds);
                 if (!link || link.targetKind !== 'ownServer' || environment.runtimeTargetLinkId !== targetLinkId || link.id !== targetLinkId) {
-                    const next = retainDeep(items, items.map(item => domainIds.includes(item.domain.id)
+                    const next = retainDeep(items, items.map(item => domainIdSet.has(item.domain.id)
                         ? { ...item, health: undefined, healthUnavailableReason: 'coverage_unavailable' } : item));
                     if (next !== items) {
                         items = next;
@@ -161,11 +167,18 @@ export function domainHealthObserver(lifetime: ServerAccountScopeLifetime,
                     if (!reason && !value) return;
                     const valid = value?.ok && value.environmentId === environmentId && value.targetLinkId === targetLinkId;
                     const refusals = valid ? new Map(value.domainHealthRefusals?.map(refusal => [refusal.domainId, refusal.reason])) : null;
+                    let healthByDomainKey: Map<string, NonNullable<typeof value.domainHealth>[number]> | null = null;
+                    if (valid && value.domainHealth && !reason) {
+                        healthByDomainKey = new Map();
+                        for (const entry of value.domainHealth) {
+                            const key = `${entry.domainId}\0${entry.domainRevision}`;
+                            if (!healthByDomainKey.has(key)) healthByDomainKey.set(key, entry);
+                        }
+                    }
                     const next = retainDeep(items, items.map(item => {
-                        if (!domainIds.includes(item.domain.id)) return item;
+                        if (!domainIdSet.has(item.domain.id)) return item;
                         if (reason) return { ...item, healthUnavailableReason: reason };
-                        const row = valid ? value.domainHealth?.find(row => row.domainId === item.domain.id
-                            && row.domainRevision === item.domain.revision) : undefined;
+                        const row = healthByDomainKey?.get(`${item.domain.id}\0${item.domain.revision}`);
                         return { ...item, health: row?.facts,
                             healthUnavailableReason: row ? row.facts.unavailableReason ?? undefined
                                 : refusals?.get(item.domain.id) ?? 'coverage_unavailable' };

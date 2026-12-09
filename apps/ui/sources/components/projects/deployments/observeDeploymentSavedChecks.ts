@@ -51,7 +51,9 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
     }>();
     type Target = NonNullable<ReturnType<typeof targets.get>>;
     const dirty = new Set<string>();
+    const pendingDefinitions = new Set<string>();
     let queued = false;
+    let definitionsQueued = false;
     let reading = false;
     let storageUnavailable = false;
 
@@ -60,6 +62,25 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
         if (reading || queued || signal.aborted) return;
         queued = true;
         queueMicrotask(() => { queued = false; void refresh(); });
+    }
+    function queueDefinitions(sourceId: string) {
+        pendingDefinitions.add(sourceId);
+        if (definitionsQueued || signal.aborted) return;
+        definitionsQueued = true;
+        queueMicrotask(() => {
+            definitionsQueued = false;
+            if (signal.aborted || pendingDefinitions.size === 0) {
+                pendingDefinitions.clear();
+                return;
+            }
+            const entries: Array<readonly [string, Target]> = [];
+            for (const id of pendingDefinitions) {
+                const target = targets.get(id);
+                if (target && target.snapshot.definitions.status !== 'ready') entries.push([id, target]);
+            }
+            pendingDefinitions.clear();
+            if (entries.length > 0) void readDefinitionsBatch(entries);
+        });
     }
     function publish(target: Target, snapshot: DeploymentSavedCheckSnapshot) {
         const next = retainDeep(target.snapshot, snapshot);
@@ -222,6 +243,7 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
         for (const target of targets.values()) target.watch.dispose();
         targets.clear();
         dirty.clear();
+        pendingDefinitions.clear();
     }
     return {
         subscribe(environmentId: string, subscriber: Subscriber, readSavedDefinitions: boolean) {
@@ -237,7 +259,7 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
             }
             target.subscribers.set(subscriber, readSavedDefinitions);
             subscriber(target.snapshot);
-            if (readSavedDefinitions && target.snapshot.definitions.status !== 'ready') void readDefinitions(id, target);
+            if (readSavedDefinitions && target.snapshot.definitions.status !== 'ready') queueDefinitions(id);
             return {
                 retry() {
                     if (signal.aborted || targets.get(id) !== target) return;
@@ -251,6 +273,7 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
                         current.watch.dispose();
                         targets.delete(id);
                         dirty.delete(id);
+                        pendingDefinitions.delete(id);
                     }
                     return targets.size === 0;
                 },

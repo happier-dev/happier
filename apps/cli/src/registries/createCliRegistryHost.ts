@@ -1,5 +1,5 @@
 import { webcrypto } from 'node:crypto';
-import { createRegistryHostV1,listRegistrySourcesV1,createPluginRegistrySourceDescriptorV1,RegistryFetchErrorV1,type RegistrySourceDescriptorV1, type RegistryHostDepsV1 } from '@happier-dev/protocol/registries';
+import { createRegistryHostV1,listRegistrySourcesV1,createPluginRegistrySourceDescriptorV1,RegistryFetchErrorV1,type RegistrySourceDescriptorV1, type RegistryHostDepsV1, type RegistryHttpResultV1, type RegistryHttpV1 } from '@happier-dev/protocol/registries';
 import { createCliRegistryBotTemplateReaderV1 } from './botTemplates';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { readPromptLibraryCatalogRecordV1,updatePromptLibraryRegistrySourcesV1,type PromptLibraryStackActionPortV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
@@ -70,7 +70,9 @@ export function createCliRegistryHostV1(input:Readonly<{credentials?:StoredCrede
   secretSources?:TargetSecretSourcesV1;
   operationContext?:SavedSecretOperationContextV1;machineAdmission?:SocketRpcMachineAdmissionContextV1;
   actionContext?:Pick<ActionExecutorContext,'externalActionExecutionAuthorization'|'externalActionCredential'>;
-  updates?: RegistryHostDepsV1['updates']}>={}) {
+  updates?: RegistryHostDepsV1['updates'];
+  /** Coalesce identical source/HTTP reads within a single short-lived host operation. */
+  cacheOperationReads?: boolean}>={}) {
   const operation=input.operationContext;
   const credentials=operation?.credentials??input.credentials;
   const scopeKey=credentials?(operation?runWithServerHttpBaseUrl(operation.serverHttpBaseUrl,()=>resolveAccountSettingsScopeKey(credentials))
@@ -86,7 +88,16 @@ export function createCliRegistryHostV1(input:Readonly<{credentials?:StoredCrede
     port={serverId:'',assertCurrent:store.assertCurrent,readCatalog:store.readCatalog,writeRecord:store.writeRecord};
     return port;
   };
-  const readSources=input.readSources??(async()=>readCliRegistrySourcesV1({credentials,serverHttpBaseUrl:operation?.serverHttpBaseUrl??resolveServerHttpBaseUrl(),port:await resolvePort(),signal:input.signal,pluginRuntime:input.pluginRuntime}));
+  const readSourcesOnce=input.readSources??(async()=>readCliRegistrySourcesV1({credentials,serverHttpBaseUrl:operation?.serverHttpBaseUrl??resolveServerHttpBaseUrl(),port:await resolvePort(),signal:input.signal,pluginRuntime:input.pluginRuntime}));
+  let cachedSources: Promise<readonly RegistrySourceDescriptorV1[]> | undefined;
+  const readSources = input.cacheOperationReads
+    ? () => {
+        if (!cachedSources) {
+          cachedSources = readSourcesOnce().catch(error => { cachedSources = undefined; throw error; });
+        }
+        return cachedSources;
+      }
+    : readSourcesOnce;
   const resolveToken=async(source:import('@happier-dev/protocol/registries').RegistrySourceV1)=>{
     const reference=source.token?.secretRef;
     if(!reference){
@@ -118,24 +129,70 @@ export function createCliRegistryHostV1(input:Readonly<{credentials?:StoredCrede
       return value.status==='ready'?value.value:null;
     } catch(error) { if(error instanceof SavedSecretOperationAdmissionError)return null;throw error; }
   };
+  const wrapOperationHttp = (rawHttp: RegistryHttpV1): RegistryHttpV1 => {
+    if (!input.cacheOperationReads) return rawHttp;
+    const inflightBytes = new Map<string, Promise<RegistryHttpResultV1<Uint8Array>>>();
+    const getBytes: RegistryHttpV1['getBytes'] = (url, opts) => {
+      const key = JSON.stringify([url, opts?.source?.id ?? null]);
+      let pending = inflightBytes.get(key);
+      if (!pending) {
+        pending = rawHttp.getBytes(url, opts).then(result => {
+          if (!result.ok) inflightBytes.delete(key);
+          return result;
+        }, error => {
+          inflightBytes.delete(key);
+          throw error;
+        });
+        inflightBytes.set(key, pending);
+      }
+      return pending;
+    };
+    return {
+      getBytes,
+      getText: async (url, opts) => {
+        const result = await getBytes(url, opts);
+        return result.ok ? { ...result, value: new TextDecoder().decode(result.value) } : result;
+      },
+      getJson: async (url, opts) => {
+        const result = await getBytes(url, opts);
+        if (!result.ok) return result;
+        try { return { ...result, value: JSON.parse(new TextDecoder().decode(result.value)) as unknown }; }
+        catch { return { ok: false, status: { state: 'invalid_source' } }; }
+      },
+      ...(rawHttp.postForm ? { postForm: rawHttp.postForm } : {}),
+    };
+  };
   const createFetchContext = (resolve: typeof resolveToken) => ({ signal: input.signal,
     sha256Bytes: async (bytes: Uint8Array) => new Uint8Array(await webcrypto.subtle.digest('SHA-256', new Uint8Array(bytes))),
     withAppCatalog: createAppCatalogReadsV1(scopeKey, {
       http: createRegistryHttpV1({resolveToken:resolve}), signal: input.signal,
     }),
-    http: createRegistryHttpV1({signal:input.signal,resolveToken:resolve}),
+    http: wrapOperationHttp(createRegistryHttpV1({signal:input.signal,resolveToken:resolve})),
     packageContent:createCliRegistryPackageContentV1(input),
     git: createRegistryGitProtocolV1({signal:input.signal,resolveToken:async source=>{
       const credential=await resolve(source);return typeof credential==='string'?credential:credential?.value??null;
     }}) });
   const baseContext = createFetchContext(resolveToken);
-  const admitSource: NonNullable<RegistryHostDepsV1['admitSource']> = async source => {
+  const admittedSources = new Map<string, Promise<ReturnType<typeof createFetchContext>>>();
+  const admitSourceOnce: NonNullable<RegistryHostDepsV1['admitSource']> = async source => {
     if ('packageContent' in source) return baseContext;
     const value = await resolveToken(source);
     if (value === null && source.token) throw new RegistryFetchErrorV1({state:'auth_failed'});
     return createFetchContext(async selected => selected.url === source.url
       && selected.token?.secretRef === source.token?.secretRef ? value : null);
   };
+  const admitSource: NonNullable<RegistryHostDepsV1['admitSource']> = input.cacheOperationReads
+    ? source => {
+        if ('packageContent' in source) return Promise.resolve(baseContext);
+        const key = JSON.stringify([source.id, source.url, source.ref ?? '', source.path ?? '', source.token?.secretRef ?? '']);
+        let pending = admittedSources.get(key);
+        if (!pending) {
+          pending = admitSourceOnce(source).catch(error => { admittedSources.delete(key); throw error; });
+          admittedSources.set(key, pending);
+        }
+        return pending;
+      }
+    : admitSourceOnce;
   const fetchContext = { ...baseContext, admitSource };
   const host=createRegistryHostV1({host:'node',...fetchContext,
     readPluginBotTemplates: createCliRegistryBotTemplateReaderV1({ actionContext: input.actionContext }),

@@ -265,27 +265,48 @@ export function createTemporaryComputerCreatorDependencies(facts: Readonly<{
                 return null;
             }
             const sources = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.list'].parse(sourcesResult.result).sources;
-            const matches: ExpectedMarketplaceListingV1[] = [];
-            for (const source of sources) {
-                if (!source.enabled || !source.kinds.some(kind => kind === 'plugin')
-                    || source.format !== 'happier-catalog' && source.format !== 'happier-npm') continue;
-                const result = await execution.execute('registries.items.read', { kind: 'plugin', sourceId: source.id,
-                    itemId: source.format === 'happier-npm' ? distribution.packageName : agentTarget.identity.pluginId,
-                    version: installed.version }, { signal });
-                signal?.throwIfAborted();
-                if (!execution.isCurrent()) return null;
-                if (!result.ok) continue;
-                const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(result.result);
-                if (item.payload.kind !== 'plugin' || item.summary.problem) continue;
-                const { listing, source: listingSource } = item.payload;
-                if (listing.pluginId !== agentTarget.identity.pluginId || listing.distribution.packageName !== distribution.packageName
-                    || listing.distribution.registryOrigin !== distribution.registryOrigin || listing.distribution.version !== installed.version
-                    || listing.distribution.integrity !== installed.admittedIntegrity || item.summary.sourceId !== source.id
-                    || listingSource.id !== source.id) continue;
-                const candidate = { ...listing, source: listingSource };
-                if (!decideMarketplaceListingReviewV1(candidate).installable) continue;
-                matches.push(ExpectedMarketplaceListingV1Schema.parse(projectExpectedMarketplaceListing(candidate, null)));
-            }
+            const eligibleSources = sources.filter(source => source.enabled
+                && source.kinds.some(kind => kind === 'plugin')
+                && (source.format === 'happier-catalog' || source.format === 'happier-npm'));
+            const perSourceMatches = new Array<ExpectedMarketplaceListingV1 | null>(eligibleSources.length).fill(null);
+            let nextIndex = 0;
+            let retired = false;
+            let firstError: unknown;
+            let hasError = false;
+            const readConcurrency = Math.min(6, eligibleSources.length);
+            const runWorker = async () => {
+                while (!hasError && !retired && !signal?.aborted) {
+                    const index = nextIndex++;
+                    if (index >= eligibleSources.length) return;
+                    const source = eligibleSources[index]!;
+                    try {
+                        const result = await execution.execute('registries.items.read', { kind: 'plugin', sourceId: source.id,
+                            itemId: source.format === 'happier-npm' ? distribution.packageName : agentTarget.identity.pluginId,
+                            version: installed.version }, { signal });
+                        signal?.throwIfAborted();
+                        if (!execution.isCurrent()) { retired = true; return; }
+                        if (!result.ok) continue;
+                        const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(result.result);
+                        if (item.payload.kind !== 'plugin' || item.summary.problem) continue;
+                        const { listing, source: listingSource } = item.payload;
+                        if (listing.pluginId !== agentTarget.identity.pluginId || listing.distribution.packageName !== distribution.packageName
+                            || listing.distribution.registryOrigin !== distribution.registryOrigin || listing.distribution.version !== installed.version
+                            || listing.distribution.integrity !== installed.admittedIntegrity || item.summary.sourceId !== source.id
+                            || listingSource.id !== source.id) continue;
+                        const candidate = { ...listing, source: listingSource };
+                        if (!decideMarketplaceListingReviewV1(candidate).installable) continue;
+                        perSourceMatches[index] = ExpectedMarketplaceListingV1Schema.parse(projectExpectedMarketplaceListing(candidate, null));
+                    } catch (error) {
+                        if (!hasError) { hasError = true; firstError = error; }
+                        return;
+                    }
+                }
+            };
+            await Promise.all(Array.from({ length: readConcurrency }, runWorker));
+            if (hasError) throw firstError;
+            signal?.throwIfAborted();
+            if (retired || !execution.isCurrent()) return null;
+            const matches = perSourceMatches.filter((match): match is ExpectedMarketplaceListingV1 => match !== null);
             if (matches.length !== 1) {
                 note('agent_plugin_distribution_unacquirable');
                 return null;

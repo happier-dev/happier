@@ -164,6 +164,7 @@ function createInventoryReader(serverId: string, accountId: string, homeId: stri
     let machinesById = new Map(entry.machines.map(machine => [machine.id, machine]));
     let machinesByEnrolledId = new Map(entry.machines.flatMap(machine => machine.enrolledMachineId && machine.archivedAt === undefined
         ? [[machine.enrolledMachineId, machine] as const] : []));
+    let absentEnrolledIdsKey: string | undefined;
     let controller: AbortController | null = null;
     const pendingRowIds = new Set<string>();
     let refreshing = false;
@@ -185,6 +186,7 @@ function createInventoryReader(serverId: string, accountId: string, homeId: stri
             machinesById = new Map(next.machines.map(machine => [machine.id, machine]));
             machinesByEnrolledId = new Map(next.machines.flatMap(machine => machine.enrolledMachineId && machine.archivedAt === undefined
                 ? [[machine.enrolledMachineId, machine] as const] : []));
+            absentEnrolledIdsKey = undefined;
         }
         entry = next;
         for (const listener of consumers.keys()) listener();
@@ -365,6 +367,15 @@ function createInventoryReader(serverId: string, accountId: string, homeId: stri
         getObservedChange: () => observedChange,
         getMachine: (id: string) => machinesById.get(id),
         getEnrolledMachine: (id: string) => machinesByEnrolledId.get(id),
+        getAbsentEnrolledIdsKey: () => {
+            if (entry.asOf === undefined) return '[]';
+            if (absentEnrolledIdsKey === undefined) {
+                absentEnrolledIdsKey = JSON.stringify(entry.machines.flatMap(machine =>
+                    machine.archivedAt === undefined && machine.enrolledMachineId && isManagedMachineResourceAbsent(machine)
+                        ? [machine.enrolledMachineId] : []).sort());
+            }
+            return absentEnrolledIdsKey;
+        },
         isCurrent,
         refresh,
         receiveRows(sourceServerId: string, sourceAccountId: string, sourceHomeId: string, rows: ReadonlyMap<string, ManagedMachineV1>,
@@ -510,9 +521,7 @@ export function useAdmittedManagedMachineAbsentEnrolledIds(serverId: string, bin
     const snapshot = React.useCallback(() => {
         if (!binding?.isCurrent() || !homeId) return '[]';
         const reader = demand.readers.get(inventoryKey(scopedServerId, binding.accountId, homeId, undefined, true));
-        const entry = reader?.isCurrent() ? reader.get() : undefined;
-        return entry?.asOf !== undefined ? JSON.stringify(entry.machines.flatMap(machine =>
-            machine.archivedAt === undefined && machine.enrolledMachineId && isManagedMachineResourceAbsent(machine) ? [machine.enrolledMachineId] : []).sort()) : '[]';
+        return reader?.isCurrent() ? reader.getAbsentEnrolledIdsKey() : '[]';
     }, [binding, demand, homeId, scopedServerId]);
     const absentIds = React.useSyncExternalStore(subscribe, snapshot, () => '[]');
     return React.useMemo(() => new Set(JSON.parse(absentIds) as string[]), [absentIds]);

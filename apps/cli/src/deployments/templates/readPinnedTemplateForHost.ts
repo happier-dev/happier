@@ -6,8 +6,9 @@ import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 
 /** The catalog reader owns pin verification for every template creation path. */
 export async function readPinnedDeploymentTemplateForHost(templateRef: DeploymentTemplateRefV1,
-    host: Parameters<typeof createCliRegistryHostV1>[0], appMappingCorrection?: RegistryAppMappingV1) {
-    const registry = createCliRegistryHostV1(host);
+    host: Parameters<typeof createCliRegistryHostV1>[0], appMappingCorrection?: RegistryAppMappingV1,
+    sharedRegistry?: ReturnType<typeof createCliRegistryHostV1>) {
+    const registry = sharedRegistry ?? createCliRegistryHostV1(host);
     const actionId = REGISTRY_ITEMS_READ_ACTION_ID_V1;
     const { sourceId, itemId, version } = templateRef;
     const input = { kind: 'app' as const, sourceId, itemId, version };

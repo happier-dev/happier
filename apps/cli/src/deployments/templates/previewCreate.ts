@@ -17,6 +17,8 @@ import type { StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { normalizeStoredComposeDefinitionInput, parseNativeComposeSource } from '@/workspaces/projectSetup/nativeComposeSource';
+import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { withDeploymentTemplateGeneratedSecretsForHost, validateDeploymentTemplateGeneratedSecretProfileForHost } from './generatedSecretForHost';
 import { readPinnedDeploymentTemplateForHost } from './readPinnedTemplateForHost';
 import { projectDeploymentException } from '../deploymentFailure';
@@ -105,14 +107,43 @@ async function prepareNativeSelections(input: Readonly<{
     existingTemplate: DeploymentEnvironmentContentV1['template']; context: ActionExecutorContext;
 }>, host: Host) {
     const custody = templateCustody(input.context, host);
-    const rows = [];
-    const repositoryServices = new Set<string>();
+    const templateSelections: Array<{ selectionIndex: number; selection: Selection }> = [];
     for (const [selectionIndex, selection] of input.selections.entries()) {
         if (selection.kind !== 'template') continue;
         input.context.signal?.throwIfAborted();
         if (selection.copyFrom && !selection.destinationBackup) return refuse('backup_required');
-        const template = await readPinnedDeploymentTemplateForHost(selection.templateRef, { credentials: custody.credentials,
-            signal: input.context.signal, operationContext: custody.operation });
+        templateSelections.push({ selectionIndex, selection });
+    }
+    if (templateSelections.length === 0) return [];
+    const registryHostInput = { credentials: custody.credentials, signal: input.context.signal, operationContext: custody.operation };
+    // Share one operation-scoped registry host across all template selections so source discovery,
+    // source admission, and repeated HTTP catalog reads run once instead of O(N).
+    const sharedRegistry = createCliRegistryHostV1({
+        ...registryHostInput,
+        cacheOperationReads: true,
+    });
+    const templateReads = new Map<string, ReturnType<typeof readPinnedDeploymentTemplateForHost>>();
+    const readTemplate = (templateRef: Selection['templateRef']) => {
+        const key = JSON.stringify([templateRef.sourceId, templateRef.itemId, templateRef.version, templateRef.ref]);
+        let pending = templateReads.get(key);
+        if (!pending) {
+            pending = readPinnedDeploymentTemplateForHost(templateRef, registryHostInput, undefined, sharedRegistry);
+            templateReads.set(key, pending);
+        }
+        return pending;
+    };
+    const composeParses = new Map<string, ReturnType<typeof parseNativeComposeSource>>();
+    const parseCompose = (document: string) => {
+        let pending = composeParses.get(document);
+        if (!pending) {
+            pending = parseNativeComposeSource(document);
+            composeParses.set(document, pending);
+        }
+        return pending;
+    };
+    const resolved = await mapWithConcurrency(templateSelections, 6, async ({ selectionIndex, selection }) => {
+        input.context.signal?.throwIfAborted();
+        const template = await readTemplate(selection.templateRef);
         const data = template.data;
         if (data?.logicalBackup?.adapter !== 'postgres-v1'
             || !template.volumes.some(volume => volume.persistent && volume.service === data.service)) return refuse('unsupported_action');
@@ -120,18 +151,23 @@ async function prepareNativeSelections(input: Readonly<{
         const defaults = buildCatalogAppTemplateBindings(template);
         const selectedTemplate = { ...template, exports: Object.fromEntries(selection.dataExportNames.map(name => [name, template.exports![name]!])) };
         const preparation: DeploymentTemplateInstantiationPreparationInputV1 = { template: selectedTemplate, templateRef: selection.templateRef,
-            source: await parseNativeComposeSource(template.compose.document), bindings: defaults.bindings };
+            source: await parseCompose(template.compose.document), bindings: defaults.bindings };
         const prepared = prepareDeploymentTemplateInstantiationV1(preparation);
-        // Endpoint variables describe consumption, not the existing database or its storage.
-        const identity = (entry: NonNullable<typeof template.data>) => {
-            const { host: _host, port: _port, ...variables } = entry.variables ?? {};
-            return { ...entry, variables };
-        };
+        const native = readPreviewTemplateNativeDataForHost({ template: prepared.template, bindings: prepared.bindings })[0]!;
+        return { selectionIndex, data, preparation, prepared, native };
+    }, { signal: input.context.signal });
+    const rows = [];
+    const repositoryServices = new Set<string>();
+    // Endpoint variables describe consumption, not the existing database or its storage.
+    const identity = (entry: NonNullable<DeploymentEnvironmentContentV1['template']>['data'] extends readonly (infer T)[] | undefined ? T : never) => {
+        const { host: _host, port: _port, ...variables } = entry.variables ?? {};
+        return { ...entry, variables };
+    };
+    for (const { selectionIndex, data, preparation, prepared, native } of resolved) {
         const declared = input.existingTemplate?.data?.find(entry => isDeepStrictEqual(identity(entry), identity(data)));
         const repository = declared && !repositoryServices.has(data.service)
             && input.existingTemplate?.volumes?.some(volume => volume.persistent && volume.service === data.service);
         if (repository) repositoryServices.add(data.service);
-        const native = readPreviewTemplateNativeDataForHost({ template: prepared.template, bindings: prepared.bindings })[0]!;
         rows.push({ placement: { selectionIndex, placement: repository ? 'repository' as const : 'companion' as const, ...native },
             input: preparation, prepared });
     }
@@ -229,21 +265,34 @@ export async function preparePreviewTemplateCreationForHost(input: Readonly<{
 export async function materializePreviewTemplateBindingsForHost(plan: PreviewTemplateCreationPlanForHost,
     context: ActionExecutorContext, host: Host): Promise<EnvironmentSecretBindingV1[]> {
     const custody = templateCustody(context, host);
-    const bindings = new Map<string, EnvironmentSecretBindingInputV1>();
-    for (const step of plan.preparations) {
-        const generated: StoredAppPresetInputV1['bindings'] = [];
+    const expectedScopeKey = resolveAccountSettingsScopeKey(custody.credentials);
+    const stepBindings = await mapWithConcurrency(plan.preparations, 4, async step => {
+        const secrets = step.prepared.generatedSecrets;
+        const generated = new Array<StoredAppPresetInputV1['bindings'][number]>(secrets.length);
         await withDeploymentTemplateGeneratedSecretsForHost(async createGeneratedSecret => {
-            for (const secret of step.prepared.generatedSecrets) {
+            const independent: Array<{ index: number; secret: (typeof secrets)[number] }> = [];
+            const dependent: Array<{ index: number; secret: (typeof secrets)[number] }> = [];
+            for (let index = 0; index < secrets.length; index += 1) {
+                const secret = secrets[index]!;
+                if (secret.profile.kind === 'jwt-hs256') dependent.push({ index, secret });
+                else independent.push({ index, secret });
+            }
+            const runSecret = async ({ index, secret }: { index: number; secret: (typeof secrets)[number] }) => {
                 const source = await createGeneratedSecret({ key: secret.key, phase: secret.phase, name: `${plan.name} · ${secret.name}`,
                     profile: secret.profile, audience: { accountGrants: [], teamGrants: [], groupGrants: [] },
-                    expectedScopeKey: resolveAccountSettingsScopeKey(custody.credentials),
+                    expectedScopeKey,
                     signal: context.signal ?? new AbortController().signal, readCredentials: async () => custody.credentials,
                     operationContext: custody.operation });
-                generated.push({ purpose: 'variable', name: secret.name, phase: secret.phase, source });
-            }
+                generated[index] = { purpose: 'variable', name: secret.name, phase: secret.phase, source };
+            };
+            await mapWithConcurrency(independent, 6, runSecret, { signal: context.signal });
+            await mapWithConcurrency(dependent, 6, runSecret, { signal: context.signal });
         });
-        const prepared = prepareDeploymentTemplateInstantiationV1({ ...step.input, bindings: generated });
-        for (const binding of prepared.bindings) bindings.set(`${binding.phase}:${binding.name}`, binding);
+        return prepareDeploymentTemplateInstantiationV1({ ...step.input, bindings: generated }).bindings;
+    }, { signal: context.signal });
+    const bindings = new Map<string, EnvironmentSecretBindingInputV1>();
+    for (const preparedBindings of stepBindings) {
+        for (const binding of preparedBindings) bindings.set(`${binding.phase}:${binding.name}`, binding);
     }
     for (const binding of plan.explicitBindings ?? []) bindings.set(`${binding.phase}:${binding.name}`, binding);
     return applyEnvironmentSecretBindingsPatchV1([], { set: [...bindings.values()], remove: [] }, randomUUID);
