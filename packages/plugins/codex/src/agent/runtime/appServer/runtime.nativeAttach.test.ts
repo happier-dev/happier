@@ -2130,7 +2130,7 @@ describe('native Codex attachment preparation', () => {
     });
   });
   it.skipIf(process.platform === 'win32')(
-    'provides a supported runtime and product install remedy without disclosing native failure content',
+    'reports a typed confinement refusal without disclosing native failure content',
     async () => {
       const sentinel = 'PRIVATE_NATIVE_RUNTIME_SENTINEL';
       await withFixture(
@@ -2141,11 +2141,14 @@ describe('native Codex attachment preparation', () => {
           );
           expect(failure).toMatchObject({
             code: 'codex_tool_restriction_unsupported_runtime',
+            diagnostic: {
+              code: 'codex_tool_restriction_unsupported_runtime',
+              severity: 'error',
+              message: expect.not.stringContaining(sentinel),
+            },
           });
           if (!(failure instanceof Error))
             throw new Error('Expected a typed startup refusal');
-          expect(failure.message).toContain('0.162.1');
-          expect(failure.message).toContain('machines.agents.install');
           expect(failure.message).not.toContain(sentinel);
         },
         {

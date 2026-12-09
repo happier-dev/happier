@@ -126,8 +126,7 @@ describe('createCodexSharedAppServer', () => {
       await expect(server.createClient({ cwd: osBoundary.home, processEnv: {},
         configOverrides: buildCodexAppServerConfigOverrides({}, { unlistedTools: 'deny', allowedTools: ['mcp__context7__*'] }).processOverrides,
         disableUserMcpServers: true, toolRestrictionRequired: true,
-      })).rejects.toMatchObject({ code: 'codex_tool_restriction_unsupported_runtime',
-        message: expect.stringContaining('machines.agents.install') });
+      })).rejects.toMatchObject({ code: 'codex_tool_restriction_unsupported_runtime', retryable: false });
       expect(spawn).not.toHaveBeenCalled();
     } finally { await server.dispose(); }
   });
