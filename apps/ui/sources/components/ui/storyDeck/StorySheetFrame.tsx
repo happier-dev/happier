@@ -122,13 +122,16 @@ export function StorySheetFrame(props: StorySheetFrameProps) {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [isPhoneSheet, reducedMotion]);
 
+    const onDismissRef = React.useRef(props.onDismiss);
+    onDismissRef.current = props.onDismiss;
+    const hasOnDismiss = props.onDismiss != null;
     const handleDismiss = React.useCallback(() => {
-        props.onDismiss?.();
-    }, [props.onDismiss]);
+        onDismissRef.current?.();
+    }, []);
 
     const panGesture = React.useMemo(() => {
         return Gesture.Pan()
-            .enabled(canDragDismiss && props.onDismiss != null)
+            .enabled(canDragDismiss && hasOnDismiss)
             .activeOffsetY([6, 1024])
             .failOffsetX([-12, 12])
             .onUpdate((event) => {
@@ -156,11 +159,11 @@ export function StorySheetFrame(props: StorySheetFrameProps) {
                     });
                 }
             });
-    }, [canDragDismiss, handleDismiss, props.onDismiss, sheetMaxHeight]);
+    }, [canDragDismiss, handleDismiss, hasOnDismiss, offsetY, sheetMaxHeight]);
 
     const animatedSheetStyle = useAnimatedStyle(() => ({
         transform: [{ translateY: offsetY.value }],
-    }));
+    }), [offsetY]);
 
     const sheetContent = (
         <Animated.View

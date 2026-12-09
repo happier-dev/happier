@@ -133,7 +133,7 @@ function useBadgeAppear() {
     return useAnimatedStyle(() => ({
         opacity: progress.value,
         transform: [{ scale: BADGE_APPEAR_FROM_SCALE + (1 - BADGE_APPEAR_FROM_SCALE) * progress.value }],
-    }));
+    }), [progress]);
 }
 
 /**

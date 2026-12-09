@@ -15,9 +15,17 @@ export function decodeAnnotationImage(data: SkData, source: Pick<ImageAnnotation
   if (image) return image;
   const svg = Skia.SVG.MakeFromData(data, Skia.FontMgr.System());
   if (!svg) return null;
-  const surface = Skia.Surface.Make(source.width, source.height);
-  if (!surface) return null;
-  surface.getCanvas().drawSvg(svg, source.width, source.height);
-  surface.flush();
-  return surface.makeImageSnapshot();
+  try {
+    const surface = Skia.Surface.Make(source.width, source.height);
+    if (!surface) return null;
+    try {
+      surface.getCanvas().drawSvg(svg, source.width, source.height);
+      surface.flush();
+      return surface.makeImageSnapshot();
+    } finally {
+      surface.dispose?.();
+    }
+  } finally {
+    svg.dispose?.();
+  }
 }

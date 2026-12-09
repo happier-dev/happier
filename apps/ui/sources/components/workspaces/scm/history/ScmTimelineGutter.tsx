@@ -86,7 +86,7 @@ export const ScmTimelineGutter = React.memo(function ScmTimelineGutter(props: Re
  * Git lab SX "Land": the item that just landed rings once (scale 1 → 1.8, fading out, one time). Nothing under
  * reduced motion — the filled point already says it.
  */
-function LandedRing(props: Readonly<{ topPx: number; color: string; delayMs: number }>) {
+const LandedRing = React.memo(function LandedRing(props: Readonly<{ topPx: number; color: string; delayMs: number }>) {
     const reducedMotion = useReducedMotionPreference();
     const progress = useSharedValue(0);
     const { delayMs } = props;
@@ -97,7 +97,7 @@ function LandedRing(props: Readonly<{ topPx: number; color: string; delayMs: num
     const style = useAnimatedStyle(() => ({
         opacity: 0.35 * (1 - progress.value),
         transform: [{ scale: 1 + 0.8 * progress.value }],
-    }));
+    }), [progress]);
     if (reducedMotion) return null;
     return (
         <Animated.View
@@ -105,14 +105,14 @@ function LandedRing(props: Readonly<{ topPx: number; color: string; delayMs: num
             style={[{ position: 'absolute', top: props.topPx, width: POINT_PX, height: POINT_PX, borderRadius: POINT_PX / 2, backgroundColor: props.color }, style]}
         />
     );
-}
+});
 
 /**
  * A point's fill. At rest it is simply there; when the point has just become filled (`delayMs` given) it rises in
  * after the delay — bottom-up after a push, top-down after a pull — and under reduced motion every fill cross-fades
  * together.
  */
-function PointFill(props: Readonly<{ color: string; delayMs?: number }>) {
+const PointFill = React.memo(function PointFill(props: Readonly<{ color: string; delayMs?: number }>) {
     const reducedMotion = useReducedMotionPreference();
     const opacity = useSharedValue(props.delayMs === undefined ? 1 : 0);
     const { delayMs } = props;
@@ -124,9 +124,9 @@ function PointFill(props: Readonly<{ color: string; delayMs?: number }>) {
             ? withTiming(1, { duration: moment.reducedCrossFadeMs })
             : withDelay(delayMs, withTiming(1, { duration: moment.fillMs, easing: reanimatedMotionTokens.easing.standard }));
     }, [delayMs, opacity, reducedMotion]);
-    const style = useAnimatedStyle(() => ({ opacity: opacity.value }));
+    const style = useAnimatedStyle(() => ({ opacity: opacity.value }), [opacity]);
     return <Animated.View style={[{ position: 'absolute', top: -1.5, left: -1.5, right: -1.5, bottom: -1.5, borderRadius: POINT_PX / 2, backgroundColor: props.color }, style]} />;
-}
+});
 
 const stylesheet = StyleSheet.create((theme) => ({
     gutter: {

@@ -45,15 +45,15 @@ export const ScrimBand = React.memo(function ScrimBand(props: Readonly<{
     return Platform.OS === 'web' ? <WebScrimBand {...props} /> : <NativeScrimBand {...props} />;
 });
 
-function NativeScrimBand(props: React.ComponentProps<typeof ScrimBand>) {
+const NativeScrimBand = React.memo(function NativeScrimBand(props: React.ComponentProps<typeof ScrimBand>) {
     const reducedMotion = useReducedMotionPreference();
     const { shown, progress: entranceProgress } = props;
     const progress = useDerivedValue(() => shown ? entranceProgress.value : withTiming(0, {
         duration: reducedMotion ? 0 : motionTokens.overlay.popover.exitMs,
-    }));
+    }), [entranceProgress, reducedMotion, shown]);
     return <OverlayScrim progress={progress} rampHeight={props.rampHeight} seatTop={props.seatTop}
         strength={props.strength} picture={props.picture} reach={props.reach} testID={props.testID} />;
-}
+});
 
 function WebScrimBand(props: React.ComponentProps<typeof ScrimBand>) {
     const { theme } = useUnistyles();

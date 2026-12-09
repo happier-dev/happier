@@ -226,18 +226,21 @@ export const VoiceMarkArt = React.memo(function VoiceMarkArt(props: Readonly<{
         poseProgress.value = withTiming(1, POSE_TIMING);
     }, [presented, poseProgress, poses.displayed, reduced]);
 
+    const containerStyle = React.useMemo(() => ({ width: props.size, height: props.size }), [props.size]);
+    const renderCanvas = React.useCallback((energy: SharedValue<number>, flow: SharedValue<number>) => (
+        <VoiceMarkCanvas to={to} from={from} morph={morph} pose={poseProgress} energy={energy} flow={flow} gather={gather} leave={leave} />
+    ), [from, gather, leave, morph, poseProgress, to]);
+
     return (
         <View
             testID={props.testID}
             pointerEvents="none"
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
-            style={{ width: props.size, height: props.size }}
+            style={containerStyle}
         >
             <VoiceMarkEnergy live={live && !reduced && !props.still && !props.presentationOnly} preview={props.preview}>
-                {(energy, flow) => (
-                    <VoiceMarkCanvas to={to} from={from} morph={morph} pose={poseProgress} energy={energy} flow={flow} gather={gather} leave={leave} />
-                )}
+                {renderCanvas}
             </VoiceMarkEnergy>
             <VoiceMarkRestGlyph size={props.size} morph={morph} leave={leave} testID={props.testID ? `${props.testID}-rest` : undefined} />
             {props.muted ? <VoiceMarkMutePip size={props.size} /> : null}
@@ -260,7 +263,7 @@ const VoiceMarkRestGlyph = React.memo(function VoiceMarkRestGlyph(props: Readonl
     const shown = useAnimatedStyle(() => {
         const opacity = planetMarkRestGlyphOpacity(morph.value, leave.value);
         return { opacity, transform: [{ scale: 0.85 + 0.15 * opacity }] };
-    });
+    }, [leave, morph]);
     return (
         <View pointerEvents="none" style={styles.rest}>
             <Animated.View testID={props.testID} style={shown}>

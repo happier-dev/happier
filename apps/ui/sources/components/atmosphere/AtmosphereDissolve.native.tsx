@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Animated, PixelRatio, View } from 'react-native';
+import { Animated, PixelRatio, View, type LayoutChangeEvent } from 'react-native';
 import MaskedView from '@react-native-masked-view/masked-view';
 import Reanimated, { cancelAnimation, Easing, runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
@@ -29,9 +29,18 @@ export function AtmosphereDissolve(props: AtmosphereDissolveProps) {
   const [maskError, setMaskError] = React.useState<unknown>(null);
   const dpr = PixelRatio.get();
   const dissolve = React.useMemo(() => orderedDissolve(props.height, dpr), [props.height, dpr]);
+  const dissolveSteps = dissolve.steps;
+  const dissolvePeriod = dissolve.mask.period;
   const progress = useSharedValue(0);
   const active = React.useRef(false);
-  const maskStyle = useAnimatedStyle(() => ({ transform: [{ translateY: -Math.floor(progress.value * dissolve.steps) * dissolve.mask.period }] }));
+  const maskStyle = useAnimatedStyle(
+    () => ({ transform: [{ translateY: -Math.floor(progress.value * dissolveSteps) * dissolvePeriod }] }),
+    [dissolvePeriod, dissolveSteps, progress],
+  );
+  const handleLayout = React.useCallback((event: LayoutChangeEvent) => {
+    const nextWidth = event.nativeEvent.layout.width;
+    setWidth((current) => (current === nextWidth ? current : nextWidth));
+  }, []);
   React.useEffect(() => {
     if (width <= 0 || props.height <= 0 || reducedMotion || leave !== 'climb') return;
     let live = true;
@@ -84,7 +93,7 @@ export function AtmosphereDissolve(props: AtmosphereDissolveProps) {
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
       style={[props.style, { opacity }]}
-      onLayout={event => setWidth(event.nativeEvent.layout.width)}
+      onLayout={handleLayout}
     >
       {/* Hardware (the default), never "software": RNCMaskedView re-applies its layer type on every draw,
           and a software layer invalidates on each re-apply, so the atmosphere redrew ~60 frames/s at rest.

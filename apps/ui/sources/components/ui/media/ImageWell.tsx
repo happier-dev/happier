@@ -104,14 +104,16 @@ function ImageWellPicture(
         })
       : null;
   const { onImageInfo } = props;
-  const { onOpenStage } = props;
+  const onOpenStageRef = React.useRef(props.onOpenStage);
+  onOpenStageRef.current = props.onOpenStage;
+  const hasOnOpenStage = Boolean(props.onOpenStage);
   const expandGesture = React.useMemo(() => Gesture.Pinch()
     .withTestId('image-well-expand')
-    .enabled(Boolean(onOpenStage))
+    .enabled(hasOnOpenStage)
     .runOnJS(true)
     .onStart(event => {
-      if (event.numberOfPointers === 2) onOpenStage?.();
-    }), [onOpenStage]);
+      if (event.numberOfPointers === 2) onOpenStageRef.current?.();
+    }), [hasOnOpenStage]);
   React.useEffect(() => {
     if (natural && fit && fit.scale > 0)
       onImageInfo?.({

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Animated, PanResponder, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
+import { Animated, PanResponder, Platform, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { motionTokens } from '@/components/ui/motion/motionTokens';
@@ -55,25 +55,30 @@ export function resolveSheetDragRelease(input: Readonly<{ translationY: number; 
  */
 export function useSheetDrag(onDismiss: (() => void) | null) {
     const reducedMotion = useReducedMotionPreference();
+    const onDismissRef = React.useRef(onDismiss);
+    onDismissRef.current = onDismiss;
+    const reducedMotionRef = React.useRef(reducedMotion);
+    reducedMotionRef.current = reducedMotion;
     const offset = React.useRef(new Animated.Value(0)).current;
     const height = React.useRef(0);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => { height.current = event.nativeEvent.layout.height; }, []);
     const handlers = React.useMemo(() => PanResponder.create({
         // Take over only once the pointer starts a drag; tapping the grabber does not dismiss.
         onStartShouldSetPanResponder: () => false,
-        onMoveShouldSetPanResponder: (_event, gesture) => onDismiss !== null && Math.abs(gesture.dy) > Math.abs(gesture.dx),
+        onMoveShouldSetPanResponder: (_event, gesture) => onDismissRef.current !== null && Math.abs(gesture.dy) > Math.abs(gesture.dx),
         onPanResponderMove: (_event, gesture) => { offset.setValue(Math.max(0, gesture.dy)); },
         onPanResponderRelease: (_event, gesture) => {
             const release = resolveSheetDragRelease({ translationY: gesture.dy, velocityY: gesture.vy, sheetHeightPx: height.current });
-            if (release === 'dismiss' && onDismiss) {
-                onDismiss();
+            const dismiss = onDismissRef.current;
+            if (release === 'dismiss' && dismiss) {
+                dismiss();
                 return;
             }
-            if (reducedMotion) offset.setValue(0);
-            else Animated.timing(offset, { toValue: 0, duration: motionTokens.durationMs.fast, useNativeDriver: false }).start();
+            if (reducedMotionRef.current) offset.setValue(0);
+            else Animated.timing(offset, { toValue: 0, duration: motionTokens.durationMs.fast, useNativeDriver: Platform.OS !== 'web' }).start();
         },
         onPanResponderTerminate: () => { offset.setValue(0); },
-    }), [offset, onDismiss, reducedMotion]);
+    }), [offset]);
     return { offset, panHandlers: handlers.panHandlers, onLayout };
 }
 

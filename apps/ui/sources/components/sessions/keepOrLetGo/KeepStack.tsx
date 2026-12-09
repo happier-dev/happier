@@ -444,7 +444,7 @@ function KeepStackCardBody(props: Readonly<{
 }
 
 /** The top card: follows the finger on the UI thread and hands a committed swipe to the stack. */
-function TopCard(props: Readonly<{
+const TopCard = React.memo(function TopCard(props: Readonly<{
     item: KeepStackItem;
     preview: React.ReactNode;
     refusal: Refusal | null;
@@ -458,7 +458,11 @@ function TopCard(props: Readonly<{
     const translateX = useSharedValue(0);
     const width = useSharedValue(1);
     const arrive = useSharedValue(props.reducedMotion ? 1 : 0.96);
-    const { onSwipe } = props;
+    const onSwipeRef = React.useRef(props.onSwipe);
+    onSwipeRef.current = props.onSwipe;
+    const triggerSwipe = React.useCallback((decision: Decision, fromX: number) => {
+        onSwipeRef.current(decision, fromX);
+    }, []);
 
     React.useEffect(() => {
         arrive.value = withTiming(1, { duration: motionTokens.durationMs.base, easing: motionTokens.easing.standard });
@@ -482,11 +486,11 @@ function TopCard(props: Readonly<{
             const far = Math.abs(event.translationX) > width.value * DRAG_RELEASE_FRACTION;
             if (fast || far) {
                 const towardKeep = fast ? event.velocityX > 0 : event.translationX > 0;
-                runOnJS(onSwipe)(towardKeep ? 'kept' : 'letGo', event.translationX);
+                runOnJS(triggerSwipe)(towardKeep ? 'kept' : 'letGo', event.translationX);
                 return;
             }
             translateX.value = withTiming(0, { duration: motionTokens.durationMs.base, easing: motionTokens.easing.standard });
-        }), [onSwipe, translateX, width]);
+        }), [translateX, triggerSwipe, width]);
 
     const reducedMotion = props.reducedMotion;
     const animatedStyle = useAnimatedStyle(() => {
@@ -498,7 +502,7 @@ function TopCard(props: Readonly<{
                 { scale: arrive.value },
             ],
         };
-    });
+    }, [arrive, reducedMotion, translateX, width]);
 
     return (
         <GestureDetector gesture={pan}>
@@ -511,10 +515,10 @@ function TopCard(props: Readonly<{
             </Animated.View>
         </GestureDetector>
     );
-}
+});
 
 /** The card that was just decided, moving away. Purely visual; replaced by the next step at once. */
-function DepartingCard(props: Readonly<{ departing: Departing; preview: React.ReactNode; actions: React.ReactNode; reducedMotion: boolean }>) {
+const DepartingCard = React.memo(function DepartingCard(props: Readonly<{ departing: Departing; preview: React.ReactNode; actions: React.ReactNode; reducedMotion: boolean }>) {
     const styles = stylesheet;
     const { decision, fromX } = props.departing;
     const translateX = useSharedValue(fromX);
@@ -542,14 +546,14 @@ function DepartingCard(props: Readonly<{ departing: Departing; preview: React.Re
             { translateY: translateY.value },
             { rotate: `${reducedMotion || decision !== 'kept' ? 0 : KEEP_TILT_DEG}deg` },
         ],
-    }));
+    }), [decision, opacity, reducedMotion, translateX, translateY]);
 
     return (
         <Animated.View pointerEvents="none" style={[styles.card, animatedStyle]}>
             <KeepStackCardBody item={props.departing.item} preview={props.preview} refusal={null} actions={props.actions} />
         </Animated.View>
     );
-}
+});
 
 export function KeepStack(props: KeepStackProps) {
     const { theme } = useUnistyles();

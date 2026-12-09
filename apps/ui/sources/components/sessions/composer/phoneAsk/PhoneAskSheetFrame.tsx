@@ -52,6 +52,22 @@ export function usePhoneAskSheetFrameReport():
  * and a tap on it closes the sheet. The scene keeps its full-size layout either way: the composer's own keyboard
  * geometry is untouched and nothing inside remounts.
  */
+/**
+ * Subscribes to the cockpit bottom-chrome reservation only while the Ask sheet is raised, writing
+ * directly to a UI-thread shared value so closing/opening the keyboard or chrome bar while the
+ * sheet is closed (the common phone Session Chat state) causes 0 frame renders and 0 worklet churn.
+ */
+const PhoneAskSheetReservationSync = React.memo(function PhoneAskSheetReservationSync(
+  props: Readonly<{ target: SharedValue<number> }>,
+): null {
+  const reservation = useSessionCockpitComposerBottomChromeHeight();
+  const { target } = props;
+  React.useLayoutEffect(() => {
+    target.value = reservation;
+  }, [reservation, target]);
+  return null;
+});
+
 export function PhoneAskSheetFrame(
   props: React.PropsWithChildren<Readonly<{ raised: boolean }>>,
 ): React.ReactElement {
@@ -65,7 +81,7 @@ export function PhoneAskSheetFrame(
   const sheetHeight = useSharedValue(0);
   // The Session screen holds its composer above the floating bottom chrome (0 while the keyboard hides it); the
   // window shows the composer there, so it is that much taller than the sheet itself.
-  const composerReservation = useSessionCockpitComposerBottomChromeHeight();
+  const composerReservation = useSharedValue(0);
   // The sheet rises from the bottom edge on Ask; reduced motion presents it in place.
   const rise = useSharedValue(raised ? 0 : 1);
   React.useEffect(() => {
@@ -109,12 +125,13 @@ export function PhoneAskSheetFrame(
   const windowStyle = useAnimatedStyle(() => {
     // Every key is written in both presentations: a key an animated style stops returning keeps its last value.
     if (!raised) return { height: layerHeight, transform: [{ translateY: 0 }] };
-    const height = sheetHeight.value + (lift ? lift.value : 0) + composerReservation;
+    const height = sheetHeight.value + (lift ? lift.value : 0) + composerReservation.value;
     return { height, transform: [{ translateY: rise.value * height }] };
-  }, [composerReservation, layerHeight, lift, raised]);
+  }, [composerReservation, layerHeight, lift, raised, rise, sheetHeight]);
 
   return (
     <PhoneAskSheetFrameReportContext.Provider value={report}>
+      {raised ? <PhoneAskSheetReservationSync target={composerReservation} /> : null}
       <View
         style={[
           RNStyleSheet.absoluteFill,
