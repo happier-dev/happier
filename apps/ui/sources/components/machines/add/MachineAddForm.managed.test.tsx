@@ -194,7 +194,7 @@ describe('Add machine Connect and Create entry', () => {
         const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
         const { MachineAddDraftScreen } = await import('./MachineAddDraftScreen');
         const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
-        const { NavigationContext } = await import('@react-navigation/native');
+        const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
         const renderAdd = () => <NavigationContext.Provider value={createNavigationPropMock({ isFocused: () => routeBoundary.focused })}><InjectedAuthProvider credentials={null}><MachineAddDraftScreen /></InjectedAuthProvider></NavigationContext.Provider>;
         const authoring = { prompt: 'Keep this prompt', agentType: 'claude', permissionMode: 'read-only' } satisfies NewSessionData;
         const dataId = storeTempData(authoring);

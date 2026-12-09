@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { PromptLinkOffer } from '@/components/appShell/workspace/promptLinkParams';
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect } from 'expo-router/build/react-navigation/native/index';
 
 import {
     mergeNewSessionHostParams,

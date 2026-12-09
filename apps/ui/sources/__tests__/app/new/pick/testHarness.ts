@@ -292,7 +292,7 @@ export async function installPickerCommonModuleMocks(options: PickerCommonModule
         return createExpoRouterMock().module;
     });
 
-    vi.doMock('@react-navigation/native', async () => {
+    vi.doMock('expo-router/build/react-navigation/native/index', async () => {
         const activeOptions = pickerCommonModuleMocksState.options;
         if (activeOptions.reactNavigationNative) {
             return await activeOptions.reactNavigationNative();

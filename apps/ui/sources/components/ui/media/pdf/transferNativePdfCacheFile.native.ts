@@ -1,7 +1,7 @@
 import { encodeBase64 } from '@/encryption/base64';
 import { transferPdfToWebView } from './pdfNativeTransfer';
 
-/** Expo 55 FileHandle's readBytes/offset API keeps the host's binary residency to one measured slice. */
+/** Use FileHandle offsets to keep the host's binary residency to one measured slice. */
 export async function transferNativePdfCacheFile(input: Readonly<{
     uri: string; sliceBytes: number; signal: AbortSignal; injectJavaScript(script: string): void;
 }>): Promise<void> {
@@ -14,7 +14,7 @@ export async function transferNativePdfCacheFile(input: Readonly<{
             getSize: async () => file.size,
             readBase64: async (offset, length) => {
                 handle.offset = offset;
-                return encodeBase64(handle.readBytes(length), 'base64');
+                return encodeBase64(await handle.readBytes(length), 'base64');
             },
         } });
     } finally { handle.close(); }

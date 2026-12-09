@@ -11,7 +11,7 @@ vi.mock('react-native-unistyles', async () =>
 vi.mock('@expo/vector-icons', async () =>
   (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock(),
 );
-vi.mock('@react-navigation/native', async () =>
+vi.mock('expo-router/build/react-navigation/native/index', async () =>
   (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock(),
 );
 

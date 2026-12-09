@@ -1,22 +1,26 @@
+import { getStackRoutes } from 'expo-router/build/react-navigation/routers/StackRouter';
+import { useRoutesWithRemovalPrevented } from 'expo-router/build/global-state/removalPrevention';
+import { makePopAction } from 'expo-router/build/react-navigation/native-stack/utils/makePopAction';
 import * as React from 'react';
 import {
   createNavigatorFactory,
   StackActions,
   StackRouter,
   useNavigationBuilder,
-  usePreventRemoveContext,
-  useTheme,
   type DefaultNavigatorOptions,
   type ParamListBase,
+  type NavigationHelpers,
   type StackActionHelpers,
   type StackNavigationState,
   type StackRouterOptions,
-} from '@react-navigation/native';
+} from 'expo-router/build/react-navigation/native/index';
 import {
   NativeStackView,
   type NativeStackNavigationEventMap,
   type NativeStackNavigationOptions,
-} from '@react-navigation/native-stack';
+} from 'expo-router/build/react-navigation/native-stack/index';
+
+import { useGlassNavigationTheme } from '@/components/ui/glass/GlassNavigationThemeProvider';
 
 import { splitWebRouteModalState } from './routeModalPresentation';
 import {
@@ -26,10 +30,9 @@ import {
 
 type StackState = StackNavigationState<ParamListBase>;
 type StackViewProps = React.ComponentProps<typeof NativeStackView>;
-type StackNavigation = StackViewProps['navigation'];
+type StackNavigation = NavigationHelpers<ParamListBase, NativeStackNavigationEventMap>;
 type StackDescriptors = StackViewProps['descriptors'];
 
-const EMPTY_PRELOADED_ROUTES: StackState['preloadedRoutes'] = [];
 const MemoizedNativeStackView = React.memo(NativeStackView);
 
 function arraysShallowEqual<T>(left: readonly T[], right: readonly T[]): boolean {
@@ -51,20 +54,19 @@ export function WebRouteModalStackView(
     state: StackState;
     navigation: StackNavigation;
     descriptors: StackDescriptors;
-    describe: StackViewProps['describe'];
   }>,
 ) {
   const { state, navigation, descriptors } = props;
-  const { colors } = useTheme();
-  const { preventedRoutes } = usePreventRemoveContext();
+  const { colors } = useGlassNavigationTheme();
+  const preventedRoutes = useRoutesWithRemovalPrevented();
   const optionsOf = (route: Readonly<{ key: string }>) =>
     descriptors[route.key].options;
+  const { activeRoutes, preloadedRoutes } = getStackRoutes(state);
   const { pageRoutes, pageIndex, modalRoutes } = splitWebRouteModalState(
-    state,
+    { routes: activeRoutes, index: state.index },
     optionsOf,
   );
   const prevPageStateRef = React.useRef<StackState | null>(null);
-  const preloadedRoutes = state.preloadedRoutes ?? EMPTY_PRELOADED_ROUTES;
   const prevPageState = prevPageStateRef.current;
   let pageState: StackState;
   if (
@@ -74,17 +76,15 @@ export function WebRouteModalStackView(
     prevPageState.stale === state.stale &&
     prevPageState.index === pageIndex &&
     arraysShallowEqual(prevPageState.routeNames, state.routeNames) &&
-    arraysShallowEqual(prevPageState.preloadedRoutes ?? EMPTY_PRELOADED_ROUTES, preloadedRoutes) &&
-    arraysShallowEqual(prevPageState.routes, pageRoutes)
+    arraysShallowEqual(prevPageState.routes, [...pageRoutes, ...preloadedRoutes])
   ) {
     pageState = prevPageState;
-  } else if (modalRoutes.length === 0 && state.preloadedRoutes !== undefined && state.index === pageIndex) {
+  } else if (modalRoutes.length === 0 && state.index === pageIndex) {
     pageState = state;
   } else {
     pageState = {
       ...state,
-      preloadedRoutes,
-      routes: pageRoutes,
+      routes: [...pageRoutes, ...preloadedRoutes],
       index: pageIndex,
     };
   }
@@ -96,21 +96,13 @@ export function WebRouteModalStackView(
   if (modalRoutes.length === 0 && prevPageDescriptors === null) {
     pageDescriptors = descriptors;
   } else {
-    const neededCount = pageState.routes.length + preloadedRoutes.length;
+    const neededCount = pageState.routes.length;
     let reusable = prevPageDescriptors !== null && Object.keys(prevPageDescriptors).length === neededCount;
     if (reusable && prevPageDescriptors) {
       for (const route of pageState.routes) {
         if (prevPageDescriptors[route.key] !== descriptors[route.key]) {
           reusable = false;
           break;
-        }
-      }
-      if (reusable) {
-        for (const route of preloadedRoutes) {
-          if (prevPageDescriptors[route.key] !== descriptors[route.key]) {
-            reusable = false;
-            break;
-          }
         }
       }
     }
@@ -121,9 +113,6 @@ export function WebRouteModalStackView(
     } else {
       const nextDescriptors: Record<string, StackDescriptors[string]> = {};
       for (const route of pageState.routes) {
-        if (descriptors[route.key] !== undefined) nextDescriptors[route.key] = descriptors[route.key];
-      }
-      for (const route of preloadedRoutes) {
         if (descriptors[route.key] !== undefined) nextDescriptors[route.key] = descriptors[route.key];
       }
       pageDescriptors = nextDescriptors as StackDescriptors;
@@ -138,9 +127,11 @@ export function WebRouteModalStackView(
     <div style={{ flex: 1, display: 'flex' }}>
       <MemoizedNativeStackView
         state={pageState}
-        navigation={navigation}
+        emit={navigation.emit}
+        isPreloaded={(key) => preloadedRoutes.some((route) => route.key === key)}
+        isRemovalPrevented={(key) => preventedRoutes.has(key)}
+        pop={makePopAction(navigation.dispatchSync, state.key)}
         descriptors={pageDescriptors}
-        describe={props.describe}
       />
       {modalRoutes.map((route) => (
         <WebRouteModalPresenter
@@ -150,7 +141,7 @@ export function WebRouteModalStackView(
           renderScreen={descriptors[route.key].render}
           onDismiss={dismiss}
           dismissible={
-            preventedRoutes[route.key]?.preventRemove ? false : undefined
+            preventedRoutes.has(route.key) ? false : undefined
           }
           background={colors.background}
         />
@@ -174,7 +165,7 @@ export type WebRouteModalStackNavigatorProps = DefaultNavigatorOptions<
     >[1]['UNSTABLE_router'];
   }>;
 
-// Forwards exactly what the SDK 55 web stack forwarded: its screens, layout, options and router.
+// Expo Router 58 retains this custom-navigator API; page rendering follows its vendored native-stack adapter.
 function WebRouteModalStackNavigator({
   initialRouteName,
   children,
@@ -182,7 +173,7 @@ function WebRouteModalStackNavigator({
   screenOptions,
   UNSTABLE_router,
 }: WebRouteModalStackNavigatorProps) {
-  const { state, navigation, descriptors, NavigationContent, describe } =
+  const { state, navigation, descriptors, NavigationContent } =
     useNavigationBuilder<
       StackState,
       StackRouterOptions,
@@ -230,7 +221,6 @@ function WebRouteModalStackNavigator({
         state={state}
         navigation={navigation as StackNavigation}
         descriptors={descriptors as StackDescriptors}
-        describe={describe as StackViewProps['describe']}
       />
     </NavigationContent>
   );
@@ -238,6 +228,6 @@ function WebRouteModalStackNavigator({
 
 /**
  * A React Navigation stack for the web whose modal-presented routes render in the route-modal
- * presenter. `WebRouteModalStack` binds it to Expo Router; this file has no Expo Router dependency.
+ * presenter. `WebRouteModalStack` binds it to Expo Router; uses Expo Router's SDK 58 custom-navigator and removal-prevention owners.
  */
 export const createWebRouteModalStackNavigator = createNavigatorFactory(WebRouteModalStackNavigator);

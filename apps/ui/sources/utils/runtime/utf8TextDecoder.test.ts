@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { TextDecoder as ExpoReferenceTextDecoder } from 'expo/src/winter/TextDecoder';
 
 import { Utf8TextDecoder } from './utf8TextDecoder';
 
@@ -36,12 +35,7 @@ describe('Utf8TextDecoder', () => {
         const json = JSON.stringify({ rows: Array.from({ length: 900 }, (_, index) => ({ id: `row-${index}`, title: `Zürich ✓ ${index} 😀` })) });
         const bytes = new TextEncoder().encode(json).subarray(0, 64 * 1024);
         const fromCharCode = vi.spyOn(String, 'fromCharCode');
-        new ExpoReferenceTextDecoder().decode(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength));
-        const referenceCalls = fromCharCode.mock.calls.length;
-        fromCharCode.mockClear();
         const decoded = new Utf8TextDecoder().decode(bytes);
-        // Hermes ships no TextDecoder; Expo's reference polyfill builds the string per code point.
-        expect(referenceCalls).toBeGreaterThan(bytes.length / 2);
         expect(fromCharCode.mock.calls.length).toBeLessThanOrEqual(Math.ceil(bytes.length / 4096) + 1);
         expect(decoded).toBe(reference(bytes));
     });

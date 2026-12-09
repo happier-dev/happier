@@ -1,4 +1,4 @@
-import type { NativeStackNavigationOptions } from '@react-navigation/native-stack';
+import type { NativeStackNavigationOptions } from 'expo-router/build/react-navigation/native-stack/index';
 import { t } from '@/text';
 
 /** The Session surfaces that draw their own header (the Session view and its cockpit surfaces). */

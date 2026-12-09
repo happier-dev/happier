@@ -32,7 +32,7 @@
   "devDependencies": {
     "@types/node": "22.20.5",
     "@typescript/native": "npm:typescript@7.1.0-beta",
-    "react": "19.2.0",
+    "react": "19.3.0",
     "typescript": "5.9.3"
   }
 }

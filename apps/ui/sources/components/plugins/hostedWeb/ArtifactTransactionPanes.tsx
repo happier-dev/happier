@@ -45,7 +45,7 @@ type MountedHostedArtifact = Readonly<{
 
 const artifactAdoptionStyles = StyleSheet.create({
     pendingFrame: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         opacity: 0,
     },
 });

@@ -54,7 +54,7 @@ vi.mock('@/utils/ui/shareText', () => ({
     shareTextSafe: shareTextSafeMock,
 }));
 
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     return {
         ...createReactNavigationNativeMock(),
@@ -107,7 +107,7 @@ const { resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSn
 const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
 // Load the real graph after transport installation, before a case owns an act scope.
 const { TeamInvitationsScreen } = await import('./TeamInvitationsScreen');
-const { NavigationContext } = await import('@react-navigation/native');
+const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
 const { createNavigationPropMock } = await import('@/dev/testkit/mocks/reactNavigation');
 
 const TEAM_GET_PATH = '/v1/teams/get';

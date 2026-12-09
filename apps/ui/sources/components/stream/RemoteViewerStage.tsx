@@ -67,9 +67,9 @@ export function remoteViewerContinuingEdges(viewport: Readonly<{ width: number; 
 }
 
 const styles = StyleSheet.create({
-    root: { ...StyleSheet.absoluteFillObject, overflow: 'hidden' },
-    edges: { ...StyleSheet.absoluteFillObject, pointerEvents: 'none' },
-    picture: { ...StyleSheet.absoluteFillObject },
+    root: { ...StyleSheet.absoluteFill, overflow: 'hidden' },
+    edges: { ...StyleSheet.absoluteFill, pointerEvents: 'none' },
+    picture: { ...StyleSheet.absoluteFill },
     cursor: { position: 'absolute', pointerEvents: 'none' },
 });
 
@@ -132,7 +132,7 @@ export function RemoteViewerStage(props: Readonly<{
             <Icon name="cursor" size={ICON_SIZE.md} weight="fill" color={theme.colors.text.primary} />
         </View> : null, [props.enabled, props.testID, theme.colors.text.primary]);
     const renderDragTrail = React.useCallback((points: readonly Readonly<{x: number; y: number}>[]) => props.enabled && points.length > 1
-        ? <Svg pointerEvents="none" style={StyleSheet.absoluteFillObject} width={props.viewport.width} height={props.viewport.height}
+        ? <Svg pointerEvents="none" style={StyleSheet.absoluteFill} width={props.viewport.width} height={props.viewport.height}
             testID={`${props.testID}-drag-trail`}><Polyline points={points.map(point => `${point.x},${point.y}`).join(' ')}
                 fill="none" stroke={theme.colors.text.primary} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" /></Svg> : null,
         [props.enabled, props.testID, props.viewport.width, props.viewport.height, theme.colors.text.primary]);

@@ -163,7 +163,7 @@ struct LiveActivityModel {
 
   init(state: LiveActivityAttributes.ContentState, isStale: Bool) {
     activityName = state.name
-    let decoded = LiveActivitySnapshot.decode(state.props) ?? .empty
+    let decoded = state.props.flatMap(LiveActivitySnapshot.decode) ?? .empty
     snapshot = decoded
     self.isStale = isStale
     let resolvedGlyph = ActivityItemGlyph(decoded.item?.glyph)
@@ -456,7 +456,7 @@ struct HappierFocusLiveActivityWidget: Widget {
   var body: some WidgetConfiguration {
     ActivityConfiguration(for: LiveActivityAttributes.self) { context in
       LiveActivityLockScreenView(model: LiveActivityModel(state: context.state, isStale: context.isStale))
-        .widgetURL(getLiveActivityUrl(forName: context.state.name))
+        .widgetURL(context.attributes.url.flatMap(URL.init(string:)))
     } dynamicIsland: { context in
       let model = LiveActivityModel(state: context.state, isStale: context.isStale)
       return DynamicIsland {
@@ -486,7 +486,7 @@ struct HappierFocusLiveActivityWidget: Widget {
       } minimal: {
         LiveActivityMinimalView(model: model)
       }
-      .widgetURL(getLiveActivityUrl(forName: context.state.name))
+      .widgetURL(context.attributes.url.flatMap(URL.init(string:)))
       // No keyline tint: amber is only the dot and the wait.
     }
     .liveActivitySupplementalFamilies()

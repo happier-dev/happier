@@ -18,7 +18,7 @@ const routerPushMock = vi.hoisted(() => vi.fn());
 const announceMock = vi.hoisted(() => vi.fn());
 const openExternalUrlMock = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { replace: routerReplaceMock, push: routerPushMock } }).module);
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const ReactModule = await import('react');
     return { ...(await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock(),
         NavigationContext: ReactModule.createContext({}),

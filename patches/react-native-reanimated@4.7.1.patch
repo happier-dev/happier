@@ -1,0 +1,88 @@
+diff --git a/lib/module/mappers.native.js b/lib/module/mappers.native.js
+index 75dd011..7e1d4a4 100644
+--- a/lib/module/mappers.native.js
++++ b/lib/module/mappers.native.js
+@@ -104,6 +104,18 @@ function createMapperRegistry() {
+     schedulingFunction(scheduledMapperRun);
+   }
+   schedulingFunction(scheduledMapperRun);
++  let mapperWakePending = false;
++  const noopMapperWake = () => {
++    mapperWakePending = false;
++  };
++  function wakeMapperFrame() {
++    // Under on-demand UI rAF, ensure a frame runs when a mapper becomes dirty outside a flush.
++    if (mapperWakePending) {
++      return;
++    }
++    mapperWakePending = true;
++    schedulingFunction(noopMapperWake);
++  }
+   global.__mapperRun = mapperRun;
+   function extractInputs(inputs, resultArray) {
+     if (Array.isArray(inputs)) {
+@@ -138,10 +150,12 @@ function createMapperRegistry() {
+       mappers.set(mapper.id, mapper);
+       sortedMappers = [];
+       isAnyMapperDirty = true;
++      wakeMapperFrame();
+       for (const sv of mapper.inputs) {
+         sv.addListener(mapper.id, () => {
+           mapper.dirty = true;
+           isAnyMapperDirty = true;
++          wakeMapperFrame();
+         });
+       }
+     },
+@@ -151,6 +165,7 @@ function createMapperRegistry() {
+         mappers.delete(mapper.id);
+         sortedMappers = [];
+         isAnyMapperDirty = true;
++        wakeMapperFrame();
+         for (const sv of mapper.inputs) {
+           sv.removeListener(mapper.id);
+         }
+diff --git a/src/mappers.native.ts b/src/mappers.native.ts
+index 740b5c3..c04abdd 100644
+--- a/src/mappers.native.ts
++++ b/src/mappers.native.ts
+@@ -119,6 +119,18 @@ function createMapperRegistry() {
+   }
+ 
+   schedulingFunction(scheduledMapperRun);
++  let mapperWakePending = false;
++  const noopMapperWake = () => {
++    mapperWakePending = false;
++  };
++  function wakeMapperFrame() {
++    // Under on-demand UI rAF, ensure a frame runs when a mapper becomes dirty outside a flush.
++    if (mapperWakePending) {
++      return;
++    }
++    mapperWakePending = true;
++    schedulingFunction(noopMapperWake);
++  }
+ 
+   global.__mapperRun = mapperRun;
+ 
+@@ -164,10 +176,12 @@ function createMapperRegistry() {
+       mappers.set(mapper.id, mapper);
+       sortedMappers = [];
+       isAnyMapperDirty = true;
++      wakeMapperFrame();
+       for (const sv of mapper.inputs) {
+         sv.addListener(mapper.id, () => {
+           mapper.dirty = true;
+           isAnyMapperDirty = true;
++          wakeMapperFrame();
+         });
+       }
+     },
+@@ -177,6 +191,7 @@ function createMapperRegistry() {
+         mappers.delete(mapper.id);
+         sortedMappers = [];
+         isAnyMapperDirty = true;
++        wakeMapperFrame();
+         for (const sv of mapper.inputs) {
+           sv.removeListener(mapper.id);
+         }

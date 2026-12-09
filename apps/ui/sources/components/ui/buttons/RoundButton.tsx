@@ -487,7 +487,7 @@ export const RoundButton = React.memo((props: {
                             overlay={resolveThemeSurfaceFinish(theme, 'primaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled })}
                             clipToPaddingBox={clipToPaddingBox}
                             borderRadius={theme.borderRadius.md}
-                            style={StyleSheet.absoluteFillObject}
+                            style={StyleSheet.absoluteFill}
                         />
                     ) : null}
                     {!display.gradient ? <HappierSurfaceGradientLayer overrideBackgroundColor={readSurfaceStyleProperty(rootSurfaceStyle, 'backgroundColor')} gradient={resolveThemeSurfaceFinish(theme, (props.display ?? 'default') === 'default' ? 'primaryButton' : 'secondaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled || props.display === 'inverted' || props.display === 'quietDestructive' || props.display === 'ghost' })} borderRadius={props.capsuleHeight !== undefined ? props.capsuleHeight / 2 : theme.borderRadius.md} /> : null}

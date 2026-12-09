@@ -66,7 +66,7 @@ vi.mock('react-native-safe-area-context', async () => {
     };
 });
 
-vi.mock('@react-navigation/native', () => createReactNavigationNativeMock({
+vi.mock('expo-router/build/react-navigation/native/index', () => createReactNavigationNativeMock({
     navigation: { goBack: vi.fn() },
 }));
 

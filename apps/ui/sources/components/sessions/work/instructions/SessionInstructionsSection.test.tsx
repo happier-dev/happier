@@ -38,8 +38,8 @@ vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
   return createModalModuleMock().module;
 });
-vi.mock('@react-navigation/native', async importOriginal => ({
-  ...await importOriginal<typeof import('@react-navigation/native')>(),
+vi.mock('expo-router/build/react-navigation/native/index', async importOriginal => ({
+  ...await importOriginal<typeof import('expo-router/build/react-navigation/native/index')>(),
   ...(await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock(),
 }));
 vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => {

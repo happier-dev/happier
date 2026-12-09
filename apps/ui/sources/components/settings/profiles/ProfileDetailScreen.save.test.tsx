@@ -11,7 +11,7 @@ import { ProfileRowMutationV1Schema, PROFILE_ROWS_ROUTE_V1, PROFILE_RECORDS_ROUT
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { AlertButton } from '@/modal/types';
-import { HeaderHeightContext } from '@react-navigation/elements';
+import { HeaderHeightContext } from 'expo-router/build/react-navigation/elements/index';
 import type { ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { t } from '@/text';
 
@@ -32,7 +32,7 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
         getState: () => ({ index: 1, routes: [{ key: 'composer', name: 'new' }, { key: 'editor', name: 'new/pick/profile-edit' }] }),
     },
 }).module);
-vi.mock('@react-navigation/native', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock({
+vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock({
     usePreventRemove: (enabled, callback) => { navigation.dirty = enabled; navigation.beforeRemove = callback; },
 }));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: { alert: alerts } }).module);

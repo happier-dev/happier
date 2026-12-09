@@ -9,13 +9,14 @@ vi.mock('react-native', async () => {
   const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
   return createReactNativeWebMock();
 });
+vi.mock('expo-router', async () => await vi.importActual('expo-router/build/index'));
 vi.mock(
-  '@react-navigation/native',
-  async () => await vi.importActual('@react-navigation/native'),
+  'expo-router/build/react-navigation/native/index',
+  async () => await vi.importActual('expo-router/build/react-navigation/native/index'),
 );
 // The SDK's page view (react-native-screens on the web) is the boundary: it shows the focused page.
 // The real stack router, descriptors, Vaul and Radix stay below and around it.
-vi.mock('@react-navigation/native-stack', () => ({
+vi.mock('expo-router/build/react-navigation/native-stack/index', () => ({
   NativeStackView: (
     props: Readonly<{
       state: Readonly<{
@@ -34,15 +35,15 @@ vi.mock('@react-navigation/native-stack', () => ({
 }));
 
 const {
-  BaseNavigationContainer,
-  DefaultTheme,
-  createNavigationContainerRef,
   usePreventRemove,
   useNavigation,
-} = await import('@react-navigation/native');
-const { createWebRouteModalStackNavigator } =
-  await import('./WebRouteModalStackNavigator');
-const Stack = createWebRouteModalStackNavigator();
+} = await import('expo-router/build/react-navigation/native/index');
+const { ExpoRoot, Stack, router } = await import('expo-router');
+const { getMockContext } = await import('expo-router/build/testing-library/mock-config');
+const { getStackRoutes } = await import('expo-router/build/react-navigation/routers/StackRouter');
+const { WebRouteModalStack } = await import('./WebRouteModalStack');
+import type { WebRouteModalOptions } from './WebRouteModalPresenter';
+import type { NativeStackNavigationProp } from 'expo-router/build/react-navigation/native-stack/index';
 const { createRootStackRouteOptions } = await import('../rootStackRouteOptions');
 const { useMachinePickerRouteOptions } = await import('@/components/sessions/new/navigation/machinePickerRouteOptions');
 const { t } = await import('@/text');
@@ -73,7 +74,17 @@ function expectNamedDialogWithValidReferences(expectedName: string) {
   }
 }
 
-type Routes = { home: undefined; picker: undefined; browse: undefined };
+type Routes = { home: undefined; picker: undefined; browse: undefined; 'new/pick/machine': undefined };
+let navigation: NativeStackNavigationProp<Routes>;
+function HomeRoute() {
+  const mountedNavigation = useNavigation<NativeStackNavigationProp<Routes>>();
+  React.useLayoutEffect(() => { navigation = mountedNavigation; }, [mountedNavigation]);
+  return <Home open={(route) => router.push(`/${route}`)} />;
+}
+function currentRoute() {
+  const state = navigation.getState();
+  return state.routes[state.index];
+}
 
 function installViewport(width: number) {
   vi.stubGlobal('matchMedia', (query: string): MediaQueryList => {
@@ -102,20 +113,23 @@ function Home(props: Readonly<{ open: (route: 'picker' | 'browse') => void }>) {
   );
 }
 
+let continuePendingRemoval: (() => void) | undefined;
 function Picker(props: Readonly<{ guard?: boolean }>) {
-  usePreventRemove(props.guard === true, () => {});
+  const [guard, setGuard] = React.useState(props.guard === true);
+  usePreventRemove(guard, ({ repeat }) => { continuePendingRemoval = () => { setGuard(false); repeat(); }; });
   return <input data-testid="picker-search" aria-label="Search machines" />;
 }
 
 describe('web route-modal stack', () => {
   let root: ReturnType<typeof createRoot>;
   let container: HTMLDivElement;
-  const navigation = createNavigationContainerRef<Routes>();
 
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     container = document.createElement('div');
     document.body.append(container);
+    continuePendingRemoval = undefined;
+    window.history.replaceState(null, '', '/home');
     root = createRoot(container);
   });
   afterEach(async () => {
@@ -128,41 +142,29 @@ describe('web route-modal stack', () => {
   });
 
   const mount = async (guard = false) => {
-    await act(async () => {
-      root.render(
-        <BaseNavigationContainer ref={navigation} theme={DefaultTheme}>
-          <Stack.Navigator initialRouteName="home">
-            <Stack.Screen name="home">
-              {() => <Home open={(route) => navigation.navigate(route)} />}
-            </Stack.Screen>
-            <Stack.Screen
-              name="picker"
-              options={
-                {
-                  presentation: 'modal',
-                  title: 'Select machine',
-                  webModalStyle: {
-                    height: 'var(--happier-route-modal-max-height)',
-                  },
-                } as object
-              }
-            >
-              {() => <Picker guard={guard} />}
-            </Stack.Screen>
-            <Stack.Screen
-              name="browse"
-              options={{
-                presentation: 'transparentModal',
-                gestureEnabled: true,
-                headerTitle: t('externalSessions.browseTitle'),
-              }}
-            >
-              {() => <div data-testid="browse-scene" />}
-            </Stack.Screen>
-          </Stack.Navigator>
-        </BaseNavigationContainer>,
-      );
+    const pickerOptions = {
+      presentation: 'modal' as const, title: 'Select machine',
+      webModalStyle: { height: 'var(--happier-route-modal-max-height)' },
+    } satisfies WebRouteModalOptions;
+    const context = getMockContext({
+      _layout: () => (
+        <WebRouteModalStack initialRouteName="home">
+          <Stack.Screen name="home" />
+          <Stack.Screen name="picker" options={pickerOptions} />
+          <Stack.Screen name="browse" options={{
+            presentation: 'transparentModal', gestureEnabled: true,
+            headerTitle: t('externalSessions.browseTitle'),
+          }} />
+          <Stack.Screen name="new/pick/machine" options={createRootStackRouteOptions('auto')['new/pick/machine']} />
+        </WebRouteModalStack>
+      ),
+      home: HomeRoute,
+      picker: () => <Picker guard={guard} />,
+      browse: () => <div data-testid="browse-scene" />,
+      'new/pick/machine': MachinePickerRoute,
     });
+    await act(async () => { root.render(<ExpoRoot context={context} location={new URL(window.location.href)} />); });
+    await vi.waitFor(() => { expect(currentRoute()?.name).toBe('home'); });
   };
   const open = async (testId: string) => {
     const trigger = document.querySelector<HTMLButtonElement>(
@@ -189,6 +191,67 @@ describe('web route-modal stack', () => {
       vi.advanceTimersByTime(50);
     });
   };
+
+  it('keeps preloaded modal routes out of the presenter and preserves their URL and browser history on activation and Back', async () => {
+    installViewport(1440);
+    await mount();
+    const historyLength = window.history.length;
+    await act(async () => { router.prefetch('/picker'); });
+    await vi.waitFor(() => { expect(getStackRoutes(navigation.getState()).preloadedRoutes.map((route) => route.name)).toContain('picker'); });
+    const preloaded = getStackRoutes(navigation.getState()).preloadedRoutes.find((route) => route.name === 'picker')!;
+    expect(preloaded.isPreloaded).toBe(true);
+    expect(currentRoute()?.name).toBe('home');
+    expect(window.location.pathname).toBe('/home');
+    expect(window.history.length).toBe(historyLength);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    await act(async () => { router.push('/picker'); });
+    await vi.waitFor(() => { expect(window.location.pathname).toBe('/picker'); });
+    expect(currentRoute()?.key).toBe(preloaded.key);
+    expect(currentRoute()?.isPreloaded).not.toBe(true);
+    expectNamedDialogWithValidReferences('Select machine');
+    expect(window.history.length).toBe(historyLength + 1);
+
+    const traverse = async (direction: 'back' | 'forward', pathname: string) => {
+      await act(async () => {
+        const changed = new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }));
+        window.history[direction]();
+        await changed;
+      });
+      await vi.waitFor(() => { expect(window.location.pathname).toBe(pathname); });
+    };
+    await traverse('back', '/home');
+    expect(currentRoute()?.name).toBe('home');
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await traverse('forward', '/picker');
+    expect(currentRoute()?.name).toBe('picker');
+    expectNamedDialogWithValidReferences('Select machine');
+    await act(async () => { router.back(); });
+    await vi.waitFor(() => { expect(window.location.pathname).toBe('/home'); });
+    expect(currentRoute()?.name).toBe('home');
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('restores a guarded modal URL after browser Back and continues the admitted Back when confirmed', async () => {
+    installViewport(1440);
+    await mount(true);
+    await open('open-picker');
+    await vi.waitFor(() => { expect(window.location.pathname).toBe('/picker'); });
+    const modalKey = currentRoute()?.key;
+    await act(async () => {
+      const changed = new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }));
+      window.history.back();
+      await changed;
+    });
+    await vi.waitFor(() => { expect(continuePendingRemoval).toBeTypeOf('function'); });
+    await vi.waitFor(() => { expect(window.location.pathname).toBe('/picker'); });
+    expect(currentRoute()?.key).toBe(modalKey);
+    expectNamedDialogWithValidReferences('Select machine');
+    await act(async () => { continuePendingRemoval!(); });
+    await vi.waitFor(() => { expect(window.location.pathname).toBe('/home'); });
+    expect(currentRoute()?.name).toBe('home');
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
 
   it('presents a modal route as a titled card over the page, and Escape pops it', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -220,28 +283,17 @@ describe('web route-modal stack', () => {
         '[data-testid="page-stack"] [data-testid="picker-search"]',
       ),
     ).toBeNull();
-    expect(navigation.getCurrentRoute()?.name).toBe('picker');
+    expect(currentRoute()?.name).toBe('picker');
 
     await pressEscape();
-    expect(navigation.getCurrentRoute()?.name).toBe('home');
+    expect(currentRoute()?.name).toBe('home');
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it('names the real machine picker from its mounted route options and keeps aria references valid', async () => {
     installViewport(1440);
-    const routes = createRootStackRouteOptions('auto');
-    const pickerNavigation = createNavigationContainerRef<{ home: undefined; 'new/pick/machine': undefined }>();
-    await act(async () => {
-      root.render(
-        <BaseNavigationContainer ref={pickerNavigation} theme={DefaultTheme}>
-          <Stack.Navigator initialRouteName="home">
-            <Stack.Screen name="home">{() => <button data-testid="real-picker" onClick={() => pickerNavigation.navigate('new/pick/machine')}>Open</button>}</Stack.Screen>
-            <Stack.Screen name="new/pick/machine" options={routes['new/pick/machine']} component={MachinePickerRoute} />
-          </Stack.Navigator>
-        </BaseNavigationContainer>,
-      );
-    });
-    await open('real-picker');
+    await mount();
+    await act(async () => { router.push('/new/pick/machine'); });
     expectNamedDialogWithValidReferences(t('newSession.selectMachineTitle'));
   });
 
@@ -275,7 +327,7 @@ describe('web route-modal stack', () => {
     await mount(true);
     await open('open-picker');
     await pressEscape();
-    expect(navigation.getCurrentRoute()?.name).toBe('picker');
+    expect(currentRoute()?.name).toBe('picker');
     expect(
       document.querySelector('[role="dialog"] [data-testid="picker-search"]'),
     ).not.toBeNull();
@@ -293,6 +345,6 @@ describe('web route-modal stack', () => {
     expect(dialog?.querySelector('[data-presentation]')).toBeNull();
     expectNamedDialogWithValidReferences(t('externalSessions.browseTitle'));
     await pressEscape();
-    expect(navigation.getCurrentRoute()?.name).toBe('home');
+    expect(currentRoute()?.name).toBe('home');
   });
 });

@@ -199,7 +199,7 @@ function ItemRowActionsContent(props: ItemRowActionsContentProps & Readonly<{ co
         else requestPopoverCloseRef.current('selection');
         // InteractionManager can be delayed by long/continuous interactions (scroll, gestures).
         // Use an immediate fallback so the action still runs promptly.
-        runAfterInteractionsWithFallback(fn, { fallbackDelayMs: 0 });
+        runAfterInteractionsWithFallback(fn);
     }, [props.renderOverflowSurface, setShowOverflow]);
 
     // The rows exist only while the overflow is open; closed, the trigger needs only whether it has entries.

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { t } from '@/text';
-import { View, Platform, StatusBar, type StyleProp, type ViewStyle } from 'react-native';
-import type { NativeStackHeaderProps } from '@react-navigation/native-stack';
+import { View, Platform, StatusBar, type ColorValue, type StyleProp, type ViewStyle } from 'react-native';
+import type { NativeStackHeaderProps } from 'expo-router/build/react-navigation/native-stack/index';
 import { useLayoutMaxWidth } from '../ui/layout/layout';
 import { useHeaderHeight } from '@/utils/platform/responsive';
 import { Typography } from '@/constants/Typography';
@@ -160,7 +160,7 @@ export const BACK_INK_ON_EDGE_STYLE: ViewStyle = Object.freeze({ marginLeft: -BA
 // (a bare chevron, with the parent's name where the bar names it). It paints no backing; a finger reaches
 // 44 through the shared pressable's hit area, never a bigger drawn box.
 export const DefaultBackButton: React.FC<{
-    tintColor?: string;
+    tintColor?: ColorValue;
     onPress: () => void;
     testID?: string;
     label?: string;
@@ -181,7 +181,7 @@ export const DefaultBackButton: React.FC<{
             <Icon
                 name={Platform.OS === 'ios' ? 'caret-left' : 'arrow-left'}
                 size={BACK_GLYPH_SIZE_PX}
-                color={ink}
+                color={typeof ink === 'string' ? ink : theme.colors.chrome.header.foreground}
             />
             {label ? <Text numberOfLines={1} style={[Typography.variant('reading'), styles.backButtonLabel, { color: ink }]}>{label}</Text> : null}
         </HappierPressable>
@@ -189,7 +189,7 @@ export const DefaultBackButton: React.FC<{
 };
 
 // Component wrapper for navigation header
-export function NavigationHeaderTitle(props: Readonly<{ title: string; tintColor?: string; style?: NativeStackHeaderProps['options']['headerTitleStyle'] }>) {
+export function NavigationHeaderTitle(props: Readonly<{ title: string; tintColor?: ColorValue; style?: NativeStackHeaderProps['options']['headerTitleStyle'] }>) {
     return <Text numberOfLines={1} ellipsizeMode="tail" style={[
         { textAlign: Platform.OS === 'ios' ? 'center' : 'left', color: props.tintColor || '#000', flexShrink: 1, minWidth: 0 },
         Typography.variant('heading'), props.style,
@@ -224,6 +224,9 @@ export const StackOptionsHeader = React.memo(function StackOptionsHeader(props: 
     const { options, routeName, onBack } = props;
     const back = props.canGoBack;
     const extendedOptions = options as ExtendedNavigationOptions;
+    const transparent = typeof options.headerTransparent === 'boolean'
+        ? options.headerTransparent
+        : options.headerTransparent && Platform.select(options.headerTransparent);
 
     // Extract title - handle both string and function types
     let title: React.ReactNode | null = null;
@@ -267,7 +270,7 @@ export const StackOptionsHeader = React.memo(function StackOptionsHeader(props: 
             headerTitleStyle={options.headerTitleStyle}
             headerSubtitleStyle={extendedOptions.headerSubtitleStyle}
             headerShadowVisible={options.headerShadowVisible}
-            headerTransparent={options.headerTransparent}
+            headerTransparent={transparent}
         />
     );
 });

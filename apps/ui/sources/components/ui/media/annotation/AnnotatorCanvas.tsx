@@ -86,12 +86,13 @@ export function AnnotatorCanvas(props: Readonly<{ annotator: ImageAnnotator }>) 
   const movingTransform = useDerivedValue(() => [{ translateX: moved.value.x }, { translateY: moved.value.y }]);
 
   // The stroke being drawn: a worklet appends to this path, in image space, per touch sample.
-  const stroke = useSharedValue(Skia.Path.Make());
+  const strokeBuilder = useSharedValue(Skia.PathBuilder.Make());
+  const stroke = useSharedValue(Skia.PathBuilder.Make().detach());
   const strokePoints = useSharedValue<number[]>([]);
   const strokeCancelled = useSharedValue(false);
   const pencilSeen = useSharedValue(false);
   // Shapes, crop and resize are short recomputed paths: one written per sample from the JS gesture.
-  const shapePath = useSharedValue(Skia.Path.Make());
+  const shapePath = useSharedValue(Skia.PathBuilder.Make().detach());
   const touch = React.useRef<TouchDrag | null>(null);
 
   const toImage = React.useCallback(
@@ -281,8 +282,8 @@ export function AnnotatorCanvas(props: Readonly<{ annotator: ImageAnnotator }>) 
           const startX = points[0] ?? 0, startY = points[1] ?? 0, lastX = points[points.length - 2] ?? startX, lastY = points[points.length - 1] ?? startY;
           if (Math.hypot(lastX - startX, lastY - startY) <= slop * unit) {
             strokeCancelled.value = true;
-            stroke.value.rewind();
-            notifyChange(stroke);
+            strokeBuilder.value.reset();
+            stroke.value = strokeBuilder.value.build();
             manager.fail();
           }
         }
@@ -292,9 +293,9 @@ export function AnnotatorCanvas(props: Readonly<{ annotator: ImageAnnotator }>) 
         strokeCancelled.value = false;
         const x = event.x / fit, y = event.y / fit;
         strokePoints.value = [x, y];
-        stroke.value.rewind();
-        stroke.value.moveTo(x, y);
-        notifyChange(stroke);
+        strokeBuilder.value.reset();
+        strokeBuilder.value.moveTo(x, y);
+        stroke.value = strokeBuilder.value.build();
       })
       .onUpdate((event) => {
         'worklet';
@@ -302,11 +303,11 @@ export function AnnotatorCanvas(props: Readonly<{ annotator: ImageAnnotator }>) 
         strokePoints.modify((points) => {
           'worklet';
           const previousX = points[points.length - 2]!, previousY = points[points.length - 1]!;
-          stroke.value.quadTo(previousX, previousY, (previousX + x) / 2, (previousY + y) / 2);
+          strokeBuilder.value.quadTo(previousX, previousY, (previousX + x) / 2, (previousY + y) / 2);
           points.push(x, y);
           return points;
         });
-        notifyChange(stroke);
+        stroke.value = strokeBuilder.value.build();
       })
       .onEnd((_event, success) => {
         'worklet';
@@ -314,8 +315,8 @@ export function AnnotatorCanvas(props: Readonly<{ annotator: ImageAnnotator }>) 
       })
       .onFinalize(() => {
         'worklet';
-        stroke.value.rewind();
-        notifyChange(stroke);
+        strokeBuilder.value.reset();
+        stroke.value = strokeBuilder.value.build();
       });
     const dragged = Gesture.Pan().enabled(!drawing && tool !== 'step' && tool !== 'text').minDistance(slop).maxPointers(1).runOnJS(true)
       .onBegin((event) => onDragStart(event.x, event.y))
@@ -331,7 +332,7 @@ export function AnnotatorCanvas(props: Readonly<{ annotator: ImageAnnotator }>) 
     });
     const held = Gesture.LongPress().minDuration(gestureTokens.longPressMs).enabled(tool === 'select').runOnJS(true).onStart((event) => onLongPress(event.x, event.y, { x: event.absoluteX, y: event.absoluteY }));
     return Gesture.Race(stroked, dragged, Gesture.Exclusive(doubleTapped, tapped, held));
-  }, [cancelDrag, commitStroke, drawing, fit, onDoubleTap, onDragEnd, onDragMove, onDragStart, onLongPress, onTap, pencilSeen, stroke, strokeCancelled, strokePoints, tool, unit]);
+  }, [cancelDrag, commitStroke, drawing, fit, onDoubleTap, onDragEnd, onDragMove, onDragStart, onLongPress, onTap, pencilSeen, stroke, strokeBuilder, strokeCancelled, strokePoints, tool, unit]);
 
   const selected = selection ? marks.find((mark) => mark.id === selection) ?? null : null;
   const selectionPicture = React.useMemo(() => {
@@ -399,14 +400,23 @@ export function AnnotatorCanvas(props: Readonly<{ annotator: ImageAnnotator }>) 
   const cropPicture = React.useMemo(() => {
     if (!cropDraft || box.width === 0) return null;
     const paths = cropOverlayPaths(cropDraft, { width, height }, ANNOTATOR_GEOMETRY.cropCornerArm * unit);
-    const scrim = Skia.Path.MakeFromSVGString(paths.scrim);
+    const rawScrim = Skia.Path.MakeFromSVGString(paths.scrim);
+    const scrim = rawScrim
+      ? (() => {
+          const builder = Skia.PathBuilder.MakeFromPath(rawScrim);
+          builder.setFillType(1);
+          const built = builder.detach();
+          builder.dispose();
+          rawScrim.dispose?.();
+          return built;
+        })()
+      : null;
     const corners = Skia.Path.MakeFromSVGString(paths.corners);
     return createPicture((canvas) => {
       canvas.scale(fit, fit);
       const shade = Skia.Paint();
       shade.setColor(Skia.Color(theme.colors.overlay.scrim));
       if (scrim) {
-        scrim.setFillType(1);
         canvas.drawPath(scrim, shade);
       }
       const line = Skia.Paint();

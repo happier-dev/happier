@@ -186,12 +186,12 @@ export const PictureLookPreview = React.memo(function PictureLookPreview(
 
 const styles = StyleSheet.create((theme) => ({
   page: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: theme.colors.surface.base,
     overflow: 'hidden',
   },
   image: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     // The ink well a picture lands in (the lab's 6 % fill), quieter than any card.
     backgroundColor: theme.colors.surface.selected,
     overflow: 'hidden',

@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { InteractionManager, Platform } from 'react-native';
+import { Platform } from 'react-native';
+import { runAfterInteractionsWithFallback } from '@/utils/timing/runAfterInteractionsWithFallback';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/destinationInstanceContext';
 import { useDetailsTabNavigationKey } from '@/components/appShell/panes/details/workspace/detailsTabLifetime';
 import { registerMountedTabUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
@@ -164,16 +165,8 @@ export function useNewSessionDraftAutoPersist(params: Readonly<{
             return;
         }
 
-        // Persisting uses synchronous storage under the hood (MMKV), which blocks the JS thread
-        // while it serializes. This gets the write off the CURRENT synchronous block — and that
-        // is all it does. On the React Native version this app ships, `InteractionManager` is a
-        // deprecated stub whose `runAfterInteractions` defers through `setImmediate`, which is
-        // shimmed onto `queueMicrotask`: the callback runs at this task's microtask checkpoint,
-        // before any timer and without yielding a frame. It does not wait for touches, scrolls or
-        // animations, so nothing here protects an in-flight gesture — see the disproof in
-        // `@/utils/timing/runAfterInteractionsWithFallback`. Web is handled above because there
-        // the persist is already scheduled by the idle/large-draft policy.
-        InteractionManager.runAfterInteractions(() => {
+        // Defer the synchronous MMKV write to the native microtask checkpoint.
+        runAfterInteractionsWithFallback(() => {
             if (!persistenceEnabledRef.current || (!allowUnfocused && !focusedRef.current)) {
                 return;
             }

@@ -129,7 +129,11 @@ async function collectHostedStaticFiles(
                 outfile: join(declaration.sourceRoot, 'assets/app.js'),
                 bundle: true,
                 platform: 'browser',
-                alias: { 'react-native': 'react-native-web' },
+                alias: {
+                    'react-native': 'react-native-web',
+                    // The SVG web implementation still imports the legacy asset registry.
+                    '@react-native/assets-registry/registry': 'react-native-web/asset-registry',
+                },
                 resolveExtensions: ['.web.tsx', '.web.ts', '.web.jsx', '.web.js', '.tsx', '.ts', '.jsx', '.js', '.css', '.json'],
                 conditions: exportConditions ? [...exportConditions] : undefined,
                 plugins: [{

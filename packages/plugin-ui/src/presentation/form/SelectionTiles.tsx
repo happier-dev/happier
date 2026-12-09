@@ -1661,7 +1661,7 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
       borderWidth: HAPPIER_FIELD_BOX_METRICS.borderWidthPx,
     },
     selectionRing: {
-      ...StyleSheet.absoluteFillObject,
+      ...StyleSheet.absoluteFill,
       borderRadius: HAPPIER_FIELD_BOX_METRICS.radiusPx - HAPPIER_FIELD_BOX_METRICS.borderWidthPx,
       borderWidth: HAPPIER_FIELD_BOX_METRICS.borderWidthPx,
     },

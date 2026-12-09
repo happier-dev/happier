@@ -7,7 +7,7 @@ const platform = vi.hoisted(() => ({ OS: 'ios' }));
 // Native host primitives are the boundary; use RNW's real RN-compatible color parser.
 vi.mock('react-native', async () => {
   const { processColor } = await vi.importActual<Pick<typeof import('react-native'), 'processColor'>>('react-native-web');
-  return { Platform: platform, StyleSheet: { absoluteFillObject: {} }, View: 'View', processColor: (color: string) => {
+  return { Platform: platform, StyleSheet: { absoluteFill: {} }, View: 'View', processColor: (color: string) => {
     const parsed = processColor(color);
     return platform.OS === 'android' && typeof parsed === 'number' ? parsed | 0 : parsed;
   } };

@@ -29,7 +29,7 @@ const boundary = vi.hoisted(() => ({
 }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router'))
     .createExpoRouterMock({ params: {}, router: { replace: boundary.replace } }).module);
-vi.mock('@react-navigation/native', async () => (await import('@/dev/testkit/mocks/reactNavigation'))
+vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation'))
     .createReactNavigationNativeMock({ usePreventRemove: locked => boundary.preventRemove(locked) }));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal'))
     .createModalModuleMock({ spies: { alertAsync: (...args) => boundary.alertAsync(...args) } }).module);

@@ -279,7 +279,7 @@ function UserPictureLine(props: Readonly<{ localId: string; onRemove(localId: st
 const styles = StyleSheet.create((theme) => ({
   picker: { gap: theme.space.s8 },
   add: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     alignItems: 'center',
     justifyContent: 'center',
   },

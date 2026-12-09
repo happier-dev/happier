@@ -51,7 +51,7 @@ export function AppShellMaterialPlane(
           translucentColor={props.translucentColor}
           finishRole={null}
           nested={props.nested}
-          style={StyleSheet.absoluteFillObject}
+          style={StyleSheet.absoluteFill}
         >
           {props.children}
         </GlassSurface>

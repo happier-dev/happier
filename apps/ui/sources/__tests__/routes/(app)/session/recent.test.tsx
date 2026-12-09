@@ -15,7 +15,7 @@ vi.mock('expo-router', async () => (
     await import('@/dev/testkit/mocks/router')
 ).createExpoRouterMock({ router: { replace }, pathname: '/session/recent' }).module);
 
-vi.mock('@react-navigation/native', async () => (
+vi.mock('expo-router/build/react-navigation/native/index', async () => (
     await import('@/dev/testkit/mocks/reactNavigation')
 ).createReactNavigationNativeMock());
 

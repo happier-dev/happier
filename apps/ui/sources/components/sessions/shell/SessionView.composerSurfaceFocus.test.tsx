@@ -94,7 +94,7 @@ vi.mock('react-native-safe-area-context', async () =>
   (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock(),
 );
 
-vi.mock('@react-navigation/native', () => ({
+vi.mock('expo-router/build/react-navigation/native/index', () => ({
     ...createReactNavigationNativeMock(),
   useFocusEffect: () => {},
   useIsFocused: () => true,

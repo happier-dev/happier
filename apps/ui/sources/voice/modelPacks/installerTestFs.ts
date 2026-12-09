@@ -11,10 +11,10 @@ import type { InstallerFs, ExpoFsFile } from './installer/types';
  * API. Domain installer logic is exercised for real.
  */
 export type MemFs = {
-  fs: { Directory: InstallerFs['Directory']; File: new (...args: unknown[]) => Omit<ExpoFsFile, 'delete' | 'open' | 'write'> & {
+  fs: { Directory: InstallerFs['Directory']; File: new (...args: unknown[]) => Omit<ExpoFsFile, 'delete' | 'open' | 'writeSync'> & {
     delete(): void;
     open(...args: Parameters<ExpoFsFile['open']>): ReturnType<ExpoFsFile['open']>;
-    write(...args: Parameters<ExpoFsFile['write']>): ReturnType<ExpoFsFile['write']>;
+    writeSync(...args: Parameters<ExpoFsFile['writeSync']>): ReturnType<ExpoFsFile['writeSync']>;
   }; Paths: { document: string; availableDiskSpace?: number } };
   files: Map<string, Uint8Array>;
   root: string;
@@ -138,7 +138,7 @@ export function createMemFs(): MemFs {
       if (!bytes) throw new Error('copy_source_missing');
       files.set(destination.uri, bytes.slice());
     }
-    write(data: string | Uint8Array, options?: { append?: boolean }) {
+    writeSync(data: string | Uint8Array, options?: { append?: boolean }) {
       const buf = typeof data === 'string' ? new TextEncoder().encode(data) : data;
       if (options?.append) {
         const prior = files.get(this.uri) ?? new Uint8Array();
@@ -178,7 +178,7 @@ export function createMemFs(): MemFs {
       let offset = 0;
       let closed = false;
       return {
-        readBytes(length: number): Uint8Array<ArrayBuffer> {
+        async readBytes(length: number): Promise<Uint8Array<ArrayBuffer>> {
           if (closed) throw new Error('file_handle_closed');
           const bytes = files.get(uri) ?? new Uint8Array();
           const chunk = bytes.slice(offset, offset + length);
@@ -192,8 +192,8 @@ export function createMemFs(): MemFs {
       // Expo FS 55.0.14 closes its native read handle on cancel, but not on EOF.
       const handle = this.open();
       return new ReadableStream<Uint8Array>({
-        pull(controller) {
-          const bytes = handle.readBytes(1024);
+        async pull(controller) {
+          const bytes = await handle.readBytes(1024);
           if (bytes.length === 0) controller.close();
           else controller.enqueue(bytes);
         },
@@ -235,7 +235,7 @@ export function createMemNativeDownload(fs: InstallerFs, fetchImpl: typeof fetch
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
-          file.write(value, { append: true });
+          file.writeSync(value, { append: true });
           loaded += value.byteLength;
           request.onProgress?.(loaded);
         }
@@ -244,7 +244,7 @@ export function createMemNativeDownload(fs: InstallerFs, fetchImpl: typeof fetch
       }
     } else {
       const bytes = new Uint8Array(await response.arrayBuffer());
-      file.write(bytes);
+      file.writeSync(bytes);
       loaded = bytes.byteLength;
       request.onProgress?.(loaded);
     }

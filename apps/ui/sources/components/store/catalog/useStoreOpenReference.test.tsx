@@ -3,7 +3,7 @@ import { act, renderHook, standardCleanup } from '@/dev/testkit';
 import { installPromptRegistriesCommonModuleMocks, promptRegistriesRouterPushSpy } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 
 installPromptRegistriesCommonModuleMocks({ storage: original => original() });
-vi.mock('@react-navigation/native', async () =>
+vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 // Screen size is the environment boundary that decides pane or push.
 const device = vi.hoisted(() => ({ type: 'tablet' as 'phone' | 'tablet' }));

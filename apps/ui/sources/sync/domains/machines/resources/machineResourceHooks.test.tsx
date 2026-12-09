@@ -32,7 +32,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
         return reply;
     },
 }));
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     return { ...createReactNavigationNativeMock(), useIsFocused: () => boundary.focused };
 });
@@ -946,7 +946,7 @@ describe('machine resource visibility and demand', () => {
             return { state: 'reporting', sample: null, series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } };
         });
         boundary.focused = false;
-        const { NavigationContext } = await import('@react-navigation/native');
+        const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
         const Navigation = ({ children }: React.PropsWithChildren) => React.createElement(NavigationContext.Provider, { value: {} as React.ContextType<typeof NavigationContext> }, children);
         const hook = await renderHook(({ range }: { range: '1h' | '24h' | '7d' }) => useMachineVitalsOverview({
             serverId: homeA, machineId: 'machine-a', range,

@@ -101,3 +101,6 @@ export const PointerType = { TOUCH: 0, STYLUS: 1, MOUSE: 2, KEY: 3, OTHER: 4 } a
 
 // Many UI components use gesture-handler's ScrollView for better nested gesture interop.
 export const ScrollView = 'GestureHandlerScrollView' as any;
+
+// The dedicated ReanimatedSwipeable module supplies this native view.
+export default 'Swipeable';

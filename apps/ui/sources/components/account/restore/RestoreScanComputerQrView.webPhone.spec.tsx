@@ -40,7 +40,7 @@ vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
 }));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal'))
     .createModalModuleMock({ spies: { alertAsync: (...args) => boundary.alert(...args) } }).module);
-vi.mock('@react-navigation/native', async () => ({ ...(await import('@/dev/testkit/mocks/reactNavigation'))
+vi.mock('expo-router/build/react-navigation/native/index', async () => ({ ...(await import('@/dev/testkit/mocks/reactNavigation'))
     .createReactNavigationNativeMock({ usePreventRemove: locked => boundary.preventRemove(locked) }),
     useIsFocused: () => boundary.focused }));
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => key }));

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { NavigationContext } from '@react-navigation/native';
+import { NavigationContext } from 'expo-router/build/react-navigation/native/index';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
@@ -14,7 +14,7 @@ const removal = vi.hoisted(() => ({
     callback: null as null | ((event: Readonly<{ data: Readonly<{ action: unknown }> }>) => void),
 }));
 
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     return createReactNavigationNativeMock({
         usePreventRemove: (enabled, callback) => {

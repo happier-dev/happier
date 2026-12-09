@@ -19,7 +19,7 @@ export function paintNativeMomentCommands(canvas: SkCanvas, commands: readonly M
     const shaders = new Map<number, SkShader>();
     const fonts = new Map<string, SkFont>();
     const paint = Skia.Paint(); paint.setAntiAlias(true);
-    let path = Skia.Path.Make();
+    const path = Skia.PathBuilder.Make();
     const apply = (colour: Colour, stroke = false) => {
         paint.setShader(null); paint.setPathEffect(null);
         paint.setStyle(stroke ? PaintStyle.Stroke : PaintStyle.Fill);
@@ -82,7 +82,7 @@ export function paintNativeMomentCommands(canvas: SkCanvas, commands: readonly M
                 case 'restore': state = stack.pop() ?? state; canvas.restore(); break;
                 case 'translate': canvas.translate(command[1], command[2]); break;
                 case 'scale': canvas.scale(command[1], command[2]); break;
-                case 'beginPath': path.dispose(); path = Skia.Path.Make(); break;
+                case 'beginPath': path.reset(); break;
                 case 'roundRect': path.addRRect(Skia.RRectXY(Skia.XYWHRect(command[1], command[2], command[3], command[4]), command[5], command[5])); break;
                 case 'arc': {
                     const [, x, y, r, a0, a1] = command;
@@ -91,8 +91,8 @@ export function paintNativeMomentCommands(canvas: SkCanvas, commands: readonly M
                     else path.addArc(rect, a0 * 180 / Math.PI, (a1 - a0) * 180 / Math.PI);
                     break;
                 }
-                case 'fill': apply(state.fill); path.setFillType(command[1] === 'evenodd' ? FillType.EvenOdd : FillType.Winding); canvas.drawPath(path, paint); break;
-                case 'stroke': apply(state.stroke, true); canvas.drawPath(path, paint); break;
+                case 'fill': { apply(state.fill); path.setFillType(command[1] === 'evenodd' ? FillType.EvenOdd : FillType.Winding); const built = path.build(); try { canvas.drawPath(built, paint); } finally { built.dispose(); } break; }
+                case 'stroke': { apply(state.stroke, true); const built = path.build(); try { canvas.drawPath(built, paint); } finally { built.dispose(); } break; }
                 case 'fillRect': apply(state.fill); canvas.drawRect(Skia.XYWHRect(command[1], command[2], command[3], command[4]), paint); break;
                 case 'setLineDash': state.dash = command[1]; break;
                 case 'fillText': {

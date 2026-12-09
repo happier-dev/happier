@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { NavigationContext, useNavigation } from '@react-navigation/native';
+import { NavigationContext, useNavigation } from 'expo-router/build/react-navigation/native/index';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
@@ -14,7 +14,7 @@ import { createCustomProviderDraft } from '@/providers/authoring/state';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 
 installSettingsViewCommonModuleMocks({ storage: 'real' });
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     return { ...createReactNavigationNativeMock(), useIsFocused: () => true };
 });

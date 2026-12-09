@@ -20,7 +20,7 @@ export type ExpoFsFile = {
   text: () => Promise<string>;
   copy: (destination: ExpoFsFile | { uri: string }) => void;
   /** Write content; `{ append: true }` appends without rewriting the whole file. */
-  write(content: string | Uint8Array, options?: { append?: boolean }): void;
+  writeSync(content: string | Uint8Array, options?: { append?: boolean }): void;
   create?: ExpoFile['create'];
   delete?: ExpoFile['delete'];
 };

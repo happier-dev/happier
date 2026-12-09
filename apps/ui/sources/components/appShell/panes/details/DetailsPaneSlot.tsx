@@ -303,7 +303,7 @@ export function DetailCompanionPane(props: Readonly<{
 
 const styles = StyleSheet.create((theme) => ({
     // Pushed over the page's content, on the page's ground.
-    pushed: { ...StyleSheet.absoluteFillObject, zIndex: 1, backgroundColor: theme.colors.surface.base },
+    pushed: { ...StyleSheet.absoluteFill, zIndex: 1, backgroundColor: theme.colors.surface.base },
     // A crumb title ("› New task") reads at the facts line's size in secondary ink after its leading control.
     crumbTitle: { ...happierPageTextMetrics('pageDescription'), ...Typography.default(), color: theme.colors.text.secondary },
 }));

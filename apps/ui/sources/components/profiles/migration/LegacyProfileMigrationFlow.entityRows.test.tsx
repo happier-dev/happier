@@ -481,7 +481,7 @@ describe('Legacy Profile guided source preparation', () => {
             import('./LegacyProfileMigrationFlow'), import('@/components/ui/lists/Item'),
             import('@/components/sessions/new/placement/SessionPlacementChips'),
         ]);
-        const { HeaderHeightContext } = await import('@react-navigation/elements');
+        const { HeaderHeightContext } = await import('expo-router/build/react-navigation/elements/index');
         routeBoundary.params = entry === 'picker-builtin' ? { profileId: record.id }
             : entry === 'picker-copy' ? { cloneFromProfileId: record.id } : {};
         routeBoundary.reset();
@@ -574,7 +574,7 @@ describe('Legacy Profile guided source preparation', () => {
         expect(getProfileCatalogSnapshot(homeScope)?.catalog).toMatchObject({ status: 'ready', source: 'destination',
             records: [{ revision: 7, record: source }] });
         const [{ HeaderHeightContext }, { router }] = await Promise.all([
-            import('@react-navigation/elements'),
+            import('expo-router/build/react-navigation/elements/index'),
             import('expo-router'),
         ]);
         routeBoundary.params = { cloneFromProfileId: source.id };
@@ -653,7 +653,7 @@ describe('Legacy Profile guided source preparation', () => {
         expect(getProfileCatalogSnapshot(homeScope)?.catalog).toMatchObject({ status: 'ready', source: 'destination',
             records: [{ revision: 7, record: original }] });
         const [{ HeaderHeightContext }, { router, Stack }, { Alert, Platform }] = await Promise.all([
-            import('@react-navigation/elements'),
+            import('expo-router/build/react-navigation/elements/index'),
             import('expo-router'),
             import('react-native'),
         ]);

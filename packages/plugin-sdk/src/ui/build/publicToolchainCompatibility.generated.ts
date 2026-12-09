@@ -15,10 +15,10 @@ export const PUBLIC_TOOLCHAIN_COMPATIBILITY_V1: PublicToolchainCompatibilityV1 =
     "pluginSdkVersion": "0.0.0"
   },
   "framework": {
-    "react": "19.2.0",
-    "reactNative": "0.83.5",
-    "reactNativeWeb": "0.21.2",
-    "expo": "55.0.11",
+    "react": "19.3.0",
+    "reactNative": "0.88.2",
+    "reactNativeWeb": "0.21.4",
+    "expo": "58.1.2",
     "runtime": "1"
   },
   "ui": {
@@ -33,13 +33,13 @@ export const PUBLIC_TOOLCHAIN_COMPATIBILITY_V1: PublicToolchainCompatibilityV1 =
     },
     "reactDom": {
       "packageName": "react-dom",
-      "dependencySpec": "19.2.0",
-      "resolvedVersion": "19.2.0"
+      "dependencySpec": "19.3.0",
+      "resolvedVersion": "19.3.0"
     },
     "reactTypes": {
       "packageName": "@types/react",
-      "dependencySpec": "19.2.0",
-      "resolvedVersion": "19.2.0"
+      "dependencySpec": "19.3.3",
+      "resolvedVersion": "19.3.3"
     },
     "typescript": {
       "packageName": "typescript",

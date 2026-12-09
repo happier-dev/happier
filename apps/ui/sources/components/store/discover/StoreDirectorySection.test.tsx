@@ -6,7 +6,7 @@ import { createSeededSkillsHome } from '@/dev/testkit/harness/skillsSurfaceHarne
 import type { StoreDiscoverItem } from './storeDiscoverModel';
 
 installPromptRegistriesCommonModuleMocks({ storage: original => original() });
-vi.mock('@react-navigation/native', async () =>
+vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 const { StoreDirectory } = await import('./StoreDirectorySection');
 const { useSkillAdded } = await import('../catalog/storeAdded');

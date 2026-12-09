@@ -51,7 +51,7 @@
     "typecheck:source:finite": "node ../../scripts/workspaces/runTypeScriptCli.mjs -p tsconfig.json --noEmit"
   },
   "devDependencies": {
-    "expo-modules-core": "55.0.20",
+    "expo-modules-core": "~58.2.1",
     "typescript": "^5.9.2",
     "vitest": "^3.2.4"
   },

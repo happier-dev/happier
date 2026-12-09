@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { NativeStackHeaderProps } from '@react-navigation/native-stack';
+import type { NativeStackHeaderProps } from 'expo-router/build/react-navigation/native-stack/index';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
@@ -326,7 +326,7 @@ describe('createHeader', () => {
         const { createHeader } = await import('./Header');
         const { AppShellColumnContext } = await import('@/components/navigation/shell/appRail/appShellColumnContext');
         const { useClaimedStackHeaderActions } = await import('./stackHeaderActions');
-        const { NavigationRouteContext } = await import('@react-navigation/native');
+        const { NavigationRouteContext } = await import('expo-router/build/react-navigation/native/index');
         const addFriend = vi.fn();
         const headerProps = {
             options: {

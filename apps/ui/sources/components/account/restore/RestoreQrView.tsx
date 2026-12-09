@@ -22,7 +22,7 @@ import {
     formatHomeEnrollmentTargetLabel,
     resolveHomeEnrollmentPresentation,
 } from '@/auth/pairing/pairingPresentation';
-import { usePreventRemove } from '@react-navigation/native';
+import { usePreventRemove } from 'expo-router/build/react-navigation/native/index';
 import { RequesterCodeCard } from './RequesterCodeCard';
 import { PairingLinkDisclosure } from '@/components/auth/pairing/PairingLinkDisclosure';
 import type { HomeQrEntryIntent } from '@/auth/pairing/homeQrEntryIntent';

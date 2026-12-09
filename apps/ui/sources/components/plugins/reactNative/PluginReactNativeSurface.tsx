@@ -200,7 +200,7 @@ const resetFeedbackStyles = StyleSheet.create({
         alignSelf: 'flex-start',
     },
     pendingCandidate: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
     },
 });
 

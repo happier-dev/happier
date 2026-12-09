@@ -19,7 +19,7 @@ installSettingsViewCommonModuleMocks({
         return createReactNativeWebMock(createCapturingFlatListMock({ renderItemLimit: 8 }).module);
     }, router: () => router.module, storage: 'real' });
 const navigation = vi.hoisted(() => ({ focused: true, listeners: new Set<() => void>() }));
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     return { ...createReactNavigationNativeMock(), useIsFocused: () => React.useSyncExternalStore(
         listener => { navigation.listeners.add(listener); return () => { navigation.listeners.delete(listener); }; },
@@ -40,7 +40,7 @@ const { TeamCredentialsScreen } = await import('./credentials/TeamCredentialsScr
 const { TeamInvitationsScreen } = await import('./invitations/TeamInvitationsScreen');
 const { resetTeamsSnapshotsForTests, applyTeamProjection, applyTeamMembersPage, applyTeamCredentialResourcesPage, getTeamCredentialResourcesSnapshot, teamMembersQueryKey } = await import('@/sync/store/teams/teamsSnapshots');
 const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
-const { NavigationContext, useNavigation } = await import('@react-navigation/native');
+const { NavigationContext, useNavigation } = await import('expo-router/build/react-navigation/native/index');
 
 function NativeRoute({ children }: React.PropsWithChildren) {
     return <NavigationContext.Provider value={useNavigation()}>{children}</NavigationContext.Provider>;

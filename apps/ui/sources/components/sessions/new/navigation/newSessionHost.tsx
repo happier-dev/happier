@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useIsFocused } from '@react-navigation/native';
+import { useIsFocused } from 'expo-router/build/react-navigation/native/index';
 import { useLocalSearchParams, useNavigation, useRouter, type HrefObject } from 'expo-router';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useWorkspaceRouterFacts, type WorkspaceRouterFacts } from '@/components/appShell/workspace/WorkspaceNavigationContext';

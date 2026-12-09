@@ -1,11 +1,11 @@
 import * as React from 'react';
 import { withLayoutContext } from 'expo-router';
 import { stackRouterOverride } from 'expo-router/build/layouts/StackClient';
-import { mapProtectedScreen } from 'expo-router/build/layouts/stack-utils';
+import { mapProtectedScreen } from 'expo-router/build/layouts/stack-utils/mapProtectedScreen';
 
 import { createWebRouteModalStackNavigator } from './WebRouteModalStackNavigator';
 
-// Expo Router binding (SDK 55): its layout context, singular-route router and Stack.Screen children.
+// Expo Router binding (SDK 58 legacy custom-navigator API): its layout context, singular-route router and Stack.Screen children.
 const RouterWebRouteModalStack = withLayoutContext(createWebRouteModalStackNavigator().Navigator);
 
 /**

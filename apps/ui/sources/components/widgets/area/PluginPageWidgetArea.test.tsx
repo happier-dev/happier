@@ -51,7 +51,7 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 // The signed-in viewer is the area's Account: a widget never reads for another viewer.
 const viewer = vi.hoisted(() => ({ serverId: 'home', accountId: 'viewer' }));
 const widgetDemand = vi.hoisted(() => ({ active: new Set<string>(), reads: [] as string[], opens: 0, releases: 0 }));
-vi.mock('@react-navigation/native', async () => ({
+vi.mock('expo-router/build/react-navigation/native/index', async () => ({
     ...(await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock(),
     useIsFocused: () => true,
 }));

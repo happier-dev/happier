@@ -95,7 +95,7 @@ export const ShimmerView = React.memo<ShimmerViewProps>(({
     }, [containerWidth, shimmerTranslate, shimmerWidthPercent]);
 
     const baseBackgroundStyle = React.useMemo(
-        () => [StyleSheet.absoluteFillObject, { backgroundColor: resolvedShimmerColors[0] }],
+        () => [StyleSheet.absoluteFill, { backgroundColor: resolvedShimmerColors[0] }],
         [resolvedShimmerColors],
     );
 
@@ -108,7 +108,7 @@ export const ShimmerView = React.memo<ShimmerViewProps>(({
             
             {/* Shimmer overlay */}
             <MaskedView
-                style={StyleSheet.absoluteFillObject}
+                style={StyleSheet.absoluteFill}
                 maskElement={
                     <View style={styles.maskContainer}>
                         {children}
@@ -125,7 +125,7 @@ export const ShimmerView = React.memo<ShimmerViewProps>(({
                         start={SHIMMER_GRADIENT_START}
                         end={SHIMMER_GRADIENT_END}
                         style={[
-                            StyleSheet.absoluteFillObject,
+                            StyleSheet.absoluteFill,
                             animatedStyle,
                         ]}
                     />

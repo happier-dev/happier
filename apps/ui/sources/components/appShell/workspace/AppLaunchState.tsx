@@ -198,21 +198,21 @@ function LiveMark({ theme, ink, leaving, appearIn }: Readonly<{
 }
 
 const styles = StyleSheet.create((theme) => ({
-  state: { ...StyleSheet.absoluteFillObject, zIndex: CURTAIN_Z + 1 },
+  state: { ...StyleSheet.absoluteFill, zIndex: CURTAIN_Z + 1 },
   phoneState: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: theme.colors.background.canvas,
   },
   mark: { width: loadingMarkSize, height: loadingMarkSize },
   curtain: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     zIndex: CURTAIN_Z,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: theme.colors.background.canvas,
   },
   live: { width: loadingMarkSize, height: loadingMarkSize },
-  window: { ...StyleSheet.absoluteFillObject },
+  window: { ...StyleSheet.absoluteFill },
 }));

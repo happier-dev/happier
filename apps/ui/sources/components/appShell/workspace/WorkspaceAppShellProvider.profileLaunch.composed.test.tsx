@@ -22,7 +22,7 @@ vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/ico
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
     pathname: '/user/launch-profile', segments: ['(app)', 'user', '[id]'], params: { id: 'launch-profile' },
 }).module);
-vi.mock('@react-navigation/native', async () =>
+vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({
     splitStreamingRevealTextParts: () => { throw new Error('Markdown is outside the profile launch journey'); },

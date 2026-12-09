@@ -351,7 +351,7 @@ export const GlyphSurface = React.memo(function GlyphSurface({
     useGlyphClock(motion, readiness, paint, warmWhenHidden, viewport, digitCadence);
 
     return <View pointerEvents="none" testID={testID} style={[style, { width, height }]}>
-        <canvas key={`gl-${dpr}-${cellW}-${cellH}`} ref={webgl} aria-hidden style={{ ...StyleSheet.absoluteFillObject, width, height, visibility: 'hidden' }} />
-        <canvas key={`still-${dpr}-${cellW}-${cellH}`} ref={still} aria-hidden style={{ ...StyleSheet.absoluteFillObject, width, height, visibility: 'hidden' }} />
+        <canvas key={`gl-${dpr}-${cellW}-${cellH}`} ref={webgl} aria-hidden style={{ ...StyleSheet.absoluteFill, width, height, visibility: 'hidden' }} />
+        <canvas key={`still-${dpr}-${cellW}-${cellH}`} ref={still} aria-hidden style={{ ...StyleSheet.absoluteFill, width, height, visibility: 'hidden' }} />
     </View>;
 });

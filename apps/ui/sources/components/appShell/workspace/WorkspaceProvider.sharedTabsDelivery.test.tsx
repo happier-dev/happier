@@ -22,8 +22,8 @@ vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () =
 }));
 
 // Keep the cockpit router and focus real. Browser history and the native tab view are test-renderer boundaries.
-vi.mock('@react-navigation/native', async importOriginal => {
-    const navigation = await importOriginal<typeof import('@react-navigation/native')>();
+vi.mock('expo-router/build/react-navigation/native/index', async importOriginal => {
+    const navigation = await importOriginal<typeof import('expo-router/build/react-navigation/native/index')>();
     return { ...navigation, NavigationContainer: ({ theme, children, onStateChange }:
         React.ComponentProps<typeof navigation.NavigationContainer>) => (
         <navigation.BaseNavigationContainer theme={theme ?? navigation.DefaultTheme} onStateChange={onStateChange}>
@@ -31,7 +31,7 @@ vi.mock('@react-navigation/native', async importOriginal => {
         </navigation.BaseNavigationContainer>
     ) };
 });
-vi.mock('@react-navigation/bottom-tabs', () => ({
+vi.mock('expo-router/build/react-navigation/bottom-tabs/index', () => ({
     BottomTabView: ({ state, descriptors, navigation, tabBar }: Readonly<{
         state: { index: number; routes: readonly { key: string }[] };
         descriptors: Readonly<Record<string, { render: () => React.ReactNode }>>;
@@ -108,7 +108,7 @@ describe('workspace navigation delivery of shared tab records', () => {
     it('keeps the cold Session cockpit through delayed Account tab restore at 390 px', async () => {
         const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
         await prepareSessionDraftPersistenceStorage();
-        const { DefaultTheme, ThemeProvider } = await import('@react-navigation/native');
+        const { DefaultTheme, ThemeProvider } = await import('expo-router/build/react-navigation/native/index');
         const { WorkspaceShell } = await import('./WorkspaceShell');
         await import('@/components/sessions/shell/SessionDestinationBody');
         const { SessionCockpitChromeRegistryProvider } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');

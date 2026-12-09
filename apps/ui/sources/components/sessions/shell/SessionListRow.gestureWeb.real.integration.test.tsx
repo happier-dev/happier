@@ -43,7 +43,7 @@ vi.mock('socket.io-client', async (importOriginal) =>
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     const { StyleSheet } = await vi.importActual<typeof import('react-native')>('react-native-web');
-    return createUnistylesMock({ styleSheet: { absoluteFillObject: StyleSheet.absoluteFillObject } });
+    return createUnistylesMock({ styleSheet: { absoluteFill: StyleSheet.absoluteFill } });
 });
 vi.mock('react-native-reanimated', async () => {
     const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');

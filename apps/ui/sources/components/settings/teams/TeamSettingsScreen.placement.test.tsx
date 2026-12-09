@@ -22,7 +22,7 @@ vi.mock('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts',
     BUNDLED_PLUGIN_BRAND_MARKS: Object.freeze([]),
     BUNDLED_PLUGIN_PACKAGED_RESOURCES: Object.freeze([]),
 }));
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     return createReactNavigationNativeMock();
 });

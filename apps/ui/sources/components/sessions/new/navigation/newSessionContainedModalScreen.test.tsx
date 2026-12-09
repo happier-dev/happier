@@ -30,7 +30,7 @@ vi.mock('react-native', async () => {
     });
 });
 
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     return {
         ...createReactNavigationNativeMock(),
@@ -65,7 +65,7 @@ describe('newSessionContainedModalScreen helpers', () => {
     });
 
     it('scopes children with the shared popover and modal providers', async () => {
-        const { NavigationContext } = await import('@react-navigation/native');
+        const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
         // SDK boundary fixture: this owner reads only navigator presence, not its methods.
         const navigation = {} as React.ContextType<typeof NavigationContext>;
 
@@ -83,7 +83,7 @@ describe('newSessionContainedModalScreen helpers', () => {
     it('deactivates the contained modal provider while the route is not focused', async () => {
         navigationMock.isFocused = false;
 
-        const { NavigationContext } = await import('@react-navigation/native');
+        const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
         // SDK boundary fixture: this owner reads only navigator presence, not its methods.
         const navigation = {} as React.ContextType<typeof NavigationContext>;
 

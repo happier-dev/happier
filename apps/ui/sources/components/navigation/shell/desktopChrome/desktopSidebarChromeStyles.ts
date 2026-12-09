@@ -31,7 +31,7 @@ export const desktopSidebarChromeStyles = StyleSheet.create((theme) => ({
         gap: theme.space.s6,
     },
     windowDragRegion: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         borderRadius: DESKTOP_WINDOW_CONTROLS_SLOT_MIN_HEIGHT_PX / 2,
     },
     badge: {

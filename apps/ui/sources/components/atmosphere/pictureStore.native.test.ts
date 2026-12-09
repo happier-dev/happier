@@ -31,7 +31,7 @@ vi.mock('expo-file-system', () => {
             if (!bytes) throw new Error('File missing');
             return bytes.slice();
         }
-        write(content: string | Uint8Array, options?: { encoding: string }) { boundary.files.set(this.uri, typeof content === 'string' ? options?.encoding === 'base64' ? new Uint8Array(Buffer.from(content, 'base64')) : new TextEncoder().encode(content) : content.slice()); }
+        writeSync(content: string | Uint8Array, options?: { encoding: string }) { boundary.files.set(this.uri, typeof content === 'string' ? options?.encoding === 'base64' ? new Uint8Array(Buffer.from(content, 'base64')) : new TextEncoder().encode(content) : content.slice()); }
         copy(destination: File) {
             const bytes = boundary.files.get(this.uri);
             if (!bytes) throw new Error('File missing');

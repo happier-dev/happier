@@ -334,7 +334,7 @@ function RailCanvasCoat(props: Readonly<{ testID: string; style: ViewStyle }>) {
     const coat = useAppShellCanvasCoat();
     return <View pointerEvents="none" style={[{ position: 'absolute' }, props.style]}>
         <AppShellMaterialPlane testID={props.testID} group={coat.group} color={coat.color} translucentColor={coat.translucentColor}
-            style={NativeStyleSheet.absoluteFillObject} />
+            style={NativeStyleSheet.absoluteFill} />
     </View>;
 }
 

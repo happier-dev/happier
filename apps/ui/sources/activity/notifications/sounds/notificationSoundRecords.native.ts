@@ -24,8 +24,8 @@ export const notificationSoundRecords: NotificationSoundRecords = {
     async put(info, bytes) {
         const directory = directoryFor(info.id);
         directory.create({ intermediates: true, idempotent: true });
-        new File(directory, 'sound.wav').write(new Uint8Array(bytes));
-        new File(directory, 'info.json').write(JSON.stringify(info));
+        new File(directory, 'sound.wav').writeSync(new Uint8Array(bytes));
+        new File(directory, 'info.json').writeSync(JSON.stringify(info));
     },
     async list() {
         const root = library();
@@ -41,7 +41,7 @@ export const notificationSoundRecords: NotificationSoundRecords = {
         const info = readInfo(directory);
         if (info?.kind !== 'user') return undefined;
         const renamed = { ...info, label };
-        new File(directory, 'info.json').write(JSON.stringify(renamed));
+        new File(directory, 'info.json').writeSync(JSON.stringify(renamed));
         return renamed;
     },
     async remove(id) {

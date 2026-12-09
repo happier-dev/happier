@@ -6,7 +6,7 @@ import { act } from 'react-test-renderer';
 import { renderSettingsView, standardCleanup } from '@/dev/testkit';
 import type { createExpoRouterMock } from '@/dev/testkit/mocks/router';
 
-vi.mock('@react-navigation/native', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
+vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 
 const mocks = vi.hoisted(() => ({
     pathname: '/settings/plugins',

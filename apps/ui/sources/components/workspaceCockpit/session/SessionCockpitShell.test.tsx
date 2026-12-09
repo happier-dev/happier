@@ -64,7 +64,7 @@ vi.mock('@/components/workspaces/files/useWorkspaceFileOpener', () => ({
     useWorkspaceFileOpener: () => ({ open: workspaceFileOpener.open, canOpen: true }),
 }));
 
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     return createReactNavigationNativeMock();
 });
@@ -343,7 +343,7 @@ describe('SessionCockpitSurfaceScreen', () => {
 
     it('publishes the focused surface as the cockpit navigation owner', async () => {
         const switchSurface = vi.fn();
-        const { NavigationContext } = await import('@react-navigation/native');
+        const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
         const { SessionCockpitSurfaceScreen } = await import('./SessionCockpitSurfaceScreen');
         const screen = await renderScreen(
             <NavigationContext.Provider value={{} as React.ContextType<typeof NavigationContext>}>

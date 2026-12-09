@@ -130,7 +130,7 @@ function WorkspaceSplitButton(props: Readonly<{ workspace: WorkspaceNavigationCo
 
 const stylesheet = StyleSheet.create((theme) => ({
     layer: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
     },
     segment: {
         position: 'absolute',

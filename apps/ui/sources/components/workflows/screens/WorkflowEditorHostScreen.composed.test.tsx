@@ -57,7 +57,7 @@ import { t } from '@/text';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { getActiveUnsavedChangesGuard, runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { CommonActions, StackActions, StackRouter } from '@react-navigation/native';
+import { CommonActions, StackActions, StackRouter } from 'expo-router/build/react-navigation/native/index';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { transformSync } from 'esbuild';
@@ -484,9 +484,9 @@ vi.mock('@/sync/domains/workflows/workflowDocumentFile', async (importOriginal) 
 const runStartSpy = vi.hoisted(() => vi.fn<(request: WorkflowRunStartRequestV1, context: ActionExecutorContext) => Promise<WorkflowRunStartResultV1>>());
 // Native removal is the navigation boundary; keep the draft guard and global
 // departure decision real so a Save cannot hide a stale dirty verdict.
-vi.mock('@react-navigation/native', async (importOriginal) => {
+vi.mock('expo-router/build/react-navigation/native/index', async (importOriginal) => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
-    const actual = await importOriginal<typeof import('@react-navigation/native')>();
+    const actual = await importOriginal<typeof import('expo-router/build/react-navigation/native/index')>();
     return { ...createReactNavigationNativeMock({ usePreventRemove: (enabled) => {
         guardedDirtyStates.push(enabled);
     } }), CommonActions: actual.CommonActions, StackActions: actual.StackActions, StackRouter: actual.StackRouter };
@@ -3911,11 +3911,11 @@ describe('WorkflowEditorHostScreen composition', () => {
             return exports;
         };
         const forks = loadSdk('expo-router/build/fork/getPathFromState-forks', {
-            '@react-navigation/native': await import('@react-navigation/native'),
+            '../react-navigation/native': await import('expo-router/build/react-navigation/native/index'),
         });
-        const routeInfo = loadSdk('expo-router/build/global-state/routeInfo', { '../fork/getPathFromState-forks': forks });
+        const routeInfo = loadSdk('expo-router/build/global-state/getRouteInfoFromState', { '../fork/getPathFromState-forks': forks });
         // Evaluating installed JavaScript is a genuinely untyped SDK boundary.
-        const getRouteInfoFromState = routeInfo.getRouteInfoFromState as typeof import('expo-router/build/global-state/routeInfo').getRouteInfoFromState;
+        const getRouteInfoFromState = routeInfo.getRouteInfoFromState as typeof import('expo-router/build/global-state/getRouteInfoFromState').getRouteInfoFromState;
         const serverId = getActiveServerSnapshot().serverId;
         getStorage().setState({ settings: { ...settingsDefaults, experiments: true,
             featureToggles: { ...settingsDefaults.featureToggles, automations: true } } });
@@ -3930,9 +3930,9 @@ describe('WorkflowEditorHostScreen composition', () => {
             routeParamList: { [createName]: { id: 'new' } }, routeGetIdList: {} };
         const initialState = native.getInitialState(options);
         let currentState = initialState;
-        const nativeSdk = await import('@react-navigation/native');
+        const nativeSdk = await import('expo-router/build/react-navigation/native/index');
         const qualified = loadSdk('expo-router/build/useScreens', {
-            '@react-navigation/native': { ...nativeSdk, useStateForPath: () => currentState },
+            './react-navigation/native': { ...nativeSdk, useStateForPath: () => currentState },
             './Route': loadSdk('expo-router/build/Route', {}),
             './global-state/storeContext': { useExpoRouterStore: () => ({ setFocusedState: () => {} }) },
             './global-state/utils': loadSdk('expo-router/build/global-state/utils', {

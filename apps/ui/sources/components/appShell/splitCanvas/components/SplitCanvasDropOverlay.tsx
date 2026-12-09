@@ -47,17 +47,17 @@ const stylesheet = StyleSheet.create((theme) => ({
         overflow: 'hidden',
     },
     tint: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         backgroundColor: theme.colors.state.active.background,
     },
     // The centre keeps the pane readable: half the band's tint, no veil, no frost.
     softTint: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         backgroundColor: theme.colors.state.active.background,
         opacity: 0.5,
     },
     veil: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         backgroundColor: theme.colors.surface.base,
         opacity: 0.7,
     },
@@ -92,10 +92,10 @@ export const SplitCanvasDropOverlay = React.memo((props: Readonly<{
     const { leafId, placement } = props.target;
     const edge = placement !== 'center';
     return (
-        <View pointerEvents="none" style={StyleSheet.absoluteFillObject}
+        <View pointerEvents="none" style={StyleSheet.absoluteFill}
             accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
             <View testID={`split-canvas-drop-overlay-${leafId}-${placement}`}
-                style={[{ position: 'absolute' }, edge ? zoneFrame(placement) : StyleSheet.absoluteFillObject, reducedMotion ? null : WEB_ZONE_GLIDE]}>
+                style={[{ position: 'absolute' }, edge ? zoneFrame(placement) : StyleSheet.absoluteFill, reducedMotion ? null : WEB_ZONE_GLIDE]}>
                 <View style={[styles.zone, { top: ZONE_INSET_PX, bottom: ZONE_INSET_PX, left: ZONE_INSET_PX, right: ZONE_INSET_PX }, edge ? WEB_FROST : null]}>
                     {edge ? <View style={styles.veil} /> : null}
                     <View style={edge ? styles.tint : styles.softTint} />

@@ -10,7 +10,7 @@ import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarne
 
 // Native layout boundary: the test renderer has no host layout, so the page viewport is reported below.
 vi.mock('@/components/ui/popover/measure', () => ({ measureInWindow: async () => ({ x: 0, y: 0, width: 800, height: 600 }) }));
-vi.mock('@react-navigation/native', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
+vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 
 installDisconnectedServerSocketBoundary();
 const { storage } = await import('@/sync/domains/state/storage');

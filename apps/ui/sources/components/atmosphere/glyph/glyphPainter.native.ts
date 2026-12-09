@@ -33,7 +33,7 @@ export function createNativeGlyphPainter(grid: GlyphGrid, dpr: number, pixels: A
     const ink: SkColor[] = [new Float32Array(4)];
     const paint = Skia.Paint();
     paint.setAntiAlias(true);
-    const path = Skia.Path.Make();
+    const pathBuilder = Skia.PathBuilder.Make();
     let previousBody: GlyphFrame['body'];
     let previousMask: NonNullable<GlyphFrame['body']>['fadeMask'] = null;
     let bodyImage: SkImage | null = null, fadeImage: SkImage | null = null;
@@ -120,9 +120,14 @@ export function createNativeGlyphPainter(grid: GlyphGrid, dpr: number, pixels: A
                 const layered = fadeImage || (clip && clipImage);
                 if (layered) canvas.saveLayer();
                 canvas.save();
-                path.reset();
-                path.addCircle(body.disc.cx, body.disc.cy, body.disc.R);
-                canvas.clipPath(path, ClipOp.Intersect, true);
+                pathBuilder.reset();
+                pathBuilder.addCircle(body.disc.cx, body.disc.cy, body.disc.R);
+                const discPath = pathBuilder.build();
+                try {
+                    canvas.clipPath(discPath, ClipOp.Intersect, true);
+                } finally {
+                    discPath.dispose();
+                }
                 // The body's own silhouette (the mark): the wash stays inside its mask's rect, then only its
                 // coverage keeps it.
                 if (clip && clipImage) canvas.clipRect(Skia.XYWHRect(clip.rect.x, clip.rect.y, clip.rect.width, clip.rect.height), ClipOp.Intersect, true);
@@ -155,7 +160,7 @@ export function createNativeGlyphPainter(grid: GlyphGrid, dpr: number, pixels: A
             clipPaint.dispose();
             fieldImage?.dispose();
             fieldPaint.dispose();
-            path.dispose();
+            pathBuilder.dispose();
             paint.dispose();
             maskPaint.dispose();
             for (const transform of transforms) transform.dispose();

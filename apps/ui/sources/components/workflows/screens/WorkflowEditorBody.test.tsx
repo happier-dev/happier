@@ -219,7 +219,7 @@ vi.mock('@legendapp/list/react-native', async (importOriginal) =>
         original: await importOriginal<Record<string, unknown>>(), renderItems: true,
     }).module);
 // Native navigation/focus is a system boundary.
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     return createReactNavigationNativeMock();
 });
@@ -2339,7 +2339,7 @@ describe('workflow editor body', () => {
     });
 
     it.each([false, true])('only claims actions from its own navigation owner (hosted: %s)', async (hosted) => {
-        const { NavigationRouteContext } = await import('@react-navigation/native');
+        const { NavigationRouteContext } = await import('expo-router/build/react-navigation/native/index');
         const { useStackHeaderActionsPublisher } = await import('@/components/navigation/stackHeaderActions');
         const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
         const { PageHeader } = await import('@/components/ui/layout/PageHeader');

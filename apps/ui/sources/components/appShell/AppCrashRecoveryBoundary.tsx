@@ -401,7 +401,7 @@ const styles = StyleSheet.create(() => ({
     minHeight: 0,
   },
   nativeOverlayFallback: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     zIndex: 100000,
     elevation: 100000,
   },

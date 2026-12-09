@@ -39,7 +39,7 @@ export function installApprovalCommonModuleMocks(
         unistyles: options.unistyles,
     };
 
-    vi.mock('@react-navigation/native', async () => {
+    vi.mock('expo-router/build/react-navigation/native/index', async () => {
         const factory = approvalModuleState.options.reactNavigation;
         if (factory) return await factory();
         const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');

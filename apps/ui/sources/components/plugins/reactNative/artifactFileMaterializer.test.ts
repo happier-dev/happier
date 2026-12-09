@@ -46,7 +46,7 @@ function createFileSystem() {
             if (!bytes) throw new Error('File unavailable');
             return new Uint8Array(bytes);
         }
-        write(bytes: Uint8Array) { files.set(this.uri, new Uint8Array(bytes)); }
+        writeSync(bytes: Uint8Array) { files.set(this.uri, new Uint8Array(bytes)); }
         delete() { files.delete(this.uri); }
     }
     return { fileSystem: { Directory, File, Paths: { cache: 'file:///cache' } }, files, reads };

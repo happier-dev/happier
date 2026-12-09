@@ -40,9 +40,9 @@ vi.mock('expo-file-system', async () => {
         constructor(...parts: (string | { uri: string })[]) { super(path(parts)); }
         get parentDirectory() { return new Directory(this.uri.slice(0, this.uri.lastIndexOf('/'))); }
         async base64() { boundary.sourceReads++; if (boundary.readPause) await boundary.readPause; return Buffer.from(await this.bytes()).toString('base64'); }
-        override write(content: string | Uint8Array, options?: { encoding?: string; append?: boolean }) {
+        override writeSync(content: string | Uint8Array, options?: { encoding?: string; append?: boolean }) {
             boundary.writes++;
-            super.write(typeof content === 'string' && options?.encoding === 'base64' ? new Uint8Array(Buffer.from(content, 'base64')) : content, options);
+            super.writeSync(typeof content === 'string' && options?.encoding === 'base64' ? new Uint8Array(Buffer.from(content, 'base64')) : content, options);
         }
     }
     return { Directory, File, Paths: { document: new Directory('file:///documents') } };

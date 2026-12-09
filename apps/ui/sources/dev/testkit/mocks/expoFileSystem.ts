@@ -7,7 +7,8 @@ export interface ExpoFileSystemFileMockFile {
     create(): void;
     delete(): void;
     copy(destination: ExpoFileSystemFileMockFile): void;
-    write(content: string | Uint8Array, options?: { append?: boolean }): void;
+    write(content: string | Uint8Array, options?: { append?: boolean }): Promise<void>;
+    writeSync(content: string | Uint8Array, options?: { append?: boolean }): void;
     text(): Promise<string>;
     bytes(): Promise<Uint8Array<ArrayBuffer>>;
     open(): {
@@ -66,7 +67,11 @@ export function createExpoFileSystemFileMock(cacheUri = 'file:///cache') {
         create() { create(this.uri); }
         delete() { deleteFile(this.uri); }
         copy(destination: ExpoFileSystemFileMockFile) { copies(this.uri, destination.uri); }
-        write(content: string | Uint8Array, options?: { append?: boolean }) {
+        async write(content: string | Uint8Array, options?: { append?: boolean }) {
+            await new Promise<void>(resolve => setImmediate(resolve));
+            this.writeSync(content, options);
+        }
+        writeSync(content: string | Uint8Array, options?: { append?: boolean }) {
             if (!files.has(this.uri)) create(this.uri);
             const bytes = typeof content === 'string' ? new TextEncoder().encode(content) : content;
             writes(this.uri, bytes);

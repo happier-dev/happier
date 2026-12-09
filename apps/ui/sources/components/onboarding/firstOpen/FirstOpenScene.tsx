@@ -62,7 +62,7 @@ export function FirstOpenScene(props: Readonly<{
         onSettled: build?.finish,
     }), [build, buildStartS, epoch, holding]);
     return <GlyphSurface width={width} height={height} scene={scene} motion={motion} onReady={props.onReady}
-        warmWhenHidden warmup={props.warmup} style={StyleSheet.absoluteFillObject} testID="first-open.scene" />;
+        warmWhenHidden warmup={props.warmup} style={StyleSheet.absoluteFill} testID="first-open.scene" />;
 }
 
 export function buildFirstOpenDestination(epoch: number, options?: Readonly<{ interactive: boolean }>) {

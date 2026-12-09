@@ -2763,7 +2763,7 @@ describe('ApprovalDetailScreen', () => {
       }],
     } });
     const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
-    const navigation = await import('@react-navigation/native');
+    const navigation = await import('expo-router/build/react-navigation/native/index');
     const nativeFocus = vi.spyOn(navigation, 'useIsFocused').mockReturnValue(false);
     try {
       const screen = await renderScreen(<ApprovalDetailScreen artifactId="requester-target" serverId="ui-A" />);

@@ -36,7 +36,7 @@ const navigationMock = {
 let routeParams: Record<string, string> = {};
 const describeRequests: Array<ReturnType<typeof DaemonContributionRegistryProjectionDescribeRequestSchema.parse>> = [];
 vi.mock('expo-constants', () => ({ default: { statusBarHeight: 0 } }));
-vi.mock('@react-navigation/elements', () => ({ useHeaderHeight: () => 0 }));
+vi.mock('expo-router/build/react-navigation/elements/index', () => ({ useHeaderHeight: () => 0 }));
 
 await installPickerCommonModuleMocks({
     reactNative: async () => {

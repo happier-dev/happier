@@ -54,7 +54,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     // The page's frame is laid over its measured box instead of sizing it, so the page takes the
     // height its screen gives it (phone portrait and landscape alike) and the frame follows.
     pageFrameFill: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
     },
     frame: {
         height: PREVIEW_HEIGHT_PX,

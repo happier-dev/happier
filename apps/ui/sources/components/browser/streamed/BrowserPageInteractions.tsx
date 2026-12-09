@@ -36,7 +36,7 @@ const stylesheet = StyleSheet.create((theme) => ({
   // The page-modal layer: like a browser's own tab-modal dialog, it dims this page only, never the app,
   // so the Session, its other tabs and the presence capsule stay usable while the page waits.
   scrim: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     zIndex: 4,
     alignItems: 'center',
     justifyContent: 'center',

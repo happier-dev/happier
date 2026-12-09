@@ -13,7 +13,7 @@ vi.mock('react-native-unistyles', async () => {
   const { StyleSheet } =
     await vi.importActual<typeof import('react-native')>('react-native-web');
   return createUnistylesMock({
-    styleSheet: { absoluteFillObject: StyleSheet.absoluteFillObject },
+    styleSheet: { absoluteFill: StyleSheet.absoluteFill },
   });
 });
 vi.mock('@/text', async () => {

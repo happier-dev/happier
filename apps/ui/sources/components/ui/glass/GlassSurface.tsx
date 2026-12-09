@@ -272,7 +272,7 @@ export const GlassSurface = React.memo(function GlassSurface(props: GlassSurface
                     // Untinted, as in 0.2: any tint switches Liquid Glass to its darker tinted mode, and an opaque one
                     // turns it into a flat disc (owner, 2026-11-10). Panels carry their coat over the glass instead.
                     // Liquid Glass draws its own rim along its own shape: it takes the surface's corners.
-                    style={[StyleSheet.absoluteFillObject, materialShape]}
+                    style={[StyleSheet.absoluteFill, materialShape]}
                 />
             );
         }
@@ -285,7 +285,7 @@ export const GlassSurface = React.memo(function GlassSurface(props: GlassSurface
                 <BlurView
                     tint={theme.dark ? 'dark' : 'light'}
                     intensity={intensity}
-                    style={StyleSheet.absoluteFillObject}
+                    style={StyleSheet.absoluteFill}
                 />
             );
         }
@@ -355,12 +355,12 @@ export const GlassSurface = React.memo(function GlassSurface(props: GlassSurface
             surfaceFill !== undefined ? { backgroundColor: 'transparent' } : null]}>
             {/* The material fills the border box, so the glass's own edge lies under the surface's border: one edge. */}
             <View pointerEvents="none" style={[
-                StyleSheet.absoluteFillObject,
+                StyleSheet.absoluteFill,
                 { top: materialInset, left: materialInset, right: materialInset, bottom: materialInset, ...materialShape, overflow: 'hidden' },
             ]}>{nativeBackdrop}{surfaceFill !== undefined || layerPaint.coat !== undefined ? <View pointerEvents="none"
-                style={[StyleSheet.absoluteFillObject, { backgroundColor: surfaceFill ?? layerPaint.coat!.color }]} /> : null}
+                style={[StyleSheet.absoluteFill, { backgroundColor: surfaceFill ?? layerPaint.coat!.color }]} /> : null}
                 <HappierSurfaceGradientLayer gradient={surfaceFill === undefined ? gradient : null} borderRadius={typeof borderRadius === 'number' ? borderRadius : undefined} /></View>
-            {controlEdge ? <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, materialShape, controlEdge]} /> : null}
+            {controlEdge ? <View pointerEvents="none" style={[StyleSheet.absoluteFill, materialShape, controlEdge]} /> : null}
             <GlassSurfaceGroupContext.Provider value={plane}>
                 <HappierMaterialRoleProvider {...materialPlane}>
                     {withBackedInk(props.children)}
@@ -410,12 +410,12 @@ export const GlassSurface = React.memo(function GlassSurface(props: GlassSurface
         } : null),
     } as unknown as ViewStyle;
     const reachesPastEdges = frosted && group === 'floating';
-    const materialLayer = <View {...{ dataSet: { happyGlassBackdrop: 'true' } }} style={[StyleSheet.absoluteFillObject, webMaterialLayerShape(props.style, frosted, reachesPastEdges), paint, happierSurfaceGradientWebStyle(gradient, !theme.dark)]} />;
+    const materialLayer = <View {...{ dataSet: { happyGlassBackdrop: 'true' } }} style={[StyleSheet.absoluteFill, webMaterialLayerShape(props.style, frosted, reachesPastEdges), paint, happierSurfaceGradientWebStyle(gradient, !theme.dark)]} />;
     return (
         <View {...viewProps} style={[props.style, props.noCoat ? null : { backgroundColor: 'transparent' }, finishLift, controlLift, backedInkStyle, innerPaint]}>
             {/* Native View types omit RN-web's dataSet; this branch is the web boundary. */}
-            {reachesPastEdges ? <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, FROST_REACH_CLIP]}>{materialLayer}</View> : materialLayer}
-            {controlEdge ? <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, materialShape, controlEdge]} /> : null}
+            {reachesPastEdges ? <View pointerEvents="none" style={[StyleSheet.absoluteFill, FROST_REACH_CLIP]}>{materialLayer}</View> : materialLayer}
+            {controlEdge ? <View pointerEvents="none" style={[StyleSheet.absoluteFill, materialShape, controlEdge]} /> : null}
             <GlassSurfaceGroupContext.Provider value={plane}>
                 <HappierMaterialRoleProvider {...materialPlane}>
                     {withBackedInk(props.children)}

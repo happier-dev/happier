@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 // The navigation SDK owns focus events; both compositions below are visible Session hosts.
-vi.mock('@react-navigation/native', async () => (
+vi.mock('expo-router/build/react-navigation/native/index', async () => (
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock()
 ));
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';

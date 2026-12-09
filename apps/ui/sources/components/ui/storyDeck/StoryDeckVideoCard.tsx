@@ -62,16 +62,16 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexDirection: 'row-reverse',
     },
     placeholder: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         alignItems: 'center',
         justifyContent: 'center',
         backgroundColor: theme.colors.surface.inset,
     },
     poster: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
     },
     failurePlaceholder: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         alignItems: 'center',
         justifyContent: 'center',
         backgroundColor: theme.colors.surface.inset,

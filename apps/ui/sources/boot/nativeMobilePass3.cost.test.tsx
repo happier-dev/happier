@@ -96,7 +96,7 @@ function collectMetroEagerRequires(relPathFromUi: string, platform: 'ios' | 'and
         if (specifier === 'react-native') {
             return {
                 Platform: { OS: platform, select: (obj: Record<string, unknown>) => obj[platform] ?? obj.default },
-                StyleSheet: { create: (s: unknown) => s, hairlineWidth: 1, flatten: (s: unknown) => s, absoluteFillObject: {} },
+                StyleSheet: { create: (s: unknown) => s, hairlineWidth: 1, flatten: (s: unknown) => s, absoluteFill: {} },
                 Dimensions: { get: () => ({ width: 390, height: 844, scale: 3, fontScale: 1 }) },
                 PixelRatio: { get: () => 3, roundToNearestPixel: (n: number) => n },
                 NativeModules: {},

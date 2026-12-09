@@ -8,7 +8,7 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import type { RegistryFetchRequestV1 } from '@happier-dev/protocol/registries';
 
 installPromptRegistriesCommonModuleMocks({ storage: original => original() });
-vi.mock('@react-navigation/native', async () =>
+vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);

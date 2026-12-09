@@ -44,7 +44,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     columnContent: { flex: 1, minHeight: 0, minWidth: 0 },
     // Armed to hide: the rows step back so the capsule's sentence leads (lab D2).
     columnArmed: { opacity: 0.38 },
-    releaseLayer: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
+    releaseLayer: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
     releaseCapsule: {
         flexDirection: 'row', alignItems: 'center', gap: theme.space.s6,
         paddingHorizontal: theme.space.s12, paddingVertical: theme.space.s6,

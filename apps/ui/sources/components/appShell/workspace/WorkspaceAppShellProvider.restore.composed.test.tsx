@@ -22,8 +22,8 @@ vi.mock('expo-router', async () => ({
     usePathname: () => navigation.pathname,
 }));
 // Keep the cockpit router live and let the native tab view render its selected route.
-vi.mock('@react-navigation/native', async importOriginal => {
-    const navigation = await importOriginal<typeof import('@react-navigation/native')>();
+vi.mock('expo-router/build/react-navigation/native/index', async importOriginal => {
+    const navigation = await importOriginal<typeof import('expo-router/build/react-navigation/native/index')>();
     const boundary = (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock();
     return { ...navigation, usePreventRemove: boundary.usePreventRemove, NavigationContainer: ({ theme, children, onStateChange }:
         React.ComponentProps<typeof navigation.NavigationContainer>) => (
@@ -32,7 +32,7 @@ vi.mock('@react-navigation/native', async importOriginal => {
         </navigation.BaseNavigationContainer>
     ) };
 });
-vi.mock('@react-navigation/bottom-tabs', () => ({
+vi.mock('expo-router/build/react-navigation/bottom-tabs/index', () => ({
     BottomTabView: ({ state, descriptors, navigation, tabBar }: Readonly<{
         state: { index: number; routes: readonly { key: string }[] };
         descriptors: Readonly<Record<string, { render: () => React.ReactNode }>>;
@@ -184,7 +184,7 @@ it.each(['cold', 'compact arrival'] as const)('admits the first Account workspac
     const { WorkspaceShell } = await import('./WorkspaceShell');
     const { registerWorkspaceRouteContext } = await import('./workspaceRouteContext');
     const { AppPaneModalProvider } = await import('../providers/AppPaneModalProvider');
-    const { DefaultTheme, ThemeProvider } = await import('@react-navigation/native');
+    const { DefaultTheme, ThemeProvider } = await import('expo-router/build/react-navigation/native/index');
     const { SessionCockpitChromeRegistryProvider } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
     registerWorkspaceRouteContext(Object.assign(() => import('@/app/(app)/index'), { keys: () => ['./(app)/index.tsx'] }));
     const compact = arrival === 'compact arrival';
@@ -419,7 +419,7 @@ it.each(['/', '/settings', '/session/held-session'])(
         const { WorkspaceShell } = await import('./WorkspaceShell');
         const { registerWorkspaceRouteContext } = await import('./workspaceRouteContext');
         const { AppPaneModalProvider } = await import('../providers/AppPaneModalProvider');
-        const { DefaultTheme, ThemeProvider } = await import('@react-navigation/native');
+        const { DefaultTheme, ThemeProvider } = await import('expo-router/build/react-navigation/native/index');
         const { SessionCockpitChromeRegistryProvider } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
         const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
         const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');

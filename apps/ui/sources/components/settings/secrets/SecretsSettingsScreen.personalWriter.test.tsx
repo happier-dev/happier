@@ -34,7 +34,7 @@ const expoRouterModule = vi.hoisted(() => {
     return () => module ??= import('@/dev/testkit/mocks/router').then(({ createExpoRouterMock }) => createExpoRouterMock().module);
 });
 vi.mock('expo-router', () => expoRouterModule());
-vi.mock('@react-navigation/native', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
+vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 installDisconnectedServerSocketBoundary();

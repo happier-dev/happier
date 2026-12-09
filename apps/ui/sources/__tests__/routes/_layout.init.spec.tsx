@@ -217,7 +217,7 @@ installRouteRootCommonModuleMocks({
     },
 });
 
-vi.mock('@react-navigation/native', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
+vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 
 vi.mock('react-native-keyboard-controller', () => {
     const React = require('react');
@@ -783,7 +783,7 @@ describe('app/_layout init resilience', () => {
 
         const screen = await renderSettledRootLayout();
 
-        const { ThemeProvider } = await import('@react-navigation/native');
+        const { ThemeProvider } = await import('expo-router/build/react-navigation/native/index');
         const themeProvider = screen.findByType(ThemeProvider);
         expect(themeProvider?.props?.value?.colors?.background).toBe('transparent');
     });

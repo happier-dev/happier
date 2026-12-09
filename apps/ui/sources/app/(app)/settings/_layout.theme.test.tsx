@@ -7,8 +7,8 @@ import Color from 'color';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
 
 const navigator = vi.hoisted(() => ({
-    render: null as null | ((options: import('@react-navigation/native-stack').NativeStackNavigationOptions) => React.ReactNode),
-    options: null as import('@react-navigation/native-stack').NativeStackNavigationOptions | null,
+    render: null as null | ((options: import('expo-router/build/react-navigation/native-stack/index').NativeStackNavigationOptions) => React.ReactNode),
+    options: null as import('expo-router/build/react-navigation/native-stack/index').NativeStackNavigationOptions | null,
 }));
 
 installSettingsViewCommonModuleMocks({
@@ -17,7 +17,7 @@ installSettingsViewCommonModuleMocks({
     storage: 'real',
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-        const Stack = Object.assign((props: { screenOptions: import('@react-navigation/native-stack').NativeStackNavigationOptions }) => navigator.render?.(props.screenOptions), { Screen: () => null });
+        const Stack = Object.assign((props: { screenOptions: import('expo-router/build/react-navigation/native-stack/index').NativeStackNavigationOptions }) => navigator.render?.(props.screenOptions), { Screen: () => null });
         return { ...createExpoRouterMock({ pathname: '/settings/connected-services' }).module, Stack };
     },
 });

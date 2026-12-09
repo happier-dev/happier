@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { HappierLink } from '@happier-dev/plugin-ui/presentation';
 import { act } from 'react-test-renderer';
-import { NavigationContext, useNavigation } from '@react-navigation/native';
+import { NavigationContext, useNavigation } from 'expo-router/build/react-navigation/native/index';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderProbeObservationIdentityV1Schema } from '@happier-dev/protocol/providers/fingerprints';
@@ -150,7 +150,7 @@ installSettingsViewCommonModuleMocks({
     },
 });
 
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     return { ...createReactNavigationNativeMock({
         usePreventRemove: (enabled, callback) => {

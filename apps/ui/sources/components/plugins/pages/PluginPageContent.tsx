@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { DefaultBackButton } from '@/components/navigation/Header';
 import { ownChromeHeaderLeft, ownChromeHeaderRight } from '@/components/navigation/ownChromeHeaderItems';
-import { NavigationContext } from '@react-navigation/native';
+import { NavigationContext } from 'expo-router/build/react-navigation/native/index';
 import { PluginUiSetUnsavedChangesRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { Platform, View } from 'react-native';
 import { Stack } from '@/components/appShell/workspace/destinationRoute';

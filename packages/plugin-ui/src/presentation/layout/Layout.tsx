@@ -412,7 +412,9 @@ export function HappierScrollArea({
           head === null ? undefined : { minHeight: viewportHeightPx + leadHeightPx },
           Platform.OS === 'web' && clipContentOverflow ? webScrollContentClip : undefined,
         ]}
-        keyboardShouldPersistTaps={keyboardShouldPersistTaps}
+        keyboardShouldPersistTaps={typeof keyboardShouldPersistTaps === 'boolean'
+          ? (keyboardShouldPersistTaps ? 'always' : 'never')
+          : keyboardShouldPersistTaps}
         {...(dismissMode === undefined ? {} : { keyboardDismissMode: dismissMode })}
       >
         {head === null ? null : column(<View

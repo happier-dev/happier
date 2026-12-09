@@ -70,8 +70,8 @@ const { resetPromptLibraryCatalogEngineForTests } = await import('@/sync/engine/
 const preventRemoveState = vi.hoisted(() => ({ last: null as boolean | null }));
 
 // The navigator's remove interception is the navigation library boundary; record what the screen asks for.
-vi.mock('@react-navigation/native', async (importOriginal) => ({
-    ...await importOriginal<typeof import('@react-navigation/native')>(),
+vi.mock('expo-router/build/react-navigation/native/index', async (importOriginal) => ({
+    ...await importOriginal<typeof import('expo-router/build/react-navigation/native/index')>(),
     ...(await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock(),
     usePreventRemove: (preventRemove: boolean) => {
         preventRemoveState.last = preventRemove;

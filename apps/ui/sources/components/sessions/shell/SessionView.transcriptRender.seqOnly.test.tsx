@@ -224,7 +224,7 @@ vi.mock('react-native-safe-area-context', () => {
         useSafeAreaInsets: () => insets,
     };
 });
-vi.mock('@react-navigation/native', () => ({
+vi.mock('expo-router/build/react-navigation/native/index', () => ({
     ...createReactNavigationNativeMock(),
     useFocusEffect: () => {},
     useIsFocused: () => React.useSyncExternalStore(
@@ -510,7 +510,7 @@ const transcriptIdsHookSpy = vi.spyOn(shellStorageModule, 'useSessionTranscriptI
 const subagentSourceMessagesHookSpy = vi.spyOn(shellStorageModule, 'useSessionSubagentSourceMessages');
 const { SessionView } = await import('./SessionView');
 
-const { NavigationContext, useNavigation } = await import('@react-navigation/native');
+const { NavigationContext, useNavigation } = await import('expo-router/build/react-navigation/native/index');
 
 async function prepareScreenStorage() {
     const serverId = sessionState?.serverId ?? 'srv_transcript_primary';

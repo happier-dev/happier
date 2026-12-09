@@ -80,7 +80,7 @@ const styles = StyleSheet.create(() => ({
         justifyContent: 'center',
     },
     markSlot: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         alignItems: 'center',
         justifyContent: 'center',
     },

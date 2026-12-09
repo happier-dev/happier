@@ -669,7 +669,7 @@ const styles = StyleSheet.create((theme) => ({
         boxShadow: theme.colors.glass.castShadow,
     } as never,
     paperMaterial: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         borderRadius: 'inherit',
     } as never,
     content: {
@@ -713,7 +713,7 @@ const styles = StyleSheet.create((theme) => ({
         boxShadow: `0 0 0 1px ${theme.colors.border.surface}`,
     } as never,
     picture: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         borderRadius: theme.borderRadius.md,
         boxShadow: `0 0 0 1px ${theme.colors.border.strong}`,
     } as never,

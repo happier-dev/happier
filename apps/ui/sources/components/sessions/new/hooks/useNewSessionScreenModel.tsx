@@ -122,7 +122,7 @@ import { NewSessionEngineOptionDetail } from '@/components/sessions/new/componen
 import { mergeOptionPickerProbes } from '@/components/sessions/pickers/mergeOptionPickerProbes';
 import { describeInheritedDefaultSource } from '@/components/settings/teams/defaults/inheritedDefaultSourceLabel';
 import { normalizeOptionalParam } from '@/profileRouteParams';
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect } from 'expo-router/build/react-navigation/native/index';
 import { useMachineEnvPresence } from '@/hooks/machine/useMachineEnvPresence';
 import { normalizeSessionAuthoringConnectedServices } from '@/sync/domains/sessionAuthoring/sessionAuthoringNormalization';
 import type { CapabilityId } from '@/sync/api/capabilities/capabilitiesProtocol';

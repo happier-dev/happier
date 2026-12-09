@@ -125,7 +125,7 @@ export function PdfPasswordPrompt(props: Readonly<{
 
 const styles = StyleSheet.create(theme => ({
     overlay: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         justifyContent: 'center',
         backgroundColor: theme.colors.surface.inset,
     },

@@ -704,7 +704,7 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
                         (R11-1/R11-2). Inside a page (native, Editor first, a split pane) it stands on the same chrome coat
                         as the app rail, never on a content plate (owner 2026-11-11, desktop #25a). */}
                     {railTail ? null : <AppShellMaterialPlane group={railCoat.group} color={railCoat.color}
-                        translucentColor={railCoat.translucentColor} style={StyleSheet.absoluteFillObject} />}
+                        translucentColor={railCoat.translucentColor} style={StyleSheet.absoluteFill} />}
                     {/* One parent in every placement, so a placement change never remounts the rail. */}
                     <View style={styles.railSurface}>
                         <PaneRegionProvider region="main">{props.actionRail}</PaneRegionProvider>

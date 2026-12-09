@@ -8,7 +8,7 @@ import { usePublishCockpitBarScrolls } from '@/components/navigation/mobile/chro
 /** Core and hosted plugin verbs share the phone tab bars' axis, gesture and edge-mask owners. */
 export function SelectionBarVerbStrip(props: React.ComponentProps<NonNullable<HappierSelectionActionBarHost['VerbStrip']>>) {
     usePublishCockpitBarScrolls(props.scrolling);
-    const { scrolling, scrollerRef, children, style, onLayout, onScroll, contentContainerStyle, ...scrollProps } = props;
+    const { scrolling, scrollerRef, children, style, onLayout, onScroll, contentContainerStyle, keyboardShouldPersistTaps, ...scrollProps } = props;
     const items = React.Children.toArray(children);
     const layouts = React.useRef(new Map<React.Key, Readonly<{ x: number; width: number }>>());
     const keys = new Set<React.Key>(items.map((item, index) => React.isValidElement(item) ? item.key ?? index : index));
@@ -16,7 +16,11 @@ export function SelectionBarVerbStrip(props: React.ComponentProps<NonNullable<Ha
     const getItems = React.useCallback(() => [...layouts.current.values()].sort((a, b) => a.x - b.x), []);
     const mask = useHorizontalScrollEdgeMask({ getItems });
     const scroller = (
-            <ScrollView {...scrollProps} style={mask.scrollerStyle} contentContainerStyle={contentContainerStyle as StyleProp<ViewStyle>} horizontal showsHorizontalScrollIndicator={false}
+            <ScrollView {...scrollProps}
+                keyboardShouldPersistTaps={typeof keyboardShouldPersistTaps === 'boolean'
+                    ? (keyboardShouldPersistTaps ? 'always' : 'never')
+                    : keyboardShouldPersistTaps}
+                style={mask.scrollerStyle} contentContainerStyle={contentContainerStyle as StyleProp<ViewStyle>} horizontal showsHorizontalScrollIndicator={false}
                 ref={node => { if (scrollerRef) scrollerRef.current = node as NativeScrollView | null; }}
                 onContentSizeChange={mask.onContentSizeChange}
                 onScroll={event => { mask.onScroll(event); onScroll?.(event); }}>

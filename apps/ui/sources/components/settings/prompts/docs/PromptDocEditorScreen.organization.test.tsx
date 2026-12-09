@@ -24,8 +24,8 @@ vi.mock('expo-router', async () => {
 });
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
-vi.mock('@react-navigation/native', async importOriginal => ({
-    ...await importOriginal<typeof import('@react-navigation/native')>(),
+vi.mock('expo-router/build/react-navigation/native/index', async importOriginal => ({
+    ...await importOriginal<typeof import('expo-router/build/react-navigation/native/index')>(),
     ...(await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock(),
 }));
 const { PromptDocEditorScreen } = await import('./PromptDocEditorScreen');

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect } from 'expo-router/build/react-navigation/native/index';
 
 import {
     mergeWorktreesEnrichmentIntoSnapshot,

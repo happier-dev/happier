@@ -1,11 +1,10 @@
 import * as React from 'react';
 import { router } from 'expo-router';
-import type { ExtendedStackNavigationOptions } from 'expo-router/build/layouts/StackClient';
+import type { StackScreenOptions } from '@/components/navigation/root/rootStackRouteOptions';
 
 import { DefaultBackButton } from '@/components/navigation/Header';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 
-type StackScreenOptions = ExtendedStackNavigationOptions;
 type ScreenNavigation = Parameters<typeof safeRouterBack>[0]['navigation'];
 
 /**

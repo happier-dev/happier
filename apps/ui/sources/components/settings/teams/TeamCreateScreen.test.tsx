@@ -13,7 +13,7 @@ const routerReplace = vi.hoisted(() => vi.fn());
 const pickImages = vi.hoisted(() => vi.fn());
 const departureChoice = vi.hoisted(() => ({ discard: false }));
 
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     return createReactNavigationNativeMock();
 });

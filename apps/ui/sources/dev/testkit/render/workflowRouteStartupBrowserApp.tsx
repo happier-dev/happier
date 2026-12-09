@@ -1,4 +1,5 @@
-import { store as routerStore } from 'expo-router/build/global-state/router-store';
+import { navigationRef } from 'expo-router/build/global-state/navigationRef';
+import { getRouteInfoFromState } from 'expo-router/build/global-state/getRouteInfoFromState';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { storage } from '@/sync/domains/state/storage';
@@ -160,7 +161,7 @@ async function mount(seed = true, holdHome = false) {
 
 Object.assign(globalThis, { navigationHydrationBrowser, startupHarness: {
     mount,
-    readNavigationState: () => ({ state: routerStore.state, routeInfo: routerStore.getRouteInfo(),
+    readNavigationState: () => ({ state: navigationRef.current?.getRootState(), routeInfo: getRouteInfoFromState(navigationRef.current?.getRootState()),
         isAuthenticated: getCurrentAuth()?.isAuthenticated, profileScope: storage.getState().profileScope,
         isDataReady: storage.getState().isDataReady }),
     readPersistenceState: () => ({ isDataReady: storage.getState().isDataReady,

@@ -1067,63 +1067,6 @@ describe('metro.config.js (web)', () => {
         ]));
     });
 
-    it('keeps @react-navigation/native on the canonical package entry when it already exports NavigationProvider', () => {
-        const uiDir = getUiDir();
-        const config = loadMetroConfig(uiDir);
-        const requireFromUi = createRequire(join(uiDir, 'package.json'));
-
-        const resolved = config.resolver.resolveRequest(
-            { originModulePath: join(uiDir, 'index.ts') },
-            '@react-navigation/native',
-            'web',
-        );
-
-        expect(resolved).toEqual({
-            type: 'sourceFile',
-            filePath: requireFromUi.resolve('@react-navigation/native'),
-        });
-    });
-
-    it.each([
-        ['local', {}],
-        ['narrow stack', {
-            CI: '1',
-            EXPO_NO_METRO_WORKSPACE_ROOT: '1',
-            HAPPIER_UI_METRO_NARROW_WATCH_FOLDERS: '1',
-        }],
-    ])('resolves compatible React Navigation history-prevention contracts in %s mode', (_label, env) => {
-        const uiDir = getUiDir();
-        const config = loadMetroConfig(uiDir, env);
-        const nativeResolution = config.resolver.resolveRequest(
-            { originModulePath: join(uiDir, 'index.ts') },
-            '@react-navigation/native',
-            'web',
-        );
-
-        expect(nativeResolution).toMatchObject({ type: 'sourceFile' });
-        const nativeEntry = nativeResolution.filePath as string;
-        const coreResolution = config.resolver.resolveRequest(
-            { originModulePath: nativeEntry },
-            '@react-navigation/core',
-            'web',
-        );
-
-        expect(coreResolution).toMatchObject({ type: 'sourceFile' });
-        const coreEntry = coreResolution.filePath as string;
-        const nativePackageRoot = resolve(dirname(nativeEntry), '..', '..');
-        const corePackageRoot = resolve(dirname(coreEntry), '..', '..');
-        const nativePackage = JSON.parse(readFileSync(join(nativePackageRoot, 'package.json'), 'utf8'));
-        const corePackage = JSON.parse(readFileSync(join(corePackageRoot, 'package.json'), 'utf8'));
-        const coreContainerSource = readFileSync(
-            join(corePackageRoot, 'src', 'BaseNavigationContainer.tsx'),
-            'utf8',
-        );
-
-        expect(nativePackage.version).toBe('7.3.8');
-        expect(corePackage.version).toBe('7.21.5');
-        expect(coreContainerSource).toContain("type: '__unsafe_event__'");
-    });
-
     it('pins React singleton modules to the app workspace when an upstream resolver points at a nested navigation copy', () => {
         const uiDir = getUiDir();
         const repoRoot = resolve(uiDir, '..', '..');

@@ -3,12 +3,7 @@ import { useSessionCollaborationDestinationEntryAdmitted } from '@/hooks/session
 import { useSessionBoardFeatureEnabled } from '@/components/sessions/board/useSessionBoardFeatureEnabled';
 import * as React from 'react';
 import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
-import {
-    NavigationContainer,
-    NavigationIndependentTree,
-    useIsFocused,
-    useTheme,
-} from '@react-navigation/native';
+import { useIsFocused } from '@react-navigation/native';
 import { Platform, StyleSheet, View, type ViewProps } from 'react-native';
 
 import {
@@ -57,6 +52,7 @@ import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { PhoneAskSheetProvider, usePhoneAskSheet, usePhoneAskSheetState } from '@/components/sessions/composer/phoneAsk/phoneAskSheetState';
 import { PhoneAskSheetFrame } from '@/components/sessions/composer/phoneAsk/PhoneAskSheetFrame';
 import { createSessionCockpitTabNavigator, SESSION_COCKPIT_TAB_SCREEN_OPTIONS } from './sessionCockpitTabs';
+import { SessionCockpitNavigationTree } from './SessionCockpitNavigationTree';
 
 type SessionCockpitTabParamList = {
     [key: string]: undefined;
@@ -72,7 +68,6 @@ type SessionCockpitTabParamList = {
 
 const Tab = createSessionCockpitTabNavigator<SessionCockpitTabParamList>();
 
-const DISABLED_NAVIGATION_LINKING = { enabled: false, prefixes: [] };
 const WebInertView = View as React.ComponentType<ViewProps & Pick<React.HTMLAttributes<HTMLElement>, 'inert'>>;
 
 type SessionCockpitTabNavigatorProps = Omit<SessionCockpitSurfaceScreenProps, 'catalog' | 'surface' | 'openWorkStateRequestKey' | 'onRequestOpenWorkState'> & Readonly<{
@@ -143,10 +138,6 @@ export function resolveSessionCockpitSurfaceFromNavigationState(state: unknown):
 
 export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNavigatorProps) => {
     const cockpit = props.experience !== 'classic';
-    // An independent navigation tree starts from the library's light default theme, whose scene
-    // background would paint every surface light under a dark app. Read the app's navigation theme
-    // (the root layout owns it) outside the tree and hand it to the nested container.
-    const navigationTheme = useTheme();
     const terminalTabAvailable = props.terminalTabAvailable !== false;
     const deviceType = useDeviceType();
     const activeServerAccountScope = useActiveServerAccountScope();
@@ -293,12 +284,7 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
             pluginRuntime={boardPluginRuntime}
         >
             <PhoneAskSheetProvider value={phoneAsk}>
-            <NavigationIndependentTree>
-                <NavigationContainer
-                    theme={navigationTheme}
-                    linking={DISABLED_NAVIGATION_LINKING}
-                    onStateChange={handleNavigatorStateChange}
-                >
+            <SessionCockpitNavigationTree onStateChange={handleNavigatorStateChange}>
                     <PluginSurfacePaneLaunchScope accountLifetime={boardPluginRuntime.accountLifetime}>
                     <PluginDetailsDestinationLaunchScope accountLifetime={boardPluginRuntime.accountLifetime}>
                         <Tab.Navigator
@@ -353,8 +339,7 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
                         </Tab.Navigator>
                     </PluginDetailsDestinationLaunchScope>
                     </PluginSurfacePaneLaunchScope>
-                </NavigationContainer>
-            </NavigationIndependentTree>
+            </SessionCockpitNavigationTree>
             </PhoneAskSheetProvider>
         </SessionBoardControllerProvider>
         </DetailNavigationItemsContext.Provider>

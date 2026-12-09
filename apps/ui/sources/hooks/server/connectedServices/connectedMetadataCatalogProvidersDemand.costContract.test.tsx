@@ -20,8 +20,8 @@ vi.mock('expo-router', async () => {
   const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
   return createExpoRouterMock().module;
 });
-vi.mock('@react-navigation/native', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@react-navigation/native')>();
+vi.mock('expo-router/build/react-navigation/native/index', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('expo-router/build/react-navigation/native/index')>();
   return {
     ...actual,
     useNavigation: () => ({

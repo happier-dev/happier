@@ -17,13 +17,13 @@ export function HappierSurfaceGradientLayer(props: Readonly<{ gradient?: Happier
   const nativeFull = Platform.OS === 'android' && full.length > 0;
   return <>
     {nativeFull ? <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
-      style={{ ...StyleSheet.absoluteFillObject, borderRadius: radius,
+      style={{ ...StyleSheet.absoluteFill, borderRadius: radius,
         experimental_backgroundImage: [...full].reverse().map((gradient) => {
           const { angle, stops: parts } = happierSurfaceGradientCssParts(gradient);
           return { type: 'linear-gradient' as const, direction: `${angle}deg`,
             colorStops: parts.map(({ color, percent }) => ({ color, positions: [`${percent}%`] })) };
         }) }} /> : null}
-    {!nativeFull && full.length > 0 ? <Svg pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={StyleSheet.absoluteFillObject} width="100%" height="100%">
+    {!nativeFull && full.length > 0 ? <Svg pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={StyleSheet.absoluteFill} width="100%" height="100%">
       <Defs>{full.map((gradient, paint) => <LinearGradient key={paint} id={`${id}-${paint}`} x1={gradient.start?.x ?? 0.5} y1={gradient.start?.y ?? 0} x2={gradient.end?.x ?? 0.5} y2={gradient.end?.y ?? 1}>{stops(gradient)}</LinearGradient>)}</Defs>
       {full.map((_, paint) => <Rect key={paint} width="100%" height="100%" rx={radius} ry={radius} fill={`url(#${id}-${paint})`} />)}
     </Svg> : null}

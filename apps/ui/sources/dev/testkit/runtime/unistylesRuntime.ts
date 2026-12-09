@@ -50,7 +50,7 @@ export async function createUnistylesRuntime(overrides?: TestUnistylesRuntimeOve
                 return value;
             },
             configure: () => {},
-            absoluteFillObject: {},
+            absoluteFill: {},
             // Unistyles' web value: one CSS pixel.
             hairlineWidth: 1,
         },

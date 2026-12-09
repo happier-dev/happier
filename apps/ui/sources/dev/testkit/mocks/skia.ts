@@ -41,7 +41,7 @@ export function createSkiaModuleMock() {
     });
     type TestImage = ReturnType<typeof image>;
     const source = image('source');
-    const path = (d = '') => ({ d, fillType: 0, setIsVolatile() {}, setFillType(value: number) { this.fillType = value; }, rewind() {}, moveTo() {}, quadTo() {} });
+    const path = (d = '', fillType = 0) => ({ d, fillType, dispose() {}, setIsVolatile() {}, setFillType(value: number) { this.fillType = value; }, rewind() {}, reset() {}, moveTo() {}, quadTo() {}, build() { return path(this.d, this.fillType); }, detach() { return path(this.d, this.fillType); } });
     const canvas = (draws: RecordedSkiaDraw[] = []) => ({
         scale() {}, save() {}, saveLayer() {}, restore() {}, drawCircle() {}, drawRect() {},
         drawSvg: (svg: { hasFonts: boolean }) => {
@@ -129,6 +129,7 @@ export function createSkiaModuleMock() {
             Paint: paint, Color: (value: string) => value,
             XYWHRect: (x: number, y: number, width: number, height: number) => ({ x, y, width, height }),
             Path: { Make: () => path(), MakeFromSVGString: (d: string) => path(d) },
+            PathBuilder: { Make: () => path(), MakeFromPath: (sourcePath: ReturnType<typeof path>) => path(sourcePath.d, sourcePath.fillType) },
         },
     };
     return { boundary, module };

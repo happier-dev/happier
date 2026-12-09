@@ -49,7 +49,7 @@ vi.mock('expo-router', async () => {
         route.listeners.add(listener); return () => { route.listeners.delete(listener); };
     }, () => route.pathname) };
 });
-vi.mock('@react-navigation/native', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
+vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
     useWindowDimensions: () => viewport,
 }));

@@ -60,7 +60,7 @@ export function installSessionRouteCommonModuleMocks(
         return createReactNativeWebMock();
     });
 
-    vi.mock('@react-navigation/native', async () => {
+    vi.mock('expo-router/build/react-navigation/native/index', async () => {
         const activeOptions = sessionRouteModuleState.options;
         if (activeOptions.nativeNavigation) return await activeOptions.nativeNavigation();
         const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');

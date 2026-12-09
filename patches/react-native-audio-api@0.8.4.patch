@@ -10,3 +10,27 @@ index 4d82dcab22fc7d5fee186c36f876c892f1499da9..e2b17feb05847e7ec56a1187163cff79
  #include <limits>
  
  // https://webaudio.github.io/web-audio-api/
+diff --git a/android/src/main/cpp/audioapi/android/AudioAPIModule.h b/android/src/main/cpp/audioapi/android/AudioAPIModule.h
+index 04c4c13..09c44e8 100644
+--- a/android/src/main/cpp/audioapi/android/AudioAPIModule.h
++++ b/android/src/main/cpp/audioapi/android/AudioAPIModule.h
+@@ -5,7 +5,6 @@
+ 
+ #include <ReactCommon/CallInvokerHolder.h>
+ #include <fbjni/fbjni.h>
+-#include <react/jni/CxxModuleWrapper.h>
+ #include <react/jni/JMessageQueueThread.h>
+ #include <memory>
+ #include <utility>
+diff --git a/android/src/main/cpp/audioapi/android/core/NativeAudioPlayer.hpp b/android/src/main/cpp/audioapi/android/core/NativeAudioPlayer.hpp
+index 54d3b49..548771d 100644
+--- a/android/src/main/cpp/audioapi/android/core/NativeAudioPlayer.hpp
++++ b/android/src/main/cpp/audioapi/android/core/NativeAudioPlayer.hpp
+@@ -2,7 +2,6 @@
+ 
+ 
+ #include <fbjni/fbjni.h>
+-#include <react/jni/CxxModuleWrapper.h>
+ #include <react/jni/JMessageQueueThread.h>
+ #include <memory>
+ #include <utility>

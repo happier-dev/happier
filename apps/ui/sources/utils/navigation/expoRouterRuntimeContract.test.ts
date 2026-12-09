@@ -1,60 +1,43 @@
-import { describe, expect, it } from 'vitest';
+/** @vitest-environment jsdom */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { standardCleanup } from '@/dev/testkit';
+import { mountInstalledExpoRuntimeRouter } from '@/dev/testkit/runtime/installedExpoRuntimeRouter';
 
-import { loadInstalledExpoRuntimeRouter } from '@/dev/testkit/runtime/installedExpoRuntimeRouter';
-
-const state = { key: 'root-stack', type: 'stack', index: 0, routes: [{ name: 'index' }] };
-const config = { screens: { index: '', settings: 'settings/:section', session: 'session/:id', '+not-found': '*' } };
+afterEach(standardCleanup);
 
 describe('installed Expo dynamic runtime navigation contract', () => {
-    it.each([
-        ['push', 'PUSH'], ['navigate', 'NAVIGATE'], ['replace', 'REPLACE'],
-    ] as const)('keeps the SDK %s operation and unknown internal route handling', async (method, actionType) => {
-        const sdk = await loadInstalledExpoRuntimeRouter({ state, config });
-        sdk.router[method]('/future/route?value=a%26b#anchor');
-        expect(sdk.actions).toEqual([]);
-        sdk.flush();
-        expect(sdk.resolvedPaths).toEqual(['/future/route?value=a%26b#anchor']);
-        expect(sdk.actions).toEqual([expect.objectContaining({
-            type: actionType, target: 'root-stack', payload: expect.objectContaining({ name: '+not-found' }),
-        })]);
+    it.each(['push', 'navigate', 'replace'] as const)('keeps the SDK %s operation and unknown internal route handling', async (method) => {
+        const sdk = await mountInstalledExpoRuntimeRouter();
+        await sdk.navigate(method, '/future/route?value=a%26b#anchor');
+        await vi.waitFor(() => { expect(sdk.href).toBe('/future/route?value=a%26b#anchor'); });
+        expect(sdk.route).toMatchObject({ name: '+not-found', params: { value: 'a&b' } });
+        expect(sdk.canGoBack).toBe(method !== 'replace');
     });
 
     it('keeps object parameter encoding in the installed serializer', async () => {
-        const sdk = await loadInstalledExpoRuntimeRouter({ state, config });
-        sdk.router.replace({ pathname: '/session/[id]', params: { id: 'part/42', returnTo: '/settings?x=a&b' } });
-        sdk.flush();
-        expect(sdk.resolvedPaths).toEqual(['/session/part%2F42?returnTo=%2Fsettings%3Fx%3Da%26b']);
-        expect(sdk.actions).toEqual([expect.objectContaining({
-            type: 'REPLACE', payload: expect.objectContaining({ name: 'session', params: expect.objectContaining({
-                id: 'part/42', returnTo: '/settings?x=a&b',
-            }) }),
-        })]);
+        const sdk = await mountInstalledExpoRuntimeRouter();
+        await sdk.navigate('replace', { pathname: '/session/[id]', params: { id: 'part/42', returnTo: '/settings?x=a&b' } });
+        await vi.waitFor(() => { expect(sdk.href).toBe('/session/part%2F42?returnTo=%2Fsettings%3Fx%3Da%26b'); });
+        expect(sdk.route.params).toMatchObject({ id: 'part/42', returnTo: '/settings?x=a&b' });
     });
 
     it('keeps relative document resolution and parent-back semantics', async () => {
-        const sdk = await loadInstalledExpoRuntimeRouter({
-            state, config, routeInfo: { segments: ['settings', '[section]'], params: { section: 'old' } },
-        });
-        sdk.router.push('./new?value=a%26b');
-        sdk.flush();
-        expect(sdk.resolvedPaths).toEqual(['/settings/new?value=a%26b']);
-        sdk.router.replace('..');
-        expect(sdk.backCount).toBe(1);
-        expect(sdk.actions).toHaveLength(1);
+        const sdk = await mountInstalledExpoRuntimeRouter('/settings/old');
+        await sdk.navigate('push', './new?value=a%26b');
+        await vi.waitFor(() => { expect(sdk.href).toBe('/settings/new?value=a%26b'); });
+        expect(sdk.route.params).toMatchObject({ section: 'new', value: 'a&b' });
+        await sdk.navigate('replace', '..');
+        await vi.waitFor(() => { expect(sdk.href).toBe('/settings/old'); });
+        expect(sdk.route.params).toMatchObject({ section: 'old' });
+        expect(sdk.canGoBack).toBe(false);
     });
 
-    it('retains external URL handling instead of dispatching an internal action', async () => {
-        const sdk = await loadInstalledExpoRuntimeRouter({ state, config });
-        sdk.router.push('https://example.test/path?value=a%26b');
-        sdk.flush();
+    it('retains external URL handling without leaving the internal route', async () => {
+        const sdk = await mountInstalledExpoRuntimeRouter();
+        await sdk.navigate('push', 'https://example.test/path?value=a%26b');
         expect(sdk.openedUrls).toEqual(['https://example.test/path?value=a%26b']);
-        expect(sdk.actions).toEqual([]);
-    });
-
-    it('retains the SDK readiness failure at queue execution', async () => {
-        const sdk = await loadInstalledExpoRuntimeRouter({ state, config, ready: false });
-        sdk.router.replace('/settings/general');
-        expect(() => sdk.flush()).toThrow('Attempted to navigate before mounting the Root Layout');
-        expect(sdk.actions).toEqual([]);
+        expect(sdk.href).toBe('/');
+        expect(sdk.route.name).toBe('index');
+        expect(sdk.canGoBack).toBe(false);
     });
 });

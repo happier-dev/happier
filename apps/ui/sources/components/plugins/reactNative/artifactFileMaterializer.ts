@@ -38,7 +38,7 @@ type ExpoFileSystemFile = Readonly<{
     exists: boolean;
     size: number;
     bytes: () => Promise<Uint8Array>;
-    write: (content: Uint8Array, options?: { append?: boolean }) => void;
+    writeSync: (content: Uint8Array, options?: { append?: boolean }) => void;
     delete?: () => void;
 }>;
 
@@ -307,7 +307,7 @@ export function createReactNativePersistentArtifactStore(
         // Ordering only: a failed refresh leaves the committed record intact and
         // costs at most one suboptimal eviction choice.
         try {
-            new FileSystem.File(artifactDirectory, PERSISTENT_ARTIFACT_MANIFEST).write(
+            new FileSystem.File(artifactDirectory, PERSISTENT_ARTIFACT_MANIFEST).writeSync(
                 encodePersistentManifest(Object.freeze({ ...manifest, lastAccessedAt: nextAccessStamp() })),
                 { append: false },
             );
@@ -439,9 +439,9 @@ export function createReactNativePersistentArtifactStore(
             }
             for (const file of files) {
                 new FileSystem.File(artifactDirectory, persistentStoredFileName(file.relativePath))
-                    .write(file.bytes, { append: false });
+                    .writeSync(file.bytes, { append: false });
             }
-            manifestFile.write(manifestBytes, { append: false });
+            manifestFile.writeSync(manifestBytes, { append: false });
             return 'persisted';
         },
         describeNativeResource: async ({ identity, files }) => {

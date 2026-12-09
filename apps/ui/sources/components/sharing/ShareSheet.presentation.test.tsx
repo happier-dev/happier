@@ -54,7 +54,7 @@ installMessageViewCommonModuleMocks({
         const current = () => ({ ...(capture.dark ? dark : light).useUnistyles(),
             rt: { screen: { width: capture.width, height: 1000 }, colorScheme: capture.dark ? 'dark' : 'light' } });
         return { ...light, useUnistyles: current, StyleSheet: { ...light.StyleSheet,
-            absoluteFillObject: webStyleSheet.absoluteFillObject, absoluteFill: webStyleSheet.absoluteFill,
+            absoluteFill: webStyleSheet.absoluteFill, absoluteFill: webStyleSheet.absoluteFill,
             create: (input: unknown) => {
                 if (typeof input !== 'function') return input;
                 const resolve = () => { const { theme, rt } = current(); return input(theme, rt) as Record<string, unknown>; };

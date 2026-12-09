@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
-import { Swipeable } from 'react-native-gesture-handler';
+import Swipeable, { type SwipeableMethods } from 'react-native-gesture-handler/ReanimatedSwipeable';
 import { useUnistyles } from 'react-native-unistyles';
 import type { InboxPluginSessionRow } from './inboxItemProjection';
 import { InboxPluginSessionLines } from './InboxPluginSessionLines';
@@ -67,7 +67,7 @@ export const InboxReadySessionRow = React.memo(function InboxReadySessionRow(pro
     invokePluginSessionControl?: InboxPluginSessionControlInvoker;
 }>) {
     const { theme } = useUnistyles();
-    const swipeableRef = React.useRef<Swipeable | null>(null);
+    const swipeableRef = React.useRef<SwipeableMethods | null>(null);
     const isWeb = Platform.OS === 'web';
     const readDisabled = props.pending || Boolean(props.readUnavailableReason);
     const testIdPrefix = `inbox.ready_session.${props.serverId ?? 'local'}.${props.sessionId}`;

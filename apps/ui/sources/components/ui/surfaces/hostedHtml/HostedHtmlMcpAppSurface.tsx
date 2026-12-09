@@ -238,5 +238,5 @@ const styles = StyleSheet.create((theme) => ({
     failure: { flex: 1, justifyContent: 'center' },
     frame: { flex: 1 },
     hiddenFrame: { opacity: 0 },
-    loading: { ...StyleSheet.absoluteFillObject },
+    loading: { ...StyleSheet.absoluteFill },
 }));

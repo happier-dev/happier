@@ -148,7 +148,7 @@ vi.mock('expo-router', async () => {
     const router = { ...mocked.router, canGoBack: () => false, push: platform.navigate, replace: platform.replace, dismissTo: platform.dismissTo };
     return { ...mocked, router, useRouter: () => router };
 });
-vi.mock('@react-navigation/native', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
+vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: { confirm: platform.confirm }, renderCustomModals: true }).module);
 // Account authentication executes its real compiled artifact through native asset IO.

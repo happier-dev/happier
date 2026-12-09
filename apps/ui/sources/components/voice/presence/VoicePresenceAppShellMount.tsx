@@ -254,7 +254,7 @@ const styles = StyleSheet.create({
         zIndex: VOICE_ORB_Z_INDEX,
     },
     nativeRoot: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         zIndex: VOICE_ORB_Z_INDEX,
     },
     yielded: { opacity: 0 },

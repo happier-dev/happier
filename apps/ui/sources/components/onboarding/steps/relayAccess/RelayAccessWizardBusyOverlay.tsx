@@ -9,7 +9,7 @@ import { createBackdropNativeStyle, createBackdropWebStyle } from '@/components/
 
 const stylesheet = StyleSheet.create({
     overlay: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         position: 'absolute',
         alignItems: 'center',
         justifyContent: 'center',
@@ -44,13 +44,13 @@ export const RelayAccessWizardBusyOverlay = React.memo(function RelayAccessWizar
                 (() => {
                     if (BlurView) {
                         return <BlurView intensity={12} tint="default" pointerEvents="none"
-                            style={StyleSheet.absoluteFillObject} />;
+                            style={StyleSheet.absoluteFill} />;
                     }
                     return (
                         <View
                             pointerEvents="none"
                             style={[
-                                StyleSheet.absoluteFillObject,
+                                StyleSheet.absoluteFill,
                                 createBackdropNativeStyle({ backgroundColor: overlayScrimColor }),
                             ]}
                         />
@@ -60,7 +60,7 @@ export const RelayAccessWizardBusyOverlay = React.memo(function RelayAccessWizar
                 <View
                     pointerEvents="none"
                     style={[
-                        StyleSheet.absoluteFillObject,
+                        StyleSheet.absoluteFill,
                         (createBackdropWebStyle({ backgroundColor: overlayScrimColor, blurPx: 2 }) as unknown as Record<string, unknown>),
                     ]}
                 />

@@ -187,28 +187,10 @@ const shouldUseAndroidReleaseShrinkerPlugin =
     Boolean(androidGradleJvmArgsOverride);
 const nativeSshTransportEnabled = readBoolEnv('HAPPIER_ENABLE_NATIVE_SSH', false);
 const terminalNativeRendererEnabled = process.env.HAPPIER_ENABLE_TERMINAL_NATIVE === '1';
-const nativeAutolinkingSearchPaths = [
-    "../../node_modules",
-    "./node_modules",
-];
 const excludedOptionalNativeModules = [
     ...(nativeSshTransportEnabled ? [] : ["@happier-dev/ssh-native"]),
     ...(terminalNativeRendererEnabled ? [] : ["@happier-dev/terminal-native"]),
 ];
-const optionalNativeAutolinkingConfig = {
-    searchPaths: nativeAutolinkingSearchPaths,
-    ...(excludedOptionalNativeModules.length === 0
-        ? {}
-        : {
-            exclude: excludedOptionalNativeModules,
-            ios: {
-                exclude: excludedOptionalNativeModules,
-            },
-            android: {
-                exclude: excludedOptionalNativeModules,
-            },
-        }),
-};
 
 const androidReleaseShrinkerPlugin = shouldUseAndroidReleaseShrinkerPlugin
     ? [
@@ -497,7 +479,6 @@ const baseExpoConfig = {
             blockedPermissions: [
                 "android.permission.ACTIVITY_RECOGNITION"
             ],
-            edgeToEdgeEnabled: true,
             package: androidPackage,
             googleServicesFile: "./google-services.json",
             intentFilters: appEnvironmentConfig.enableAssociatedDomains ? [
@@ -518,13 +499,11 @@ const baseExpoConfig = {
             output: "single",
             favicon: "./sources/assets/images/favicon.png"
         },
-        autolinking: optionalNativeAutolinkingConfig,
         plugins: [
             expoBuildPropertiesPlugin,
             ["./plugins/withAndroidNetworkSecurityConfig.js", expoBuildPropertiesPlugin[1].android],
             require("./plugins/withIosPodDeploymentTargetFloor.js"),
-            require("./plugins/withIosExcludeMainTargetExpoUi.js"),
-            require("./plugins/withIosSceneLifecycle.js"),
+            ["./plugins/withNativeModuleAutolinking.js", { excludedModules: excludedOptionalNativeModules }],
             ["./plugins/withIosRustFrameworks.js", { excludedModules: excludedOptionalNativeModules }],
             require("./plugins/withEinkCompatibility.js"),
             require("./plugins/withAndroidReactNativeArchitectures.js"),

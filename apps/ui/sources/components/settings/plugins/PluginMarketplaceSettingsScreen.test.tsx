@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { NavigationContext } from '@react-navigation/native';
+import { NavigationContext } from 'expo-router/build/react-navigation/native/index';
 
 import type { PluginDiagnosticRecordV1 } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -236,7 +236,7 @@ installMachineAdministrationTargetSelectionBoundary(administrationTargetBoundary
 
 const MARKETPLACE_CAPABILITY_ID = 'tool.plugins';
 
-vi.mock('@react-navigation/native', async () => ({
+vi.mock('expo-router/build/react-navigation/native/index', async () => ({
     ...(await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock(),
     useIsFocused: () => screenFocusState.value,
 }));

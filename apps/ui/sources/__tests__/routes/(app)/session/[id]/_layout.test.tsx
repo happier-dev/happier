@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { BaseNavigationContainer, createNavigatorFactory, StackRouter, useNavigationBuilder } from '@react-navigation/core';
+import { ExpoRoot } from 'expo-router/build/ExpoRoot';
+import { getMockContext } from 'expo-router/build/testing-library/mock-config';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import type { Href } from 'expo-router';
 import { resolveHref } from 'expo-router/build/link/href';
@@ -18,8 +19,10 @@ installSessionRouteCommonModuleMocks({
     modal: async () => vi.importActual('@/modal'),
     nativeNavigation: async () => {
         const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
-        const core = await vi.importActual<typeof import('@react-navigation/core')>('@react-navigation/core');
-        return { ...createReactNavigationNativeMock(), useRoute: core.useRoute, useNavigationState: core.useNavigationState };
+        const core = await vi.importActual<typeof import('expo-router/build/react-navigation/core/index')>('expo-router/build/react-navigation/core/index');
+        const native = await vi.importActual<typeof import('expo-router/build/react-navigation/native/index')>('expo-router/build/react-navigation/native/index');
+        return { ...native, ...createReactNavigationNativeMock(), useRoute: core.useRoute, useNavigationState: core.useNavigationState,
+            useNavigationBuilder: core.useNavigationBuilder, StackRouter: core.StackRouter };
     },
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -52,11 +55,6 @@ const homesFixture = createSessionRouteHomesFixture();
 const seedHomes = homesFixture.seed;
 if (!baseMetadata) throw new Error('The canonical Session fixture must have readable metadata');
 
-function Navigator(props: Readonly<{ children: React.ReactNode }>) {
-    const { state, descriptors, NavigationContent } = useNavigationBuilder(StackRouter, { children: props.children });
-    return <NavigationContent>{descriptors[state.routes[state.index].key].render()}</NavigationContent>;
-}
-const Root = createNavigatorFactory(Navigator)();
 let fixtureSeeded = false;
 function layoutTree(Layout: React.ComponentType) {
     if (!fixtureSeeded) {
@@ -67,7 +65,8 @@ function layoutTree(Layout: React.ComponentType) {
         });
         fixtureSeeded = true;
     }
-    return <InjectedAuthProvider credentials={null}><BaseNavigationContainer><Root.Navigator><Root.Screen name="Session">{() => <Layout />}</Root.Screen></Root.Navigator></BaseNavigationContainer></InjectedAuthProvider>;
+    const context = getMockContext({ index: () => <Layout /> });
+    return <InjectedAuthProvider credentials={null}><ExpoRoot context={context} location={new URL('https://happier.test/')} /></InjectedAuthProvider>;
 }
 
 const routeParams = vi.hoisted(() => ({

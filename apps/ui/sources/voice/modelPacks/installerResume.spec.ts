@@ -132,11 +132,11 @@ describe('Expo native host — real Range resume (FIND-010)', () => {
         activeHandles += 1;
         return { readBytes: handle.readBytes, close: () => { activeHandles -= 1; handle.close(); } };
       }
-      write(content: string | Uint8Array, options?: { append?: boolean }) {
+      writeSync(content: string | Uint8Array, options?: { append?: boolean }) {
         if (outcome === 'write failure' && typeof content !== 'string' && this.uri.endsWith('/.resume.scratch/model.bin')) {
           throw new Error('disk_write_failed');
         }
-        super.write(content, options);
+        super.writeSync(content, options);
       }
     }
     fs.File = DiskFile;
@@ -288,16 +288,16 @@ describe('Expo native host — real Range resume (FIND-010)', () => {
     const chunkBytes = 1024 * 1024;
     const full = new Uint8Array(chunkBytes * 2 + 3).fill(7);
 
-    // Spy on File.write to assert append-mode writes (no full-buffer rewrites).
+    // Spy on File.writeSync to assert append-mode writes (no full-buffer rewrites).
     const writeCalls: Array<{ append: boolean; length: number }> = [];
     const OriginalFile = fs.File;
     const BaseFile = OriginalFile;
     class TracingFile extends BaseFile {
-      write(data: string | Uint8Array, options?: { append?: boolean }) {
+      writeSync(data: string | Uint8Array, options?: { append?: boolean }) {
         if (typeof data !== 'string' && this.uri.endsWith('/.resume.scratch/model.bin')) {
           writeCalls.push({ append: Boolean(options?.append), length: data.byteLength });
         }
-        return super.write(data, options);
+        return super.writeSync(data, options);
       }
     }
     (fs as any).File = TracingFile;
@@ -832,9 +832,9 @@ describe('Expo installed-file reuse after storage failure', () => {
     const BaseFile = memory.fs.File;
     let failWrite = true;
     class StorageFailureFile extends BaseFile {
-      write(...args: Parameters<InstanceType<typeof BaseFile>['write']>) {
+      writeSync(...args: Parameters<InstanceType<typeof BaseFile>['writeSync']>) {
         if (failWrite && this.uri.endsWith('/model.bin')) throw new Error('ENOSPC');
-        super.write(...args);
+        super.writeSync(...args);
       }
     }
     const bytes = new Uint8Array([1, 2, 3]);

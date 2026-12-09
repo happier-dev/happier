@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
 import * as React from 'react';
-import { NavigationContainer, useNavigation, type NavigationProp, type ParamListBase } from '@react-navigation/native';
-import { SafeAreaProviderCompat, Screen } from '@react-navigation/elements';
+import { useNavigation, type NavigationProp, type ParamListBase } from 'expo-router/build/react-navigation/native/index';
+import { SafeAreaProviderCompat, Screen } from 'expo-router/build/react-navigation/elements/index';
 import { Pressable, View } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 
-vi.unmock('@react-navigation/native');
+vi.unmock('expo-router/build/react-navigation/native/index');
+vi.mock('expo-router', async () => await vi.importActual('expo-router'));
+const { ExpoRoot } = await import('expo-router');
+const { getMockContext } = await import('expo-router/build/testing-library/mock-config');
 
 function Subject({ transparent }: { transparent: boolean }) {
     // The elements Screen takes a navigator's navigation object; name that view through the library's typed hook.
@@ -31,8 +34,9 @@ describe('installed navigation Screen header hit testing', () => {
     // The host renderer has no native/browser hit testing. Assert the actual
     // wrapper's platform contract; loaded-browser QA verifies pointer delivery.
     it.each([true, false])('passes through only a transparent header (%s)', async (transparent) => {
+        const context = getMockContext({ index: () => <Subject transparent={transparent} /> });
         const screen = await renderScreen(
-            <NavigationContainer><Subject transparent={transparent} /></NavigationContainer>,
+            <ExpoRoot context={context} location={new URL('http://localhost/')} />,
         );
         try {
             const control = screen.findByTestId('header-control');

@@ -80,7 +80,7 @@ export const GlyphSurface = React.memo(function GlyphSurface({
                 pictureRef.current = initial;
                 setPicture(initial);
             }
-            previousPicture.current?.dispose();
+            // Skia 2.14.0 draws SkPicture asynchronously on commit; let GC finalize replaced pictures.
             previousPicture.current = next;
         }
         if (paintedStatus.current !== status) {
@@ -126,7 +126,7 @@ export const GlyphSurface = React.memo(function GlyphSurface({
         return () => {
             disposed = true;
             pictureRef.current = null;
-            previousPicture.current?.dispose();
+            // Skia 2.14.0 draws SkPicture asynchronously on commit; let GC finalize replaced pictures.
             previousPicture.current = null;
             painterRef.current?.dispose();
             painterRef.current = null;

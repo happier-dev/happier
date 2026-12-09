@@ -81,8 +81,8 @@ const { NewSessionShellHostProvider, useOpenNewSession } =
 const { SessionCockpitBottomChromeHeightContext } =
   await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
 const { Pressable } = await import('react-native');
-const { NavigationContext } = await import('@react-navigation/native');
-const { HeaderHeightContext } = await import('@react-navigation/elements');
+const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
+const { HeaderHeightContext } = await import('expo-router/build/react-navigation/elements/index');
 
 const TAB_BAR = 80;
 const KEYBOARD = 300;

@@ -47,7 +47,7 @@ vi.mock('expo-router', async () => {
     return { ...module, useLocalSearchParams: () => React.useContext(NativeSceneContext)?.params ?? module.useLocalSearchParams() };
 });
 vi.mock('expo-router/build/Route', () => ({ useRouteNode: () => React.useContext(NativeSceneContext) }));
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     return createReactNavigationNativeMock();
 });

@@ -85,8 +85,8 @@ vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();
 });
-vi.mock('@react-navigation/native', async () => {
-    const actual = await vi.importActual<typeof import('@react-navigation/native')>('@react-navigation/native');
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
+    const actual = await vi.importActual<typeof import('expo-router/build/react-navigation/native/index')>('expo-router/build/react-navigation/native/index');
     const NavigationContext = React.createContext<Readonly<{ dispatch: (action: unknown) => void }> | null>(null);
     return {
         ...actual,
@@ -615,7 +615,7 @@ describe('PluginHostedWebPane native Artifact consumer', () => {
         frameProps.length = 0;
         const native = createHandle();
         const dispatch = vi.fn();
-        const { NavigationContext } = await import('@react-navigation/native');
+        const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
         const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
         // The route guard consumes only the real navigator's dispatch method.
         // This fixture deliberately supplies that boundary method and nothing
@@ -700,7 +700,7 @@ describe('PluginHostedWebPane native Artifact consumer', () => {
         const native = createHandle();
         const nativeArtifactAdoption = createNativeArtifactAdoption(native.handle);
         const dispatch = vi.fn();
-        const { NavigationContext } = await import('@react-navigation/native');
+        const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
         const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
         const navigation = { dispatch } as unknown as React.ContextType<typeof NavigationContext>;
         const element = (focusEligible: boolean) => (

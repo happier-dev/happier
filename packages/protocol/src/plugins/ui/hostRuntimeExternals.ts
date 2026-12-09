@@ -14,6 +14,7 @@ export const PLUGIN_UI_HOST_RUNTIME_EXTERNAL_SPECIFIERS = Object.freeze([
     '@react-navigation/native',
     '@react-navigation/native-stack',
     'react-native-reanimated',
+    'expo/fetch',
     '@happier-dev/plugin-ui',
     '@happier-dev/plugin-ui/components',
     '@happier-dev/plugin-ui/hostApi',

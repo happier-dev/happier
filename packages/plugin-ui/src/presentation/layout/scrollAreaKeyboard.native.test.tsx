@@ -34,9 +34,9 @@ afterEach(() => {
   renderer = null;
 });
 
-function scrollViewProps(): Record<string, unknown> {
+function scrollViewProps(keyboardShouldPersistTaps?: boolean): Record<string, unknown> {
   act(() => {
-    renderer = create(<HappierScrollArea testID="area" />);
+    renderer = create(<HappierScrollArea testID="area" keyboardShouldPersistTaps={keyboardShouldPersistTaps} />);
   });
   return renderer!.root.find((node) => (node.type as unknown) === 'ScrollView')
     .props;
@@ -54,6 +54,13 @@ describe('HappierScrollArea keyboard', () => {
     platform.OS = 'android';
     expect(scrollViewProps().keyboardDismissMode).toBe('on-drag');
   });
+
+  it.each([[true, 'always'], [false, 'never']] as const)(
+    'preserves keyboard tap behavior for the portable %s option',
+    (setting, expected) => {
+      expect(scrollViewProps(setting).keyboardShouldPersistTaps).toBe(expected);
+    },
+  );
 
   it('keeps taps inside the content working while the keyboard is up', () => {
     platform.OS = 'ios';

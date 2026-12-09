@@ -10,7 +10,7 @@ installPromptRegistriesCommonModuleMocks({
     storage: original => original(),
     text: async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock(),
 });
-vi.mock('@react-navigation/native', async () =>
+vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 const uploadDrop = vi.hoisted(() => ({ accept: null as null | ((event: { dataTransfer: unknown }) => Promise<void>) }));
 // File-drop event delivery and directory handles are browser boundaries; upload bytes and install stay real.

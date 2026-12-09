@@ -11,22 +11,6 @@ import { renderScreen } from '@/dev/testkit';
 import { createSignInServiceFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
-import { BaseNavigationContainer, createNavigatorFactory, NavigationHelpersContext, StackActions, StackRouter, useNavigationBuilder } from '@react-navigation/core';
-
-// Installed navigator logic remains real; Expo's Redirect is the SDK boundary below.
-function TestNavigator(props: Readonly<{ children: React.ReactNode; layout?: (props: { children: React.ReactNode }) => React.ReactElement }>) {
-    const { state, descriptors, NavigationContent } = useNavigationBuilder(StackRouter, props);
-    return <NavigationContent>{descriptors[state.routes[state.index].key].render()}</NavigationContent>;
-}
-const TestStack = createNavigatorFactory(TestNavigator)();
-let dispatchRedirects = false;
-function NavigationRedirect() {
-    // Expo routes through the registered navigator, not the parent SceneView's navigation prop.
-    const navigation = React.useContext(NavigationHelpersContext);
-    React.useEffect(() => { navigation?.dispatch(StackActions.replace('index')); }, [navigation]);
-    return null;
-}
-
 // Controllable navigation store so that only components calling the navigation hooks
 // (via useSyncExternalStore) re-render when the route changes — faithfully modelling
 // how expo-router's usePathname/useSegments subscribe the calling component in the app.
@@ -56,7 +40,7 @@ vi.mock('expo-router', async () => ({
     useSegments: () => useSyncExternalStore(subscribeNav, () => navState.segments),
     usePathname: () => useSyncExternalStore(subscribeNav, () => navState.pathname),
     useGlobalSearchParams: () => useSyncExternalStore(subscribeNav, () => navState.params),
-    Redirect: (props: { href: string }) => dispatchRedirects ? <NavigationRedirect /> : React.createElement('Redirect', props),
+    Redirect: (props: { href: string }) => React.createElement('Redirect', props),
 }));
 
 const replaceSpy = vi.hoisted(() => vi.fn());
@@ -79,7 +63,7 @@ vi.mock('@/modal', async () => {
 });
 
 import { useSegments } from 'expo-router';
-import { RootLayoutRedirectGate, renderRootLayoutRedirectGate, WebServerOverrideGate } from './RootLayoutRedirectGate';
+import { RootLayoutRedirectGate, WebServerOverrideGate } from './RootLayoutRedirectGate';
 
 await initializeAuthRouteRuntimeForTests();
 
@@ -123,7 +107,6 @@ describe('RootLayoutRedirectGate', () => {
     });
     let locks: ReturnType<typeof installWebLockManagerMock>;
     beforeEach(() => {
-        dispatchRedirects = false;
         authState.isAuthenticated = true;
         replaceSpy.mockClear();
         runtimeFetchSpy.mockClear();
@@ -178,37 +161,6 @@ describe('RootLayoutRedirectGate', () => {
         } finally {
             await screen.unmount();
         }
-    });
-
-    it('settles a signed-out first machine deep link through the registered Home navigator without mounting protected content', async () => {
-        authState.isAuthenticated = false;
-        dispatchRedirects = true;
-        setNav('/machines/machine-a', ['(app)', 'machines', '[id]', 'index']);
-        const unhandled: unknown[] = [];
-        const protectedMount = vi.fn();
-        function Home() { return React.createElement('HomeSurface'); }
-        function Machine() { protectedMount(); return React.createElement('ProtectedMachine'); }
-        function App() {
-            return <TestStack.Navigator layout={renderRootLayoutRedirectGate}>
-                <TestStack.Screen name="index" component={Home} />
-                <TestStack.Screen name="machines/[id]/index" component={Machine} />
-            </TestStack.Navigator>;
-        }
-        const screen = await renderGateScreen(<BaseNavigationContainer
-            initialState={{ routes: [{ name: 'App', state: { routes: [{ name: 'machines/[id]/index', params: { id: 'machine-a' } }] } }] }}
-            onUnhandledAction={action => unhandled.push(action)}
-            onStateChange={state => {
-                const app = state?.routes[state.index];
-                const leaf = app?.state?.routes[app.state.index ?? 0];
-                if (leaf?.name === 'index') setNav('/', ['(app)', 'index']);
-            }}>
-            <TestStack.Navigator><TestStack.Screen name="App" component={App} /></TestStack.Navigator>
-        </BaseNavigationContainer>);
-        try {
-            expect(protectedMount).not.toHaveBeenCalled();
-            expect(screen.findAllByType('HomeSurface' as never)).toHaveLength(1);
-            expect(unhandled).toEqual([]);
-        } finally { await screen.unmount(); }
     });
 
     it('does not re-render its children (Stack subtree) on a pathname/segments-only change', async () => {

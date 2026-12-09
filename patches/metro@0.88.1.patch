@@ -1,0 +1,308 @@
+diff --git a/src/DeltaBundler.d.ts b/src/DeltaBundler.d.ts
+index ee6a9e8..bf947cd 100644
+--- a/src/DeltaBundler.d.ts
++++ b/src/DeltaBundler.d.ts
+@@ -35,6 +35,7 @@ declare class DeltaBundler<T = MixedOutput> {
+   _deltaCalculators: Map<Graph<T>, DeltaCalculator<T>>;
+   constructor(changeEventSource: EventEmitter, options?: DeltaBundlerOptions<T>);
+   end(): void;
++  unstable_setDependencyConsumption(consume: NonNullable<Options<T>['unstable_withDependencyConsumption']>): void;
+   getDependencies(entryPoints: ReadonlyArray<string>, options: Options<T>): Promise<ReadOnlyGraph<T>['dependencies']>;
+   buildGraph(entryPoints: ReadonlyArray<string>, options: Options<T>): Promise<Graph<T>>;
+   getDelta(graph: Graph<T>, $$PARAM_1$$: {reset: boolean; shallow: boolean}): Promise<DeltaResult<T>>;
+diff --git a/src/DeltaBundler.js b/src/DeltaBundler.js
+index 0830b2d..1aa77d2 100644
+--- a/src/DeltaBundler.js
++++ b/src/DeltaBundler.js
+@@ -21,6 +21,9 @@ class DeltaBundler {
+     this._changeEventSource = changeEventSource;
+     this.#onModulesReleased = options?.onModulesReleased;
+   }
++  unstable_setDependencyConsumption(consume) {
++    this._withDependencyConsumption = consume;
++  }
+   end() {
+     this._deltaCalculators.forEach((deltaCalculator) => deltaCalculator.end());
+     this._deltaCalculators = new Map();
+@@ -30,7 +33,7 @@ class DeltaBundler {
+     const deltaCalculator = new _DeltaCalculator.default(
+       new Set(entryPoints),
+       this._changeEventSource,
+-      options,
++      { ...options, unstable_withDependencyConsumption: this._withDependencyConsumption },
+     );
+     try {
+       await deltaCalculator.getDelta({
+@@ -56,9 +59,10 @@ class DeltaBundler {
+       new Set(entryPoints),
+       this._changeEventSource,
+       this.#onModulesReleased == null
+-        ? options
++        ? { ...options, unstable_withDependencyConsumption: this._withDependencyConsumption }
+         : {
+             ...options,
++            unstable_withDependencyConsumption: this._withDependencyConsumption,
+             transform: recordingTransform,
+           },
+     );
+diff --git a/src/DeltaBundler.js.flow b/src/DeltaBundler.js.flow
+index 4a56f95..04511ea 100644
+--- a/src/DeltaBundler.js.flow
++++ b/src/DeltaBundler.js.flow
+@@ -56,6 +56,7 @@ export type DeltaBundlerOptions<T> = Readonly<{
+ export default class DeltaBundler<T = MixedOutput> {
+   _changeEventSource: EventEmitter;
+   _deltaCalculators: Map<Graph<T>, DeltaCalculator<T>> = new Map();
++  _withDependencyConsumption: Options<T>['unstable_withDependencyConsumption'];
+   readonly #onModulesReleased: ?(released: ReleasedModules<T>) => void;
+   // The paths each live graph has transformed since it last committed an
+   // update, recorded only if `onModulesReleased` is set.
+@@ -69,6 +70,10 @@ export default class DeltaBundler<T = MixedOutput> {
+     this.#onModulesReleased = options?.onModulesReleased;
+   }
+ 
++  unstable_setDependencyConsumption(consume: NonNullable<Options<T>['unstable_withDependencyConsumption']>): void {
++    this._withDependencyConsumption = consume;
++  }
++
+   end(): void {
+     this._deltaCalculators.forEach((deltaCalculator: DeltaCalculator<T>) =>
+       deltaCalculator.end(),
+@@ -84,7 +89,7 @@ export default class DeltaBundler<T = MixedOutput> {
+     const deltaCalculator = new DeltaCalculator(
+       new Set(entryPoints),
+       this._changeEventSource,
+-      options,
++      {...options, unstable_withDependencyConsumption: this._withDependencyConsumption},
+     );
+ 
+     try {
+@@ -116,8 +121,8 @@ export default class DeltaBundler<T = MixedOutput> {
+       new Set(entryPoints),
+       this._changeEventSource,
+       this.#onModulesReleased == null
+-        ? options
+-        : {...options, transform: recordingTransform},
++        ? {...options, unstable_withDependencyConsumption: this._withDependencyConsumption}
++        : {...options, unstable_withDependencyConsumption: this._withDependencyConsumption, transform: recordingTransform},
+     );
+ 
+     try {
+diff --git a/src/DeltaBundler/DeltaCalculator.js b/src/DeltaBundler/DeltaCalculator.js
+index 12c77b2..1b7eaf7 100644
+--- a/src/DeltaBundler/DeltaCalculator.js
++++ b/src/DeltaBundler/DeltaCalculator.js
+@@ -65,11 +65,15 @@ class DeltaCalculator extends _nodeEvents.default {
+       this._graph.dependencies.forEach((_, key) => markModified(key));
+       this._graph.entryPoints.forEach(markModified);
+     }
+-    this._currentBuildPromise = this._getChangedDependencies(
+-      modifiedFiles,
+-      deletedFiles,
+-      addedFiles,
+-    );
++    const read = () =>
++      this._getChangedDependencies(
++        modifiedFiles,
++        deletedFiles,
++        addedFiles,
++      );
++    this._currentBuildPromise = this._options.unstable_withDependencyConsumption
++      ? this._options.unstable_withDependencyConsumption(read)
++      : read();
+     let result;
+     try {
+       result = await this._currentBuildPromise;
+diff --git a/src/DeltaBundler/DeltaCalculator.js.flow b/src/DeltaBundler/DeltaCalculator.js.flow
+index 637f0e7..d26acea 100644
+--- a/src/DeltaBundler/DeltaCalculator.js.flow
++++ b/src/DeltaBundler/DeltaCalculator.js.flow
+@@ -132,11 +132,15 @@ export default class DeltaCalculator<T> extends EventEmitter {
+     // Concurrent requests should reuse the same bundling process. To do so,
+     // this method stores the promise as an instance variable, and then it's
+     // removed after it gets resolved.
+-    this._currentBuildPromise = this._getChangedDependencies(
+-      modifiedFiles,
+-      deletedFiles,
+-      addedFiles,
+-    );
++    const read = () =>
++      this._getChangedDependencies(
++        modifiedFiles,
++        deletedFiles,
++        addedFiles,
++      );
++    this._currentBuildPromise = this._options.unstable_withDependencyConsumption
++      ? this._options.unstable_withDependencyConsumption(read)
++      : read();
+ 
+     let result;
+ 
+diff --git a/src/DeltaBundler/types.d.ts b/src/DeltaBundler/types.d.ts
+index 45a9b35..5760975 100644
+--- a/src/DeltaBundler/types.d.ts
++++ b/src/DeltaBundler/types.d.ts
+@@ -157,6 +157,7 @@ export type Options<T = MixedOutput> = Readonly<{
+   unstable_allowRequireContext: boolean;
+   unstable_enablePackageExports: boolean;
+   unstable_incrementalResolution: boolean;
++  unstable_withDependencyConsumption?: <R>(read: () => Promise<R>) => Promise<R>;
+   shallow: boolean;
+ }>;
+ export type DeltaResult<T = MixedOutput> = {
+diff --git a/src/DeltaBundler/types.js.flow b/src/DeltaBundler/types.js.flow
+index 7711866..ab03dc9 100644
+--- a/src/DeltaBundler/types.js.flow
++++ b/src/DeltaBundler/types.js.flow
+@@ -214,6 +214,7 @@ export type Options<T = MixedOutput> = Readonly<{
+   unstable_allowRequireContext: boolean,
+   unstable_enablePackageExports: boolean,
+   unstable_incrementalResolution: boolean,
++  unstable_withDependencyConsumption?: <R>(read: () => Promise<R>) => Promise<R>,
+   shallow: boolean,
+ }>;
+ 
+diff --git a/src/Server.js b/src/Server.js
+index 64575c0..5c39c6d 100644
+--- a/src/Server.js
++++ b/src/Server.js
+@@ -623,6 +623,7 @@ class Server {
+     delete: deleteFn,
+     finish,
+   }) {
++    const pendingBuilds = new Map();
+     return async function requestProcessor(
+       req,
+       res,
+@@ -766,7 +767,21 @@ class Server {
+       try {
+         this._fetchTimings.push(fetchTiming);
+         this._activeFetchCount++;
+-        result = await build(startContext);
++        if (bundleType === "bundle" && bundleOptions.platform === "web" && bundleOptions.dev) {
++          // Only admitted, overlapping web-development responses share work.
++          // Parsed options retain serializer URLs and all transform variations.
++          const key = JSON.stringify(bundleOptions);
++          let pending = pendingBuilds.get(key);
++          if (pending == null) {
++            pending = Promise.resolve()
++              .then(() => build(startContext))
++              .finally(() => pendingBuilds.delete(key));
++            pendingBuilds.set(key, pending);
++          }
++          result = await pending;
++        } else {
++          result = await build(startContext);
++        }
+       } catch (error) {
+         const formattedError = (0, _formatBundlingError.default)(error);
+         const status =
+diff --git a/src/lib/formatBundlingError.js b/src/lib/formatBundlingError.js
+index 964d991..acbd15c 100644
+--- a/src/lib/formatBundlingError.js
++++ b/src/lib/formatBundlingError.js
+@@ -76,10 +76,15 @@ function formatBundlingError(error) {
+       message: error.message,
+     };
+   } else {
+-    const stack = _errorStackParser.default.parse(error);
+-    const fileName = stack[0].fileName;
+-    const column = stack[0].columnNumber;
+-    const line = stack[0].lineNumber;
++    // Expo can replace the JavaScript stack with an import trace before a
++    // second HTTP/HMR consumer formats the same resolution error.
++    let stack = [];
++    try {
++      stack = _errorStackParser.default.parse(error);
++    } catch {}
++    const fileName = stack[0]?.fileName;
++    const column = stack[0]?.columnNumber;
++    const line = stack[0]?.lineNumber;
+     let codeFrame = "";
+     try {
+       codeFrame = (0, _codeFrame.codeFrameColumns)(
+@@ -98,7 +103,7 @@ function formatBundlingError(error) {
+     return {
+       type: "InternalError",
+       errors: [],
+-      message: `Metro has encountered an error: ${error.message}: ${fileName} (${line}:${column})\n\n${codeFrame}`,
++      message: `Metro has encountered an error: ${error.message}${fileName ? `: ${fileName} (${line}:${column})\n\n${codeFrame}` : ""}`,
+     };
+   }
+ }
+diff --git a/src/lib/formatBundlingError.js.flow b/src/lib/formatBundlingError.js.flow
+index 335e948..91565e2 100644
+--- a/src/lib/formatBundlingError.js.flow
++++ b/src/lib/formatBundlingError.js.flow
+@@ -88,10 +88,15 @@ export default function formatBundlingError(
+       message: error.message,
+     };
+   } else {
+-    const stack = ErrorStackParser.parse(error);
+-    const fileName = stack[0].fileName;
+-    const column = stack[0].columnNumber;
+-    const line = stack[0].lineNumber;
++    // Expo can replace the JavaScript stack with an import trace before a
++    // second HTTP/HMR consumer formats the same resolution error.
++    let stack = [];
++    try {
++      stack = ErrorStackParser.parse(error);
++    } catch {}
++    const fileName = stack[0]?.fileName;
++    const column = stack[0]?.columnNumber;
++    const line = stack[0]?.lineNumber;
+ 
+     let codeFrame = '';
+     try {
+@@ -108,7 +113,7 @@ export default function formatBundlingError(
+     return {
+       type: 'InternalError',
+       errors: [],
+-      message: `Metro has encountered an error: ${error.message}: ${fileName} (${line}:${column})\n\n${codeFrame}`,
++      message: `Metro has encountered an error: ${error.message}${fileName ? `: ${fileName} (${line}:${column})\n\n${codeFrame}` : ''}`,
+     };
+   }
+ }
+diff --git a/src/node-haste/DependencyGraph.js b/src/node-haste/DependencyGraph.js
+index 672a1b0..c633b74 100644
+--- a/src/node-haste/DependencyGraph.js
++++ b/src/node-haste/DependencyGraph.js
+@@ -165,6 +165,14 @@ class DependencyGraph extends _nodeEvents.default {
+     return (0, _nullthrows.default)(this._fileSystem).getAllFiles();
+   }
+   async getOrComputeSha1(mixedPath) {
++    if (mixedPath.includes("react-native-worklets/.worklets/")) {
++      const createHash = require("crypto").createHash;
++      return {
++        sha1: createHash("sha1")
++          .update(performance.now().toString())
++          .digest("hex"),
++      };
++    }
+     const result = await this._fileSystem.getOrComputeSha1(mixedPath);
+     if (!result || !result.sha1) {
+       throw new Error(`Failed to get the SHA-1 for: ${mixedPath}.
+diff --git a/src/node-haste/DependencyGraph/createFileMap.js b/src/node-haste/DependencyGraph/createFileMap.js
+index 726c37b..4bb4bd6 100644
+--- a/src/node-haste/DependencyGraph/createFileMap.js
++++ b/src/node-haste/DependencyGraph/createFileMap.js
+@@ -107,6 +107,7 @@ function createFileMap(config, options) {
+           autoSave,
+         })),
+     perfLoggerFactory: config.unstable_perfLoggerFactory,
++    processFileChanges: config.watcher.unstable_processFileChanges,
+     computeSha1: !config.watcher.unstable_lazySha1,
+     enableSymlinks: true,
+     extensions: Array.from(
+diff --git a/src/node-haste/DependencyGraph/createFileMap.js.flow b/src/node-haste/DependencyGraph/createFileMap.js.flow
+index 56c83c3..9ee20a2 100644
+--- a/src/node-haste/DependencyGraph/createFileMap.js.flow
++++ b/src/node-haste/DependencyGraph/createFileMap.js.flow
+@@ -120,6 +120,7 @@ export default function createFileMap(
+           autoSave,
+         })),
+     perfLoggerFactory: config.unstable_perfLoggerFactory,
++    processFileChanges: config.watcher.unstable_processFileChanges,
+     computeSha1: !config.watcher.unstable_lazySha1,
+     enableSymlinks: true,
+     extensions: Array.from(

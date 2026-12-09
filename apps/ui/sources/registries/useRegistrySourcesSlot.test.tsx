@@ -4,7 +4,7 @@ import { renderHook, renderScreen } from '@/dev/testkit';
 import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 
 installPromptRegistriesCommonModuleMocks({ storage: original => original() });
-vi.mock('@react-navigation/native', async () =>
+vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 const { createRegistrySourcesUiHome } = await import('@/dev/testkit/harness/registrySourcesUiHarness');
 const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');

@@ -40,7 +40,7 @@ vi.mock('react-native-safe-area-context', async () => {
     };
 });
 
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const R = await import('react');
     return {
         NavigationContext: R.createContext(undefined),

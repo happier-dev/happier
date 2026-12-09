@@ -238,6 +238,6 @@ async function renderNativeBackdrop(request: BackdropRenderRequest, signal: Abor
     // A removed picture must not be resurrected by a late render.
     if ('data' in source && typeof source.data === 'string' && !source.data.startsWith('data:') && !new File(source.data).exists) throw new Error('Atmosphere source was removed');
     directory.create({ intermediates: true, idempotent: true });
-    file.write(result, { encoding: 'base64' });
+    file.writeSync(result, { encoding: 'base64' });
     return file.uri;
 }

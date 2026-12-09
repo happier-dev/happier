@@ -41,7 +41,7 @@ function scopedDraftKey(
   return `${scope.serverId}\u0000${scope.accountId}\u0000${sessionId}`;
 }
 
-vi.mock('@react-navigation/native', async () => ({
+vi.mock('expo-router/build/react-navigation/native/index', async () => ({
   ...(await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock(),
   useIsFocused: () => isFocused,
 }));
@@ -296,7 +296,7 @@ async function renderHarness(params: {
   }
 
   let root: renderer.ReactTestRenderer | null = null;
-  const { NavigationContext, useNavigation } = await import('@react-navigation/native');
+  const { NavigationContext, useNavigation } = await import('expo-router/build/react-navigation/native/index');
   function NavigationHarness() {
     const navigation = useNavigation();
     return React.createElement(NavigationContext.Provider, { value: {

@@ -77,7 +77,7 @@ vi.mock('expo-router', async () => {
     return createExpoRouterMock({ pathname: () => expoLocation.pathname, params: () => expoLocation.params,
         router: { replace: href => expoLocation.replace(href) } }).module;
 });
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     const sdk = createReactNavigationNativeMock({ renderInitialNavigatorScreen: true });
     type TabNavigation = Readonly<{

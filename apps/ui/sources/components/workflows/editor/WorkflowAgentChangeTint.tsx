@@ -20,5 +20,5 @@ export function WorkflowAgentChangeTint(props: Readonly<{ blockId: string }>) {
         testID={`workflow-agent-change:${props.blockId}`}
         accessibilityLabel={t('workflows.authoring.changedByAgent')}
         pointerEvents="none"
-        style={[NativeStyleSheet.absoluteFillObject, { opacity, backgroundColor: theme.colors.text.primary }]} />;
+        style={[NativeStyleSheet.absoluteFill, { opacity, backgroundColor: theme.colors.text.primary }]} />;
 }

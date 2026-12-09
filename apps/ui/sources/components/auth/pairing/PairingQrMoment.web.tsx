@@ -92,7 +92,7 @@ export const PairingQrMomentCanvas = React.memo(function PairingQrMomentCanvas(p
     return <View pointerEvents="none" style={{ width: size, height: size }}>
         <canvas ref={behind} aria-hidden style={canvasStyle} />
         <GlyphSurface width={size} height={size} scene={layers} motion={motion} theme={theme} cell={pairingGlyphCell}
-            style={StyleSheet.absoluteFillObject} onWebPaint={onWebPaint} />
+            style={StyleSheet.absoluteFill} onWebPaint={onWebPaint} />
         <canvas ref={ahead} aria-hidden style={canvasStyle} />
         <canvas ref={previous} aria-hidden style={{ ...canvasStyle, opacity: 0 }} />
     </View>;

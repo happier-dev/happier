@@ -42,8 +42,8 @@ await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingle
 const { NewSessionDockedHost } = await import('./NewSessionDockedHost');
 const { NewSessionShellHostProvider, useNewSessionShellHost, useOpenNewSession } = await import('../navigation/newSessionEntry');
 const { Pressable } = await import('react-native');
-const { NavigationContext } = await import('@react-navigation/native');
-const { HeaderHeightContext } = await import('@react-navigation/elements');
+const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
+const { HeaderHeightContext } = await import('expo-router/build/react-navigation/elements/index');
 
 function Entry() {
     const open = useOpenNewSession();

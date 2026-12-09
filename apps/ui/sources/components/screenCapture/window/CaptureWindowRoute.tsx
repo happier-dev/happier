@@ -247,7 +247,7 @@ function BlockedWindow(props: React.ComponentProps<typeof CaptureWindowStates> &
     return (
         <View style={styles.blocked} onLayout={onLayout} {...dragProps} testID="capture-window-blocked-chrome">
             {/* The window's own material over the desktop, as the editor's card. */}
-            <GlassSurface surfaceGroup="content" finishRole={null} style={StyleSheet.absoluteFillObject} children={null} />
+            <GlassSurface surfaceGroup="content" finishRole={null} style={StyleSheet.absoluteFill} children={null} />
             <CaptureWindowStates {...state} />
         </View>
     );

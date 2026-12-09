@@ -3,8 +3,7 @@ import { readCurrentRouteAddress, useCurrentRoutePathname } from '@/components/a
 import { isHomeInventoryDemandOnlyDestination } from '@/components/appShell/workspace/workspaceRoutes';
 import { useLaunchUsable } from '@/boot/launchCurtain';
 import { WorkspaceRootStack as Stack } from '@/components/appShell/workspace/WorkspaceRootStack';
-import type { ExtendedStackNavigationOptions } from 'expo-router/build/layouts/StackClient';
-import { getFocusedRouteNameFromRoute, type ParamListBase, type RouteProp } from '@react-navigation/native';
+import { getFocusedRouteNameFromRoute } from 'expo-router/build/react-navigation/native/index';
 import 'react-native-reanimated';
 import * as React from 'react';
 import { Platform } from 'react-native';
@@ -13,7 +12,7 @@ import { getPreferredLanguage, t } from '@/text';
 import { createAppStackScreenOptions, useAppStackUsesCustomHeader } from '@/components/navigation/createAppStackScreenOptions';
 import { useAuth } from '@/auth/context/AuthContext';
 import { isTerminalConnectWebPathname } from '@/utils/path/terminalConnectUrl';
-import { createRootStackRouteOptions } from '@/components/navigation/root/rootStackRouteOptions';
+import { createRootStackRouteOptions, type StackScreenOptions } from '@/components/navigation/root/rootStackRouteOptions';
 import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { AppHeaderCloseButton } from '@/components/navigation/AppHeaderCloseButton';
@@ -46,7 +45,6 @@ import { PROJECT_PAGE_ROUTE_NAMES } from '@/components/workspaceCockpit/project/
 // Direct modal links need a presenting Home screen, including when linking rebuilds the stack.
 export const unstable_settings = { anchor: ROOT_STACK_ANCHOR.routeName };
 
-type StackScreenOptions = ExtendedStackNavigationOptions;
 type ModalRouteNavigation = Readonly<{
     canGoBack?: () => boolean;
     goBack?: () => void;
@@ -66,7 +64,8 @@ function hasPriorModalStackRoute(navigation: ModalRouteNavigation): boolean {
 
 // Module-scope so the memo hands the navigator the same object on every render.
 const NEW_SESSION_TRANSPARENT_CONTENT_STYLE = { backgroundColor: 'transparent' } as const;
-const sessionRouteScreenOptions = ({ route }: { route: RouteProp<ParamListBase, string> }) => (
+type SessionRouteScreenOptions = Extract<NonNullable<React.ComponentProps<typeof Stack.Screen>['options']>, (...args: never[]) => unknown>;
+const sessionRouteScreenOptions: SessionRouteScreenOptions = ({ route }) => (
     buildSessionRouteScreenOptions({ childRouteName: getFocusedRouteNameFromRoute(route) })
 );
 
@@ -235,7 +234,7 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
         // Desktop workflow pages own Back when their column is collapsed.
         // Publishing the native control there creates a second trailing Back.
         ...(appShellPresent ? {} : {
-        headerLeft: ({ tintColor }: { tintColor?: string }) => (
+        headerLeft: ({ tintColor }: Parameters<NonNullable<StackScreenOptions['headerLeft']>>[0]) => (
             <DefaultBackButton
                 testID="workflow-back"
                 tintColor={tintColor}

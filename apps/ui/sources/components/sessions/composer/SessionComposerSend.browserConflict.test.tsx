@@ -34,7 +34,7 @@ vi.mock('react-native-safe-area-context', () => ({
     initialWindowMetrics: { frame: { x: 0, y: 0, width: 0, height: 0 }, insets: { top: 0, bottom: 0, left: 0, right: 0 } },
     useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
-vi.mock('@react-navigation/native', () => ({ ...createReactNavigationNativeMock(), useFocusEffect: () => {}, useIsFocused: () => true }));
+vi.mock('expo-router/build/react-navigation/native/index', () => ({ ...createReactNavigationNativeMock(), useFocusEffect: () => {}, useIsFocused: () => true }));
 // The native input and unrelated transcript are presentation boundaries. The mounted
 // Session controller, draft repository, admission coordinator and submit owners are real.
 vi.mock('@/components/sessions/transcript/AgentContentView', () => ({

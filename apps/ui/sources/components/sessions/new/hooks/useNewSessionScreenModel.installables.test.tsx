@@ -399,7 +399,7 @@ vi.mock('@expo/vector-icons', () => ({
     Ionicons: 'Ionicons',
 }));
 
-vi.mock('@react-navigation/native', () => ({
+vi.mock('expo-router/build/react-navigation/native/index', () => ({
     useIsFocused: () => true,
     useFocusEffect: (_fn: any) => {},
 }));

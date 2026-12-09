@@ -508,7 +508,7 @@ export const RelayAccessControlSection = React.memo(function RelayAccessControlS
                     <View
                         testID="settings.server.relayAccess.busyOverlay"
                         style={[
-                            StyleSheet.absoluteFillObject,
+                            StyleSheet.absoluteFill,
                             {
                                 position: 'absolute',
                                 alignItems: 'center',
@@ -524,14 +524,14 @@ export const RelayAccessControlSection = React.memo(function RelayAccessControlS
                                 if (BlurView) {
                                     return <BlurView testID="settings.server.relayAccess.busyOverlay.frosted"
                                         intensity={12} tint="default" pointerEvents="none"
-                                        style={StyleSheet.absoluteFillObject} />;
+                                        style={StyleSheet.absoluteFill} />;
                                 }
                                 return (
                                     <View
                                         testID="settings.server.relayAccess.busyOverlay.fallback"
                                         pointerEvents="none"
                                         style={[
-                                            StyleSheet.absoluteFillObject,
+                                            StyleSheet.absoluteFill,
                                             createBackdropNativeStyle({ backgroundColor: overlayScrimColor }),
                                         ]}
                                     />
@@ -542,7 +542,7 @@ export const RelayAccessControlSection = React.memo(function RelayAccessControlS
                                 testID="settings.server.relayAccess.busyOverlay.frosted"
                                 pointerEvents="none"
                                 style={[
-                                    StyleSheet.absoluteFillObject,
+                                    StyleSheet.absoluteFill,
                                     (createBackdropWebStyle({ backgroundColor: overlayScrimColor, blurPx: 2 }) as unknown as Record<string, unknown>),
                                 ]}
                             />

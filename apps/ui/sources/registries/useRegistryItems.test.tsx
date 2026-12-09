@@ -20,7 +20,7 @@ installPromptRegistriesCommonModuleMocks({ storage: original => original(), reac
     (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
         spies: { confirm: vi.fn(async () => confirmation.accepted) },
     }).module });
-vi.mock('@react-navigation/native', async () =>
+vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 vi.mock('@/components/ui/popover', async importOriginal =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));

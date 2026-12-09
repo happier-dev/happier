@@ -46,7 +46,7 @@ vi.mock('react-native-unistyles', async () => {
                 ? (styles as (t: Theme) => unknown)(themeHolder.current)
                 : styles),
             configure: () => {},
-            absoluteFillObject: {},
+            absoluteFill: {},
         },
         useUnistyles: () => ({ theme: themeHolder.current, rt: { colorScheme: 'light' } }),
         UnistylesRuntime: {

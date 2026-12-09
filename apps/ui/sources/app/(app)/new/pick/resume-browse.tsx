@@ -1,7 +1,7 @@
 import { useLastUsedBackendSelection } from '@/hooks/session/useLastUsedBackendSelection';
 import React from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation } from 'expo-router/build/react-navigation/native/index';
 import { View } from 'react-native';
 
 import { isBundledAgentId, type AgentId } from '@/agents/catalog/catalog';

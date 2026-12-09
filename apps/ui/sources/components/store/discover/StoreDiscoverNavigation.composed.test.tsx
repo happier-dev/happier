@@ -98,7 +98,7 @@ installPromptRegistriesCommonModuleMocks({
     return mock.module;
   },
 });
-vi.mock('@react-navigation/native', async () =>
+vi.mock('expo-router/build/react-navigation/native/index', async () =>
   (
     await import('@/dev/testkit/mocks/reactNavigation')
   ).createReactNavigationNativeMock(),
@@ -119,7 +119,7 @@ const { createPlainPromptLibraryCatalogHomeFixture } =
 const { waitForHomeGovernance } =
   await import('@/dev/testkit/harness/homeGovernanceHarness');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
-const { NavigationContext } = await import('@react-navigation/native');
+const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
 const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 const { StoreScreen } = await import('../StoreScreen');
 const { StoreListingRoute, useStoreListingSelection } = await import('../StoreListing');

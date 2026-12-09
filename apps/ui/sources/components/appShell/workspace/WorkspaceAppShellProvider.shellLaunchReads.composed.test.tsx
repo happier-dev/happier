@@ -27,7 +27,7 @@ vi.mock('expo-router', async () => ({
     useSegments: () => ['(app)', ...route.pathname.split('/').filter(Boolean)],
     useLocalSearchParams: () => ({}),
 }));
-vi.mock('@react-navigation/native', async () =>
+vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({
     splitStreamingRevealTextParts: () => { throw new Error('Markdown is outside the shell launch'); },

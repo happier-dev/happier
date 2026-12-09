@@ -51,7 +51,7 @@ vi.mock('react-native', async () =>
     }));
 vi.mock('expo-router', async () =>
     (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/session/ordinary-open' }).module);
-vi.mock('@react-navigation/native', async () =>
+vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock({ renderInitialNavigatorScreen: true }));
 vi.mock('react-native-safe-area-context', async () => ({
     ...await (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock(),

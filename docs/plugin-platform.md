@@ -4149,7 +4149,10 @@ with the [generated Protocol specifiers](../packages/protocol/src/plugins/ui/hos
 The app's [same-realm module map](../apps/ui/sources/components/plugins/reactNative/hostModules.ts)
 provides those entries, including the Protocol root, portable public SDK entry
 points, framework and Plugin UI modules, and Zod. SDK namespaces resolve on
-demand through Metro's browser and native source conditions. An artifact shares
+demand through Metro's browser and native source conditions. The OpenAI realtime
+artifact loads the host's `expo/fetch` module for native SDP signaling. Its web
+path uses browser fetch without loading Expo fetch. Both paths pass the signal
+through response consumption and reject redirects. An artifact shares
 host schema identities through the public SDK domain facades. The executable
 compiler bundles unlisted dependencies. Hosted-web artifacts have their own
 browser build and dependency graph.
@@ -15806,10 +15809,7 @@ Agentic API-key mode uses the vendor's regional key login in the same private
 acquisition home. Both verify native auth status and import the opaque
 `.coderabbit/auth.json` file into existing connected-account custody.
 The existing purpose materializer and SDK native-home descriptor deliver that
-file into the selected review home. **Import CodeRabbit login** uses the shared
-Machine-selected native-import Action. CodeRabbit checks a private copy of the
-Machine's existing login file with `auth status --agent` before staging it through
-the same connected-account custody path. The native adapter consumes the admitted
+file into the selected review home. The native adapter consumes the admitted
 launch environment; it does not select credentials or retry with Machine auth.
 The vendor accepts the Agentic API key in login process arguments. Same-host
 processes may observe the key while that login runs. Happier captures native

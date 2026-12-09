@@ -133,7 +133,7 @@ export const StyleSheet = Object.assign(
     { create: (styles: any) => styles, flatten: flattenStyle, hairlineWidth: 1 } as const,
 );
 // Many components spread this object into style definitions.
-(StyleSheet as any).absoluteFillObject = {};
+(StyleSheet as any).absoluteFill = {};
 export const NativeModules = {} as const;
 export const TurboModuleRegistry = {
     get: (_name: string) => ({}),

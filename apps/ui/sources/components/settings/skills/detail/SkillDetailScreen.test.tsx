@@ -27,7 +27,7 @@ const modalSpies = vi.hoisted(() => ({
 const skillEditorBoundary = vi.hoisted(() => ({ flush: vi.fn(async () => undefined) }));
 const navigation = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn() }));
 const removal = vi.hoisted(() => ({ enabled: false, callback: null as null | ((event: { data: { action: unknown } }) => void) }));
-vi.mock('@react-navigation/native', async () =>
+vi.mock('expo-router/build/react-navigation/native/index', async () =>
   (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock({
     usePreventRemove: (enabled, callback) => { removal.enabled = enabled; removal.callback = callback; },
   }));

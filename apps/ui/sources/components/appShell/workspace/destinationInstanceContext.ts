@@ -1,9 +1,9 @@
 import * as React from 'react';
 import * as ExpoRouter from 'expo-router';
 import type { useRouter } from 'expo-router';
-import { NavigationContext } from '@react-navigation/native';
+import { NavigationContext } from 'expo-router/build/react-navigation/native/index';
 import { useOptionalScreenFocusSignal, useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
-import type { NativeStackNavigationOptions } from '@react-navigation/native-stack';
+import type { NativeStackNavigationOptions } from 'expo-router/build/react-navigation/native-stack/index';
 import { shallow } from 'zustand/shallow';
 
 import type { DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';

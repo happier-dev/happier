@@ -39,8 +39,12 @@ import {
 
 
 
-vi.mock('react-native-gesture-handler', () => ({
-    Swipeable: (props: any) => React.createElement('Swipeable', props),
+vi.mock('react-native-worklets', () => ({
+    scheduleOnRN: (callback: (...args: unknown[]) => void, ...args: unknown[]) => callback(...args),
+}));
+
+vi.mock('react-native-gesture-handler/ReanimatedSwipeable', () => ({
+    default: (props: any) => React.createElement('Swipeable', props),
 }));
 
 

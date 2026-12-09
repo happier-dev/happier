@@ -285,11 +285,9 @@ async function* readFileChunks(file: ExpoFsFile): AsyncGenerator<Uint8Array, voi
   const handle = file.open();
   try {
     for (;;) {
-      const chunk = handle.readBytes(1024 * 1024);
+      const chunk = await handle.readBytes(1024 * 1024);
       if (chunk.byteLength === 0) return;
       yield chunk;
-      // Native reads are synchronous: give cancellation and rendering a task between chunks.
-      await new Promise((resolve) => setTimeout(resolve, 0));
     }
   } finally {
     handle.close();
@@ -444,7 +442,7 @@ export function createExpoModelPackInstallerHost(opts: {
       const promotionStartedAtMs = Date.now();
       const promotionToken = randomUUID();
 
-      const writeIntent = () => freshIntentFile().write(JSON.stringify({
+      const writeIntent = () => freshIntentFile().writeSync(JSON.stringify({
         schemaVersion: 1,
         packId,
         phase: promotionPhase,
@@ -480,7 +478,7 @@ export function createExpoModelPackInstallerHost(opts: {
         } catch {
           // ignore; write creates/replaces on supported Expo hosts
         }
-        resumePlanFile.write(JSON.stringify({ schemaVersion: 1, key: plan.key, filePaths: plan.filePaths }));
+        resumePlanFile.writeSync(JSON.stringify({ schemaVersion: 1, key: plan.key, filePaths: plan.filePaths }));
       } catch (error) {
         releaseStagingLease();
         throw error;
@@ -528,7 +526,7 @@ export function createExpoModelPackInstallerHost(opts: {
               // ignore
             }
           }
-          file.write(chunk, { append: true });
+          file.writeSync(chunk, { append: true });
         },
         writeManifest: async (manifest) => {
           const meta = getMetaFile(fs, freshScratchDir());
@@ -537,7 +535,7 @@ export function createExpoModelPackInstallerHost(opts: {
           } catch {
             // ignore
           }
-          meta.write(JSON.stringify({ manifest }));
+          meta.writeSync(JSON.stringify({ manifest }));
         },
         promote: async (declaredPriorInstall) => {
           const liveDir = getPackRootDir(fs, packId);

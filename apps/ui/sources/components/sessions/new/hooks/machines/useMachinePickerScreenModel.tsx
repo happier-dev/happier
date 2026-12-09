@@ -1,6 +1,6 @@
 import { useMachineFavorites } from '@/sync/store/settingsWriters';
 import * as React from 'react';
-import { useIsFocused } from '@react-navigation/native';
+import { useIsFocused } from 'expo-router/build/react-navigation/native/index';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { useMachinePickerRouteOptions } from '@/components/sessions/new/navigation/machinePickerRouteOptions';

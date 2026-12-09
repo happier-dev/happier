@@ -489,7 +489,7 @@ describe('SessionCockpitTabNavigator keyboard behavior', () => {
 
     it('paints its scenes with the app navigation theme instead of the nested container default', async () => {
         const { SessionCockpitTabNavigator } = await import('./SessionCockpitTabNavigator');
-        const { DarkTheme, ThemeProvider } = await import('@react-navigation/native');
+        const { DarkTheme, ThemeProvider } = await import('expo-router/build/react-navigation/native/index');
 
         await renderScreen(
             <ThemeProvider value={DarkTheme}>

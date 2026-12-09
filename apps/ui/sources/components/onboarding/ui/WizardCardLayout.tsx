@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Platform, ScrollView, View, useWindowDimensions, type StyleProp, type ViewStyle } from 'react-native';
-import { useIsFocused } from '@react-navigation/native';
+import { useIsFocused } from 'expo-router/build/react-navigation/native/index';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { layout } from '@/components/ui/layout/layout';
@@ -58,7 +58,7 @@ const stylesheet = StyleSheet.create((theme, _runtime) => ({
         alignSelf: 'stretch',
     },
     scrim: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         position: 'absolute',
         backgroundColor: theme.colors.overlay.scrimWizard,
     },

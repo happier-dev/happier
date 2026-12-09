@@ -44,8 +44,8 @@ vi.mock('expo-router', async () => {
     return createExpoRouterMock().module;
 });
 // The mounted editor is focused; navigation delivery is a platform boundary.
-vi.mock('@react-navigation/native', async () => ({
-    ...await vi.importActual<Record<string, unknown>>('@react-navigation/native'),
+vi.mock('expo-router/build/react-navigation/native/index', async () => ({
+    ...await vi.importActual<Record<string, unknown>>('expo-router/build/react-navigation/native/index'),
     useIsFocused: () => true,
 }));
 vi.mock('react-native', async () => {

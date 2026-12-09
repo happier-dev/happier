@@ -56,13 +56,18 @@ const VectorPicture = React.memo(function VectorPicture(props: Readonly<{
 const CropCover = React.memo(function CropCover(props: Readonly<{ crop: ImageRectV1; source: ImageAnnotationSource; color: string }>) {
   const { crop, source, color } = props;
   const picture = React.useMemo(() => createPicture(canvas => {
-    const outside = Skia.Path.MakeFromSVGString(cropOverlayPaths(crop, source, 0).scrim);
-    if (!outside) return;
-    outside.setFillType(1);
-    outside.setIsVolatile(false);
+    const rawOutside = Skia.Path.MakeFromSVGString(cropOverlayPaths(crop, source, 0).scrim);
+    if (!rawOutside) return;
+    const outsideBuilder = Skia.PathBuilder.MakeFromPath(rawOutside);
+    outsideBuilder.setFillType(1);
+    outsideBuilder.setIsVolatile(false);
+    const outside = outsideBuilder.detach();
+    outsideBuilder.dispose();
+    rawOutside.dispose?.();
     const paint = Skia.Paint();
     paint.setColor(Skia.Color(color));
     canvas.drawPath(outside, paint);
+    outside.dispose?.();
   }, source), [color, crop, source]);
   return <Picture picture={picture} />;
 });

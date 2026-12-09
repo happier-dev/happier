@@ -233,7 +233,7 @@ function StateScene(props: Readonly<{ kind: 'perm' | 'reopen' | 'fail' | 'allowe
     return (
         <Desk>
             <View style={[styles.statePaper, { left: 470, top: 230, width: CAPTURE_STATE_WINDOW_WIDTH, borderRadius: theme.borderRadius.xxl }]}>
-                <GlassSurface surfaceGroup="content" finishRole={null} style={StyleSheet.absoluteFillObject} children={null} />
+                <GlassSurface surfaceGroup="content" finishRole={null} style={StyleSheet.absoluteFill} children={null} />
                 <CaptureWindowStates state={state} onClose={() => {}} />
             </View>
         </Desk>
@@ -385,7 +385,7 @@ const styles = StyleSheet.create((theme) => ({
         overflow: 'hidden',
     },
     fill: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         width: '100%',
         height: '100%',
     },

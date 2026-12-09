@@ -105,7 +105,7 @@ const RING_OUTSET = 3;
 
 const styles = StyleSheet.create({
   layer: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     zIndex: 3,
   },
   cursor: {
@@ -132,7 +132,7 @@ const styles = StyleSheet.create({
     borderWidth: 2,
   },
   ringCasing: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     margin: -3,
     borderRadius: 12,
     borderWidth: 1,

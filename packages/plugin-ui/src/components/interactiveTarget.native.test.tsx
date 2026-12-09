@@ -25,7 +25,7 @@ vi.mock('react-native', () => ({
   // The public barrel also loads the shared cursor's native stylesheet.
   StyleSheet: {
     hairlineWidth: 1,
-    absoluteFillObject: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 },
+    absoluteFill: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 },
     create: <T extends Record<string, unknown>>(styles: T) => styles,
     flatten: flattenStyle,
   },

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createNavigationPropMock } from '@/dev/testkit/mocks/reactNavigation';
 import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
-import { NavigationContext } from '@react-navigation/native';
+import { NavigationContext } from 'expo-router/build/react-navigation/native/index';
 
 const boundary = vi.hoisted(() => ({
     params: {} as Record<string, string>,

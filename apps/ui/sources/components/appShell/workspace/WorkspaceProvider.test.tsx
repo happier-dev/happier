@@ -1,8 +1,14 @@
 /** @vitest-environment jsdom */
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { BaseNavigationContainer, createNavigatorFactory, StackRouter, useNavigationBuilder } from '@react-navigation/core';
+import { createNavigatorFactory, StackRouter, useNavigationBuilder } from 'expo-router/build/react-navigation/core/index';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { ExpoRoot } from 'expo-router/build/ExpoRoot';
+import { getMockContext } from 'expo-router/build/testing-library/mock-config';
+import { withLayoutContext } from 'expo-router/build/layouts/withLayoutContext';
+import { router as installedRouter } from 'expo-router/build/imperative-api';
+import { useRootNavigationState } from 'expo-router/build/hooks/useRootNavigationState';
+import { useNavigationContainerRef } from 'expo-router/build/hooks/useNavigationContainerRef';
 import { createSessionFixture, invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createDesktopHostInternals } from '@/dev/testkit/harness/desktopHttpHost';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -136,9 +142,10 @@ vi.mock('expo-router', async () => {
         return presentation && presentation !== 'card' ? React.createElement('RouteModalShell', { presentation }, scene) : scene;
     }, { Screen: module.Stack.Screen }) };
 });
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
-    return createReactNavigationNativeMock();
+    const native = await vi.importActual<typeof import('expo-router/build/react-navigation/native/index')>('expo-router/build/react-navigation/native/index');
+    return { ...native, ...createReactNavigationNativeMock() };
 });
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
@@ -256,7 +263,7 @@ function ColdAccountNavigator(props: Readonly<{ children: React.ReactNode }>) {
     const { state, descriptors, NavigationContent } = useNavigationBuilder(StackRouter, props);
     return <NavigationContent>{descriptors[state.routes[state.index].key].render()}</NavigationContent>;
 }
-const ColdAccountStack = createNavigatorFactory(ColdAccountNavigator)();
+const ColdAccountStack = withLayoutContext(createNavigatorFactory(ColdAccountNavigator)().Navigator);
 
 /** Real event dispatch beneath the external browser URL/history fixtures. */
 function installBrowserBoundary(input: Record<string, unknown> & { history: object }) {
@@ -812,16 +819,17 @@ describe('consumed workspace navigation owner', () => {
             reloadConnectedAccountProjection: () => {}, pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION,
         };
         const SettingsBody = () => React.createElement('OfflineConnectionRecovery');
-        function Home(props: Readonly<{ navigation: { navigate(name: string): void } }>) {
-            return React.createElement('OfflineHomeNavigator', { recover: () => props.navigation.navigate('settings/server') });
+        function Home() {
+            return React.createElement('OfflineHomeNavigator', { recover: () => installedRouter.push('/settings/server') });
         }
         function Settings() { return <WorkspaceRouteEntry Body={SettingsBody} />; }
+        const context = getMockContext({
+            _layout: () => <WorkspaceAppShellProvider><WorkspaceRecordProbe /><ColdAccountStack /></WorkspaceAppShellProvider>,
+            index: Home,
+            'settings/server': Settings,
+        });
         const render = () => <AppShellPluginUiProjectionValueProvider value={value}>
-            <BaseNavigationContainer><WorkspaceAppShellProvider>
-                <WorkspaceRecordProbe />
-                <ColdAccountStack.Navigator><ColdAccountStack.Screen name="index" component={Home} />
-                    <ColdAccountStack.Screen name="settings/server" component={Settings} /></ColdAccountStack.Navigator>
-            </WorkspaceAppShellProvider></BaseNavigationContainer>
+            <ExpoRoot context={context} location={new URL('https://happier.test/')} />
         </AppShellPluginUiProjectionValueProvider>;
         const screen = await renderScreen(render());
         try {
@@ -850,15 +858,16 @@ describe('consumed workspace navigation owner', () => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
         function Overview() { return React.createElement('JoinSettingsOverview'); }
         function AddHome() { return React.createElement('JoinAddHomeForm'); }
-        function Mirror() { return <ColdAccountStack.Navigator>
-            <ColdAccountStack.Screen name="index" component={Overview} />
-            <ColdAccountStack.Screen name="add" component={AddHome} />
-        </ColdAccountStack.Navigator>; }
+        function Mirror() { return <ColdAccountStack />; }
         function Settings() { return <WorkspaceRouteEntry Body={Overview} mirror={<Mirror />} />; }
+        const context = getMockContext({
+            _layout: () => <ColdAccountStack />,
+            'settings/server/_layout': Settings,
+            'settings/server/index': Overview,
+            'settings/server/add': AddHome,
+        });
         const render = () => <WorkspaceProvider enabled catalog={catalog}>
-            <BaseNavigationContainer initialState={{ routes: [{ name: 'settings', state: { routes: [{ name: 'add' }] } }] }}>
-                <ColdAccountStack.Navigator><ColdAccountStack.Screen name="settings" component={Settings} /></ColdAccountStack.Navigator>
-            </BaseNavigationContainer>
+            <ExpoRoot context={context} location={new URL('https://happier.test/settings/server/add')} />
         </WorkspaceProvider>;
         const screen = await renderScreen(render());
         try {
@@ -886,11 +895,23 @@ describe('consumed workspace navigation owner', () => {
         function Home() { return React.createElement('ColdAccountHome'); }
         function Doc() { return React.createElement('ColdAccountDoc'); }
         function App() {
-            return <WorkspaceAppShellProvider><ColdAccountStack.Navigator>
-                <ColdAccountStack.Screen name="index" component={Home} />
-                <ColdAccountStack.Screen name="artifacts/[id]" component={Doc} />
-            </ColdAccountStack.Navigator></WorkspaceAppShellProvider>;
+            return <WorkspaceAppShellProvider><ColdAccountStack /></WorkspaceAppShellProvider>;
         }
+        function ObserveColdRoute() {
+            const state = useRootNavigationState();
+            const navigation = useNavigationContainerRef();
+            React.useEffect(() => {
+                const leaf = navigation.getCurrentRoute();
+                if (leaf) routes.push(leaf.name);
+            }, [navigation, state]);
+            return <ColdAccountStack />;
+        }
+        const context = getMockContext({
+            _layout: ObserveColdRoute,
+            '(app)/_layout': App,
+            '(app)/index': Home,
+            '(app)/artifacts/[id]': Doc,
+        });
         const value = {
             interactionEnabled: false, pluginBrowserProjection: null, phase: 'current' as const,
             machineId: null, serverId: 'home-a', platform: 'web' as const,
@@ -899,14 +920,7 @@ describe('consumed workspace navigation owner', () => {
         };
         const render = (accountLifetime: ReturnType<typeof captureActiveServerAccountScopeLifetime>, ready = true) => (
             <AppShellPluginUiProjectionValueProvider declarationReady={ready} value={{ ...value, accountLifetime }}>
-                <BaseNavigationContainer initialState={{ routes: [{ name: 'app', state: { routes: [{ name: 'artifacts/[id]', params: { id: 'cold-doc' } }] } }] }}
-                    onStateChange={state => {
-                        const app = state?.routes[state.index];
-                        const leaf = app?.state?.routes[app.state.index ?? 0];
-                        if (leaf) routes.push(leaf.name);
-                    }}>
-                    <ColdAccountStack.Navigator><ColdAccountStack.Screen name="app" component={App} /></ColdAccountStack.Navigator>
-                </BaseNavigationContainer>
+                <ExpoRoot context={context} location={new URL('https://happier.test/artifacts/cold-doc')} />
             </AppShellPluginUiProjectionValueProvider>
         );
         const screen = await renderScreen(render(null));

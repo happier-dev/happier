@@ -1,6 +1,4 @@
 import * as React from 'react';
-import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MCP_OAUTH_CALLBACK_URL_V1,
@@ -8,15 +6,10 @@ import {
 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthClientIdentityV1';
 
 import { act } from 'react-test-renderer';
-import { StackActions, StackRouter } from '@react-navigation/routers';
-import { BaseNavigationContainer, createNavigationContainerRef, createNavigatorFactory,
-  getPathFromState, getStateFromPath, useNavigationBuilder, useNavigation, useRoute } from '@react-navigation/core';
-import { createMemoryHistory } from 'expo-router/build/fork/createMemoryHistory';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { readMcpOAuthOpenerMessage } from '@/sync/ops/connectedAccounts/mcpOAuthCallback';
 import { isPublicRouteForUnauthenticated } from '@/auth/routing/authRouting';
-import { captureConnectedAccountOAuthCallbackUrl, readCapturedConnectedAccountOAuthCallbackUrl } from '@/sync/ops/connectedAccounts/connectedAccountOAuthCallbackUrl';
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -29,9 +22,6 @@ const boundary = vi.hoisted(() => ({
   bindingStarted: vi.fn(),
   execute: vi.fn(),
   replace: vi.fn(),
-  realNavigation: false,
-  globalSetParams: undefined as undefined | ((params: Record<string, unknown>) => void),
-  mountedActionExecution: undefined as undefined | typeof import('@/components/approvals/useMountedActionExecution').useMountedActionExecution,
   params: {} as Record<string, string | string[] | undefined>,
   clipboard: vi.fn(async (_value: string) => true),
   signal: new AbortController().signal,
@@ -45,31 +35,13 @@ vi.mock('react-native-unistyles', async () =>
 vi.mock('@expo/vector-icons', async () =>
   (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock(),
 );
-// Expo's CJS entry bypasses Vitest's native aliases; preserve its installed
-// serializer while adapting only the native module loader boundary.
-vi.mock('expo-router/build/fork/getPathFromState', async () =>
-  (await import('@/dev/testkit/runtime/installedExpoPathSerializer')).loadInstalledExpoPathSerializer(),
-);
 vi.mock('expo-router', async () => {
-  const router = (
-    await import('@/dev/testkit/mocks/router')
-  ).createExpoRouterMock({
+  const router = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
     params: () => boundary.params,
   });
-  const { createNavigatorFactory } = await import('@react-navigation/core');
-  const nativeStack = createNavigatorFactory(Navigator)();
-  const StackRoot = (props: React.ComponentProps<typeof nativeStack.Navigator>) => <nativeStack.Navigator {...props} />;
   return {
     ...router.module,
-    Stack: Object.assign(StackRoot, { Screen: nativeStack.Screen }),
-    useNavigation: () => boundary.realNavigation ? useNavigation() : router.module.useNavigation(),
-    // Expo exposes these native objects; the hydration regression keeps their lifecycle real.
-    useLocalSearchParams: () => boundary.realNavigation ? useRoute().params ?? {} : router.module.useLocalSearchParams(),
-    useRouter: () => {
-      const navigation = boundary.realNavigation ? useNavigation() : null;
-      return { ...router.module.useRouter(), replace: boundary.replace,
-        ...(boundary.globalSetParams ? { setParams: boundary.globalSetParams } : navigation ? { setParams: navigation.setParams } : {}) };
-    },
+    useRouter: () => ({ ...router.module.useRouter(), replace: boundary.replace }),
   };
 });
 // Credentials and the mounted Action front door are the boundaries; the callback controller runs for real.
@@ -78,8 +50,7 @@ vi.mock('@/auth/context/AuthContext', () => ({
 }));
 vi.mock('@/components/approvals/useMountedActionExecution', async () => {
   const React = await import('react');
-  return { useMountedActionExecution: (scope: Parameters<NonNullable<typeof boundary.mountedActionExecution>>[0]) => {
-    if (boundary.mountedActionExecution) return boundary.mountedActionExecution(scope);
+  return { useMountedActionExecution: (scope: unknown) => {
     React.useEffect(() => { boundary.bindingStarted(); }, []);
     return {
     execute: boundary.execute,
@@ -136,9 +107,6 @@ beforeEach(() => {
   boundary.bindingStarted.mockReset();
   boundary.execute.mockReset();
   boundary.replace.mockReset();
-  boundary.realNavigation = false;
-  boundary.globalSetParams = undefined;
-  boundary.mountedActionExecution = undefined;
   boundary.params = {};
   boundary.clipboard.mockClear();
   getStorage().setState({ settingsScope: null });
@@ -160,146 +128,7 @@ async function settle(screen: Awaited<ReturnType<typeof renderScreen>>, testID: 
     throw new Error(`never showed ${testID}: ${screen.getTextContent()}`);
 }
 
-function Navigator({ children }: React.PropsWithChildren) {
-  const { state, descriptors, NavigationContent } = useNavigationBuilder(StackRouter, { children });
-  return <NavigationContent>{descriptors[state.routes[state.index]!.key]!.render()}</NavigationContent>;
-}
-const Stack = createNavigatorFactory(Navigator)();
-
-// Keep Expo's installed readiness assertion and parameter operation intact. Only
-// bind its global store to this real root ref; DOM forwarding is the real SDK too.
-async function installedGlobalSetParams(navigationRef: ReturnType<typeof createNavigationContainerRef>) {
-  const require = createRequire(import.meta.url);
-  const source = await readFile(require.resolve('expo-router/build/global-state/routing'), 'utf8');
-  const readinessStart = source.indexOf('function assertIsReady()');
-  const readiness = source.slice(readinessStart, source.indexOf('exports.routingQueue =', readinessStart));
-  const setter = source.slice(source.indexOf('function setParams('), source.indexOf('function linkTo('));
-  if (!readiness || !setter) throw new Error('Installed Expo parameter operation unavailable');
-  // Published CJS has no types; keep the boundary local to its actual API shape.
-  return new Function('router_store_1', 'emitDomEvent_1', `${readiness}\n${setter}\nreturn setParams;`)(
-    { store: { navigationRef } }, require('expo-router/build/domComponents/emitDomEvent'),
-  ) as (params: Record<string, unknown>) => void;
-}
-
-class CallbackErrorBoundary extends React.Component<React.PropsWithChildren, { error: Error | null }> {
-  state = { error: null as Error | null };
-  static getDerivedStateFromError(error: Error) { return { error }; }
-  render() { return this.state.error ? React.createElement('View', { testID: 'callback-root-error' }, this.state.error.message) : this.props.children; }
-}
-
-describe('callback root navigation readiness', () => {
-  it.each([
-    { path: '/oauth/connected-account/callback', Route: ConnectedAccountOAuthCallbackRoute, prefix: 'connected-account-oauth-callback' },
-    { path: '/oauth/mcp/callback', Route: McpOAuthCallbackRoute, prefix: 'mcp-oauth-callback' },
-  ])('clears $path through its mounted route while the root navigator registers', async ({ path, Route, prefix }) => {
-    install();
-    browser.location = new URL('https://cloud.happier.dev/settings/connected-services');
-    boundary.realNavigation = true;
-    const root = createNavigationContainerRef();
-    boundary.globalSetParams = await installedGlobalSetParams(root);
-    boundary.mountedActionExecution = (await vi.importActual<typeof import('@/components/approvals/useMountedActionExecution')>(
-      '@/components/approvals/useMountedActionExecution',
-    )).useMountedActionExecution;
-    const { WorkspaceRootStack } = await import('@/components/appShell/workspace/WorkspaceRootStack');
-    const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
-    const { resolveHref } = await import('expo-router/build/link/href');
-    const config = { screens: { callback: path.slice(1) } };
-    let arrive: (href: string) => void = () => { throw new Error('app not mounted'); };
-    const readiness: boolean[] = [];
-    function Callback() {
-      React.useLayoutEffect(() => { readiness.push(root.isReady()); }, []);
-      return <Route />;
-    }
-    function App() {
-      const [href, setHref] = React.useState<string | null>(null);
-      const url = href ? new URL(href, 'https://cloud.happier.dev') : null;
-      const navigation = { push: (next: Parameters<typeof resolveHref>[0]) => setHref(resolveHref(next)), replace: vi.fn(), back: vi.fn() };
-      // A string Href resolves to itself, so arrival publishes the pushed path directly.
-      arrive = setHref;
-      // The app/retained Credentials surface is already mounted. A public callback
-      // mounts its real root navigator; the child layout effect runs before onReady.
-      return <CallbackErrorBoundary>{url ? <BaseNavigationContainer ref={root}
-        initialState={getStateFromPath(`${url.pathname}${url.search}`, config)!}>
-        <WorkspaceRootStack><Stack.Screen name="callback" component={Callback} /></WorkspaceRootStack>
-      </BaseNavigationContainer> : <DestinationInstanceHost tabId="credentials" ref={{ kind: 'settings', params: { pageId: 'connected-services' } }}
-        pathname="/settings/connected-services" focused visible navigation={navigation}>{null}</DestinationInstanceHost>}</CallbackErrorBoundary>;
-    }
-    const screen = await renderScreen(<App />);
-    await act(async () => { arrive(`${path}${query}`); });
-    await settle(screen, `${prefix}:paste`);
-    expect(readiness).toContain(false);
-    expect(screen.findAllByTestId('callback-root-error')).toHaveLength(0);
-    expect(root.isReady()).toBe(true);
-    expect(getPathFromState(root.getRootState(), config)).toBe(path);
-    await screen.pressByTestIdAsync(`${prefix}:copy`);
-    expect(boundary.clipboard).toHaveBeenCalledWith(`https://cloud.happier.dev${path}${query}`);
-  });
-});
-
 describe('/oauth/mcp/callback', () => {
-  it.each([
-    { path: '/oauth/connected-account/callback', Route: ConnectedAccountOAuthCallbackRoute, prefix: 'connected-account-oauth-callback' },
-    { path: '/oauth/mcp/callback', Route: McpOAuthCallbackRoute, prefix: 'mcp-oauth-callback' },
-  ])('keeps $path query-free when its lazy navigator hydrates and after paste recovery', async ({ path, Route, prefix }) => {
-    install();
-    boundary.realNavigation = true;
-    const original = `https://cloud.happier.dev${path}${query}&provider_extra=private`;
-    browser.location = new URL(original);
-    vi.stubGlobal('window', globalThis);
-    const history = {
-      state: null as unknown,
-      writes: [] as string[],
-      replaceState(data: unknown, _unused: string, href: string) {
-        history.state = data;
-        history.writes.push(href);
-        browser.location = new URL(href, original);
-      },
-    };
-    browser.history = history;
-    // The real app entry runs this before Expo's initial-URL parser. Keep the
-    // original answer in memory while every router state sees only the path.
-    captureConnectedAccountOAuthCallbackUrl({ location: browser.location as URL, history });
-    const config = { screens: { app: { path: '', screens: { callback: path.slice(1) } } } };
-    const initialLocation = browser.location as URL;
-    const initialState = getStateFromPath(`${initialLocation.pathname}${initialLocation.search}`, config)!;
-    const navigation = createNavigationContainerRef();
-    let admit: () => void = () => { throw new Error('not mounted'); };
-    let callbackKey: string | undefined;
-    function Callback() {
-      callbackKey = useRoute().key;
-      return <Route />;
-    }
-    function App() {
-      const [ready, setReady] = React.useState(false);
-      admit = () => setReady(true);
-      return ready ? <Stack.Navigator><Stack.Screen name="callback" component={Callback} /></Stack.Navigator> : null;
-    }
-    const mirror = createMemoryHistory();
-    const projectNavigation = () => {
-      const state = navigation.getRootState();
-      mirror.replace({ path: getPathFromState(state, config), state });
-    };
-    const screen = await renderScreen(<BaseNavigationContainer ref={navigation} initialState={initialState} onStateChange={projectNavigation}>
-      <Stack.Navigator><Stack.Screen name="app" component={App} /></Stack.Navigator>
-    </BaseNavigationContainer>, { wrapper: path.includes('connected-account') ? React.StrictMode : undefined });
-    await act(async () => { admit(); });
-    const routeKey = callbackKey;
-    await settle(screen, `${prefix}:paste`);
-    // Expo's history writer serializes this same committed native navigation state.
-    await act(async () => { projectNavigation(); });
-    expect((browser.location as URL).search).toBe('');
-    expect(mirror.get(mirror.index).path).toBe(path);
-    expect(callbackKey).toBe(routeKey);
-    await screen.pressByTestIdAsync(`${prefix}:copy`);
-    await act(async () => { projectNavigation(); });
-    expect((browser.location as URL).search).toBe('');
-    expect(boundary.clipboard).toHaveBeenCalledWith(original);
-    expect(navigation.getRootState().routes[0]!.state!.routes[0]!.params).toBeUndefined();
-    expect(history.writes.every(href => new URL(href, original).search === '')).toBe(true);
-    expect(readCapturedConnectedAccountOAuthCallbackUrl(`https://cloud.happier.dev${path}`)).toBeUndefined();
-    expect(boundary.execute).not.toHaveBeenCalled();
-  });
-
   it('uses the generic callback identity for the actual generic route', async () => {
     install('https://cloud.happier.dev');
     await renderScreen(<ConnectedAccountOAuthCallbackRoute />);

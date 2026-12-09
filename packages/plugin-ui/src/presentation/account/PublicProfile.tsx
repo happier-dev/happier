@@ -834,7 +834,7 @@ const styles = StyleSheet.create({
   identityStacked: { flexDirection: 'column', alignItems: 'flex-start' },
   identityBesideBandEdge: { alignItems: 'flex-start' },
   supporter: { flexDirection: 'row', flexWrap: 'wrap', columnGap: HAPPIER_SPACE_STEPS.s8 },
-  supporterRing: { ...StyleSheet.absoluteFillObject, borderWidth: 2 },
+  supporterRing: { ...StyleSheet.absoluteFill, borderWidth: 2 },
   planetAvatar: { overflow: 'hidden' },
   identityText: {
     flexShrink: 1,

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import * as ReactNavigation from '@react-navigation/native';
+import * as ReactNavigation from 'expo-router/build/react-navigation/native/index';
 
 const navigationModule = ReactNavigation as Partial<Readonly<{
     NavigationContext: React.Context<unknown>;

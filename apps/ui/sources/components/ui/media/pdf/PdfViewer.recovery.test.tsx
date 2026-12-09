@@ -56,7 +56,7 @@ vi.mock('expo-file-system', () => ({
         open() {
             const file = files.get(this.uri)!;
             return { offset: 0, writeBytes: (bytes: Uint8Array) => file.bytes.push(...bytes),
-                readBytes(length: number) { const value = new Uint8Array(file.bytes.slice(this.offset, this.offset + length)); this.offset += value.length; return value; },
+                async readBytes(length: number) { const value = new Uint8Array(file.bytes.slice(this.offset, this.offset + length)); this.offset += value.length; return value; },
                 close() {} };
         }
     },

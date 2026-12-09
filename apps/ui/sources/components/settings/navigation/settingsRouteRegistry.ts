@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { ownChromeHeaderLeft } from '@/components/navigation/ownChromeHeaderItems';
-import type { NativeStackNavigationOptions } from '@react-navigation/native-stack';
+import type { NativeStackNavigationOptions } from 'expo-router/build/react-navigation/native-stack/index';
 import { useLocalSearchParams, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { t, type TranslationKeyNoParams } from '@/text';

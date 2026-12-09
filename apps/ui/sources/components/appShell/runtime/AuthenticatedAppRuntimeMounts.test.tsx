@@ -48,7 +48,7 @@ vi.mock('expo-router', async () =>
         segments: () => host.routeSessionId ? ['session', '[id]'] : [],
         params: () => host.routeSessionId ? { id: host.routeSessionId } : {},
     }).module);
-vi.mock('@react-navigation/native', async () =>
+vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 vi.mock('expo-file-system', async () =>
     (await import('@/dev/testkit/mocks/expoFileSystem')).createExpoFileSystemFileMock().module);

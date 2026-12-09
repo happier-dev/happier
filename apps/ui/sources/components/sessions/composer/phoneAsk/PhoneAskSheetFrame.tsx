@@ -14,7 +14,7 @@ import Animated, {
   type SharedValue,
 } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { useTheme } from '@react-navigation/native';
+import { useTheme } from 'expo-router/build/react-navigation/native/index';
 
 import { reanimatedMotionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
 import { resolveThemeSurfaceBorderStyle } from '@/components/ui/surfaces/resolveThemeHairlineBorderStyle';

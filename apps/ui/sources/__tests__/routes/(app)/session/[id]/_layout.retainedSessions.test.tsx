@@ -1,7 +1,12 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { BaseNavigationContainer, CommonActions, createNavigationContainerRef, createNavigatorFactory, NavigationIndependentTree, StackActions, StackRouter, TabRouter, useIsFocused, useNavigationBuilder, useRoute } from '@react-navigation/core';
+import { BaseNavigationContainer, CommonActions, createNavigatorFactory, NavigationIndependentTree, StackRouter, TabRouter, useNavigationBuilder, useRoute } from 'expo-router/build/react-navigation/core/index';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
+import { ExpoRoot } from 'expo-router/build/ExpoRoot';
+import { getMockContext } from 'expo-router/build/testing-library/mock-config';
+import { withLayoutContext } from 'expo-router/build/layouts/withLayoutContext';
+import { router as installedRouter } from 'expo-router/build/imperative-api';
+import { useNavigationContainerRef } from 'expo-router/build/hooks/useNavigationContainerRef';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -20,9 +25,11 @@ installSessionRouteCommonModuleMocks({
     modal: async () => vi.importActual('@/modal'),
     nativeNavigation: async () => {
         const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
-        const core = await vi.importActual<typeof import('@react-navigation/core')>('@react-navigation/core');
-        return { ...createReactNavigationNativeMock(), NavigationContext: core.NavigationContext, useIsFocused: core.useIsFocused,
-            useNavigation: core.useNavigation, useRoute: core.useRoute, useNavigationState: core.useNavigationState };
+        const core = await vi.importActual<typeof import('expo-router/build/react-navigation/core/index')>('expo-router/build/react-navigation/core/index');
+        const native = await vi.importActual<typeof import('expo-router/build/react-navigation/native/index')>('expo-router/build/react-navigation/native/index');
+        return { ...native, ...createReactNavigationNativeMock(), NavigationContext: core.NavigationContext, useIsFocused: core.useIsFocused,
+            useNavigation: core.useNavigation, useRoute: core.useRoute, useNavigationState: core.useNavigationState,
+            useNavigationBuilder: core.useNavigationBuilder, StackRouter: core.StackRouter };
     },
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -40,10 +47,7 @@ installSessionRouteCommonModuleMocks({
             useRouter: () => expoRouter,
             Slot: () => {
                 const nested = React.useContext(SessionSlotNavigationContext);
-                return nested ? <Root.Navigator>
-                    <Root.Screen name="files">{() => React.createElement('LegacySessionFiles')}</Root.Screen>
-                    <Root.Screen name="index" component={SessionIndex} />
-                </Root.Navigator> : <SessionIndex />;
+                return nested ? <Root /> : <SessionIndex />;
             },
         };
     },
@@ -121,11 +125,12 @@ afterEach(() => {
 });
 
 function Navigator(props: Readonly<{ children: React.ReactNode }>) {
+    currentStack = useNavigationContainerRef();
     const { state, descriptors, NavigationContent } = useNavigationBuilder(StackRouter, { children: props.children });
     return <NavigationContent>{state.routes.map(route =>
         <React.Fragment key={route.key}>{descriptors[route.key].render()}</React.Fragment>)}</NavigationContent>;
 }
-const Root = createNavigatorFactory(Navigator)();
+const Root = withLayoutContext(createNavigatorFactory(Navigator)().Navigator);
 function CockpitNavigator(props: Readonly<{ children: React.ReactNode }>) {
     const { state, descriptors, NavigationContent } = useNavigationBuilder(TabRouter, { children: props.children });
     return <NavigationContent>{descriptors[state.routes[state.index].key].render()}</NavigationContent>;
@@ -139,11 +144,11 @@ function HomeBody() {
 }
 function Home() { return <WorkspaceRouteEntry Body={HomeBody} />; }
 
-let currentStack: ReturnType<typeof createNavigationContainerRef>;
+let currentStack: ReturnType<typeof useNavigationContainerRef>;
 const expoRouter = {
     canGoBack: () => currentStack.canGoBack(),
-    back: () => currentStack.dispatch(CommonActions.goBack()),
-    replace: () => currentStack.dispatch(StackActions.replace('Home')),
+    back: () => installedRouter.back(),
+    replace: installedRouter.replace,
 };
 
 const tab = (id: string, sessionId: string) => ({ id, target: { kind: 'session', params: { id: sessionId, serverId: 'home-b' } }, pinned: false, preview: false });
@@ -166,28 +171,40 @@ const phoneWorkspace = {
 
 async function renderPhoneSessionScreen(options: Readonly<{ fromHome?: boolean; sessionSlotHistory?: boolean }> = {}) {
     homesFixture.seed(['home-b']);
-    const navigation = createNavigationContainerRef();
-    currentStack = navigation;
-    const params = { id: options.sessionSlotHistory ? CHAT_ONLY_SESSION : 'session-1', serverId: 'home-b' };
-    const session = { name: 'Session', params, ...(options.sessionSlotHistory ? {
-        state: { routes: [{ name: 'files', params }, { name: 'index', params }] },
-    } : {}) };
+    const sessionId = options.sessionSlotHistory ? CHAT_ONLY_SESSION : 'session-1';
+    const context = getMockContext({
+        _layout: { default: () => <Root />, unstable_settings: options.fromHome ? { initialRouteName: 'index' } : {} },
+        index: Home,
+        'session/[id]/_layout': Layout,
+        'session/[id]/index': SessionIndex,
+        'session/[id]/files': () => React.createElement('LegacySessionFiles'),
+        'session/[id]/terminal': () => React.createElement('LegacySessionTerminal'),
+    });
     const screen = await renderScreen(<InjectedAuthProvider credentials={null}><WorkspaceNavigationProvider value={phoneWorkspace}>
         <SessionSlotNavigationContext.Provider value={options.sessionSlotHistory === true}>
-            <BaseNavigationContainer ref={navigation} initialState={{ routes: options.fromHome ? [{ name: 'Home' }, session] : [session] }}>
-                <Root.Navigator><Root.Screen name="Session" component={Layout} /><Root.Screen name="Home" component={Home} /></Root.Navigator>
-            </BaseNavigationContainer>
+            <ExpoRoot context={context} location={new URL(`https://happier.test/session/${sessionId}?serverId=home-b`)} />
         </SessionSlotNavigationContext.Provider>
     </WorkspaceNavigationProvider></InjectedAuthProvider>);
+    if (options.sessionSlotHistory) {
+        await act(async () => { installedRouter.push(`/session/${sessionId}/files?serverId=home-b`); });
+        await act(async () => { installedRouter.push(`/session/${sessionId}?serverId=home-b`); });
+    }
+    const navigation = {
+        getRootState: () => currentStack.getRootState()?.routes[0]?.state,
+        getCurrentRoute: () => currentStack.getCurrentRoute(),
+        dispatch: (action: Parameters<typeof currentStack.dispatch>[0]) => currentStack.dispatch(action),
+    };
     const open = async (sessionId: string, options?: Readonly<{ leafFirst?: boolean }>) => {
         const params = { id: sessionId, serverId: 'home-b' };
         if (options?.leafFirst) await act(async () => { leafRoute.set(params); });
-        const route = navigation.getCurrentRoute()!;
+        const state = navigation.getRootState()!;
+        const route = state.routes[state.index ?? 0];
         await act(async () => { navigation.dispatch({ ...CommonActions.setParams(params), source: route.key }); });
     };
     /** Moves the one Session screen to another leaf of the route (what Expo's `screen` param names before its Slot). */
     const showLeaf = async (screen: string) => {
-        const route = navigation.getCurrentRoute()!;
+        const state = navigation.getRootState()!;
+        const route = state.routes[state.index ?? 0];
         await act(async () => { navigation.dispatch({ ...CommonActions.setParams({ screen }), source: route.key }); });
     };
     return Object.assign(open, { showLeaf, screen, navigation });
@@ -199,13 +216,13 @@ it.each([true, false])('the Back button in a retained Session’s Chat presents 
     const open = await renderPhoneSessionScreen({ fromHome, sessionSlotHistory: true });
     expect(open.screen.findHostByTestId(`session-view-retained-surface:${CHAT_ONLY_SESSION}`)).not.toBeNull();
     expect(open.screen.findHostByTestId('session-cockpit-scene:chat')).not.toBeNull();
-    expect(open.navigation.getRootState()?.routes.map(route => route.name)).toEqual(fromHome ? ['Home', 'Session'] : ['Session']);
+    expect(open.navigation.getRootState()?.routes.map(route => route.name)).toEqual(fromHome ? ['index', 'session/[id]'] : ['session/[id]']);
     expect(open.navigation.getCurrentRoute()?.name).toBe('index');
     if (fromHome) expect(open.screen.findByType('HomeList').props).toMatchObject({ pathname: '/', presented: false });
 
     await open.screen.pressByTestIdAsync('session-header-back');
 
-    expect(open.navigation.getRootState()?.routes.map(route => route.name)).toEqual(['Home']);
+    expect(open.navigation.getRootState()?.routes.map(route => route.name)).toEqual(['index']);
     expect(open.screen.findByType('HomeList').props).toMatchObject({ pathname: '/', presented: true });
     expect(open.screen.findHostByTestId('session-cockpit-swipe-content')).toBeNull();
 });

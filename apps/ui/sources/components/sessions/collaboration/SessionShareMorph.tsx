@@ -151,7 +151,7 @@ export function SessionShareMorphFrame(props: Readonly<{
             accessibilityElementsHidden={isWeb ? undefined : hidden}
             importantForAccessibility={isWeb ? undefined : hidden ? 'no-hide-descendants' : 'auto'}
             accessibilityViewIsModal={props.open}
-            style={[StyleSheet.absoluteFillObject, props.morph.drawn || props.open ? null : styles.gone]}
+            style={[StyleSheet.absoluteFill, props.morph.drawn || props.open ? null : styles.gone]}
         >
             <Animated.View style={[styles.frame, target ? null : styles.frameFill, frameStyle]}>
                 <Animated.View

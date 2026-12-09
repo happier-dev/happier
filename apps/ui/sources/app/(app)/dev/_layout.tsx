@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Stack, useSegments } from 'expo-router';
-import type { ExtendedStackNavigationOptions } from 'expo-router/build/layouts/StackClient';
+import type { StackScreenOptions } from '@/components/navigation/root/rootStackRouteOptions';
 
 import { isDevRouteEnabled } from '@/auth/routing/devRoutePolicy';
 import { t } from '@/text';
@@ -20,7 +20,7 @@ export default function DevRouteLayout(): React.ReactElement | null {
     const screenOptions = React.useMemo(() => createAppStackScreenOptions({ theme, shouldUseCustomHeader, headerBackTitle: t('common.back') }),
         [rootOptions, shouldUseCustomHeader, theme]);
     // The declarations and PageHeader visibility consume the same policy.
-    const routeOptions = React.useMemo<Readonly<Record<string, ExtendedStackNavigationOptions>>>(() => ({
+    const routeOptions = React.useMemo<Readonly<Record<string, StackScreenOptions>>>(() => ({
         changes: { headerShown: false },
         'first-open': { headerShown: false },
         track: { headerShown: false },

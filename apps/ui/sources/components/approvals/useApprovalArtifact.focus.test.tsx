@@ -8,8 +8,8 @@ import { useApprovalArtifact } from './useApprovalArtifact';
 
 // The shared setup replaces React Navigation with a static port; focus events are this test's subject,
 // so the real library (its NavigationContext and useIsFocused) is the boundary here.
-vi.unmock('@react-navigation/native');
-const { NavigationContext } = await import('@react-navigation/native');
+vi.unmock('expo-router/build/react-navigation/native/index');
+const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
 
 /**
  * Every mounted Action writer (a row's clipboard or reminder action, a settings writer) holds an approval

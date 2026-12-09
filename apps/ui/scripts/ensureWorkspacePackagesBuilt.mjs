@@ -199,7 +199,7 @@ export function watchUiSourcePluginInventory({ metroServer, metroConfig, uiPacka
     const paths = new Set([...pluginPaths, ...sourceInputs, ...sourceInputs.map(path => dirname(path))].map(path => resolve(repoRoot, path)));
     return { paths, pluginPaths };
   })().catch(error => { inputsPromise = null; throw error; });
-  const onChange = ({ eventsQueue }) => {
+  const onChange = ({ eventsQueue = [] } = {}) => {
     // Publication changes and removal/repair of admitted files invalidate at
     // the existing watcher boundary, before asynchronous compiler discovery.
     if (eventsQueue.some(({ filePath, type }) => {

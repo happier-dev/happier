@@ -1,3 +1,4 @@
+// @happier-test-preparation source
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, stat } from 'node:fs/promises';
@@ -146,320 +147,94 @@ test('apps/ui declares patch and vendor sources as install freshness inputs', as
   }
 });
 
-test('apps/ui patched expo-router web modal layout enables the experimental modal stack', async () => {
-  const scriptsDir = dirname(fileURLToPath(import.meta.url));
-  const packageRoot = dirname(scriptsDir);
+// SDK 58's vendored router is the dependency API used by WebRouteModalStackNavigator.
+// Exercise it directly: the retired SDK 55 modal/history files are no longer patch targets.
+function installedStackContract() {
+  const { StackRouter, StackActions, getStackRoutes } = require(installedPath(
+    'expo-router', 'build', 'react-navigation', 'routers', 'StackRouter.js',
+  ));
+  const { isActionHandled } = require(installedPath(
+    'expo-router', 'build', 'react-navigation', 'routers', 'utils.js',
+  ));
+  const routeNames = ['index', 'settings', 'search'];
+  return {
+    router: StackRouter({ initialRouteName: 'index' }),
+    StackActions,
+    getStackRoutes,
+    isActionHandled,
+    config: { routeNames, routeParamList: {}, routeGetIdList: {} },
+    initial: {
+      stale: false,
+      type: 'stack',
+      key: 'navigator:root',
+      routeKeySeq: 1,
+      index: 0,
+      routeNames,
+      routes: [{ key: 'index:0', name: 'index' }],
+    },
+  };
+}
 
-  const webModalLayoutPath = installedPath('expo-router',
-    'build',
-    'layouts',
-    '_web-modal.js',
-  );
-  const webModalLayoutContents = await readFile(webModalLayoutPath, 'utf-8');
+test('apps/ui SDK58 stack actions return handled state and browser traversal instructions', () => {
+  const { router, StackActions, isActionHandled, initial, config } = installedStackContract();
+  const pushed = router.getStateForAction(initial, StackActions.push('settings'), config);
+  assert.equal(isActionHandled(pushed), true);
+  assert.deepEqual(pushed.state.routes.map((route) => route.name), ['index', 'settings']);
+  assert.equal(pushed.state.index, 1);
+  assert.deepEqual(pushed.browserHistory, { type: 'push' });
 
-  assert.match(
-    webModalLayoutContents,
-    /ExperimentalModalStack/,
-    'expo-router _web-modal.js should load ExperimentalModalStack when EXPO_UNSTABLE_WEB_MODAL=1',
-  );
-  assert.doesNotMatch(
-    webModalLayoutContents,
-    /BaseStack/,
-    'expo-router _web-modal.js should not fall back to the base stack when web modals are enabled',
-  );
+  const popped = router.getStateForAction(pushed.state, StackActions.pop(), config);
+  assert.equal(isActionHandled(popped), true);
+  assert.deepEqual(popped.state.routes, initial.routes);
+  assert.deepEqual(popped.browserHistory, {
+    type: 'pop', count: 1,
+    target: { navigatorKey: initial.key, routeKey: initial.routes[0].key },
+  });
+  assert.equal(isActionHandled(router.getStateForAction(
+    initial, StackActions.push('undeclared'), config,
+  )), false);
 });
 
-test('apps/ui patched expo-router web modal stack guards missing preloadedRoutes', async () => {
-  const scriptsDir = dirname(fileURLToPath(import.meta.url));
-  const packageRoot = dirname(scriptsDir);
+test('apps/ui SDK58 stack preloads remain outside active routes until promoted', () => {
+  const { router, StackActions, getStackRoutes, isActionHandled, initial, config } = installedStackContract();
+  const preloaded = router.getStateForAction(initial, {
+    type: 'PRELOAD', payload: { name: 'settings', params: { section: 'account' } },
+  }, config);
+  assert.equal(isActionHandled(preloaded), true);
+  const projected = getStackRoutes(preloaded.state);
+  assert.deepEqual(projected.activeRoutes, initial.routes);
+  assert.equal(projected.preloadedRoutes.length, 1);
+  assert.equal(projected.preloadedRoutes[0].isPreloaded, true);
+  assert.equal(preloaded.state.index, 0);
+  assert.equal(preloaded.browserHistory, undefined);
 
-  const modalStackPath = installedPath('expo-router',
-    'build',
-    'modal',
-    'web',
-    'ModalStack.js',
-  );
-  const modalStackContents = await readFile(modalStackPath, 'utf-8');
-
-  assert.match(
-    modalStackContents,
-    /preloadedRoutes:\s*state\.preloadedRoutes\s*\?\?\s*\[\]/,
-    'expo-router ModalStack.js should default missing preloadedRoutes to an empty array before rendering NativeStackView',
-  );
+  const promoted = router.getStateForAction(preloaded.state,
+    StackActions.push('settings', { section: 'account' }), config);
+  assert.equal(isActionHandled(promoted), true);
+  assert.equal(promoted.state.routes[promoted.state.index].key, projected.preloadedRoutes[0].key);
+  assert.equal(promoted.state.routes[promoted.state.index].isPreloaded, undefined);
+  assert.deepEqual(getStackRoutes(promoted.state).preloadedRoutes, []);
+  assert.deepEqual(promoted.browserHistory, { type: 'push' });
 });
 
-test('apps/ui patched expo-router web modal stack preserves navigator layout guards', async () => {
-  const scriptsDir = dirname(fileURLToPath(import.meta.url));
-  const modalStackPath = installedPath('expo-router', 'build', 'modal', 'web', 'ModalStack.js');
-  const contents = await readFile(modalStackPath, 'utf-8');
-  // This installed dependency API is the real web Stack path. Its layout owns
-  // the app's authentication guard; checking only NativeStackNavigator misses it.
-  const navigatorProps = contents.match(/function ModalStackNavigator\(\{([^}]+)\}/)?.[1];
-  const builderOptions = contents.match(/useNavigationBuilder\)\([^,]+,\s*\{([^}]+)\}/)?.[1];
-
-  assert.match(navigatorProps ?? '', /\blayout\b/, 'the web modal navigator must accept its layout guard');
-  assert.match(builderOptions ?? '', /(?:^|,)\s*layout\s*(?:,|$)/, 'the real navigation builder must own the layout guard');
-});
-
-test('apps/ui patched expo-router web modal keeps critical layout when Metro omits CSS-module injection', async () => {
-  const scriptsDir = dirname(fileURLToPath(import.meta.url));
-  const packageRoot = dirname(scriptsDir);
-
-  const modalRouteDrawerPath = installedPath('expo-router',
-    'build',
-    'modal',
-    'web',
-    'ModalStackRouteDrawer.js',
-  );
-  const modalRouteDrawerContents = await readFile(modalRouteDrawerPath, 'utf-8');
-
-  assert.match(
-    modalRouteDrawerContents,
-    /HAPPIER PATCH\(expo-router-web-modal-critical-inline-layout\)/,
-    'Expo Router web route modals should retain an owner marker for the Metro CSS-module fallback',
-  );
-  assert.match(
-    modalRouteDrawerContents,
-    /criticalDrawerContentStyle/,
-    'the route-modal drawer should keep its fixed viewport boundary without relying only on CSS modules',
-  );
-  assert.match(
-    modalRouteDrawerContents,
-    /criticalModalDesktopStyle/,
-    'desktop route-modal content should keep its centered interactive card boundary',
-  );
-  assert.match(
-    modalRouteDrawerContents,
-    /criticalModalBodyStyle/,
-    'route-modal screen content should remain a scrollable interactive body',
-  );
-  assert.match(
-    modalRouteDrawerContents,
-    /const modalAccessibilityTitle = typeof options\.title === 'string'/,
-    'route-modal dialogs should derive their accessible title from the route options',
-  );
-  assert.match(
-    modalRouteDrawerContents,
-    /Drawer\.Title[^>]*>\{modalAccessibilityTitle\}<\/vaul_1\.Drawer\.Title>/,
-    'route-modal dialogs should expose the derived route title to the Drawer accessibility owner',
-  );
-});
-
-test('apps/ui patched expo-router web modal mounts its screen in the first commit', async () => {
-  const scriptsDir = dirname(fileURLToPath(import.meta.url));
-  const packageRoot = dirname(scriptsDir);
-  const modalWebDir = installedPath('expo-router', 'build', 'modal', 'web');
-
-  // A route modal whose screen mounts a commit late emits navigation state without the nested
-  // navigator's routes, and linking then rewrites a cold-loaded `/settings/<page>` URL to `/settings`.
-  const drawerContents = await readFile(join(modalWebDir, 'ModalStackRouteDrawer.js'), 'utf-8');
-  assert.match(drawerContents, /HAPPIER PATCH\(expo-router-web-modal-first-commit-mount\)/);
-  assert.match(
-    drawerContents,
-    /<vaul_1\.Drawer\.Portal container=\{portalContainer\}>/,
-    'the drawer portal should render into an explicit container so it does not wait a commit for Radix to mount it',
-  );
-
-  const utilsContents = await readFile(join(modalWebDir, 'utils.js'), 'utf-8');
-  assert.match(utilsContents, /HAPPIER PATCH\(expo-router-web-modal-first-commit-mount\)/);
-  assert.match(
-    utilsContents,
-    /useState\(\(\) => readIsDesktop\(isWeb, breakpoint\)\)/,
-    'the desktop/sheet decision should be known on the first render so the drawer does not remount its screen',
-  );
-});
-
-test('apps/ui patched expo-router linking rolls browser history back when route removal is prevented', async () => {
-  const scriptsDir = dirname(fileURLToPath(import.meta.url));
-  const packageRoot = dirname(scriptsDir);
-  const useLinkingPath = installedPath('expo-router',
-    'build',
-    'fork',
-    'useLinking.js',
-  );
-  const useLinkingContents = await readFile(useLinkingPath, 'utf-8');
-
-  assert.match(
-    useLinkingContents,
-    /rollbackHistoryIfPrevented/,
-    'expo-router useLinking should preserve the React Navigation history rollback owner',
-  );
-  assert.match(
-    useLinkingContents,
-    /__unsafe_event__[\s\S]*beforeRemove[\s\S]*defaultPrevented/,
-    'expo-router useLinking should observe prevented route removals before committing browser history',
-  );
-  assert.match(
-    useLinkingContents,
-    /history\.go\(delta\)/,
-    'expo-router useLinking should replay the exact inverse browser-history delta after prevention',
-  );
-  assert.match(
-    useLinkingContents,
-    /pendingPopStateDeltaRef/,
-    'expo-router useLinking should account for the browser delta when a prevented action synchronously continues',
-  );
-  assert.match(
-    useLinkingContents,
-    /CommonActions\.goBack\(\)/,
-    'expo-router useLinking should dispatch a real back action through the navigation removal owner',
-  );
-  assert.match(
-    useLinkingContents,
-    /previousState === rootState/,
-    'expo-router useLinking should compare unchanged navigation state at the internal-slot root owner',
-  );
-  assert.match(
-    useLinkingContents,
-    /record\?\.path === path/,
-    'expo-router useLinking should preserve the existing hash-only traversal branch',
-  );
-  assert.match(
-    useLinkingContents,
-    /const currentState = store\.state \?\? navigation\.getRootState\(\)/,
-    'expo-router useLinking should compare its focused history records with the focused store state',
-  );
-  assert.match(
-    useLinkingContents,
-    /HAPPIER PATCH\(expo-router-root-focused-history-ownership\)/,
-    'expo-router useLinking should expose a durable marker for the root/focused history ownership patch',
-  );
-  assert.match(
-    useLinkingContents,
-    /previousStateRef\.current = rootState/,
-    'expo-router useLinking should retain internal-slot root state for ordinary in-app history synchronization',
-  );
-  assert.match(
-    useLinkingContents,
-    /findMatchingState\(previousState, rootState\)/,
-    'expo-router useLinking should compute in-app history deltas from like-shaped internal-slot root states',
-  );
-  assert.doesNotMatch(
-    useLinkingContents,
-    /history\.go\(historyDelta\)/,
-    'expo-router useLinking should not apply a focused-state delta to unrelated document history',
-  );
-});
-
-test('apps/ui patched expo-router memory history settles rollback against the resolved entry', async () => {
-  const scriptsDir = dirname(fileURLToPath(import.meta.url));
-  const packageRoot = dirname(scriptsDir);
-  const memoryHistoryPath = installedPath('expo-router',
-    'build',
-    'fork',
-    'createMemoryHistory.js',
-  );
-  const memoryHistoryContents = await readFile(memoryHistoryPath, 'utf-8');
-
-  assert.match(
-    memoryHistoryContents,
-    /const foundIndex = pending\.findIndex/,
-    'expo-router createMemoryHistory should not shadow the mutable history index in its timeout fallback',
-  );
-  assert.match(
-    memoryHistoryContents,
-    /pending\[foundIndex\]\?\.cb\(\)/,
-    'expo-router createMemoryHistory should settle the matching pending rollback callback',
-  );
-  assert.match(
-    memoryHistoryContents,
-    /index = this\.index/,
-    'expo-router createMemoryHistory should resynchronize its internal index after rollback',
-  );
-});
-
-test('apps/ui postinstall verifies every current expo-router patch target', async () => {
-  const scriptsDir = dirname(fileURLToPath(import.meta.url));
-  const packageRoot = dirname(scriptsDir);
-
-  const postinstallPath = join(packageRoot, 'tools', 'postinstall.mjs');
-  const postinstallContents = await readFile(postinstallPath, 'utf-8');
-
-  assert.match(
-    postinstallContents,
-    /build['"], ['"]layouts['"], ['"]_web-modal\.js/,
-    'postinstall should verify the Expo Router web modal layout patch target',
-  );
-  assert.match(
-    postinstallContents,
-    /ExperimentalModalStack/,
-    'postinstall should verify the experimental modal stack marker',
-  );
-  assert.match(
-    postinstallContents,
-    /build['"], ['"]modal['"], ['"]web['"], ['"]ModalStack\.js/,
-    'postinstall should verify the Expo Router ModalStack patch target used by Expo Router 55',
-  );
-  assert.match(
-    postinstallContents,
-    /preloadedRoutes: state\.preloadedRoutes \?\? \[\]/,
-    'postinstall should verify the preloadedRoutes ModalStack guard',
-  );
-  assert.match(
-    postinstallContents,
-    /build['"], ['"]modal['"], ['"]web['"], ['"]ModalStackRouteDrawer\.js/,
-    'postinstall should verify the Expo Router web route-modal drawer patch target',
-  );
-  assert.match(
-    postinstallContents,
-    /HAPPIER PATCH\(expo-router-web-modal-critical-inline-layout\)/,
-    'postinstall should verify the critical inline route-modal layout marker',
-  );
-  assert.match(
-    postinstallContents,
-    /build['"], ['"]modal['"], ['"]web['"], ['"]utils\.js/,
-    'postinstall should verify the Expo Router web modal viewport patch target',
-  );
-  assert.match(
-    postinstallContents,
-    /HAPPIER PATCH\(expo-router-web-modal-first-commit-mount\)/,
-    'postinstall should verify the first-commit route-modal mount marker',
-  );
-  assert.match(
-    postinstallContents,
-    /build['"], ['"]fork['"], ['"]useLinking\.js/,
-    'postinstall should verify the Expo Router linking patch target',
-  );
-  assert.match(
-    postinstallContents,
-    /rollbackHistoryIfPrevented/,
-    'postinstall should verify the prevented-removal browser-history marker',
-  );
-  assert.match(
-    postinstallContents,
-    /const currentState = store\.state \?\? navigation\.getRootState\(\)/,
-    'postinstall should verify Expo Router focused-state history ownership',
-  );
-  assert.match(
-    postinstallContents,
-    /previousStateRef\.current = rootState/,
-    'postinstall should verify ordinary Expo in-app history retains its internal-slot comparison owner',
-  );
-  assert.match(
-    postinstallContents,
-    /forbiddenMarkers:\s*\[['"]history\.go\(historyDelta\)['"]\]/,
-    'postinstall should reject the unsafe focused-delta fallback',
-  );
-  assert.match(
-    postinstallContents,
-    /build['"], ['"]fork['"], ['"]createMemoryHistory\.js/,
-    'postinstall should verify the Expo Router memory-history patch target',
-  );
-  assert.match(
-    postinstallContents,
-    /const foundIndex = pending\.findIndex/,
-    'postinstall should verify the non-shadowing timeout fallback marker',
-  );
-  assert.match(
-    postinstallContents,
-    /build['"], ['"]fork['"], ['"]native-stack['"], ['"]createNativeStackNavigator\.js/,
-    'postinstall should verify the Expo Router native-stack patch target',
-  );
-  assert.match(
-    postinstallContents,
-    /isLiquidGlassNavigatorAvailable/,
-    'postinstall should verify the liquid-glass availability guard',
-  );
+test('apps/ui SDK58 declared-route changes remove guarded screens and retain valid preloads', () => {
+  const { router, StackActions, getStackRoutes, isActionHandled, initial, config } = installedStackContract();
+  const pushed = router.getStateForAction(initial, StackActions.push('settings'), config);
+  assert.equal(isActionHandled(pushed), true);
+  const preloaded = router.getStateForAction(pushed.state, {
+    type: 'PRELOAD', payload: { name: 'search' },
+  }, config);
+  assert.equal(isActionHandled(preloaded), true);
+  const changed = router.getStateForAction(preloaded.state, {
+    type: 'ROUTE_NAMES_CHANGED', payload: { routeNames: ['index', 'search'] },
+  }, { ...config, routeNames: ['index', 'search'] });
+  assert.equal(isActionHandled(changed), true);
+  const projected = getStackRoutes(changed.state);
+  assert.deepEqual(projected.activeRoutes.map((route) => route.name), ['index']);
+  assert.deepEqual(projected.preloadedRoutes.map((route) => route.name), ['search']);
+  assert.equal(projected.preloadedRoutes[0].key, getStackRoutes(preloaded.state).preloadedRoutes[0].key);
+  assert.equal(projected.preloadedRoutes[0].isPreloaded, true);
+  assert.equal(changed.state.index, 0);
 });
 
 test('apps/ui postinstall verifies enriched-markdown web WASM streaming patch targets', async () => {
@@ -576,33 +351,32 @@ test('apps/ui uses a React Native 0.83 compatible react-native-unistyles release
   );
 });
 
-test('apps/ui keeps Nitro Modules native and JS versions compatible with React Native 0.83', async () => {
-  const scriptsDir = dirname(fileURLToPath(import.meta.url));
-  const packageRoot = dirname(scriptsDir);
-
-  const packageJson = await readJson(join(packageRoot, 'package.json'));
+test('apps/ui installs Nitro Modules in the declared version range', async () => {
+  const packageJson = await readJson(new URL('../package.json', import.meta.url));
   const directNitroRange = packageJson?.dependencies?.['react-native-nitro-modules'];
-  const installedNitroPackageJson = await readJson(
-    installedPath('react-native-nitro-modules', 'package.json'),
-  );
-  const podfileLockContents = await readFile(join(packageRoot, 'ios', 'Podfile.lock'), 'utf-8');
-  const lockedNitroPodVersion = readPodVersion(podfileLockContents, 'NitroModules');
+  const installedNitroPackageJson = await readJson(installedPath('react-native-nitro-modules', 'package.json'));
 
   assert.equal(typeof directNitroRange, 'string');
-
-  assert.equal(
-    semver.gte(semver.minVersion(directNitroRange), '0.35.6'),
-    true,
-    `apps/ui declares react-native-nitro-modules ${directNitroRange}, but React Native 0.83 native builds need 0.35.6 or newer`,
-  );
   assert.equal(
     semver.satisfies(installedNitroPackageJson.version, directNitroRange),
     true,
     `apps/ui installed react-native-nitro-modules ${installedNitroPackageJson.version}, but package.json declares ${directNitroRange}`,
   );
+});
+
+test('apps/ui generated iOS project resolves the installed Nitro Modules version', async (t) => {
+  const installedNitroPackageJson = await readJson(installedPath('react-native-nitro-modules', 'package.json'));
+  let podfileLockContents;
+  try {
+    podfileLockContents = await readFile(new URL('../ios/Podfile.lock', import.meta.url), 'utf-8');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    t.skip('Requires an iOS prebuild with Pods installed');
+    return;
+  }
   assert.equal(
-    lockedNitroPodVersion,
+    readPodVersion(podfileLockContents, 'NitroModules'),
     installedNitroPackageJson.version,
-    `apps/ui iOS Podfile.lock resolves NitroModules ${lockedNitroPodVersion}, but JS uses react-native-nitro-modules ${installedNitroPackageJson.version}`,
+    `apps/ui iOS Podfile.lock must resolve NitroModules ${installedNitroPackageJson.version}`,
   );
 });

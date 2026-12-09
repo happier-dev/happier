@@ -290,7 +290,7 @@ export function TickRibbon(props: TickRibbonProps) {
 const styles = StyleSheet.create({
   plot: { height: PLOT_HEIGHT },
   empty: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     alignItems: 'center',
     justifyContent: 'center',
   },

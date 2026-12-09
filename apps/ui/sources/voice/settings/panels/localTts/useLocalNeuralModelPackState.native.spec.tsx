@@ -243,12 +243,12 @@ describe('useLocalNeuralModelPackState (native)', () => {
     } });
     const BaseFile = filesystem.fs.File;
     class StorageFailureFile extends BaseFile {
-      write(content: string | Uint8Array, options?: { append?: boolean }) {
+      writeSync(content: string | Uint8Array, options?: { append?: boolean }) {
         if (this.uri.endsWith('/.resume-plan.json')) {
           hook.getCurrent().cancelPrepare();
           throw new Error('storage_write_failed');
         }
-        super.write(content, options);
+        super.writeSync(content, options);
       }
     }
     filesystem.fs.File = StorageFailureFile;

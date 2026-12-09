@@ -49,7 +49,7 @@ vi.mock('@legendapp/list/react-native', async () => {
   return createLegendListModuleMock({ renderItemLimit: 8 });
 });
 
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
   const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
   return createReactNavigationNativeMock();
 });
@@ -139,7 +139,7 @@ describe('Team overview: Shared with this Team', () => {
     const serverId = await addHome([{ kind: 'machines', status: 'available', count: 2 }]);
     const { TeamMembersScreen } = await import('./members/TeamMembersScreen');
     const { TeamGroupsScreen } = await import('./groups/TeamGroupsScreen');
-    const { NavigationContext, useNavigation } = await import('@react-navigation/native');
+    const { NavigationContext, useNavigation } = await import('expo-router/build/react-navigation/native/index');
     function NativeRoute({ children }: React.PropsWithChildren) {
       return <NavigationContext.Provider value={useNavigation()}>{children}</NavigationContext.Provider>;
     }

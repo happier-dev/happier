@@ -1,5 +1,5 @@
 import * as React from 'react';
-import * as ReactNavigationNative from '@react-navigation/native';
+import * as ReactNavigationNative from 'expo-router/build/react-navigation/native/index';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/destinationInstanceContext';
 import type { IconName } from '@/components/ui/icons/Icon';
 

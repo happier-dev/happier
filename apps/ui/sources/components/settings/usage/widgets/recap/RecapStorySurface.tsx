@@ -69,7 +69,7 @@ const styles = StyleSheet.create((theme) => ({
         flex: 1,
         overflow: 'hidden',
     },
-    // Explicit literals, NOT `StyleSheet.absoluteFillObject`: the unistyles
+    // Explicit literals, NOT `StyleSheet.absoluteFill`: the unistyles
     // spread silently resolves to nothing at web runtime (verified live —
     // gradients rendered position:relative/height:0), which is why the
     // original backdrop never showed. Mirrors the kit's InstrumentCard

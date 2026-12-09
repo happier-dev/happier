@@ -504,7 +504,7 @@ export function BaseModal({
                         // The one popover/sheet scrim (0.2): a light frost under a very light dim; only its wrapper fades.
                         // It only draws: the scroll host below covers the screen, so its tap target lives inside that host.
                         <Animated.View pointerEvents="none" style={[styles.backdrop, { opacity: scrimOpacity }]}>
-                            <FloatingScrim testID="modal-scrim" style={StyleSheet.absoluteFillObject} />
+                            <FloatingScrim testID="modal-scrim" style={StyleSheet.absoluteFill} />
                         </Animated.View>
                     ) : null}
 
@@ -542,7 +542,7 @@ export function BaseModal({
                                         testID="modal-scrim-target"
                                         accessible={false}
                                         importantForAccessibility="no"
-                                        style={StyleSheet.absoluteFillObject}
+                                        style={StyleSheet.absoluteFill}
                                         onPress={handleBackdropPress}
                                     />
                                 ) : null}
@@ -567,7 +567,7 @@ export function BaseModal({
 
 const styles = StyleSheet.create(() => ({
     portalRoot: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         zIndex: MODAL_Z_INDEX,
         elevation: MODAL_Z_INDEX,
     },
@@ -583,7 +583,7 @@ const styles = StyleSheet.create(() => ({
         alignItems: 'stretch',
     },
     backdrop: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         backgroundColor: 'transparent',
     },
     content: {

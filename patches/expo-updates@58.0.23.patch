@@ -1,18 +1,24 @@
 diff --git a/ios/EXUpdates/ReactDelegateHandler/ExpoUpdatesReactDelegateHandler.swift b/ios/EXUpdates/ReactDelegateHandler/ExpoUpdatesReactDelegateHandler.swift
-index 78f7fdb..865d8fd 100644
+index 9445715..64166d7 100644
 --- a/ios/EXUpdates/ReactDelegateHandler/ExpoUpdatesReactDelegateHandler.swift
 +++ b/ios/EXUpdates/ReactDelegateHandler/ExpoUpdatesReactDelegateHandler.swift
-@@ -89,10 +89,24 @@ public final class ExpoUpdatesReactDelegateHandler: ExpoReactDelegateHandler, Ap
-     let rootViewController = reactDelegate.createRootViewController()
- #if os(iOS) || os(tvOS)
-     rootView.backgroundColor = self.deferredRootView?.backgroundColor ?? UIColor.white
--    rootViewController.view = rootView
--    window.rootViewController = rootViewController
--    window.makeKeyAndVisible()
-+    if let window {
-+      rootViewController.view = rootView
-+      window.rootViewController = rootViewController
-+      window.makeKeyAndVisible()
+@@ -104,19 +104,30 @@ public final class ExpoUpdatesReactDelegateHandler: ExpoReactDelegateHandler, Ap
+     // view hierarchy (e.g. inside a NavigationController). Replacing the window's root
+     // view controller would break the host app's navigation. Instead, find the view
+     // controller that owns the deferred view and replace its view in-place.
++    let window = getWindow()
+     if let deferredRootView = self.deferredRootView,
+       let owningViewController = findViewController(for: deferredRootView),
+-      owningViewController != getWindow().rootViewController {
++      owningViewController != window?.rootViewController {
+       owningViewController.view = rootView
+-    } else {
+-      let window = getWindow()
++    } else if let window {
+       let rootViewController = reactDelegate.createRootViewController()
+       rootViewController.view = rootView
+       window.rootViewController = rootViewController
+       window.makeKeyAndVisible()
 +    } else {
 +      // Updates can finish before a scene connects, or without a scene for
 +      // notification actions. Complete the returned view in place so its
@@ -24,13 +30,14 @@ index 78f7fdb..865d8fd 100644
 +      rootView.frame = deferredRootView.bounds
 +      rootView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
 +      deferredRootView.addSubview(rootView)
-+    }
+     }
  #else
-+    guard let window else { fatalError("Cannot find the current window.") }
+-    let window = getWindow()
++    guard let window = getWindow() else { fatalError("Cannot find the current window.") }
+     let rootViewController = reactDelegate.createRootViewController()
      rootViewController.view = rootView
      rootView.frame = window.frame
-     window.contentViewController = rootViewController
-@@ -137,15 +151,13 @@ public final class ExpoUpdatesReactDelegateHandler: ExpoReactDelegateHandler, Ap
+@@ -178,15 +189,13 @@ public final class ExpoUpdatesReactDelegateHandler: ExpoReactDelegateHandler, Ap
    }
  #endif
  

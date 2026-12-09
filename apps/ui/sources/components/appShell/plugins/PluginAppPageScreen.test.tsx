@@ -328,7 +328,7 @@ vi.mock('expo-router', async () => {
     return runtime.module;
 });
 
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     return createReactNavigationNativeMock({
         navigation: { dispatch: (action: unknown) => { routeRemoval.dispatched.push(action); } },
@@ -2109,7 +2109,7 @@ describe('plugin app page host route (EU-5b)', () => {
         // client the first Back left the page entirely while the detail the
         // user was looking at was still open behind it.
         const { act } = await import('react-test-renderer');
-        const { NavigationContext, useNavigation } = await import('@react-navigation/native');
+        const { NavigationContext, useNavigation } = await import('expo-router/build/react-navigation/native/index');
         const NavigationProvider = ({ children }: React.PropsWithChildren) => (
             <NavigationContext.Provider value={useNavigation()}>
                 {children}

@@ -213,7 +213,7 @@ export const NewSessionDockedRuntime = React.memo(function NewSessionDockedRunti
             <View ref={setRetainedView} testID="new-session-docked-retained" pointerEvents={active ? pointer.nativePointerEvents : 'none'}
                 aria-hidden={active ? undefined : true}
                 importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}
-                style={[StyleSheet.absoluteFillObject, styles.layer, pointer.webStyle, shown ? null : styles.hidden]}>
+                style={[StyleSheet.absoluteFill, styles.layer, pointer.webStyle, shown ? null : styles.hidden]}>
                 {/* Closing retires document access; let that lifecycle update through even if folded. */}
                 <RetainedPanelSurface testID="new-session-docked-surface" activePointerEvents="box-none" isActive={active || !shell.retained} focusActive={active} presentationActive={active} suspendWhenHidden>
                     <React.Suspense fallback={null}>

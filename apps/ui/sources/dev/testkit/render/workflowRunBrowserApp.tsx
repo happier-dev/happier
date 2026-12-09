@@ -6,7 +6,7 @@ require('@/unistyles');
 import * as React from 'react';
 import { createRoot } from 'react-dom/client';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { NavigationContainer } from '@react-navigation/native';
+import { ExpoRoot } from 'expo-router/build/ExpoRoot';
 import { UnistylesRuntime } from 'react-native-unistyles';
 import { AutomationDefinitionListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
@@ -253,10 +253,20 @@ export async function mount(phone: boolean, theme: 'light' | 'dark', initialStat
             </AppShellMaterialFrame>;
         }}</WorkspaceProvider>;
     }
+    function RoutedApp() { return <ModalProvider><AppPaneProvider><App /></AppPaneProvider></ModalProvider>; }
+    const routes = new Map<string, () => React.ReactElement>([
+        ['./index.tsx', RoutedApp], ['./[...workspace].tsx', RoutedApp],
+    ]);
+    // Supply Metro's context boundary while the workspace owns its destinations.
+    const context = Object.assign((id: string) => {
+        const component = routes.get(id);
+        if (!component) throw new Error(`Unknown Run browser fixture route: ${id}`);
+        return { default: component };
+    }, { keys: () => [...routes.keys()], resolve: (id: string) => id, id: 'run-browser-fixture' });
     installUrlMirror();
     root.render(<WorkspaceBrowserPresentation><SafeAreaProvider initialMetrics={{ frame: { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight },
         insets: { top: 0, right: 0, bottom: 0, left: 0 } }}><InjectedAuthProvider credentials={null}><UniversalSearchRuntimeProvider value={search}>
-        <GlassMaterialRuntime><NavigationContainer><ModalProvider><AppPaneProvider><App /></AppPaneProvider></ModalProvider></NavigationContainer></GlassMaterialRuntime></UniversalSearchRuntimeProvider></InjectedAuthProvider></SafeAreaProvider></WorkspaceBrowserPresentation>);
+        <GlassMaterialRuntime><ExpoRoot context={context} location={new URL(window.location.href)} /></GlassMaterialRuntime></UniversalSearchRuntimeProvider></InjectedAuthProvider></SafeAreaProvider></WorkspaceBrowserPresentation>);
     return { reviewId: '55550004-5555-4555-8555-555555555555', ready: () => Boolean(navigation?.active)
         && document.documentElement.style.getPropertyValue('--happier-glass-floating-opacity') !== '', themeName: () => UnistylesRuntime.themeName,
         canvasColor: () => UnistylesRuntime.getTheme().colors.background.canvas,

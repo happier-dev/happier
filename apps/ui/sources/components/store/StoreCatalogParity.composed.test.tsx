@@ -17,7 +17,7 @@ import type { IModal } from '@/modal';
 const dialogs = vi.hoisted(() => ({ show: vi.fn<IModal['show']>(() => 'action-form'), confirm: vi.fn<IModal['confirm']>(async () => true) }));
 installPromptRegistriesCommonModuleMocks({ storage: original => original(), modal: async () =>
     (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: dialogs }).module });
-vi.mock('@react-navigation/native', async () =>
+vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 await Promise.all([import('@/auth/storage/tokenStorage'), import('@/sync/domains/server/serverRuntime'),
     import('@/sync/domains/state/storage'), import('@/utils/system/runtimeFetch'),
@@ -35,7 +35,7 @@ const { useRegistryItem } = await import('@/registries/useRegistryItem');
 const { admitRegistrySummaryMark } = await import('@/registries/registryBrandMark');
 const { HappierBrandMark } = await import('@/components/ui/media/HappierBrandMark');
 const { PluginMark } = await import('@/components/settings/plugins/PluginMark');
-const { NavigationContext } = await import('@react-navigation/native');
+const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
 const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
 type ListingState = import('./StoreListingController').StoreListingState;
 

@@ -1,6 +1,7 @@
 import * as React from 'react';
+import type { NativeStackNavigationOptions } from 'expo-router/build/react-navigation/native-stack/index';
 
-type HeaderItemProps = Readonly<{ tintColor?: string; canGoBack?: boolean }>;
+type HeaderItemProps = Parameters<NonNullable<NativeStackNavigationOptions['headerRight']>>[0];
 type RenderHeaderItem = (props: HeaderItemProps) => React.ReactNode;
 type OwnChromeItem = Readonly<{
   type: 'custom';

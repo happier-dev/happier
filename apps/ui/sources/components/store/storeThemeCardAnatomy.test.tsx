@@ -13,7 +13,7 @@ import type { StoreThemeCardView } from './storeThemeViewTypes';
 import type { CollectionAnatomy } from '@happier-dev/plugin-ui';
 
 installPromptRegistriesCommonModuleMocks({ storage: original => original(), text: () => vi.importActual('@/text') });
-vi.mock('@react-navigation/native', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
+vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 const { useStoreThemeCardAnatomy } = await import('./storeThemeCardAnatomy');
 const { StoreThemeListingController } = await import('./StoreThemeListingController');
 const { StoreThemeListing } = await import('./StoreThemeListing');

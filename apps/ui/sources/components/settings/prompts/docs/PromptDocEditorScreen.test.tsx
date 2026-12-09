@@ -41,8 +41,8 @@ vi.mock('@/modal', async () => {
   return createModalModuleMock({ confirmResult: true, spies: { alert: modal.alert } }).module;
 });
 // Native navigation interception is external to the editor's draft/save owner.
-vi.mock('@react-navigation/native', async importOriginal => ({
-  ...await importOriginal<typeof import('@react-navigation/native')>(),
+vi.mock('expo-router/build/react-navigation/native/index', async importOriginal => ({
+  ...await importOriginal<typeof import('expo-router/build/react-navigation/native/index')>(),
   ...(await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock(),
   usePreventRemove: (prevent: boolean) => { navigation.preventRemove = prevent; },
 }));

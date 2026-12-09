@@ -56,7 +56,7 @@ installPopoverCommonModuleMocks({
                 View,
             },
             StyleSheet: {
-                absoluteFillObject: {},
+                absoluteFill: {},
                 flatten: flattenStyle,
                 create: (styles: unknown) => styles,
             },

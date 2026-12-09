@@ -18,6 +18,8 @@ const packageRoot = fileURLToPath(new URL('.', import.meta.url));
 const requireUiDependency = createRequire(new URL('./package.json', import.meta.url));
 const nativePlatform = process.env.HAPPIER_UI_TEST_NATIVE_PLATFORM;
 const useNativePlatform = nativePlatform === 'android' || nativePlatform === 'ios';
+// Composed navigation suites run the published SDK, including its browser history owner.
+const useRealExpoRouter = process.env.HAPPIER_UI_TEST_REAL_EXPO_ROUTER === '1';
 // Vitest's --root does not change process.cwd(); aliases and setup belong to this package.
 const resolve = (...paths: string[]) => resolvePath(packageRoot, ...paths);
 // Suites model the official build: its default profile seeds the Home that ambient
@@ -69,11 +71,11 @@ function resolveExpoNodeModuleStub(id: string, importer?: string): string | null
         return resolve('./sources/dev/reactNativeKeyboardControllerStub.ts');
     }
 
-    if (id === 'expo-modules-core' || /(?:^|[\\/])node_modules[\\/](?:@[^\\/]+[\\/])?expo-modules-core[\\/]src[\\/]index\.ts$/.test(id) || /expo-modules-core[\\/]src[\\/]index\.ts$/.test(id)) {
+    if (id === 'expo-modules-core' || /(?:^|[\\/])node_modules[\\/](?:@[^\\/]+[\\/])?expo-modules-core[\\/](?:src[\\/]index\.ts|build[\\/]index\.js)$/.test(id) || /expo-modules-core[\\/](?:src[\\/]index\.ts|build[\\/]index\.js)$/.test(id)) {
         return resolve('./sources/dev/expoModulesCoreStub.ts');
     }
 
-    if (id === 'expo-constants' || /(?:^|[\\/])node_modules[\\/](?:@[^\\/]+[\\/])?expo-constants[\\/]src[\\/]Constants\.ts$/.test(id) || /expo-constants[\\/]src[\\/]Constants\.ts$/.test(id)) {
+    if (id === 'expo-constants' || /(?:^|[\\/])node_modules[\\/](?:@[^\\/]+[\\/])?expo-constants[\\/](?:src[\\/]Constants\.ts|build[\\/]Constants\.js)$/.test(id) || /expo-constants[\\/](?:src[\\/]Constants\.ts|build[\\/]Constants\.js)$/.test(id)) {
         return resolve('./sources/dev/expoConstantsStub.ts');
     }
 
@@ -156,7 +158,7 @@ export default defineConfig({
                 // The enriched Markdown emitted web renderer also reaches React Native's
                 // color/platform boundary; keep that boundary on the same node-safe alias.
                 // Keep Expo Crypto's JavaScript real so its platform adapter can test the native boundary.
-                inline: [/@react-navigation\/native/, /@react-navigation\/elements/, /@react-navigation\/bottom-tabs/, /@legendapp\/list/, /react-native-svg/, /react-native-enriched-markdown/, /expo-crypto/,
+                inline: [/expo-router/, /@react-navigation\/native/, /@react-navigation\/elements/, /@react-navigation\/bottom-tabs/, /@legendapp\/list/, /react-native-svg/, /react-native-enriched-markdown/, /expo-crypto/,
                     ...(useNativePlatform ? [/expo-secure-store/, /react-native-quick-base64/] : [])],
             },
         },
@@ -234,9 +236,10 @@ export default defineConfig({
             { find: 'react-native-safe-area-context', replacement: resolve('./sources/dev/reactNativeSafeAreaContextStub.ts') },
             // Expo packages commonly depend on `expo-modules-core`, whose exports point to TS sources that import `react-native`.
             // In node/Vitest we stub the minimal surface needed by our tests.
-            { find: /expo-modules-core\/src\/index\.ts$/, replacement: resolve('./sources/dev/expoModulesCoreStub.ts') },
+            { find: /expo-modules-core[\\/](?:src[\\/]index\.ts|build[\\/]index\.js)$/, replacement: resolve('./sources/dev/expoModulesCoreStub.ts') },
             { find: /^expo-modules-core(?:\/.*)?$/, replacement: resolve('./sources/dev/expoModulesCoreStub.ts') },
             // `expo-constants` uses conditional exports that Vite/Vitest can't always resolve cleanly under node.
+            { find: /expo-constants[\\/](?:src[\\/]Constants\.ts|build[\\/]Constants\.js)$/, replacement: resolve('./sources/dev/expoConstantsStub.ts') },
             { find: 'expo-constants', replacement: resolve('./sources/dev/expoConstantsStub.ts') },
             // `expo-localization` depends on Expo modules that don't exist in Vitest's node env.
             { find: 'expo-localization', replacement: resolve('./sources/dev/expoLocalizationStub.ts') },
@@ -245,10 +248,11 @@ export default defineConfig({
             { find: 'expo-router/drawer', replacement: resolve('./sources/dev/expoRouterDrawerStub.ts') },
             // Expo's Route-node SDK publishes JSX in .js; mounted native scenes
             // supply their local module identity through this platform boundary.
-            { find: /^expo-router\/build\/Route(?:\.js)?$/, replacement: resolve('./sources/dev/expoRouterRouteStub.ts') },
+            ...(!useRealExpoRouter ? [{ find: /^expo-router\/build\/Route(?:\.js)?$/, replacement: resolve('./sources/dev/expoRouterRouteStub.ts') }] : []),
             // `expo-router` pulls in RN internals via its native dev-server helpers.
-            { find: /^expo-router$/, replacement: resolve('./sources/dev/expoRouterStub.ts') },
+            ...(!useRealExpoRouter ? [{ find: /^expo-router$/, replacement: resolve('./sources/dev/expoRouterStub.ts') }] : []),
             // `react-native-gesture-handler` imports React Native internals (Flow syntax) in node.
+            { find: /^react-native-gesture-handler\/ReanimatedSwipeable$/, replacement: resolve('./sources/dev/reactNativeGestureHandlerStub.ts') },
             { find: 'react-native-gesture-handler', replacement: resolve('./sources/dev/reactNativeGestureHandlerStub.ts') },
             // `react-native-webview` depends on RN native modules and internals.
             { find: /^react-native-webview$/, replacement: resolve('./sources/dev/reactNativeWebviewStub.ts') },

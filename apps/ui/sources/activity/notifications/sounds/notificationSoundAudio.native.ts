@@ -18,7 +18,7 @@ export async function playNotificationAudio(source: number | ArrayBuffer, volume
     if (hasActiveNativeVoiceAudioMode()) return;
     const file = typeof source === 'number' ? null : new File(Paths.cache, `notification-sound-${randomUUID()}.wav`);
     try {
-        if (file && source instanceof ArrayBuffer) file.write(new Uint8Array(source));
+        if (file && source instanceof ArrayBuffer) file.writeSync(new Uint8Array(source));
         const player = createAudioPlayer(file?.uri ?? source as number, { keepAudioSessionActive: true });
         try {
             player.volume = volume;

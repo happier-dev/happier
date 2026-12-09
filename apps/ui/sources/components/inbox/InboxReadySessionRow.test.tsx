@@ -24,8 +24,14 @@ vi.mock('react-native', async () => {
     });
 });
 
-vi.mock('react-native-gesture-handler', () => ({
-    Swipeable: React.forwardRef(({ children, ...props }: any, _ref) => (
+vi.mock('react-native-gesture-handler', () => ({}));
+
+vi.mock('react-native-worklets', () => ({
+    scheduleOnRN: (callback: (...args: unknown[]) => void, ...args: unknown[]) => callback(...args),
+}));
+
+vi.mock('react-native-gesture-handler/ReanimatedSwipeable', () => ({
+    default: React.forwardRef(({ children, ...props }: any, _ref) => (
         React.createElement('Swipeable', props, children)
     )),
 }));

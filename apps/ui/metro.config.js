@@ -498,7 +498,7 @@ const workspaceNodeModulesBlockList = new RegExp([
 // A dependency generation's own tree (`.happier/deps/node_modules/<generation>/node_modules`,
 // the real path behind every linked node_modules) is a top-level tree, not a nested copy.
 const nestedDependencyNodeModulesBlockList =
-  /(?<![\\/]\.happier[\\/]deps)[\\/]node_modules[\\/](?!react-native[\\/]node_modules[\\/]@react-native[\\/]|@pierre[\\/]diffs[\\/]node_modules[\\/]@pierre(?:[\\/]theming(?:[\\/]|$)|$)|@noble[\\/]post-quantum[\\/]node_modules[\\/]@noble(?:[\\/]|$))(?:@[^\\/]+[\\/])?[^\\/]+[\\/]node_modules[\\/]/;
+  /(?<![\\/]\.happier[\\/]deps)[\\/]node_modules[\\/](?!react-native[\\/]node_modules[\\/]@react-native[\\/]|@pierre[\\/]diffs[\\/]node_modules[\\/]@pierre(?:[\\/]theming(?:[\\/]|$)|$)|@noble[\\/]post-quantum[\\/]node_modules[\\/]@noble(?:[\\/]|$)|@expo[\\/]metro[\\/]node_modules[\\/])(?:@[^\\/]+[\\/])?[^\\/]+[\\/]node_modules[\\/]/;
 const existingBlockList = config.resolver.blockList;
 const inheritedBlockList = Array.isArray(existingBlockList) ? existingBlockList : existingBlockList ? [existingBlockList] : [];
 config.resolver.blockList = [

@@ -3,7 +3,7 @@ import { useAiLaunchProfilesForLegacyUi } from '@/sync/store/useAiLaunchProfiles
 import React from 'react';
 import { AppHeaderCloseButton } from '@/components/navigation/AppHeaderCloseButton';
 import { useRouter, useLocalSearchParams, useNavigation } from 'expo-router';
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect } from 'expo-router/build/react-navigation/native/index';
 import { Platform } from 'react-native';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';

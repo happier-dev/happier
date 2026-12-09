@@ -7,7 +7,7 @@ import { createSeededSkillsHome } from '@/dev/testkit/harness/skillsSurfaceHarne
 import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
 
 installPromptRegistriesCommonModuleMocks({ storage: original => original() });
-vi.mock('@react-navigation/native', async () =>
+vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 const rpc = createProviderSettingsHarness({ machines: [] });
 installProviderSettingsRpcBoundary(rpc);

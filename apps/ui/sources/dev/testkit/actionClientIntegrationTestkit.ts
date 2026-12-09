@@ -583,7 +583,7 @@ export async function connectFreshVercelThroughDeploymentUi(params: Readonly<{
     const originalAsset = Asset.fromModule;
     const localFiles = [...packaged.files].map(([id, bytes]) => {
         const file = new File(`file:///deployment-connect-${id}.js`);
-        file.write(bytes);
+        file.writeSync(bytes);
         return file;
     });
     const assetBoundary = vi.spyOn(Asset, 'fromModule').mockImplementation(asset => {

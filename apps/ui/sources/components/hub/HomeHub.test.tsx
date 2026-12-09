@@ -2,7 +2,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, type ReactTestInstance } from 'react-test-renderer';
-import { NavigationContext, useNavigation, useIsFocused as useNativeIsFocused } from '@react-navigation/native';
+import { NavigationContext, useNavigation, useIsFocused as useNativeIsFocused } from 'expo-router/build/react-navigation/native/index';
 import Color from 'color';
 import { useRouter } from 'expo-router';
 
@@ -126,7 +126,7 @@ vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock();
 });
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const ReactModule = await import('react');
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     const subscribe = (listener: () => void) => {

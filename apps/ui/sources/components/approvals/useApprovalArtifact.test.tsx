@@ -259,7 +259,7 @@ describe('useApprovalArtifact', () => {
         await addHome(OTHER_IDENTITY, 'https://approval-unfocused-other.example');
         // The Stack screen is the boundary: its navigation object and the blur event a covering page sends.
         const React = await import('react');
-        const { NavigationContext } = await import('@react-navigation/native');
+        const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
         let focused = true;
         const blurListeners = new Set<() => void>();
         const screen = {

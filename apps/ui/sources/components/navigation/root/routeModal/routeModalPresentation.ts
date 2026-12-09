@@ -52,9 +52,9 @@ export function splitWebRouteModalState<TRoute extends StackRoute>(
   state: Readonly<{ routes: readonly TRoute[]; index: number }>,
   optionsOf: (route: TRoute) => PresentationOptions,
 ): Readonly<{
-  pageRoutes: TRoute[];
+  pageRoutes: readonly TRoute[];
   pageIndex: number;
-  modalRoutes: TRoute[];
+  modalRoutes: readonly TRoute[];
 }> {
   let hasModal = false;
   for (let index = 0; index < state.routes.length; index += 1) {
@@ -65,9 +65,9 @@ export function splitWebRouteModalState<TRoute extends StackRoute>(
   }
   if (!hasModal) {
     return {
-      pageRoutes: state.routes as TRoute[],
+      pageRoutes: state.routes,
       pageIndex: Math.min(Math.max(state.index, 0), Math.max(state.routes.length - 1, 0)),
-      modalRoutes: EMPTY_MODAL_ROUTES as TRoute[],
+      modalRoutes: EMPTY_MODAL_ROUTES,
     };
   }
   const pageRoutes = state.routes.filter(

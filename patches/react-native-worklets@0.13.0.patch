@@ -1,0 +1,268 @@
+diff --git a/lib/module/memory/serializable.native.js b/lib/module/memory/serializable.native.js
+index fff291f..46ff237 100644
+--- a/lib/module/memory/serializable.native.js
++++ b/lib/module/memory/serializable.native.js
+@@ -281,7 +281,7 @@ function cloneObjectProperties(value, shouldPersistRemote, depth) {
+ function cloneArray(value, shouldPersistRemote, depth) {
+   const clonedElements = value.map((element, index) => __DEV__ ? withPathSegment(`[${index}]`, () => createSerializable(element, shouldPersistRemote, depth + 1)) : createSerializable(element, shouldPersistRemote, depth + 1));
+   const clone = WorkletsModule.createSerializableArray(clonedElements, shouldPersistRemote);
+-  serializableMappingCache.set(value, clone);
++  serializableMappingCache.set(value, shouldPersistRemote || !globalThis.WeakRef ? clone : new WeakRef(clone));
+   serializableMappingCache.set(clone);
+   freezeObjectInDev(value);
+   return clone;
+@@ -355,7 +355,7 @@ function cloneTurboModuleLike(value, shouldPersistRemote, depth) {
+ function clonePlainJSObject(value, shouldPersistRemote, depth) {
+   const clonedProps = cloneObjectProperties(value, shouldPersistRemote, depth);
+   const clone = WorkletsModule.createSerializableObject(clonedProps, shouldPersistRemote, value);
+-  serializableMappingCache.set(value, clone);
++  serializableMappingCache.set(value, shouldPersistRemote || !globalThis.WeakRef ? clone : new WeakRef(clone));
+   serializableMappingCache.set(clone);
+   freezeObjectInDev(value);
+   return clone;
+@@ -375,7 +375,7 @@ function cloneMap(value) {
+     }
+   }
+   const clone = WorkletsModule.createSerializableMap(clonedKeys, clonedValues);
+-  serializableMappingCache.set(value, clone);
++  serializableMappingCache.set(value, globalThis.WeakRef ? new WeakRef(clone) : clone);
+   serializableMappingCache.set(clone);
+   freezeObjectInDev(value);
+   return clone;
+@@ -392,7 +392,7 @@ function cloneSet(value) {
+     }
+   }
+   const clone = WorkletsModule.createSerializableSet(clonedElements);
+-  serializableMappingCache.set(value, clone);
++  serializableMappingCache.set(value, globalThis.WeakRef ? new WeakRef(clone) : clone);
+   serializableMappingCache.set(clone);
+   freezeObjectInDev(value);
+   return clone;
+@@ -483,6 +483,9 @@ function freezeObjectInDev(value) {
+       return;
+     }
+     Object.defineProperty(value, key, {
++      // Recreated weak clones must reuse these guards. In Hermes a new getter
++      // otherwise retains the previous descriptor and its getter environment.
++      configurable: false,
+       get() {
+         return element;
+       },
+diff --git a/lib/module/runLoop/uiRuntime/requestAnimationFrame.js b/lib/module/runLoop/uiRuntime/requestAnimationFrame.js
+index a96bbed..130f2b5 100644
+--- a/lib/module/runLoop/uiRuntime/requestAnimationFrame.js
++++ b/lib/module/runLoop/uiRuntime/requestAnimationFrame.js
+@@ -3,6 +3,7 @@
+ export function setupRequestAnimationFrame() {
+   'worklet';
+ 
++  const enqueueMicrotask = globalThis.queueMicrotask;
+   let queuedCallbacks = [];
+   let queuedCallbacksBegin = 0;
+   let queuedCallbacksEnd = 0;
+@@ -10,6 +11,19 @@ export function setupRequestAnimationFrame() {
+   let flushedCallbacksBegin = 0;
+   let flushedCallbacksEnd = 0;
+   let queuedFinalizers = [];
++  // A native frame is requested only while work is queued, so an idle UI runtime does not wake the
++  // main thread on every vsync. Work is a queued callback, a queued finalizer, or a microtask queued
++  // outside a flush: shared-value side effects run as microtasks, so a write that arrives over JSI
++  // with no animation running still gets the next frame.
++  let frameRequested = false;
++  let isFlushing = false;
++  function requestFrame() {
++    if (frameRequested || isFlushing) {
++      return;
++    }
++    frameRequested = true;
++    globalThis.__nativeRequestAnimationFrame(nativeFlushQueue);
++  }
+   function executeQueue(timestamp) {
+     flushedCallbacks = queuedCallbacks;
+     queuedCallbacks = [];
+@@ -34,6 +48,7 @@ export function setupRequestAnimationFrame() {
+   function requestAnimationFrame(callback) {
+     const handle = queuedCallbacksEnd++;
+     queuedCallbacks.push(callback);
++    requestFrame();
+     return handle;
+   }
+   function cancelAnimationFrame(handle) {
+@@ -47,25 +62,33 @@ export function setupRequestAnimationFrame() {
+     }
+   }
+   function nativeFlushQueue(timestamp) {
++    frameRequested = false;
+     flushQueue(timestamp);
+-
+-    /* Schedule next frame */
+-    globalThis.__nativeRequestAnimationFrame(nativeFlushQueue);
+   }
+   function flushQueue(timestamp) {
++    isFlushing = true;
+     globalThis.__frameTimestamp = timestamp;
+-    executeQueue(timestamp);
+-    globalThis.__frameTimestamp = undefined;
++    try {
++      executeQueue(timestamp);
++    } finally {
++      globalThis.__frameTimestamp = undefined;
++      isFlushing = false;
++      if (queuedCallbacks.length > 0) {
++        requestFrame();
++      }
++    }
+   }
+   globalThis.requestAnimationFrame = requestAnimationFrame;
++  globalThis.queueMicrotask = callback => {
++    enqueueMicrotask(callback);
++    requestFrame();
++  };
+   globalThis.cancelAnimationFrame = cancelAnimationFrame;
+   globalThis.requestAnimationFrameFinalizer = callback => {
+     queuedFinalizers.push(callback);
++    requestFrame();
+   };
+ 
+-  /* Start the loop */
+-  globalThis.__nativeRequestAnimationFrame(nativeFlushQueue);
+-
+   // TODO: Remove it after support for Reanimated 4.3 is dropped.
+   globalThis.__flushAnimationFrame = eventTimestamp => {
+     flushQueue(eventTimestamp);
+diff --git a/src/memory/serializable.native.ts b/src/memory/serializable.native.ts
+index 78a9875..cd70537 100644
+--- a/src/memory/serializable.native.ts
++++ b/src/memory/serializable.native.ts
+@@ -403,7 +403,7 @@ function cloneArray<T extends unknown[]>(
+     clonedElements,
+     shouldPersistRemote
+   ) as SerializableRef<T>;
+-  serializableMappingCache.set(value, clone);
++  serializableMappingCache.set(value, shouldPersistRemote || !globalThis.WeakRef ? clone : new WeakRef(clone));
+   serializableMappingCache.set(clone);
+ 
+   freezeObjectInDev(value);
+@@ -533,7 +533,7 @@ function clonePlainJSObject<TValue extends object>(
+     shouldPersistRemote,
+     value
+   ) as SerializableRef<TValue>;
+-  serializableMappingCache.set(value, clone);
++  serializableMappingCache.set(value, shouldPersistRemote || !globalThis.WeakRef ? clone : new WeakRef(clone));
+   serializableMappingCache.set(clone);
+ 
+   freezeObjectInDev(value);
+@@ -563,7 +563,7 @@ function cloneMap(
+     }
+   }
+   const clone = WorkletsModule.createSerializableMap(clonedKeys, clonedValues);
+-  serializableMappingCache.set(value, clone);
++  serializableMappingCache.set(value, globalThis.WeakRef ? new WeakRef(clone) : clone);
+   serializableMappingCache.set(clone);
+ 
+   freezeObjectInDev(value);
+@@ -586,7 +586,7 @@ function cloneSet(value: Set<unknown>): SerializableRef<Set<unknown>> {
+     }
+   }
+   const clone = WorkletsModule.createSerializableSet(clonedElements);
+-  serializableMappingCache.set(value, clone);
++  serializableMappingCache.set(value, globalThis.WeakRef ? new WeakRef(clone) : clone);
+   serializableMappingCache.set(clone);
+ 
+   freezeObjectInDev(value);
+@@ -712,6 +712,9 @@ function freezeObjectInDev<TValue extends object>(value: TValue) {
+       return;
+     }
+     Object.defineProperty(value, key, {
++      // Recreated weak clones must reuse these guards. In Hermes a new getter
++      // otherwise retains the previous descriptor and its getter environment.
++      configurable: false,
+       get() {
+         return element;
+       },
+diff --git a/src/runLoop/uiRuntime/requestAnimationFrame.ts b/src/runLoop/uiRuntime/requestAnimationFrame.ts
+index f9a439a..7682b5a 100644
+--- a/src/runLoop/uiRuntime/requestAnimationFrame.ts
++++ b/src/runLoop/uiRuntime/requestAnimationFrame.ts
+@@ -3,6 +3,7 @@
+ export function setupRequestAnimationFrame() {
+   'worklet';
+ 
++  const enqueueMicrotask = globalThis.queueMicrotask;
+   let queuedCallbacks: ((timestamp: number) => void)[] = [];
+   let queuedCallbacksBegin = 0;
+   let queuedCallbacksEnd = 0;
+@@ -13,6 +14,20 @@ export function setupRequestAnimationFrame() {
+ 
+   let queuedFinalizers: (() => void)[] = [];
+ 
++  // A native frame is requested only while work is queued, so an idle UI runtime does not wake the
++  // main thread on every vsync. Work is a queued callback, a queued finalizer, or a microtask queued
++  // outside a flush: shared-value side effects run as microtasks, so a write that arrives over JSI
++  // with no animation running still gets the next frame.
++  let frameRequested = false;
++  let isFlushing = false;
++  function requestFrame() {
++    if (frameRequested || isFlushing) {
++      return;
++    }
++    frameRequested = true;
++    globalThis.__nativeRequestAnimationFrame(nativeFlushQueue);
++  }
++
+   function executeQueue(timestamp: number) {
+     flushedCallbacks = queuedCallbacks;
+     queuedCallbacks = [];
+@@ -44,6 +59,7 @@ export function setupRequestAnimationFrame() {
+   ): number {
+     const handle = queuedCallbacksEnd++;
+     queuedCallbacks.push(callback);
++    requestFrame();
+     return handle;
+   }
+ 
+@@ -60,28 +76,36 @@ export function setupRequestAnimationFrame() {
+   }
+ 
+   function nativeFlushQueue(timestamp: number) {
++    frameRequested = false;
+     flushQueue(timestamp);
+-
+-    /* Schedule next frame */
+-    globalThis.__nativeRequestAnimationFrame(nativeFlushQueue);
+   }
+ 
+   function flushQueue(timestamp: number) {
++    isFlushing = true;
+     globalThis.__frameTimestamp = timestamp;
+-    executeQueue(timestamp);
+-    globalThis.__frameTimestamp = undefined;
++    try {
++      executeQueue(timestamp);
++    } finally {
++      globalThis.__frameTimestamp = undefined;
++      isFlushing = false;
++      if (queuedCallbacks.length > 0) {
++        requestFrame();
++      }
++    }
+   }
+ 
+   globalThis.requestAnimationFrame = requestAnimationFrame;
++  globalThis.queueMicrotask = (callback: () => void) => {
++    enqueueMicrotask(callback);
++    requestFrame();
++  };
+   globalThis.cancelAnimationFrame =
+     cancelAnimationFrame as typeof globalThis.cancelAnimationFrame;
+   globalThis.requestAnimationFrameFinalizer = (callback: () => void) => {
+     queuedFinalizers.push(callback);
++    requestFrame();
+   };
+ 
+-  /* Start the loop */
+-  globalThis.__nativeRequestAnimationFrame(nativeFlushQueue);
+-
+   // TODO: Remove it after support for Reanimated 4.3 is dropped.
+   globalThis.__flushAnimationFrame = (eventTimestamp: number) => {
+     flushQueue(eventTimestamp);

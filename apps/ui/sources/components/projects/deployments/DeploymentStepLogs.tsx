@@ -760,6 +760,6 @@ const styles = StyleSheet.create((theme) => ({
   // The card's floor (lab siaR3 `r3-log`): the inset surface edge to edge under the strip.
   band: { backgroundColor: theme.colors.surface.inset },
   bandBody: { gap: theme.space.s8, paddingHorizontal: PAGE_LIST_METRICS.cardPaddingPx, paddingVertical: theme.space.s12 },
-  bandWorking: { ...StyleSheet.absoluteFillObject, flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, minWidth: 0 },
+  bandWorking: { ...StyleSheet.absoluteFill, flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, minWidth: 0 },
   bandWorkingText: { color: theme.colors.text.tertiary, flexShrink: 1 },
 }));

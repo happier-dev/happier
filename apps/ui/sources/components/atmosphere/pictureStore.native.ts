@@ -64,12 +64,12 @@ async function put(input: PictureInput): Promise<PictureRecord> {
     directory.create({ intermediates: true, idempotent: true });
     const data = new File(directory, 'full.image');
     const thumb = new File(directory, 'thumb.image');
-    data.write(dataBytes, { encoding: 'base64' });
-    if (thumbBytes !== undefined) thumb.write(thumbBytes, { encoding: 'base64' });
+    data.writeSync(dataBytes, { encoding: 'base64' });
+    if (thumbBytes !== undefined) thumb.writeSync(thumbBytes, { encoding: 'base64' });
     else if (thumb.exists) thumb.delete();
     const info: StoredInfo = { localId: input.localId, kind: input.kind, createdAtMs: previous?.createdAtMs ?? Date.now(), size: data.size + (thumbBytes === undefined ? 0 : thumb.size), hasThumb: thumbBytes !== undefined,
         ...(input.source ? { source: input.source } : {}) };
-    new File(directory, 'info.json').write(JSON.stringify(info));
+    new File(directory, 'info.json').writeSync(JSON.stringify(info));
     const record: PictureRecord = { localId: info.localId, kind: info.kind, createdAtMs: info.createdAtMs, size: info.size, data: data.uri,
         ...(info.source ? { source: info.source } : {}), ...(info.hasThumb ? { thumb: thumb.uri } : {}) };
     access.changed(input.localId, input.kind, previous?.kind);

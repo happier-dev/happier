@@ -4,7 +4,7 @@ import { Slot, useLocalSearchParams, usePathname, useRouter } from '@/components
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useExpoSceneMirrorsWorkspace } from '@/components/appShell/workspace/createWorkspaceRouteEntry';
 import { SessionRouteRetentionProvider } from '@/components/sessions/shell/PhoneRetainedSessionViews';
-import { useNavigation, useNavigationState, useRoute } from '@react-navigation/native';
+import { useNavigation, useNavigationState, useRoute } from 'expo-router/build/react-navigation/native/index';
 
 import { SessionInvalidLinkFallback } from '@/components/sessions/shell/SessionInvalidLinkFallback';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -138,7 +138,7 @@ function RetainedSessionAddress(props: Readonly<{ address: SessionAddress }>) {
     // The global router starts Back at the focused child, which can pop a Session leaf.
     // This layout is the Session screen in the app stack. Its header leaves that screen.
     const back = React.useCallback(() => {
-        if (navigation.getState().index > 0) navigation.goBack();
+        if ((navigation.getState()?.index ?? 0) > 0) navigation.goBack();
         else replace('/');
     }, [navigation, replace]);
     const value = React.useMemo(() => ({ address: { serverId, sessionId }, back }), [serverId, sessionId, back]);

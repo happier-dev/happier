@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
-import { NavigationContext } from '@react-navigation/native';
+import { NavigationContext } from 'expo-router/build/react-navigation/native/index';
 
 import { createRenderCommitCounter, renderScreen, useRenderCommitCounter } from '@/dev/testkit';
 import { createNavigationPropMock } from '@/dev/testkit/mocks/reactNavigation';
@@ -9,9 +9,9 @@ import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentat
 import { CollectionDraftTitleScope, useCollectionDraftTitle } from './CollectionDraftTitle';
 
 // The global native boundary fixes focus at true; retain the installed SDK's real focus subscription.
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
-    const { NavigationContext, useIsFocused } = await vi.importActual<typeof import('@react-navigation/native')>('@react-navigation/native');
+    const { NavigationContext, useIsFocused } = await vi.importActual<typeof import('expo-router/build/react-navigation/native/index')>('expo-router/build/react-navigation/native/index');
     return { ...createReactNavigationNativeMock(), NavigationContext, useIsFocused };
 });
 

@@ -392,7 +392,7 @@ describe('native Voice permission input', () => {
         // Native recorders produce a fresh file; the preceding turn deleted its artifact.
         const { File } = await import('expo-file-system');
         const nextRecordingUri = 'file:///tmp/native-voice-followup.m4a';
-        new File(nextRecordingUri).write(new Uint8Array([1, 2, 3]));
+        new File(nextRecordingUri).writeSync(new Uint8Array([1, 2, 3]));
         setRecorderUri(nextRecordingUri);
         const nextQuestion = nativeStop ? 'Tell me what you cancelled and whether you created any files.' : 'Continue the conversation.';
         const speechBeforeNextQuestion = expoSpeechSpeak.mock.calls.length;
@@ -447,7 +447,7 @@ describe('native Voice permission input', () => {
         if (emptyFollowUp) {
           const { File } = await import('expo-file-system');
           const emptyUri = 'file:///tmp/native-voice-empty.m4a';
-          new File(emptyUri).write(new Uint8Array([1, 2, 3]));
+          new File(emptyUri).writeSync(new Uint8Array([1, 2, 3]));
           setRecorderUri(emptyUri);
           localVoiceSpeechTranscription.mockResolvedValueOnce('');
           expect(await executeVoiceConversationAction('ui.voice_global.turn_control', { expectedAttempt, control: 'commit_input' }, { navigate() {} }))
@@ -632,7 +632,7 @@ describe('native Voice permission input', () => {
         }));
         const { File } = await import('expo-file-system');
         const uri = 'file:///tmp/tap-only-permission-answer.m4a';
-        new File(uri).write(new Uint8Array([1, 2, 3]));
+        new File(uri).writeSync(new Uint8Array([1, 2, 3]));
         setRecorderUri(uri);
         expect(await executeVoiceConversationAction('ui.voice_global.turn_control', { expectedAttempt, control: 'commit_input' }, { navigate() {} }))
           .toMatchObject({ status: 'completed' });
@@ -678,7 +678,7 @@ describe('native Voice permission input', () => {
         // The OS returns a fresh artifact after the preceding turn or End.
         const { File } = await import('expo-file-system');
         const responseUri = 'file:///tmp/native-voice-permission-answer.m4a';
-        new File(responseUri).write(new Uint8Array([1, 2, 3]));
+        new File(responseUri).writeSync(new Uint8Array([1, 2, 3]));
         setRecorderUri(responseUri);
       }
       const startsBeforeAnswer = sessionRpcWithServerScope.mock.calls.filter(([request]) => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2).length;
@@ -738,7 +738,7 @@ describe('native Voice permission input', () => {
         expect(sessionRpcWithServerScope.mock.calls.some(([request]) => request.method === RPC_METHODS.SESSION_PERMISSION_RESPOND)).toBe(false);
         const { File } = await import('expo-file-system');
         const nextUri = 'file:///tmp/native-voice-after-unrelated-question.m4a';
-        new File(nextUri).write(new Uint8Array([1, 2, 3]));
+        new File(nextUri).writeSync(new Uint8Array([1, 2, 3]));
         setRecorderUri(nextUri);
         localVoiceSpeechTranscription.mockResolvedValueOnce('YES');
         const startsBeforeYes = starts.length;

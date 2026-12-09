@@ -2,7 +2,7 @@ import * as React from 'react';
 import { afterEach, expect, it } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPresentedDetailContext } from './createPresentedDetailContext';
-import { NavigationContext } from '@react-navigation/native';
+import { NavigationContext } from 'expo-router/build/react-navigation/native/index';
 import { createNavigationPropMock } from '@/dev/testkit/mocks/reactNavigation';
 import { PaneRegionProvider } from '@/components/appShell/panes/paneRegionContext';
 

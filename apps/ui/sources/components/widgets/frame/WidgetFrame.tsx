@@ -844,7 +844,7 @@ const stylesheet = StyleSheet.create((theme) => {
             color: theme.colors.text.primary,
         },
         ring: {
-            ...RNStyleSheet.absoluteFillObject,
+            ...RNStyleSheet.absoluteFill,
             borderRadius: HAPPIER_WIDGET_FRAME_METRICS.cardRadiusPx,
             borderWidth: 2,
             borderColor: theme.colors.state.info.border,

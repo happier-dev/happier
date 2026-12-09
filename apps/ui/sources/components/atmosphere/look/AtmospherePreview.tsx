@@ -207,7 +207,7 @@ export const PublicPictureBand = React.memo(function PublicPictureBand(
 
 const styles = StyleSheet.create((theme) => ({
   page: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: theme.colors.surface.base,
     overflow: 'hidden',
   },

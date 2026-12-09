@@ -21,7 +21,7 @@ installTerminalRouteCommonModuleMocks({
         pathname: '/', segments: ['(app)'],
     }).module,
 });
-vi.mock('@react-navigation/native', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
+vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 vi.mock('expo-router/build/fork/getPathFromState', async () => {
     const { loadInstalledExpoPathSerializer } = await import('@/dev/testkit/runtime/installedExpoPathSerializer');
     return loadInstalledExpoPathSerializer();

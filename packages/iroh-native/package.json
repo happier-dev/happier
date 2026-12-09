@@ -80,7 +80,7 @@
   "devDependencies": {
     "typescript": "^5.9.2",
     "vitest": "^3.2.4",
-    "expo-modules-core": "55.0.20"
+    "expo-modules-core": "~58.2.1"
   },
   "peerDependencies": {
     "expo": "*"

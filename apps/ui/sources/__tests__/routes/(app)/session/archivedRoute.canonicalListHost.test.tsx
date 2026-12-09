@@ -14,8 +14,8 @@ vi.mock('@/sync/sync', () => ({
     },
 }));
 
-vi.mock('@react-navigation/native', async (importOriginal) => ({
-    ...await importOriginal<typeof import('@react-navigation/native')>(),
+vi.mock('expo-router/build/react-navigation/native/index', async (importOriginal) => ({
+    ...await importOriginal<typeof import('expo-router/build/react-navigation/native/index')>(),
     useIsFocused: () => true,
 }));
 

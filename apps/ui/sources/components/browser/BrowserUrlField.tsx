@@ -109,7 +109,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     // The capsule's resting face: the host and its trust glyph, centred. Drawn over the field (which
     // keeps the focus, the label and the value for assistive technology) and never takes a touch.
     capsuleFace: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',

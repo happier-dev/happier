@@ -11,11 +11,10 @@ export function resolveUiPostinstallTasks({ env }) {
         'prepare-atmosphere-renderers',
         'verify-patched-dependencies',
         'verify-native-patch-compilation',
-        'verify-vendored-reanimated-patch',
         'verify-vendored-legend-patch',
         'verify-vendored-unistyles-patch',
         'verify-sentry-native-replay-postinit-patch',
-        'verify-expo-router-web-modal-patch',
+        'verify-expo-router-native-stack-patch',
         'install-react-native-enriched-markdown-web-wasm',
         'verify-react-native-enriched-markdown-web-streaming-patch',
     ]

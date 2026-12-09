@@ -83,12 +83,14 @@ export const AvatarSkia = React.memo((props: AvatarProps) => {
 
     // Create clipping path
     const clipPath = React.useMemo(() => {
-        const path = Skia.Path.Make();
+        const builder = Skia.PathBuilder.Make();
         if (square) {
-            path.addRect(Skia.XYWHRect(0, 0, size, size));
+            builder.addRect(Skia.XYWHRect(0, 0, size, size));
         } else {
-            path.addRRect(Skia.RRectXY(Skia.XYWHRect(0, 0, size, size), size/2, size/2));
+            builder.addRRect(Skia.RRectXY(Skia.XYWHRect(0, 0, size, size), size/2, size/2));
         }
+        const path = builder.detach();
+        builder.dispose();
         return path;
     }, [square, size]);
 

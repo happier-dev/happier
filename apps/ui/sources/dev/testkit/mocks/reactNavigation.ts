@@ -1,6 +1,7 @@
 import * as React from 'react';
-import { getFocusedRouteNameFromRoute, StackRouter, type ParamListBase } from '@react-navigation/core';
-import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { getFocusedRouteNameFromRoute } from 'expo-router/build/react-navigation/core/getFocusedRouteNameFromRoute';
+import type { ParamListBase } from 'expo-router/build/react-navigation/core/index';
+import type { NativeStackNavigationProp } from 'expo-router/build/react-navigation/native-stack/index';
 
 type NavigationPropFixture = NativeStackNavigationProp<ParamListBase>;
 
@@ -12,9 +13,15 @@ type NavigationPropFixture = NativeStackNavigationProp<ParamListBase>;
 export function createNavigationPropMock(
     overrides: Partial<NavigationPropFixture> = {},
 ): NavigationPropFixture {
-    const state = StackRouter({}).getInitialState({
-        routeNames: ['test-route'], routeParamList: {}, routeGetIdList: {},
-    });
+    const state: ReturnType<NavigationPropFixture['getState']> = {
+        key: 'test-stack',
+        routeKeySeq: 1,
+        type: 'stack',
+        stale: false,
+        index: 0,
+        routeNames: ['test-route'],
+        routes: [{ key: 'test-route-1', name: 'test-route' }],
+    };
     const unsupported = (): never => {
         throw new Error('Configure the navigation SDK port used by this test');
     };
@@ -27,8 +34,8 @@ export function createNavigationPropMock(
         getState: () => state,
         getParent: unsupported,
         dispatch: unsupported,
+        dispatchSync: unsupported,
         navigate: unsupported,
-        navigateDeprecated: unsupported,
         preload: unsupported,
         reset: unsupported,
         goBack: unsupported,
@@ -62,6 +69,7 @@ export function createReactNavigationNativeMock(options: CreateReactNavigationNa
         addListener: () => () => undefined,
         canGoBack: () => false,
         dispatch: () => undefined,
+        dispatchSync: () => undefined,
         getState: () => ({ index: 0, routes: [] }),
         goBack: () => undefined,
         navigate: () => undefined,

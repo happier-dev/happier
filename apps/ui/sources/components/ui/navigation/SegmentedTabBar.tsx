@@ -631,7 +631,7 @@ const SlidingThumb = React.memo(function SlidingThumb(props: Readonly<{
                 fallbackColor={paintColor(theme.colors.segmentedControl.activeBackground, undefined, 'solidControl')}
                 gradient={gradient}
                 borderRadius={HAPPIER_SEGMENTED_METRICS.segmentRadiusPx[props.compact ? 'compact' : 'default']}
-                style={StyleSheet.absoluteFillObject}
+                style={StyleSheet.absoluteFill}
             />}
         </Animated.View>
     );
@@ -1031,7 +1031,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                                         fallbackColor={paintColor(theme.colors.segmentedControl.activeBackground, undefined, 'solidControl')}
                                         gradient={activeGradient}
                                         borderRadius={HAPPIER_SEGMENTED_METRICS.segmentRadiusPx[compact ? 'compact' : 'default']}
-                                        style={StyleSheet.absoluteFillObject}
+                                        style={StyleSheet.absoluteFill}
                                     />
                                 ) : null}
                                 {plain ? (

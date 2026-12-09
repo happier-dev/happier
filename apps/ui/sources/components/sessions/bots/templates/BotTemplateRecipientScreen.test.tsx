@@ -47,8 +47,8 @@ vi.mock('@shopify/react-native-skia', async () => (await import('@/dev/testkit/m
 vi.mock('@/components/sessions/bots/face/BotFaceRasterView', async () => import('@/components/sessions/bots/face/BotFaceRasterView.web'));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
-vi.mock('@react-navigation/native', async importOriginal => ({
-    ...await importOriginal<typeof import('@react-navigation/native')>(),
+vi.mock('expo-router/build/react-navigation/native/index', async importOriginal => ({
+    ...await importOriginal<typeof import('expo-router/build/react-navigation/native/index')>(),
     useIsFocused: () => true,
     useFocusEffect: (effect: () => void | (() => void)) => React.useEffect(effect, [effect]),
 }));

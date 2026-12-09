@@ -19,7 +19,35 @@ export function createReactNativeSkiaMock() {
                 MakeImage: () => ({ dispose: () => undefined }),
                 MakeImageFromEncoded: (data: unknown) => data == null ? null : ({ data, dispose: () => undefined }),
             },
-            Path: { Make: () => ({ addRect: () => undefined, addRRect: () => undefined }) },
+            Path: { Make: () => ({ addRect: () => undefined, addRRect: () => undefined, dispose: () => undefined }) },
+            PathBuilder: {
+                Make: () => {
+                    const builder = {
+                        addRect: () => builder,
+                        addRRect: () => builder,
+                        addCircle: () => builder,
+                        reset: () => builder,
+                        setFillType: () => builder,
+                        setIsVolatile: () => builder,
+                        moveTo: () => builder,
+                        quadTo: () => builder,
+                        build: () => ({ dispose: () => undefined }),
+                        detach: () => ({ dispose: () => undefined }),
+                        dispose: () => undefined,
+                    };
+                    return builder;
+                },
+                MakeFromPath: () => {
+                    const builder = {
+                        setFillType: () => builder,
+                        setIsVolatile: () => builder,
+                        build: () => ({ dispose: () => undefined }),
+                        detach: () => ({ dispose: () => undefined }),
+                        dispose: () => undefined,
+                    };
+                    return builder;
+                },
+            },
             XYWHRect: () => ({}), RRectXY: () => ({}),
         },
         FilterMode: { Nearest: 'nearest', Linear: 'linear' },
@@ -58,6 +86,7 @@ export function createReactNativeSkiaGlyphMock(observe: {
             Color: (value: string) => value,
             Paint: () => ({ dispose, setAntiAlias() {}, setBlendMode() {}, setShader() {}, setColor() {}, setAlphaf() {} }),
             Path: { Make: () => ({ dispose, reset() {}, addCircle() {} }) },
+            PathBuilder: { Make: () => ({ dispose, reset() {}, addCircle() {}, build: () => ({ dispose }), detach: () => ({ dispose }) }) },
             XYWHRect: (x: number, y: number, width: number, height: number) => ({ x, y, width, height }),
             RSXform: () => {
                 observe.onTransform?.();

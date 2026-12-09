@@ -12,7 +12,7 @@ vi.mock('react-native-unistyles', async () => {
     const native = await import('react-native');
     return (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock({
         rt: { screen: { width: 390, height: 844 }, breakpoint: 'xs' },
-        styleSheet: { absoluteFillObject: native.StyleSheet.absoluteFillObject },
+        styleSheet: { absoluteFill: native.StyleSheet.absoluteFill },
     });
 });
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ navigation }).module);

@@ -305,7 +305,7 @@ export function GlassEffectiveStateLine(props: Readonly<{
 const styles = StyleSheet.create(theme => ({
     // The lab preview's proportions: a short Home pane, its hero centred a little above the middle.
     homePreview: { aspectRatio: 2.8, borderRadius: theme.borderRadius.lg, borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border.default },
-    homePreviewPage: { ...StyleSheet.absoluteFillObject, alignItems: 'center', paddingTop: '13%', gap: theme.space.s12 },
+    homePreviewPage: { ...StyleSheet.absoluteFill, alignItems: 'center', paddingTop: '13%', gap: theme.space.s12 },
     homePreviewHeadline: { width: '22%', height: 6, borderRadius: 3, backgroundColor: theme.colors.text.primary, opacity: 0.7 },
     homePreviewComposer: { width: '46%', height: '15%', borderRadius: theme.borderRadius.md },
     homePreviewCards: { position: 'absolute', left: '8%', right: '8%', bottom: 0, height: '22%', flexDirection: 'row', gap: '3%' },

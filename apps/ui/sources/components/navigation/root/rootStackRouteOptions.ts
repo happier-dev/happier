@@ -1,5 +1,7 @@
 import { Platform } from 'react-native';
-import type { ExtendedStackNavigationOptions } from 'expo-router/build/layouts/StackClient';
+import type { Stack } from 'expo-router';
+import type { ComponentProps } from 'react';
+import type { WebRouteModalOptions } from './routeModal/WebRouteModalPresenter';
 import { t } from '@/text';
 import type { NewSessionPresentationModeV1 } from '@/sync/domains/settings/registry/account/accountSessionCreationSettingDefinitions';
 import { createFriendsStackScreenOptions, createInboxStackScreenOptions } from '@/utils/navigation/createSocialStackScreenOptions';
@@ -7,7 +9,8 @@ import { resolveNewSessionPickerRoutePresentation, resolveNewSessionPickerWebMod
 import { createSessionPageScreenOptions } from '@/components/navigation/sessionRouteScreenOptions';
 import { PROJECT_PAGE_ROUTE_NAMES } from '@/components/workspaceCockpit/project/projectPages';
 
-type StackScreenOptions = ExtendedStackNavigationOptions;
+export type StackScreenOptions = Exclude<NonNullable<ComponentProps<typeof Stack.Screen>['options']>, (...args: never[]) => unknown>
+    & Pick<WebRouteModalOptions, 'webModalStyle'>;
 const MAIN_TAB_STACK_SCREEN_OPTIONS = { animation: 'none' } as const;
 
 /**

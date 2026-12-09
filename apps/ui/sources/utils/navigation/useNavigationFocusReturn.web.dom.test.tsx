@@ -13,7 +13,7 @@ vi.mock('react-native', () => vi.importActual('react-native-web'));
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     const { StyleSheet } = await vi.importActual<typeof import('react-native')>('react-native-web');
-    return createUnistylesMock({ styleSheet: { absoluteFillObject: StyleSheet.absoluteFillObject } });
+    return createUnistylesMock({ styleSheet: { absoluteFill: StyleSheet.absoluteFill } });
 });
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
     pathname: () => window.location.pathname,
@@ -21,7 +21,7 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 }).module);
 vi.mock('expo-router/build/fork/getPathFromState', async () =>
     (await import('@/dev/testkit/runtime/installedExpoPathSerializer')).loadInstalledExpoPathSerializer());
-vi.mock('@react-navigation/native', async () =>
+vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => key }));
 

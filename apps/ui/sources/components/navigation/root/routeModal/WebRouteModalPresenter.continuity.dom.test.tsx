@@ -4,22 +4,33 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@react-navigation/native', async () => await vi.importActual('@react-navigation/native'));
-vi.mock('@react-navigation/native-stack', () => ({
+// React Native is the platform boundary; Expo Router and navigation state stay real.
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock();
+});
+vi.mock('expo-router', async () => await vi.importActual('expo-router/build/index'));
+vi.mock('expo-router/build/react-navigation/native/index', async () => await vi.importActual('expo-router/build/react-navigation/native/index'));
+const pageStackBoundary = vi.hoisted(() => ({ render: vi.fn() }));
+vi.mock('expo-router/build/react-navigation/native-stack/index', () => ({
     NativeStackView: (props: Readonly<{
         state: Readonly<{ index: number; routes: readonly Readonly<{ key: string }>[] }>;
         descriptors: Readonly<Record<string, Readonly<{ render: () => React.ReactNode }>>>;
-    }>) => (
-        <div data-testid="page-stack">
+    }>) => {
+        pageStackBoundary.render();
+        return <div data-testid="page-stack">
             {props.descriptors[props.state.routes[props.state.index]!.key]!.render()}
-        </div>
-    ),
+        </div>;
+    },
 }));
 
-import { BaseNavigationContainer, DefaultTheme, PreventRemoveProvider } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from 'expo-router/build/react-navigation/native-stack/index';
+const { useNavigation } = await import('expo-router/build/react-navigation/native/index');
+const { ExpoRoot, Stack, router } = await import('expo-router');
+const { getMockContext } = await import('expo-router/build/testing-library/mock-config');
 import { WebRouteModalPresenter } from './WebRouteModalPresenter';
 import { splitWebRouteModalState } from './routeModalPresentation';
-import { WebRouteModalStackView } from './WebRouteModalStackNavigator';
+const { WebRouteModalStack } = await import('./WebRouteModalStack');
 
 function installViewportBoundary(initialWidth: number) {
     let width = initialWidth;
@@ -89,6 +100,8 @@ describe('web route-modal continuity', () => {
         viewport = installViewportBoundary(1440);
         container = document.createElement('div');
         document.body.appendChild(container);
+        window.history.replaceState(null, '', '/home');
+        pageStackBoundary.render.mockClear();
         root = createRoot(container);
     });
     afterEach(async () => {
@@ -131,7 +144,6 @@ describe('web route-modal continuity', () => {
 
     it('reuses state.routes without allocating when no modal route is open and isolates the page stack from modal-only updates', async () => {
         const homeRoute = { key: 'home-1', name: 'home' } as const;
-        const modalRoute = { key: 'modal-1', name: 'picker' } as const;
         const baseRoutes = [homeRoute];
         const splitNoModal = splitWebRouteModalState(
             { routes: baseRoutes, index: 0 },
@@ -141,69 +153,41 @@ describe('web route-modal continuity', () => {
         expect(splitNoModal.pageIndex).toBe(0);
         expect(splitNoModal.modalRoutes).toHaveLength(0);
 
-        const homeRender = vi.fn(() => <div data-testid="home-page">Home</div>);
-        const modalRender = vi.fn(() => <div data-testid="modal-page">Modal</div>);
-        const fakeNav = {
-            goBack: vi.fn(),
-            dispatch: vi.fn(),
-            isFocused: () => true,
-            addListener: () => () => {},
-            emit: () => ({ defaultPrevented: false }),
-            getId: () => undefined,
-            getParent: () => undefined,
-            getState: () => ({ key: 'stack-1', index: 0, routeNames: ['home', 'picker'], routes: [homeRoute], stale: false, type: 'stack' }),
-        } as unknown as React.ComponentProps<typeof WebRouteModalStackView>['navigation'];
-        const homeDescriptor = {
-            route: homeRoute,
-            navigation: fakeNav,
-            options: { headerShown: false },
-            render: homeRender,
-        };
-        const makeModalDescriptor = (title: string) => ({
-            route: modalRoute,
-            navigation: fakeNav,
-            options: { presentation: 'modal' as const, title },
-            render: modalRender,
+        let modalNavigation: NativeStackNavigationProp<{ home: undefined; picker: undefined }> | undefined;
+        function PickerRoute() {
+            const navigation = useNavigation<NativeStackNavigationProp<{ home: undefined; picker: undefined }>>();
+            React.useLayoutEffect(() => { modalNavigation = navigation; }, [navigation]);
+            return <div data-testid="modal-page">Modal</div>;
+        }
+        const context = getMockContext({
+            _layout: () => <WebRouteModalStack initialRouteName="home">
+                <Stack.Screen name="home" options={{ headerShown: false }} />
+                <Stack.Screen name="picker" options={{ presentation: 'modal', title: 'Select machine' }} />
+            </WebRouteModalStack>,
+            home: () => <div data-testid="home-page">Home</div>,
+            picker: PickerRoute,
         });
-        const describe = vi.fn();
+        await act(async () => {
+            root.render(<ExpoRoot context={context} location={new URL(window.location.href)} />);
+        });
+        await vi.waitFor(() => { expect(document.querySelector('[data-testid="home-page"]')).not.toBeNull(); });
+        const pageRenderCount = pageStackBoundary.render.mock.calls.length;
+        const homePage = document.querySelector('[data-testid="home-page"]');
 
-        const renderStack = (
-            routes: readonly (typeof homeRoute | typeof modalRoute)[],
-            index: number,
-            modalTitle?: string,
-        ) => (
-            <BaseNavigationContainer theme={DefaultTheme}>
-                <PreventRemoveProvider>
-                <WebRouteModalStackView
-                    state={{
-                        key: 'stack-1',
-                        type: 'stack',
-                        stale: false,
-                        routeNames: ['home', 'picker'],
-                        preloadedRoutes: [],
-                        routes: [...routes],
-                        index,
-                    } as React.ComponentProps<typeof WebRouteModalStackView>['state']}
-                    navigation={fakeNav}
-                    descriptors={(modalTitle
-                        ? { [homeRoute.key]: homeDescriptor, [modalRoute.key]: makeModalDescriptor(modalTitle) }
-                        : { [homeRoute.key]: homeDescriptor }) as unknown as React.ComponentProps<typeof WebRouteModalStackView>['descriptors']}
-                    describe={describe as unknown as React.ComponentProps<typeof WebRouteModalStackView>['describe']}
-                />
-                </PreventRemoveProvider>
-            </BaseNavigationContainer>
-        );
+        // Push a modal, update only its options, then pop it through the real router.
+        await act(async () => { router.push('/picker'); });
+        await vi.waitFor(() => { expect(modalNavigation).toBeDefined(); });
+        expect(document.querySelector('[data-testid="modal-page"]')).not.toBeNull();
+        for (const title of ['Select machine (2)', 'Select machine (3)']) {
+            await act(async () => { modalNavigation!.setOptions({ title }); });
+            const dialog = document.querySelector('[role="dialog"]');
+            const titleId = dialog?.getAttribute('aria-labelledby');
+            expect(titleId ? document.getElementById(titleId)?.textContent : null).toBe(title);
+        }
+        await act(async () => { router.back(); });
+        await vi.waitFor(() => { expect(document.querySelector('[data-testid="modal-page"]')).toBeNull(); });
 
-        await act(async () => { root.render(renderStack([homeRoute], 0)); });
-        expect(homeRender).toHaveBeenCalledTimes(1);
-
-        // Push a modal, update modal options twice, then pop the modal.
-        // The underlying page stack routes & descriptor never changed, so Home must not re-render.
-        await act(async () => { root.render(renderStack([homeRoute, modalRoute], 1, 'Select machine')); });
-        await act(async () => { root.render(renderStack([homeRoute, modalRoute], 1, 'Select machine (2)')); });
-        await act(async () => { root.render(renderStack([homeRoute, modalRoute], 1, 'Select machine (3)')); });
-        await act(async () => { root.render(renderStack([homeRoute], 0)); });
-
-        expect(homeRender).toHaveBeenCalledTimes(1);
+        expect(document.querySelector('[data-testid="home-page"]')).toBe(homePage);
+        expect(pageStackBoundary.render).toHaveBeenCalledTimes(pageRenderCount);
     });
 });

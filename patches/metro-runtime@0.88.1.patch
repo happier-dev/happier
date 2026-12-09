@@ -1,10 +1,10 @@
 diff --git a/src/modules/HMRClient.js b/src/modules/HMRClient.js
-index 3e2652d7a43ff0d2ab3ad7556ecf79f88f7a6edb..47de354ddfd3858187048e84b5a62b412a28c640 100644
+index 534ac87..97b3f61 100644
 --- a/src/modules/HMRClient.js
 +++ b/src/modules/HMRClient.js
-@@ -2,6 +2,9 @@
- 
+@@ -3,6 +3,9 @@
  const EventEmitter = require("./vendor/eventemitter3");
+ const HEARTBEAT_INTERVAL_MS = 20_000;
  const inject = ({ module: [id, code], sourceURL }) => {
 +  if (global._WORKLETS_BUNDLE_MODE_ENABLED && global.__workletsModuleProxy?.propagateModuleUpdate) {
 +    global.__workletsModuleProxy.propagateModuleUpdate(code, sourceURL);

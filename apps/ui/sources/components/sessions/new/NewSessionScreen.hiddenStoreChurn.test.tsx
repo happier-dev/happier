@@ -50,8 +50,8 @@ const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/
 const { ComposerBannerCollapseProvider } = await import('@/components/sessions/composerBanners/ComposerBannerCollapseProvider');
 const { getStorage } = await import('@/sync/domains/state/storage');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
-const { NavigationContext } = await import('@react-navigation/native');
-const { HeaderHeightContext } = await import('@react-navigation/elements');
+const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
+const { HeaderHeightContext } = await import('expo-router/build/react-navigation/elements/index');
 
 function EmbeddedHomeComposer(props: Readonly<{ presented: boolean }>) {
     const { host } = useNewSessionEmbeddedHostState();

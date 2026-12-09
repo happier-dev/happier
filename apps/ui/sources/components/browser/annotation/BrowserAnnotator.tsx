@@ -544,7 +544,7 @@ const styles = StyleSheet.create((theme) => ({
     paletteTrack: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
     paletteContent: { flexGrow: 1, justifyContent: 'center' },
     stage: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         alignItems: 'center',
         gap: theme.space.s12,
         padding: theme.space.s16,

@@ -61,8 +61,8 @@ vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock().module;
 });
-vi.mock('@react-navigation/native', async (importOriginal) => ({
-    ...await importOriginal<typeof import('@react-navigation/native')>(),
+vi.mock('expo-router/build/react-navigation/native/index', async (importOriginal) => ({
+    ...await importOriginal<typeof import('expo-router/build/react-navigation/native/index')>(),
     useNavigation: () => ({ dispatch: vi.fn() }),
     usePreventRemove: () => undefined,
 }));

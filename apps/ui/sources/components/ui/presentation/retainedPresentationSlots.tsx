@@ -300,10 +300,10 @@ const portalStyles = StyleSheet.create(() => ({
     // The overlay container fills the app and never intercepts touches itself — only the positioned
     // webview slots are interactive (`box-none`).
     overlay: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
     },
     floatingLayer: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         zIndex: FLOATING_LAYER_Z_INDEX,
     },
 }));

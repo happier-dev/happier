@@ -15,7 +15,7 @@ const preventRemove = vi.hoisted(() => ({
     navigationContext: null as React.Context<Readonly<Record<string, unknown>> | undefined> | null,
 }));
 
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     const boundary = createReactNavigationNativeMock({ usePreventRemove: (
         enabled: boolean,

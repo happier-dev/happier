@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { NavigationContext, usePreventRemove } from '@react-navigation/native';
+import { NavigationContext, usePreventRemove } from 'expo-router/build/react-navigation/native/index';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { isBackwardRouteRemovalAction } from './runGuardedNavigation';

@@ -868,7 +868,7 @@ export function StepMotionStage({ children }: React.PropsWithChildren) {
             </OpeningBuildGlyphsContext.Provider>
             {warming && renderer && !openingPrepared && !opening ? <View pointerEvents="none" accessible={false} accessibilityElementsHidden
                 importantForAccessibility="no-hide-descendants" aria-hidden
-                style={[StyleSheet.absoluteFillObject, { zIndex: 1001, opacity: paints ? 1 : 0 }]}>
+                style={[StyleSheet.absoluteFill, { zIndex: 1001, opacity: paints ? 1 : 0 }]}>
                 {paints?.freeze?.image ? <renderer.StepFreezeImage
                     key={paints.animation.epoch}
                     freeze={paints.freeze}

@@ -88,7 +88,7 @@ vi.mock('@/modal', async () => {
 });
 vi.mock('expo-router', async () => {
     const React = await import('react');
-    const { NavigationContext } = await import('@react-navigation/native');
+    const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     const router = createExpoRouterMock({
         params: () => routeBoundary.params,
@@ -131,10 +131,10 @@ vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();
 });
-vi.mock('@react-navigation/native', async (importOriginal) => {
+vi.mock('expo-router/build/react-navigation/native/index', async (importOriginal) => {
     const React = await import('react');
     return {
-        ...await importOriginal<typeof import('@react-navigation/native')>(),
+        ...await importOriginal<typeof import('expo-router/build/react-navigation/native/index')>(),
         useFocusEffect: (effect: () => void | (() => void)) => React.useEffect(effect, [effect]),
         useIsFocused: () => screenFocusBoundary.focused,
     };
@@ -1579,7 +1579,7 @@ describe('multi-Home Session creation composition', () => {
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('covered-composer', { applyConnectionManager: true }));
         const { HubComposerSection } = await import('@/components/hub/composer/HubComposerSection');
         const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
-        const { NavigationContext } = await import('@react-navigation/native');
+        const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
         const { NewSessionComposerCard } = await import('../components/NewSessionComposerCard');
         const navigation = { push: routeBoundary.push, replace: routeBoundary.replace, back: () => {} };
         // A covering page changes only native screen focus; the Home destination stays visible beneath it.
@@ -4492,7 +4492,7 @@ describe('multi-Home Session creation composition', () => {
         routeBoundary.params = { serverId: homeAScopeId };
         const { default: MachinePickerScreen } = await import('@/app/(app)/new/pick/machine');
         const { createRootStackRouteOptions } = await import('@/components/navigation/root/rootStackRouteOptions');
-        const { BaseNavigationContainer, createNavigatorFactory, useNavigationBuilder, StackRouter } = await import('@react-navigation/native');
+        const { BaseNavigationContainer, createNavigatorFactory, useNavigationBuilder, StackRouter } = await import('expo-router/build/react-navigation/native/index');
         const { splitWebRouteModalState } = await import('@/components/navigation/root/routeModal/routeModalPresentation');
         const options = createRootStackRouteOptions('auto');
         let leavePicker: (() => void) | undefined;

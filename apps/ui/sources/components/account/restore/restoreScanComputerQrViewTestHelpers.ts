@@ -71,7 +71,7 @@ export function installRestoreScanComputerQrViewCommonModuleMocks(
         return routerMock.module;
     });
 
-    vi.mock('@react-navigation/native', async () => {
+    vi.mock('expo-router/build/react-navigation/native/index', async () => {
         const activeOptions = restoreScanComputerQrViewModuleState.options;
         if (activeOptions.reactNavigation) {
             return await activeOptions.reactNavigation();

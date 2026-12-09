@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it } from 'vitest';
-import { useTheme } from '@react-navigation/native';
+import { useTheme } from 'expo-router/build/react-navigation/native/index';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 
 import { GlassMaterialRuntime } from './GlassMaterialRuntime';

@@ -122,7 +122,7 @@ export function FirstOpenOverlayRoute() {
     if (!prepared) return null;
     const { FirstOpenScene, FirstOpenOverlayReplica } = prepared.Presentation;
     return (
-        <Animated.View style={[StyleSheet.absoluteFillObject, { opacity }]}>
+        <Animated.View style={[StyleSheet.absoluteFill, { opacity }]}>
             {start ? (
                 <FirstOpenOverlayReplica welcome={start.welcome} epoch={start.epoch} windowRect={start.windowRect}
                     onSettled={buildSettled} />

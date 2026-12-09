@@ -233,7 +233,7 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.input.text,
         padding: 0,
     },
-    pendingEditor: { ...NativeStyleSheet.absoluteFillObject, opacity: 0 },
+    pendingEditor: { ...NativeStyleSheet.absoluteFill, opacity: 0 },
     stack: {
         gap: 10,
     },

@@ -262,7 +262,7 @@ function NoticeCard({ notice, leaving }: Readonly<{ notice: PresentationNotice; 
                 accessibilityRole={notice.severity === 'error' ? 'alert' : 'text'}
                 accessibilityLiveRegion={leaving ? 'none' : notice.severity === 'error' ? 'assertive' : 'polite'}
             >
-                <GlassSurface surfaceGroup="floating" style={[StyleSheet.absoluteFillObject, { borderRadius: NOTICE_RADIUS_PX }]}>{null}</GlassSurface>
+                <GlassSurface surfaceGroup="floating" style={[StyleSheet.absoluteFill, { borderRadius: NOTICE_RADIUS_PX }]}>{null}</GlassSurface>
                 {notice.leading ? <View style={styles.noticeLeading}>{notice.leading}</View> : null}
                 {notice.approval && !leaving ? <NoticeApproval key={notice.approval.artifactId} registration={notice.approval} />
                     : <Text style={styles.noticeText}>{renderNoticeMessage(notice.message, notice.emphasis, styles.noticeEmphasis)}</Text>}

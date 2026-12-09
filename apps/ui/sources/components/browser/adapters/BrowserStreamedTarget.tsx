@@ -47,7 +47,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         position: 'absolute',
     },
     inputOverlay: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
     },
     // A letterboxed page (another viewer's screen sets its size) keeps an edge of its own against the
     // inset around it, so the bars read as space outside the page, not as part of it.

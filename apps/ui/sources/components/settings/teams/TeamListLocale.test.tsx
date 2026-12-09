@@ -13,7 +13,7 @@ installSettingsViewCommonModuleMocks({
         const { createCapturingFlatListMock } = await import('@/dev/testkit/mocks/virtualizedList');
         return createReactNativeWebMock(createCapturingFlatListMock({ renderItemLimit: 8 }).module);
     }, storage: 'real', text: () => vi.importActual('@/text') });
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     return createReactNavigationNativeMock();
 });
@@ -34,7 +34,7 @@ const { resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSn
 const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
 const { preloadTranslations, getPreferredLanguage } = await import('@/text');
 const { commitPreferredLanguage } = await import('@/text/preferredLanguage');
-const { NavigationContext, useNavigation } = await import('@react-navigation/native');
+const { NavigationContext, useNavigation } = await import('expo-router/build/react-navigation/native/index');
 
 function NativeRoute({ children }: React.PropsWithChildren) {
     return <NavigationContext.Provider value={useNavigation()}>{children}</NavigationContext.Provider>;

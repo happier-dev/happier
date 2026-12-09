@@ -299,7 +299,7 @@ const styles = StyleSheet.create((theme) => ({
         borderColor: theme.colors.border.default,
         backgroundColor: theme.colors.surface.base,
     },
-    scrim: { ...StyleSheet.absoluteFillObject, backgroundColor: theme.colors.text.primary, opacity: 0.18 },
+    scrim: { ...StyleSheet.absoluteFill, backgroundColor: theme.colors.text.primary, opacity: 0.18 },
     sheet: {
         position: 'absolute',
         left: 0,

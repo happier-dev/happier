@@ -169,7 +169,7 @@ export const RetainedPanelSurface = React.memo((props: Readonly<{
                 accessibilityElementsHidden={isWeb ? undefined : !active}
                 importantForAccessibility={isWeb ? undefined : active ? 'auto' : 'no-hide-descendants'}
                 style={[
-                    StyleSheet.absoluteFillObject,
+                    StyleSheet.absoluteFill,
                     pointer.webStyle,
                     {
                         opacity: active ? 1 : 0,

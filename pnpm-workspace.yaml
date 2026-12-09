@@ -64,11 +64,12 @@ supportedArchitectures:
     - musl
 overrides:
   "@earendil-works/pi-coding-agent@0.81.0>@earendil-works/pi-agent-core": 0.81.0
-  "@react-navigation/core": 7.21.5
-  "@react-navigation/native": 7.3.8
+  "@more-tech/react-native-libsodium": 1.5.6
+  "@react-navigation/core": 7.25.1
+  "@react-navigation/native": 7.5.3
   "@tauri-apps/api": 2.12.1
-  react: 19.2.0
-  react-dom: 19.2.0
+  react: 19.3.0
+  react-dom: 19.3.0
   tar: 8.1.5
   "cross-spawn@^7": 7.1.2
   "@modelcontextprotocol/sdk>express": 5.3.0
@@ -89,24 +90,29 @@ overrides:
   vite-node: 3.2.4
   vitest: 3.2.4
   "@elevenlabs/client": 1.18.0
-  "@expo/metro-config": 55.0.13
+  "@expo/metro-config": 58.0.26
   "@legendapp/list": 3.3.3
   "@pierre/diffs": 1.5.2
   "@pierre/diffs>shiki": 4.5.0
   "@pierre/diffs>@shikijs/transformers": 4.5.0
-  "@react-native/gradle-plugin": 0.83.5
-  "@sentry/react-native": 7.11.0
-  expo-crypto: 55.0.12
-  expo-router: 55.0.10
-  expo-widgets: 55.0.15
-  metro: 0.83.5
-  metro-runtime: 0.83.5
-  react-native: 0.83.5
+  expo: 58.1.2
+  expo-crypto: 58.0.9
+  expo-notifications: 58.1.11
+  expo-router: 58.0.35
+  expo-speech-recognition: 3.1.0
+  expo-updates: 58.0.23
+  expo-widgets: 58.0.32
+  metro: 0.88.1
+  metro-config: 0.88.1
+  metro-file-map: 0.88.1
+  metro-runtime: 0.88.1
+  react-native: 0.88.2
   react-native-audio-api: 0.8.4
   react-native-enriched-markdown: 0.5.0
-  react-native-reanimated: 4.3.0
+  react-native-reanimated: 4.7.1
   react-native-unistyles: 3.5.3
-  react-native-worklets: 0.8.1
+  react-native-web: 0.21.4
+  react-native-worklets: 0.13.0
   vitest@3.2.4>vite: 7.3.1
   vite-node@3.2.4>vite: 7.3.1
   "@prisma/client": 7.10.1
@@ -144,40 +150,37 @@ allowBuilds:
 patchedDependencies:
   powershell-utils@0.2.1: patches/powershell-utils@0.2.1.patch
   tsx@4.23.12: patches/tsx@4.23.12.patch
-  expo@55.0.11: patches/expo@55.0.11.patch
-  expo-modules-core@55.0.20: patches/expo-modules-core@55.0.20.patch
-  metro-file-map@0.83.5: patches/metro-file-map@0.83.5.patch
-  react-native-web@0.21.2: patches/react-native-web@0.21.2.patch
+  expo@58.1.2: patches/expo@58.1.2.patch
+  metro-file-map@0.88.1: patches/metro-file-map@0.88.1.patch
+  react-native-web@0.21.4: patches/react-native-web@0.21.4.patch
   monaco-editor@0.57.0: patches/monaco-editor@0.57.0.patch
   "@elevenlabs/client@1.18.0": patches/@elevenlabs__client@1.18.0.patch
   "@prisma/client@7.10.1": patches/@prisma__client@7.10.1.patch
-  "@expo/cli@55.0.21": patches/@expo__cli@55.0.21.patch
-  "@expo/metro-config@55.0.13": patches/@expo__metro-config@55.0.13.patch
+  "@expo/metro-config@58.0.26": patches/@expo__metro-config@58.0.26.patch
   "@legendapp/list@3.3.3": patches/@legendapp__list@3.3.3.patch
+  "@more-tech/react-native-libsodium@1.5.6": patches/@more-tech__react-native-libsodium@1.5.6.patch
   "@pierre/diffs@1.5.2": patches/@pierre__diffs@1.5.2.patch
-  "@react-native/gradle-plugin@0.83.5": patches/@react-native__gradle-plugin@0.83.5.patch
-  "@react-navigation/core@7.21.5": patches/@react-navigation__core@7.21.5.patch
+  "@react-navigation/core@7.25.1": patches/@react-navigation__core@7.25.1.patch
   "@react-navigation/elements@2.9.17": patches/@react-navigation__elements@2.9.17.patch
-  "@sentry/react-native@7.11.0": patches/@sentry__react-native@7.11.0.patch
   "@socket.io/redis-streams-adapter@0.3.1": patches/@socket.io__redis-streams-adapter@0.3.1.patch
-  expo-crypto@55.0.12: patches/expo-crypto@55.0.12.patch
-  expo-notifications@55.0.16: patches/expo-notifications@55.0.16.patch
-  expo-router@55.0.10: patches/expo-router@55.0.10.patch
-  expo-updates@55.0.18: patches/expo-updates@55.0.18.patch
-  expo-widgets@55.0.15: patches/expo-widgets@55.0.15.patch
+  expo-crypto@58.0.9: patches/expo-crypto@58.0.9.patch
+  expo-notifications@58.1.11: patches/expo-notifications@58.1.11.patch
+  expo-router@58.0.35: patches/expo-router@58.0.35.patch
+  expo-speech-recognition@3.1.0: patches/expo-speech-recognition@3.1.0.patch
+  expo-updates@58.0.23: patches/expo-updates@58.0.23.patch
+  expo-widgets@58.0.32: patches/expo-widgets@58.0.32.patch
   jiti@2.7.0: patches/jiti@2.7.0.patch
   libmime@5.4.7: patches/libmime@5.4.7.patch
-  metro-runtime@0.83.5: patches/metro-runtime@0.83.5.patch
-  metro@0.83.5: patches/metro@0.83.5.patch
-  metro-config@0.83.5: patches/metro-config@0.83.5.patch
-  metro-source-map@0.83.5: patches/metro-source-map@0.83.5.patch
+  metro-runtime@0.88.1: patches/metro-runtime@0.88.1.patch
+  metro@0.88.1: patches/metro@0.88.1.patch
+  metro-config@0.88.1: patches/metro-config@0.88.1.patch
   mysql2@3.26.1: patches/mysql2@3.26.1.patch
   react-native-audio-api@0.8.4: patches/react-native-audio-api@0.8.4.patch
   react-native-enriched-markdown@0.5.0: patches/react-native-enriched-markdown@0.5.0.patch
-  react-native-reanimated@4.3.0: patches/react-native-reanimated@4.3.0.patch
+  react-native-reanimated@4.7.1: patches/react-native-reanimated@4.7.1.patch
   react-native-unistyles@3.5.3: patches/react-native-unistyles@3.5.3.patch
-  react-native-worklets@0.8.1: patches/react-native-worklets@0.8.1.patch
-  react-native@0.83.5: patches/react-native@0.83.5.patch
+  react-native-worklets@0.13.0: patches/react-native-worklets@0.13.0.patch
+  react-native@0.88.2: patches/react-native@0.88.2.patch
   socket.io-adapter@2.5.9: patches/socket.io-adapter@2.5.9.patch
   socket.io@4.8.4: patches/socket.io@4.8.4.patch
   vite-node@3.2.4: patches/vite-node@3.2.4.patch
@@ -208,3 +211,17 @@ minimumReleaseAgeExclude:
   - fumadocs-core@16.20.1
   - fumadocs-mdx@16.0.1
   - fumadocs-ui@16.20.1
+  - "@expo/cli@58.1.24"
+  - "@expo/log-box@58.0.16"
+  - "@expo/metro-file-map@58.0.9"
+  - "@expo/metro-runtime@58.0.19"
+  - "@expo/router-server@58.0.26"
+  - "@expo/ui@58.1.1"
+  - babel-preset-expo@58.0.29
+  - expo-file-system@58.0.17
+  - expo-router@58.0.35
+  - expo-secure-store@58.0.4
+  - expo-status-bar@58.0.6
+  - expo-widgets@58.0.32
+  - expo@58.1.2
+  - "@expo/metro-config@58.0.26"

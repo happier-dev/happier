@@ -19,7 +19,7 @@ installPromptRegistriesCommonModuleMocks({ storage: original => original(), text
         params: () => nav.params,
         router: { replace: nav.replace },
     }).module });
-vi.mock('@react-navigation/native', async () =>
+vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 vi.mock('@/utils/platform/responsive', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/utils/platform/responsive')>();

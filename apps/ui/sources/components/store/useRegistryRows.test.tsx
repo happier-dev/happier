@@ -3,7 +3,7 @@ import { renderHook, standardCleanup } from '@/dev/testkit';
 import type { RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
 import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
 
-vi.mock('@react-navigation/native', async () =>
+vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 const { useRegistryRows, previewSourceSections, STORE_SECTION_PREVIEW_ROWS } = await import('./StoreKindPage');
 

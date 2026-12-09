@@ -621,7 +621,7 @@ const styles = StyleSheet.create((theme) => ({
         overflow: 'hidden'
     },
     waitingEdge: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         borderRadius: theme.parts.toolCard.radius,
         borderWidth: 1,
         borderColor: theme.colors.state.attention.foreground,

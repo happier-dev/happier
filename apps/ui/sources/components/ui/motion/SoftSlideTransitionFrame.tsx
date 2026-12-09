@@ -114,11 +114,11 @@ const stylesheet = StyleSheet.create({
         width: '100%',
     },
     exitLayer: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         zIndex: 1,
     },
     blurFill: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
     },
 });
 

@@ -25,10 +25,10 @@ import {
 } from 'react-native';
 import {
     GestureDetector,
-    Swipeable,
     type ComposedGesture,
     type GestureType,
 } from 'react-native-gesture-handler';
+import Swipeable, { type SwipeableMethods } from 'react-native-gesture-handler/ReanimatedSwipeable';
 import {
     StyleSheet,
     useUnistyles,
@@ -704,7 +704,7 @@ const SessionItemContent = React.memo(
             sessionId: resolvedSession.id,
             serverId: serverId ?? null,
         }));
-        const swipeableRef = React.useRef<Swipeable | null>(null);
+        const swipeableRef = React.useRef<SwipeableMethods | null>(null);
         const contextMenuAnchorRef = React.useRef<View>(null);
         // The row's picture: an accepted Pin to rail travels from here (lab `b-rail` signature move).
         const identityRef = React.useRef<View>(null);

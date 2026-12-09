@@ -219,7 +219,7 @@ describe('modelPacks installer (native)', () => {
     const boundary = { ...fs, File: ReceiptFile };
     try {
       const normalFile = new ReceiptFile(root, packId, 'normal-read.txt');
-      normalFile.write(privateContents);
+      normalFile.writeSync(privateContents);
       await expect(normalFile.text()).resolves.toBe(privateContents);
       expect((await getModelPackInstallSummary({ packId }, { fs: boundary })).installed).toBe(false);
       expect(warning).not.toHaveBeenCalled();

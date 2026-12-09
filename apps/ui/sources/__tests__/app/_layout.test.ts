@@ -2,7 +2,7 @@ import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import renderer, { act } from 'react-test-renderer';
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
-import { getStateFromPath } from '@react-navigation/core';
+import { getStateFromPath } from 'expo-router/build/react-navigation/core/index';
 import { getRoutes } from 'expo-router/build/getRoutes';
 import { getReactNavigationConfig } from 'expo-router/build/getReactNavigationConfig';
 import type { RequireContext } from 'expo-router/build/types';
@@ -107,13 +107,13 @@ vi.mock('react-native-reanimated', async () => {
 
 // Native navigation is an SDK boundary; loading its ESM entry in Node bypasses
 // Vitest's React Native substitute and attempts to parse the native Flow source.
-vi.mock('@react-navigation/native', async () =>
+vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 
 // Expo's CJS fork requires the native entry outside Vitest. These root tests
 // use ordinary navigation, so its pure SDK serializer is the relevant boundary.
 vi.mock('expo-router/build/fork/getPathFromState', async () => ({
-    getPathFromState: (await import('@react-navigation/core')).getPathFromState,
+    getPathFromState: (await import('expo-router/build/react-navigation/core/index')).getPathFromState,
 }));
 
 vi.mock('socket.io-client', () => {

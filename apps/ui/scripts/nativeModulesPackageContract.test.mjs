@@ -16,7 +16,6 @@ const scriptsDir = dirname(fileURLToPath(import.meta.url));
 const appRoot = dirname(scriptsDir);
 const repoRoot = dirname(dirname(appRoot));
 const nodeRequire = createRequire(import.meta.url);
-const monorepoExpoAutolinkingSearchPaths = ['../../node_modules', './node_modules'];
 
 async function readJson(path) {
     return JSON.parse(await readFile(path, 'utf-8'));
@@ -67,18 +66,10 @@ function parseScopeTokens(rawScope) {
     );
 }
 
-function expectedAutolinkingConfig(excludedPackages) {
-    const exclude = [...excludedPackages];
-    return {
-        searchPaths: monorepoExpoAutolinkingSearchPaths,
-        ...(exclude.length > 0
-            ? {
-                exclude,
-                ios: { exclude },
-                android: { exclude },
-            }
-            : {}),
-    };
+function readOptionalNativeModuleExclusions(config) {
+    const plugin = config?.plugins?.find((entry) => Array.isArray(entry) && entry[0] === './plugins/withNativeModuleAutolinking.js');
+    assert.ok(plugin, 'Expected the native autolinking prebuild configuration');
+    return plugin[1].excludedModules;
 }
 
 async function findUiFirstPartyNativeExpoModules() {
@@ -562,12 +553,12 @@ test('ssh-native native bridges distinguish rejected host-key prompts from untru
 test('HAPPIER_ENABLE_NATIVE_SSH controls Expo autolinking exclusion for ssh-native', async () => {
     const disabledConfig = await loadAppConfigWithNativeSshFlag('0');
     assert.deepEqual(
-        disabledConfig?.autolinking,
-        expectedAutolinkingConfig(['@happier-dev/ssh-native']),
+        readOptionalNativeModuleExclusions(disabledConfig),
+        ['@happier-dev/ssh-native'],
     );
 
     const enabledConfig = await loadAppConfigWithNativeSshFlag('1');
-    assert.deepEqual(enabledConfig?.autolinking, expectedAutolinkingConfig([]));
+    assert.deepEqual(readOptionalNativeModuleExclusions(enabledConfig), []);
 });
 
 test('terminal-native declares Expo module metadata and gated package surface', async () => {
@@ -1240,17 +1231,17 @@ test('terminal-native is registered as a workspace and UI dependency', async () 
 test('HAPPIER_ENABLE_TERMINAL_NATIVE controls Expo autolinking exclusion for terminal-native', async () => {
     const disabledConfig = await loadAppConfigWithNativeFlags({ nativeSsh: '1', terminalNative: '0' });
     assert.deepEqual(
-        disabledConfig?.autolinking,
-        expectedAutolinkingConfig(['@happier-dev/terminal-native']),
+        readOptionalNativeModuleExclusions(disabledConfig),
+        ['@happier-dev/terminal-native'],
     );
 
     const enabledConfig = await loadAppConfigWithNativeFlags({ nativeSsh: '1', terminalNative: '1' });
-    assert.deepEqual(enabledConfig?.autolinking, expectedAutolinkingConfig([]));
+    assert.deepEqual(readOptionalNativeModuleExclusions(enabledConfig), []);
 
     const nonExactConfig = await loadAppConfigWithNativeFlags({ nativeSsh: '1', terminalNative: 'true' });
     assert.deepEqual(
-        nonExactConfig?.autolinking,
-        expectedAutolinkingConfig(['@happier-dev/terminal-native']),
+        readOptionalNativeModuleExclusions(nonExactConfig),
+        ['@happier-dev/terminal-native'],
         'Terminal native inputs must activate only for the exact approved value HAPPIER_ENABLE_TERMINAL_NATIVE=1.',
     );
 });
@@ -1279,7 +1270,7 @@ test('EAS build install scopes include active first-party native Expo modules', 
             nativeSsh: env.HAPPIER_ENABLE_NATIVE_SSH,
             terminalNative: env.HAPPIER_ENABLE_TERMINAL_NATIVE,
         });
-        const excluded = new Set(config?.autolinking?.exclude ?? []);
+        const excluded = new Set(readOptionalNativeModuleExclusions(config));
         const requiredNativeModules = nativeModules.filter((nativeModule) => !excluded.has(nativeModule.packageName));
         const scopeTokens = parseScopeTokens(env.HAPPIER_INSTALL_SCOPE);
 

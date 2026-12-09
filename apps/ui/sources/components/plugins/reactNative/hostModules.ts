@@ -2,8 +2,8 @@ import * as React from 'react';
 import * as ReactJsxRuntime from 'react/jsx-runtime';
 import * as ReactJsxDevRuntime from 'react/jsx-dev-runtime';
 import * as ReactNative from 'react-native';
-import * as ReactNavigationNative from '@react-navigation/native';
-import * as ReactNavigationNativeStack from '@react-navigation/native-stack';
+import * as ReactNavigationNative from 'expo-router/build/react-navigation/native/index';
+import * as ReactNavigationNativeStack from 'expo-router/build/react-navigation/native-stack/index';
 import * as ReactNativeReanimated from 'react-native-reanimated';
 import { PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS } from '@happier-dev/protocol/plugins/ui/hostProvidedProtocolModuleLoaders.generated';
 import * as ZodMini from 'zod/mini';
@@ -27,6 +27,7 @@ const hostModules = {
     '@react-navigation/native': ReactNavigationNative,
     '@react-navigation/native-stack': ReactNavigationNativeStack,
     'react-native-reanimated': ReactNativeReanimated,
+    get 'expo/fetch'(): unknown { return require('expo/fetch'); },
     // Plugin UI, SDK and Protocol families load when an artifact first requires them: Metro keeps
     // a literal `require` inside its getter, while a namespace import would evaluate at app start.
     get '@happier-dev/plugin-ui'(): unknown { return require('@happier-dev/plugin-ui'); },

@@ -22,7 +22,7 @@ vi.mock('@/utils/url/openExternalUrl', () => ({ openExternalUrl: externalUrlBoun
 let routeParams: Record<string, string | undefined> = {};
 installPromptRegistriesCommonModuleMocks({ storage: original => original(), text: () => vi.importActual('@/text'),
     router: async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ params: () => routeParams }).module });
-vi.mock('@react-navigation/native', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
+vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 const { StoreListingBody } = await import('./StoreListing');
 const { StoreThemeListing } = await import('./StoreThemeListing');
 const { ThemeTryBarHost } = await import('@/theme/ThemeTryBarHost');

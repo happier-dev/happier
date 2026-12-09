@@ -145,9 +145,9 @@ const ScrimBlurStack = React.memo(function ScrimBlurStack(props: Readonly<{ base
                 return (
                     <MaskedView
                         key={scale}
-                        style={RNStyleSheet.absoluteFillObject}
+                        style={RNStyleSheet.absoluteFill}
                         maskElement={(
-                            <View style={RNStyleSheet.absoluteFillObject}>
+                            <View style={RNStyleSheet.absoluteFill}>
                                 <LinearGradient
                                     style={{ height: props.rampHeight }}
                                     start={GRADIENT_START}
@@ -163,7 +163,7 @@ const ScrimBlurStack = React.memo(function ScrimBlurStack(props: Readonly<{ base
                         <BlurView
                             tint={theme.dark ? 'dark' : 'light'}
                             intensity={intensity}
-                            style={RNStyleSheet.absoluteFillObject}
+                            style={RNStyleSheet.absoluteFill}
                         />
                     </MaskedView>
                 );
@@ -220,7 +220,7 @@ export const OverlayScrim = React.memo(function OverlayScrim(props: OverlayScrim
             {/* The picture sits with the frost, under the ground: like the frost it tints only the dissolve,
                 never the held page colour under the seated rows. */}
             {picture && preset ? (
-                <MaskedView style={RNStyleSheet.absoluteFillObject} maskElement={
+                <MaskedView style={RNStyleSheet.absoluteFill} maskElement={
                     <View style={{ flex: 1 }}>
                         <LinearGradient style={{ height: rampHeight }} start={GRADIENT_START} end={GRADIENT_END}
                             colors={toGradientColors(ramp.alphas.map(alpha => `rgba(0,0,0,${alpha})`))}
@@ -229,7 +229,7 @@ export const OverlayScrim = React.memo(function OverlayScrim(props: OverlayScrim
                     </View>
                 }>
                     <Image source={{ uri: picture.uri }} resizeMode="cover" blurRadius={preset.picture.blurPx}
-                        style={[RNStyleSheet.absoluteFillObject, { opacity: preset.picture.opacity, transform: [{ scale: preset.picture.scale }] }]} />
+                        style={[RNStyleSheet.absoluteFill, { opacity: preset.picture.opacity, transform: [{ scale: preset.picture.scale }] }]} />
                 </MaskedView>
             ) : null}
             {/* Full strength behind the surface itself. Invisible under an opaque card, and what
@@ -246,7 +246,7 @@ export const OverlayScrim = React.memo(function OverlayScrim(props: OverlayScrim
             />
             <View style={{ position: 'absolute', left: 0, right: 0, top: 0, height: rampHeight }}>
                 <LinearGradient
-                    style={RNStyleSheet.absoluteFillObject}
+                    style={RNStyleSheet.absoluteFill}
                     start={GRADIENT_START}
                     end={GRADIENT_END}
                     colors={toGradientColors(dim.colors)}

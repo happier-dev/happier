@@ -1,0 +1,79 @@
+diff --git a/android/src/main/java/expo/modules/fetch/ExpoFetchModule.kt b/android/src/main/java/expo/modules/fetch/ExpoFetchModule.kt
+index 5450570..9a7829e 100644
+--- a/android/src/main/java/expo/modules/fetch/ExpoFetchModule.kt
++++ b/android/src/main/java/expo/modules/fetch/ExpoFetchModule.kt
+@@ -68,6 +68,10 @@ class ExpoFetchModule : Module() {
+       }
+     }
+ 
++    AsyncFunction("retireConnections") {
++      client.connectionPool.evictAll()
++    }
++
+     Class(NativeResponse::class) {
+       Constructor {
+         return@Constructor NativeResponse(appContext, moduleCoroutineScope)
+diff --git a/ios/Expo/Fetch/ExpoFetchModule.swift b/ios/Expo/Fetch/ExpoFetchModule.swift
+index 137068c..322805b 100644
+--- a/ios/Expo/Fetch/ExpoFetchModule.swift
++++ b/ios/Expo/Fetch/ExpoFetchModule.swift
+@@ -9,7 +9,8 @@ private let fetchRequestQueue = DispatchQueue(label: "expo.modules.fetch.Request
+ nonisolated(unsafe) internal var urlSessionConfigurationProvider: URLSessionConfigurationProvider?
+ 
+ public final class ExpoFetchModule: Module {
+-  private lazy var urlSession = createURLSession()
++  private var urlSession: URLSession?
++  private let retiringSessions = NSHashTable<URLSession>.weakObjects()
+   private let urlSessionDelegate: URLSessionSessionDelegateProxy
+ 
+   public required init(appContext: AppContext) {
+@@ -21,9 +22,22 @@ public final class ExpoFetchModule: Module {
+     Name("ExpoFetchModule")
+ 
+     OnDestroy {
+-      urlSession.invalidateAndCancel()
++      fetchRequestQueue.async {
++        self.urlSession?.invalidateAndCancel()
++        for session in self.retiringSessions.allObjects {
++          session.invalidateAndCancel()
++        }
++      }
+     }
+ 
++    AsyncFunction("retireConnections") {
++      guard let session = self.urlSession else { return }
++      self.urlSession = nil
++      self.retiringSessions.add(session)
++      // The next request gets a fresh connection pool. Issued tasks finish on their original session.
++      session.finishTasksAndInvalidate()
++    }.runOnQueue(fetchRequestQueue)
++
+     // TODO(kudo,20260706): remove this when we install expo-blob as globalThis.Blob
+     AsyncFunction("unstable_createBlobData") { (data: Data) -> String in
+       guard let blobManager: NSObject = self.appContext?.nativeModule(named: "BlobModule") else {
+@@ -101,8 +115,10 @@ public final class ExpoFetchModule: Module {
+       }
+ 
+       AsyncFunction("start") { (request: NativeRequest, url: URL, requestInit: NativeRequestInit, requestBody: Data?, promise: Promise) in
++        let session = urlSession ?? createURLSession()
++        urlSession = session
+         request.start(
+-          urlSession: urlSession,
++          urlSession: session,
+           urlSessionDelegate: urlSessionDelegate,
+           url: url,
+           requestInit: requestInit,
+@@ -128,7 +144,12 @@ public final class ExpoFetchModule: Module {
+     if let urlSessionConfigurationProvider, let concreteConfig = urlSessionConfigurationProvider() {
+       config = concreteConfig
+     } else {
+-      config = URLSessionConfiguration.default
++      // A replacement default session can reuse a retired TCP connection on iOS.
++      // Isolate the pool while retaining Expo's existing cache and credential stores.
++      let defaults = URLSessionConfiguration.default
++      config = URLSessionConfiguration.ephemeral
++      config.urlCache = defaults.urlCache
++      config.urlCredentialStorage = defaults.urlCredentialStorage
+       config.httpShouldSetCookies = true
+       config.httpCookieAcceptPolicy = .always
+       config.httpCookieStorage = HTTPCookieStorage.shared

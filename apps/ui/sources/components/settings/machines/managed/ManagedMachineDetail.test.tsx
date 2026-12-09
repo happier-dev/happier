@@ -165,7 +165,7 @@ installDisconnectedServerSocketBoundary(socket => {
         return socket;
     });
 });
-vi.mock('@react-navigation/native', async () =>
+vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 // ReactTestRenderer cannot host the web portal opened by the real retention menu.
 vi.mock('@/components/ui/popover', async importOriginal =>

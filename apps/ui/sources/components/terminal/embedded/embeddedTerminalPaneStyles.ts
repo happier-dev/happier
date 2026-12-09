@@ -94,7 +94,7 @@ export const embeddedTerminalPaneStyles = StyleSheet.create((theme) => ({
         opacity: 0,
     },
     overlay: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         alignItems: 'center',
         justifyContent: 'center',
         paddingHorizontal: theme.space.s16,

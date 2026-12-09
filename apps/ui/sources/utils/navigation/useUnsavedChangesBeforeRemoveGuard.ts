@@ -1,4 +1,4 @@
-import { usePreventRemove } from '@react-navigation/native';
+import { usePreventRemove } from 'expo-router/build/react-navigation/native/index';
 import * as React from 'react';
 import { useDestinationFocus, useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useActiveUnsavedChangesGuard } from './useActiveUnsavedChangesGuard';

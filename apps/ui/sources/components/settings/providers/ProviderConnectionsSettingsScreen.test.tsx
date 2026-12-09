@@ -126,7 +126,7 @@ vi.mock('@/components/ui/popover', async (importOriginal) => {
     return createInlinePopoverModuleMock(importOriginal);
 });
 
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const ReactModule = await import('react');
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     return {
@@ -1114,7 +1114,7 @@ describe('ProviderConnectionsSettingsScreen', () => {
         const { ProviderSettingsLayout } = await import('./ProviderSettingsLayout');
         // The navigation boundary is mocked with the canonical context factory;
         // the real optional-focus adapter requires a mounted screen context.
-        const { NavigationContext } = await import('@react-navigation/native') as unknown as {
+        const { NavigationContext } = await import('expo-router/build/react-navigation/native/index') as unknown as {
             NavigationContext: React.Context<Readonly<Record<string, unknown>> | undefined>;
         };
         const screen = await renderScreen(

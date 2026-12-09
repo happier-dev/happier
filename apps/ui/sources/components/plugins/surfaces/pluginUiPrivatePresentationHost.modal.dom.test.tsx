@@ -131,7 +131,7 @@ vi.mock('react-native', async () => {
         }, children as React.ReactNode),
         Animated: { View },
         StyleSheet: {
-            absoluteFillObject: {},
+            absoluteFill: {},
             create: (styles: unknown) => styles,
             flatten: flattenStyle,
         },

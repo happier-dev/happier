@@ -436,7 +436,7 @@ vi.mock('expo-router', async () => {
     }).module;
   });
 
-vi.mock('@react-navigation/native', () => ({
+vi.mock('expo-router/build/react-navigation/native/index', () => ({
     ...createReactNavigationNativeMock(),
   useFocusEffect: () => {},
   useIsFocused: () => focusState.current,
@@ -822,7 +822,7 @@ function syncShellStorageStore() {
 }
 
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
-const { NavigationContext, useNavigation } = await import('@react-navigation/native');
+const { NavigationContext, useNavigation } = await import('expo-router/build/react-navigation/native/index');
 
 describe('SessionView (direct sessions)', () => {
   const SessionNavigationBoundary = ({ children }: { children?: React.ReactNode }) => {

@@ -2,7 +2,7 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen as renderScreenWithProviders, standardCleanup } from '@/dev/testkit';
-import { NavigationContext, useNavigation } from '@react-navigation/native';
+import { NavigationContext, useNavigation } from 'expo-router/build/react-navigation/native/index';
 import type { VisibleSessionListPaneStateOptions } from '@/hooks/session/useVisibleSessionListPaneState';
 import { SessionsListWrapper } from './SessionsListWrapper';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -87,7 +87,7 @@ installSessionShellCommonModuleMocks({
         });
     },
 });
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     return {
         ...createReactNavigationNativeMock(),

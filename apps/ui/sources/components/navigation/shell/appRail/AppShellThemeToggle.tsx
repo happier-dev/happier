@@ -164,7 +164,7 @@ const stylesheet = StyleSheet.create(() => ({
         position: 'relative',
     },
     layer: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         alignItems: 'center',
         justifyContent: 'center',
     },

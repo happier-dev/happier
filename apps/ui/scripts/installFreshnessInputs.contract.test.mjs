@@ -1,3 +1,4 @@
+// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { readFile, stat } from 'node:fs/promises';
 import test from 'node:test';
@@ -15,10 +16,9 @@ test('UI manifest declares every local postinstall input through the canonical i
   const localInputsByTask = new Map([
     ['verify-patched-dependencies', []],
     ['verify-native-patch-compilation', ['app.config.js']],
-    ['verify-vendored-reanimated-patch', []],
     ['verify-vendored-legend-patch', []],
     ['verify-vendored-unistyles-patch', []],
-    ['verify-expo-router-web-modal-patch', []],
+    ['verify-expo-router-native-stack-patch', []],
     ['verify-sentry-native-replay-postinit-patch', []],
     ['install-react-native-enriched-markdown-web-wasm', ['tools/react-native-enriched-markdown']],
     ['verify-react-native-enriched-markdown-web-streaming-patch', ['tools/react-native-enriched-markdown']],

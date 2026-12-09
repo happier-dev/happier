@@ -1,0 +1,40 @@
+diff --git a/src/types.d.ts b/src/types.d.ts
+index bf82809..5272971 100644
+--- a/src/types.d.ts
++++ b/src/types.d.ts
+@@ -19,6 +19,7 @@ import type {HandleFunction, Server} from 'connect';
+ import type {CustomResolver, DeltaResult, JsTransformerConfig, MetroServer, Module, ReadOnlyGraph, Reporter, SerializerOptions, TransformResult} from 'metro';
+ import type {CacheStore, MetroCache} from 'metro-cache';
+ import type {CacheManagerFactory, InputFileMapPlugin} from 'metro/private/node-haste/DependencyGraph/createFileMap';
++import type {ProcessFileChanges} from 'metro-file-map';
+ import type {IntermediateStackFrame} from 'metro/private/Server/symbolicate';
+ 
+ export type ExtraTransformOptions = Readonly<{
+@@ -183,6 +184,7 @@ type WatcherConfigT = {
+     debounceMs?: number | undefined;
+   }>;
+   unstable_lazySha1: boolean;
++  unstable_processFileChanges?: ProcessFileChanges;
+   watchman: Readonly<{deferStates: ReadonlyArray<string>}>;
+ };
+ export type InputConfigT = Partial<
+diff --git a/src/types.js.flow b/src/types.js.flow
+index c1c6422..244de84 100644
+--- a/src/types.js.flow
++++ b/src/types.js.flow
+@@ -26,6 +26,7 @@ import type {
+   CacheManagerFactory,
+   InputFileMapPlugin,
+ } from 'metro/private/node-haste/DependencyGraph/createFileMap';
++import type {ProcessFileChanges} from 'metro-file-map';
+ import type {IntermediateStackFrame} from 'metro/private/Server/symbolicate';
+ 
+ export type ExtraTransformOptions = Readonly<{
+@@ -255,6 +256,7 @@ type WatcherConfigT = {
+     debounceMs?: number,
+   }>,
+   unstable_lazySha1: boolean,
++  unstable_processFileChanges?: ProcessFileChanges,
+   watchman: Readonly<{
+     deferStates: ReadonlyArray<string>,
+   }>,

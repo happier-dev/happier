@@ -2,6 +2,8 @@
   "extends": "expo/tsconfig.base.json",
   "compilerOptions": {
     "strict": true,
+    // React Native 0.88 still publishes the pre-0.87 declaration surface.
+    "customConditions": ["react-native", "react-native-legacy-deep-imports"],
     "paths": {
       // Hoisted imports and vendored SDK declarations share the host Zod brand identity.
       "zod": ["../../node_modules/zod"],
@@ -17,6 +19,10 @@
       ],
       "react/jsx-dev-runtime": [
         "./node_modules/@types/react/jsx-dev-runtime"
+      ],
+      // Metro loads per-icon entry points. TypeScript consumes their published declarations.
+      "phosphor-react-native/src/icons/*": [
+        "./node_modules/phosphor-react-native/lib/typescript/icons/*"
       ],
       "react-native-unistyles": [
         "./node_modules/react-native-unistyles/lib/typescript/src/index.d.ts"

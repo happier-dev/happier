@@ -542,7 +542,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         top: '50%',
     },
     sheenClip: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         overflow: 'hidden',
     },
     sheen: {

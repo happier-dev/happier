@@ -13,7 +13,7 @@ import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers
 
 // Platform rendering/navigation, HTTP persistence and Socket transport are the boundaries.
 installSettingsViewCommonModuleMocks({ storage: 'real' });
-vi.mock('@react-navigation/native', async () =>
+vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock());
 const account = createProviderSettingsAccountHarness();

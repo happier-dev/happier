@@ -71,8 +71,8 @@ const { COMPOSER_CONTENT_HORIZONTAL_INSET } =
   await import('@/components/sessions/agentInput/composerContentInset');
 const { layout } = await import('@/components/ui/layout/layout');
 const { Pressable } = await import('react-native');
-const { NavigationContext } = await import('@react-navigation/native');
-const { HeaderHeightContext } = await import('@react-navigation/elements');
+const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
+const { HeaderHeightContext } = await import('expo-router/build/react-navigation/elements/index');
 const { readComposerPresentationTarget } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
 const {
   SessionCockpitChromeRegistryProvider,

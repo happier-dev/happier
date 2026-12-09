@@ -114,7 +114,7 @@ vi.mock('react-native-safe-area-context', () => ({
     // No provider here: the optional-insets owner falls back to its own zero context.
     SafeAreaInsetsContext: undefined,
 }));
-vi.mock('@react-navigation/native', () => ({
+vi.mock('expo-router/build/react-navigation/native/index', () => ({
     ...createReactNavigationNativeMock(),
     useFocusEffect: () => {},
     useIsFocused: () => true,

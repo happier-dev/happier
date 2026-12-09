@@ -60,7 +60,7 @@ function RetainedPrivacyBrowser(props: React.ComponentProps<typeof BrowserPrivac
                         </View>
                         <View style={{ position: 'absolute', left: 0, right: 0, top: 100, bottom: 0 }}>
                             <RemoteViewerStage enabled viewport={pictureViewport} testID="streamed" renderInput={controls => (
-                                <View style={StyleSheet.absoluteFillObject}>
+                                <View style={StyleSheet.absoluteFill}>
                                     <LiveStreamInputLayer inputAccepted supports={supportsInput} mode={controls.mode} localZoom
                                         zoomReset={controls.zoomReset} onViewTransformChange={controls.onViewTransformChange}
                                         renderCursor={controls.renderCursor} renderDragTrail={controls.renderDragTrail}

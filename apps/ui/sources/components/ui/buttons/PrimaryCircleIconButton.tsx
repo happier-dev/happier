@@ -155,7 +155,7 @@ export const PrimaryCircleIconButton = React.memo(
                   overlay={resolveThemeSurfaceFinish(theme, 'primaryButton', { pressed, focused, disabled: finishDisabled })}
                   clipToPaddingBox={!theme.dark}
                   borderRadius={16}
-                  style={StyleSheet.absoluteFillObject}
+                  style={StyleSheet.absoluteFill}
                 />
               ) : <HappierSurfaceGradientLayer gradient={resolveThemeSurfaceFinish(theme, 'primaryButton', { pressed, focused, disabled: finishDisabled })} borderRadius={16} /> : null}
               {/* The glyph stacks above the fill's positioned gradient layer: a bare (unpositioned) glyph is painted under

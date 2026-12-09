@@ -1,0 +1,357 @@
+diff --git a/Users/leeroy/p03-expo-spike/s58-viability/apps/ui/node_modules/expo-widgets/ios/LiveActivityInteractionBuffer.swift b/ios/LiveActivityInteractionBuffer.swift
+new file mode 100644
+index 0000000..2e6ab38
+--- /dev/null
++++ b/ios/LiveActivityInteractionBuffer.swift
+@@ -0,0 +1,38 @@
++import Foundation
++
++// LiveActivityIntent performs in the app process, even before Expo observes the event.
++// Keep this separate from Home Screen widget notifications, which have a different lifecycle.
++final class LiveActivityInteractionBuffer {
++  static let shared = LiveActivityInteractionBuffer()
++
++  private let lock = NSLock()
++  private var pending: [[String: Any]] = []
++  private var observer: ObjectIdentifier?
++  private var deliver: (([String: Any]) -> Bool)?
++
++  func send(_ data: [String: Any]) {
++    lock.lock()
++    defer { lock.unlock() }
++    var event = data
++    event["type"] = WidgetsEventType.userEvent.rawValue
++    if deliver?(event) != true {
++      pending.append(event)
++    }
++  }
++
++  func startObserving(_ owner: AnyObject, deliver: @escaping ([String: Any]) -> Bool) {
++    lock.lock()
++    defer { lock.unlock() }
++    observer = ObjectIdentifier(owner)
++    self.deliver = deliver
++    pending.removeAll { deliver($0) }
++  }
++
++  func stopObserving(_ owner: AnyObject) {
++    lock.lock()
++    defer { lock.unlock() }
++    guard observer == ObjectIdentifier(owner) else { return }
++    observer = nil
++    deliver = nil
++  }
++}
+diff --git a/ios/Widgets/AppIntent.swift b/ios/Widgets/AppIntent.swift
+index 1730fff..3de0531 100644
+--- a/ios/Widgets/AppIntent.swift
++++ b/ios/Widgets/AppIntent.swift
+@@ -101,30 +101,79 @@ struct WidgetUserInteraction: AppIntent {
+   }
+ }
+ 
+-struct LiveActivityUserInteraction: LiveActivityIntent {
++public struct LiveActivityUserInteraction: LiveActivityIntent {
+   // title is not used for non-discoverable intents, but it is required
+-  static var title: LocalizedStringResource = "User Interaction"
+-  static var isDiscoverable: Bool = false
++  public static var title: LocalizedStringResource = "User Interaction"
++  public static var isDiscoverable: Bool = false
+ 
+   @Parameter(title: "source")
+-  var source: String?
++  public var source: String?
+ 
+   @Parameter(title: "target")
+-  var target: String?
++  public var target: String?
+ 
+-  init() {}
+-  init(source: String?, target: String?) {
++  public init() {}
++  public init(source: String?, target: String?) {
+     self.source = source
+     self.target = target
+   }
+ 
+-  func perform() async throws -> some IntentResult {
+-    WidgetsEvents.shared.sendNotification(type: .userEvent, data: [
+-      "source": source as Any,
+-      "target": target as Any,
+-      "timestamp": Int(Date().timeIntervalSince1970 * 1000)
+-    ])
++  public func perform() async throws -> some IntentResult {
++    sendLiveActivityUserInteraction(source: source, target: target)
++    return .result()
++  }
++}
++
++public struct LiveActivityAuthenticatedUserInteraction: LiveActivityIntent {
++  public static var title: LocalizedStringResource = "User Interaction"
++  public static var isDiscoverable: Bool = false
++  public static var authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
++
++  @Parameter(title: "source")
++  public var source: String?
++
++  @Parameter(title: "target")
++  public var target: String?
+ 
++  public init() {}
++  public init(source: String?, target: String?) {
++    self.source = source
++    self.target = target
++  }
++
++  public func perform() async throws -> some IntentResult {
++    sendLiveActivityUserInteraction(source: source, target: target)
+     return .result()
+   }
+ }
++
++public struct LiveActivityOpenAppUserInteraction: LiveActivityIntent {
++  public static var title: LocalizedStringResource = "User Interaction"
++  public static var isDiscoverable: Bool = false
++  public static var openAppWhenRun: Bool = true
++
++  @Parameter(title: "source")
++  public var source: String?
++
++  @Parameter(title: "target")
++  public var target: String?
++
++  public init() {}
++  public init(source: String?, target: String?) {
++    self.source = source
++    self.target = target
++  }
++
++  public func perform() async throws -> some IntentResult {
++    sendLiveActivityUserInteraction(source: source, target: target)
++    return .result()
++  }
++}
++
++private func sendLiveActivityUserInteraction(source: String?, target: String?) {
++  LiveActivityInteractionBuffer.shared.send([
++    "source": source as Any,
++    "target": target as Any,
++    "timestamp": Int(Date().timeIntervalSince1970 * 1000)
++  ])
++}
+diff --git a/ios/Widgets/WidgetLiveActivity.swift b/ios/Widgets/WidgetLiveActivity.swift
+index 4d135c4..4820c11 100644
+--- a/ios/Widgets/WidgetLiveActivity.swift
++++ b/ios/Widgets/WidgetLiveActivity.swift
+@@ -3,17 +3,22 @@ import WidgetKit
+ import ExpoModulesCore
+ import ActivityKit
+ 
+-struct LiveActivityAttributes: ActivityAttributes {
++public struct LiveActivityAttributes: ActivityAttributes {
+   // The deep link URL passed to start(). Stored in the static attributes so it is
+   // scoped to this activity and survives content updates, unlike ContentState.
+-  var url: String?
++  public var url: String?
+ 
+   public struct ContentState: Codable, Hashable {
+-    var name: String
+-    var props: String?
++    public var name: String
++    public var props: String?
++
++    public init(name: String, props: String?) {
++      self.name = name
++      self.props = props
++    }
+   }
+ 
+-  init(url: String? = nil) {
++  public init(url: String? = nil) {
+     self.url = url
+   }
+ }
+diff --git a/ios/WidgetsModule.swift b/ios/WidgetsModule.swift
+index 285136b..d345b1a 100644
+--- a/ios/WidgetsModule.swift
++++ b/ios/WidgetsModule.swift
+@@ -24,9 +24,15 @@ public final class WidgetsModule: Module {
+         name: onUserInteractionNotification,
+         object: nil
+       )
++      LiveActivityInteractionBuffer.shared.startObserving(self) { [weak self] event in
++        guard let self, (try? self.appContext?.runtime) != nil else { return false }
++        self.sendEvent(onUserInteraction, event)
++        return true
++      }
+     }
+ 
+     OnStopObserving(onUserInteraction) {
++      LiveActivityInteractionBuffer.shared.stopObserving(self)
+       NotificationCenter.default.removeObserver(
+         self,
+         name: onUserInteractionNotification,
+@@ -34,6 +40,10 @@ public final class WidgetsModule: Module {
+       )
+     }
+ 
++    OnDestroy {
++      LiveActivityInteractionBuffer.shared.stopObserving(self)
++    }
++
+     OnStartObserving(onPushToStartTokenReceived) {
+       if pushNotificationsEnabled {
+         observePushToStartToken()
+diff --git a/plugin/build/ios/withIosWidgets.js b/plugin/build/ios/withIosWidgets.js
+index 4f4fb4a..6a3b8b8 100644
+--- a/plugin/build/ios/withIosWidgets.js
++++ b/plugin/build/ios/withIosWidgets.js
+@@ -34,7 +34,7 @@ const withIosWidgets = (config, props)=>{
+         return config;
+     }
+     let plugins = [];
+-    const deploymentTarget = config.ios?.deploymentTarget ?? '16.4';
++    const deploymentTarget = props.deploymentTarget ?? config.ios?.deploymentTarget ?? '16.4';
+     const targetName = 'ExpoWidgetsTarget';
+     const widgets = props.widgets.filter((widget)=>widget.ios !== null);
+     const enablePushNotifications = props.enablePushNotifications ?? false;
+@@ -94,7 +94,8 @@ const withIosWidgets = (config, props)=>{
+                 targetName,
+                 widgets,
+                 groupIdentifier,
+-                onFilesGenerated: setFiles
++                onFilesGenerated: setFiles,
++                liveActivity: props.liveActivity
+             }
+         ],
+         [
+diff --git a/plugin/build/ios/withWidgetSourceFiles.js b/plugin/build/ios/withWidgetSourceFiles.js
+index a43f48f..2c32c85 100644
+--- a/plugin/build/ios/withWidgetSourceFiles.js
++++ b/plugin/build/ios/withWidgetSourceFiles.js
+@@ -123,7 +123,7 @@ function validateWidget(widget) {
+         }
+     }
+ }
+-const withWidgetSourceFiles = (config, { widgets, targetName, onFilesGenerated, groupIdentifier })=>{
++const withWidgetSourceFiles = (config, { widgets, targetName, onFilesGenerated, groupIdentifier, liveActivity })=>{
+     for (const widget of widgets){
+         validateWidget(widget);
+     }
+@@ -152,20 +152,22 @@ const withWidgetSourceFiles = (config, { widgets, targetName, onFilesGenerated,
+             _fs().writeFileSync(entitlementsPath, _plist().default.build(entitlementsContent));
+             const infoPlistPath = createInfoPlist(groupIdentifier, targetDirectory, config.ios?.version ?? config.version ?? '1.0', config.ios?.buildNumber ?? '1', existingInfoPlist);
+             const layoutRegistryConfigPath = createLayoutRegistryConfig(widgets, targetDirectory);
+-            const indexSwiftPath = createIndexSwift(widgets, targetDirectory);
++            const indexSwiftPath = createIndexSwift(widgets, targetDirectory, liveActivity?.widgetName);
+             const widgetSwiftPaths = widgets.map((widget)=>createWidgetSwift(widget, targetDirectory));
++            const liveActivityPaths = createLiveActivityFiles(liveActivity, config.modRequest.projectRoot, targetDirectory);
+             onFilesGenerated([
+                 entitlementsPath,
+                 infoPlistPath,
+                 layoutRegistryConfigPath,
+                 indexSwiftPath,
+-                ...widgetSwiftPaths
++                ...widgetSwiftPaths,
++                ...liveActivityPaths
+             ]);
+             return config;
+         }
+     ]);
+ };
+-const createIndexSwift = (widgets, targetPath)=>{
++const createIndexSwift = (widgets, targetPath, liveActivityWidgetName)=>{
+     const indexFilePath = _path().join(targetPath, `index.swift`);
+     const numberOfWidgets = widgets.length;
+     const numberOfBundles = Math.ceil(numberOfWidgets / 4);
+@@ -179,10 +181,10 @@ internal import ExpoWidgets
+             const end = Math.min(start + 4, numberOfWidgets);
+             const widgetChunk = widgets.slice(start, end);
+             const isLastChunk = i === numberOfBundles - 1;
+-            output += addIndexSwiftChunk(widgetChunk, i, isLastChunk);
++            output += addIndexSwiftChunk(widgetChunk, i, isLastChunk, liveActivityWidgetName);
+         }
+     } else {
+-        output += addIndexSwiftChunk([], 0, true);
++        output += addIndexSwiftChunk([], 0, true, liveActivityWidgetName);
+     }
+     _fs().writeFileSync(indexFilePath, output);
+     return indexFilePath;
+@@ -215,7 +217,7 @@ const createInfoPlist = (groupIdentifier, targetPath, marketingVersion, bundleVe
+     _fs().writeFileSync(infoPlistPath, infoPlist(groupIdentifier, marketingVersion, bundleVersion));
+     return infoPlistPath;
+ };
+-const addIndexSwiftChunk = (widgets, index, isLastChunk)=>`
++const addIndexSwiftChunk = (widgets, index, isLastChunk, liveActivityWidgetName)=>`
+ ${index === 0 ? '@main' : ''}
+ struct ExportWidgets${index}: WidgetBundle {
+   var body: some Widget {
+@@ -227,7 +229,7 @@ struct ExportWidgets${index}: WidgetBundle {
+         }
+         return `${widget.name}()`;
+     }).join('\n    ')}
+-    ${!isLastChunk ? `ExportWidgets${index + 1}().body` : `WidgetLiveActivity()`}
++    ${!isLastChunk ? `ExportWidgets${index + 1}().body` : `${liveActivityWidgetName ?? 'WidgetLiveActivity'}()`}
+   }
+ }`;
+ const capitalize = (value)=>value[0]?.toUpperCase() + value.slice(1);
+@@ -475,6 +477,35 @@ const infoPlist = (groupIdentifier, marketingVersion, bundleVersion)=>`<?xml ver
+ </dict>
+ </plist>
+ `;
++const createLiveActivityFiles = (liveActivity, projectRoot, targetPath)=>{
++    if (!liveActivity) {
++        return [];
++    }
++    const sourcePaths = (liveActivity.sourceFiles ?? []).map((sourceFile)=>{
++        const destination = _path().join(targetPath, _path().basename(sourceFile));
++        _fs().copyFileSync(_path().resolve(projectRoot, sourceFile), destination);
++        return destination;
++    });
++    const svgAssets = Object.entries(liveActivity.svgAssets ?? {});
++    if (svgAssets.length === 0) {
++        return sourcePaths;
++    }
++    const catalogPath = _path().join(targetPath, 'LiveActivityAssets.xcassets');
++    _fs().mkdirSync(catalogPath, { recursive: true });
++    _fs().writeFileSync(_path().join(catalogPath, 'Contents.json'), JSON.stringify({ info: { author: 'xcode', version: 1 } }, null, 2));
++    for (const [assetName, svgPath] of svgAssets) {
++        const imageSetPath = _path().join(catalogPath, `${assetName}.imageset`);
++        _fs().mkdirSync(imageSetPath, { recursive: true });
++        const svg = _fs().readFileSync(_path().resolve(projectRoot, svgPath), 'utf8').replace(/\{\{[^}]*\}\}/g, 'currentColor');
++        _fs().writeFileSync(_path().join(imageSetPath, `${assetName}.svg`), svg);
++        _fs().writeFileSync(_path().join(imageSetPath, 'Contents.json'), JSON.stringify({
++            images: [{ filename: `${assetName}.svg`, idiom: 'universal' }],
++            info: { author: 'xcode', version: 1 },
++            properties: { 'preserves-vector-representation': true, 'template-rendering-intent': 'template' }
++        }, null, 2));
++    }
++    return [...sourcePaths, catalogPath];
++};
+ const _default = withWidgetSourceFiles;
+ 
+ //# sourceMappingURL=withWidgetSourceFiles.js.map
+diff --git a/plugin/build/ios/xcode/withTargetXcodeProject.js b/plugin/build/ios/xcode/withTargetXcodeProject.js
+index 3324008..0c5c9b5 100644
+--- a/plugin/build/ios/xcode/withTargetXcodeProject.js
++++ b/plugin/build/ios/xcode/withTargetXcodeProject.js
+@@ -144,6 +144,19 @@ const withTargetXcodeProject = (config, { targetName, bundleIdentifier, deployme
+             widgetFiles: swiftWidgetFiles,
+             resourceFileRefs: localizableStringsFileRefs
+         });
++        const assetCatalogs = relativePaths.filter((file)=>file.endsWith('.xcassets'));
++        if (assetCatalogs.length > 0) {
++            const objects = xcodeProject.hash.project.objects;
++            const targetObj = xcodeProject.pbxNativeTargetSection()[target.uuid];
++            const existingResources = targetObj?.buildPhases?.find((p)=>objects.PBXResourcesBuildPhase?.[p.value]);
++            if (existingResources) {
++                for (const catalog of assetCatalogs) {
++                    xcodeProject.addResourceFile(catalog, { target: target.uuid });
++                }
++            } else {
++                xcodeProject.addBuildPhase(assetCatalogs, 'PBXResourcesBuildPhase', 'Resources', target.uuid);
++            }
++        }
+         (0, _addPbxGroup.addPbxGroup)(xcodeProject, {
+             targetName,
+             widgetFiles: relativePaths

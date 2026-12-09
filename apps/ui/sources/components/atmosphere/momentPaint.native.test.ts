@@ -34,12 +34,15 @@ const boundary = vi.hoisted(() => {
         setAlphaf(value: number) { this.color[3] = value; }, setShader(value: unknown) { this.shader = value; },
         setPathEffect(value: { dash: number[] } | null) { this.dash = value?.dash ?? []; },
         setStyle(value: string) { this.style = value; }, setStrokeWidth(value: number) { this.width = value; }, setBlendMode(value: string) { this.blend = value; } });
-    const path = () => ({ parts: [] as unknown[], fill: 'nonzero', dispose() {},
+    const path = (parts: unknown[] = [], fill = 'nonzero') => ({ parts: [...parts], fill, dispose() {},
+        reset() { this.parts = []; this.fill = 'nonzero'; },
         addCircle(x: number, y: number, r: number) { this.parts.push(['circle', x, y, r]); },
         addRRect(r: { rect: { x: number; y: number; width: number; height: number }; r: number }) { this.parts.push(['roundRect', r.rect.x, r.rect.y, r.rect.width, r.rect.height, r.r]); },
         addOval(r: { x: number; y: number; width: number; height: number }) { this.parts.push(['arc', r.x + r.width / 2, r.y + r.height / 2, r.width / 2, 0, Math.PI * 2]); },
         addArc(r: { x: number; y: number; width: number; height: number }, a: number, sweep: number) { this.parts.push(['arc', r.x + r.width / 2, r.y + r.height / 2, r.width / 2, a * Math.PI / 180, (a + sweep) * Math.PI / 180]); },
-        setFillType(fill: string) { this.fill = fill; } });
+        setFillType(nextFill: string) { this.fill = nextFill; },
+        build() { return path(this.parts, this.fill); },
+        detach() { const built = path(this.parts, this.fill); this.reset(); return built; } });
     return { colour, font, paint, path };
 });
 
@@ -48,7 +51,7 @@ vi.mock('@shopify/react-native-skia', async () => ({
     BlendMode: { SrcOver: 'source-over', SrcATop: 'source-atop' }, PaintStyle: { Fill: 'fill', Stroke: 'stroke' },
     FillType: { Winding: 'nonzero', EvenOdd: 'evenodd' }, TileMode: { Clamp: 0 },
     ClipOp: { Difference: 'difference' },
-    Skia: { Color: boundary.colour, Paint: boundary.paint, Font: boundary.font, Path: { Make: boundary.path },
+    Skia: { Color: boundary.colour, Paint: boundary.paint, Font: boundary.font, Path: { Make: boundary.path }, PathBuilder: { Make: boundary.path },
         XYWHRect: (x: number, y: number, width: number, height: number) => ({ x, y, width, height }),
         RRectXY: (rect: unknown, r: number) => ({ rect, r }),
         PathEffect: { MakeDash: (dash: number[]) => ({ dash, dispose() {} }) },

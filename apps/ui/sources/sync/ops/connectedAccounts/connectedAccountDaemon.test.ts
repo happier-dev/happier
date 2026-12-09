@@ -20,7 +20,7 @@ vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/ico
 vi.mock('@/auth/context/AuthContext', () => ({ useAuth: () => ({ isAuthenticated: true }) }));
 vi.mock('expo-router', async () => {
     const router = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock();
-    const native = await import('@react-navigation/core');
+    const native = await import('expo-router/build/react-navigation/core/index');
     return { ...router.module,
         useNavigation: () => callbackBoundary.active ? native.useNavigation() : router.module.useNavigation(),
         useLocalSearchParams: () => callbackBoundary.active ? native.useRoute().params ?? {} : router.module.useLocalSearchParams(),
@@ -300,8 +300,8 @@ describe('connected-account daemon machine RPC', () => {
         { path: '/oauth/mcp/callback', prefix: 'mcp-oauth-callback' },
     ] as const)('warm callback $path offers Paste after the same-Account lookup finds no attempt', async ({ path, prefix }) => {
         const { BaseNavigationContainer, createNavigationContainerRef, createNavigatorFactory,
-            getPathFromState, useNavigationBuilder } = await import('@react-navigation/core');
-        const { StackActions, StackRouter } = await import('@react-navigation/routers');
+            getPathFromState, useNavigationBuilder } = await import('expo-router/build/react-navigation/core/index');
+        const { StackActions, StackRouter } = await import('expo-router/build/react-navigation/routers/index');
         const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
         const { resolveHref } = await import('expo-router/build/link/href');
         const { default: Route } = path.includes('/mcp/')

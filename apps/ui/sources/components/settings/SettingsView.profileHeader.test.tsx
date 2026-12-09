@@ -96,7 +96,7 @@ vi.mock('expo-image', () => ({
 vi.mock('@/components/ui/popover', async (importOriginal) =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
 
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     return {
         ...createReactNavigationNativeMock(),
@@ -160,7 +160,7 @@ const credentialTarget = { endpoint: 'https://accounts.acme.test', serverIdentit
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { Avatar } = await import('@/components/ui/avatar/Avatar');
 await import('./SettingsView');
-const { NavigationContext } = await import('@react-navigation/native');
+const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
 // The canonical navigator boundary supplies a method bag instead of the native SDK's full route state.
 const NavigationFixtureContext = NavigationContext as unknown as React.Context<Readonly<Record<string, unknown>>>;
 function NavigationFixture({ children }: React.PropsWithChildren) {

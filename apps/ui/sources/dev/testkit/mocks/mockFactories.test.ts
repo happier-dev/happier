@@ -253,7 +253,7 @@ describe('UI testkit mock factories', () => {
         const { createExpoFileSystemFileMock } = await import('./expoFileSystem');
         const boundary = createExpoFileSystemFileMock();
         const file = new boundary.module.File('file:///upload');
-        file.write(new Uint8Array([1, 2, 3]));
+        file.writeSync(new Uint8Array([1, 2, 3]));
         const handle = file.open();
         expect(file.size).toBe(3);
         expect([...handle.readBytes(2)]).toEqual([1, 2]);

@@ -46,7 +46,7 @@ let profileId: string | undefined;
 let draftId = 'draft-before';
 
 vi.mock('expo-constants', () => ({ default: { statusBarHeight: 0 } }));
-vi.mock('@react-navigation/elements', () => ({ useHeaderHeight: () => 0 }));
+vi.mock('expo-router/build/react-navigation/elements/index', () => ({ useHeaderHeight: () => 0 }));
 
 await installPickerCommonModuleMocks({
     reactNative: async () => {
@@ -66,7 +66,6 @@ await installPickerCommonModuleMocks({
         // boundary: setOptions publishes a new navigation snapshot to the route.
         const sdk = await evaluateInstalledExpoModule(require.resolve('expo-router/build/views/Screen'), {
             react: React,
-            '@react-navigation/native': { useRoute: () => ({ key: 'profile-edit' }) },
             '../useNavigation': { useNavigation: useEditorNavigation },
             './useSafeLayoutEffect': { useSafeLayoutEffect: React.useLayoutEffect },
         });

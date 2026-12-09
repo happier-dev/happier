@@ -138,7 +138,7 @@ vi.mock('react-native', async () => {
                 values.web ?? values.default ?? values.ios,
         },
         StyleSheet: {
-            absoluteFillObject: {},
+            absoluteFill: {},
             flatten: flattenStyle,
             create: (styles: unknown) => styles,
         },

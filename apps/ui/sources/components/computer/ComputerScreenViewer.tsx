@@ -89,7 +89,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         backgroundColor: theme.colors.surface.inset,
     },
     fill: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
     },
     // A state that is not a picture is centred while it fits and reads from its top while it does not:
     // the stage's aspect box never clips its heading or its way forward.
@@ -103,7 +103,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     // The last picture stays, dimmed, while the stream is paused: never a blank box.
     pausedScrim: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         backgroundColor: theme.colors.overlay.scrimSoft,
         pointerEvents: 'none',
     },

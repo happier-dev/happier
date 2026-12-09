@@ -4,7 +4,7 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
-import { DefaultTheme, ThemeProvider } from '@react-navigation/native';
+import { DefaultTheme, ThemeProvider } from 'expo-router/build/react-navigation/native/index';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
@@ -51,12 +51,12 @@ import { createPluginDetailsDestinationTab, PluginDetailsDestinationLaunchScope,
 
 const viewport = vi.hoisted(() => ({ width: 800, measure: false, listeners: new Set<() => void>() }));
 installSessionDetailsPanelNonRnModuleMocks();
-vi.mock('@react-navigation/native', async () => await vi.importActual('@react-navigation/native'));
+vi.mock('expo-router/build/react-navigation/native/index', async () => await vi.importActual('expo-router/build/react-navigation/native/index'));
 // The native-screens SDK is the platform boundary. Keep the actual tab router,
 // scene descriptors and the product's tab-bar transition bridge beneath it.
-vi.mock('@react-navigation/bottom-tabs', async () => ({
-    BottomTabView: (props: import('@react-navigation/bottom-tabs').BottomTabBarProps & Readonly<{
-        tabBar?: (props: import('@react-navigation/bottom-tabs').BottomTabBarProps) => React.ReactNode;
+vi.mock('expo-router/build/react-navigation/bottom-tabs/index', async () => ({
+    BottomTabView: (props: import('expo-router/build/react-navigation/bottom-tabs/index').BottomTabBarProps & Readonly<{
+        tabBar?: (props: import('expo-router/build/react-navigation/bottom-tabs/index').BottomTabBarProps) => React.ReactNode;
     }>) => {
         const focusedKey = props.state.routes[props.state.index]!.key;
         const [visited, setVisited] = React.useState<readonly string[]>([focusedKey]);

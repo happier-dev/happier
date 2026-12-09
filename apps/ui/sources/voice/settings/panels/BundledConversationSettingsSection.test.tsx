@@ -357,7 +357,7 @@ describe('BundledConversationSettingsSection', () => {
     const { VoiceSessionRuntimeHost } = await import('@/voice/session/VoiceSessionRuntimeHost');
     const { getVoiceSessionPresentedAttemptId } = await import('@/voice/session/voiceSessionStore');
     const { File } = await import('expo-file-system');
-    new File('file:///voice-settings-cold.bundle').write(packagedVoice.bytes);
+    new File('file:///voice-settings-cold.bundle').writeSync(packagedVoice.bytes);
     const { loadVitestModuleForNodeRequire } = await import('@/dev/vitestRnShim');
     const runtimeBridge = await loadVitestModuleForNodeRequire(new URL('../../session/VoiceSessionRuntime.tsx', import.meta.url),
       () => import('@/voice/session/VoiceSessionRuntime'));

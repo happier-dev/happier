@@ -1,0 +1,125 @@
+diff --git a/src/index.d.ts b/src/index.d.ts
+index f3ac242..d72f45a 100644
+--- a/src/index.d.ts
++++ b/src/index.d.ts
+@@ -36,6 +36,7 @@ import type {
+ import EventEmitter from 'node:events';
+ 
+ export type {BuildParameters, BuildResult, CacheData, ChangeEventMetadata, FileData, FileMap, FileSystem, HasteMapData, HasteMapItem, InputFileMapPlugin};
++export type ProcessFileChanges = (processChanges: () => Promise<void>, signal: AbortSignal) => Promise<void>;
+ export type InputOptions = Readonly<{
+   computeSha1?: null | undefined | boolean;
+   enableSymlinks?: null | undefined | boolean;
+@@ -56,6 +57,7 @@ export type InputOptions = Readonly<{
+   maxFilesPerWorker?: null | undefined | number;
+   maxWorkers: number;
+   perfLoggerFactory?: null | undefined | PerfLoggerFactory;
++  processFileChanges?: ProcessFileChanges;
+   resetCache?: null | undefined | boolean;
+   useWatchman?: null | undefined | boolean;
+   watch?: null | undefined | boolean;
+diff --git a/src/index.js b/src/index.js
+index 0d9456c..e389168 100644
+--- a/src/index.js
++++ b/src/index.js
+@@ -219,6 +219,7 @@ class FileMap extends _nodeEvents.default {
+       ...buildParameters,
+       healthCheck: options.healthCheck,
+       perfLoggerFactory: options.perfLoggerFactory,
++      processFileChanges: options.processFileChanges,
+       resetCache: options.resetCache,
+       useWatchman: options.useWatchman == null ? true : options.useWatchman,
+       watch: !!options.watch,
+@@ -816,8 +817,7 @@ class FileMap extends _nodeEvents.default {
+         };
+         nextEmit.events.push(event);
+       };
+-      this.#changeQueue = this.#changeQueue
+-        .then(async () => {
++      const runQueuedChange = async () => {
+           if (
+             nextEmit != null &&
+             nextEmit.events.find(
+@@ -925,7 +925,13 @@ class FileMap extends _nodeEvents.default {
+             );
+           }
+           return null;
+-        })
++      };
++      this.#changeQueue = this.#changeQueue
++        .then(() =>
++          this.#options.processFileChanges
++            ? this.#options.processFileChanges(runQueuedChange, this.#crawlerAbortController.signal)
++            : runQueuedChange(),
++        )
+         .catch((error) => {
+           this.#console.error(
+             `metro-file-map: watch error:\n  ${error.stack}\n`,
+diff --git a/src/index.js.flow b/src/index.js.flow
+index 9a0a2e8..d1e20c1 100644
+--- a/src/index.js.flow
++++ b/src/index.js.flow
+@@ -77,6 +77,11 @@ export type {
+   InputFileMapPlugin,
+ };
+ 
++export type ProcessFileChanges = (
++  processChanges: () => Promise<void>,
++  signal: AbortSignal,
++) => Promise<void>;
++
+ export type InputOptions = Readonly<{
+   computeSha1?: ?boolean,
+   enableSymlinks?: ?boolean,
+@@ -98,6 +103,7 @@ export type InputOptions = Readonly<{
+   maxFilesPerWorker?: ?number,
+   maxWorkers: number,
+   perfLoggerFactory?: ?PerfLoggerFactory,
++  processFileChanges?: ProcessFileChanges,
+   resetCache?: ?boolean,
+   useWatchman?: ?boolean,
+   watch?: ?boolean,
+@@ -115,6 +121,7 @@ type InternalOptions = Readonly<{
+   ...BuildParameters,
+   healthCheck: HealthCheckOptions,
+   perfLoggerFactory: ?PerfLoggerFactory,
++  processFileChanges: ?ProcessFileChanges,
+   resetCache: ?boolean,
+   useWatchman: boolean,
+   watch: boolean,
+@@ -372,6 +379,7 @@ export default class FileMap extends EventEmitter {
+       ...buildParameters,
+       healthCheck: options.healthCheck,
+       perfLoggerFactory: options.perfLoggerFactory,
++      processFileChanges: options.processFileChanges,
+       resetCache: options.resetCache,
+       useWatchman: options.useWatchman == null ? true : options.useWatchman,
+       watch: !!options.watch,
+@@ -1111,8 +1119,7 @@ export default class FileMap extends EventEmitter {
+         nextEmit.events.push(event);
+       };
+ 
+-      this.#changeQueue = this.#changeQueue
+-        .then(async () => {
++      const runQueuedChange = async () => {
+           // If we get duplicate events for the same file, ignore them.
+           if (
+             nextEmit != null &&
+@@ -1242,7 +1249,16 @@ export default class FileMap extends EventEmitter {
+             );
+           }
+           return null;
+-        })
++      };
++      this.#changeQueue = this.#changeQueue
++        .then(() =>
++          this.#options.processFileChanges
++            ? this.#options.processFileChanges(
++                runQueuedChange,
++                this.#crawlerAbortController.signal,
++              )
++            : runQueuedChange(),
++        )
+         .catch((error: Error) => {
+           this.#console.error(
+             // $FlowFixMe[incompatible-type]

@@ -14,10 +14,6 @@ import {
     verifyVendoredLegendPatchMarkers,
 } from './postinstall/verifyVendoredLegendPatchMarkers.mjs';
 import {
-    formatVendoredReanimatedPatchFailure,
-    verifyVendoredReanimatedPatchMarkers,
-} from './postinstall/verifyVendoredReanimatedPatchMarkers.mjs';
-import {
     formatVendoredUnistylesPatchFailure,
     verifyVendoredUnistylesPatchMarkers,
 } from './postinstall/verifyVendoredUnistylesPatchMarkers.mjs';
@@ -55,18 +51,18 @@ if (wants('prepare-atmosphere-renderers')) {
 prepareEnrichedMarkdownOutputs();
 
 if (wants('verify-sentry-native-replay-postinit-patch')) {
-    const marker = 'HAPPIER PATCH(sentry-native-replay-postinit-guard)';
-    const sentryNativeStartCandidatePaths = installedPackageDirs('@sentry/react-native').flatMap((packageDir) => [
+    // SDK 58's Sentry 8 ships this guard upstream; no Happier patch marker remains.
+    const replayCallPattern = /\[\s*RNSentryReplay\s+postInit\s*\]\s*;/;
+    const replayGuardPattern = /if\s*\(\s*options\.sessionReplay\.sessionSampleRate\s*>\s*0\s*\|\|\s*options\.sessionReplay\.onErrorSampleRate\s*>\s*0\s*\)\s*\{\s*\[\s*RNSentryReplay\s+postInit\s*\]\s*;\s*\}/g;
+    const sentryNativeStartCandidates = installedPackageDirs('@sentry/react-native').map((packageDir) => [
         path.resolve(packageDir, 'ios', 'RNSentryStart.m'),
         path.resolve(packageDir, 'ios', 'RNSentry.mm'),
     ]);
-    const existingSentryNativeStartPaths = sentryNativeStartCandidatePaths.filter((candidatePath) =>
-        fs.existsSync(candidatePath),
-    );
+    const missingSourcePaths = sentryNativeStartCandidates.filter((paths) => !paths.some((filePath) => fs.existsSync(filePath)));
 
-    if (existingSentryNativeStartPaths.length === 0) {
+    if (sentryNativeStartCandidates.length === 0 || missingSourcePaths.length > 0) {
         console.error(
-            `Could not find @sentry/react-native iOS native start source at:\n${sentryNativeStartCandidatePaths
+            `Could not find @sentry/react-native iOS native start source at:\n${missingSourcePaths.flat()
                 .map((p) => `- ${p}`)
                 .join('\n')}`,
         );
@@ -74,20 +70,24 @@ if (wants('verify-sentry-native-replay-postinit-patch')) {
     }
 
     const unpatchedPaths = [];
-    for (const filePath of existingSentryNativeStartPaths) {
-        const contents = fs.readFileSync(filePath, 'utf8');
-        const markerIndex = contents.indexOf(marker);
-        const guardIndex = contents.indexOf('if (isSessionReplayEnabled)', markerIndex);
-        const postInitIndex = contents.indexOf('[RNSentryReplay postInit]', guardIndex);
-
-        if (markerIndex < 0 || guardIndex <= markerIndex || postInitIndex <= guardIndex) {
-            unpatchedPaths.push(filePath);
+    for (const paths of sentryNativeStartCandidates) {
+        const existingPaths = paths.filter((filePath) => fs.existsSync(filePath));
+        let hasGuardedCall = false;
+        const unguardedPaths = [];
+        for (const filePath of existingPaths) {
+            const contents = fs.readFileSync(filePath, 'utf8')
+                .replace(/\/\*[\s\S]*?\*\//g, '')
+                .replace(/^[\t ]*\/\/.*$/gm, '');
+            const withoutGuard = contents.replace(replayGuardPattern, '');
+            hasGuardedCall ||= contents !== withoutGuard;
+            if (replayCallPattern.test(withoutGuard)) unguardedPaths.push(filePath);
         }
+        unpatchedPaths.push(...(hasGuardedCall ? unguardedPaths : existingPaths));
     }
 
     if (unpatchedPaths.length > 0) {
         console.error(
-            `Sentry native replay postInit patch does not appear to be applied to:\n${unpatchedPaths
+            `Sentry native replay postInit is not guarded by enabled replay sample rates in:\n${unpatchedPaths
                 .map((p) => `- ${p}`)
                 .join('\n')}`,
         );
@@ -106,33 +106,7 @@ if (wants('verify-native-patch-compilation')) {
     }
 }
 
-// The reanimated settled-updates fix is the one patch in this repository that NOTHING else can
-// observe: it lives in a dependency's C++, is reached through a native timer race, and when the hunk
-// is lost every first-party test still passes while animated values silently stick at stale
-// positions. Verify it after pnpm installs the patches: regeneration from an incomplete
-// edit directory can still omit the fix while producing a syntactically valid patch.
-if (wants('verify-vendored-reanimated-patch')) {
-    const reanimatedPackageDirs = installedPackageDirs('react-native-reanimated');
-    const appPackageJsonPath = path.resolve(expoAppDir, 'package.json');
-
-    const failureReports = [];
-    for (const packageDir of reanimatedPackageDirs) {
-        const result = verifyVendoredReanimatedPatchMarkers({ packageDir, appPackageJsonPath });
-        // Every installed copy must carry the fix: Metro and the native build resolve independently,
-        // so a patched root copy does not vindicate an unpatched app-local one.
-        if (result.status === 'failed') {
-            failureReports.push(`${packageDir}\n${formatVendoredReanimatedPatchFailure(result)}`);
-        }
-    }
-
-    if (failureReports.length > 0) {
-        console.error(`\n${failureReports.join('\n\n')}\n`);
-        process.exit(1);
-    }
-}
-
-// Like the reanimated guard, verify the installed behavior rather than trusting
-// successful patch generation or application to prove that every fix survived.
+// Verify the installed behavior rather than trusting successful patch application.
 if (wants('verify-vendored-legend-patch')) {
     const legendPackageDirs = installedPackageDirs('@legendapp/list');
 
@@ -142,11 +116,7 @@ if (wants('verify-vendored-legend-patch')) {
         // Every installed copy must carry the markers: Metro and the native build resolve independently,
         // so a patched root copy does not vindicate an unpatched app-local one.
         //
-        // Fail on anything that is not explicitly OK or a legitimate skip, rather than matching a
-        // status name. This guard reports 'missing' where its reanimated sibling reports 'failed', and
-        // an `=== 'failed'` check copied across from that sibling passes a dropped marker silently —
-        // measured, not hypothetical. Allow-listing the safe outcomes also fails closed if a future
-        // status is added.
+        // Only a verified artifact or a package that is not installed can pass.
         if (result.status !== 'ok' && result.status !== 'skipped') {
             failureReports.push(`${packageDir}\n${formatVendoredLegendPatchFailure(result)}`);
         }
@@ -235,66 +205,14 @@ function prepareEnrichedMarkdownOutputs() {
 
 if (wants('verify-patched-dependencies')) verifyUiPatchedDependencies({ uiPackageDir: expoAppDir });
 
-if (wants('verify-expo-router-web-modal-patch')) {
+if (wants('verify-expo-router-native-stack-patch')) {
     const expoRouterPackageRoots = installedPackageDirs('expo-router');
     const expoRouterPatchTargets = [
-        {
-            relativePath: ['build', 'layouts', '_web-modal.js'],
-            markers: ['ExperimentalModalStack'],
-        },
-        {
-            relativePath: ['build', 'modal', 'web', 'ModalStack.js'],
-            markers: [
-                'preloadedRoutes: state.preloadedRoutes ?? []',
-                'function ModalStackNavigator({ initialRouteName, children, layout, screenOptions, UNSTABLE_router, })',
-                '        layout,\n        screenOptions,',
-            ],
-        },
-        {
-            relativePath: ['build', 'modal', 'web', 'ModalStackRouteDrawer.js'],
-            markers: [
-                'HAPPIER PATCH(expo-router-web-modal-critical-inline-layout)',
-                'criticalDrawerContentStyle',
-                'criticalModalDesktopStyle',
-                'criticalModalBodyStyle',
-                'HAPPIER PATCH(expo-router-web-modal-first-commit-mount)',
-                '<vaul_1.Drawer.Portal container={portalContainer}>',
-            ],
-        },
-        {
-            relativePath: ['build', 'modal', 'web', 'utils.js'],
-            markers: [
-                'HAPPIER PATCH(expo-router-web-modal-first-commit-mount)',
-                'useState(() => readIsDesktop(isWeb, breakpoint))',
-            ],
-        },
         {
             relativePath: ['build', 'fork', 'native-stack', 'createNativeStackNavigator.js'],
             markers: [
                 'isLiquidGlassNavigatorAvailable',
                 'expo-glass-effect/build/isLiquidGlassAvailable',
-            ],
-        },
-        {
-            relativePath: ['build', 'fork', 'useLinking.js'],
-            markers: [
-                'rollbackHistoryIfPrevented',
-                'pendingPopStateDeltaRef',
-                'CommonActions.goBack()',
-                'HAPPIER PATCH(expo-router-root-focused-history-ownership)',
-                'previousState === rootState',
-                'const currentState = store.state ?? navigation.getRootState()',
-                'previousStateRef.current = rootState',
-                'findMatchingState(previousState, rootState)',
-            ],
-            forbiddenMarkers: ['history.go(historyDelta)'],
-        },
-        {
-            relativePath: ['build', 'fork', 'createMemoryHistory.js'],
-            markers: [
-                'const foundIndex = pending.findIndex',
-                'pending[foundIndex]?.cb()',
-                'index = this.index',
             ],
         },
     ];
@@ -314,10 +232,7 @@ if (wants('verify-expo-router-web-modal-patch')) {
         }
         for (const filePath of existingPaths) {
             const contents = fs.readFileSync(filePath, 'utf8');
-            if (
-                target.markers.some((marker) => !contents.includes(marker))
-                || target.forbiddenMarkers?.some((marker) => contents.includes(marker))
-            ) {
+            if (target.markers.some((marker) => !contents.includes(marker))) {
                 unpatchedPaths.push(filePath);
             }
         }

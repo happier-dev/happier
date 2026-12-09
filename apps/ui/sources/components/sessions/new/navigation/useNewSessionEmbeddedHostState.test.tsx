@@ -6,7 +6,7 @@ import type { NewSessionHostParams } from './newSessionHost';
 import { useNewSessionEmbeddedHostState } from './useNewSessionEmbeddedHostState';
 
 const focusBoundary = vi.hoisted(() => ({ effects: new Set<() => void | (() => void)>() }));
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const React = await import('react');
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     return {

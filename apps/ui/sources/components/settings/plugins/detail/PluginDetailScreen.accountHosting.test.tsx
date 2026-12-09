@@ -7,7 +7,7 @@ import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { PluginDetailScreen } from './PluginDetailScreen';
 
-vi.mock('@react-navigation/native', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
+vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 
 const PLUGIN_ID = 'example.tasks';
 

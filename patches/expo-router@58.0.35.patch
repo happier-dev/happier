@@ -1,0 +1,29 @@
+diff --git a/build/fork/native-stack/createNativeStackNavigator.js b/build/fork/native-stack/createNativeStackNavigator.js
+index 10429cc..88285f9 100644
+--- a/build/fork/native-stack/createNativeStackNavigator.js
++++ b/build/fork/native-stack/createNativeStackNavigator.js
+@@ -16,7 +16,7 @@ function _jsxruntime() {
+     return data;
+ }
+ function _expoglasseffect() {
+-    const data = require("expo-glass-effect");
++    const data = require("expo-glass-effect/build/isLiquidGlassAvailable");
+     _expoglasseffect = function() {
+         return data;
+     };
+@@ -83,7 +83,14 @@ function _interop_require_wildcard(obj, nodeInterop) {
+     }
+     return newObj;
+ }
+-const GLASS = (0, _expoglasseffect().isLiquidGlassAvailable)();
++function isLiquidGlassNavigatorAvailable() {
++    try {
++        return (0, _expoglasseffect().isLiquidGlassAvailable)();
++    } catch {
++        return false;
++    }
++}
++const GLASS = isLiquidGlassNavigatorAvailable();
+ function NativeStackNavigatorContent({ state, descriptors, emitter, isPreloaded, isRemovalPrevented, pop, removeRoutes, subscribePopToTopOnParentTabPress, unstable_nativeProps }) {
+     const fullDescriptors = descriptors;
+     const { computedState, emit, isPreloaded: isComputedRoutePreloaded } = (0, _usePreviewTransition.usePreviewTransition)(state, emitter.emit, isPreloaded);

@@ -81,7 +81,7 @@ export const simulatorStreamStyles = StyleSheet.create((theme) => ({
         backgroundColor: theme.colors.surface.inset,
     },
     fill: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
     },
     hidden: {
         display: 'none',
@@ -101,7 +101,7 @@ export const simulatorStreamStyles = StyleSheet.create((theme) => ({
     },
     // The last picture stays, dimmed, while the stream reconnects: never a blank box.
     heldScrim: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         backgroundColor: theme.colors.overlay.scrimSoft,
         pointerEvents: 'none',
     },

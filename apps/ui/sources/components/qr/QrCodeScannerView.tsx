@@ -20,7 +20,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         backgroundColor: theme.colors.background.canvas,
     },
     camera: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
     },
     // A host-sized preview is a window on the page: the camera's dark before the first frame, the card radius.
     // Without a camera the window keeps its size and radius on the page's own surface, so its words read.
@@ -65,7 +65,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     finderBottomLeft: { bottom: 0, left: 0, borderBottomWidth: 2, borderLeftWidth: 2, borderBottomLeftRadius: 10 },
     finderBottomRight: { bottom: 0, right: 0, borderBottomWidth: 2, borderRightWidth: 2, borderBottomRightRadius: 10 },
     overlay: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         paddingHorizontal: theme.space.s20,
         paddingTop: 18,
     },

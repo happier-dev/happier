@@ -154,7 +154,7 @@ vi.mock('@/modal', async () => {
     return createModalModuleMock({ renderCustomModals: true, settleTransientConfirmations: false }).module;
 });
 vi.mock('@/platform/randomUUID', () => ({ randomUUID: () => boundaries.randomUUID() }));
-vi.mock('@react-navigation/native', async () => {
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     return createReactNavigationNativeMock({ isFocused: true });
 });

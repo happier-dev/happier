@@ -6,7 +6,7 @@ import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/
 import type { StoreSearchState } from './StoreSearch';
 
 installPromptRegistriesCommonModuleMocks({ storage: original => original() });
-vi.mock('@react-navigation/native', async () =>
+vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 const { createPlainPromptLibraryCatalogHomeFixture } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
 const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');

@@ -112,6 +112,6 @@ function RecentPlaceMarkIcon({ mark }: Readonly<{ mark: RecentPlaceMark }>) {
         : <Icon name={mark.icon} size={ICON_SIZE.md} />;
 }
 const styles = StyleSheet.create(theme => ({
-    layer: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
+    layer: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
     card: { width: '100%', maxWidth: COMMAND_SURFACE_CARD_DIMENSIONS.width, padding: theme.space.s16 },
 }));

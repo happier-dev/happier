@@ -28,8 +28,8 @@ target "ExpoWidgetsTarget" do
 end
 `;
 
-test('withIosExcludeMainTargetExpoUi excludes @expo/ui from the main target provider while keeping ExpoUI pod for ExpoWidgetsTarget', () => {
-    const { applyPodfile } = require('./withIosExcludeMainTargetExpoUi.js');
+test('withNativeModuleAutolinking excludes @expo/ui from the main target provider while keeping ExpoUI pod for ExpoWidgetsTarget', () => {
+    const { applyPodfile } = require('./withNativeModuleAutolinking.js');
     const updated = applyPodfile(SAMPLE_EXPO_55_PODFILE);
 
     assert.match(updated, /# BEGIN happier-exclude-main-target-expo-ui/);
@@ -42,7 +42,7 @@ test('withIosExcludeMainTargetExpoUi excludes @expo/ui from the main target prov
     assert.equal(applyPodfile(updated), updated);
 
     // Fails closed if Podfile template no longer matches expected anchor.
-    assert.throws(() => applyPodfile('target "App" do\nend\n'), /Unrecognized Expo 55 Podfile/);
+    assert.throws(() => applyPodfile('target "App" do\nend\n'), /Unrecognized Expo Podfile/);
 });
 
 test('apps/ui/package.json excludes @expo/ui from Android autolinking and drops compose coreFeature', () => {

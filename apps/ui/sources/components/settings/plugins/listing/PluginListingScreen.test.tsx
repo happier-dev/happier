@@ -10,7 +10,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { renderSettingsView, standardCleanup } from '@/dev/testkit';
 import type { PluginMarketplaceCatalogEntry } from '../readPluginMarketplaceCatalog';
 
-vi.mock('@react-navigation/native', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
+vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
     View: 'View', Text: 'Text', ScrollView: 'ScrollView',
     Pressable: (props: Readonly<Record<string, unknown>>) => React.createElement('Pressable', props,

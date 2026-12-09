@@ -32,7 +32,7 @@ vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createT
     // The How-and-where sentence shows which Agent clause it was given; every other key reads as itself.
     translate: (key: string, params?: Record<string, unknown>) => key.startsWith('workflows.page.sections.howWhere')
         ? `${key}|agent=${params?.agent === null ? 'none' : String(params?.agent)}` : key }));
-vi.mock('@react-navigation/native', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
+vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 // Native/web portals are a platform boundary; retain the real menu and selection logic.
 vi.mock('@/components/ui/popover', async (importOriginal) => {
     const { createInlinePopoverModuleMock } = await import('@/dev/testkit/mocks/popover');

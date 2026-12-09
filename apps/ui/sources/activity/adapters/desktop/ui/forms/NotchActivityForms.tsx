@@ -363,7 +363,7 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: 'center',
   },
   sealCount: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     alignItems: 'center',
     justifyContent: 'center',
   },

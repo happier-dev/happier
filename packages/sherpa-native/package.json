@@ -22,7 +22,7 @@
     "test:scripts": "node --test scripts/resolve-sherpa-checksum.test.mjs scripts/sherpa-checksum-integration.test.mjs scripts/sherpa-native-build-configuration.test.mjs scripts/android-tts-job-registry-integration.test.mjs scripts/native-cancellation-scheduling.test.mjs"
   },
   "devDependencies": {
-    "expo-modules-core": "55.0.20"
+    "expo-modules-core": "~58.2.1"
   },
   "peerDependencies": {
     "expo": "*"
