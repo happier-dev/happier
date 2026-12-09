@@ -203,20 +203,30 @@ describe('resolveVoiceHistoryProviderTitleKey', () => {
 });
 
 describe('createDefaultVoiceHistoryConsumerFromRuntime', () => {
-  it('hydrates a bounded group concurrently when opening Voice History', async () => {
+  it('bounds hydration and transcript refresh concurrency when opening Voice History', async () => {
     const authority = await captureHistoryAuthority('account-a');
-    const gate = createDeferred<void>();
+    const hydrationGate = createDeferred<void>();
+    const refreshGate = createDeferred<void>();
     const candidates = Array.from({ length: 9 }, (_, index) => ({ id: `conversation-${index}` }));
     const hydrateSession = vi.fn(async (sessionId: string) => {
-      await gate.promise;
+      await hydrationGate.promise;
       return { kind: 'available', sessionId };
     });
+    const refreshedIds: string[] = [];
+    let activeRefreshes = 0;
+    let peakRefreshes = 0;
     const consumer = createDefaultVoiceHistoryConsumerFromRuntime({
       readActiveScope: () => authority.scope,
       captureAuthority: async () => authority,
       listConversations: async () => ({ items: candidates, nextCursor: null }),
       hydrateSession,
-      refreshSessionMessages: async () => undefined,
+      refreshSessionMessages: async sessionId => {
+        refreshedIds.push(sessionId);
+        activeRefreshes += 1;
+        peakRefreshes = Math.max(peakRefreshes, activeRefreshes);
+        await refreshGate.promise;
+        activeRefreshes -= 1;
+      },
       loadOlderMessages: async () => ({ loaded: 0, hasMore: false, status: 'no_more' }),
       readMessages: () => [],
       readMessagesRevision: () => 0,
@@ -226,11 +236,16 @@ describe('createDefaultVoiceHistoryConsumerFromRuntime', () => {
     const opening = consumer.open();
     try {
       await vi.waitFor(() => expect(hydrateSession).toHaveBeenCalledTimes(4));
+      hydrationGate.resolve();
+      await vi.waitFor(() => expect(refreshedIds.length).toBeGreaterThan(0));
     } finally {
-      gate.resolve();
+      hydrationGate.resolve();
+      refreshGate.resolve();
       await opening;
     }
     expect(hydrateSession).toHaveBeenCalledTimes(candidates.length);
+    expect(peakRefreshes).toBe(4);
+    expect(refreshedIds).toEqual(candidates.map(({ id }) => id));
   });
 
   it('exposes only safe canonical initial-load stage facts while preserving existing typed and code-compatible failures', async () => {

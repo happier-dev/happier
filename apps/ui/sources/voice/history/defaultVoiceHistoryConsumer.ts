@@ -20,6 +20,7 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 import {
   createVoiceHistoryConsumer,
   VOICE_HISTORY_LOAD_FAILED_CODE,
+  VOICE_HISTORY_SESSION_READ_CONCURRENCY,
   type VoiceHistoryCapturedScope,
   type VoiceHistoryDiscoveryPage,
   type VoiceHistoryPageResult,
@@ -199,7 +200,7 @@ export function createDefaultVoiceHistoryConsumerFromRuntime(
           'lookup',
           () => runtime.listConversations(scope.authority, cursor),
         );
-        const sessions = await mapWithConcurrency(page.items, 4, async ({ id }) => {
+        const sessions = await mapWithConcurrency(page.items, VOICE_HISTORY_SESSION_READ_CONCURRENCY, async ({ id }) => {
           const hydration = await runVoiceHistoryLoadStage('hydrate',
             () => runtime.hydrateSession(id, scope.authority));
           return hydration.kind === 'available' && hydration.sessionId === id ? id : null;

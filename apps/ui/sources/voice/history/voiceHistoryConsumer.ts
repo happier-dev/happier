@@ -2,6 +2,7 @@ import {
   readConversationTurnOriginV1FromMessageMeta,
   type ConversationTurnOriginV1,
 } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 
 import type { Message } from "@happier-dev/session-core/messages";
 import { prepareTranscriptMessageBody } from '@/components/sessions/transcript/messageDisplayText';
@@ -31,6 +32,7 @@ export type VoiceHistoryReadState = 'idle' | 'loading' | 'ready' | 'error' | 'su
 
 export const VOICE_HISTORY_LOADING_CODE = 'voice_history_loading';
 export const VOICE_HISTORY_LOAD_FAILED_CODE = 'voice_history_load_failed';
+export const VOICE_HISTORY_SESSION_READ_CONCURRENCY = 4;
 
 /** The read owner still supplies the pending/failed state through its subscription. */
 export function isVoiceHistoryReadStateError(error: unknown): boolean {
@@ -438,10 +440,11 @@ export function createVoiceHistoryConsumer<
   const refreshMessages = async (epoch: number, ids = sessionIds): Promise<void> => {
     if (!capturedScope || ids.length === 0) return;
     const operationScope = capturedScope;
-    await Promise.all(ids.map(async (id) => {
+    await mapWithConcurrency(ids, VOICE_HISTORY_SESSION_READ_CONCURRENCY, async (id) => {
+      assertOperationCurrent(epoch);
       await deps.refreshSessionMessages(id, operationScope);
       assertOperationCurrent(epoch);
-    }));
+    });
     assertOperationCurrent(epoch);
   };
 
