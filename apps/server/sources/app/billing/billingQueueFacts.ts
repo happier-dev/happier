@@ -37,9 +37,9 @@ function projectBillingEvidence(row: BillingEvidence): BillingQueueFacts {
     const vault = projectBackupVaultLapse(row.vaultValue);
     const issues = new Set<BillingIssue>();
     if (provider.state === "recovery_needed") issues.add("provider_recovery");
+    if (facts.duplicateSubscriptions) issues.add("duplicate_subscriptions");
     for (const health of [provider.polar, provider.revenueCat]) {
         if (!health) continue;
-        if (health.livePlanSubscriptionCount !== null && health.livePlanSubscriptionCount > 1) issues.add("duplicate_subscriptions");
         if (health.pastDue) issues.add("past_due");
         if (health.cancelling) issues.add("cancelling");
     }

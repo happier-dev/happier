@@ -63,7 +63,7 @@ describe("Billing queue facts", () => {
         const now = new Date("2026-12-04T20:00:00Z");
         const expires = new Date(now.getTime() + 15 * 86_400_000).toISOString();
         const env = { HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
-        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+        const account = await db.account.create({ data: { id: randomUUID(), publicKey: `pk-${randomUUID()}` }, select: { id: true } });
         const revenueCat: RevenueCatClient = { readSubscriber: async () => ({
             entitlements: { plus: { product_identifier: "plus.monthly" } },
             subscriptions: { "plus.monthly": {
@@ -78,6 +78,18 @@ describe("Billing queue facts", () => {
             lastVerifiedAt: now.toISOString(), statuses: null, livePlanSubscriptionCount: null,
             pastDue: null, cancelling: true, cancelAt: expires,
         } });
+        expect(row?.issueReasons).not.toContain("duplicate_subscriptions");
+
+        const polar: PolarClient = {
+            listSubscriptionsForRef: async () => [{
+                id: "sub_polar_lite", status: "active", recurring_interval: "month",
+                current_period_end: expires, product: { metadata: { happier_kind: "lite" } },
+            }],
+            listOrdersForRef: async () => [],
+        };
+        await reconcileBillingForRef(account.id, { env, polar, revenueCat, now: () => now });
+        const [doubleBilled] = await inReadSnapshot(tx => readBillingQueueFactsInTx(tx, { accountIds: [account.id] }));
+        expect(doubleBilled?.issueReasons).toContain("duplicate_subscriptions");
     });
 
     it("pages readBillingQueueIssueAccountIdsInTx with bounded reads and chunks readBillingQueueFactsInTx above 1,000 IDs", async () => {

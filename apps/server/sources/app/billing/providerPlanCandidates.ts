@@ -152,7 +152,8 @@ export async function writeProviderPlanCandidatesInTx(tx: Tx, accountId: string,
 }
 
 type ProviderQueueFactsProjection = Readonly<{
-    state: "verified" | "recovery_needed"; polar: QueueProviderHealth | null; revenueCat: QueueProviderHealth | null; hasCandidate: boolean;
+    state: "verified" | "recovery_needed"; polar: QueueProviderHealth | null; revenueCat: QueueProviderHealth | null;
+    hasCandidate: boolean; duplicateSubscriptions: boolean;
 }>;
 
 export function projectProviderQueueFacts(value: string | undefined): ProviderQueueFactsProjection {
@@ -160,8 +161,15 @@ export function projectProviderQueueFacts(value: string | undefined): ProviderQu
     const queue = snapshot?.verified && snapshot.queue
         && (snapshot.queue.polar || snapshot.queue.revenueCat) ? snapshot.queue : null;
     const hasCandidate = !!snapshot?.candidates.length;
-    return queue ? { state: "verified", polar: queue.polar, revenueCat: queue.revenueCat, hasCandidate }
-        : { state: "recovery_needed", polar: null, revenueCat: null, hasCandidate };
+    if (!queue) return { state: "recovery_needed", polar: null, revenueCat: null, hasCandidate, duplicateSubscriptions: false };
+    const polarCount = queue.polar?.livePlanSubscriptionCount ?? 0;
+    const storeCount = queue.revenueCat?.livePlanSubscriptionCount;
+    // The RevenueCat snapshot can prove a production store plan is live without
+    // enumerating every billed subscription. That one plan still counts against Polar.
+    const hasStorePlan = queue.revenueCat !== null && snapshot?.candidates.some(({ source }) =>
+        source === "app_store" || source === "play");
+    const duplicateSubscriptions = polarCount + (storeCount ?? Number(Boolean(hasStorePlan))) > 1;
+    return { state: "verified", polar: queue.polar, revenueCat: queue.revenueCat, hasCandidate, duplicateSubscriptions };
 }
 
 export const providerPlanProjectionSelect = {
