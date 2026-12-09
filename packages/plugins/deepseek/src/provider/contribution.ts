@@ -70,10 +70,11 @@ export const DEEPSEEK_PROVIDER_CONTRIBUTION = {
     manualModelPolicy: 'allowed',
     staticModels: [
       { id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash',
-        aliases: ['deepseek-v4-flash', 'deepseek-chat', 'deepseek-reasoner'], contextWindowTokens: 1048576 },
+        aliases: ['deepseek-v4-flash', 'deepseek-v4-flash-vision-exp', 'deepseek-chat', 'deepseek-reasoner'],
+        contextWindowTokens: 1_048_576 },
       // FIM's documented ceiling is a usable allowance, not the chat limit:
       // https://api-docs.deepseek.com/guides/fim_completion/ (maximum 4K tokens).
-      { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro', contextWindowTokens: 1_000_000,
+      { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro', contextWindowTokens: 1_048_576,
         upstreamRef: { vendor: 'deepseek', vendorModelId: 'deepseek-v4-pro' },
         inlineCompletion: { operationId: 'native-fim', tokenAccounting: 'utf8-bytes', promptOverheadTokens: 3, outputTokens: 4096, maxOutputTokens: 4096 } },
     ],

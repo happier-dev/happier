@@ -21,7 +21,7 @@
     { "path": "catalog.probes.deepseek-openai-chat.deepseek-models", "sourceIds": ["models-api"], "status": "verified" },
     { "path": "catalog.source", "sourceIds": ["v4-release", "api-reference"], "status": "verified" },
     { "path": "catalog.staticModels.deepseek-flash", "sourceIds": ["models-api", "flash-v4.1"], "status": "verified" },
-    { "path": "catalog.staticModels.deepseek-v4-pro", "sourceIds": ["v4-release", "current-models", "fim-guide", "fim-api", "pro-tokenizer"], "status": "verified" },
+    { "path": "catalog.staticModels.deepseek-v4-pro", "sourceIds": ["models-api", "v4-release", "current-models", "fim-guide", "fim-api", "pro-tokenizer"], "status": "verified" },
     { "path": "credential.keyUrl", "sourceIds": ["api-reference"], "status": "verified" },
     { "path": "credential.kind", "sourceIds": ["anthropic-api", "api-reference"], "status": "verified" },
     { "path": "credential.required", "sourceIds": ["anthropic-api", "api-reference"], "status": "verified" },

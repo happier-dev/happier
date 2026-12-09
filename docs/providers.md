@@ -654,7 +654,9 @@ balances are preserved; neither becomes a fabricated percentage or zero.
 
 DeepSeek discovers its current model IDs, context windows, and advertised effort
 levels from its [Models API](https://api-docs.deepseek.com/api/list-models/).
-The legacy Flash and chat IDs resolve to the current Flash catalog entry.
+The legacy Flash IDs `deepseek-v4-flash` and `deepseek-v4-flash-vision-exp` and
+the legacy chat IDs resolve to the current Flash catalog entry. The static
+catalog uses the vendor's exact 1,048,576-token context window for Flash and Pro.
 DeepSeek uses its [stateless Responses API](https://api-docs.deepseek.com/api/create-response/)
 for compatible agents. The API accepts the same scoped bearer as Chat
 Completions and requires clients to send the conversation history on each turn.

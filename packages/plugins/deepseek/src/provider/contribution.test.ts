@@ -77,8 +77,12 @@ describe('DEEPSEEK_PROVIDER_CONTRIBUTION', () => {
     expect(catalog.staticModels.filter(model => 'inlineCompletion' in model).map(model => model.id)).toEqual(['deepseek-v4-pro']);
     expect(new Set(catalog.staticModels.map(model => model.id)).size).toBe(catalog.staticModels.length);
     expect(catalog.staticModels.find(model => model.id === 'deepseek-flash')).toMatchObject({
-      aliases: expect.arrayContaining(['deepseek-v4-flash', 'deepseek-chat', 'deepseek-reasoner']),
+      aliases: expect.arrayContaining(['deepseek-v4-flash', 'deepseek-v4-flash-vision-exp', 'deepseek-chat', 'deepseek-reasoner']),
     });
+    expect(catalog.staticModels.map(({ id, contextWindowTokens }) => [id, contextWindowTokens])).toEqual([
+      ['deepseek-flash', 1_048_576],
+      ['deepseek-v4-pro', 1_048_576],
+    ]);
     const fim = catalog.staticModels.find(model => model.id === 'deepseek-v4-pro');
     expect(fim).toMatchObject({
       upstreamRef: { vendor: 'deepseek', vendorModelId: 'deepseek-v4-pro' },
