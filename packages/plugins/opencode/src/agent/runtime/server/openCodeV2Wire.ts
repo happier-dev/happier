@@ -222,6 +222,22 @@ export function buildOpenCodeV2ModelRef(input: Readonly<{
   };
 }
 
+/** Model.Ref is shared by the Session read and durable selections since OpenCode 2.5.1. */
+export function readOpenCodeV2ModelRef(raw: unknown) {
+  const record = asRecord(raw);
+  const providerID = readNonBlankOpaqueIdentifier(record?.providerID);
+  const modelID = readNonBlankOpaqueIdentifier(record?.id);
+  if (!providerID || !modelID) return null;
+  const variant = readNonBlankOpaqueIdentifier(record?.variant);
+  if (record?.variant !== undefined && !variant) return null;
+  return { providerID, modelID, variant: variant === 'default' ? null : variant };
+}
+
+export const openCodeV2SelectionEvents = {
+  agent: 'session.agent.selected',
+  model: 'session.model.selected',
+} as const;
+
 /**
  * `PermissionV2.Request` in the vocabulary the permission bridge parses.
  *

@@ -1,10 +1,11 @@
 import { asRecord, normalizeString } from './openCodeParsing.js';
+import { openCodeThinkingOptionId } from '../../config/thinking.js';
 
 const VARIANT_CONFIG_OPTION_IDS = new Set([
   'variant',
   'reasoning',
   'reasoningEffort',
-  'reasoning_effort',
+  openCodeThinkingOptionId,
 ]);
 
 export type OpenCodePromptModel = Readonly<{

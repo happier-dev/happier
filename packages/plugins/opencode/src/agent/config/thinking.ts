@@ -1,7 +1,9 @@
 import { asRecord, normalizeString } from '../runtime/server/openCodeParsing.js';
 
+export const openCodeThinkingOptionId = 'reasoning_effort';
+
 export type OpenCodeModelOption = Readonly<{
-  id: 'reasoning_effort';
+  id: typeof openCodeThinkingOptionId;
   name: 'Thinking';
   type: 'select';
   currentValue: string;
@@ -75,7 +77,7 @@ export function buildOpenCodeThinkingModelOptionsFromVariants(
           : sorted[0] ?? 'medium';
 
   return [{
-    id: 'reasoning_effort',
+    id: openCodeThinkingOptionId,
     name: 'Thinking',
     type: 'select',
     currentValue,

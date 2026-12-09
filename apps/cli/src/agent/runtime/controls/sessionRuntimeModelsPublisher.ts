@@ -276,6 +276,7 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
   let publicationSuppressed = false;
   let providerBindingAwaitingRuntimeConfirmation = false;
   let publicationRequestedWhileSuppressed = false;
+  let pendingCommittedModelId: string | null = null;
 
   const stopAcceptingPublications = (): void => {
     if (stopped) return;
@@ -370,6 +371,16 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
       const observedCurrent = observedMetadata?.sessionModelsV1 ?? null;
       const current = stateForAgent(metadata?.sessionModelsV1 ?? null, params.agentId);
       const base = mergeBaseState(canonicalBase, legacyAcpBase);
+      const runtimeCurrentModelId = runtime.currentModelId || null;
+      // Only a new committed selection can replace a local apply. Catalog reloads
+      // and historical turn models cannot retire proof of the local choice.
+      if (pendingCommittedModelId && pendingCommittedModelId === runtimeCurrentModelId
+        && metadata && readSessionProviderBindingMetadataStateV1(metadata).kind === 'absent'
+        && authoritativeSelection?.v === 1 && authoritativeSelection.selection.providerConnectionId === null
+        && authoritativeSelection.selection.modelId !== pendingCommittedModelId) {
+        authoritativeSelection = null;
+      }
+      pendingCommittedModelId = null;
       const merged = mergeState({
         agentId: params.agentId,
         base: runtime.observedAt === 0 ? mergeBaseState(current, base) : base,
@@ -379,11 +390,6 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
         authoritativeCurrentModelId:
           authoritativeSelection?.selection.modelId ?? null,
       });
-      const runtimeCurrentModelId =
-        typeof runtime.currentModelId === 'string'
-        && runtime.currentModelId.length > 0
-          ? runtime.currentModelId
-          : null;
       const activeSelectionV1 =
         merged && metadata
           ? authoritativeSelection
@@ -442,6 +448,10 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
   params.session.on('metadata-updated', onMetadataUpdated);
   const unsubscribe = params.source.subscribe((snapshot) => {
     if (stopped) return;
+    if (snapshot.currentModelEvidence === 'provider_selection_committed' && snapshot.currentModelId
+      && (snapshot.currentModelId !== runtime.currentModelId || runtime.currentModelEvidence !== snapshot.currentModelEvidence)) {
+      pendingCommittedModelId = snapshot.currentModelId;
+    }
     const fingerprint = catalogFingerprint(snapshot);
     // The observation time dates the catalog, not each re-observation: a repeated identical
     // catalog keeps its time so an unchanged Turn publishes nothing. Zero (static/current-only

@@ -240,7 +240,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
     ? params.request.providerBinding.model.id.trim()
     : null;
   const modelListeners = new Set<(snapshot: AgentSessionModelsSnapshot) => void>();
-  const readModels = () => {
+  const readModels = (): AgentSessionModelsSnapshot => {
     const catalog = params.operations.readModelCatalog();
     const nativeModelId = catalog.currentModelId ?? null;
     const effectiveModelId = params.request.providerBinding && nativeModelId === params.providerModelId
@@ -255,6 +255,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
             models: effectiveModelId ? [{ id: effectiveModelId, name: effectiveModelId }] : [],
           }),
       ...(catalog.catalogConfidence === undefined ? {} : { catalogConfidence: catalog.catalogConfidence }),
+      ...(catalog.currentModelEvidence === undefined ? {} : { currentModelEvidence: catalog.currentModelEvidence }),
       ...(params.request.providerBinding
         ? { catalogConfidence: 'account_unverified' as const }
         : params.catalogConfidence === undefined ? {} : { catalogConfidence: params.catalogConfidence }),

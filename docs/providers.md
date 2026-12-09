@@ -1369,6 +1369,9 @@ Running selection. Startup intent likewise supplies no runtime-application proof
 The existing model publisher follows runtime readback, and a pending Provider
 route cannot acquire proof merely because an old process reports the same model
 id: confirmation must also preserve the admitted source and materialization basis.
+An Agent's committed native Session selection can supersede an earlier unbound
+runtime apply. The model publisher preserves the admitted route for a Session
+with an Account, Team credential, or Provider binding.
 Without an observed current model, the publisher leaves current-model metadata
 absent rather than choosing the first catalog entry or a default placeholder.
 Prompt acceptance establishes input custody only; it no longer writes a competing

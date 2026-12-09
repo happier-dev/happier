@@ -414,6 +414,96 @@ describe('OpenCode server managed-service assembly', () => {
     } finally { resolvePermission({ status: 'cancelled' }); await assembly.dispose(); }
   });
 
+  it('observes committed V2 selection changes on the exact native session without prompting or writing', async () => {
+    const model = { providerID: 'openai', id: 'luna' };
+    const otherModel = { providerID: 'openai', id: 'nova' };
+    const models: AgentSessionModelsSnapshot[] = [];
+    const modes: AgentSessionModesSnapshot[] = [];
+    const writes: string[] = [];
+    let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+    let disconnect = () => { throw new Error('Missing native event stream'); };
+    let savedSelection: Readonly<{ model: typeof model & { variant?: string }; agent: string }> = { model, agent: 'build' };
+    const emit = (type: string, data: unknown = {}, directory = '/repo') => {
+      if (!stream) throw new Error('Missing native event stream');
+      stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type, location: { directory }, data })}\n\n`));
+    };
+    const ctx = createContextFixture({
+      managedServerBaseUrl: 'http://127.0.0.1:49214',
+      managedServerRequest: async input => {
+        const path = input.pathAndQuery.split('?')[0];
+        if (path === '/api/event') {
+          const body = new ReadableStream<Uint8Array>({ start(controller) {
+            stream = controller;
+            emit('server.connected');
+            const close = () => controller.close();
+            disconnect = () => {
+              input.signal?.removeEventListener('abort', close);
+              close();
+            };
+            input.signal?.addEventListener('abort', close, { once: true });
+          } });
+          return { ok: true, status: 200, headers: { 'content-type': 'text/event-stream' }, body };
+        }
+        if (input.method === 'POST' && path !== '/api/session') writes.push(path ?? '');
+        const data = path === '/api/session' ? { id: 'oc-selection' }
+          : path === '/api/session/oc-selection' ? { id: 'oc-selection', ...savedSelection }
+          : path === '/api/session/oc-selection/prompt' ? { id: 'oc-selection-input' }
+          : path === '/api/provider' ? [{ id: 'openai' }]
+          : path === '/api/model' ? [
+            { ...model, name: 'Luna', variants: [{ id: 'medium' }, { id: 'high' }] },
+            { ...otherModel, name: 'Nova', variants: [{ id: 'medium' }, { id: 'high' }] },
+          ] : path === '/api/agent' ? [{ id: 'build', name: 'Build' }, { id: 'plan', name: 'Plan' }] : [];
+        return { ok: true, status: 200, headers: { 'content-type': 'application/json' }, body: new Response(JSON.stringify({ data })).body };
+      },
+    });
+    const assembly = await createOpenCodeServerRuntimeAssembly({
+      ctx, directory: '/repo', happierSessionId: 'happy-selection', endpoint: { mode: 'managed-spawn' },
+      models: { bind: source => source.subscribe(snapshot => models.push(snapshot)) },
+      modes: { bind: source => source.subscribe(snapshot => modes.push(snapshot)) },
+      request: { kind: 'create', sessionId: 'happy-selection', cwd: '/repo', configuration: {
+        mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+        permissionIntent: { value: null, updatedAtMs: 0 }, options: { opencodeCliGeneration: { value: 'v2', updatedAtMs: 1 } },
+      } },
+    });
+    const selectedModel = () => models.at(-1)?.models?.find(row => row.id === models.at(-1)?.currentModelId);
+    try {
+      await vi.waitFor(() => expect(stream).toBeDefined());
+      expect(selectedModel()).toMatchObject({
+        id: 'openai/luna', modelOptions: [{ id: 'reasoning_effort', currentValue: 'default' }],
+      });
+      if (!('updateConfiguration' in assembly.runtime) || !assembly.runtime.updateConfiguration) throw new Error('Session configuration unavailable');
+      await expect(assembly.runtime.updateConfiguration({
+        mode: { value: 'build', updatedAtMs: 2 }, model: { value: 'openai/luna', updatedAtMs: 2 },
+        permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
+      })).resolves.toMatchObject({ status: 'applied' });
+      expect(writes.splice(0)).toEqual(['/api/session/oc-selection/model', '/api/session/oc-selection/agent']);
+      emit('session.model.selected', { sessionID: 'oc-sibling', model: { ...model, variant: 'high' } });
+      emit('session.agent.selected', { sessionID: 'oc-selection', agent: 'plan' }, '/another-project');
+      emit('session.model.selected', { sessionID: 'oc-selection', model: { ...otherModel, variant: 'high' } });
+      await vi.waitFor(() => expect(selectedModel()).toMatchObject({
+        id: 'openai/nova', modelOptions: [{ id: 'reasoning_effort', currentValue: 'high' }],
+      }));
+      expect(models.at(-1)?.currentModelEvidence).toBe('provider_selection_committed');
+      expect(models.some(snapshot => snapshot.currentModelId === 'openai/luna' && snapshot.models?.[0]?.modelOptions?.[0]?.currentValue === 'high')).toBe(false);
+      expect(modes.at(-1)?.currentModeId).toBe('build');
+      emit('session.agent.selected', { sessionID: 'oc-selection', agent: 'plan' });
+      await vi.waitFor(() => expect(modes.at(-1)?.currentModeId).toBe('plan'));
+      emit('session.model.selected', { sessionID: 'oc-selection', model: otherModel });
+      await vi.waitFor(() => expect(selectedModel()?.modelOptions?.[0]?.currentValue).toBe('default'));
+      savedSelection = { model: { ...model, variant: 'high' }, agent: 'build' };
+      disconnect();
+      await vi.waitFor(() => expect(selectedModel()).toMatchObject({
+        id: 'openai/luna', modelOptions: [{ id: 'reasoning_effort', currentValue: 'high' }],
+      }));
+      expect(modes.at(-1)?.currentModeId).toBe('build');
+      expect(writes).toEqual([]);
+      await expect(assembly.runtime.send({ inputIds: ['selection-input'], input: { text: 'OK' },
+        delivery: { kind: 'newTurn', turnId: 'selection-turn' },
+      })).resolves.toEqual({ status: 'admitted' });
+      expect(writes).toEqual(['/api/session/oc-selection/prompt']);
+    } finally { await assembly.dispose(); }
+  });
+
   it.each(['none', 'agent', 'inventory'] as const)('persists zero-turn V2 controls on the exact native session and rejects failed admission (reject=%s)', async (failure) => {
     // Managed-service HTTP is the external boundary; assembly, client, controller and runtime are real.
     const requests: Array<{ path: string; body: unknown }> = [];

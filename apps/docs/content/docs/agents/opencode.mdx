@@ -166,6 +166,8 @@ In 0.3 development source, V2 model, reasoning, and agent-mode changes apply imm
 
 OpenCode V2's event stream is live rather than replayable. After a disconnect, Happier reconnects and resynchronizes the transcript, session status, and pending permission or form requests from the server rather than replaying missed intermediate frames.
 
+In 0.3 development source with OpenCode 2.5.1, a model, reasoning variant, or agent-mode change in another OpenCode client appears in the Happier controls for the same Session. After a disconnect, Happier reads the saved selections when it reconnects. A Session with a managed model binding keeps its prescribed model route.
+
 For fields Happier can represent, forms keep the order, choices, and defaults OpenCode supplies.
 
 ### Server credentials and attachment

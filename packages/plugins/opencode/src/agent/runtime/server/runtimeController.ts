@@ -24,7 +24,8 @@ import {
 } from './openCodeRuntimeEvents.js';
 import type { OpenCodeServerClient } from './openCodeServerClient.js';
 import { OpenCodeServerHttpError, OpenCodeServerUnsupportedOperationError } from './openCodeServerClient.js';
-import { OpenCodeSkillIdentityError } from './openCodeV2Wire.js';
+import { OpenCodeSkillIdentityError, openCodeV2SelectionEvents, readOpenCodeV2ModelRef } from './openCodeV2Wire.js';
+import { openCodeThinkingOptionId } from '../../config/thinking.js';
 import type { OpenCodeMcpRegistrationResult, OpenCodeSessionMcpProjection } from './mcpRegistration.js';
 import { OpenCodeMcpRegistrationError, resolveOpenCodeProjectedMcpToolName } from './mcpRegistration.js';
 import { asRecord, isOpenCodeNativeAbortError, normalizeString, readNonBlankOpaqueIdentifier } from './openCodeParsing.js';
@@ -158,6 +159,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   mcpToolPolicy?: AgentSessionOpenRequest['mcpToolPolicy'];
   dialect?: OpenCodeServerDialect;
   providerModelId?: string;
+  pinNativeAgent?: boolean;
   readManagedServiceSnapshot?: () => ManagedServiceSnapshot | null | undefined;
   mcpRegistration: Promise<OpenCodeMcpRegistrationResult>;
   mcpProjection: OpenCodeSessionMcpProjection;
@@ -191,6 +193,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   let promptAgent: string | null = null;
   let modelCatalog: OpenCodeModelCatalogSnapshot = { observedAt: 0, models: null, currentModelId: null };
   let modeCatalog: OpenCodeModeCatalogSnapshot = { observedAt: 0, modes: null, currentModeId: null };
+  let selectedNativeVariant: string | null | undefined;
+  const followsNativeSelection = params.dialect === 'v2' && params.scope.kind === 'session' && !params.providerModelId;
   let commandCatalog: Array<Readonly<{ name: string; description?: string }>> | null = null;
   let providerObservedBusy = false;
   let pendingCancellation: Readonly<{ turnId: string; completion: Promise<void> }> | null = null;
@@ -369,11 +373,22 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     const modelId = readNonBlankOpaqueIdentifier(info.modelID);
     return providerId && modelId ? `${providerId}/${modelId}` : null;
   };
+  const observeNativeSelection = (model: NonNullable<ReturnType<typeof readOpenCodeV2ModelRef>>, committed: boolean): void => {
+    const currentModelId = `${model.providerID}/${model.modelID}`;
+    if (modelCatalog.currentModelId === currentModelId && selectedNativeVariant === model.variant) return;
+    selectedNativeVariant = model.variant;
+    const observedAt = Date.now();
+    modelCatalog = { ...modelCatalog, currentModelId, observedAt,
+      currentModelEvidence: committed ? 'provider_selection_committed' : undefined };
+    publishRuntimeEvent({ kind: 'model-catalog-observed', ...projectOpenCodeRuntimeScope(params.scope), emittedAtMs: observedAt });
+  };
   const observeNativeModel = (info: Readonly<Record<string, unknown>> | null, fromHistory = false): boolean => {
     if (!info || info.role !== 'assistant' || info.summary === true
       || readNonBlankOpaqueIdentifier(info.sessionID) !== state.providerSessionId) return false;
     const currentModelId = readNativeModelId(info);
     if (!currentModelId) return false;
+    // A turn's model is execution history once the live Session exposes its own selection.
+    if (selectedNativeVariant !== undefined) return true;
     // A rebound server resumes the transcript with a new private model. Its
     // prior turns cannot prove drift in the replacement runtime. Stop at this
     // newest assistant; an older matching turn is not current evidence either.
@@ -507,15 +522,19 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       params.ctx.logger.warn('[OpenCodeServer] mode inventory observation failed', { operation: 'mode_inventory' });
     }
   };
-  const refreshAcceptedMode = async (): Promise<void> => {
+  const observeNativeMode = (modeId: string | null, observedAt = Date.now()): void => {
+    if (!modeId || modeId === modeCatalog.currentModeId) return;
+    modeCatalog = { ...modeCatalog, currentModeId: modeId, observedAt };
+    publishRuntimeEvent({ kind: 'mode-catalog-observed', ...projectOpenCodeRuntimeScope(params.scope), emittedAtMs: observedAt });
+  };
+  const refreshNativeSelection = async (): Promise<void> => {
     if (!state.providerSessionId) return;
     try {
-      const currentModeId = await client.sessionReadAgent({ sessionId: state.providerSessionId });
-      if (!currentModeId || currentModeId === modeCatalog.currentModeId) return;
-      modeCatalog = { ...modeCatalog, currentModeId, observedAt: Date.now() };
-      publishRuntimeEvent({ kind: 'mode-catalog-observed', ...projectOpenCodeRuntimeScope(params.scope), emittedAtMs: Date.now() });
+      const { agent, model } = await client.sessionReadSelection({ sessionId: state.providerSessionId });
+      observeNativeMode(agent);
+      if (followsNativeSelection && model) observeNativeSelection(model, selectedNativeVariant !== undefined);
     } catch {
-      params.ctx.logger.warn('[OpenCodeServer] current mode observation failed', { operation: 'current_mode' });
+      params.ctx.logger.warn('[OpenCodeServer] current selection observation failed', { operation: 'current_selection' });
     }
   };
 
@@ -1975,7 +1994,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       await observePendingPromptAcceptance?.();
       await refreshModelCatalog();
       await refreshModeCatalog();
-      await refreshAcceptedMode();
+      await refreshNativeSelection();
       await refreshCommandCatalog().catch((error: unknown) => params.ctx.logger.warn('opencode_command_catalog_read_failed', { error }));
       await refreshProviderNativeChildSessions().catch((error: unknown) => {
         params.ctx.logger.debug('[OpenCodeServer] failed to refresh provider-native child sessions (non-fatal)', {
@@ -1995,8 +2014,17 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       await refreshModeCatalog();
       return;
     }
-    if (type === 'session.updated') {
-      await refreshAcceptedMode();
+    if (type === 'session.updated') await refreshNativeSelection();
+    if (params.dialect === 'v2' && eventSessionId && eventSessionId === state.providerSessionId) {
+      if (type === openCodeV2SelectionEvents.agent) {
+        observeNativeMode(readNonBlankOpaqueIdentifier(properties.agent));
+        return;
+      }
+      if (type === openCodeV2SelectionEvents.model) {
+        const model = readOpenCodeV2ModelRef(properties.model);
+        if (followsNativeSelection && model) observeNativeSelection(model, true);
+        return;
+      }
     }
 
     if (type === 'session.error') {
@@ -2459,7 +2487,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       retirePendingQuestions();
       await refreshModelCatalog();
       await refreshModeCatalog(request.kind === 'create');
-      await refreshAcceptedMode();
+      await refreshNativeSelection();
       await refreshCommandCatalog().catch((error: unknown) => params.ctx.logger.warn('opencode_command_catalog_read_failed', { error }));
       attachOpenCodeProviderEventSubscriptionIfNeeded({
         client,
@@ -2580,7 +2608,10 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         const perPromptModelId = normalizeString(meta?.modelId);
         const modelForPrompt = perPromptModelId
           ? await resolveRequiredPromptModel(perPromptModelId)
-          : promptModel;
+          : followsNativeSelection ? null : promptModel;
+        // V2 already commits Session controls separately. A prompt must not replay old local choices.
+        const agentForPrompt = followsNativeSelection && !params.pinNativeAgent ? null : promptAgent;
+        const variantForPrompt = followsNativeSelection ? null : state.promptVariant;
         assertPromptTurnStillOwnsDispatch();
         if (nativeCommand) {
           if (state.promptConfig) throw new Error('OpenCode native commands do not support legacy prompt config fields');
@@ -2602,8 +2633,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
             await Promise.race([retired.promise, client.sessionCommand({ sessionId: providerSessionId, ...nativeCommand,
               parts: (meta?.promptParts ?? []).filter((part, index) => !(index === 0 && part.type === 'text' && part.text === prompt)),
               ...(modelForPrompt ? { model: modelForPrompt } : {}),
-              ...(promptAgent ? { agent: promptAgent } : {}),
-              ...(state.promptVariant ? { variant: state.promptVariant } : {}),
+              ...(agentForPrompt ? { agent: agentForPrompt } : {}),
+              ...(variantForPrompt ? { variant: variantForPrompt } : {}),
               ...(meta?.delivery ? { delivery: meta.delivery } : {}),
             })]);
             if (meta?.delivery !== 'steer') assertPromptTurnStillOwnsDispatch();
@@ -2647,8 +2678,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           text: prompt,
           ...(meta?.promptParts ? { parts: meta.promptParts } : {}),
           ...(modelForPrompt ? { model: modelForPrompt } : {}),
-          ...(promptAgent ? { agent: promptAgent } : {}),
-          ...(state.promptVariant ? { variant: state.promptVariant } : {}),
+          ...(agentForPrompt ? { agent: agentForPrompt } : {}),
+          ...(variantForPrompt ? { variant: variantForPrompt } : {}),
           ...(state.promptConfig ? { config: state.promptConfig } : {}),
         }).then(
           response => ({ kind: 'response' as const, response }),
@@ -2709,8 +2740,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         if (steering) state.currentTurnTerminalAssistantMessageIds.clear();
         state.currentTurnPromptAcceptedAtMs = Date.now();
         if (promptAgent && (params.dialect ?? 'v1') === 'v1') {
-          modeCatalog = { ...modeCatalog, currentModeId: promptAgent, observedAt: state.currentTurnPromptAcceptedAtMs };
-          publishRuntimeEvent({ kind: 'mode-catalog-observed', ...projectOpenCodeRuntimeScope(params.scope), emittedAtMs: state.currentTurnPromptAcceptedAtMs });
+          observeNativeMode(promptAgent, state.currentTurnPromptAcceptedAtMs);
         }
         queueMicrotask(() => {
           void (async () => {
@@ -2833,7 +2863,13 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       return { sessionId: state.providerSessionId };
     },
     readModelCatalog() {
-      return modelCatalog;
+      const variant = selectedNativeVariant;
+      if (variant === undefined || !modelCatalog.models) return modelCatalog;
+      return { ...modelCatalog, models: modelCatalog.models.map(model =>
+        model.id !== modelCatalog.currentModelId || !model.modelOptions ? model : {
+          ...model, modelOptions: model.modelOptions.map(option => option.id === openCodeThinkingOptionId
+            ? { ...option, currentValue: variant ?? 'default' } : option),
+        }) };
     },
     readModeCatalog() {
       return modeCatalog;
@@ -2856,10 +2892,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         }
         await client.sessionSetAgent({ sessionId: providerSessionId, agent: modeId });
         promptAgent = modeId;
-        if (params.dialect === 'v2') {
-          modeCatalog = { ...modeCatalog, currentModeId: modeId, observedAt: Date.now() };
-          publishRuntimeEvent({ kind: 'mode-catalog-observed', ...projectOpenCodeRuntimeScope(params.scope), emittedAtMs: Date.now() });
-        }
+        if (params.dialect === 'v2') observeNativeMode(modeId);
       }
       if (promptConfigUpdate.hasModel) {
         const requestedModelId = normalizeString(update.modelId);
@@ -2867,12 +2900,13 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           promptModel = null;
         } else {
           const selectedModel = await resolveRequiredPromptModel(requestedModelId);
-          await client.sessionSetModel({ sessionId: providerSessionId, model: selectedModel, variant: state.promptVariant });
+          await client.sessionSetModel({ sessionId: providerSessionId, model: selectedModel,
+            variant: followsNativeSelection ? selectedNativeVariant : state.promptVariant });
           promptModel = selectedModel;
         }
       }
       if (promptConfigUpdate.variant) {
-        await client.sessionSetModel({ sessionId: providerSessionId, model: promptModel, variant: promptConfigUpdate.variant });
+        await client.sessionSetModel({ sessionId: providerSessionId, model: followsNativeSelection ? null : promptModel, variant: promptConfigUpdate.variant });
         state.promptVariant = promptConfigUpdate.variant;
       }
       if (promptConfigUpdate.hasConfig) {
@@ -2967,6 +3001,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       livePartTexts.clear();
       promptModel = null;
       promptAgent = null;
+      selectedNativeVariant = undefined;
       handledPermissionRequestKeys.clear();
       retireNativeChildren();
       abortPendingPermissionDecisions('OpenCode runtime disposed');

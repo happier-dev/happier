@@ -5,6 +5,7 @@ import {
 import { readOpenCodeEventReconnectBackoffMs } from './openCodeEventReconnect.js';
 import type { OpenCodeServerRuntimeState } from './state.js';
 import type { OpenCodeRuntimeContext } from './runtimeContext.js';
+import { openCodeV2SelectionEvents } from './openCodeV2Wire.js';
 
 export function attachOpenCodeProviderEventSubscriptionIfNeeded(params: Readonly<{
   client: OpenCodeServerClient;
@@ -63,7 +64,9 @@ export function attachOpenCodeProviderEventSubscriptionIfNeeded(params: Readonly
         });
         // Catalog observations must settle in stream order, but a human decision
         // must not hold the stream open and block unrelated observations.
-        if (eventType === 'server.connected' || eventType === 'provider.updated' || eventType === 'model.updated' || eventType === 'agent.updated' || eventType === 'session.updated') {
+        if (eventType === 'server.connected' || eventType === 'provider.updated' || eventType === 'model.updated'
+          || eventType === 'agent.updated' || eventType === 'session.updated'
+          || eventType === openCodeV2SelectionEvents.agent || eventType === openCodeV2SelectionEvents.model) {
           return work;
         }
         void work;

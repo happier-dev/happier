@@ -335,6 +335,42 @@ describe('createSessionRuntimeModelsPublisher', () => {
     publisher.dispose();
   });
 
+  it.each(['native', 'connected_account'] as const)('handles a committed provider change after a %s model apply', async (route) => {
+    const source = createSource();
+    const agentTargetKey = 'agent:happier.agent.opencode/opencode' as const;
+    const runner = { pid: 123, processStartTimeMs: 1_000 };
+    const models = [{ id: 'vendor/one', name: 'One' }, { id: 'vendor/two', name: 'Two' }];
+    const session = createSession(createTestMetadata());
+    const connectedAccountSelection = {
+      source: 'connected_account' as const, modelId: 'vendor/one', agentTargetKey, endpointTemplateId: 'responses',
+      purpose: { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'inference' },
+    };
+    source.publish({ currentModelId: 'vendor/one', models });
+    const publisher = createSessionRuntimeModelsPublisher({
+      agentId: 'opencode', agentTargetKey, runnerProcessIdentity: runner, session, source,
+      initialActiveSelection: {
+        ...(route === 'connected_account' ? { v: 2 as const, connectedAccountSelection } : { v: 1 as const }),
+        selection: { agentTargetKey, providerConnectionId: null, modelId: 'vendor/one' },
+        source: 'runtime_apply', runner,
+      },
+      readAppliedConnectedAccountSelection: () => route === 'connected_account' ? connectedAccountSelection : null,
+    });
+    try {
+      await publisher.flush();
+      source.publish({ currentModelId: 'vendor/two', currentModelEvidence: 'provider_selection_committed', models });
+      await publisher.flush();
+      const expectedModelId = route === 'connected_account' ? 'vendor/one' : 'vendor/two';
+      expect(session.getMetadataSnapshot().sessionModelsV1).toMatchObject({
+        currentModelId: expectedModelId,
+        activeSelectionV1: {
+          source: route === 'connected_account' ? 'runtime_apply' : 'runtime_readback',
+          selection: { providerConnectionId: null, modelId: expectedModelId },
+          ...(route === 'connected_account' ? { connectedAccountSelection } : {}),
+        },
+      });
+    } finally { publisher.dispose(); }
+  });
+
   it('preserves producer-declared controls through current-only telemetry', async () => {
     const source = createSource();
     const session = createSession(createTestMetadata({

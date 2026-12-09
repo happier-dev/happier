@@ -12,6 +12,7 @@ import { asRecord, normalizeString, readNonBlankOpaqueIdentifier } from './openC
 import { isOpenCodeChatGptAccountRoute, isOpenCodeModelSelectable, type OpenCodeProviderInventory } from '../../models/eligibility.js';
 import {
   buildOpenCodeV2ModelRef,
+  readOpenCodeV2ModelRef,
   buildOpenCodeV2PermissionRuleset,
   buildOpenCodeV2Prompt,
   OpenCodeSkillIdentityError,
@@ -140,7 +141,10 @@ export type OpenCodeServerClient = Readonly<{
     permissions: readonly unknown[];
   }>): Promise<void>;
   sessionSetAgent(input: Readonly<{ sessionId: string; agent: string }>): Promise<void>;
-  sessionReadAgent(input: Readonly<{ sessionId: string }>): Promise<string | null>;
+  sessionReadSelection(input: Readonly<{ sessionId: string }>): Promise<Readonly<{
+    agent: string | null;
+    model: ReturnType<typeof readOpenCodeV2ModelRef>;
+  }>>;
   sessionSetModel(input: Readonly<{
     sessionId: string;
     model?: OpenCodeServerPromptModel | null;
@@ -1089,25 +1093,27 @@ export function createOpenCodeServerClient(input: Readonly<{
         body: { agent: input.agent }, expectJson: false,
       });
     },
-    async sessionReadAgent(input) {
-      if (isV2) return normalizeString((await readV2Session(input.sessionId))?.agent) || null;
+    async sessionReadSelection(input) {
+      if (isV2) {
+        const session = await readV2Session(input.sessionId);
+        return session?.id === input.sessionId
+          ? { agent: readNonBlankOpaqueIdentifier(session.agent), model: readOpenCodeV2ModelRef(session.model) }
+          : { agent: null, model: null };
+      }
       const response = await requestJson({
         fetch: params.fetch, method: 'GET',
         path: `/session/${encodeURIComponent(input.sessionId)}`,
         query: directoryQuery(params.directory),
       });
-      return normalizeString(asRecord(response)?.agent) || null;
+      return { agent: normalizeString(asRecord(response)?.agent) || null, model: null };
     },
     async sessionSetModel(input) {
       if (!isV2) return;
       let model = input.model;
       if (!model) {
         // Effort-only controls refine this exact native session, not a global model default.
-        const nativeModel = asRecord((await readV2Session(input.sessionId))?.model);
-        const providerID = normalizeString(nativeModel?.providerID);
-        const modelID = normalizeString(nativeModel?.id);
-        if (!providerID || !modelID) throw new Error('OpenCode session model is unavailable for reasoning selection');
-        model = { providerID, modelID };
+        model = (await this.sessionReadSelection(input)).model;
+        if (!model) throw new Error('OpenCode session model is unavailable for reasoning selection');
       }
       await requestJson({
         fetch: params.fetch, method: 'POST',

@@ -226,7 +226,7 @@ function createClientFixture(): TestOpenCodeClient {
     sessionCreate: vi.fn(async () => ({ id: 'ses-1' })),
     sessionUpdatePermissions: vi.fn(async () => undefined),
     sessionSetAgent: vi.fn(async () => undefined),
-    sessionReadAgent: vi.fn(async () => null),
+    sessionReadSelection: vi.fn(async () => ({ agent: null, model: null })),
     agentsList: vi.fn(async () => []),
     sessionSetModel: vi.fn(async () => undefined),
     sessionFork: vi.fn(async () => ({ id: 'ses-forked' })),

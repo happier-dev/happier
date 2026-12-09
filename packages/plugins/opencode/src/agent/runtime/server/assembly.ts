@@ -360,6 +360,7 @@ export async function createOpenCodeServerRuntimeAssembly(
       finiteExecutionRun: params.finiteExecutionRun,
       dialect: dialectDetection.dialect,
       workspaceWrites: configuration?.workspaceWrites,
+      pinNativeAgent: noTools,
       ...(typeof providerConfigPart?.model === 'string' ? { providerModelId: providerConfigPart.model } : {}),
       readManagedServiceSnapshot: () => server.readSnapshot(),
       mcpRegistration,

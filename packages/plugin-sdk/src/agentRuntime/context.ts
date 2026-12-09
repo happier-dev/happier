@@ -500,8 +500,8 @@ export type AgentSessionModelsSnapshot = Readonly<{
   observedAt?: number;
   models: readonly AgentSessionModel[] | null;
   currentModelId?: string | null;
-  /** Whether the active ID came from provider readback or a request acknowledgement. */
-  currentModelEvidence?: 'provider_observed' | 'request_ack';
+  /** A committed native Session selection can supersede an earlier unbound local apply. */
+  currentModelEvidence?: 'provider_observed' | 'request_ack' | 'provider_selection_committed';
 }>;
 
 export type AgentSessionModelsSource = Readonly<{

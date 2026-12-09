@@ -6,6 +6,7 @@ export type OpenCodeModelCatalogSnapshot = Readonly<{
   observedAt: number;
   models: readonly OpenCodePreflightModel[] | null;
   currentModelId?: string | null;
+  currentModelEvidence?: AgentSessionModelsSnapshot['currentModelEvidence'];
   catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'];
 }>;
 
