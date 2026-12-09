@@ -5,7 +5,7 @@ import type { BackgroundServiceContext, PluginCheckpointedEventSourceDefinitionV
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type DaemonDatabaseService } from '@happier-dev/plugin-sdk/storage';
 import { createCanonicalJsonSigningInput, PluginError } from '@happier-dev/plugin-sdk';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
-import { PRODUCTION_CAPTURE_FINDING_EVENT_REF_V1, selectUniqueCaptureDatabaseBindings } from '@happier-dev/database-protocol';
+import { databaseActionLocalIdV1, PRODUCTION_CAPTURE_FINDING_EVENT_REF_V1, selectUniqueCaptureDatabaseBindings, TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1, type HostEventEnvelope, type HostEventId, type HostEventTarget } from '@happier-dev/plugin-sdk/events';
@@ -644,12 +644,19 @@ it('projects production exceptions with zero unarmed finding admissions and one 
         const productionScanStart = fixture.statements.length;
         await sendTrace(token, 'web', undefined, undefined, 49);
         await vi.waitFor(() => expect(admissions).toHaveLength(1));
-        await vi.waitFor(async () => expect(await readIssues()).toEqual([issueWithCount(2)]));
-        expect(await readIssues()).toMatchObject([{ localRef: issue.localRef }]);
         const productionReads = fixture.statements.slice(productionScanStart).filter(sql =>
             /SELECT[\s\S]+FROM captureSummaries/.test(sql) && !sql.includes('databaseTraces'));
         expect(productionReads).toHaveLength(1);
         expect(productionReads[0]).not.toContain('captureDetails');
+        // A count-only arrival updates the collector. The Account summary changes on explicit refresh.
+        expect(await readIssues()).toEqual([issueWithCount(1)]);
+        expect(await host.invokeAction(databaseActionLocalIdV1(TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1), {
+            serverId: subject.serverId, environmentId: subject.environmentId, issueId: issue.localRef.entryId,
+        }, { surface: 'plugin', accountScope: { serverId: subject.serverId, accountId: 'owner' } })).toMatchObject({
+            projection: 'ready', issue: { count: 2 },
+        });
+        expect(await readIssues()).toEqual([issueWithCount(2)]);
+        expect(await readIssues()).toMatchObject([{ localRef: issue.localRef }]);
         await sendTrace(token);
         await sendTrace(token, 'billing');
         await vi.waitFor(() => expect(admissions).toHaveLength(2));
