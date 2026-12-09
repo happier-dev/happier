@@ -4,6 +4,7 @@ import { computeTeamCredentialConnectedAccountSourceVersionV1, computeTeamCreden
 import { TeamCredentialSourceBindingV1Schema } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import {
     readQualifiedConnectedAccountSourceIdentitiesInTx,
     readQualifiedConnectedAccountSourceIdentityInTx,
@@ -257,6 +258,218 @@ export async function listTeamCredentialDirectSourceMembersInTx(
         service: member.account.service,
         connectedAccountId: member.account.accountId,
     }));
+}
+
+/**
+ * Batch form of `resolveTeamCredentialSourceMemberCurrentnessInTx` for one
+ * resource's distinct source member keys. Reads the Pool snapshot once, indexes
+ * enabled members in O(M), and fetches all matched credential identities in one
+ * chunked batch query instead of 2*M per-member reads.
+ */
+export async function resolveTeamCredentialSourceMembersCurrentnessInTx(
+    tx: Tx,
+    params: Readonly<{
+        custodianAccountId: string;
+        source: unknown;
+        sourceMemberKeys: readonly string[];
+        deliveryMode: 'direct' | 'brokered';
+    }>,
+): Promise<Map<string, TeamCredentialSourceMemberCurrentness>> {
+    const distinctKeys = [...new Set(params.sourceMemberKeys)];
+    const results = new Map<string, TeamCredentialSourceMemberCurrentness>();
+    if (distinctKeys.length === 0) return results;
+    if (distinctKeys.length === 1) {
+        const key = distinctKeys[0]!;
+        results.set(key, await resolveTeamCredentialSourceMemberCurrentnessInTx(tx, {
+            custodianAccountId: params.custodianAccountId,
+            source: params.source,
+            sourceMemberKey: key,
+            deliveryMode: params.deliveryMode,
+        }));
+        return results;
+    }
+
+    const parsed = TeamCredentialSourceBindingV1Schema.safeParse(params.source);
+    if (!parsed.success) {
+        for (const key of distinctKeys) results.set(key, { status: "unavailable", reason: "invalid_source_binding" });
+        return results;
+    }
+    const source = parsed.data;
+
+    if (source.kind === "provider_connection") {
+        const sourceMember = {
+            kind: "provider_credential_slot" as const,
+            connectionId: source.connectionId,
+            credentialSlotId: source.credentialSlotId,
+        };
+        const expectedKey = computeTeamCredentialSourceMemberKeyV1(sourceMember);
+        for (const key of distinctKeys) {
+            results.set(key, key === expectedKey
+                ? {
+                    status: "current",
+                    sourceMember,
+                    sourceCredentialIncarnation: null,
+                    sourceVersion: null,
+                    directExportSupport: "supported",
+                }
+                : { status: "unavailable", reason: "source_changed" });
+        }
+        return results;
+    }
+
+    if (source.kind === "connected_account") {
+        const current = await readQualifiedConnectedAccountSourceIdentityInTx(tx, {
+            accountId: params.custodianAccountId,
+            ref: source.target.account,
+        });
+        if (!current) {
+            for (const key of distinctKeys) results.set(key, { status: "unavailable", reason: "source_missing" });
+            return results;
+        }
+        if (current.incarnation !== source.credentialIncarnation) {
+            for (const key of distinctKeys) results.set(key, { status: "unavailable", reason: "source_changed" });
+            return results;
+        }
+        const sourceMember = {
+            kind: "connected_account" as const,
+            service: source.target.account.service,
+            connectedAccountId: source.target.account.accountId,
+        };
+        const expectedKey = computeTeamCredentialSourceMemberKeyV1(sourceMember);
+        const contributionContractVersion = directContributionContractVersion(readConnectedAccountSourceDirectExport(source, current));
+        const matchedResult: TeamCredentialSourceMemberCurrentness = contributionContractVersion === null
+            ? (params.deliveryMode === 'brokered'
+                ? {
+                    status: "current",
+                    sourceMember,
+                    sourceCredentialIncarnation: current.incarnation,
+                    sourceVersion: null,
+                    directExportSupport: "unsupported",
+                }
+                : { status: "unavailable", reason: "unsupported_direct_source" })
+            : {
+                status: "current",
+                sourceMember,
+                sourceCredentialIncarnation: current.incarnation,
+                sourceVersion: computeTeamCredentialConnectedAccountSourceVersionV1({
+                    sourceAccountId: source.target.account.accountId,
+                    credentialIncarnation: current.incarnation,
+                    sourceMember,
+                    credentialRevision: current.credentialRevision,
+                    configurationRevision: current.configurationRevision,
+                    authenticationModeId: current.authenticationModeId,
+                    contributionContractVersion,
+                }),
+                directExportSupport: "supported",
+            };
+        for (const key of distinctKeys) {
+            results.set(key, key === expectedKey ? matchedResult : { status: "unavailable", reason: "source_changed" });
+        }
+        return results;
+    }
+
+    const pool = await readQualifiedConnectedAccountGroupSourceSnapshotInTx(tx, {
+        accountId: params.custodianAccountId,
+        service: source.target.service,
+        groupId: source.target.groupId,
+    });
+    if (!pool) {
+        for (const key of distinctKeys) results.set(key, { status: "unavailable", reason: "source_missing" });
+        return results;
+    }
+    if (pool.incarnation !== source.poolIncarnation) {
+        for (const key of distinctKeys) results.set(key, { status: "unavailable", reason: "source_changed" });
+        return results;
+    }
+
+    type EnabledAccountMember = Extract<(typeof pool.members)[number], { account: unknown }>;
+    const enabledMemberByKey = new Map<string, EnabledAccountMember>();
+    for (const candidate of pool.members) {
+        if (!('account' in candidate) || !candidate.enabled) continue;
+        const memberKey = computeTeamCredentialSourceMemberKeyV1({
+            kind: "connected_account",
+            service: candidate.account.service,
+            connectedAccountId: candidate.account.accountId,
+        });
+        if (!enabledMemberByKey.has(memberKey)) enabledMemberByKey.set(memberKey, candidate);
+    }
+
+    const matchedEntries: { key: string; member: EnabledAccountMember; ref: { service: QualifiedConnectedAccountServiceRef; accountId: string } }[] = [];
+    for (const key of distinctKeys) {
+        const member = enabledMemberByKey.get(key);
+        if (!member) {
+            results.set(key, { status: "unavailable", reason: "source_changed" });
+            continue;
+        }
+        matchedEntries.push({
+            key,
+            member,
+            ref: {
+                service: source.target.service,
+                accountId: member.account.accountId,
+            },
+        });
+    }
+
+    const identities: (QualifiedConnectedAccountSourceIdentity | null)[] = [];
+    for (const chunk of portableQueryChunks({ values: matchedEntries, bindingsPerValue: 2, fixedBindings: 1 })) {
+        identities.push(...await readQualifiedConnectedAccountSourceIdentitiesInTx(
+            tx,
+            chunk.map(({ ref }) => ({ accountId: params.custodianAccountId, ref })),
+        ));
+    }
+
+    for (let index = 0; index < matchedEntries.length; index += 1) {
+        const { key, member, ref } = matchedEntries[index]!;
+        const current = identities[index] ?? null;
+        if (!current) {
+            results.set(key, { status: "unavailable", reason: "source_missing" });
+            continue;
+        }
+        if (current.incarnation !== member.credentialIncarnation) {
+            results.set(key, { status: "unavailable", reason: "source_changed" });
+            continue;
+        }
+        const contributionContractVersion = directContributionContractVersion(current);
+        const sourceMember = {
+            kind: "connected_account" as const,
+            service: ref.service,
+            connectedAccountId: ref.accountId,
+        };
+        if (contributionContractVersion === null) {
+            results.set(key, params.deliveryMode === 'brokered'
+                ? {
+                    status: "current",
+                    sourceMember,
+                    sourceCredentialIncarnation: current.incarnation,
+                    sourceVersion: null,
+                    directExportSupport: "unsupported",
+                }
+                : { status: "unavailable", reason: "unsupported_direct_source" });
+            continue;
+        }
+        results.set(key, {
+            status: "current",
+            sourceMember,
+            sourceCredentialIncarnation: current.incarnation,
+            sourceVersion: computeTeamCredentialPoolMemberSourceVersionV1({
+                connectedAccountSourceVersion:
+                    computeTeamCredentialConnectedAccountSourceVersionV1({
+                        sourceAccountId: ref.accountId,
+                        credentialIncarnation: current.incarnation,
+                        sourceMember,
+                        credentialRevision: current.credentialRevision,
+                        configurationRevision: current.configurationRevision,
+                        authenticationModeId: current.authenticationModeId,
+                        contributionContractVersion,
+                    }),
+                poolIncarnation: pool.incarnation,
+                memberEnabled: member.enabled,
+            }),
+            directExportSupport: "supported",
+        });
+    }
+    return results;
 }
 
 /**

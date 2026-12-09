@@ -1,6 +1,7 @@
 import { validateTeamGroupNameV1 } from "@happier-dev/protocol/teams";
 
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { endTeamPlanForMemberInTx } from "@/app/plans/accountPlanEntitlement";
 import { scheduleTeamSeatSyncInTx } from "@/app/billing/teamSeats";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
@@ -22,6 +23,7 @@ import {
 import { publishTeamChangedInTx } from "../teamChanges";
 import { admitTeamMemberInTx, queueTeamSeatRequestInTx, setTeamMembershipStatusInTx } from "./membershipService";
 import { revokeTeamCredentialExternalApiKeysForMembershipInTx } from "../credentials/externalApiKey";
+import { advanceBrokerJobRevisionsForGroupInTx } from "../credentials/brokerJobWithdrawal";
 import { revokeTeamCredentialAudienceForMembershipInTx } from "../credentials/resourceAudience";
 import { prepareTeamGroupNameForAutomatedWriteInTx } from "../groups/privateLabels";
 
@@ -669,22 +671,69 @@ export async function removeExternalGroupBindingInTx(
         return { status: "already_absent", contributionsRemoved: 0, affectedAccountIds: [] };
     }
 
-    const affectedAccountIds = new Set<string>();
-    const admissionAccountIds = binding.contributions.map(row => row.membership.teamMembership.accountId);
-    await acquireTeamMutationAccountAdmissionInTx(tx, { teamId: input.teamId, accountIds: admissionAccountIds,
-        affectedAccountIds: admissionAccountIds, membershipChange: { kind: "teamGroupMembership", teamId: input.teamId,
-            teamGroupIds: [...new Set(binding.contributions.map(row => row.teamGroupId))] } });
-    for (const contribution of binding.contributions) {
-        await applyTeamGroupContributionInTx(tx, {
+    const affectedAccountIds = new Set<string>(
+        binding.contributions.map(row => row.membership.teamMembership.accountId),
+    );
+    const admissionAccountIds = [...affectedAccountIds];
+    const groupIds = [...new Set(binding.contributions.map(row => row.teamGroupId))];
+    const groupChange = { kind: "teamGroupMembership" as const, teamId: input.teamId, teamGroupIds: groupIds };
+    const scopeAlreadyAdmitted = hasAdmittedTeamSessionAccessScopeInTx(tx, input.sessionAccessImpacts, {
+        teamId: input.teamId,
+        accountIds: admissionAccountIds,
+        change: groupChange,
+    });
+    if (!scopeAlreadyAdmitted) {
+        await acquireTeamMutationAccountAdmissionInTx(tx, {
             teamId: input.teamId,
-            teamGroupId: contribution.teamGroupId,
-            teamMembershipId: contribution.teamMembershipId,
-            contribution: { kind: "external", externalGroupBindingId: binding.id },
-            desired: "absent",
-            historyAccess: "from_membership",
-            sessionAccessImpacts: input.sessionAccessImpacts,
+            accountIds: admissionAccountIds,
+            affectedAccountIds: admissionAccountIds,
+            membershipChange: groupChange,
         });
-        affectedAccountIds.add(contribution.membership.teamMembership.accountId);
+    }
+    if (binding.contributions.length > 0) {
+        await withTeamSessionAccessEffectsInTx(tx, {
+            teamId: input.teamId,
+            accountIds: admissionAccountIds,
+            change: groupChange,
+            sessionAccessImpacts: input.sessionAccessImpacts,
+        }, async () => {
+            await tx.teamGroupMembershipExternalContribution.deleteMany({
+                where: { externalGroupBindingId: binding.id },
+            });
+            const candidatePairs = [...new Map(
+                binding.contributions.map((contribution) => [
+                    `${contribution.teamGroupId}\u0000${contribution.teamMembershipId}`,
+                    { teamGroupId: contribution.teamGroupId, teamMembershipId: contribution.teamMembershipId },
+                ]),
+            ).values()];
+            const emptyMemberships: { teamGroupId: string; teamMembershipId: string }[] = [];
+            for (const chunk of portableQueryChunks({ values: candidatePairs, bindingsPerValue: 2, fixedBindings: 2 })) {
+                const rows = await tx.teamGroupMembership.findMany({
+                    where: {
+                        OR: chunk.map(({ teamGroupId, teamMembershipId }) => ({ teamGroupId, teamMembershipId })),
+                        nativeContribution: false,
+                        externalContributions: { none: {} },
+                    },
+                    select: { teamGroupId: true, teamMembershipId: true },
+                });
+                emptyMemberships.push(...rows);
+            }
+            if (emptyMemberships.length > 0) {
+                for (const chunk of portableQueryChunks({ values: emptyMemberships, bindingsPerValue: 2, fixedBindings: 1 })) {
+                    await tx.teamGroupMembership.deleteMany({
+                        where: {
+                            OR: chunk.map(({ teamGroupId, teamMembershipId }) => ({ teamGroupId, teamMembershipId })),
+                        },
+                    });
+                }
+                for (const teamGroupId of new Set(emptyMemberships.map((row) => row.teamGroupId))) {
+                    await advanceBrokerJobRevisionsForGroupInTx(tx, {
+                        teamId: input.teamId,
+                        teamGroupId,
+                    });
+                }
+            }
+        });
     }
     await tx.teamExternalGroupBinding.delete({ where: { id: binding.id } });
     if (input.publishChange !== false) {

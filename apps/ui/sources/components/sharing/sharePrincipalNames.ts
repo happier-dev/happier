@@ -29,20 +29,41 @@ export async function readSharePrincipalNames(
   isCurrent?: () => boolean,
 ): Promise<ReadonlyMap<string, string>> {
   if (subjects.length === 0) return NO_NAMES;
+  const uniqueSubjects: PrincipalRefV1[] = [];
+  const seenSubjectKeys = new Set<string>();
+  for (const subject of subjects) {
+    const key = sharePrincipalKey(subject);
+    if (seenSubjectKeys.has(key)) continue;
+    seenSubjectKeys.add(key);
+    uniqueSubjects.push(subject);
+  }
   try {
     const principals = await resolveSessionAccessPrincipals({
       scope,
-      subjects,
+      subjects: uniqueSubjects,
       availability: 'available',
       signal,
       isCurrent,
     });
+    const privateLabelClient = principals.some((principal) => principal.kind === 'group')
+      ? createPrivateLabelClient(scope)
+      : null;
+    const openedGroupNames = await Promise.all(
+      principals.map((principal) =>
+        principal.kind === 'group'
+          ? openTeamGroupNameProjection({
+              client: privateLabelClient!,
+              groupId: principal.groupId,
+              name: principal.name,
+              signal,
+            })
+          : Promise.resolve(undefined),
+      ),
+    );
     const names = new Map<string, string>();
-    for (const principal of principals) {
-      const openedGroupDisplayName = principal.kind === 'group'
-        ? await openTeamGroupNameProjection({ client: createPrivateLabelClient(scope),
-            groupId: principal.groupId, name: principal.name, signal })
-        : undefined;
+    for (let index = 0; index < principals.length; index += 1) {
+      const principal = principals[index]!;
+      const openedGroupDisplayName = openedGroupNames[index];
       const identified = principal.kind === 'group' ? openedGroupDisplayName?.trim()
         : principal.kind === 'team' ? principal.name?.trim()
           : formatAccountDisplayName(principal);
@@ -70,8 +91,17 @@ export function useSharePrincipalNames(
   names: ReadonlyMap<string, string> | null;
   resolving: boolean;
 }> {
-  const remaining = subjects?.filter(subject => !acknowledged.has(sharePrincipalKey(subject))) ?? [];
-  const key = remaining.length > 0 ? JSON.stringify(remaining.map(sharePrincipalKey)) : null;
+  const remaining: PrincipalRefV1[] = [];
+  const seenKeys = new Set<string>();
+  if (subjects) {
+    for (const subject of subjects) {
+      const principalKey = sharePrincipalKey(subject);
+      if (acknowledged.has(principalKey) || seenKeys.has(principalKey)) continue;
+      seenKeys.add(principalKey);
+      remaining.push(subject);
+    }
+  }
+  const key = remaining.length > 0 ? JSON.stringify([...seenKeys]) : null;
   const reading = useScopedSharingRead(key, serverId,
     (scope, signal, isCurrent) => readSharePrincipalNames(remaining, scope, signal, isCurrent));
   const names = React.useMemo(() => {

@@ -25,6 +25,7 @@ import {
     parsePublishedTeamCredentialSourceVersions,
     projectTeamCredentialDirectSourceCurrentnesses,
     resolveTeamCredentialSourceMemberCurrentnessInTx,
+    resolveTeamCredentialSourceMembersCurrentnessInTx,
     resolveTeamCredentialResourceSourceInTx,
 } from "./resourceSourceResolver";
 import { matchesTeamCredentialRecipientBinding } from "./recipientMaterialCurrentness";
@@ -264,6 +265,7 @@ export async function retainEntitledTeamCredentialRecipientMaterialInTx(
         select: { recipientAccountId: true },
         distinct: ["recipientAccountId"],
     });
+    if (rows.length === 0) return;
     const entitlements = await resolveTeamCredentialEntitlementsInTx(tx, {
         resourceId: input.resourceId, accountIds: rows.map(row => row.recipientAccountId),
     });
@@ -273,9 +275,11 @@ export async function retainEntitledTeamCredentialRecipientMaterialInTx(
         if (!entitlement.ok || !entitlement.mayReceiveDirect) unentitled.push(row.recipientAccountId);
     }
     if (unentitled.length === 0) return;
-    await tx.teamCredentialRecipientMaterial.deleteMany({
-        where: { resourceId: input.resourceId, recipientAccountId: { in: unentitled } },
-    });
+    for (const chunk of portableQueryChunks({ values: unentitled, bindingsPerValue: 1, fixedBindings: 2 })) {
+        await tx.teamCredentialRecipientMaterial.deleteMany({
+            where: { resourceId: input.resourceId, recipientAccountId: { in: [...chunk] } },
+        });
+    }
 }
 
 function isModeCompatible(mode: RecipientMode, stored: TeamCredentialDirectMaterialStoredV1): boolean {
@@ -798,17 +802,14 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
             .filter(item => item.expectedResourceRevision === resource.revision && recipientAccountsById.has(item.recipientAccountId))
             .map(item => item.sourceMemberKey),
     )];
-    const sourceCurrentnessByKey = new Map<string, Awaited<ReturnType<typeof resolveTeamCredentialSourceMemberCurrentnessInTx>>>();
-    if (source !== null) {
-        for (const sourceMemberKey of distinctSourceMemberKeys) {
-            sourceCurrentnessByKey.set(sourceMemberKey, await resolveTeamCredentialSourceMemberCurrentnessInTx(tx, {
-                deliveryMode: "direct",
-                custodianAccountId: resource.custodianAccountId,
-                source,
-                sourceMemberKey,
-            }));
-        }
-    }
+    const sourceCurrentnessByKey = source !== null && distinctSourceMemberKeys.length > 0
+        ? await resolveTeamCredentialSourceMembersCurrentnessInTx(tx, {
+            deliveryMode: "direct",
+            custodianAccountId: resource.custodianAccountId,
+            source,
+            sourceMemberKeys: distinctSourceMemberKeys,
+        })
+        : new Map<string, Awaited<ReturnType<typeof resolveTeamCredentialSourceMemberCurrentnessInTx>>>();
 
     type ExistingMaterialRow = {
         sourceVersion: string;

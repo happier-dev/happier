@@ -1,0 +1,109 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { ProviderBrokerApplicationBindingV1 } from '@happier-dev/protocol';
+import {
+    readCustodianTeamCredentialDirectResources,
+    readSessionTeamCredentialResourceCatalog,
+} from './sessionTeamCredentialCatalog';
+
+const BASE_APPLICATION: ProviderBrokerApplicationBindingV1 = {
+    agentTargetKey: 'agent:happier.agent.codex/codex',
+    implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
+    endpointTemplateId: 'cliproxyapi-openai-responses',
+    protocol: 'openai-responses',
+};
+
+describe('sessionTeamCredentialCatalog cost contract', () => {
+    it('dispatches multi-application catalog discovery concurrently while preserving declaration order', async () => {
+        const applications: ProviderBrokerApplicationBindingV1[] = [
+            { ...BASE_APPLICATION, endpointTemplateId: 'app-a' },
+            { ...BASE_APPLICATION, endpointTemplateId: 'app-b' },
+            { ...BASE_APPLICATION, endpointTemplateId: 'app-c' },
+        ];
+
+        let inFlight = 0;
+        let maxConcurrency = 0;
+        const releases: Array<() => void> = [];
+        const startedOrder: string[] = [];
+
+        const homeDomainAction = vi.fn(async (req: { actionId: string; input: { application?: ProviderBrokerApplicationBindingV1 } }) => {
+            startedOrder.push(req.input.application?.endpointTemplateId ?? 'generic');
+            inFlight += 1;
+            maxConcurrency = Math.max(maxConcurrency, inFlight);
+            await new Promise<void>((resolve) => {
+                releases.push(() => {
+                    inFlight -= 1;
+                    resolve();
+                });
+                if (releases.length === applications.length) {
+                    for (const release of releases) release();
+                }
+            });
+            return {
+                resources: [],
+                nextCursor: null,
+            };
+        });
+
+        const catalogPromise = readSessionTeamCredentialResourceCatalog({
+            homeDomainAction,
+            teamIds: ['team-1'],
+            applications,
+        });
+
+        const settled = await Promise.race([
+            catalogPromise.then((resources) => ({ timedOut: false as const, resources })),
+            new Promise<{ timedOut: true }>((resolve) => setTimeout(() => resolve({ timedOut: true }), 250)),
+        ]);
+
+        for (const release of releases) release();
+
+        expect(settled.timedOut).toBe(false);
+        if (settled.timedOut) return;
+
+        // All 3 application reads must launch concurrently (was serial maxConcurrency === 1 for non-exactOffer reads)
+        expect(maxConcurrency).toBe(applications.length);
+        expect(homeDomainAction).toHaveBeenCalledTimes(applications.length);
+        expect(startedOrder).toEqual(['app-a', 'app-b', 'app-c']);
+        expect(settled.resources).toEqual([]);
+    });
+
+    it('reads paginated custodian direct resources using the hoisted stored-read schema', async () => {
+        const homeDomainAction = vi.fn()
+            .mockResolvedValueOnce({
+                resources: [],
+                viewer: { manageCredentials: false, offerOwnCredential: true },
+                directSources: [{
+                    id: 'res-1',
+                    teamId: 'team-1',
+                    source: {
+                        v: 1,
+                        kind: 'provider_connection',
+                        connectionId: 'conn-1',
+                        connectionSecurityFingerprint: 'connection-security:v1:conn-1',
+                        credentialSlotId: 'apiKey',
+                    },
+                }],
+                nextCursor: 'cursor-2',
+            })
+            .mockResolvedValueOnce({
+                resources: [],
+                viewer: { manageCredentials: false, offerOwnCredential: true },
+                directSources: [{
+                    id: 'res-2',
+                    teamId: 'team-1',
+                    source: {
+                        v: 1,
+                        kind: 'provider_connection',
+                        connectionId: 'conn-2',
+                        connectionSecurityFingerprint: 'connection-security:v1:conn-2',
+                        credentialSlotId: 'apiKey',
+                    },
+                }],
+                nextCursor: null,
+            });
+
+        const direct = await readCustodianTeamCredentialDirectResources({ homeDomainAction });
+        expect(direct.map((entry) => entry.id)).toEqual(['res-1', 'res-2']);
+        expect(homeDomainAction).toHaveBeenCalledTimes(2);
+    });
+});

@@ -1,5 +1,6 @@
 import { acquireAccountChangePublicationLocksInTx, assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication, markAccountProjectionChanges, markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
 import { readDiscussionGrantAudienceForTeamsInTx, reconcileDiscussionGrantAudienceForTeamsInTx } from "@/app/discussions/accessService";
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
@@ -39,15 +40,29 @@ async function readTeamsChangedAudienceInTx(
     const teamIds = [...new Set(input.teamIds)].sort();
     if (teamIds.length === 0) return [];
     const excluded = new Set(input.excludeAccountIds ?? []);
-    const memberships = await tx.teamMembership.findMany({
-        where: { teamId: { in: teamIds } },
-        select: { accountId: true },
-    });
-    const brokerResources = await tx.teamCredentialResource.findMany({
-        where: { teamId: { in: teamIds }, OR: [{ brokerMachineId: { not: null } }, { brokerPoolId: { not: null } }] },
-        select: { custodianAccountId: true },
-    });
-    const administrators = await readTeamProjectionAdministratorAccountIdsInTx(tx);
+    const [memberships, brokerResources, administrators] = await Promise.all([
+        (async () => {
+            const rows: { accountId: string }[] = [];
+            for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+                rows.push(...await tx.teamMembership.findMany({
+                    where: { teamId: { in: [...ids] } },
+                    select: { accountId: true },
+                }));
+            }
+            return rows;
+        })(),
+        (async () => {
+            const rows: { custodianAccountId: string }[] = [];
+            for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+                rows.push(...await tx.teamCredentialResource.findMany({
+                    where: { teamId: { in: [...ids] }, OR: [{ brokerMachineId: { not: null } }, { brokerPoolId: { not: null } }] },
+                    select: { custodianAccountId: true },
+                }));
+            }
+            return rows;
+        })(),
+        readTeamProjectionAdministratorAccountIdsInTx(tx),
+    ]);
     const audience = new Set<string>(memberships.map(({ accountId }) => accountId));
     for (const resource of brokerResources) audience.add(resource.custodianAccountId);
     for (const accountId of administrators) audience.add(accountId);
@@ -88,7 +103,7 @@ export async function readTeamChangePublicationAudienceInTx(
  * are. This includes changes to credentials, branding, and pending invitations.
  * Reconciling there re-published every Team-granted Discussion on each write.
  */
-async function publishTeamsChangedInTx(
+export async function publishTeamsChangedInTx(
     tx: Tx,
     input: Readonly<{ teamIds: readonly string[]; additionalAccountIds?: readonly string[]; excludeAccountIds?: readonly string[] }>,
     options: Readonly<{

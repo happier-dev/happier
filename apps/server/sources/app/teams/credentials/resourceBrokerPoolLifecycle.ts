@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 
 import { AccountStatus, TeamMembershipStatus } from "@/storage/enums.generated";
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { acquireAccountChangePublicationLocksInTx } from "@/app/changes/markAccountChanged";
-import { publishTeamChangedInTx, readTeamChangePublicationAudienceInTx } from "../teamChanges";
+import { publishTeamsChangedInTx, readTeamChangePublicationAudienceInTx } from "../teamChanges";
 
 export type TeamCredentialBrokerPoolReferenceSummary = Readonly<{
     assignmentCount: number;
@@ -35,10 +36,13 @@ export async function readTeamCredentialBrokerPoolReferenceSummaryInTx(
     if (!custodian) return { assignmentCount, visibleTeamNames: [], witness };
 
     const teamIds = [...new Set(resources.map(({ teamId }) => teamId))];
-    const memberships = await tx.teamMembership.findMany({
-        where: { accountId: custodian.id, teamId: { in: teamIds }, status: TeamMembershipStatus.active },
-        select: { team: { select: { name: true } } },
-    });
+    const memberships: { team: { name: string } }[] = [];
+    for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+        memberships.push(...await tx.teamMembership.findMany({
+            where: { accountId: custodian.id, teamId: { in: [...ids] }, status: TeamMembershipStatus.active },
+            select: { team: { select: { name: true } } },
+        }));
+    }
     const visibleTeamNames = [...new Set(memberships.map(({ team }) => team.name.trim()).filter(Boolean))].sort();
     return { assignmentCount, visibleTeamNames, witness };
 }
@@ -96,11 +100,12 @@ export async function clearTeamCredentialBrokerPoolReferencesInTx(
         where: { custodianAccountId: input.custodianAccountId, brokerPoolId: input.poolId },
         data: { brokerPoolId: null, revision: { increment: 1 } },
     });
-    for (const teamId of new Set(affected.map((row) => row.teamId))) {
-        await publishTeamChangedInTx(tx, {
-            teamId,
+    await publishTeamsChangedInTx(
+        tx,
+        {
+            teamIds: [...new Set(affected.map((row) => row.teamId))],
             additionalAccountIds: [input.custodianAccountId],
-            discussions: 'unchanged',
-        });
-    }
+        },
+        { discussions: 'unchanged' },
+    );
 }

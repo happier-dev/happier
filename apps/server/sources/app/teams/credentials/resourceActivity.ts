@@ -12,6 +12,7 @@ import {
 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { TeamCredentialExternalApiKeyIdV1Schema } from '@happier-dev/protocol/teams/credentials/externalApiKeyV1';
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { resolveAccountDisplayLabelV1 } from "@/app/account/profile/accountDisplayProfile";
 import { resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } from "../actorContext";
 import { isTeamCredentialResourceOutsider } from "./resourceAccess";
@@ -35,6 +36,8 @@ type TeamCredentialExternalApiKeyActivitySnapshotV1 = Readonly<{
     label: PrivateLabelStoredV1;
 }>;
 
+const EXTERNAL_API_KEY_ACTIVITY_SNAPSHOT_KEYS = ['v', 'kind', 'externalApiKeyId', 'label'] as const;
+
 /**
  * This is intentionally a distinct persisted audit subject: a key-label
  * ciphertext is bound to the key id, whereas credential-resource snapshots
@@ -49,7 +52,7 @@ function readTeamCredentialExternalApiKeyActivitySnapshotV1(
         const record = value as Record<string, unknown>;
         const keys = Object.keys(record);
         if (keys.length !== 4
-            || !['v', 'kind', 'externalApiKeyId', 'label'].every((key) => keys.includes(key))
+            || !EXTERNAL_API_KEY_ACTIVITY_SNAPSHOT_KEYS.every((key) => key in record)
             || record.v !== 1
             || record.kind !== 'team_credential_external_api_key_label_snapshot') return null;
         const externalApiKeyId = TeamCredentialExternalApiKeyIdV1Schema.safeParse(record.externalApiKeyId);
@@ -250,6 +253,35 @@ export async function recordTeamCredentialExternalApiKeyActivityInTx(
             label: input.label,
         }),
     });
+}
+
+/** Batch variant for multi-key revocations, using chunked createMany without weakening validation. */
+export async function recordTeamCredentialExternalApiKeyActivitiesInTx(
+    tx: Tx,
+    items: readonly Readonly<{
+        teamId: string;
+        resourceId: string;
+        externalApiKeyId: string;
+        kind: Extract<TeamCredentialActivityKindV1, 'external_key_created' | 'external_key_revoked'>;
+        actor: TeamCredentialActivityActor;
+        label: PrivateLabelStoredV1;
+    }>[],
+): Promise<void> {
+    if (items.length === 0) return;
+    const rows = items.map((input) => ({
+        subjectKind: 'team_credential' as const,
+        teamId: input.teamId,
+        resourceId: input.resourceId,
+        kind: TeamCredentialActivityKindSchema.parse(input.kind),
+        actorAccountId: input.actor.kind === "account" ? input.actor.accountId : null,
+        subjectDisplayName: serializeTeamCredentialExternalApiKeyActivitySnapshotV1({
+            externalApiKeyId: input.externalApiKeyId,
+            label: input.label,
+        }),
+    }));
+    for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: 6 })) {
+        await tx.teamCredentialActivityEvent.createMany({ data: [...chunk] });
+    }
 }
 
 /**

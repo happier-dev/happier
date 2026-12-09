@@ -10,6 +10,8 @@ import { SessionTeamCredentialBindingRejectedError } from '@/api/session/session
 import { createTeamCredentialLaunchFailureCause, projectTeamCredentialLaunchFailure, readTeamCredentialLaunchFailureCode,
   SessionTeamCredentialLaunchUnavailableError, type TeamCredentialLaunchFailurePhase } from './sessionTeamCredentialLaunchError';
 
+const TEAM_CREDENTIAL_RESOURCE_PAGE_STORED_SCHEMA = createStoredReadSchema(TeamCredentialResourcePageV1Schema);
+
 async function readCatalogPage(input: Readonly<{
   homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']>;
   request: Parameters<NonNullable<ActionExecutorDeps['homeDomainAction']>>[0];
@@ -61,7 +63,7 @@ export async function readCustodianTeamCredentialDirectResources(input: Readonly
         return read(false);
       } } : {}),
     });
-    const parsed = createStoredReadSchema(TeamCredentialResourcePageV1Schema).safeParse(await read(useSourcesProjection));
+    const parsed = TEAM_CREDENTIAL_RESOURCE_PAGE_STORED_SCHEMA.safeParse(await read(useSourcesProjection));
     if (!parsed.success) throw new SessionTeamCredentialLaunchUnavailableError('provider_rpc_response_invalid', 'resource_catalog');
     useSourcesProjection = useSourcesProjection && parsed.data.directSources !== undefined;
     resources.push(...(parsed.data.directSources ?? parsed.data.resources.flatMap(({ id, teamId, source }) =>
@@ -211,9 +213,9 @@ export async function readSessionTeamCredentialResourceCatalog(input: CatalogInp
       ...(input.executionMachineId ? { executionMachineId: input.executionMachineId } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
     });
-  // Reads of one exact offer are independent across applications. Observe every
-  // rejection when the reads start, and admit pages in declaration order.
-  const exactOfferReads = input.resourceId && teamIds.length === 1 && applications.length > 1
+  // Reads across independent applications can execute concurrently while
+  // observing every rejection immediately and admitting pages in declaration order.
+  const applicationReads = applications.length > 1
     ? applications.map(application => readApplication(application).then(
       resources => ({ ok: true as const, resources }),
       (error: unknown) => ({ ok: false as const, error }),
@@ -222,7 +224,7 @@ export async function readSessionTeamCredentialResourceCatalog(input: CatalogInp
   const resourcesById = new Map<string, TeamCredentialResourceCatalogEntryV1>();
   const pages: (readonly TeamCredentialResourceCatalogEntryV1[])[] = [];
   for (const [index, application] of applications.entries()) {
-    const result = await exactOfferReads?.[index];
+    const result = await applicationReads?.[index];
     if (result?.ok === false) throw result.error;
     const resources = result?.resources ?? await readApplication(application);
     pages.push(resources);

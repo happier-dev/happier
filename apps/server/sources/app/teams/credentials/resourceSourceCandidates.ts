@@ -4,8 +4,12 @@ import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 import { TeamCredentialSourceCandidateV1Schema, teamCredentialSourceCandidateIdV1, type TeamCredentialSourceCandidateV1 } from '@happier-dev/protocol/teams';
 
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { listQualifiedConnectedAccountSourceOffersInTx } from "@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository";
-import { readQualifiedConnectedAccountGroupSourceSnapshotInTx } from "@/app/api/routes/connect/qualifiedConnectedAccounts/groupRepository";
+import {
+    readQualifiedConnectedAccountGroupSourceSnapshotsInTx,
+    type QualifiedConnectedAccountGroupSourceSnapshot,
+} from "@/app/api/routes/connect/qualifiedConnectedAccounts/groupRepository";
 import { resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } from "../actorContext";
 import { resolveTeamCredentialCapabilities } from "../capabilities";
 import { qualifyTeamCredentialOperationInTx } from "./resourceRead";
@@ -132,6 +136,10 @@ export async function listTeamCredentialSourceCandidatesInTx(
             offeredByResourceId: offeredByCandidateId.get(candidateId) ?? null,
         }));
     }
+    const parsedPools: {
+        pool: (typeof pools)[number];
+        source: Extract<ReturnType<typeof TeamCredentialSourceBindingV1Schema.parse>, { kind: "connected_pool" }>;
+    }[] = [];
     for (const pool of pools) {
         const source = TeamCredentialSourceBindingV1Schema.safeParse({
             v: 1,
@@ -143,19 +151,29 @@ export async function listTeamCredentialSourceCandidatesInTx(
             },
             poolIncarnation: pool.id,
         });
-        if (!source.success) continue;
-        if (source.data.kind !== "connected_pool") continue;
-        const snapshot = await readQualifiedConnectedAccountGroupSourceSnapshotInTx(tx, {
-            accountId: input.actorAccountId,
-            service: source.data.target.service,
-            groupId: source.data.target.groupId,
-        });
-        if (!snapshot || snapshot.incarnation !== source.data.poolIncarnation) continue;
-        const resolution = projectConnectedPoolSourceResolution(source.data, snapshot);
+        if (!source.success || source.data.kind !== "connected_pool") continue;
+        parsedPools.push({ pool, source: source.data });
+    }
+    const snapshots: (QualifiedConnectedAccountGroupSourceSnapshot | null)[] = [];
+    for (const chunk of portableQueryChunks({ values: parsedPools, bindingsPerValue: 2, fixedBindings: 1 })) {
+        snapshots.push(...await readQualifiedConnectedAccountGroupSourceSnapshotsInTx(
+            tx,
+            chunk.map(({ source }) => ({
+                accountId: input.actorAccountId,
+                service: source.target.service,
+                groupId: source.target.groupId,
+            })),
+        ));
+    }
+    for (let index = 0; index < parsedPools.length; index += 1) {
+        const { pool, source } = parsedPools[index]!;
+        const snapshot = snapshots[index] ?? null;
+        if (!snapshot || snapshot.incarnation !== source.poolIncarnation) continue;
+        const resolution = projectConnectedPoolSourceResolution(source, snapshot);
         if (resolution.status !== 'current') continue;
-        const candidateId = teamCredentialSourceCandidateIdV1(source.data);
+        const candidateId = teamCredentialSourceCandidateIdV1(source);
         candidates.push(TeamCredentialSourceCandidateV1Schema.parse({
-            source: source.data,
+            source,
             candidateId,
             label: pool.displayName ?? pool.groupId,
             // Enabled members only. A Pool whose members are all switched off

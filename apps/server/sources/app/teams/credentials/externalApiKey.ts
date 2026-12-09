@@ -28,6 +28,7 @@ import { resolveTeamCredentialCapabilities } from "../capabilities";
 import { publishTeamChangedInTx } from "../teamChanges";
 import { isTeamCredentialResourceOutsider, resolveTeamCredentialEntitlementInTx, type TeamCredentialEntitlementDecision } from "./resourceAccess";
 import {
+    recordTeamCredentialExternalApiKeyActivitiesInTx,
     recordTeamCredentialExternalApiKeyActivityInTx,
     type TeamCredentialActivityActor,
 } from "./resourceActivity";
@@ -506,19 +507,18 @@ export async function revokeAllTeamCredentialExternalApiKeysInTx(
     const keys = await tx.teamCredentialExternalApiKey.findMany({ where: { resourceId: input.resourceId }, select: { id: true, label: true } });
     if (keys.length === 0) return { ok: true, resourceId: input.resourceId, revokedCount: 0 };
     const deleted = await tx.teamCredentialExternalApiKey.deleteMany({ where: { resourceId: input.resourceId } });
-    for (const key of keys) {
+    const activities = keys.flatMap((key) => {
         const label = readTeamCredentialExternalApiKeyLabelStored(key.label);
-        if (label !== null) {
-            await recordTeamCredentialExternalApiKeyActivityInTx(tx, {
-                teamId: managed.resource.teamId,
-                resourceId: managed.resource.id,
-                externalApiKeyId: key.id,
-                kind: "external_key_revoked",
-                actor: { kind: "account", accountId: input.actorAccountId },
-                label,
-            });
-        }
-    }
+        return label === null ? [] : [{
+            teamId: managed.resource.teamId,
+            resourceId: managed.resource.id,
+            externalApiKeyId: key.id,
+            kind: "external_key_revoked" as const,
+            actor: { kind: "account" as const, accountId: input.actorAccountId },
+            label,
+        }];
+    });
+    await recordTeamCredentialExternalApiKeyActivitiesInTx(tx, activities);
     await publishTeamChangedInTx(tx, { teamId: managed.resource.teamId, additionalAccountIds: [managed.resource.custodianAccountId, input.actorAccountId], discussions: 'unchanged' });
     return { ok: true, resourceId: input.resourceId, revokedCount: deleted.count };
 }
@@ -532,23 +532,27 @@ export async function revokeTeamCredentialExternalApiKeysForMembershipInTx(
         where: { teamMembershipId: input.membershipId, resource: { teamId: input.teamId } },
         select: { id: true, label: true, resourceId: true },
     });
-    for (const key of keys) {
+    if (keys.length === 0) return 0;
+    const activities = keys.flatMap((key) => {
         const label = readTeamCredentialExternalApiKeyLabelStored(key.label);
-        if (label !== null) {
-            await recordTeamCredentialExternalApiKeyActivityInTx(tx, {
-                teamId: input.teamId,
-                resourceId: key.resourceId,
-                externalApiKeyId: key.id,
-                kind: "external_key_revoked",
-                actor: input.actor,
-                label,
-            });
-        }
-    }
-    const deleted = await tx.teamCredentialExternalApiKey.deleteMany({
-        where: { id: { in: keys.map((key) => key.id) } },
+        return label === null ? [] : [{
+            teamId: input.teamId,
+            resourceId: key.resourceId,
+            externalApiKeyId: key.id,
+            kind: "external_key_revoked" as const,
+            actor: input.actor,
+            label,
+        }];
     });
-    return deleted.count;
+    await recordTeamCredentialExternalApiKeyActivitiesInTx(tx, activities);
+    let revokedCount = 0;
+    for (const ids of portableQueryChunks({ values: keys.map((key) => key.id), bindingsPerValue: 1, fixedBindings: 1 })) {
+        const deleted = await tx.teamCredentialExternalApiKey.deleteMany({
+            where: { id: { in: [...ids] } },
+        });
+        revokedCount += deleted.count;
+    }
+    return revokedCount;
 }
 
 /**

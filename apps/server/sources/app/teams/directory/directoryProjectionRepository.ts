@@ -240,20 +240,40 @@ async function applyPeopleBatchInTx(
     if (params.people.length === 0) return;
     const uniqueIds = [...new Set(params.people.map((person) => person.externalUserId))];
     const existingById = new Map<string, {
+        externalSubjectId: string | null;
+        normalizedEmail: string | null;
+        displayName: string | null;
+        externalLogin: string | null;
         externalUpdatedAt: Date | null;
         state: string;
         boundAccountId: string | null;
+        lastSeenReconcileRunId: string | null;
     }>();
     for (const ids of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 1 })) {
         const rows = await tx.teamProvisionedIdentity.findMany({
             where: { directorySourceId: params.sourceId, externalUserId: { in: [...ids] } },
-            select: { externalUserId: true, externalUpdatedAt: true, state: true, boundAccountId: true },
+            select: {
+                externalUserId: true,
+                externalSubjectId: true,
+                normalizedEmail: true,
+                displayName: true,
+                externalLogin: true,
+                externalUpdatedAt: true,
+                state: true,
+                boundAccountId: true,
+                lastSeenReconcileRunId: true,
+            },
         });
         for (const row of rows) {
             existingById.set(row.externalUserId, {
+                externalSubjectId: row.externalSubjectId,
+                normalizedEmail: row.normalizedEmail,
+                displayName: row.displayName,
+                externalLogin: row.externalLogin,
                 externalUpdatedAt: row.externalUpdatedAt,
                 state: row.state,
                 boundAccountId: row.boundAccountId,
+                lastSeenReconcileRunId: row.lastSeenReconcileRunId,
             });
         }
     }
@@ -296,7 +316,13 @@ async function applyPeopleBatchInTx(
         const boundState = params.activeStage && existing.boundAccountId !== null ? existing.state : undefined;
         const activeStageMeta = boundState === undefined ? undefined : { stateChanged: boundState !== observation.state };
         const advancesObservation = shouldUpdateExternalObservation(existing.externalUpdatedAt, externalUpdatedAt);
-        if (advancesObservation) {
+        const sameObservation = existing.externalSubjectId === observation.externalSubjectId
+            && existing.normalizedEmail === observation.normalizedEmail
+            && existing.displayName === observation.displayName
+            && existing.externalLogin === observation.externalLogin
+            && existing.state === observation.state
+            && (existing.externalUpdatedAt?.getTime() ?? null) === (observation.externalUpdatedAt?.getTime() ?? null);
+        if (advancesObservation && !sameObservation) {
             const prevUpdate = toUpdate.get(person.externalUserId) ?? {};
             const nextUpdate: Partial<PersonObservation> & { lastSeenReconcileRunId?: string } = {
                 ...prevUpdate,
@@ -307,12 +333,24 @@ async function applyPeopleBatchInTx(
             };
             toUpdate.set(person.externalUserId, nextUpdate);
             markerOnlyIds.delete(person.externalUserId);
+            existing.externalSubjectId = observation.externalSubjectId;
+            existing.normalizedEmail = observation.normalizedEmail;
+            existing.displayName = observation.displayName;
+            existing.externalLogin = observation.externalLogin;
             existing.externalUpdatedAt = externalUpdatedAt;
             existing.state = observation.state;
+            if (!activeStageMeta || activeStageMeta.stateChanged) {
+                existing.lastSeenReconcileRunId = params.reconcileRunId;
+            }
         } else if (!activeStageMeta) {
             const prevUpdate = toUpdate.get(person.externalUserId);
-            if (prevUpdate) prevUpdate.lastSeenReconcileRunId = params.reconcileRunId;
-            else markerOnlyIds.add(person.externalUserId);
+            if (prevUpdate) {
+                prevUpdate.lastSeenReconcileRunId = params.reconcileRunId;
+                existing.lastSeenReconcileRunId = params.reconcileRunId;
+            } else if (existing.lastSeenReconcileRunId !== params.reconcileRunId) {
+                markerOnlyIds.add(person.externalUserId);
+                existing.lastSeenReconcileRunId = params.reconcileRunId;
+            }
         }
     }
 
@@ -359,13 +397,31 @@ async function applyGroupsBatchInTx(
 ): Promise<void> {
     if (params.groups.length === 0) return;
     const uniqueIds = [...new Set(params.groups.map((group) => group.externalGroupId))];
-    const existingById = new Map<string, { externalUpdatedAt: Date | null }>();
+    const existingById = new Map<string, {
+        externalDisplayName: string;
+        state: string;
+        externalUpdatedAt: Date | null;
+        lastSeenReconcileRunId: string | null;
+    }>();
     for (const ids of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 1 })) {
         const rows = await tx.teamDirectoryGroup.findMany({
             where: { directorySourceId: params.sourceId, externalGroupId: { in: [...ids] } },
-            select: { externalGroupId: true, externalUpdatedAt: true },
+            select: {
+                externalGroupId: true,
+                externalDisplayName: true,
+                state: true,
+                externalUpdatedAt: true,
+                lastSeenReconcileRunId: true,
+            },
         });
-        for (const row of rows) existingById.set(row.externalGroupId, { externalUpdatedAt: row.externalUpdatedAt });
+        for (const row of rows) {
+            existingById.set(row.externalGroupId, {
+                externalDisplayName: row.externalDisplayName,
+                state: row.state,
+                externalUpdatedAt: row.externalUpdatedAt,
+                lastSeenReconcileRunId: row.lastSeenReconcileRunId,
+            });
+        }
     }
 
     type GroupObservation = {
@@ -397,12 +453,19 @@ async function applyGroupsBatchInTx(
             }
             continue;
         }
-        if (shouldUpdateExternalObservation(existing.externalUpdatedAt, externalUpdatedAt)) {
+        const sameObservation = existing.externalDisplayName === observation.externalDisplayName
+            && existing.state === observation.state
+            && (existing.externalUpdatedAt?.getTime() ?? null) === (observation.externalUpdatedAt?.getTime() ?? null);
+        if (shouldUpdateExternalObservation(existing.externalUpdatedAt, externalUpdatedAt) && !sameObservation) {
             toUpdate.set(group.externalGroupId, { ...observation, lastSeenReconcileRunId: params.reconcileRunId });
             markerOnlyIds.delete(group.externalGroupId);
+            existing.externalDisplayName = observation.externalDisplayName;
+            existing.state = observation.state;
             existing.externalUpdatedAt = externalUpdatedAt;
-        } else if (!toUpdate.has(group.externalGroupId)) {
+            existing.lastSeenReconcileRunId = params.reconcileRunId;
+        } else if (!toUpdate.has(group.externalGroupId) && existing.lastSeenReconcileRunId !== params.reconcileRunId) {
             markerOnlyIds.add(group.externalGroupId);
+            existing.lastSeenReconcileRunId = params.reconcileRunId;
         }
     }
 
@@ -872,27 +935,66 @@ async function readWorkosNativeTargetsInTx(
     // A group-member event stages the provider's whole current roster. Only
     // people whose identity state changed during staging need a lifetime
     // reapply. Roster additions and withdrawals are compared per binding.
-    for (const { externalGroupId } of replacements) {
-        const staged = { directorySourceId, externalGroupId, lastSeenReconcileRunId: params.reconcileRunId };
-        const changedPeople = await tx.teamDirectoryGroupMember.findMany({
-            where: { ...staged, identity: { lastSeenReconcileRunId: params.reconcileRunId, boundAccountId: { not: null } } },
-            select: { externalUserId: true },
-        });
-        for (const person of changedPeople) userIds.add(person.externalUserId);
-
-        const binding = await tx.teamExternalGroupBinding.findUnique({
-            where: { directorySourceId_externalGroupId: { directorySourceId, externalGroupId } },
-            select: { contributions: { select: { membership: { select: { teamMembership: { select: { accountId: true } } } } } } },
-        });
-        if (!binding) continue;
-        const expected = await tx.teamDirectoryGroupMember.findMany({
-            where: { ...staged, identity: directoryGroupContributorIdentityWhere(), group: { state: "active" } },
-            select: { identity: { select: { boundAccountId: true } } },
-        });
-        const desired = new Set(expected.flatMap(({ identity }) => identity.boundAccountId ?? []));
-        const existing = new Set(binding.contributions.map(({ membership }) => membership.teamMembership.accountId));
-        for (const accountId of desired) if (!existing.has(accountId)) includeEdge(externalGroupId, accountId);
-        for (const accountId of existing) if (!desired.has(accountId)) includeEdge(externalGroupId, accountId);
+    const replacementGroupIds = [...new Set(replacements.map((replacement) => replacement.externalGroupId))];
+    if (replacementGroupIds.length > 0) {
+        const existingContributionsByGroup = new Map<string, Set<string>>();
+        for (const ids of portableQueryChunks({ values: replacementGroupIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+            const [changedPeople, bindings] = await Promise.all([
+                tx.teamDirectoryGroupMember.findMany({
+                    where: {
+                        directorySourceId,
+                        externalGroupId: { in: [...ids] },
+                        lastSeenReconcileRunId: params.reconcileRunId,
+                        identity: { lastSeenReconcileRunId: params.reconcileRunId, boundAccountId: { not: null } },
+                    },
+                    select: { externalUserId: true },
+                }),
+                tx.teamExternalGroupBinding.findMany({
+                    where: { directorySourceId, externalGroupId: { in: [...ids] } },
+                    select: {
+                        externalGroupId: true,
+                        contributions: { select: { membership: { select: { teamMembership: { select: { accountId: true } } } } } },
+                    },
+                }),
+            ]);
+            for (const person of changedPeople) userIds.add(person.externalUserId);
+            for (const binding of bindings) {
+                existingContributionsByGroup.set(
+                    binding.externalGroupId,
+                    new Set(binding.contributions.map(({ membership }) => membership.teamMembership.accountId)),
+                );
+            }
+        }
+        const boundReplacementGroupIds = [...existingContributionsByGroup.keys()];
+        if (boundReplacementGroupIds.length > 0) {
+            const desiredByGroup = new Map<string, Set<string>>();
+            for (const ids of portableQueryChunks({ values: boundReplacementGroupIds, bindingsPerValue: 1, fixedBindings: 5 })) {
+                const expected = await tx.teamDirectoryGroupMember.findMany({
+                    where: {
+                        directorySourceId,
+                        externalGroupId: { in: [...ids] },
+                        lastSeenReconcileRunId: params.reconcileRunId,
+                        identity: directoryGroupContributorIdentityWhere(),
+                        group: { state: "active" },
+                    },
+                    select: { externalGroupId: true, identity: { select: { boundAccountId: true } } },
+                });
+                for (const row of expected) {
+                    if (!row.identity.boundAccountId) continue;
+                    let set = desiredByGroup.get(row.externalGroupId);
+                    if (!set) {
+                        set = new Set<string>();
+                        desiredByGroup.set(row.externalGroupId, set);
+                    }
+                    set.add(row.identity.boundAccountId);
+                }
+            }
+            for (const [externalGroupId, existing] of existingContributionsByGroup) {
+                const desired = desiredByGroup.get(externalGroupId) ?? new Set<string>();
+                for (const accountId of desired) if (!existing.has(accountId)) includeEdge(externalGroupId, accountId);
+                for (const accountId of existing) if (!desired.has(accountId)) includeEdge(externalGroupId, accountId);
+            }
+        }
     }
 
     const accountByUser = new Map<string, string>();
