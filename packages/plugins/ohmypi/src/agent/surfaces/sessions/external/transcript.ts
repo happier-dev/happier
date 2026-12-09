@@ -296,7 +296,6 @@ function isCompleteOhMyPiExternalMessage(value: unknown): boolean {
 
 function projectCompleteOhMyPiExternalMessage(params: Readonly<{
   sessionFilePath: string;
-  sessionFileQualifier: string;
   sessionId: string;
   value: unknown;
 }>): readonly OhMyPiRawTranscriptItem[] | null {
@@ -306,7 +305,6 @@ function projectCompleteOhMyPiExternalMessage(params: Readonly<{
     && !((record?.type === 'compaction' || record?.type === 'branch_summary') && typeof record.summary === 'string')) return null;
   return projectOhMyPiSessionSnapshotToDirectMessages({
     sessionFilePath: params.sessionFilePath,
-    sessionFileQualifier: params.sessionFileQualifier,
     sessionId: params.sessionId,
     lines: [
       { type: 'session', id: params.sessionId },
@@ -539,7 +537,6 @@ export async function pageOhMyPiSessionTranscript(params: Readonly<{
 
         const nativeItems = classification.kind === 'entry' ? projectCompleteOhMyPiExternalMessage({
           sessionFilePath: resolved.filePath,
-          sessionFileQualifier,
           sessionId: params.providerSessionId,
           value: scanned.value,
         }) : null;
@@ -767,7 +764,6 @@ export async function readAfterOhMyPiSessionTranscript(params: Readonly<{
     }
     const nativeItems = classification.kind === 'entry' ? projectCompleteOhMyPiExternalMessage({
       sessionFilePath: resolved.filePath,
-      sessionFileQualifier,
       sessionId: params.providerSessionId,
       value: parsed,
     }) : null;
