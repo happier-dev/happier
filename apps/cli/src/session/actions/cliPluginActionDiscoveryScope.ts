@@ -21,7 +21,7 @@ export async function runWithCliPluginActionDiscovery<T>(requestId: string, oper
     finally { delete scope.placement; }
 }
 
-export function readCliPluginActionDiscovery(requestId: string | undefined) {
+export function readCliPluginActionDiscovery(requestId: string | null | undefined) {
     const scope = discovery.getStore();
     return scope && scope.requestId === requestId ? scope : undefined;
 }

@@ -40,11 +40,12 @@ export async function prepareCliPluginActionDiscovery(params: Readonly<{
             throw error;
         });
         if (!selection || !sameStoredCredentials(credentials, await params.readCredentials().catch(() => null))
-            || !await isCurrent()) return;
+            || !await isCurrent()) return undefined;
         if (selection.kind === 'unavailable' && selection.code !== 'plugin_account_execution_unavailable') {
             return { ok: false, errorCode: selection.code, error: selection.code };
         }
         scope.placement = { pluginId, localId, token: credentials.token, lifetime,
             serverHttpBaseUrl, selection, machine: false };
+        return undefined;
     });
 }
