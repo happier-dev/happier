@@ -338,7 +338,8 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     mock.tabs.set(20, { id: 20, url: 'https://example.com', title: 'Example', groupId: -1, windowId: 1 });
     mock.chrome.tabs.query.mockResolvedValue([mock.tabs.get(20)!]);
     mock.chrome.scripting.executeScript
-      .mockResolvedValueOnce([{ result: { kind: 'tab', textExcerpt: 'hi' } }])
+      .mockResolvedValueOnce([{ result: { __happierCaptureNotInstalled: true } }])
+      .mockResolvedValueOnce([{ result: undefined }])
       .mockResolvedValueOnce([{ result: { kind: 'element', cancelled: true } }]);
 
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
@@ -519,5 +520,156 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(result.errors).toHaveLength(2);
     expect(result.errors[0]?.text).toContain('404');
     expect(result.errors[1]?.text).toContain('500');
+  });
+
+  it('capture.js registers __happierRunActiveTabCapture without eagerly reading document.body.innerText on injection', async () => {
+    const vm = await import('node:vm');
+    const source = readFileSync(join(EXTENSION_DIR, 'capture.js'), 'utf8');
+    let innerTextReads = 0;
+    const win: Record<string, unknown> = {
+      getSelection: () => '',
+      addEventListener: () => {},
+    };
+    const body = {};
+    Object.defineProperty(body, 'innerText', {
+      get() {
+        innerTextReads += 1;
+        return 'heavy page content';
+      },
+    });
+    const sandbox = {
+      window: win,
+      document: { title: 'Heavy Page', body, addEventListener: () => {} },
+      location: { href: 'https://example.com/heavy' },
+      performance: { getEntriesByType: () => [] },
+      Date,
+      Array,
+      String,
+    };
+    const evalResult = vm.runInNewContext(source, sandbox);
+    expect(evalResult).toBeUndefined();
+    expect(innerTextReads).toBe(0);
+    expect(typeof win.__happierRunActiveTabCapture).toBe('function');
+  });
+
+  it('triggerActiveTabCapture avoids re-injecting capture.js when already installed and injects once when missing', async () => {
+    const mock = createMockChrome();
+    mock.tabs.set(25, { id: 25, url: 'https://example.com', title: 'Ex', groupId: -1, windowId: 1 });
+    mock.chrome.tabs.query.mockResolvedValue([mock.tabs.get(25)!]);
+
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+
+    // First capture: not installed -> probes, injects capture.js, invokes helper once.
+    mock.chrome.scripting.executeScript
+      .mockResolvedValueOnce([{ result: { __happierCaptureNotInstalled: true } }])
+      .mockResolvedValueOnce([{ result: undefined }])
+      .mockResolvedValueOnce([{ result: { kind: 'tab', textExcerpt: 'first' } }]);
+
+    const first = await controller.triggerActiveTabCapture({ mode: 'tab', destination: 'active_session' });
+    expect(first).toEqual({ ok: true });
+    expect(mock.chrome.scripting.executeScript).toHaveBeenCalledTimes(3);
+    expect(mock.chrome.scripting.executeScript).toHaveBeenNthCalledWith(2, {
+      target: { tabId: 25 },
+      files: ['capture.js'],
+    });
+
+    // Second capture: already installed -> single executeScript call, no re-injection of capture.js.
+    mock.chrome.scripting.executeScript.mockClear();
+    mock.chrome.scripting.executeScript.mockResolvedValueOnce([{ result: { kind: 'tab', textExcerpt: 'second' } }]);
+
+    const second = await controller.triggerActiveTabCapture({ mode: 'tab', destination: 'active_session' });
+    expect(second).toEqual({ ok: true });
+    expect(mock.chrome.scripting.executeScript).toHaveBeenCalledTimes(1);
+  });
+
+  it('parallelizes post-attach calls and detaches all tabs in parallel with single alarm/storage sync', async () => {
+    const mock = createMockChrome();
+    mock.tabs.set(51, { id: 51, url: 'https://a.example.com', title: 'A', groupId: -1, windowId: 1 });
+    mock.tabs.set(52, { id: 52, url: 'https://b.example.com', title: 'B', groupId: -1, windowId: 1 });
+
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+
+    // Verify post-attach calls (Emulation.setFocusEmulationEnabled, Runtime.enable, storage.session.set) run in parallel.
+    let resolveFocus!: () => void;
+    let resolveRuntime!: () => void;
+    let resolvePersist!: () => void;
+    const focusPromise = new Promise<Record<string, unknown>>((r) => {
+      resolveFocus = () => r({});
+    });
+    const runtimePromise = new Promise<Record<string, unknown>>((r) => {
+      resolveRuntime = () => r({});
+    });
+    const persistPromise = new Promise<void>((r) => {
+      resolvePersist = r;
+    });
+
+    mock.chrome.debugger.sendCommand.mockImplementation((_target: { tabId: number }, method: string) => {
+      if (method === 'Emulation.setFocusEmulationEnabled') return focusPromise;
+      if (method === 'Runtime.enable') return runtimePromise;
+      return Promise.resolve({});
+    });
+    mock.chrome.storage.session.set.mockImplementationOnce(() => persistPromise);
+
+    const attachPromise = controller.handleNativeMessage({
+      kind: 'attach_tab',
+      requestId: 'req-parallel-attach',
+      tabId: 51,
+      sessionLabel: 'par',
+    });
+
+    // Wait a tick for debugger.attach to resolve and post-attach calls to start.
+    await new Promise((r) => setTimeout(r, 10));
+    expect(mock.chrome.debugger.sendCommand).toHaveBeenCalledWith(
+      { tabId: 51 },
+      'Emulation.setFocusEmulationEnabled',
+      { enabled: true },
+    );
+    expect(mock.chrome.debugger.sendCommand).toHaveBeenCalledWith({ tabId: 51 }, 'Runtime.enable', {});
+    expect(mock.chrome.storage.session.set).toHaveBeenCalledTimes(1);
+
+    resolveFocus();
+    resolveRuntime();
+    resolvePersist();
+    await attachPromise;
+
+    // Attach second tab normally.
+    mock.chrome.debugger.sendCommand.mockImplementation(async () => ({}));
+    await controller.handleNativeMessage({
+      kind: 'attach_tab',
+      requestId: 'req-parallel-attach-2',
+      tabId: 52,
+      sessionLabel: 'par',
+    });
+
+    // Verify detach_all runs per-tab detach in parallel and syncs alarm/storage only once.
+    mock.chrome.storage.session.set.mockClear();
+    mock.chrome.alarms.clear.mockClear();
+    mock.chrome.debugger.detach.mockClear();
+
+    const detachResolvers: Array<() => void> = [];
+    mock.chrome.debugger.detach.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          detachResolvers.push(resolve);
+        }),
+    );
+
+    const detachAllPromise = controller.handleNativeMessage({
+      kind: 'detach_all',
+      requestId: 'req-detach-all',
+    });
+
+    await new Promise((r) => setTimeout(r, 10));
+    expect(mock.chrome.debugger.detach).toHaveBeenCalledTimes(2);
+
+    for (const resolve of detachResolvers) resolve();
+    await detachAllPromise;
+
+    expect(mock.chrome.storage.session.set).toHaveBeenCalledTimes(1);
+    expect(mock.chrome.alarms.clear).toHaveBeenCalledTimes(1);
   });
 });

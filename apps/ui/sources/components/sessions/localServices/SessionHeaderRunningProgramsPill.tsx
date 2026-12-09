@@ -191,11 +191,11 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
     }, [entryActions.handlers, rowsById]);
 
     const handleStopAll = React.useCallback(async () => {
-        for (const program of programs) {
-            if (program.status === 'running' || program.status === 'stopping') {
-                await handleStop(program);
-            }
-        }
+        await Promise.all(
+            programs
+                .filter((program) => program.status === 'running' || program.status === 'stopping')
+                .map((program) => handleStop(program)),
+        );
     }, [handleStop, programs]);
 
     if (programs.length === 0) {

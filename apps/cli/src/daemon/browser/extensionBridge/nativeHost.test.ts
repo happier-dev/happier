@@ -1,9 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import http from 'node:http';
+import { PassThrough } from 'node:stream';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
+  connectNativeMessagingHostToDaemon,
   createNativeMessageFrameDecoder,
   encodeChunkedNativeMessages,
   encodeNativeMessageFrame,
+  EXTENSION_BRIDGE_EVENTS_PATH,
+  EXTENSION_BRIDGE_REPLY_PATH,
   NATIVE_MESSAGING_CHUNK_DATA_BYTES,
   NATIVE_MESSAGING_MAX_FRAME_BYTES,
 } from './nativeHost';
@@ -77,5 +82,73 @@ describe('extensionBridge nativeHost framing & chunking', () => {
     decoder.push(header);
     expect(errors).toHaveLength(1);
     expect(errors[0].message).toMatch(/frame size/i);
+  });
+
+  it('serializes unchunked payloads only once in encodeChunkedNativeMessages', () => {
+    const toJSON = vi.fn(() => ({ kind: 'ping', seq: 9 }));
+    const frames = encodeChunkedNativeMessages({ toJSON });
+    expect(frames).toHaveLength(1);
+    expect(toJSON).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses a single keep-alive TCP socket for postToDaemon and preserves FIFO order', async () => {
+    const receivedBodies: Array<{ seq: number }> = [];
+    const replySockets = new Set<unknown>();
+    let eventsRes: http.ServerResponse | null = null;
+
+    const server = http.createServer((req, res) => {
+      if (req.url === EXTENSION_BRIDGE_EVENTS_PATH) {
+        eventsRes = res;
+        res.writeHead(200, { 'content-type': 'application/x-ndjson' });
+        res.write('\n');
+        return;
+      }
+      if (req.url === EXTENSION_BRIDGE_REPLY_PATH) {
+        replySockets.add(req.socket);
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { seq: number };
+          receivedBodies.push(parsed);
+          res.writeHead(200);
+          res.end();
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    try {
+      const session = await connectNativeMessagingHostToDaemon({
+        daemonPort: port,
+        controlToken: 'tok-test',
+        stdin,
+        stdout,
+      });
+
+      for (let seq = 1; seq <= 4; seq += 1) {
+        stdin.write(encodeNativeMessageFrame({ seq }));
+      }
+
+      await vi.waitFor(() => {
+        expect(receivedBodies).toHaveLength(4);
+      });
+
+      expect(receivedBodies.map((b) => b.seq)).toEqual([1, 2, 3, 4]);
+      expect(replySockets.size).toBe(1);
+
+      session.close();
+      await session.closed;
+    } finally {
+      eventsRes?.end();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

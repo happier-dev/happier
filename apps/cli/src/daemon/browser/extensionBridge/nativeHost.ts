@@ -42,8 +42,7 @@ function isNativeChunkEnvelope(value: unknown): value is NativeChunkEnvelope {
   );
 }
 
-export function encodeNativeMessageFrame(payload: unknown): Buffer {
-  const jsonBytes = Buffer.from(JSON.stringify(payload), 'utf8');
+function frameJsonBytes(jsonBytes: Buffer): Buffer {
   if (jsonBytes.length > NATIVE_MESSAGING_MAX_FRAME_BYTES) {
     throw new Error(
       `Native messaging frame size (${jsonBytes.length} bytes) exceeds maximum (${NATIVE_MESSAGING_MAX_FRAME_BYTES} bytes).`,
@@ -55,13 +54,17 @@ export function encodeNativeMessageFrame(payload: unknown): Buffer {
   return frame;
 }
 
+export function encodeNativeMessageFrame(payload: unknown): Buffer {
+  return frameJsonBytes(Buffer.from(JSON.stringify(payload), 'utf8'));
+}
+
 export function encodeChunkedNativeMessages(
   payload: unknown,
   chunkDataBytes: number = NATIVE_MESSAGING_CHUNK_DATA_BYTES,
 ): readonly Buffer[] {
   const jsonBytes = Buffer.from(JSON.stringify(payload), 'utf8');
   if (jsonBytes.length <= SINGLE_FRAME_CHUNK_THRESHOLD_BYTES) {
-    return [encodeNativeMessageFrame(payload)];
+    return [frameJsonBytes(jsonBytes)];
   }
 
   const base64 = jsonBytes.toString('base64');
@@ -208,6 +211,8 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
     }
   }
 
+  const replyAgent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+
   async function postToDaemon(message: unknown): Promise<void> {
     if (isClosed) return;
     const body = JSON.stringify(message);
@@ -218,6 +223,7 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
           port: input.daemonPort,
           path: EXTENSION_BRIDGE_REPLY_PATH,
           method: 'POST',
+          agent: replyAgent,
           headers: {
             'content-type': 'application/json',
             'content-length': Buffer.byteLength(body, 'utf8'),
@@ -249,6 +255,7 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
     input.stdin.off('close', onStdinEnd);
     eventsReq?.destroy();
     eventsReq = null;
+    replyAgent.destroy();
     resolveClosed();
   }
 

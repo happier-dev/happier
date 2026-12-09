@@ -6,7 +6,7 @@ import { isExternalRestrictedApprovalProfileIdV1 } from '@happier-dev/protocol/a
 import { ApprovalProfileAction, type ApprovalProfileActionRequest } from '@/components/approvals/ApprovalProfileAction';
 import { WarningActionBanner } from '@/components/sessions/shell/view/WarningActionBanner';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
-import { useApprovalProfiles } from '@/hooks/approvals/useApprovalProfiles';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -23,6 +23,30 @@ export type SessionExternalRestrictedBannerProps = Readonly<{
     frame?: React.ComponentType<Readonly<{ children: React.ReactNode }>>;
 }>;
 
+function areSessionExternalRestrictedBannerPropsEqual(
+    prev: SessionExternalRestrictedBannerProps,
+    next: SessionExternalRestrictedBannerProps,
+): boolean {
+    if (
+        prev.serverId !== next.serverId
+        || prev.sourceLabel !== next.sourceLabel
+        || prev.isRestrictedProfileId !== next.isRestrictedProfileId
+        || prev.frame !== next.frame
+        || prev.session.id !== next.session.id
+        || prev.session.metadataVersion !== next.session.metadataVersion
+    ) {
+        return false;
+    }
+    const prevApprovalProfileId = readSessionOwnerMetadataView(prev.session)?.approvalProfileId ?? null;
+    const nextApprovalProfileId = readSessionOwnerMetadataView(next.session)?.approvalProfileId ?? null;
+    if (prevApprovalProfileId !== nextApprovalProfileId) {
+        return false;
+    }
+    const prevCanManage = isSessionAccessOwner(prev.session.access, prev.session.accessLevel);
+    const nextCanManage = isSessionAccessOwner(next.session.access, next.session.accessLevel);
+    return prevCanManage === nextCanManage;
+}
+
 /**
  * Calm Session notice banner for Sessions bound to the built-in `"External / Restricted"`
  * Approval Profile (or another restricted external profile). Offers a person-only
@@ -31,7 +55,7 @@ export type SessionExternalRestrictedBannerProps = Readonly<{
  *
  * Mounts zero approval-profile subscriptions or DOM when inactive.
  */
-export function SessionExternalRestrictedBanner(
+export const SessionExternalRestrictedBanner = React.memo(function SessionExternalRestrictedBanner(
     props: SessionExternalRestrictedBannerProps,
 ): React.ReactElement | null {
     const metadata = readSessionOwnerMetadataView(props.session);
@@ -53,12 +77,14 @@ export function SessionExternalRestrictedBanner(
         return null;
     }
 
+    const canManage = isSessionAccessOwner(props.session.access, props.session.accessLevel);
     const content = (
         <SessionExternalRestrictedBannerContent
-            session={props.session}
+            sessionId={props.session.id}
+            metadataVersion={props.session.metadataVersion}
             serverId={props.serverId}
             approvalProfileId={approvalProfileId}
-            machineId={metadata?.machineId ?? null}
+            canManage={canManage}
             isRestricted={isRestricted}
             sourceLabel={props.sourceLabel}
             trustedUndoProfileId={trustedUndoProfileId}
@@ -67,28 +93,29 @@ export function SessionExternalRestrictedBanner(
     );
     const Frame = props.frame;
     return Frame ? <Frame>{content}</Frame> : content;
-}
+}, areSessionExternalRestrictedBannerPropsEqual);
 
 type SessionExternalRestrictedBannerContentProps = Readonly<{
-    session: Session;
+    sessionId: string;
+    metadataVersion: number;
     serverId: string;
     approvalProfileId: string | null;
-    machineId: string | null;
+    canManage: boolean;
     isRestricted: boolean;
     sourceLabel?: string | null;
     trustedUndoProfileId: string | null;
     onTrustedUndoProfileIdChange: (profileId: string | null) => void;
 }>;
 
-function SessionExternalRestrictedBannerContent(
+const SessionExternalRestrictedBannerContent = React.memo(function SessionExternalRestrictedBannerContent(
     props: SessionExternalRestrictedBannerContentProps,
 ): React.ReactElement {
-    const { approvalProfileId, isRestricted, trustedUndoProfileId } = props;
+    const { sessionId, metadataVersion, serverId, approvalProfileId, canManage, isRestricted, trustedUndoProfileId } = props;
     const [confirmingTrust, setConfirmingTrust] = React.useState(false);
     const [pending, setPending] = React.useState<ApprovalProfileActionRequest | null>(null);
     const [saveFailed, setSaveFailed] = React.useState(false);
 
-    const sessionKey = `${props.serverId}:${props.session.id}`;
+    const sessionKey = `${serverId}:${sessionId}`;
     const lastSessionKeyRef = React.useRef(sessionKey);
     if (lastSessionKeyRef.current !== sessionKey) {
         lastSessionKeyRef.current = sessionKey;
@@ -97,20 +124,19 @@ function SessionExternalRestrictedBannerContent(
         if (saveFailed) setSaveFailed(false);
     }
 
-    const canManage = isSessionAccessOwner(props.session.access, props.session.accessLevel);
-    const source = useApprovalProfiles(approvalProfileId, props.serverId, { demand: false, machineId: props.machineId });
+    const { binding } = useServerCredentialAccountScopeBinding(serverId);
 
     const submitProfileChange = (nextProfileId: string | null, previousRestrictedId: string | null) => {
-        if (pending !== null || !source.binding) return;
+        if (pending !== null || !binding) return;
         setSaveFailed(false);
         setPending({
-            binding: source.binding,
+            binding,
             run: async (execute) => {
                 try {
                     const result = await execute('session.approval_profile.set', {
-                        sessionId: props.session.id,
-                        serverId: props.serverId,
-                        expectedMetadataRevision: props.session.metadataVersion,
+                        sessionId,
+                        serverId,
+                        expectedMetadataRevision: metadataVersion,
                         approvalProfileId: nextProfileId,
                     });
                     if (result.ok) {
@@ -208,4 +234,4 @@ function SessionExternalRestrictedBannerContent(
             )}
         </View>
     );
-}
+});

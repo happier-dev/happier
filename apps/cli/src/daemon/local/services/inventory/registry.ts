@@ -538,22 +538,17 @@ export async function inspectSessionBackgroundPrograms(
     });
 }
 
-/**
- * Custody-scoped stop for a single Session background program using the canonical
- * `terminateProcessTree` owner. Refuses arbitrary PIDs outside the Session's PTY tree.
- */
-export async function stopSessionBackgroundProgram(
-    input: StopSessionBackgroundProgramInput,
+async function terminateCustodyVerifiedProgram(
+    input: Readonly<{
+        pid: number;
+        processes: ReadonlyMap<number, LocalServiceProcessFact>;
+        force?: boolean;
+        graceMs?: number;
+        terminateTree?: (input: ProcessTreeTerminationInput) => Promise<ProcessTreeTerminationResult>;
+    }>,
 ): Promise<StopSessionBackgroundProgramResult> {
     if (!Number.isInteger(input.pid) || input.pid <= 1 || input.pid === process.pid) {
         return { ok: false, reasonCode: 'unsafe_pid' };
-    }
-    if (!input.terminalRegistry.isPidInSessionCustody({
-        sessionId: input.sessionId,
-        pid: input.pid,
-        processes: input.processes,
-    })) {
-        return { ok: false, reasonCode: 'outside_session_custody' };
     }
     const proc = input.processes.get(input.pid);
     const startTimeMs = typeof proc?.processStartTimeMs === 'number' && Number.isFinite(proc.processStartTimeMs)
@@ -581,6 +576,32 @@ export async function stopSessionBackgroundProgram(
     }
 }
 
+/**
+ * Custody-scoped stop for a single Session background program using the canonical
+ * `terminateProcessTree` owner. Refuses arbitrary PIDs outside the Session's PTY tree.
+ */
+export async function stopSessionBackgroundProgram(
+    input: StopSessionBackgroundProgramInput,
+): Promise<StopSessionBackgroundProgramResult> {
+    if (!Number.isInteger(input.pid) || input.pid <= 1 || input.pid === process.pid) {
+        return { ok: false, reasonCode: 'unsafe_pid' };
+    }
+    if (!input.terminalRegistry.isPidInSessionCustody({
+        sessionId: input.sessionId,
+        pid: input.pid,
+        processes: input.processes,
+    })) {
+        return { ok: false, reasonCode: 'outside_session_custody' };
+    }
+    return terminateCustodyVerifiedProgram({
+        pid: input.pid,
+        processes: input.processes,
+        force: input.force,
+        graceMs: input.graceMs,
+        terminateTree: input.terminateTree,
+    });
+}
+
 export async function stopAllSessionBackgroundPrograms(
     input: StopAllSessionBackgroundProgramsInput,
 ): Promise<readonly StopSessionBackgroundProgramResult[]> {
@@ -589,17 +610,15 @@ export async function stopAllSessionBackgroundPrograms(
         terminalRegistry: input.terminalRegistry,
         processes: input.processes,
     });
-    const results: StopSessionBackgroundProgramResult[] = [];
-    for (const program of programs) {
-        results.push(await stopSessionBackgroundProgram({
-            sessionId: input.sessionId,
-            pid: program.pid,
-            terminalRegistry: input.terminalRegistry,
-            processes: input.processes,
-            force: input.force,
-            graceMs: input.graceMs,
-            terminateTree: input.terminateTree,
-        }));
-    }
-    return results;
+    return Promise.all(
+        programs.map((program) =>
+            terminateCustodyVerifiedProgram({
+                pid: program.pid,
+                processes: input.processes,
+                force: input.force,
+                graceMs: input.graceMs,
+                terminateTree: input.terminateTree,
+            }),
+        ),
+    );
 }

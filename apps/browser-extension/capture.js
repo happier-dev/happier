@@ -180,6 +180,4 @@
     if (mode === 'console' || mode === 'console_errors') return captureConsoleErrors();
     return captureCurrentTab();
   };
-
-  return captureCurrentTab();
 })();

@@ -298,4 +298,54 @@ describe('Session-attributed background programs & listening TCP ports (U4)', ()
         // Foreign process must still be alive!
         expect(isProcessAlive(foreign.pid!)).toBe(true);
     }, 15_000);
+
+    it('stopAllSessionBackgroundPrograms terminates projected PIDs in parallel without re-running isPidInSessionCustody', async () => {
+        const terminalRegistry = createTerminalProcessRegistry();
+        const inventoryRegistry = createLocalServiceInventoryRegistry();
+
+        terminalRegistry.registerTerminalProcesses({
+            terminalKey: 'session-par:shell',
+            terminalId: 'term-par-1',
+            workspacePath: '/repo/par',
+            sessionId: 'session-par',
+            pids: [5000],
+        });
+
+        const processes = new Map<number, LocalServiceProcessFact>([
+            [5000, { pid: 5000, ppid: 1, command: '/bin/sh', processStartTimeMs: 1_000, processOwnership: 'self' }],
+            [5001, { pid: 5001, ppid: 5000, command: 'node worker-1.mjs', processStartTimeMs: 2_000, processOwnership: 'self' }],
+            [5002, { pid: 5002, ppid: 5000, command: 'node worker-2.mjs', processStartTimeMs: 2_100, processOwnership: 'self' }],
+        ]);
+
+        const custodySpy = vi.spyOn(terminalRegistry, 'isPidInSessionCustody');
+        const resolvers: Array<() => void> = [];
+        const terminateTree = vi.fn(async (input: { targets: readonly { pid: number }[] }) => {
+            await new Promise<void>((resolve) => {
+                resolvers.push(resolve);
+            });
+            return {
+                status: 'stopped' as const,
+                outcomes: input.targets.map((t) => ({ pid: t.pid, outcome: 'exited' as const })),
+            };
+        });
+
+        const stopAllPromise = stopAllSessionBackgroundPrograms({
+            sessionId: 'session-par',
+            terminalRegistry,
+            inventoryRegistry,
+            processes,
+            terminateTree,
+        });
+
+        // Both terminateTree calls must be initiated concurrently before either resolves.
+        await vi.waitFor(() => {
+            expect(terminateTree).toHaveBeenCalledTimes(2);
+        });
+        expect(custodySpy).not.toHaveBeenCalled();
+
+        for (const resolve of resolvers) resolve();
+        const results = await stopAllPromise;
+        expect(results).toHaveLength(2);
+        expect(results.every((r) => r.ok)).toBe(true);
+    });
 });

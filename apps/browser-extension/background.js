@@ -396,16 +396,6 @@ export function createExtensionController(chromeApi) {
 
   async function attachDebuggerToTab({ tabId, sessionLabel, groupId, mine }) {
     await chromeApi.debugger.attach({ tabId }, '1.3');
-    try {
-      await chromeApi.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true });
-    } catch {
-      // Non-fatal if browser version does not support focus emulation.
-    }
-    try {
-      await chromeApi.debugger.sendCommand({ tabId }, 'Runtime.enable', {});
-    } catch {
-      // Non-fatal if browser version does not support Runtime.enable.
-    }
     const targetId = `tab-${tabId}`;
     const sessionId = `ext-tab-${tabId}`;
     const record = {
@@ -418,27 +408,42 @@ export function createExtensionController(chromeApi) {
     };
     attachedTabs.set(tabId, record);
     syncKeepaliveAlarm();
-    await persistAttachedTabs();
+    await Promise.all([
+      Promise.resolve()
+        .then(() => chromeApi.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true }))
+        .catch(() => {
+          // Non-fatal if browser version does not support focus emulation.
+        }),
+      Promise.resolve()
+        .then(() => chromeApi.debugger.sendCommand({ tabId }, 'Runtime.enable', {}))
+        .catch(() => {
+          // Non-fatal if browser version does not support Runtime.enable.
+        }),
+      persistAttachedTabs(),
+    ]);
     return record;
   }
 
-  async function detachTabRecord(tabId, { reason, closeIfMine }) {
+  async function detachTabRecord(tabId, { reason, closeIfMine, skipSync = false }) {
     const record = attachedTabs.get(tabId);
     if (!record) return { closed: false };
 
     attachedTabs.delete(tabId);
     tabConsoleErrors.delete(tabId);
-    syncKeepaliveAlarm();
-    await persistAttachedTabs();
-    await clearPointerOverlay(tabId);
-
-    if (reason !== 'debugger_on_detach') {
-      try {
-        await chromeApi.debugger.detach({ tabId });
-      } catch {
-        // Already detached.
-      }
+    if (!skipSync) {
+      syncKeepaliveAlarm();
+      await persistAttachedTabs();
     }
+    await Promise.all([
+      clearPointerOverlay(tabId),
+      reason !== 'debugger_on_detach'
+        ? Promise.resolve()
+            .then(() => chromeApi.debugger.detach({ tabId }))
+            .catch(() => {
+              // Already detached.
+            })
+        : Promise.resolve(),
+    ]);
 
     let closed = false;
     if (closeIfMine && record.mine) {
@@ -568,9 +573,14 @@ export function createExtensionController(chromeApi) {
       }
 
       if (kind === 'detach_all') {
-        for (const tabId of [...attachedTabs.keys()]) {
-          await detachTabRecord(tabId, { reason: 'user_revoked', closeIfMine: false });
-        }
+        const tabIds = [...attachedTabs.keys()];
+        await Promise.all(
+          tabIds.map((tabId) =>
+            detachTabRecord(tabId, { reason: 'user_revoked', closeIfMine: false, skipSync: true }),
+          ),
+        );
+        syncKeepaliveAlarm();
+        await persistAttachedTabs();
         replyOk({ detached: true });
         return;
       }
@@ -635,22 +645,28 @@ export function createExtensionController(chromeApi) {
     if (!chromeApi.scripting?.executeScript) {
       return { ok: false, errorCode: 'scripting_unavailable', error: 'Scripting API unavailable.' };
     }
-    const results = await chromeApi.scripting.executeScript({
-      target: { tabId: activeTab.id },
-      files: ['capture.js'],
-    });
-    const captureHelperResult = results?.[0]?.result;
-    let payload = captureHelperResult;
-    if (mode !== 'tab' && chromeApi.scripting.executeScript) {
-      const modeResults = await chromeApi.scripting.executeScript({
+    const captureMode = mode || 'tab';
+    const invokeCapture = () =>
+      chromeApi.scripting.executeScript({
         target: { tabId: activeTab.id },
-        func: (captureMode) =>
-          typeof window.__happierRunActiveTabCapture === 'function'
-            ? window.__happierRunActiveTabCapture(captureMode)
-            : null,
-        args: [mode],
+        func: async (selectedMode) => {
+          if (typeof window.__happierRunActiveTabCapture !== 'function') {
+            return { __happierCaptureNotInstalled: true };
+          }
+          return await window.__happierRunActiveTabCapture(selectedMode);
+        },
+        args: [captureMode],
       });
-      payload = modeResults?.[0]?.result ?? payload;
+
+    let results = await invokeCapture();
+    let payload = results?.[0]?.result;
+    if (payload && typeof payload === 'object' && payload.__happierCaptureNotInstalled === true) {
+      await chromeApi.scripting.executeScript({
+        target: { tabId: activeTab.id },
+        files: ['capture.js'],
+      });
+      results = await invokeCapture();
+      payload = results?.[0]?.result;
     }
 
     if (payload && typeof payload === 'object' && payload.cancelled === true) {

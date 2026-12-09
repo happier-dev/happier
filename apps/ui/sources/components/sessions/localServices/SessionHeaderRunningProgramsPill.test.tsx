@@ -253,4 +253,76 @@ describe('SessionHeaderRunningProgramsPill', () => {
         });
         expect(onRestartManagedServiceMock).toHaveBeenCalledTimes(1);
     });
+
+    it('invokes stop handlers in parallel when Stop all is pressed', async () => {
+        hasRunningMock.mockReturnValue(true);
+        buildRowsMock.mockReturnValue([
+            {
+                id: 'svc-managed-1',
+                scope: 'thisSession',
+                title: 'managed-api',
+                portLabel: ':4000',
+                scheme: 'http',
+                host: '127.0.0.1',
+                workspaceLabel: '/repo',
+                processLabel: 'api',
+                addressLabel: 'http://127.0.0.1:4000',
+                sourceLabel: 'localServices.source.managed',
+                status: 'running',
+                reasonCode: null,
+                primaryAction: null,
+                target: { id: 'svc-managed-1', source: 'managed_service', actions: ['manage'] },
+                internal: false,
+            },
+            {
+                id: 'svc-detected-1',
+                scope: 'thisSession',
+                title: 'detected-http',
+                portLabel: ':8080',
+                scheme: 'http',
+                host: '127.0.0.1',
+                workspaceLabel: '/repo',
+                processLabel: 'node server.js',
+                addressLabel: 'http://127.0.0.1:8080',
+                sourceLabel: 'localServices.source.detected',
+                status: 'running',
+                reasonCode: null,
+                primaryAction: null,
+                target: { id: 'svc-detected-1', source: 'inventory_entry', actions: ['open', 'terminate_detected'] },
+                internal: false,
+            },
+        ]);
+
+        let resolveManaged!: () => void;
+        let resolveDetected!: () => void;
+        onStopManagedServiceMock.mockImplementation(
+            () => new Promise<void>((r) => { resolveManaged = r; }),
+        );
+        onTerminateDetectedServiceMock.mockImplementation(
+            () => new Promise<void>((r) => { resolveDetected = r; }),
+        );
+
+        const screen = await renderScreen(
+            <SessionHeaderRunningProgramsPill
+                sessionId="sess-1"
+                serverId="server-1"
+                machineId="machine-1"
+            />,
+        );
+
+        await act(async () => {
+            await screen.pressByTestIdAsync('session-running-programs-pill');
+        });
+
+        await act(async () => {
+            await screen.pressByTestIdAsync('session-running-programs-stop-all');
+        });
+
+        // Both handlers must have been triggered concurrently without waiting for the first to settle.
+        expect(onStopManagedServiceMock).toHaveBeenCalledTimes(1);
+        expect(onTerminateDetectedServiceMock).toHaveBeenCalledTimes(1);
+
+        resolveManaged();
+        resolveDetected();
+    });
 });

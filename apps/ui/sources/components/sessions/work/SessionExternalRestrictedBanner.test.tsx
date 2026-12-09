@@ -23,13 +23,20 @@ vi.mock('@/components/ui/text/Text', () => ({
         React.createElement('Text', props, props.children),
 }));
 
+const useApprovalProfilesSpy = vi.fn(() => {
+    throw new Error('SessionExternalRestrictedBanner must not subscribe to useApprovalProfiles');
+});
+const useServerCredentialAccountScopeBindingMock = vi.fn(() => ({
+    binding: { serverId: 'server-1', accountId: 'account-1' },
+}));
+
 vi.mock('@/hooks/approvals/useApprovalProfiles', () => ({
-    useApprovalProfiles: () => ({
-        binding: { serverId: 'server-1', accountId: 'account-1' },
-        profiles: [],
-        displayProfiles: [],
-        machineApprovalProfiles: {},
-    }),
+    useApprovalProfiles: (...args: unknown[]) => useApprovalProfilesSpy(...args),
+}));
+
+vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', () => ({
+    useServerCredentialAccountScopeBinding: (...args: unknown[]) =>
+        useServerCredentialAccountScopeBindingMock(...args),
 }));
 
 vi.mock('@/components/approvals/ApprovalProfileAction', () => ({
@@ -61,6 +68,8 @@ describe('SessionExternalRestrictedBanner (U2)', () => {
     beforeEach(() => {
         executeActionMock.mockReset();
         executeActionMock.mockResolvedValue({ ok: true });
+        useApprovalProfilesSpy.mockClear();
+        useServerCredentialAccountScopeBindingMock.mockClear();
     });
 
     afterEach(() => {
@@ -128,5 +137,36 @@ describe('SessionExternalRestrictedBanner (U2)', () => {
 
         expect(screen.findByTestId('session-external-restricted-banner')).not.toBeNull();
         expect(screen.findByTestId('session-external-restricted-trust')).toBeNull();
+    });
+
+    it('skips re-renders on transcript ticks when primitive banner inputs are unchanged and never subscribes to useApprovalProfiles', async () => {
+        const firstSession = {
+            ...makeSession(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID),
+            seq: 1,
+            updatedAt: 1_000,
+        } as unknown as Session;
+
+        const screen = await renderScreen(
+            <SessionExternalRestrictedBanner session={firstSession} serverId="server-1" />,
+        );
+
+        expect(useApprovalProfilesSpy).not.toHaveBeenCalled();
+        expect(useServerCredentialAccountScopeBindingMock).toHaveBeenCalledTimes(1);
+        expect(useServerCredentialAccountScopeBindingMock).toHaveBeenCalledWith('server-1');
+
+        // Simulate a transcript tick: new session object reference with different seq/updatedAt
+        // but identical id, metadataVersion, approvalProfileId, access/accessLevel, and serverId.
+        const tickedSession = {
+            ...makeSession(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID),
+            seq: 2,
+            updatedAt: 2_000,
+        } as unknown as Session;
+
+        await screen.update(
+            <SessionExternalRestrictedBanner session={tickedSession} serverId="server-1" />,
+        );
+
+        expect(useServerCredentialAccountScopeBindingMock).toHaveBeenCalledTimes(1);
+        expect(useApprovalProfilesSpy).not.toHaveBeenCalled();
     });
 });
