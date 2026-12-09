@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { AccountSelfProfileV1Schema } from '@happier-dev/protocol/account/profile';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
@@ -77,7 +78,9 @@ describe('fork workspace path through the lifecycle RPC', () => {
       if (url.endsWith('/v1/features')) return Response.json({ features: {}, capabilities: {
         encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: mode },
       } });
-      if (url.endsWith('/v1/account/profile')) return Response.json({ id: 'fixture-account' });
+      if (url.endsWith('/v1/account/profile?projection=self')) {
+        return Response.json(AccountSelfProfileV1Schema.parse({ id: 'fixture-account' }));
+      }
       unexpectedRequests.push(url);
       return Response.json({}, { status: 404 });
     }));
