@@ -12,9 +12,13 @@ const UTF8_FATAL = new TextDecoder('utf-8', { fatal: true });
 const HEADER_ALLOWED_KEYS = new Set([
   'type', 'id', 'version', 'title', 'owner', 'cwd', 'parent', 'lastCwd', 'organizationId',
   'isSessionTitleManuallySet', 'callingSessionId', 'callingToolUseId', 'forkedAtMessageId', 'hostId',
+  'isSessionTitleLoadRetryDisabled',
 ]);
-const MESSAGE_ALLOWED_KEYS = new Set(['type', 'id', 'parentId', 'timestamp', 'message']);
-const INNER_MESSAGE_ALLOWED_KEYS = new Set(['role', 'content', 'visibility', 'hookEventName', 'modelId', 'reasoningEffort']);
+const MESSAGE_ALLOWED_KEYS = new Set(['type', 'id', 'parentId', 'timestamp', 'message', 'seq']);
+const INNER_MESSAGE_ALLOWED_KEYS = new Set([
+  'role', 'content', 'visibility', 'hookEventName', 'modelId', 'reasoningEffort', 'systemNotice', 'interactionMode', 'openaiMessageId',
+]);
+const TURN_OUTCOME_ALLOWED_KEYS = new Set(['type', 'turnId', 'reason', 'resultKind']);
 const KNOWN_BLOCKS = new Set(['text', 'thinking', 'redacted_thinking', 'tool_use', 'tool_result', 'document', 'image']);
 
 export function record(value: unknown): value is Record<string, unknown> {
@@ -161,8 +165,14 @@ function validateHeader(header: unknown): {
   };
 }
 
-function validateMessageRow(value: unknown): { row: NativeRow; partial: boolean } | null {
-  if (!record(value) || value.type !== 'message' || typeof value.id !== 'string' || !value.id
+function validateNativeRow(value: unknown): { row: NativeRow; partial: boolean } | 'bookkeeping' | null {
+  if (!record(value)) return null;
+  if (value.type === 'agent_turn_outcome') {
+    return typeof value.turnId === 'string' && value.turnId.length > 0
+      && typeof value.reason === 'string' && typeof value.resultKind === 'string'
+      && !hasUnknownKeys(value, TURN_OUTCOME_ALLOWED_KEYS) ? 'bookkeeping' : null;
+  }
+  if (value.type !== 'message' || typeof value.id !== 'string' || !value.id
     || (value.parentId !== undefined && value.parentId !== null && typeof value.parentId !== 'string') || !record(value.message)) {
     return null;
   }
@@ -325,7 +335,8 @@ export async function readDroidTranscript(
           if (headerMeta.headerPartial) partial = true;
           return;
         }
-        const validated = validateMessageRow(line.value);
+        const validated = validateNativeRow(line.value);
+        if (validated === 'bookkeeping') return;
         if (!validated) { partial = true; return; }
         if (validated.partial) partial = true;
         if (rows.has(validated.row.id)) { partial = true; return; }
@@ -481,7 +492,8 @@ export async function readDroidTranscriptDelta(
       onLine: line => {
         params.signal.throwIfAborted();
         if (mustFallback) return;
-        const validated = validateMessageRow(line.value);
+        const validated = validateNativeRow(line.value);
+        if (validated === 'bookkeeping') return;
         if (!validated) { partial = true; return; }
         if (validated.partial) partial = true;
         const row = validated.row;

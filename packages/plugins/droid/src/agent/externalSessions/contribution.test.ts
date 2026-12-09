@@ -25,14 +25,14 @@ afterEach(async () => {
   await Promise.all(disposals.splice(0).map(dispose => dispose()));
   await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })));
 });
-async function fixture() {
+async function fixture(variant = 'droid-0.170.0-transcript-v2.jsonl', sessionId = 'session-fixture') {
   const home = await mkdtemp(join(tmpdir(), 'happier-droid-reader-'));
   roots.push(home);
   const factoryDir = join(home, '.factory');
   const directory = join(factoryDir, 'sessions', '-workspace');
   await mkdir(directory, { recursive: true });
-  const path = join(directory, 'session-fixture.jsonl');
-  const body = await readFile(new URL('./__fixtures__/droid-0.170.0-transcript-v2.jsonl', import.meta.url), 'utf8');
+  const path = join(directory, `${sessionId}.jsonl`);
+  const body = await readFile(new URL(`./__fixtures__/${variant}`, import.meta.url), 'utf8');
   await writeFile(path, body);
   vi.stubEnv('HOME', home);
   vi.stubEnv('USERPROFILE', home);
@@ -49,6 +49,30 @@ async function fixture() {
 const message = (id: string, parentId: string, text: string) => ({ type: 'message', id, parentId,
   timestamp: '2026-07-13T20:20:10.000Z', message: { role: 'assistant', content: [{ type: 'text', text }] } });
 describe('Droid public native-session reader', () => {
+  it('imports and follows Droid 1.30.0 turns without reporting known native bookkeeping as incomplete', async () => {
+    const remoteSessionId = 'd0710955-8a29-499d-a48f-aaf311cc6bad';
+    const { contribution, request, path } = await fixture('droid-1.30.0-initial.jsonl', remoteSessionId);
+    const append = await readFile(new URL('./__fixtures__/droid-1.30.0-append.jsonl', import.meta.url), 'utf8');
+    const search = await contribution.listCandidates({ ...request, searchTarget: 'content', searchTerm: 'EXTERNAL_READER_REPLY_FIRST' });
+    if (!search.ok) throw new Error(search.code);
+    expect(search.value.candidates).toHaveLength(1);
+    expect(search.value.searchIncomplete ?? false).toBe(false);
+    const linked = await contribution.resolveLinkIdentity?.({ ...request, remoteSessionId });
+    if (!linked?.ok) throw new Error('Droid did not link the current vendor fixture');
+    const transcript = { ...request, remoteSessionId, source: linked.value.source, linkData: linked.value.linkData };
+    const page = await contribution.pageTranscript({ ...transcript, direction: 'older' });
+    if (!page.ok || !page.value.tailCursor) throw new Error('Droid did not page the current vendor fixture');
+    expect(page.value.items).toHaveLength(2);
+    expect(page.value.diagnostics ?? []).toEqual([]);
+    expect(JSON.stringify(page.value.items)).toContain('EXTERNAL_READER_REPLY_FIRST');
+    await appendFile(path, append);
+    const follow = await contribution.readAfterTranscript?.({ ...transcript, cursor: page.value.tailCursor });
+    if (!follow?.ok || follow.value.outcome !== 'advanced') throw new Error('Droid did not follow the current vendor append');
+    expect(follow.value.items).toHaveLength(2);
+    expect(follow.value.diagnostics ?? []).toEqual([]);
+    expect(JSON.stringify(follow.value.items)).toContain('EXTERNAL_READER_REPLY_SECOND');
+  });
+
   it('normalizes filesystem activity into transport-safe integral milliseconds', async () => {
     const { contribution, request, path } = await fixture();
     await utimes(path, 1_800_000_000.123456, 1_800_000_000.123456);

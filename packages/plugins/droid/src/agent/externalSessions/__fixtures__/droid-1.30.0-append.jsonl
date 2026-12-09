@@ -1,0 +1,3 @@
+{"type":"message","id":"c932d9ec-5f59-4e1c-8f55-b6318386aabe","parentId":"2e023984-8cfd-494f-8c59-661510f1bdc3","timestamp":"2026-12-09T10:37:48.566Z","message":{"role":"user","content":[{"type":"text","text":"EXTERNAL_READER_QUERY_SECOND"}],"interactionMode":"auto"},"seq":4}
+{"type":"message","id":"c2b78958-a203-42cf-954e-4bf8bb65bfe8","parentId":"c932d9ec-5f59-4e1c-8f55-b6318386aabe","timestamp":"2026-12-09T10:37:48.653Z","message":{"role":"assistant","content":[{"type":"text","text":"EXTERNAL_READER_REPLY_SECOND"}],"openaiMessageId":"chat-fixture","modelId":"custom:Fixture-0","reasoningEffort":"none"},"seq":5}
+{"type":"agent_turn_outcome","turnId":"c932d9ec-5f59-4e1c-8f55-b6318386aabe","reason":"completed","resultKind":"text"}
