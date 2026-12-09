@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from "@/api/clientCompatibility/cliClientCompatibility";
 import { runTracedExternalActionStage } from "@/daemon/externalActions/externalActionPhase";
+import { createDeferred } from "@/testkit/async/deferred";
 
 import {
     acquireQualifiedConnectedAccountRefreshLeaseV4,
@@ -197,12 +198,14 @@ describe("qualified Connected Account V4 API", () => {
             staleAfterMs: 300_000, source: 'runtimeSignal', confidence: 'confirmed', state: 'loaded_empty', meters: [] });
         const controller = new AbortController();
         const cancelled = new Error('quota loop stopped');
+        const requestEntered = createDeferred();
         let release: () => void = () => {};
         let requestAborted = false;
         postResponse.mockImplementationOnce(async (_url, _body, config) => {
             await new Promise<void>((resolve, reject) => {
                 release = resolve;
                 config?.signal?.addEventListener?.('abort', () => { requestAborted = true; reject(cancelled); }, { once: true });
+                requestEntered.resolve();
             });
             return { status: 200, data: { success: true, source: { status: 'linked' } } };
         });
@@ -211,6 +214,7 @@ describe("qualified Connected Account V4 API", () => {
             expectedCredentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', expectedConfigurationRevision: null,
             recordId: snapshot.recordId, recordKey, status: 'ok', payloadMode: 'plain_json_v1', snapshot,
         } }).catch(error => error);
+        await requestEntered.promise;
         controller.abort(cancelled);
         try {
             expect(requestAborted).toBe(true);

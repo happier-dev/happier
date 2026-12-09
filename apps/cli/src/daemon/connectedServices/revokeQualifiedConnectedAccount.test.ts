@@ -4,21 +4,24 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import {
   sealQualifiedConnectedAccountContentEnvelope,
 } from '@happier-dev/protocol';
-import { QualifiedConnectedAccountCredentialDeleteV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedConnectedAccountCredentialDeleteV4Schema, QualifiedConnectedAccountCredentialHealthPatchV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 
 import type { Credentials } from '@/persistence';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import type { PreparedPluginDevelopmentActivationGraph } from '@/plugins/authoring/sourceModule';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { listQualifiedConnectedAccountsV4, QualifiedConnectedAccountCredentialConflictError, type deleteQualifiedConnectedAccountCredentialV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { ConnectedServiceGroupHomeCleanupScheduler } from './homes/ConnectedServiceGroupHomeCleanupScheduler';
-import { resolveConnectedServiceHomeDir } from './homes/resolveConnectedServiceHomeDir';
+import { resolveConnectedServiceNativeHomeTargetRoot } from './materialize/resolveConnectedServiceNativeHomeTarget';
+import { materializeConnectedServiceNativeHomeCredentials } from './stateSharing/materializeConnectedServiceNativeHomeCredentials';
 import { ConnectedServiceRuntimeRegistry } from './runtimeRegistry/registry';
 
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from './qualifiedConnectedAccountEstablishedRuntimeOwner';
@@ -139,45 +142,64 @@ describe('revokeQualifiedConnectedAccount', () => {
     expect(harness.deleteCredential).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])('removes only the revoked account home after its finite use ends (live=%s)', async live => {
-    const harness = await createHarness();
-    const root = await mkdtemp(join(tmpdir(), 'happier-revoke-native-home-'));
-    createdDirectories.push(root);
-    const serviceKey = `${account.service.pluginId}/${account.service.localId}`;
-    const home = resolveConnectedServiceHomeDir({ activeServerDir: root, serviceId: serviceKey, profileId: account.accountId, agentId: 'codex' });
-    const otherHome = resolveConnectedServiceHomeDir({ activeServerDir: root, serviceId: serviceKey, profileId: 'personal', agentId: 'codex' });
-    const native = join(root, 'unmanaged');
-    for (const directory of [home, otherHome, native]) {
-      await mkdir(directory, { recursive: true });
-      await writeFile(join(directory, 'auth.json'), directory === home ? 'selected-B' : 'preserve-A');
-      await writeFile(join(directory, 'settings.json'), 'deliberate-settings');
-      await writeFile(join(directory, 'trust.json'), 'deliberate-trust');
-    }
-    await symlink(native, join(home, 'inherited-tool-config'), process.platform === 'win32' ? 'junction' : 'dir');
-    const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
-    if (live) runtimeRegistry.registerRunTarget({ runKey: 'execution_run:finite', pid: 4567, agentId: 'codex',
-      materializationKey: 'execution_run:finite', connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: {
-        [serviceKey]: { source: 'connected', selection: 'profile', profileId: account.accountId },
-      } } });
-    const cleanup = new ConnectedServiceGroupHomeCleanupScheduler({ activeServerDir: root, runtimeRegistry, hasLiveTarget: () => false });
-    await expect(revokeQualifiedConnectedAccount({ account, cleanupGroupReferences: true, token: harness.credentials.token,
-      resolveV4Support: () => 'advertised', resolveRemovalReviewSupport: () => 'advertised',
-      establishedRuntimeOwner: harness.owner, deleteCredential: harness.deleteCredential,
-      cleanupAccountHomes: account => cleanup.scheduleDeletedAccountCleanup({ account }),
-    })).resolves.toMatchObject({ status: 'deleted' });
-    if (live) {
-      expect(await readFile(join(home, 'auth.json'), 'utf8')).toBe('selected-B');
-      expect(await cleanup.cleanupPendingDeletedGroupHomes()).toEqual([]);
-      runtimeRegistry.unregisterRunKey('execution_run:finite');
-      await cleanup.cleanupPendingDeletedGroupHomes();
-    }
-    await expect(lstat(home)).rejects.toMatchObject({ code: 'ENOENT' });
-    expect(await readdir(dirname(dirname(home)))).not.toContain('.quarantine');
-    for (const directory of [otherHome, native]) {
-      expect(await readFile(join(directory, 'auth.json'), 'utf8')).toBe('preserve-A');
-      expect(await readFile(join(directory, 'settings.json'), 'utf8')).toBe('deliberate-settings');
-      expect(await readFile(join(directory, 'trust.json'), 'utf8')).toBe('deliberate-trust');
-    }
+  describe('native-home cleanup', () => {
+    let fixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
+    beforeAll(async () => {
+      fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+        runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
+    });
+    afterAll(async () => { await fixture?.dispose(); });
+
+    it.each([false, true])('removes only revoked credentials after finite use ends (live=%s)', async live => {
+      const harness = await createHarness();
+      const root = await mkdtemp(join(tmpdir(), 'happier-revoke-native-home-'));
+      createdDirectories.push(root);
+      const serviceKey = `${account.service.pluginId}/${account.service.localId}`;
+      const catalog = await fixture.registry.acquireAgentCatalogEntry!('codex');
+      const descriptor = (await catalog!.getConnectedServiceStateSharingDescriptor!())!;
+      const nativeHome = descriptor.nativeHome!;
+      const home = resolveConnectedServiceNativeHomeTargetRoot({ activeServerDir: root, nativeHome, agentId: 'codex',
+        target: { kind: 'account', account } })!;
+      const otherHome = resolveConnectedServiceNativeHomeTargetRoot({ activeServerDir: root, nativeHome, agentId: 'codex',
+        target: { kind: 'account', account: { ...account, accountId: 'personal' } } })!;
+      const native = join(root, 'unmanaged');
+      for (const directory of [home, otherHome, native]) {
+        await mkdir(directory, { recursive: true });
+        await materializeConnectedServiceNativeHomeCredentials({ targetRoot: directory,
+          declaredSecretEntries: descriptor.authIsolation.secretEntries,
+          files: { 'auth.json': new TextEncoder().encode(directory === home ? 'selected-B' : 'preserve-A') } });
+        await writeFile(join(directory, 'settings.json'), 'deliberate-settings');
+        await writeFile(join(directory, 'trust.json'), 'deliberate-trust');
+      }
+      await symlink(native, join(home, 'inherited-tool-config'), process.platform === 'win32' ? 'junction' : 'dir');
+      const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
+      if (live) runtimeRegistry.registerRunTarget({ runKey: 'execution_run:finite', pid: 4567, agentId: 'codex',
+        materializationKey: 'execution_run:finite', connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: {
+          [serviceKey]: { source: 'connected', selection: 'profile', profileId: account.accountId },
+        } } });
+      const cleanup = new ConnectedServiceGroupHomeCleanupScheduler({ activeServerDir: root, runtimeRegistry, hasLiveTarget: () => false });
+      await expect(revokeQualifiedConnectedAccount({ account, cleanupGroupReferences: true, token: harness.credentials.token,
+        resolveV4Support: () => 'advertised', resolveRemovalReviewSupport: () => 'advertised',
+        establishedRuntimeOwner: harness.owner, deleteCredential: harness.deleteCredential,
+        cleanupAccountHomes: account => cleanup.scheduleDeletedAccountCleanup({ account }),
+      })).resolves.toMatchObject({ status: 'deleted' });
+      if (live) {
+        expect(await readFile(join(home, 'auth.json'), 'utf8')).toBe('selected-B');
+        expect(await cleanup.cleanupPendingDeletedGroupHomes()).toEqual([]);
+        runtimeRegistry.unregisterRunKey('execution_run:finite');
+        await cleanup.cleanupPendingDeletedGroupHomes();
+      }
+      await expect(lstat(join(home, 'auth.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await readdir(dirname(dirname(home)))).not.toContain('.quarantine');
+      expect((await lstat(join(home, 'inherited-tool-config'))).isSymbolicLink()).toBe(true);
+      expect(await readFile(join(home, 'settings.json'), 'utf8')).toBe('deliberate-settings');
+      expect(await readFile(join(home, 'trust.json'), 'utf8')).toBe('deliberate-trust');
+      for (const directory of [otherHome, native]) {
+        expect(await readFile(join(directory, 'auth.json'), 'utf8')).toBe('preserve-A');
+        expect(await readFile(join(directory, 'settings.json'), 'utf8')).toBe('deliberate-settings');
+        expect(await readFile(join(directory, 'trust.json'), 'utf8')).toBe('deliberate-trust');
+      }
+    });
   });
 
   it.each(['timeout', 'internal', 'rollback'] as const)('preserves the actual credential-delete disposition after %s at the Home HTTP boundary', async failure => {
@@ -185,24 +207,46 @@ describe('revokeQualifiedConnectedAccount', () => {
     let localCredentialPresent = true;
     let reviewCount = 0;
     let deletionCount = 0;
-    const server = createServer((request, response) => {
-      const url = new URL(request.url ?? '/', 'http://fixture');
-      expect(request.method).toBe('DELETE');
-      expect(url.pathname).toBe('/v4/connect/qualified/credential');
-      expect(JSON.parse(url.searchParams.get('ref') ?? 'null')).toEqual(account);
-      expect(url.searchParams.get('expectedCredentialRevision')).toBe(credentialRevision);
-      request.resume();
-      if (url.searchParams.get('reviewOnly') === 'true') {
-        reviewCount++;
-        response.writeHead(200, { 'Content-Type': 'application/json' });
-        response.end(JSON.stringify({ status: 'ready' }));
-        return;
+    const boundaryErrors: unknown[] = [];
+    const server = createServer(async (request, response) => {
+      try {
+        const url = new URL(request.url ?? '/', 'http://fixture');
+        if (url.pathname === '/v4/connect/qualified/credential/health') {
+          expect(request.method).toBe('PATCH');
+          const chunks: Buffer[] = [];
+          for await (const chunk of request) chunks.push(Buffer.from(chunk));
+          const patch = QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+          expect(patch.ref).toEqual(account);
+          expect(patch.expectedCredentialRevision).toBe(credentialRevision);
+          expect(patch.expectedConfigurationRevision).toBeNull();
+          expect(localCredentialPresent).toBe(true);
+          response.writeHead(200, { 'Content-Type': 'application/json' });
+          response.end(JSON.stringify(QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse({
+            success: true, credentialRevision, configurationRevision: null,
+          })));
+          return;
+        }
+        expect(request.method).toBe('DELETE');
+        expect(url.pathname).toBe('/v4/connect/qualified/credential');
+        expect(JSON.parse(url.searchParams.get('ref') ?? 'null')).toEqual(account);
+        expect(url.searchParams.get('expectedCredentialRevision')).toBe(credentialRevision);
+        request.resume();
+        if (url.searchParams.get('reviewOnly') === 'true') {
+          reviewCount++;
+          response.writeHead(200, { 'Content-Type': 'application/json' });
+          response.end(JSON.stringify({ status: 'ready' }));
+          return;
+        }
+        deletionCount++;
+        if (failure !== 'rollback') localCredentialPresent = false;
+        if (failure === 'timeout') return; // The Home commits, then its acknowledgement is lost.
+        response.writeHead(failure === 'internal' ? 500 : 503, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ error: failure === 'internal' ? 'internal' : 'database_transaction_conflict_exhausted' }));
+      } catch (error) {
+        boundaryErrors.push(error);
+        response.writeHead(400, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ error: 'invalid-params' }));
       }
-      deletionCount++;
-      if (failure !== 'rollback') localCredentialPresent = false;
-      if (failure === 'timeout') return; // The Home commits, then its acknowledgement is lost.
-      response.writeHead(failure === 'internal' ? 500 : 503, { 'Content-Type': 'application/json' });
-      response.end(JSON.stringify({ error: failure === 'internal' ? 'internal' : 'database_transaction_conflict_exhausted' }));
     });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
@@ -219,6 +263,7 @@ describe('revokeQualifiedConnectedAccount', () => {
       expect(localCredentialPresent).toBe(failure === 'rollback');
       expect(reviewCount).toBe(1);
       expect(deletionCount).toBe(1);
+      expect(boundaryErrors).toEqual([]);
     } finally {
       vi.unstubAllEnvs();
       server.closeAllConnections();
