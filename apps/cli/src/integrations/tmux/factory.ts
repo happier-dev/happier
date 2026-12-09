@@ -3,8 +3,10 @@ import { TmuxUtilities } from './TmuxUtilities';
 import type { TmuxSessionIdentifier } from './types';
 
 const TMUX_AVAILABILITY_PROBE_TIMEOUT_MS = 60_000;
+const MAX_TMUX_UTILITIES_CACHE_ENTRIES = 64;
 
-// Global instance for consistent usage
+// Bounded LRU cache of disposable command wrappers so long-lived daemons do not retain
+// per-session environment snapshots across all-day tmux activity.
 const tmuxUtilsByKey = new Map<string, TmuxUtilities>();
 
 function tmuxUtilitiesCacheKey(
@@ -31,10 +33,19 @@ export function getTmuxUtilities(
 ): TmuxUtilities {
   const key = tmuxUtilitiesCacheKey(sessionName, tmuxCommandEnv, tmuxSocketPath);
   const existing = tmuxUtilsByKey.get(key);
-  if (existing) return existing;
+  if (existing) {
+    tmuxUtilsByKey.delete(key);
+    tmuxUtilsByKey.set(key, existing);
+    return existing;
+  }
 
   const created = new TmuxUtilities(sessionName, tmuxCommandEnv, tmuxSocketPath);
   tmuxUtilsByKey.set(key, created);
+  while (tmuxUtilsByKey.size > MAX_TMUX_UTILITIES_CACHE_ENTRIES) {
+    const oldestKey = tmuxUtilsByKey.keys().next().value;
+    if (oldestKey === undefined) break;
+    tmuxUtilsByKey.delete(oldestKey);
+  }
   return created;
 }
 

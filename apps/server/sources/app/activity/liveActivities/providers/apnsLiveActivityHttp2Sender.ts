@@ -20,6 +20,7 @@ const sessions = new Map<string, ClientHttp2Session>();
 const reconnectBackoffUntilMsBySessionKey = new Map<string, number>();
 const DEFAULT_APNS_LIVE_ACTIVITY_REQUEST_TIMEOUT_MS = 15_000;
 const DEFAULT_APNS_LIVE_ACTIVITY_RECONNECT_BACKOFF_MS = 1_000;
+const MAX_APNS_RECONNECT_BACKOFF_ENTRIES = 256;
 
 function buildSessionKey(params: Pick<ApnsLiveActivityHttp2Request, "endpoint" | "headers">): string {
     return `${params.endpoint}\0${params.headers["apns-topic"] ?? ""}`;
@@ -33,14 +34,33 @@ function reconnectBackoffMs(): number {
     );
 }
 
+function pruneReconnectBackoff(nowMs: number): void {
+    for (const [key, untilMs] of reconnectBackoffUntilMsBySessionKey) {
+        if (untilMs <= nowMs) {
+            reconnectBackoffUntilMsBySessionKey.delete(key);
+        }
+    }
+    while (reconnectBackoffUntilMsBySessionKey.size > MAX_APNS_RECONNECT_BACKOFF_ENTRIES) {
+        const oldestKey = reconnectBackoffUntilMsBySessionKey.keys().next().value;
+        if (oldestKey === undefined) break;
+        reconnectBackoffUntilMsBySessionKey.delete(oldestKey);
+    }
+}
+
 function rememberReconnectBackoff(sessionKey: string): void {
-    reconnectBackoffUntilMsBySessionKey.set(sessionKey, Date.now() + reconnectBackoffMs());
+    const nowMs = Date.now();
+    reconnectBackoffUntilMsBySessionKey.delete(sessionKey);
+    reconnectBackoffUntilMsBySessionKey.set(sessionKey, nowMs + reconnectBackoffMs());
+    pruneReconnectBackoff(nowMs);
 }
 
 function getSession(endpoint: string, sessionKey: string): ClientHttp2Session {
     const existing = sessions.get(sessionKey);
-    if (existing && !existing.destroyed && !existing.closed) {
-        return existing;
+    if (existing) {
+        if (!existing.destroyed && !existing.closed) {
+            return existing;
+        }
+        sessions.delete(sessionKey);
     }
     const backoffUntilMs = reconnectBackoffUntilMsBySessionKey.get(sessionKey);
     if (backoffUntilMs !== undefined) {
@@ -52,11 +72,11 @@ function getSession(endpoint: string, sessionKey: string): ClientHttp2Session {
 
     const session = connect(endpoint);
     session.once("close", () => {
-        sessions.delete(sessionKey);
+        if (sessions.get(sessionKey) === session) sessions.delete(sessionKey);
         rememberReconnectBackoff(sessionKey);
     });
     session.once("error", () => {
-        sessions.delete(sessionKey);
+        if (sessions.get(sessionKey) === session) sessions.delete(sessionKey);
         rememberReconnectBackoff(sessionKey);
     });
     sessions.set(sessionKey, session);
@@ -122,6 +142,12 @@ export function sendApnsLiveActivityHttp2Request(
             });
         });
         request.on("error", (error) => settle(reject, error));
+        request.on("aborted", () => settle(reject, new Error("APNs Live Activity request aborted")));
+        request.on("close", () => {
+            if (!settled) {
+                settle(reject, new Error("APNs Live Activity request closed before completion"));
+            }
+        });
         request.end(JSON.stringify(params.payload));
     });
 }

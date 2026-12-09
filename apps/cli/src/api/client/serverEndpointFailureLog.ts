@@ -2,6 +2,7 @@ import { classifyServerEndpointError } from './classifyServerEndpointError';
 import { serializeAxiosErrorForLog } from './serializeAxiosErrorForLog';
 
 const DEFAULT_TRANSIENT_LOG_INTERVAL_MS = 60_000;
+const MAX_TRANSIENT_LOG_KEYS = 256;
 
 type LoggerLike = Readonly<{
   debug?: (message: string, ...args: readonly unknown[]) => void;
@@ -60,15 +61,29 @@ export function logServerEndpointFailure({
   }
 
   const key = resolveSampleKey(operation, classification);
+  const effectiveIntervalMs = Math.max(0, transientLogIntervalMs);
   const lastLoggedAt = transientLogByKey.get(key);
   if (
     typeof lastLoggedAt === 'number' &&
-    nowMs - lastLoggedAt < Math.max(0, transientLogIntervalMs)
+    nowMs - lastLoggedAt < effectiveIntervalMs
   ) {
     return { logged: false, classification };
   }
 
+  if (transientLogByKey.size >= MAX_TRANSIENT_LOG_KEYS) {
+    for (const [candidateKey, recordedAt] of transientLogByKey) {
+      if (nowMs - recordedAt >= effectiveIntervalMs) {
+        transientLogByKey.delete(candidateKey);
+      }
+    }
+  }
+  transientLogByKey.delete(key);
   transientLogByKey.set(key, nowMs);
+  while (transientLogByKey.size > MAX_TRANSIENT_LOG_KEYS) {
+    const oldestKey = transientLogByKey.keys().next().value;
+    if (oldestKey === undefined) break;
+    transientLogByKey.delete(oldestKey);
+  }
   logger.debug?.(formatTransientMessage(operation), payload);
   return { logged: true, classification };
 }

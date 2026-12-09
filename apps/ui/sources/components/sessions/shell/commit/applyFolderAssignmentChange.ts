@@ -1,15 +1,29 @@
 import { AsyncLock } from '@/utils/system/lock';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 
-const locksBySessionKey = new Map<string, AsyncLock>();
+type SessionLockEntry = {
+    lock: AsyncLock;
+    refs: number;
+};
 
-function getSessionAssignmentLock(serverId: string, sessionId: string): AsyncLock {
+const locksBySessionKey = new Map<string, SessionLockEntry>();
+
+function acquireSessionAssignmentLock(serverId: string, sessionId: string): Readonly<{ key: string; entry: SessionLockEntry }> {
     const key = sessionAddressKey({ serverId: serverId.trim(), sessionId: sessionId.trim() });
-    const existing = locksBySessionKey.get(key);
-    if (existing) return existing;
-    const lock = new AsyncLock();
-    locksBySessionKey.set(key, lock);
-    return lock;
+    let entry = locksBySessionKey.get(key);
+    if (!entry) {
+        entry = { lock: new AsyncLock(), refs: 0 };
+        locksBySessionKey.set(key, entry);
+    }
+    entry.refs += 1;
+    return { key, entry };
+}
+
+function releaseSessionAssignmentLock(key: string, entry: SessionLockEntry): void {
+    entry.refs -= 1;
+    if (entry.refs <= 0 && locksBySessionKey.get(key) === entry) {
+        locksBySessionKey.delete(key);
+    }
 }
 
 export async function applyFolderAssignmentChange(params: Readonly<{
@@ -22,12 +36,16 @@ export async function applyFolderAssignmentChange(params: Readonly<{
         folderId: string | null;
     }>) => Promise<void>;
 }>): Promise<void> {
-    const lock = getSessionAssignmentLock(params.serverId, params.sessionId);
-    await lock.inLock(async () => {
-        await params.setSessionFolderAssignment({
-            serverId: params.serverId,
-            sessionId: params.sessionId,
-            folderId: params.folderId,
+    const { key, entry } = acquireSessionAssignmentLock(params.serverId, params.sessionId);
+    try {
+        await entry.lock.inLock(async () => {
+            await params.setSessionFolderAssignment({
+                serverId: params.serverId,
+                sessionId: params.sessionId,
+                folderId: params.folderId,
+            });
         });
-    });
+    } finally {
+        releaseSessionAssignmentLock(key, entry);
+    }
 }

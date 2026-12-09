@@ -22,6 +22,8 @@ type Entry = {
     controller: AbortController | null;
 };
 
+const MAX_UNSUBSCRIBED_CONFLICT_ENTRIES = 32;
+
 const entries = new Map<string, Entry>();
 const IDLE_SNAPSHOT: WorkspaceSyncConflictSnapshot = {
     phase: 'idle', list: null, nextCursor: null, hasMore: false, invalidated: false, error: null,
@@ -31,12 +33,44 @@ function keyFor(scope: WorkspaceSyncStatusScope): string {
     return JSON.stringify([scope.serverId ?? null, scope.controllerMachineId, scope.relationshipId]);
 }
 
+function isIdleUnsubscribedEntry(entry: Entry): boolean {
+    return entry.listeners.size === 0 && !entry.inFlight && entry.snapshot === IDLE_SNAPSHOT;
+}
+
+function evictOverflowUnsubscribedEntries(): void {
+    let unsubscribedCount = 0;
+    for (const [key, entry] of entries) {
+        if (isIdleUnsubscribedEntry(entry)) {
+            entries.delete(key);
+            continue;
+        }
+        if (entry.listeners.size === 0 && !entry.inFlight) {
+            unsubscribedCount += 1;
+        }
+    }
+    if (unsubscribedCount <= MAX_UNSUBSCRIBED_CONFLICT_ENTRIES) return;
+    for (const [key, entry] of entries) {
+        if (unsubscribedCount <= MAX_UNSUBSCRIBED_CONFLICT_ENTRIES) break;
+        if (entry.listeners.size > 0 || entry.inFlight) continue;
+        entries.delete(key);
+        unsubscribedCount -= 1;
+    }
+}
+
+function touchEntry(key: string, entry: Entry): void {
+    entries.delete(key);
+    entries.set(key, entry);
+}
+
 function entryFor(scope: WorkspaceSyncStatusScope): Entry {
     const key = keyFor(scope);
     const current = entries.get(key);
-    if (current) return current;
+    if (current) {
+        touchEntry(key, current);
+        return current;
+    }
     const created: Entry = { scope, snapshot: IDLE_SNAPSHOT, listeners: new Set(), inFlight: null, admissionGeneration: 0, controller: null };
-    entries.set(key, created);
+    touchEntry(key, created);
     return created;
 }
 
@@ -65,25 +99,33 @@ function publish(entry: Entry, snapshot: WorkspaceSyncConflictSnapshot): void {
 }
 
 export function getWorkspaceSyncConflictSnapshot(scope: WorkspaceSyncStatusScope): WorkspaceSyncConflictSnapshot {
-    return entryFor(scope).snapshot;
+    return entries.get(keyFor(scope))?.snapshot ?? IDLE_SNAPSHOT;
 }
 
 export function subscribeWorkspaceSyncConflicts(scope: WorkspaceSyncStatusScope, listener: () => void): () => void {
+    const key = keyFor(scope);
     const entry = entryFor(scope);
     entry.listeners.add(listener);
     return () => {
         entry.listeners.delete(listener);
-        if (entry.listeners.size > 0 || !entry.inFlight) return;
-        entry.admissionGeneration += 1;
-        entry.controller?.abort();
-        entry.controller = null;
-        entry.inFlight = null;
-        publish(entry, { ...entry.snapshot, phase: 'idle', error: null });
+        if (entry.listeners.size > 0) return;
+        if (entry.inFlight) {
+            entry.admissionGeneration += 1;
+            entry.controller?.abort();
+            entry.controller = null;
+            entry.inFlight = null;
+            publish(entry, { ...entry.snapshot, phase: 'idle', error: null });
+        }
+        if (entries.get(key) === entry) {
+            if (isIdleUnsubscribedEntry(entry)) entries.delete(key);
+            else evictOverflowUnsubscribedEntries();
+        }
     };
 }
 
 export function invalidateWorkspaceSyncConflicts(scope: WorkspaceSyncStatusScope): void {
-    const entry = entryFor(scope);
+    const entry = entries.get(keyFor(scope));
+    if (!entry) return;
     entry.admissionGeneration += 1;
     if (entry.inFlight) {
         entry.controller?.abort();
@@ -95,13 +137,14 @@ export function invalidateWorkspaceSyncConflicts(scope: WorkspaceSyncStatusScope
         return;
     }
     publish(entry, { ...entry.snapshot, phase: 'idle', error: null });
+    evictOverflowUnsubscribedEntries();
 }
 
 export function invalidateWorkspaceSyncControllerConflicts(controller: Readonly<{
     serverId: string | null;
     controllerMachineId: string;
 }>): void {
-    for (const entry of entries.values()) {
+    for (const entry of [...entries.values()]) {
         if ((entry.scope.serverId ?? null) !== controller.serverId
             || entry.scope.controllerMachineId !== controller.controllerMachineId) continue;
         invalidateWorkspaceSyncConflicts(entry.scope);
@@ -177,9 +220,12 @@ export function refreshWorkspaceSyncConflicts(scope: WorkspaceSyncStatusScope): 
         if (entry.inFlight === inFlight) { entry.inFlight = null; entry.controller = null; }
         if (!controller.signal.aborted && entry.admissionGeneration !== admissionGeneration && entry.listeners.size > 0) {
             void refreshWorkspaceSyncConflicts(scope).catch(() => undefined);
+            return;
         }
+        evictOverflowUnsubscribedEntries();
     });
     entry.inFlight = inFlight;
+    evictOverflowUnsubscribedEntries();
     return inFlight;
 }
 
@@ -210,9 +256,12 @@ export function loadMoreWorkspaceSyncConflicts(scope: WorkspaceSyncStatusScope):
         if (entry.inFlight === inFlight) { entry.inFlight = null; entry.controller = null; }
         if (!controller.signal.aborted && entry.admissionGeneration !== admissionGeneration && entry.listeners.size > 0) {
             void refreshWorkspaceSyncConflicts(scope).catch(() => undefined);
+            return;
         }
+        evictOverflowUnsubscribedEntries();
     });
     entry.inFlight = inFlight;
+    evictOverflowUnsubscribedEntries();
     return inFlight;
 }
 

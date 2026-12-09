@@ -48,6 +48,8 @@ export type UserMessageHistoryRemoteEntriesSnapshot = RemoteHistoryState & Reado
     requestNextPage: (retryFailed?: boolean) => void;
 }>;
 
+const MAX_REMOTE_HISTORY_RECORDS = 64;
+
 type RemoteHistoryStoreRecord = {
     state: RemoteHistoryState;
 };
@@ -78,6 +80,31 @@ function remoteHistoryInitialState(initialBeforeSeq: number | null): RemoteHisto
     };
 }
 
+const INITIAL_LATEST_REMOTE_HISTORY_STATE: RemoteHistoryState = Object.freeze(remoteHistoryInitialState(null));
+
+function hasInFlightRemoteHistoryRequest(cacheKey: string): boolean {
+    const cursorPrefix = `${cacheKey}:cursor:`;
+    for (const cursorKey of remoteHistoryInFlightByCursorKey.keys()) {
+        if (cursorKey.startsWith(cursorPrefix)) return true;
+    }
+    return false;
+}
+
+function evictOverflowRemoteHistoryRecords(): void {
+    if (remoteHistoryRecordsByKey.size <= MAX_REMOTE_HISTORY_RECORDS) return;
+    for (const candidateKey of remoteHistoryRecordsByKey.keys()) {
+        if (remoteHistoryRecordsByKey.size <= MAX_REMOTE_HISTORY_RECORDS) break;
+        if (hasInFlightRemoteHistoryRequest(candidateKey)) continue;
+        remoteHistoryRecordsByKey.delete(candidateKey);
+    }
+}
+
+function touchRemoteHistoryRecord(cacheKey: string, record: RemoteHistoryStoreRecord): void {
+    remoteHistoryRecordsByKey.delete(cacheKey);
+    remoteHistoryRecordsByKey.set(cacheKey, record);
+    evictOverflowRemoteHistoryRecords();
+}
+
 function emitRemoteHistoryChange(): void {
     for (const listener of remoteHistoryListeners) {
         listener();
@@ -91,25 +118,33 @@ function subscribeRemoteHistory(listener: () => void): () => void {
     };
 }
 
-function readRemoteHistoryRecord(
+function readOrCreateRemoteHistoryRecord(
     cacheKey: string | null,
     initialBeforeSeq: number | null,
 ): RemoteHistoryStoreRecord | null {
     if (!cacheKey) return null;
     const existing = remoteHistoryRecordsByKey.get(cacheKey);
-    if (existing) return existing;
+    if (existing) {
+        touchRemoteHistoryRecord(cacheKey, existing);
+        return existing;
+    }
     const created: RemoteHistoryStoreRecord = {
-        state: remoteHistoryInitialState(initialBeforeSeq),
+        state: initialBeforeSeq === null ? INITIAL_LATEST_REMOTE_HISTORY_STATE : remoteHistoryInitialState(initialBeforeSeq),
     };
-    remoteHistoryRecordsByKey.set(cacheKey, created);
+    touchRemoteHistoryRecord(cacheKey, created);
     return created;
 }
 
 function readRemoteHistoryState(
     cacheKey: string | null,
     initialBeforeSeq: number | null,
+    fallbackState?: RemoteHistoryState,
 ): RemoteHistoryState {
-    return readRemoteHistoryRecord(cacheKey, initialBeforeSeq)?.state ?? EMPTY_REMOTE_HISTORY_STATE;
+    if (!cacheKey) return EMPTY_REMOTE_HISTORY_STATE;
+    const existing = remoteHistoryRecordsByKey.get(cacheKey);
+    if (existing) return existing.state;
+    if (initialBeforeSeq === null) return INITIAL_LATEST_REMOTE_HISTORY_STATE;
+    return fallbackState ?? remoteHistoryInitialState(initialBeforeSeq);
 }
 
 function buildRemoteHistoryCacheKey(params: Readonly<{
@@ -132,11 +167,13 @@ function buildRemoteHistoryCacheKey(params: Readonly<{
 }
 
 function updateRemoteHistoryState(cacheKey: string, update: (previous: RemoteHistoryState) => RemoteHistoryState): void {
-    const record = readRemoteHistoryRecord(cacheKey, null);
-    if (!record) return;
-    const next = update(record.state);
-    if (next === record.state) return;
+    const existing = remoteHistoryRecordsByKey.get(cacheKey);
+    const previous = existing?.state ?? INITIAL_LATEST_REMOTE_HISTORY_STATE;
+    const next = update(previous);
+    if (next === previous) return;
+    const record = existing ?? { state: previous };
     record.state = next;
+    touchRemoteHistoryRecord(cacheKey, record);
     emitRemoteHistoryChange();
 }
 
@@ -149,7 +186,7 @@ function requestRemoteHistoryPage(params: Readonly<{
     sessionId: string | null;
 }>): Promise<void> {
     if (!params.cacheKey || !params.sessionId) return Promise.resolve();
-    const record = readRemoteHistoryRecord(params.cacheKey, params.initialBeforeSeq);
+    const record = readOrCreateRemoteHistoryRecord(params.cacheKey, params.initialBeforeSeq);
     if (!record) return Promise.resolve();
     if (params.includeLatest && !record.state.startedFromLatest) {
         const existingCursorKey = `${params.cacheKey}:cursor:${remoteHistoryCursorKey(record.state.nextBeforeSeq)}`;
@@ -228,7 +265,10 @@ function requestRemoteHistoryPage(params: Readonly<{
             ));
         }
     }).finally(() => {
-        if (remoteHistoryInFlightByCursorKey.get(cursorKey) === inFlight) remoteHistoryInFlightByCursorKey.delete(cursorKey);
+        if (remoteHistoryInFlightByCursorKey.get(cursorKey) === inFlight) {
+            remoteHistoryInFlightByCursorKey.delete(cursorKey);
+            evictOverflowRemoteHistoryRecords();
+        }
     });
     const inFlight = { promise: request, controller };
     remoteHistoryInFlightByCursorKey.set(cursorKey, inFlight);
@@ -320,13 +360,18 @@ export function useUserMessageHistoryRemoteEntries(opts: Readonly<{
         serverId: activeScope?.serverId ?? preferredServerId ?? null,
         sessionId: normalizedSessionId,
     });
+    const initialFallbackState = React.useMemo(
+        () => (initialBeforeSeq === null ? INITIAL_LATEST_REMOTE_HISTORY_STATE : Object.freeze(remoteHistoryInitialState(initialBeforeSeq))),
+        [initialBeforeSeq],
+    );
     const state = React.useSyncExternalStore(
         subscribeRemoteHistory,
-        () => readRemoteHistoryState(cacheKey, initialBeforeSeq),
+        () => readRemoteHistoryState(cacheKey, initialBeforeSeq, initialFallbackState),
         () => EMPTY_REMOTE_HISTORY_STATE,
     );
     React.useEffect(() => {
         if (!cacheKey) return;
+        if (remoteHistoryRecordsByKey.get(cacheKey)?.state.failure !== 'error') return;
         updateRemoteHistoryState(cacheKey, (previous) => previous.failure === 'error'
             ? { ...previous, failure: null } : previous);
     }, [cacheKey]);
