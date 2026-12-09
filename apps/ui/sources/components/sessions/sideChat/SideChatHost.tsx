@@ -34,6 +34,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { t } from '@/text';
 
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { SideChatContext, type SideChatTarget } from './SideChatProvider';
 import { SideChatLauncherReserveContext } from './sideChatLauncherReserve';
 import { SideChatFloatingFrame } from './SideChatFloatingFrame';
@@ -142,6 +143,60 @@ const SideChatSwitcher = retryableLazy(() => import('./SideChatSwitcher')
 const SideChatDraft = retryableLazy(() => import('./SideChatDraft')
     .then(({ SideChatDraft }) => ({ default: SideChatDraft })));
 
+type DesktopBreakpointStore = Readonly<{
+    get: () => boolean;
+    set: (next: boolean) => void;
+    subscribe: (listener: () => void) => () => void;
+}>;
+
+function createDesktopBreakpointStore(initial: boolean): DesktopBreakpointStore {
+    let value = initial;
+    const listeners = new Set<() => void>();
+    return {
+        get: () => value,
+        set: (next: boolean) => {
+            if (value === next) return;
+            value = next;
+            for (const listener of listeners) listener();
+        },
+        subscribe: (listener: () => void) => {
+            listeners.add(listener);
+            return () => { listeners.delete(listener); };
+        },
+    };
+}
+
+/**
+ * Isolated leaf that reads `useWindowDimensions()` so pixel-by-pixel desktop window resizes
+ * never re-render `SideChatHost` or the wrapped application tree while 0 Side Chats are open.
+ */
+const SideChatDesktopBreakpointSync = React.memo(function SideChatDesktopBreakpointSync(props: Readonly<{
+    store: DesktopBreakpointStore;
+    presentation: SideChatPresentation | null;
+}>): null {
+    const { width } = useWindowDimensions();
+    const desktop = Platform.OS === 'web' && !isMobileLayoutWidth(width);
+    // Sync synchronously during render if the breakpoint flipped so first paint matches (e.g. phone test mount),
+    // and publish to subscribers + presentation in layout effect.
+    const prevRef = React.useRef(desktop);
+    if (prevRef.current !== desktop) prevRef.current = desktop;
+    React.useLayoutEffect(() => {
+        props.store.set(desktop);
+        props.presentation?.setDesktop(desktop);
+    }, [desktop, props.presentation, props.store]);
+    return null;
+});
+
+function useSideChatViewport(): FrameRect {
+    const { width, height } = useWindowDimensions();
+    const insets = useChromeSafeAreaInsets();
+    return React.useMemo<FrameRect>(() => ({
+        x: insets.left, y: insets.top,
+        width: Math.max(0, width - insets.left - insets.right),
+        height: Math.max(0, height - insets.top - insets.bottom),
+    }), [height, insets.bottom, insets.left, insets.right, insets.top, width]);
+}
+
 function useSideChatPresentationHost(enabled: boolean, desktop: boolean) {
     const lifetime = useActiveServerAccountScopeLifetime(enabled);
     const desktopRef = React.useRef(desktop);
@@ -158,8 +213,13 @@ type SwitcherAnchor = React.RefObject<unknown>;
 type SeededDraft = Parameters<NonNullable<React.ContextType<typeof SideChatContext>>['openDraft']>[1];
 
 export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ enabled: boolean }>): React.ReactElement {
-    const { width, height } = useWindowDimensions();
-    const desktop = Platform.OS === 'web' && !isMobileLayoutWidth(width);
+    const desktopStore = React.useMemo(() => {
+        const initialWidth = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 1024;
+        return createDesktopBreakpointStore(Platform.OS === 'web' && !isMobileLayoutWidth(initialWidth));
+    }, []);
+    const desktop = React.useSyncExternalStore(desktopStore.subscribe, desktopStore.get, desktopStore.get);
+    const desktopRef = React.useRef(desktop);
+    desktopRef.current = desktop;
     const { lifetime, presentation } = useSideChatPresentationHost(enabled, desktop);
     const layout = useSideChatHostLayout(presentation, desktop);
     const launcher = React.useRef<View>(null);
@@ -263,9 +323,9 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     const close = React.useCallback((sessionId: string) => {
         if (!presentation || !lifetime?.isCurrent()) return;
         presentation.close(sessionId);
-        if (!desktop) Keyboard.dismiss();
+        if (!desktopRef.current) Keyboard.dismiss();
         restoreOpener();
-    }, [desktop, lifetime, presentation, restoreOpener]);
+    }, [lifetime, presentation, restoreOpener]);
     const value = React.useMemo(() => lifetime && presentation ? {
         serverId: lifetime.scope.serverId, presentation, open, openDraft, toggleSwitcher,
     } : null, [lifetime, presentation, open, openDraft, toggleSwitcher]);
@@ -277,16 +337,10 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     const phoneSwitcherOpen = !desktop && activeSwitcher !== null;
     const insets = useChromeSafeAreaInsets();
     const { theme } = useUnistyles();
-    const viewport = React.useMemo<FrameRect>(() => ({
-        x: insets.left, y: insets.top,
-        width: Math.max(0, width - insets.left - insets.right),
-        height: Math.max(0, height - insets.top - insets.bottom),
-    }), [height, insets.bottom, insets.left, insets.right, insets.top, width]);
     const showWindows = !activeDraft || desktop;
     const showExpandedDock = !activeDraft;
-    const isWindowPresented = React.useCallback((chat: SideChat) =>
-        showWindows && !phoneSwitcherOpen && (showExpandedDock || chat.placement !== 'docked' || chat.collapsed),
-    [phoneSwitcherOpen, showExpandedDock, showWindows]);
+    const isWindowPresented = useEventCallback((chat: SideChat) =>
+        showWindows && !phoneSwitcherOpen && (showExpandedDock || chat.placement !== 'docked' || chat.collapsed));
     React.useLayoutEffect(() => lifetime && presentation
         ? registerSideChatActionOwner({ lifetime, presentation, open, close, isWindowPresented }) : undefined,
     [lifetime, presentation, open, close, isWindowPresented]);
@@ -300,7 +354,10 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
             params={activeDraft.seed?.params} route={activeDraft.route} onCreated={handoffNew} onClose={closeNew} />
     </React.Suspense> : null;
 
+    const hasOverlayContent = (showWindows && layout.overlaySessionIds.length > 0) || Boolean(activeDraft && !desktop);
+
     return <SideChatContext.Provider value={value}>
+        <SideChatDesktopBreakpointSync store={desktopStore} presentation={presentation} />
         <View style={styles.shell}>
             <View style={styles.columns}>
                 {/* The launcher belongs to the page column: a docked or draft column beside it, or a floating window over
@@ -317,24 +374,28 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                             shortcutCommandId="sideChat.switcher.open" testID="side-chat-launcher" />
                     </View> : null}
                 </View>
-                {presentation && layout.expandedDockSessionId && showExpandedDock ? <SideChatWindow
+                {presentation && layout.expandedDockSessionId && showExpandedDock ? <SideChatDockedWindow
                     key={layout.expandedDockSessionId}
-                    sessionId={layout.expandedDockSessionId} presentation={presentation} viewport={viewport}
-                    desktop docked toggleSwitcher={toggleSwitcher} restoreOpener={restoreOpener}
+                    sessionId={layout.expandedDockSessionId} presentation={presentation}
+                    desktop toggleSwitcher={toggleSwitcher} restoreOpener={restoreOpener}
                     closeChat={close} reclaim={reclaim}
                 /> : null}
                 {activeDraft && desktop ? <View style={[styles.dockedSheet, { width: CHAT_MIN_WIDTH, flex: 0 }]}>{draftContent}</View> : null}
             </View>
             {presentation && lifetime ? <>
                 <View pointerEvents={pointer.nativePointerEvents} style={[styles.floatLayer, pointer.webStyle]} testID="side-chat-overlay">
-                    {(showWindows ? layout.overlaySessionIds : EMPTY_SESSION_IDS).map((sessionId) =>
-                        <SideChatWindow key={sessionId} sessionId={sessionId} presentation={presentation}
-                            viewport={viewport} desktop={desktop}
-                            toggleSwitcher={toggleSwitcher} restoreOpener={restoreOpener}
-                            closeChat={close} reclaim={reclaim} withdrawn={phoneSwitcherOpen} />)}
-                    {activeDraft && !desktop ? <SideChatPhoneFrame height={viewport.height} withdrawn={phoneSwitcherOpen} onBack={closeNew}>
-                        {draftContent}
-                    </SideChatPhoneFrame> : null}
+                    {hasOverlayContent ? <SideChatActiveOverlay
+                        presentation={presentation}
+                        overlaySessionIds={showWindows ? layout.overlaySessionIds : EMPTY_SESSION_IDS}
+                        desktop={desktop}
+                        toggleSwitcher={toggleSwitcher}
+                        restoreOpener={restoreOpener}
+                        closeChat={close}
+                        reclaim={reclaim}
+                        phoneSwitcherOpen={phoneSwitcherOpen}
+                        phoneDraft={activeDraft && !desktop ? draftContent : null}
+                        closeNew={closeNew}
+                    /> : null}
                 </View>
                 {activeSwitcher ? <OpenSideChatSwitcher anchor={activeSwitcher.anchor} close={closeSwitcher}
                     presentation={presentation} scope={lifetime.scope}
@@ -343,6 +404,48 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         </View>
     </SideChatContext.Provider>;
 }
+
+const SideChatDockedWindow = React.memo(function SideChatDockedWindow(props: Readonly<{
+    sessionId: string;
+    presentation: SideChatPresentation;
+    desktop: boolean;
+    toggleSwitcher: (anchor: SwitcherAnchor, origin?: FocusReturnTarget) => void;
+    restoreOpener: () => void;
+    closeChat: (sessionId: string) => void;
+    reclaim: (chat: SideChat) => Promise<void> | undefined;
+}>) {
+    const viewport = useSideChatViewport();
+    return <SideChatWindow
+        sessionId={props.sessionId} presentation={props.presentation} viewport={viewport}
+        desktop={props.desktop} docked toggleSwitcher={props.toggleSwitcher} restoreOpener={props.restoreOpener}
+        closeChat={props.closeChat} reclaim={props.reclaim}
+    />;
+});
+
+const SideChatActiveOverlay = React.memo(function SideChatActiveOverlay(props: Readonly<{
+    presentation: SideChatPresentation;
+    overlaySessionIds: readonly string[];
+    desktop: boolean;
+    toggleSwitcher: (anchor: SwitcherAnchor, origin?: FocusReturnTarget) => void;
+    restoreOpener: () => void;
+    closeChat: (sessionId: string) => void;
+    reclaim: (chat: SideChat) => Promise<void> | undefined;
+    phoneSwitcherOpen: boolean;
+    phoneDraft: React.ReactNode;
+    closeNew: () => void;
+}>) {
+    const viewport = useSideChatViewport();
+    return <>
+        {props.overlaySessionIds.map((sessionId) =>
+            <SideChatWindow key={sessionId} sessionId={sessionId} presentation={props.presentation}
+                viewport={viewport} desktop={props.desktop}
+                toggleSwitcher={props.toggleSwitcher} restoreOpener={props.restoreOpener}
+                closeChat={props.closeChat} reclaim={props.reclaim} withdrawn={props.phoneSwitcherOpen} />)}
+        {props.phoneDraft ? <SideChatPhoneFrame height={viewport.height} withdrawn={props.phoneSwitcherOpen} onBack={props.closeNew}>
+            {props.phoneDraft}
+        </SideChatPhoneFrame> : null}
+    </>;
+});
 
 function OpenSideChatSwitcher(props: Readonly<{
     anchor: SwitcherAnchor;

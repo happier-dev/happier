@@ -58,6 +58,13 @@ export function applyDetailsWorkspaceSplitCanvasAction(
     action: SplitCanvasAction<DetailsWorkspaceLeafPayload>,
 ): PaneDetailsState {
     const nextCanvas = splitCanvasReduce(createDetailsWorkspaceSplitCanvasState(details), action);
+    if (
+        nextCanvas.root === details.root
+        && nextCanvas.focusedLeafId === details.focusedGroupId
+        && nextCanvas.maximizedLeafId === details.maximizedGroupId
+    ) {
+        return details;
+    }
     return {
         ...details,
         root: nextCanvas.root,

@@ -70,7 +70,6 @@ export const SideChatFloatingFrame = React.memo(function SideChatFloatingFrame(
     headerHeight: props.headerHeight,
   };
   const rect = resolveFloatingWindowRect({ ...geometry, rect: props.rect });
-  const displayHeight = props.collapsed ? props.headerHeight : rect.height;
   // Keep in-flight drag/resize geometry intact if React commits mid-gesture (e.g. click-to-front focus).
   const activeRect = gesture.current?.latest ?? rect;
   const activeHeight = props.collapsed ? props.headerHeight : activeRect.height;
@@ -196,10 +195,12 @@ export const SideChatFloatingFrame = React.memo(function SideChatFloatingFrame(
   }
 
   function move(event: React.PointerEvent<HTMLElement>) {
-    if (!gesture.current) return;
+    const current = gesture.current;
+    if (!current) return;
     const next = project(event);
     if (!next || !frame.current) return;
-    gesture.current.latest = next;
+    if (sameFrameRect(current.latest, next)) return;
+    current.latest = next;
     if (pendingFrame.current !== null) return;
     if (typeof globalThis.requestAnimationFrame === 'function') {
       pendingFrame.current = globalThis.requestAnimationFrame(flushPaint);

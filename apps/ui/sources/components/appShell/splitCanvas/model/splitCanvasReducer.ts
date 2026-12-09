@@ -74,13 +74,18 @@ function reduceSplitCanvasAction<TLeafPayload>(
 ): SplitCanvasState<TLeafPayload> {
     switch (action.type) {
         case 'replaceRoot': {
+            const focusedLeafId = resolveValidFocusedLeafId(action.root, action.focusedLeafId ?? state.focusedLeafId);
+            const maximizedLeafId = state.maximizedLeafId && findSplitCanvasLeaf(action.root, state.maximizedLeafId)
+                ? state.maximizedLeafId
+                : null;
+            if (action.root === state.root && focusedLeafId === state.focusedLeafId && maximizedLeafId === state.maximizedLeafId) {
+                return state;
+            }
             return {
                 ...state,
                 root: action.root,
-                focusedLeafId: resolveValidFocusedLeafId(action.root, action.focusedLeafId ?? state.focusedLeafId),
-                maximizedLeafId: state.maximizedLeafId && findSplitCanvasLeaf(action.root, state.maximizedLeafId)
-                    ? state.maximizedLeafId
-                    : null,
+                focusedLeafId,
+                maximizedLeafId,
             };
         }
         case 'focusLeaf': {
@@ -171,23 +176,27 @@ function reduceSplitCanvasAction<TLeafPayload>(
             const measured = action.availableSizePx !== undefined || action.minimumFirstSizePx !== undefined || action.minimumSecondSizePx !== undefined;
             const bounds = measured ? measuredRatioBounds(action) : null;
             if (measured && !bounds) return state;
+            const nextRoot = setSplitCanvasRatio(state.root, {
+                splitId: action.splitId,
+                ratio: action.ratio,
+                minRatio: bounds?.minRatio ?? SPLIT_CANVAS_RATIO_MIN,
+                maxRatio: bounds?.maxRatio ?? SPLIT_CANVAS_RATIO_MAX,
+            });
+            if (nextRoot === state.root) return state;
             return {
                 ...state,
-                root: setSplitCanvasRatio(state.root, {
-                    splitId: action.splitId,
-                    ratio: action.ratio,
-                    minRatio: bounds?.minRatio ?? SPLIT_CANVAS_RATIO_MIN,
-                    maxRatio: bounds?.maxRatio ?? SPLIT_CANVAS_RATIO_MAX,
-                }),
+                root: nextRoot,
             };
         }
         case 'rebalanceRatios': {
+            const nextRoot = rebalanceSplitCanvasTree(state.root, {
+                minRatio: SPLIT_CANVAS_RATIO_MIN,
+                maxRatio: SPLIT_CANVAS_RATIO_MAX,
+            });
+            if (nextRoot === state.root) return state;
             return {
                 ...state,
-                root: rebalanceSplitCanvasTree(state.root, {
-                    minRatio: SPLIT_CANVAS_RATIO_MIN,
-                    maxRatio: SPLIT_CANVAS_RATIO_MAX,
-                }),
+                root: nextRoot,
             };
         }
         default: {

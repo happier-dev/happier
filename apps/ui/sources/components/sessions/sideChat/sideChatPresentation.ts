@@ -55,10 +55,14 @@ export function createSideChatPresentation(
     let nextZOrder = 1;
     const listeners = new Set<() => void>();
 
+    function notify() {
+        for (const listener of listeners) listener();
+    }
+
     function update(next: readonly SideChat[]) {
         if (chats === next) return;
         chats = next;
-        for (const listener of listeners) listener();
+        notify();
     }
 
     function remember(next: SideChatDeviceState) {
@@ -169,7 +173,7 @@ export function createSideChatPresentation(
         commitDockWidth(dockWidth: number) {
             if (dockWidth === device.dockWidth) return;
             remember({ ...device, dockWidth });
-            update([...chats]);
+            notify();
         },
     };
     return presentation;

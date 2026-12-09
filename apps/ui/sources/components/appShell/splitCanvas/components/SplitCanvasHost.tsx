@@ -122,6 +122,9 @@ function resolveSplitRatio(ratio: number, bounds: Readonly<{ minRatio: number; m
     return roundRatio(Math.min(bounds.maxRatio, Math.max(bounds.minRatio, ratio)));
 }
 
+const LEAF_FLEX_STYLE = Object.freeze({ flex: 1, minWidth: 0, minHeight: 0 });
+const NOOP = () => {};
+
 const hostRootStyle = {
     flex: 1,
     minWidth: 0,
@@ -171,7 +174,9 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
     const [contentSlots, setContentSlots] = React.useState<Readonly<Record<string, Readonly<{ x: number; y: number }>>>>({});
     React.useEffect(() => {
         setContentSlots(current => {
-            const removed = Object.keys(current).filter(leafId => !findSplitCanvasLeaf(props.state.root, leafId));
+            const keys = Object.keys(current);
+            if (keys.length === 0) return current;
+            const removed = keys.filter(leafId => !findSplitCanvasLeaf(props.state.root, leafId));
             if (removed.length === 0) return current;
             const next = { ...current };
             for (const leafId of removed) delete next[leafId];
@@ -340,7 +345,7 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
                     touchesRightEdge={isMaximized || edges?.right === true}
                     hasMultipleLeaves={hasMultipleLeaves}
                     flatChrome={props.chrome === 'flat'}
-                    dispatch={props.dispatch}
+                    dispatch={dispatch}
                     renderLeaf={renderLeaf}
                     retainedContent={props.retainedLeafContents !== undefined}
                     onContentSlotLayout={handleContentSlotLayout}
@@ -351,19 +356,19 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
                 />
             );
     }, [
-        hasMultipleLeaves, leafEdges, props.chrome, props.dispatch,
+        hasMultipleLeaves, leafEdges, props.chrome, dispatch,
         renderLeaf, props.retainedLeafContents, props.renderLeafLabel, props.state.focusedLeafId, props.state.maximizedLeafId,
         handleLeafLayout, registerLeafHost, handleSplitRequest, handleContentSlotLayout,
     ]);
 
     const renderNode = React.useCallback((node: SplitCanvasNode<TLeafPayload>): React.ReactNode => {
-        if (node.kind === 'leaf') return <View style={{ flex: 1, minWidth: 0, minHeight: 0 }} />;
+        if (node.kind === 'leaf') return <View style={LEAF_FLEX_STYLE} />;
         return (
             <SplitNodeRenderer
                 key={node.id}
                 node={node}
                 maximizedLeafId={props.state.maximizedLeafId}
-                dispatch={props.dispatch}
+                dispatch={dispatch}
                 renderNode={renderNode}
                 getLeafMinimumSizePx={props.getLeafMinimumSizePx}
                 registerResize={registerResize}
@@ -372,18 +377,9 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
             />
         );
     }, [
-        hasMultipleLeaves,
-        props.chrome,
-        props.entityDrop,
-        props.dispatch,
+        dispatch,
         props.getLeafMinimumSizePx,
-        renderLeaf,
-        props.renderLeafLabel,
-        props.state.focusedLeafId,
         props.state.maximizedLeafId,
-        handleLeafLayout,
-        registerLeafHost,
-        handleSplitRequest,
         registerResize,
         publishLiveRatio,
         dividerSizePx,
@@ -517,7 +513,7 @@ function SplitCanvasRetainedMemberRendererInner<TLeafPayload>(props: Readonly<{
     }, [props.dispatch, props.isVisible, props.leafId]);
     return <SplitCanvasLeafFrame leafId={`member:${props.id}`} isFocused={props.isFocused} isMaximized={false}
         quietChrome showControls={false} showFocusRing={false} onFocus={focus}
-        onClose={() => {}} onToggleMaximize={() => {}}>
+        onClose={NOOP} onToggleMaximize={NOOP}>
         {props.render({ leafId: props.leafId, isFocused: props.isFocused, isVisible: props.isVisible,
             touchesLeftEdge: props.touchesLeftEdge, touchesRightEdge: props.touchesRightEdge })}
     </SplitCanvasLeafFrame>;
@@ -571,6 +567,9 @@ function SplitCanvasLeafRendererInner<TLeafPayload>(props: Readonly<{
     const handleToggleMaximize = React.useCallback(() => {
         props.dispatch({ type: 'toggleMaximizeLeaf', leafId: props.leaf.id });
     }, [props.dispatch, props.leaf.id]);
+    const handleContentSlotLayoutEvent = React.useCallback((event: LayoutChangeEvent) => {
+        props.onContentSlotLayout(props.leaf.id, event.nativeEvent.layout);
+    }, [props.leaf.id, props.onContentSlotLayout]);
     const content = props.renderLeaf({ leaf: props.leaf, isFocused: props.isFocused, isMaximized: props.isMaximized,
         touchesLeftEdge: props.touchesLeftEdge, touchesRightEdge: props.touchesRightEdge, requestSplit });
 
@@ -594,7 +593,7 @@ function SplitCanvasLeafRendererInner<TLeafPayload>(props: Readonly<{
                 {props.retainedContent ? <View style={{ flexShrink: 0 }}>{content}</View> : content}
                 {props.retainedContent ? <View ref={contentSlotRef} pointerEvents="none" testID={`split-canvas-content-slot-${props.leaf.id}`}
                     style={{ flex: 1, minWidth: 0, minHeight: 0 }}
-                    onLayout={event => props.onContentSlotLayout(props.leaf.id, event.nativeEvent.layout)} /> : null}
+                    onLayout={handleContentSlotLayoutEvent} /> : null}
             </View>
         </SplitCanvasLeafFrame>
     );
@@ -637,6 +636,7 @@ const SplitCanvasEntityDropFeedback = React.memo(function SplitCanvasEntityDropF
             ? SPLIT_CANVAS_EDGE_DIRECTIONS.filter(direction => props.isSplitOffered(props.leafId, direction))
             : undefined
     ), [placement, props.isSplitOffered, props.leafId]);
+    if (!target) return null;
     return <SplitCanvasDropOverlay target={target} edgeMarks={edgeMarks} />;
 });
 const SPLIT_CANVAS_EDGE_DIRECTIONS: readonly SplitCanvasDirection[] = ['left', 'right', 'up', 'down'];
@@ -687,7 +687,7 @@ const SplitCanvasRetainedBranch = React.memo(<TLeafPayload,>(props: Readonly<{
     renderNode: (node: SplitCanvasNode<TLeafPayload>) => React.ReactNode;
 }>) => React.ReactElement;
 
-function SplitNodeRenderer<TLeafPayload>(props: Readonly<{
+const SplitNodeRenderer = React.memo(function SplitNodeRendererInner<TLeafPayload>(props: Readonly<{
     node: Extract<SplitCanvasNode<TLeafPayload>, { kind: 'split' }>;
     maximizedLeafId: string | null;
     dispatch: (action: SplitCanvasAction<TLeafPayload>) => void;
@@ -748,6 +748,9 @@ function SplitNodeRenderer<TLeafPayload>(props: Readonly<{
     }), [availableSizePx, handleCommitRatio, hasMeasuredMinimums, minimumFirstSizePx, minimumSecondSizePx, props.maximizedLeafId, props.node.id, props.registerResize]);
 
 
+    const firstContainerStyle = React.useMemo(() => ({ flex: effectiveRatio, minWidth: 0 as const, minHeight: 0 as const }), [effectiveRatio]);
+    const secondContainerStyle = React.useMemo(() => ({ flex: inverseRatio, minWidth: 0 as const, minHeight: 0 as const }), [inverseRatio]);
+
     return (
         <View
             testID={`split-canvas-split-${props.node.id}`}
@@ -764,7 +767,7 @@ function SplitNodeRenderer<TLeafPayload>(props: Readonly<{
                 isActive={firstVisible}
                 mode="flow"
                 testID={`split-canvas-pane-first-${props.node.id}`}
-                containerStyle={{ flex: effectiveRatio, minWidth: 0, minHeight: 0 }}
+                containerStyle={firstContainerStyle}
                 renderNode={props.renderNode}
             />
 
@@ -787,9 +790,18 @@ function SplitNodeRenderer<TLeafPayload>(props: Readonly<{
                 isActive={secondVisible}
                 mode="flow"
                 testID={`split-canvas-pane-second-${props.node.id}`}
-                containerStyle={{ flex: inverseRatio, minWidth: 0, minHeight: 0 }}
+                containerStyle={secondContainerStyle}
                 renderNode={props.renderNode}
             />
         </View>
     );
-}
+}) as <TLeafPayload>(props: Readonly<{
+    node: Extract<SplitCanvasNode<TLeafPayload>, { kind: 'split' }>;
+    maximizedLeafId: string | null;
+    dispatch: (action: SplitCanvasAction<TLeafPayload>) => void;
+    renderNode: (node: SplitCanvasNode<TLeafPayload>) => React.ReactNode;
+    getLeafMinimumSizePx?: (leaf: SplitCanvasLeafNode<TLeafPayload>) => MinimumSize;
+    registerResize: (splitId: string, resize: (ratio: number) => boolean) => () => void;
+    publishLiveRatio: (splitId: string, ratio: number | null) => void;
+    dividerSizePx: DividerSizes;
+}>) => React.ReactElement;

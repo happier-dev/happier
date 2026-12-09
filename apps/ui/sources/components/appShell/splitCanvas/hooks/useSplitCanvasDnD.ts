@@ -146,7 +146,7 @@ export function useSplitCanvasDnD(input: Readonly<{
             });
         });
         retirements.current.set(leafId, () => { for (const dispose of retire) dispose(); });
-        runtime.refresh();
+        if (runtime.getSnapshot().phase !== 'idle') runtime.refresh();
     }, [readPassBounds, readPassPlacement]);
 
     React.useEffect(() => {
@@ -160,10 +160,12 @@ export function useSplitCanvasDnD(input: Readonly<{
 
     const measureNative = React.useCallback((leafId: string) => {
         const host = hosts.current.get(leafId);
-        host?.measureInWindow?.((left, top, width, height) => {
+        if (!host?.measureInWindow || typeof host.getBoundingClientRect === 'function') return;
+        host.measureInWindow((left, top, width, height) => {
             if (hosts.current.get(leafId) !== host) return;
             nativeBounds.current.set(leafId, { left, top, width, height });
-            latest.current.entityDrop?.runtime.refresh();
+            const runtime = latest.current.entityDrop?.runtime;
+            if (runtime && runtime.getSnapshot().phase !== 'idle') runtime.refresh();
         });
     }, []);
     React.useEffect(() => {
@@ -190,18 +192,23 @@ export function useSplitCanvasDnD(input: Readonly<{
             register(leafId);
         } else {
             hosts.current.delete(leafId);
-            latest.current.entityDrop?.runtime.refresh();
+            const runtime = latest.current.entityDrop?.runtime;
+            if (runtime && runtime.getSnapshot().phase !== 'idle') runtime.refresh();
         }
     }, [measureNative, register]);
     const onLeafLayout = React.useCallback((leafId: string, _event: LayoutEvent) => {
         passCache.current.delete(leafId);
+        const runtime = latest.current.entityDrop?.runtime;
+        if (!runtime || runtime.getSnapshot().phase === 'idle') return;
         measureNative(leafId);
-        latest.current.entityDrop?.runtime.refresh();
+        runtime.refresh();
     }, [measureNative]);
     const onHostLayout = React.useCallback((_event: LayoutEvent) => {
         passCache.current.clear();
+        const runtime = latest.current.entityDrop?.runtime;
+        if (!runtime || runtime.getSnapshot().phase === 'idle') return;
         for (const leafId of hosts.current.keys()) measureNative(leafId);
-        latest.current.entityDrop?.runtime.refresh();
+        runtime.refresh();
     }, [measureNative]);
     const targetId = React.useCallback((leafId: string, placement: SplitCanvasDropTarget['placement']) =>
         splitCanvasEntityTargetId(latest.current.entityDrop?.id ?? '', leafId, placement), []);

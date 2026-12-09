@@ -207,6 +207,43 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
     const { theme } = useUnistyles();
     const materialColor = useHappierMaterialColorResolver();
     const backgroundColor = materialColor(theme.colors.surface.base, 'transparent');
+    const paneRef = React.useRef(props.pane);
+    paneRef.current = props.pane;
+    // DetailsTabGroupPanel and DetailsTabStrip consume only `scopeId` and action methods, not `scopeState`.
+    // Forwarding through a scopeId-stable handle keeps `renderDetailsLeaf` identity stable across unrelated pane updates.
+    const stablePane = React.useMemo<AppPaneScopeApi>(() => ({
+        scopeId: props.pane.scopeId,
+        get scopeState() { return paneRef.current.scopeState; },
+        get detailsOverlayFocusReturnRef() { return paneRef.current.detailsOverlayFocusReturnRef; },
+        setMainTab: (...args) => paneRef.current.setMainTab(...args),
+        openRight: (...args) => paneRef.current.openRight(...args),
+        closeRight: (...args) => paneRef.current.closeRight(...args),
+        setRightTab: (...args) => paneRef.current.setRightTab(...args),
+        selectRightDestination: (...args) => paneRef.current.selectRightDestination(...args),
+        setRightTabState: (...args) => paneRef.current.setRightTabState(...args),
+        openBottom: (...args) => paneRef.current.openBottom(...args),
+        closeBottom: (...args) => paneRef.current.closeBottom(...args),
+        setBottomTab: (...args) => paneRef.current.setBottomTab(...args),
+        selectBottomDestination: (...args) => paneRef.current.selectBottomDestination(...args),
+        setBottomTabState: (...args) => paneRef.current.setBottomTabState(...args),
+        openDetailsTab: (...args) => paneRef.current.openDetailsTab(...args),
+        replaceDetailsTab: (...args) => paneRef.current.replaceDetailsTab(...args),
+        setDetailsTabState: (...args) => paneRef.current.setDetailsTabState(...args),
+        patchDetailsTabState: (...args) => paneRef.current.patchDetailsTabState(...args),
+        pinDetailsTab: (...args) => paneRef.current.pinDetailsTab(...args),
+        unpinDetailsTab: (...args) => paneRef.current.unpinDetailsTab(...args),
+        closeDetails: (...args) => paneRef.current.closeDetails(...args),
+        openDetailsOverlay: (...args) => paneRef.current.openDetailsOverlay?.(...args) ?? false,
+        closeDetailsOverlay: (...args) => paneRef.current.closeDetailsOverlay?.(...args),
+        closeDetailsTab: (...args) => paneRef.current.closeDetailsTab(...args),
+        setActiveDetailsTab: (...args) => paneRef.current.setActiveDetailsTab(...args),
+        splitDetailsGroup: (...args) => paneRef.current.splitDetailsGroup?.(...args),
+        moveDetailsTabToGroup: (...args) => paneRef.current.moveDetailsTabToGroup?.(...args),
+        focusDetailsGroup: (...args) => paneRef.current.focusDetailsGroup?.(...args),
+        setMaximizedDetailsGroup: (...args) => paneRef.current.setMaximizedDetailsGroup?.(...args),
+        setDetailsSplitRatio: (...args) => paneRef.current.setDetailsSplitRatio?.(...args),
+        closeDetailsGroup: (...args) => paneRef.current.closeDetailsGroup?.(...args),
+    }), [props.pane.scopeId]);
     const details = getDetailsView(props.pane);
     const overlay = details.overlay?.presentation ? null : details.overlay ?? null;
     const localOpeningFocusReturnRef = React.useRef<FocusReturnTarget>(null);
@@ -233,7 +270,7 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
                 <DetailsTabGroupPanel
                     sessionId={props.sessionId}
                     serverId={props.serverId}
-                    pane={props.pane}
+                    pane={stablePane}
                     group={group}
                     paddingTop={props.paddingTop}
                     headerPaddingTop={props.headerPaddingTop}
@@ -263,7 +300,7 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
         props.paddingTop,
         props.sessionId,
         props.serverId,
-        props.pane,
+        stablePane,
         props.renderEmptyState,
         props.renderHeaderActions,
         props.renderHeaderLeadingActions,
@@ -281,7 +318,7 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
         <DetailsTabGroupPanel
             sessionId={props.sessionId}
             serverId={props.serverId}
-            pane={props.pane}
+            pane={stablePane}
             group={emptyGroup}
             paddingTop={props.paddingTop}
             headerPaddingTop={props.headerPaddingTop}
@@ -303,7 +340,7 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
         groupPanelTestIds,
         props.headerPaddingTop,
         props.paddingTop,
-        props.pane,
+        stablePane,
         props.renderEmptyState,
         props.renderHeaderActions,
         props.renderHeaderLeadingActions,
@@ -321,41 +358,41 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
     }>) => {
         const axis = mapSplitCanvasDirectionToDetailsWorkspaceAxis(input.direction);
         const placement = mapSplitCanvasDirectionToDetailsWorkspacePlacement(input.direction);
-        props.pane.splitDetailsGroup?.({
+        stablePane.splitDetailsGroup?.({
             axis,
             groupId: input.leafId,
             placement,
         });
-    }, [props.pane]);
+    }, [stablePane]);
 
     const dispatch = React.useCallback((action: SplitCanvasAction<DetailsLeafPayload>) => {
         switch (action.type) {
             case 'focusLeaf':
                 if (action.leafId) {
-                    props.pane.focusDetailsGroup?.(action.leafId);
+                    stablePane.focusDetailsGroup?.(action.leafId);
                 }
                 return;
             case 'closeLeaf': {
                 const keys = (getOwnDetailsWorkspaceRecordEntry(groupsById, action.leafId)?.tabKeys ?? [])
-                    .map(key => detailsTabNavigationKey(props.pane.scopeId, key));
-                void runGuardedTabNavigation(keys, () => closeMountedDetailsTabs(keys, () => props.pane.closeDetailsGroup?.(action.leafId)));
+                    .map(key => detailsTabNavigationKey(stablePane.scopeId, key));
+                void runGuardedTabNavigation(keys, () => closeMountedDetailsTabs(keys, () => stablePane.closeDetailsGroup?.(action.leafId)));
                 return;
             }
             case 'toggleMaximizeLeaf':
-                props.pane.setMaximizedDetailsGroup?.(
+                stablePane.setMaximizedDetailsGroup?.(
                     details.maximizedGroupId === action.leafId ? null : action.leafId,
                 );
                 return;
             case 'restoreMaximize':
-                props.pane.setMaximizedDetailsGroup?.(null);
+                stablePane.setMaximizedDetailsGroup?.(null);
                 return;
             case 'setSplitRatio':
-                props.pane.setDetailsSplitRatio?.(action.splitId, action.ratio);
+                stablePane.setDetailsSplitRatio?.(action.splitId, action.ratio);
                 return;
             default:
                 return;
         }
-    }, [details.maximizedGroupId, groupsById, props.pane]);
+    }, [details.maximizedGroupId, groupsById, stablePane]);
 
     const splitCanvasState = React.useMemo(
         () => createDetailsWorkspaceSplitCanvasState({
@@ -366,14 +403,15 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
         [details.focusedGroupId, details.maximizedGroupId, details.root],
     );
 
-    const renderDetailsLeaf = React.useCallback(({ leaf }: Readonly<{
+    const renderDetailsLeaf = React.useCallback(({ leaf, isFocused }: Readonly<{
         leaf: SplitCanvasLeafNode<DetailsLeafPayload>;
+        isFocused: boolean;
     }>) => {
         const groupId = readDetailsWorkspaceGroupId(leaf);
         const group = getOwnDetailsWorkspaceRecordEntry(groupsById, groupId) ?? null;
         if (!group) return renderEmptyWorkspace();
-        return renderGroup(group, group.id === details.focusedGroupId);
-    }, [details.focusedGroupId, groupsById, renderEmptyWorkspace, renderGroup]);
+        return renderGroup(group, isFocused);
+    }, [groupsById, renderEmptyWorkspace, renderGroup]);
 
     const renderDetailsLeafLabel = React.useCallback((leaf: SplitCanvasLeafNode<DetailsLeafPayload>) => {
         const groupId = readDetailsWorkspaceGroupId(leaf);

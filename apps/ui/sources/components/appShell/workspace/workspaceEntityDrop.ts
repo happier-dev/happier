@@ -170,10 +170,9 @@ export function resolveWorkspaceEntityDrop(input: Readonly<{
             }
             // A retained checkout, singleton app-page subpath, or addressed sub-destination still has to open the dropped target.
         } else if (target.placement !== 'center') {
-            const destination = resolveDestinationRefFromHref(input.catalog, href);
             if (input.availableSizePx === undefined || input.minimumExistingSizePx === undefined
-                || !destination || !createWorkspaceDestinationSplit(workspace.state, {
-                    groupId: group.id, tab: { id: previewId(), target: destination, pinned: false, preview: false },
+                || !createWorkspaceDestinationSplit(workspace.state, {
+                    groupId: group.id, tab: { id: previewId(), target: destinationRef, pinned: false, preview: false },
                     direction: target.placement, availableSizePx: input.availableSizePx,
                     minimumExistingSizePx: input.minimumExistingSizePx, createId: previewId,
                 })) return refuse('workspace_split_unavailable');

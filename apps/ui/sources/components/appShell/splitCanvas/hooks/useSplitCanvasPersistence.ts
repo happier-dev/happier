@@ -10,12 +10,18 @@ export function useSplitCanvasPersistence<TLeafPayload>(input: Readonly<{
     onPersist: (snapshot: SplitCanvasPersistenceSnapshot<TLeafPayload>) => void;
     enabled?: boolean;
 }>): SplitCanvasPersistenceSnapshot<TLeafPayload> {
-    const snapshot = React.useMemo(() => createSplitCanvasPersistenceSnapshot(input.state), [input.state]);
+    const { state, enabled } = input;
+    const onPersistRef = React.useRef(input.onPersist);
+    onPersistRef.current = input.onPersist;
+    const snapshot = React.useMemo(() => createSplitCanvasPersistenceSnapshot(state), [state]);
+    const lastPersistedRef = React.useRef<SplitCanvasPersistenceSnapshot<TLeafPayload> | null>(null);
 
     React.useEffect(() => {
-        if (input.enabled === false) return;
-        input.onPersist(snapshot);
-    }, [input, snapshot]);
+        if (enabled === false) return;
+        if (lastPersistedRef.current === snapshot) return;
+        lastPersistedRef.current = snapshot;
+        onPersistRef.current(snapshot);
+    }, [enabled, snapshot]);
 
     return snapshot;
 }

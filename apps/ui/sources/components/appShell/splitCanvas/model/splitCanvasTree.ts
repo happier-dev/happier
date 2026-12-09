@@ -57,7 +57,9 @@ export function collectSplitCanvasLeaves<TLeafPayload>(
 export function countSplitCanvasLeaves<TLeafPayload>(
     node: SplitCanvasNode<TLeafPayload> | null,
 ): number {
-    return collectSplitCanvasLeaves(node).length;
+    if (!node) return 0;
+    if (node.kind === 'leaf') return 1;
+    return countSplitCanvasLeaves(node.first) + countSplitCanvasLeaves(node.second);
 }
 
 export function findSplitCanvasLeaf<TLeafPayload>(
@@ -148,9 +150,11 @@ export function setSplitCanvasRatio<TLeafPayload>(
     if (!node) return null;
     if (node.kind === 'leaf') return node;
     if (node.id === params.splitId) {
+        const nextRatio = clampRatio(params.ratio, params.minRatio, params.maxRatio);
+        if (nextRatio === node.ratio) return node;
         return {
             ...node,
-            ratio: clampRatio(params.ratio, params.minRatio, params.maxRatio),
+            ratio: nextRatio,
         };
     }
     const nextFirst = setSplitCanvasRatio(node.first, params);
@@ -168,11 +172,17 @@ export function rebalanceSplitCanvasTree<TLeafPayload>(
     }>,
 ): SplitCanvasNode<TLeafPayload> | null {
     if (!node || node.kind === 'leaf') return node;
+    const nextRatio = clampRatio(node.ratio, params.minRatio, params.maxRatio);
+    const nextFirst = rebalanceSplitCanvasTree(node.first, params) ?? node.first;
+    const nextSecond = rebalanceSplitCanvasTree(node.second, params) ?? node.second;
+    if (nextRatio === node.ratio && nextFirst === node.first && nextSecond === node.second) {
+        return node;
+    }
     return {
         ...node,
-        ratio: clampRatio(node.ratio, params.minRatio, params.maxRatio),
-        first: rebalanceSplitCanvasTree(node.first, params) ?? node.first,
-        second: rebalanceSplitCanvasTree(node.second, params) ?? node.second,
+        ratio: nextRatio,
+        first: nextFirst,
+        second: nextSecond,
     };
 }
 

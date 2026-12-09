@@ -34,7 +34,15 @@ export function useSideChatRecordSession(sideChat: SideChatControls | null, reco
     const presentation = sideChat?.presentation;
     const kind = record?.kind;
     const id = record?.id;
-    const read = React.useCallback(() => kind && id ? presentation?.read()
-        .findLast(chat => chat.recordRef?.kind === kind && chat.recordRef.id === id)?.address ?? null : null, [presentation, kind, id]);
-    return React.useSyncExternalStore(presentation?.subscribe ?? subscribeNoChats, read, readNoRecordSession);
+    const active = Boolean(presentation && kind && id);
+    const read = React.useCallback((): SideChatTarget | null => {
+        if (!presentation || !kind || !id) return null;
+        const chats = presentation.read();
+        for (let i = chats.length - 1; i >= 0; i -= 1) {
+            const chat = chats[i]!;
+            if (chat.recordRef?.kind === kind && chat.recordRef.id === id) return chat.address;
+        }
+        return null;
+    }, [presentation, kind, id]);
+    return React.useSyncExternalStore(active ? presentation!.subscribe : subscribeNoChats, read, readNoRecordSession);
 }

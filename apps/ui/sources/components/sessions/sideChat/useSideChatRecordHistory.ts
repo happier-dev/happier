@@ -83,5 +83,12 @@ export function useSideChatRecordHistory(scope: ServerAccountScope, record: Sess
             load.current = () => {};
         };
     }, [accountId, id, kind, serverId]);
-    return { ...state, loadNext: () => load.current(state.nextCursor ?? undefined), retry: () => load.current() };
+    const nextCursorRef = React.useRef(state.nextCursor);
+    nextCursorRef.current = state.nextCursor;
+    const loadNext = React.useCallback(() => {
+        const next = nextCursorRef.current;
+        if (next) load.current(next);
+    }, []);
+    const retry = React.useCallback(() => { load.current(); }, []);
+    return { ...state, loadNext, retry };
 }
