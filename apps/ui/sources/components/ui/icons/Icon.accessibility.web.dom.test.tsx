@@ -82,14 +82,13 @@ vi.mock('react-native-unistyles', async () => {
 });
 
 async function readyIcon() {
-    const { preloadHugeIconRegistry } = await import('./resolveHugeIconGlyph');
-    await preloadHugeIconRegistry();
+    const { preloadPhosphorIconRegistry } = await import('./resolvePhosphorIconGlyph');
+    await preloadPhosphorIconRegistry();
     return import('./Icon');
 }
 
 describe('Icon accessibility props', () => {
     beforeEach(async () => {
-        vi.resetModules();
         platformState.os = 'web';
         renderedSvgState.props = null;
         const { setIconFamily } = await import('./iconFamily');
@@ -101,9 +100,8 @@ describe('Icon accessibility props', () => {
         document.body.replaceChildren();
     });
 
-    it('keeps the existing accessible fallback during cold demand and publishes the selected glyph when ready', async () => {
+    it('draws the selected HugeIcons glyph and CSS mask synchronously on cold demand', async () => {
         const { Icon } = await import('./Icon');
-        const { preloadHugeIconRegistry } = await import('./resolveHugeIconGlyph');
         const { useIconSvgCssUrlReader } = await import('./iconSvgMarkup');
         const MaskProbe = () => {
             const read = useIconSvgCssUrlReader();
@@ -114,9 +112,6 @@ describe('Icon accessibility props', () => {
         const root = createRoot(container);
         try {
             act(() => root.render(<><Icon name="laptop" accessibilityLabel="Laptop" /><MaskProbe /></>));
-            expect(container.querySelector('svg[aria-label="Laptop"]')?.getAttribute('viewBox')).toBe('0 0 256 256');
-            expect(container.querySelector('[data-mask]')?.getAttribute('data-mask')).toBe('');
-            await act(async () => { await preloadHugeIconRegistry(); });
             expect(container.querySelector('svg[aria-label="Laptop"]')?.getAttribute('viewBox')).toBe('0 0 24 24');
             expect(decodeURIComponent(container.querySelector('[data-mask]')?.getAttribute('data-mask') ?? '')).toContain('viewBox="0 0 24 24"');
         } finally {

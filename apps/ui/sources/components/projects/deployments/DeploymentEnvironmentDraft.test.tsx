@@ -402,8 +402,10 @@ describe('Environment draft Machine Home', () => {
         const team = teams.find(row => row.id === teamId);
         return team ? { body: team } : { status: 404, body: { error: 'team_not_found' } };
       } });
-      const groupRead = bindHomeDomainActionHttpRequestV1('teams.groups.get', { v: 1, teamId: 'team-c', groupId: 'group-shared' });
-      homes.answer(serverId, `${groupRead.method} ${groupRead.path}`, { body: teamGroupFixture({ id: 'group-shared', teamId: 'team-c', name: 'Shared operations' }) });
+      const groupList = bindHomeDomainActionHttpRequestV1('teams.groups.list', { v: 1, teamId: 'team-c', archived: 'active' });
+      homes.answer(serverId, `${groupList.method} ${groupList.path}`, { body: {
+        items: [teamGroupFixture({ id: 'group-shared', teamId: 'team-c', name: 'Shared operations' })], nextCursor: null,
+      } });
       homes.answer(serverId, 'GET /v1/projects/sources/source-app', { body: { ok: true, canManage: true, source: {
         id: 'source-app', revision: 3, name: 'App', owner: detail.environment.owner, audience: sourceKind === 'team' ? [] : [
           { principal: { kind: 'team', teamId: 'team-a' }, level: 'view' },

@@ -200,9 +200,9 @@ describe('ColumnDestinationRows', () => {
     it('keeps one-line destinations compact when the Account Sessions Lines choice changes', async () => {
         surfaceState.windowWidth = 1440;
         const { act } = await import('react-test-renderer');
-        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
         const { ColumnDestinationRows } = await import('./ColumnDestinationRows');
-        const executor = createDefaultActionExecutor();
+        const execute = createFrontDoorActionExecute();
         const context = { surface: 'agent' as const, serverId: runtime.serverId, expectedAccountId: 'account-a' };
         const screen = await render(<ColumnDestinationRows column="sessions" />);
         try {
@@ -210,12 +210,12 @@ describe('ColumnDestinationRows', () => {
             const compactHeight = height();
             expect(compactHeight).toBe(resolveSessionListDensityViewState('narrow', { isTablet: false, platform: 'web', windowWidth: 1440 }).rowHeight);
             await act(async () => {
-                expect(await executor.execute('settings.set', {
+                expect(await execute('settings.set', {
                     anchor: 'appearance.collectionDisplay', value: { kind: 'sessionWork', rowLayout: { preset: 'detailed' } },
                 }, context)).toMatchObject({ ok: true });
             });
             expect(storage.getState().settings.collectionDisplayPreferencesV1.sessionWork?.rowLayout?.preset).toBe('detailed');
-            expect(await executor.execute('settings.get', {
+            expect(await execute('settings.get', {
                 anchor: 'appearance.collectionDisplay',
             }, context)).toMatchObject({ ok: true, result: { value: { sessionWork: {
                 rowLayout: { preset: 'detailed' },

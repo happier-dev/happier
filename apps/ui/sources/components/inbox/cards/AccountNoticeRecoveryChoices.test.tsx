@@ -50,6 +50,12 @@ const rollback = {
   contentHeaderVersion: 1,
   contentBodyVersion: 1,
 };
+const rollbackIntent = {
+  serverId: rollback.serverId,
+  environmentId: rollback.environmentId,
+  deploymentId: rollback.deploymentId,
+  requestKey: rollback.requestKey,
+};
 
 function failedDeploymentNotice() {
   const artifact = createAccountNoticeArtifactFixture({
@@ -105,8 +111,8 @@ function failedDeploymentNotice() {
 // COR5B-OPS-STORE-1115: a notice's offered recovery choices had no renderer in the Inbox.
 describe('Inbox notice recovery choices', () => {
   it.each([
-    { index: 0, actionId: 'deployments.rollback', input: { ...rollback, restoreBackupId: 'backup' } },
-    { index: 1, actionId: 'deployments.rollback', input: rollback },
+    { index: 0, actionId: 'deployments.rollback', input: { ...rollbackIntent, restoreBackupId: 'backup' } },
+    { index: 1, actionId: 'deployments.rollback', input: rollbackIntent },
     { index: 2, actionId: 'inbox.notice.dismiss', input: {
       artifactId, expectedRevision: { headerVersion: 3, bodyVersion: 2 },
     } },
@@ -174,7 +180,7 @@ describe('Inbox notice recovery choices', () => {
     expect(details).toBeDefined();
     details!.onPress?.();
     expect(Modal.alert).toHaveBeenLastCalledWith(
-      'approvals.technicalDetails', 'action_disabled',
+      'approvals.technicalDetails', 'common.error: action_disabled',
     );
   });
 
