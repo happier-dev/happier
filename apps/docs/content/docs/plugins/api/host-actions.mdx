@@ -560,6 +560,22 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `layout` (json): Layout
 - `appearance` (json): Appearance
 
+## `account.recoveryKey.rotate`
+
+**Rotate recovery key** — Replace your recovery key after you save the new backup. This signs out existing devices and revokes Account API tokens.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `serverId` (text, required): Invoking Home
+- `accountId` (text, required): Your Account
+- `clientId` (text): Client id
+
 ## `account.security.get`
 
 **View Account security** — Read the current Account authentication summary without exposing credential material.
@@ -6175,6 +6191,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `visibleTeamId` (json): Visible team id
 - `sourceJson` (text, required): Source json
 - `deliveryIntent` (select): Delivery intent
+- `termsAcceptance` (json): Terms acceptance
 - `consent` (json, required): Consent
 
 ## `dataViews.hosted.remove`
@@ -15298,6 +15315,34 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `source` (json, required): Source
 - `clientId` (text): Client id
 
+## `plans.referral.claim`
+
+**Apply a referral code** — Apply a verified referral code for your first eligible purchase.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
+- Also surfaced on: `ui`, `agent`, `mcp`.
+
+### Input guidance
+
+- `referralCode` (text, required): Referral code
+
+## `plans.referral.link`
+
+**Get your referral link** — Get the shareable link this Home issues for your Account.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
+- Also surfaced on: `ui`, `agent`, `mcp`.
+
+### Input guidance
+
+No field hints are published. Use the typed input accepted by `execute`.
+
 ## `plans.reset.redeem`
 
 **Use a plan reset** — Apply one available personal reset to the current UTC month.
@@ -19186,7 +19231,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `reports.board.digest`
 
-**Send board digest** — Freeze the current machine-readable declarative Widgets on a Board, render one report Artifact, and deliver it to the selected notification channels.
+**Send board digest** — Capture the Board’s current machine-readable declarative Widgets under the Workflow starter’s or direct caller’s Board access, then render one report Artifact and deliver it to that person’s selected notification channels.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -21966,7 +22011,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `api`.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `api`.
 
 ### Input guidance
 
@@ -22005,8 +22050,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `purpose` (select, required): Purpose
-- `ref` (json, required): Ref
+- `purpose` (json, required): Purpose
+- `ref` (json): Ref
+- `resourceId` (json): Resource id
 
 ## `secrets.shared.list`
 
@@ -22067,7 +22113,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `api`.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `api`.
 
 ### Input guidance
 
@@ -22082,7 +22128,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`.
 
 ### Input guidance
 
@@ -23122,6 +23168,23 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `includeMeta` (boolean): Include meta
 - `includeStructuredPayload` (boolean): Include structured payload
 
+## `session.hooks.manage`
+
+**Manage Session hooks** — List the current Agent hooks for a managed Session or enable or disable one reported hook.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `optional` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `rpc`, `api`.
+
+### Input guidance
+
+- `sessionId` (select, required): Session id
+- `operation` (select, required): Operation
+- `hookId` (text): Hook id
+- `enabled` (boolean): Enabled
+
 ## `session.input.handoff`
 
 **Hand input to a Session** — Resolve configured, existing or new Session delivery through the shared Session host. Explicit New opens an editable draft without starting or sending. Existing sends retain ordinary Pending admission and the supplied intent key.
@@ -23414,6 +23477,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `providerConnectionId` (text): Provider connection id
 - `applyTiming` (select): Apply timing
 - `modelSelection` (json): Model selection
+- `connectedAccountBinding` (json): Connected account binding
 - `teamCredentialModel` (json): Team credential model
 - `teamVisibilityGrantConsent` (json): Team visibility grant consent
 - `captureBefore` (boolean): Capture before
@@ -24178,12 +24242,13 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `rpc`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `rpc`, `api`.
 
 ### Input guidance
 
 - `sessionId` (select): Session id
 - `target` (json): Target
+- `mode` (select): Mode
 
 ## `session.runtime.refresh`
 
@@ -24202,6 +24267,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `serverId` (text): Home id
 - `mode` (select): Restart mode
 - `providerBindingSecurityChangeConfirmationV1` (json): Provider binding security change confirmation v1
+- `connectedAccountModel` (json): Connected account model
 
 ## `session.section.set`
 
@@ -25579,7 +25645,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `pageId` (text): Settings page — Optional exact page id from settings discovery, not a display name. Omit to list all settings and discover their page ids, displayed titles, anchors and allowed values. Built-in page ids: keyboard, appearance, session, settings, sourceControl, backgroundTasks, desktop, coordination, deployments, connectedServices, machines, externalSessions, account, permissions, providers, agents, transcript, actions, usage, homeAdministration, teams, planFunding, accountSecurity, apiTokens, embeds, machinesAdd, machinesThisComputer, remoteHosts, pets, features, language, subAgent, profiles, mcp, skills, plugins, memory, search, prompts, handoff, toolRendering, servers, serversAdd, systemStatus, notifications, notificationsPush, diagnosis, attachments, connectedServicesAgentSignIn, voiceDictation, voiceConversations, voicePrivacy, voiceAdvanced
+- `pageId` (text): Settings page — Optional exact page id from settings discovery, not a display name. Omit to list all settings and discover their page ids, displayed titles, anchors and allowed values. Built-in page ids: keyboard, appearance, session, settings, sourceControl, backgroundTasks, desktop, coordination, deployments, connectedServices, machines, externalSessions, account, permissions, providers, agents, transcript, actions, usage, homeAdministration, teams, planFunding, accountSecurity, apiTokens, embeds, plan, machinesAdd, machinesThisComputer, remoteHosts, pets, features, language, subAgent, profiles, mcp, skills, plugins, memory, search, prompts, handoff, toolRendering, servers, serversAdd, systemStatus, notifications, notificationsPush, diagnosis, attachments, connectedServicesAgentSignIn, voiceDictation, voiceConversations, voicePrivacy, voiceAdvanced
 - `query` (text): Search settings — Search settings by displayed title, keywords or description. For example, search Waiting sound for the Voice waiting cue.
 - `maxBytes` (number): Result byte budget — Optional UTF-8 JSON result budget supplied by the delivery caller. Full declarations are paged, never truncated. Omit for the complete catalog.
 - `cursor` (number): Discovery continuation — Continue with nextCursor from the previous result, keeping the same pageId, query and byte budget. total counts all matching declarations; absent nextCursor means discovery is complete.
@@ -25954,9 +26020,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
-- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
-- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `api`.
 
 ### Input guidance
 
@@ -31211,7 +31277,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `workflow.starters.list`
 
-**List starter workflow templates** — List named starter workflow templates in examples, each with a key and an unsaved definition. Use workflow.starters.resolve with a returned key to prepare a template for a selected Session. Listing creates no saved definition, trigger or Run.
+**List starter workflow templates** — List named starter workflow templates in examples. By default returns compact template summaries without full definitions (definitionsIncluded: false); use workflow.starters.resolve with a returned key to prepare a full template for a selected Session, or pass includeDefinitions: true. Supports optional query, limit and cursor paging. Listing creates no saved definition, trigger or Run.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -31221,7 +31287,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-No field hints are published. Use the typed input accepted by `execute`.
+- `query` (text): Filter query — Optional case-insensitive substring filter over starter key, titleKey, and descriptionKey.
+- `limit` (number): Page size — Maximum starter templates to return per page (1-100; defaults to 50).
+- `cursor` (number): Page cursor — Zero-based offset cursor from a previous nextCursor response.
+- `includeDefinitions` (boolean): Include full definitions — Set true to include full workflow definitions in each listed item; defaults to false to keep responses compact.
 
 ## `workflow.starters.resolve`
 
@@ -31401,6 +31470,24 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `workflow` (text): Repository Workflow reference — Select a Project checkout and use the repo reference returned by workflow.definition.list with includeRepo enabled.
 - `inputs` (json): Declared Workflow inputs — Values keyed by declared input names; validation does not save a definition or start a Run.
 - `target` (json): Target
+
+## `workspace.files.exec`
+
+**Run a shell command in the Session workspace** — Run a shell command in the calling Session’s managed workspace. The exit code and bounded output tails are returned. The optional cwd is relative to that workspace.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `agent`, `mcp`, `rpc`, `api`.
+
+### Input guidance
+
+- `rootPath` (text, required): Root path
+- `workspace` (json): Workspace
+- `command` (text, required): Command
+- `cwd` (text): Cwd
+- `machineId` (text, required): Machine id
 
 ## `workspace.files.link.get`
 
