@@ -470,9 +470,14 @@ function VoiceGlanceQuotaActions(props: Readonly<{
     () => applyVoiceConversationsMode(settings, voiceProviderRegistry, 'local'),
     [settings],
   );
-  const switchToOwnStack = () => {
+  const switchToOwnStack = async () => {
     if (!ownStack) return;
-    setSettings(ownStack);
+    try {
+      await setSettings(ownStack);
+    } catch {
+      // The settings writer presents the failure. Keep the recovery choices available.
+      return;
+    }
     props.onSwitched?.();
   };
   const size = props.sheet ? 'normal' : 'small';

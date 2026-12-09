@@ -392,7 +392,7 @@ describe('VoiceGlance', () => {
         expect(voice.onDismissFailedAttempt).toHaveBeenCalledTimes(1);
     });
 
-    it('at 0 Happier Voice minutes says nothing extra was charged and offers Switch to your own stack, which puts the stopped attempt away', async () => {
+    it('keeps the stopped attempt when switching to your own stack cannot save the account setting', async () => {
         const { applyVoiceConversationsMode } = await import('@happier-dev/protocol/voice/settings/providerSelection');
         const { createDefaultVoiceProviderRegistry } = await import('@/voice/registry/defaultRegistry');
         const { voiceSettingsDefaults } = await import('@/sync/domains/settings/voiceSettings');
@@ -412,8 +412,8 @@ describe('VoiceGlance', () => {
             expect(screen.getTextContent()).toContain(t('settingsVoice.pages.minutes.usedUpBodyShort'));
 
             await act(async () => { screen!.pressByTestId('voice-glance-switch-own-stack'); });
-            // The mode write itself goes through the Voice settings writer (its own Account-scoped tests).
-            expect(voice.onDismissFailedAttempt).toHaveBeenCalledTimes(1);
+            expect(voice.onDismissFailedAttempt).not.toHaveBeenCalled();
+            expect(screen.findByTestId('voice-glance-switch-own-stack')).not.toBeNull();
         } finally {
             storage.setState({ settings: previous });
         }
