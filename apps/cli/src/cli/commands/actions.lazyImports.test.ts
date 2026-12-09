@@ -140,8 +140,10 @@ describe('Action command loading', () => {
       let settingsDecryptorLoads = 0;
       let textMergeEngineLoads = 0;
       let syncClientBarrelLoads = 0;
+      let deploymentTelemetryBarrelLoads = 0;
       const hooks = registerHooks({ load(url, context, next) {
         if (url.endsWith('/cli/src/settings/accountSettingsClient.ts')) settingsDecryptorLoads++;
+        if (/\\/packages\\/deployments\\/(?:src|dist)\\/telemetry\\/export\\.(?:ts|js)$/.test(url)) deploymentTelemetryBarrelLoads++;
         if (/\\/packages\\/protocol\\/(?:src|dist)\\/diff\\/threeWayText\\.(?:ts|js)$/.test(url)) textMergeEngineLoads++;
         if (/\\/packages\\/sync-client\\/(?:src|dist)\\/index\\.(?:ts|js)$/.test(url)) syncClientBarrelLoads++;
         if (url.endsWith('/cli/actions/compileSingleCommand.ts')) builtInCompilerLoads++;
@@ -167,7 +169,7 @@ describe('Action command loading', () => {
           },
         });
         process.exitCode = 0;
-        console.log(JSON.stringify({ requests, intentReads, unrelatedLoads, heavyModuleLoads, approvalPromptLoads, builtInCompilerLoads, managedInstallationLoads, protocolActionsBarrelLoads, preCredentialLoads, settingsDecryptorLoads, textMergeEngineLoads, syncClientBarrelLoads }));
+        console.log(JSON.stringify({ requests, intentReads, unrelatedLoads, heavyModuleLoads, approvalPromptLoads, builtInCompilerLoads, managedInstallationLoads, protocolActionsBarrelLoads, preCredentialLoads, settingsDecryptorLoads, textMergeEngineLoads, syncClientBarrelLoads, deploymentTelemetryBarrelLoads }));
       } finally {
         hooks.deregister();
         server.closeAllConnections();
@@ -184,10 +186,10 @@ describe('Action command loading', () => {
     expect(JSON.parse(census!)).toEqual({ requests: ['action.spec.get', 'action.invoke'], intentReads: 1, unrelatedLoads: 0, heavyModuleLoads: 1, approvalPromptLoads: 0,
       builtInCompilerLoads: 0, managedInstallationLoads: 0, protocolActionsBarrelLoads: 0,
       preCredentialLoads: { enrollmentLoads: 0, externalActionApiLoads: 0 },
-      settingsDecryptorLoads: 0, textMergeEngineLoads: 0, syncClientBarrelLoads: 0 });
+      settingsDecryptorLoads: 0, textMergeEngineLoads: 0, syncClientBarrelLoads: 0, deploymentTelemetryBarrelLoads: 0 });
   }, 120_000);
 
-  it('resolves a live daemon control target without loading service management', async () => {
+  it('resolves a live daemon control target without loading daemon command clients', async () => {
     const repo = resolve(import.meta.dirname, '../../../../..');
     const entry = resolve(repo, 'apps/cli/src/daemon/multiDaemon.ts');
     const script = `

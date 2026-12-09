@@ -57,7 +57,7 @@ import { isDeploymentReadCarrierAdmissionV1, isTerminalDeploymentTelemetryReadAd
 import { isManagedControllerCodecActionV1, isReviewedMachineSetupCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, sealManagedControllerActionCodecV1, type InstallationKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MachineContentKeyUnavailableError, resolvePublishedMachineContentCodec } from '@/api/machine/machineDataEncryptionKey';
 import { StoredMachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
-import { readTelemetryCollectorKeyPinsV1, type TelemetryCollectorKeyPinPortsV1 } from '@happier-dev/deployments/telemetry';
+import type { TelemetryCollectorKeyPinPortsV1 } from '@happier-dev/deployments/telemetry';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -1821,7 +1821,8 @@ async function prepareOriginalAccountAction(
           try {
             // The sealing owner refuses a Home-delivered key its Environment content does not pin.
             const collectorKeyPins = telemetryRead && isTelemetryCollectorKeyPinRequiredV1(authorization.binding)
-              ? await readTelemetryCollectorKeyPinsV1(telemetryRead.telemetryCollector.environmentIds,
+              ? await (await import('@happier-dev/deployments/telemetry')).readTelemetryCollectorKeyPinsV1(
+                telemetryRead.telemetryCollector.environmentIds,
                 createTelemetryCollectorKeyPinPorts({ homeUrl, headers, credentials: input.credentials,
                   serverIdentityId, ...(input.signal ? { signal: input.signal } : {}) }),
                 readTelemetryEnvironmentContentV1(authorization.binding)) : undefined;
