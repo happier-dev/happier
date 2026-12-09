@@ -140,7 +140,16 @@ function canonicalizeEasJson(eas, appEnv) {
   /** @type {Record<string, any>} */
   const nextBuild = {};
   for (const name of Object.keys(buildProfiles).sort()) {
-    if (keep.has(name)) nextBuild[name] = buildProfiles[name];
+    if (keep.has(name)) {
+      const profile = buildProfiles[name];
+      const env = { ...profile.env };
+      // Packaging, optimizer switches and compiler memory do not change the JS/native API.
+      delete env.HAPPIER_ANDROID_BUILD_ARCHS;
+      delete env.HAPPIER_ANDROID_ENABLE_MINIFY;
+      delete env.HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES;
+      delete env.HAPPIER_ANDROID_GRADLE_JVMARGS;
+      nextBuild[name] = { ...profile, ...(profile.env ? { env } : {}) };
+    }
   }
 
   return { ...eas, build: nextBuild };
@@ -282,7 +291,7 @@ const config = {
       }
     }
 
-    if (src.type === 'file' && (filePath === 'eas.json' || filePath === 'appVariantConfig.cjs')) {
+    if (src.type === 'file' && (filePath === 'eas.json' || filePath === 'appVariantConfig.cjs' || filePath === 'modules/happier-crypto-worker/android/build.gradle')) {
       const key = filePath;
       if (chunk != null) {
         const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
@@ -298,6 +307,16 @@ const config = {
           const parsed = parseJsonBuffer(full);
           const canon = canonicalizeEasJson(parsed, appEnv);
           return stableStringify(canon);
+        }
+
+        if (filePath === 'modules/happier-crypto-worker/android/build.gradle') {
+          // Normalize only ABI selection and use of the already-fingerprinted root NDK.
+          // Keep dependencies, CMake inputs, compiler flags and native source fingerprinted.
+          return full.toString('utf8')
+            .replace(/^def reactNativeArchitectures = project\.findProperty\("reactNativeArchitectures"\)\?\.split\(","\)\s*$/gm, '')
+            .replace(/^  ndkVersion rootProject\.ext\.ndkVersion\s*$/gm, '')
+            .replace(/^    if \(reactNativeArchitectures\) \{\n      ndk \{\n        abiFilters\(\*reactNativeArchitectures\)\n      \}\n    \}\s*$/gm, '')
+            .replace(/\n\s*\n/g, '\n').trim();
         }
 
         if (filePath === 'appVariantConfig.cjs') {

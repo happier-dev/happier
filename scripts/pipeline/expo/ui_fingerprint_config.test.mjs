@@ -272,3 +272,25 @@ test('native autolinking fingerprints ignore dependency discovery order', () => 
     else process.env.APP_ENV = previous;
   }
 });
+
+test('build-only Android packaging does not change compatibility while native inputs still do', () => {
+  const config = loadUiFingerprintConfig();
+  const original = process.env.APP_ENV;
+  process.env.APP_ENV = 'production';
+  try {
+    const transform = (filePath, value) => config.fileHookTransform({ type: 'file', filePath }, Buffer.from(value), true);
+    const eas = { build: { production: { env: { APP_ENV: 'production' } } } };
+    const packaging = structuredClone(eas);
+    Object.assign(packaging.build.production.env, { HAPPIER_ANDROID_BUILD_ARCHS: 'armeabi-v7a,arm64-v8a', HAPPIER_ANDROID_ENABLE_MINIFY: '1', HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES: '1', HAPPIER_ANDROID_GRADLE_JVMARGS: '-Xmx4096m' });
+    assert.equal(transform('eas.json', JSON.stringify(eas)), transform('eas.json', JSON.stringify(packaging)));
+    packaging.build.production.env.EXPO_APP_BUNDLE_ID = 'other.app';
+    assert.notEqual(transform('eas.json', JSON.stringify(eas)), transform('eas.json', JSON.stringify(packaging)));
+    const gradlePath = 'modules/happier-crypto-worker/android/build.gradle';
+    const gradle = 'android {\n  namespace "dev.happier.cryptoworker"\n  defaultConfig {\n    externalNativeBuild { cmake { cppFlags "-O2" } }\n  }\n}\n';
+    const buildOnly = 'def reactNativeArchitectures = project.findProperty("reactNativeArchitectures")?.split(",")\n\n' + gradle.replace('android {', 'android {\n  ndkVersion rootProject.ext.ndkVersion').replace('  defaultConfig {', '  defaultConfig {\n    if (reactNativeArchitectures) {\n      ndk {\n        abiFilters(*reactNativeArchitectures)\n      }\n    }\n');
+    assert.equal(transform(gradlePath, gradle), transform(gradlePath, buildOnly));
+    assert.notEqual(transform(gradlePath, gradle), transform(gradlePath, buildOnly.replace('cppFlags "-O2"', 'cppFlags "-DNEW_ABI"')));
+  } finally {
+    if (original === undefined) delete process.env.APP_ENV; else process.env.APP_ENV = original;
+  }
+});
