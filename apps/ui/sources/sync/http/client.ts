@@ -728,6 +728,8 @@ async function requestAtEndpoint<T>(
                         serverUrl: context.endpointUrl,
                         serverId: context.serverId,
                         credentials: { token: usedToken },
+                        runtimeOrigin: context.runtimeOrigin,
+                        ...(homeCarrier ? { homeCarrier } : {}),
                     });
                     assertRequestContextCurrent(context);
                     if (renewed?.token && renewed.token !== usedToken) {
@@ -852,6 +854,8 @@ async function requestAtEndpoint<T>(
                         serverId: context.serverId,
                         credentials: { token: usedToken },
                         force: true,
+                        runtimeOrigin: context.runtimeOrigin,
+                        ...(homeCarrier ? { homeCarrier } : {}),
                     });
                 } catch {
                     // A reachable Home can still have a temporary refresh

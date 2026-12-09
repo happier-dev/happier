@@ -1,28 +1,58 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from './tokenStorage.testHelpers';
 import { installLocalStorageMock, installWebLockManagerMock } from './tokenStorage.web.testHelpers';
+import { encodeBase64 } from '@/encryption/base64';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+
+const runtimeFetchMock = vi.hoisted(() => vi.fn());
+vi.mock('@/utils/system/runtimeFetch', () => ({
+    runtimeFetch: (...args: unknown[]) => runtimeFetchMock(...args),
+    runtimeFetchManualResponse: (...args: unknown[]) => runtimeFetchMock(...args),
+}));
 
 installTokenStorageWebPlatformMocks();
 installTokenStorageTestIsolation('refresh_stored_credentials');
 
 const { TokenStorage } = await import('./tokenStorage');
-const { refreshStoredCredentialsForServer } = await import('./refreshStoredCredentials');
+const { refreshStoredCredentialsForServer, tokenExpiresSoon } = await import('./refreshStoredCredentials');
+await import('@/auth/flows/getToken');
 
 const token = (expirySeconds: number, nonce: string) =>
     `e30.${Buffer.from(JSON.stringify({ sub: 'account-1', exp: expirySeconds, nonce })).toString('base64url')}.sig`;
 
 describe('refreshStoredCredentialsForServer', () => {
+    it('treats a legacy signed bearer without expiry as due for silent renewal', () => {
+        const legacy = `e30.${Buffer.from(JSON.stringify({ sub: 'account-1', sid: 'sign-in-1' })).toString('base64url')}.sig`;
+        expect(tokenExpiresSoon(legacy)).toBe(true);
+    });
     let restoreStorage: () => void;
     let restoreLocks: () => void;
 
     beforeEach(() => {
         restoreStorage = installLocalStorageMock().restore;
         restoreLocks = installWebLockManagerMock().restore;
+        runtimeFetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
     });
     afterEach(() => {
         vi.unstubAllGlobals();
+        runtimeFetchMock.mockReset();
         restoreStorage();
         restoreLocks();
+    });
+
+    it('reissues a current pre-sign-in bearer on first use', async () => {
+        const serverUrl = 'https://refresh-legacy-app.test';
+        const serverId = 'srv_refresh_legacy_app';
+        const old = { token: token(Math.floor(Date.now() / 1000) + 3600, 'legacy') };
+        const nextToken = token(Math.floor(Date.now() / 1000) + 24 * 60 * 60, 'reissued');
+        expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId }, old)).toBe(true);
+        const request = vi.fn(async (_path: string, init: RequestInit) => {
+            expect(new Headers(init.headers).get('Authorization')).toBe(`Bearer ${old.token}`);
+            return Response.json({ token: nextToken, refreshCredential: 'hpr1.signin.first' });
+        });
+        const result = await refreshStoredCredentialsForServer({ serverUrl, serverId, credentials: old, request });
+        expect(request).toHaveBeenCalledOnce();
+        expect(result).toEqual({ ...old, token: nextToken, refreshCredential: 'hpr1.signin.first' });
     });
 
     it('silently renews a paired app opened after 45 days and preserves its Home custody', async () => {
@@ -44,5 +74,38 @@ describe('refreshStoredCredentialsForServer', () => {
         expect(renewed).toEqual({ ...old, token: nextToken, refreshCredential: 'hpr1.signin.new-secret' });
         expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId })).toEqual(renewed);
         expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        { name: 'reopens after 45 days', oldAgeDays: 45, force: false },
+        { name: 'receives a 401 while active', oldAgeDays: -1, force: true },
+    ])('re-signs a recovery-secret challenge when an app $name', async ({ oldAgeDays, force }) => {
+        const serverUrl = 'https://refresh-keyed-app.test';
+        const serverId = 'srv_refresh_keyed_app';
+        const secret = new Uint8Array(32).fill(11);
+        const old = { token: token(Math.floor(Date.now() / 1000) - oldAgeDays * 24 * 60 * 60, 'keyed-old'),
+            secret: encodeBase64(secret) };
+        const nextToken = token(Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60, 'keyed-new');
+        expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId }, old)).toBe(true);
+        const paths: string[] = [];
+        runtimeFetchMock.mockImplementation(async (input: string) => {
+            const path = new URL(String(input)).pathname;
+            paths.push(path);
+            const body = path === '/v1/features'
+                ? createRootLayoutFeaturesResponse({ capabilities: { auth: { methods: [], keyChallenge: { v2: true },
+                    signup: { methods: [] }, login: { methods: [], requiredProviders: [] },
+                    recovery: { providerReset: { providers: [] } }, ui: { autoRedirect: { enabled: false, providerId: null } },
+                    providers: {}, misconfig: [] }, serverIdentity: { serverIdentityId: serverId } } })
+                : path === '/v1/auth/challenge'
+                    ? { challengeId: 'challenge-keyed-renew', nonce: 'nonce-keyed-renew',
+                        issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                        audience: { origin: serverUrl, serverIdentityId: serverId } }
+                    : { success: true, token: nextToken };
+            return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        });
+        const renewed = await refreshStoredCredentialsForServer({ serverUrl, serverId, credentials: old, force });
+        expect(renewed).toEqual({ ...old, token: nextToken });
+        expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId })).toEqual(renewed);
+        expect(paths).toEqual(['/v1/features', '/v1/auth/challenge', '/v1/auth']);
     });
 });

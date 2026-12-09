@@ -99,6 +99,9 @@ function createKeyChallengeV2LoginPayload(params: Readonly<{
     challenge: KeyChallengeV2IssueResponse;
     signing: tweetnacl.SignKeyPair;
     requireExistingAccount?: true;
+    expectedAccountId?: string;
+    contentPublicKey?: Uint8Array;
+    contentPublicKeySig?: Uint8Array;
 }>): Readonly<Record<string, string | true>> {
     return {
         proofSuite: "ed25519",
@@ -111,6 +114,7 @@ function createKeyChallengeV2LoginPayload(params: Readonly<{
                     proofSuite: "ed25519", purpose: "account", credentialKind: "account", locator: params.signing.publicKey,
                     challenge: {
                         ...params.challenge,
+                        ...(params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {}),
                         ...(params.requireExistingAccount ? { requireExistingAccount: true } : {}),
                     },
                 }),
@@ -119,6 +123,9 @@ function createKeyChallengeV2LoginPayload(params: Readonly<{
             ),
         ),
         ...(params.requireExistingAccount ? { requireExistingAccount: true } : {}),
+        ...(params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {}),
+        ...(params.contentPublicKey ? { contentPublicKey: privacyKit.encodeBase64(ownedBytes(params.contentPublicKey)) } : {}),
+        ...(params.contentPublicKeySig ? { contentPublicKeySig: privacyKit.encodeBase64(ownedBytes(params.contentPublicKeySig)) } : {}),
     };
 }
 
@@ -1262,7 +1269,10 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
         const signing = tweetnacl.sign.keyPair();
         const publicKey = privacyKit.encodeHex(ownedBytes(signing.publicKey));
         const accountCountBefore = await db.account.count();
-        await db.account.create({ data: { publicKey, encryptionMode: "plain" } });
+        const contentKey = tweetnacl.box.keyPair();
+        const contentPublicKeySig = createContentKeyBinding(signing.secretKey, contentKey.publicKey);
+        const account = await db.account.create({ data: { publicKey, encryptionMode: "e2ee",
+            contentPublicKey: new Uint8Array(contentKey.publicKey), contentPublicKeySig: new Uint8Array(contentPublicKeySig) } });
         const existingIssued = await app.inject({
             method: "POST",
             url: "/v1/auth/challenge",
@@ -1276,11 +1286,54 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
                 challenge: existingIssued.json() as KeyChallengeV2IssueResponse,
                 signing,
                 requireExistingAccount: true,
+                contentPublicKey: contentKey.publicKey, contentPublicKeySig,
             }),
         });
         expect(existingResponse.statusCode).toBe(200);
         expect(existingResponse.json()).toEqual({ success: true, token: expect.any(String) });
+        const payload = JSON.parse(Buffer.from((existingResponse.json() as { token: string }).token.split('.')[1]!, 'base64url').toString('utf8')) as { exp?: number };
+        expect(payload.exp).toBeGreaterThan(Math.floor(Date.now() / 1000) + 29 * 24 * 60 * 60);
+        expect(payload.exp).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60);
         await expect(db.account.count()).resolves.toBe(accountCountBefore + 1);
+
+        const expiredBearer = (existingResponse.json() as { token: string }).token;
+        const signInId = (await auth.verifyTokenForRoute(expiredBearer))?.signIn?.id;
+        expect(signInId).toBeTruthy();
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date(Date.now() + 31 * 24 * 60 * 60_000));
+        try {
+            expect(await auth.verifyTokenForRoute(expiredBearer)).toBeNull();
+            const renewalChallenge = await app.inject({ method: 'POST', url: '/v1/auth/challenge',
+                payload: { expectedAccountId: account.id } });
+            expect(renewalChallenge.statusCode).toBe(200);
+            const renewed = await app.inject({ method: 'POST', url: '/v1/auth',
+                headers: { authorization: `Bearer ${expiredBearer}` },
+                payload: createKeyChallengeV2LoginPayload({
+                    challenge: renewalChallenge.json() as KeyChallengeV2IssueResponse,
+                    signing, requireExistingAccount: true,
+                    expectedAccountId: account.id,
+                    contentPublicKey: contentKey.publicKey, contentPublicKeySig,
+                }),
+            });
+            expect(renewed.statusCode, renewed.body).toBe(200);
+            expect((await auth.verifyTokenForRoute((renewed.json() as { token: string }).token))?.signIn?.id).toBe(signInId);
+
+            await db.accountSignIn.delete({ where: { id: signInId! } });
+            const removedChallenge = await app.inject({ method: 'POST', url: '/v1/auth/challenge',
+                payload: { expectedAccountId: account.id } });
+            const removed = await app.inject({ method: 'POST', url: '/v1/auth',
+                headers: { authorization: `Bearer ${expiredBearer}` },
+                payload: createKeyChallengeV2LoginPayload({
+                    challenge: removedChallenge.json() as KeyChallengeV2IssueResponse,
+                    signing, requireExistingAccount: true,
+                    expectedAccountId: account.id,
+                    contentPublicKey: contentKey.publicKey, contentPublicKeySig,
+                }),
+            });
+            expect(removed.statusCode).toBe(401);
+        } finally {
+            vi.useRealTimers();
+        }
 
         await app.close();
         harness.resetEnv();

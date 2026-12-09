@@ -2,6 +2,7 @@ import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { decodeJwt } from 'jose';
+import { createPersistentTokenGenerator } from 'privacy-kit';
 import { ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { auth } from '@/app/auth/auth';
@@ -123,6 +124,49 @@ describe('refresh credential route', () => {
             const retry = await bootstrap();
             expect(retry.statusCode, retry.body).toBe(200);
             expect(retry.json().refreshCredential).toBe(first.json().refreshCredential);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it('reissues a current pre-sign-in bearer on first use', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const generator = await createPersistentTokenGenerator({ service: 'handy', seed: process.env.HANDY_MASTER_SECRET! });
+        const legacy = await generator.new({ user: account.id });
+        expect(decodeJwt(legacy).sid).toBeUndefined();
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        registerRefreshCredentialRoute(app);
+        try {
+            const response = await app.inject({ method: 'POST', url: '/v1/auth/refresh/bootstrap',
+                headers: { authorization: `Bearer ${legacy}` } });
+            expect(response.statusCode, response.body).toBe(200);
+            const issued = response.json<{ token: string; refreshCredential: string }>();
+            expect(decodeJwt(issued.token).sid).toEqual(expect.any(String));
+            expect(await auth.verifyToken(issued.token)).toMatchObject({ userId: account.id, authTokenKind: 'account' });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it('does not bootstrap a keyless sign-in idle for more than a year', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const token = await inTx(tx => auth.createTokenInTx(tx, account.id, undefined,
+            { signIn: 'new', signInMethod: 'email_password', kind: 'account', authority: 'present_user' }));
+        const signInId = decodeJwt(token).sid;
+        expect(typeof signInId).toBe('string');
+        await db.accountSignIn.update({ where: { id: signInId as string }, data: {
+            createdAt: new Date(Date.now() - 366 * 24 * 60 * 60_000), lastSeenAt: null,
+        } });
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        registerRefreshCredentialRoute(app);
+        try {
+            const response = await app.inject({ method: 'POST', url: '/v1/auth/refresh/bootstrap',
+                headers: { authorization: `Bearer ${token}` } });
+            expect(response.statusCode).toBe(401);
         } finally {
             await app.close();
         }

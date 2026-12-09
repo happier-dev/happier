@@ -414,7 +414,9 @@ function registerKeyChallengeAuthRoutesForPurpose(
             // passed, so the stamp records what was actually verified.
             const bearer = readBearerCredential(request.headers.authorization);
             const incumbent = bearer && purpose.tokenKind === "account" && tokenKind === "account"
-                ? await auth.verifyTokenForRoute(bearer) : null;
+                ? await auth.verifyTokenForRoute(bearer)
+                    ?? await auth.verifyExpiredAccountTokenForKeyChallengeReplacement(bearer)
+                : null;
             if (bearer && (!incumbent || incumbent.userId !== expectedAccount.id || incumbent.authTokenKind !== "account")) {
                 return reply.code(401).send({ error: "Invalid token" });
             }
@@ -450,7 +452,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
                         const proof = await readAccountPqRecipientEnrollmentInTx(tx, expectedAccount.id);
                         if (proof?.binding.v !== 2) throw new InvalidAccountKeyChallengeProof();
                     }
-                    return auth.createTokenInTx(tx, expectedAccount.id, undefined, { signIn, signInMethod: verifiedMethodId,
+                    return auth.createKeyChallengeTokenInTx(tx, expectedAccount.id, undefined, { signIn, signInMethod: verifiedMethodId,
                         kind: tokenKind,
                         authority: AUTH_TOKEN_KIND_AUTHORITIES[tokenKind],
                         authenticationEvidence: [{ kind: "home_method", methodId: verifiedMethodId }],
@@ -545,7 +547,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
         }
 
         function mintSignInInTx(tx: Tx, accountId: string): Promise<string> {
-            return auth.createTokenInTx(tx, accountId, undefined, { signIn: "new", signInMethod: "key_challenge",
+            return auth.createKeyChallengeTokenInTx(tx, accountId, undefined, { signIn: "new", signInMethod: "key_challenge",
                 kind: tokenKind,
                 authority: AUTH_TOKEN_KIND_AUTHORITIES[tokenKind],
                 authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],

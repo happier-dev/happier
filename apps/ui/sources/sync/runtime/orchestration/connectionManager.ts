@@ -216,11 +216,42 @@ export async function resolveCredentialsForActiveServer(
     const stored = await TokenStorage.getCredentialsForServerUrl(snapshot.serverUrl, {
         serverId: snapshot.serverId,
     });
-    if (!stored || 'secret' in stored) return stored;
+    if (!stored) return stored;
     const profile = getServerProfileById(snapshot.serverId);
     const descriptor = profile?.homeConnectionDescriptor;
     try {
-        const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
+        const { refreshStoredCredentialsForServer, tokenExpiresSoon } = await import('@/auth/storage/refreshStoredCredentials');
+        if ('secret' in stored) {
+            if (!tokenExpiresSoon(stored.token)) return stored;
+            if (!descriptor) {
+                return await refreshStoredCredentialsForServer({
+                    serverUrl: snapshot.serverUrl, serverId: snapshot.serverId, credentials: stored,
+                });
+            }
+            const provisional = await acquireEligibleHomeCarrier({
+                descriptor, verification: { kind: 'enrollment' }, acquireNative: acquireNativeHomeTunnel,
+            });
+            try {
+                if (provisional.kind === 'browser_iroh') {
+                    return await refreshStoredCredentialsForServer({
+                        serverUrl: snapshot.serverUrl, serverId: snapshot.serverId, credentials: stored,
+                        homeCarrier: provisional.carrier,
+                    });
+                }
+                if (provisional.kind === 'native_iroh' || provisional.kind === 'https') {
+                    return await refreshStoredCredentialsForServer({
+                        serverUrl: snapshot.serverUrl, serverId: snapshot.serverId, credentials: stored,
+                        runtimeOrigin: provisional.kind === 'native_iroh'
+                            ? provisional.lease.runtimeOrigin : provisional.runtimeOrigin,
+                    });
+                }
+                throw new ServerScopedTransportUnavailableError();
+            } finally {
+                if (provisional.kind === 'browser_iroh' || provisional.kind === 'native_iroh') {
+                    await provisional.release().catch(() => undefined);
+                }
+            }
+        }
         return await refreshStoredCredentialsForServer({
             serverUrl: snapshot.serverUrl,
             serverId: snapshot.serverId,

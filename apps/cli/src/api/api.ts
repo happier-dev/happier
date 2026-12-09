@@ -15,7 +15,8 @@ import { AccessibleMachineAccessV1Schema } from '@happier-dev/protocol/machines/
 import { MACHINE_INSTALLATION_BINDING_STALE, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE, type MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachineRegistrationReplacementResultSchema } from '@happier-dev/protocol/machines/identity/machineReplacement';
 import { MachineKeyBasisV1Schema, MachinePublishedRowV1Schema, MachineContentKeyTransitionResultV1Schema, prepareMachineContentKeyV1, MachineContentKeyPreparationErrorV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readAccountIdFromToken, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';
+import { renewStoredCredentialsForActiveHome, tokenExpiresSoon } from '@/auth/refreshStoredCredentials';
 import { join } from 'node:path';
 import { createMachineContentCodec } from './machine/machineStoredContent';
 import { parseMachinePublishedMetadataV1, parseMachinePublishedDaemonStateV1, StoredMachinePublishedMetadataV1Schema, StoredMachinePublishedDaemonStateV1Schema, projectMachinePublishedMetadataFromRowV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -305,6 +306,18 @@ const RUNNER_BROKER_ORIGIN = {
 export class ApiClient {
 
   static async create(credential: StoredCredentials) {
+    if (credential.refreshCredential && tokenExpiresSoon(credential.token)
+      && !credential.requesterSessionCredentialScope) {
+      const current = await readStoredCredentials().catch(() => null);
+      if (sameStoredCredentials(credential, current)) {
+        const renewed = await renewStoredCredentialsForActiveHome().catch(() => null);
+        const signInId = readAccountSignInIdFromToken(credential.token);
+        if (renewed && signInId && readAccountSignInIdFromToken(renewed.token) === signInId
+          && readAccountIdFromToken(renewed.token) === readAccountIdFromToken(credential.token)) {
+          return new ApiClient(renewed);
+        }
+      }
+    }
     return new ApiClient(credential);
   }
 

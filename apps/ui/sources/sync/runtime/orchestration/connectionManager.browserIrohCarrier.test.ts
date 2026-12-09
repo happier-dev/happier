@@ -4,6 +4,9 @@ import { createTokenStorageModuleMock } from '@/dev/testkit';
 import type { AuthCredentials } from '@/auth/storage/authCredentials';
 import { IrohError } from '@happier-dev/iroh-native';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { encodeBase64 } from '@/encryption/base64';
+
 
 const CANONICAL_URL = 'https://ingressless-home.example.test';
 const HOME_ENDPOINT_ID = 'a'.repeat(64);
@@ -57,7 +60,7 @@ function mockEnvironment(options: Readonly<{
     profile?: Record<string, unknown> | null;
     browserHost?: boolean;
     snapshot?: Record<string, unknown>;
-    credentials?: Readonly<{ token: string; refreshCredential?: string }>;
+    credentials?: AuthCredentials;
 }> = {}): Readonly<{
     syncSwitchServer: ReturnType<typeof vi.fn>;
     retryNow: ReturnType<typeof vi.fn>;
@@ -69,7 +72,8 @@ function mockEnvironment(options: Readonly<{
         serverUrl: CANONICAL_URL,
         generation: 42,
     };
-    vi.doMock('@/sync/domains/server/serverRuntime', () => ({
+    vi.doMock('@/sync/domains/server/serverRuntime', async (importOriginal) => ({
+        ...(await importOriginal<typeof import('@/sync/domains/server/serverRuntime')>()),
         getActiveServerSnapshot: () => snapshot,
         getActiveServerHomeCarrier: () => null,
         captureActiveServerRuntimeTarget: () => ({
@@ -79,7 +83,8 @@ function mockEnvironment(options: Readonly<{
         publishActiveServerRuntimeOrigin: publishSpy,
         releaseActiveServerRuntimeOrigin: releasePublicationSpy,
     }));
-    vi.doMock('@/sync/domains/server/serverProfiles', () => ({
+    vi.doMock('@/sync/domains/server/serverProfiles', async (importOriginal) => ({
+        ...(await importOriginal<typeof import('@/sync/domains/server/serverProfiles')>()),
         getServerProfileById: () => (options.profile === undefined
             ? {
                 id: 'profile-a',
@@ -154,6 +159,40 @@ async function serveDeclaredHome(serverIdentityId: string | null): Promise<Array
 }
 
 describe('focused-Home browser Iroh carrier selection', () => {
+    it('renews a 45-day dormant recovery-key app over its sole Iroh carrier', async () => {
+        const secret = new Uint8Array(32).fill(17);
+        const token = (exp: number) => `e30.${Buffer.from(JSON.stringify({ sub: 'account-a', sid: 'sign-in-a', exp })).toString('base64url')}.signature`;
+        const expired = token(Math.floor(Date.now() / 1000) - 45 * 86_400);
+        const renewed = token(Math.floor(Date.now() / 1000) + 30 * 86_400);
+        const enrollment = { ...createBrowserCarrier('keyed-enrollment-lease'),
+            request: vi.fn(async (input: string) => {
+                const path = new URL(input).pathname;
+                if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({
+                    capabilities: { auth: { methods: [], keyChallenge: { v2: true }, signup: { methods: [] },
+                        login: { methods: [], requiredProviders: [] }, recovery: { providerReset: { providers: [] } },
+                        ui: { autoRedirect: { enabled: false, providerId: null } }, providers: {}, misconfig: [] },
+                        serverIdentity: { serverIdentityId: 'srv_home_a' } },
+                }));
+                if (path === '/v1/auth/challenge') return Response.json({ challengeId: 'keyed-challenge', nonce: 'nonce',
+                    issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                    audience: { origin: CANONICAL_URL, serverIdentityId: 'srv_home_a' } });
+                if (path === '/v1/auth') return Response.json({ token: renewed });
+                throw new Error(`Unexpected authentication path ${path}`);
+            }) };
+        const authenticated = createBrowserCarrier('keyed-authenticated-lease');
+        acquireBrowserCarrierSpy.mockImplementation(async request => request.purpose === 'enrollment' ? enrollment : authenticated);
+        const { readCredentials } = mockEnvironment({ credentials: { token: expired, secret: encodeBase64(secret) } });
+        const { switchConnectionToActiveServer } = await import('./connectionManager');
+        await switchConnectionToActiveServer();
+        expect(enrollment.request.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+            '/v1/features', '/v1/auth/challenge', '/v1/auth',
+        ]);
+        expect(enrollment.release).toHaveBeenCalled();
+        expect(readCredentials().token).toBe(renewed);
+        expect(acquireBrowserCarrierSpy).toHaveBeenCalledWith(expect.objectContaining({
+            purpose: 'authenticated_home', credentials: expect.objectContaining({ token: renewed }),
+        }));
+    }, 180_000);
     it('claims a refresh credential for a paired app over its sole Iroh carrier on first use', async () => {
         const issue = (generation: number) => `e30.${Buffer.from(JSON.stringify({ sub: 'account-a', sid: 'sign-in-a',
             generation })).toString('base64url')}.signature`;

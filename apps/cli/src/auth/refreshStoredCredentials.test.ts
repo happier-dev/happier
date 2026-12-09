@@ -41,6 +41,27 @@ describe('stored CLI refresh credential', () => {
     if (process.platform !== 'win32') expect((await stat(configuration.privateKeyFile)).mode & 0o077).toBe(0);
   });
 
+  it('renews an expired stored sign-in before a one-shot API client uses it', async () => {
+    const { readStoredCredentials, writeCredentialsTokenOnly } = await import('@/persistence');
+    const { ApiClient } = await import('@/api/api');
+    const old = token(Math.floor(Date.now() / 1000) - 60 * 24 * 60 * 60);
+    const next = token(Math.floor(Date.now() / 1000) + 24 * 60 * 60);
+    await writeCredentialsTokenOnly({ token: old, refreshCredential: 'hpr1.signin.old' });
+    const request = vi.fn(async () => Response.json({ token: next, refreshCredential: 'hpr1.signin.next' }));
+    vi.stubGlobal('fetch', request);
+    try {
+      const current = await readStoredCredentials();
+      expect(current).not.toBeNull();
+      const api = await ApiClient.create(current!);
+      const refreshed = await readStoredCredentials();
+      expect(refreshed).toMatchObject({ token: next, refreshCredential: 'hpr1.signin.next' });
+      expect(request).toHaveBeenCalledOnce();
+      expect(await api.forCredentials(refreshed!)).toBe(api);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }, 180_000);
+
   it('does not replace a newer credential committed while a refresh request is in flight', async () => {
     const { readStoredCredentials, writeCredentialsTokenOnly } = await import('@/persistence');
     const { renewStoredCredentialsForActiveHome } = await import('./refreshStoredCredentials');

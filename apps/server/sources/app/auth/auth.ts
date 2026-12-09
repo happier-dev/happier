@@ -1472,6 +1472,15 @@ class AuthModule {
         return (await this.createTokenInternalInTx(tx, userId, extras, options)).token;
     }
 
+    async createKeyChallengeTokenInTx(
+        tx: Tx,
+        userId: string,
+        extras: unknown | undefined,
+        options: CreateTokenOptions,
+    ): Promise<string> {
+        return (await this.createTokenInternalInTx(tx, userId, extras, options, 30 * 24 * 60 * 60)).token;
+    }
+
     async createRefreshableTokenInTx(
         tx: Tx,
         userId: string,
@@ -1972,6 +1981,14 @@ class AuthModule {
         return disposition.status === "verified" ? disposition.credential : null;
     }
 
+    /** Expired account bearers may only identify a still-current sign-in during
+     * a freshly signed key challenge. They never authorize ordinary requests. */
+    async verifyExpiredAccountTokenForKeyChallengeReplacement(token: string): Promise<VerifiedAuthToken | null> {
+        const verified = await this.verifyTokenInternal(token, { allowLegacyHome: false, allowExpired: true });
+        return verified && !isRejectedRestrictedCredential(verified)
+            && verified.authTokenKind === "account" && verified.signIn?.id ? verified : null;
+    }
+
     /**
      * Canonical request-boundary disposition. A cryptographically verified
      * restricted Runner credential remains distinguishable after its database
@@ -2001,7 +2018,7 @@ class AuthModule {
 
     private async verifyTokenInternal(
         token: string,
-        options: Readonly<{ allowLegacyHome: boolean }>,
+        options: Readonly<{ allowLegacyHome: boolean; allowExpired?: boolean }>,
     ): Promise<AuthTokenInternalVerification> {
         if (!this.tokens) {
             throw new Error('Auth module not initialized');
@@ -2035,10 +2052,11 @@ class AuthModule {
             };
         }
 
-        let decoded: DecodedAuthToken | null | undefined = this.tokenCache?.get(token);
+        let decoded: DecodedAuthToken | null | undefined = options.allowExpired ? undefined : this.tokenCache?.get(token);
         if (!decoded) {
             try {
-                const verified = await this.tokens.verifier.verify(token);
+                const verified = await this.tokens.verifier.verify(token,
+                    options.allowExpired ? { allowExpired: true } : undefined);
                 decoded = this.decodeAuthToken(verified, options);
             } catch {
                 log({ module: "auth", level: "error" }, "Token verification failed");
@@ -2048,12 +2066,13 @@ class AuthModule {
                 return null;
             }
             // The cache retains only data that passed cryptographic verification.
-            this.tokenCache?.set(token, decoded);
+            if (!options.allowExpired) this.tokenCache?.set(token, decoded);
         }
 
         if (decoded.legacy !== options.allowLegacyHome) return null;
         // A cached signature must retain the verifier's expiry boundary.
-        if (decoded.expiresAt !== undefined && decoded.expiresAt <= Math.floor(Date.now() / 1000)) return null;
+        if (!options.allowExpired && decoded.expiresAt !== undefined
+            && decoded.expiresAt <= Math.floor(Date.now() / 1000)) return null;
 
         if (decoded.provenance.kind === "community_index_publisher") {
             const claims = CommunityIndexPublisherCredentialClaimsV1Schema.safeParse(

@@ -6,7 +6,7 @@ import {
     AccountRefreshCredentialResponseV1Schema,
 } from '@happier-dev/protocol/auth/refreshCredential';
 import { auth } from '@/app/auth/auth';
-import { RefreshCredentialAlreadyIssuedError, renewRefreshCredentialInTx } from '@/app/auth/refreshCredentials';
+import { RefreshCredentialBootstrapRefusedError, renewRefreshCredentialInTx } from '@/app/auth/refreshCredentials';
 import { readBearerCredential } from '@/app/api/utils/verifyRequestPrincipal';
 import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
 import { eventRouter } from '@/app/events/eventRouter';
@@ -19,18 +19,22 @@ export function registerRefreshCredentialRoute(app: Fastify): void {
         schema: { response: { 200: AccountRefreshCredentialResponseV1Schema, 401: AccountRefreshCredentialErrorV1Schema } },
     }, async (request, reply) => {
         const bearer = readBearerCredential(request.headers.authorization);
-        const current = bearer ? await auth.verifyToken(bearer) : null;
-        if (!current?.signIn || !current.authTokenMintedAuthority
+        const current = bearer ? await auth.verifyTokenForRoute(bearer) : null;
+        const mintedAuthority = current?.authTokenMintedAuthority;
+        const signIn = current?.signIn ? { existing: current.signIn.id } as const
+            : current?.legacySignIn && current.tokenEpoch !== undefined
+                ? { replaces: { tokenEpoch: current.tokenEpoch } } as const : null;
+        if (!current || !signIn || !mintedAuthority
             || (current.authTokenKind !== 'account' && current.authTokenKind !== 'terminal'
                 && current.authTokenKind !== 'account_directory')) {
             return reply.code(401).send({ error: 'invalid_refresh_credential' });
         }
         const issued = await inTx(tx => auth.createRefreshableTokenInTx(tx, current.userId, current.extras, {
-            signIn: { existing: current.signIn!.id }, kind: current.authTokenKind,
-            authority: current.authTokenMintedAuthority,
+            signIn, kind: current.authTokenKind,
+            authority: mintedAuthority,
             ...(current.authenticationEvidence ? { authenticationEvidence: current.authenticationEvidence } : {}),
         })).catch(error => {
-            if (error instanceof RefreshCredentialAlreadyIssuedError) return null;
+            if (error instanceof RefreshCredentialBootstrapRefusedError) return null;
             throw error;
         });
         if (!issued) return reply.code(401).send({ error: 'invalid_refresh_credential' });

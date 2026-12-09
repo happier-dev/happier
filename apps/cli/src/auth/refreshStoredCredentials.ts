@@ -8,7 +8,7 @@ import { readStoredCredentialsForServerId, replaceStoredCredentialsForServerIdIf
 
 const RENEW_BEFORE_EXPIRY_SECONDS = 5 * 60;
 
-function expiresSoon(token: string): boolean {
+export function tokenExpiresSoon(token: string): boolean {
   const exp = decodeJwtPayload(token)?.exp;
   return typeof exp === 'number' && exp <= Math.floor(Date.now() / 1000) + RENEW_BEFORE_EXPIRY_SECONDS;
 }
@@ -19,7 +19,7 @@ export async function renewStoredCredentialsForActiveHome(input: Readonly<{
   const current = await readStoredCredentialsForServerId(configuration.activeServerId);
   if (!current) return null;
   const refreshCredential = current.refreshCredential;
-  if (refreshCredential && !expiresSoon(current.token)) return current;
+  if (refreshCredential && !tokenExpiresSoon(current.token)) return current;
   if (!refreshCredential && current.encryption?.type === 'legacy') return current;
   if (!refreshCredential && !readAccountSignInIdFromToken(current.token)) return current;
   const request = input.request ?? ((path: string, init: RequestInit) =>

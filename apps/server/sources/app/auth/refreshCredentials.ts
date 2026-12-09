@@ -30,6 +30,12 @@ export type RefreshCredentialState = Readonly<{
     createdAt: Date;
 }>;
 
+function isIdleForRefresh(lastSeenAt: Date | null, createdAt: Date, now: Date): boolean {
+    const idleCutoff = new Date(now);
+    idleCutoff.setUTCFullYear(idleCutoff.getUTCFullYear() - 1);
+    return (lastSeenAt ?? createdAt) < idleCutoff;
+}
+
 export function decideRefreshCredential(
     state: RefreshCredentialState,
     presentedDigest: string,
@@ -39,9 +45,7 @@ export function decideRefreshCredential(
     const retiredIndex = state.retiredDigests.indexOf(presentedDigest);
     if (!current && retiredIndex < 0) return { status: 'invalid' };
 
-    const idleCutoff = new Date(now);
-    idleCutoff.setUTCFullYear(idleCutoff.getUTCFullYear() - 1);
-    if ((state.lastSeenAt ?? state.createdAt) < idleCutoff) return { status: 'expired' };
+    if (isIdleForRefresh(state.lastSeenAt, state.createdAt, now)) return { status: 'expired' };
 
     if (current) return { status: 'rotate' };
     if (retiredIndex === 0 && state.swappedAt
@@ -76,8 +80,8 @@ function readRetiredDigests(value: unknown): string[] | null {
 /** Issuance shares the sign-in transaction, so the plaintext never persists. */
 export type RefreshCredentialMintContext = Readonly<{ provenance: AuthTokenProvenanceAny; extras: unknown }>;
 
-export class RefreshCredentialAlreadyIssuedError extends Error {
-    constructor() { super('Refresh credential was already issued for this sign-in'); }
+export class RefreshCredentialBootstrapRefusedError extends Error {
+    constructor() { super('Refresh credential bootstrap refused for this sign-in'); }
 }
 
 function parseMintContext(serialized: string | null, kind: string): RefreshCredentialMintContext | null {
@@ -103,13 +107,15 @@ export async function issueRefreshCredentialInTx(tx: Tx, signInId: string, conte
         const row = await tx.accountSignIn.findUnique({
             where: { id: signInId },
             select: { refreshCredentialDigest: true, refreshCredentialContext: true,
+                createdAt: true, lastSeenAt: true,
                 refreshCredentialSwappedAt: true, refreshCredentialGraceSealed: true },
         });
         if (!row) throw new Error('Sign-in unavailable during refresh credential issuance');
+        if (isIdleForRefresh(row.lastSeenAt, row.createdAt, new Date())) throw new RefreshCredentialBootstrapRefusedError();
         if (row.refreshCredentialDigest) {
             if (row.refreshCredentialContext !== serializedContext || !row.refreshCredentialSwappedAt
                 || !row.refreshCredentialGraceSealed || Date.now() - row.refreshCredentialSwappedAt.getTime() > 60_000) {
-                throw new RefreshCredentialAlreadyIssuedError();
+                throw new RefreshCredentialBootstrapRefusedError();
             }
             return decoder.decode(decryptBytes(gracePath(signInId), row.refreshCredentialGraceSealed));
         }

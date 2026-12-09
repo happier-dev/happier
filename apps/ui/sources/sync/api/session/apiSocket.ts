@@ -1866,6 +1866,8 @@ class ApiSocket {
                         serverUrl: config.endpoint,
                         serverId,
                         credentials: { ...credentials, token: config.token },
+                        runtimeOrigin: transportEndpoint,
+                        ...(homeCarrier ? { homeCarrier } : {}),
                     });
                     if (!current || this.config !== config || config.isCurrent?.() === false
                         || !isHomeCredentialCurrent(serverId, { ...credentials, token: config.token })) {
