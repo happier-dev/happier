@@ -225,6 +225,21 @@
       "happier-source": "./src/runtime/identity/readSessionMetadataRuntimeDescriptor.ts",
       "types": "./dist/runtime/identity/readSessionMetadataRuntimeDescriptor.d.ts",
       "default": "./dist/runtime/identity/readSessionMetadataRuntimeDescriptor.js"
+    },
+    "./localControl": {
+      "happier-source": "./src/localControl.ts",
+      "types": "./dist/localControl.d.ts",
+      "default": "./dist/localControl.js"
+    },
+    "./sessionModes": {
+      "happier-source": "./src/sessionModes.ts",
+      "types": "./dist/sessionModes.d.ts",
+      "default": "./dist/sessionModes.js"
+    },
+    "./session/state/syncEngine": {
+      "happier-source": "./src/session/state/syncEngine.ts",
+      "types": "./dist/session/state/syncEngine.d.ts",
+      "default": "./dist/session/state/syncEngine.js"
     }
   },
   "files": [

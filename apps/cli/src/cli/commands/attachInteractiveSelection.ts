@@ -1,8 +1,6 @@
-import {
-  getAgentLocalControlCapability,
-  type AgentId,
-  type AttachSessionMetadataV1,
-} from '@happier-dev/agents';
+import { getAgentLocalControlCapability } from '@happier-dev/agents/localControl';
+import type { AgentId } from '@happier-dev/agents';
+import type { AttachSessionMetadataV1 } from '@happier-dev/agents';
 import { compareMachineHosts } from '@happier-dev/protocol/machines/host/normalizeMachineHost';
 import type { AccountSettings } from '@happier-dev/protocol';
 

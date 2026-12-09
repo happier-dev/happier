@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { writeSync } from 'node:fs';
 
-import { resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process';
+import { resolveWindowsCommandInvocation } from '@happier-dev/cli-common/windowsCommandInvocation';
 import type { AgentCliLaunchSpec } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
 
 const PROVIDER_CLI_PASSTHROUGH_MAX_BUFFER = 16 * 1024 * 1024;

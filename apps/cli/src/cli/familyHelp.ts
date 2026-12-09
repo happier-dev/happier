@@ -29,13 +29,13 @@ async function prepareBundledAgentHelp(
     providerArgs = args;
   }
   if (!agent) return null;
-  const [{ resolveCliAgentHelpRows }, { resolveAgentCliLaunchSpecForRuntime }] = await Promise.all([
-    import('./helpDeclarationFacts'), import('@/packagedRuntime/managedTools/agentCliLaunchSpec'),
+  const [{ resolveCliAgentHelpRows }, { resolveAgentCliLaunchSpecForRuntimeAsync }] = await Promise.all([
+    import('./helpDeclarationFacts'), import('@/packagedRuntime/managedTools/agentCliLaunchSpecAsync'),
   ]);
   const row = (await resolveCliAgentHelpRows(happyHomeDir, declarations)).find((candidate) =>
     candidate.identity?.pluginId === agent.pluginId && candidate.identity.localId === agent.id);
   if (!row?.runtimeSpec) return null;
-  const launch = resolveAgentCliLaunchSpecForRuntime(row.runtimeSpec);
+  const launch = await resolveAgentCliLaunchSpecForRuntimeAsync(row.runtimeSpec, { processEnv: process.env, cwd: process.cwd() });
   if (!launch) return null;
   const [{ renderRootHelpText }, { renderProviderSessionHelpText }, { spawnProviderCliPassthrough }] = await Promise.all([
     import('./rootHelpText'), import('./providerSessionHelpText'), import('./spawnProviderCliPassthrough'),

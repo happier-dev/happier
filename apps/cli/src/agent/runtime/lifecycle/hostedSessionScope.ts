@@ -1,5 +1,6 @@
 import type { SessionAccountChangesCheckpoint } from '../../../api/client/accountChangesCheckpoint';
-import { AsyncLocalStorage } from 'node:async_hooks';
+import { hostedSessionScope, readHostedSessionScope, sessionProcessEnvironment, sessionWorkingDirectory } from './hostedSessionScopeStore';
+export { readHostedSessionScope, sessionProcessEnvironment, sessionWorkingDirectory };
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { WorkspaceSource } from '@/workspaces/source/workspaceSource';
 import type { AgentRuntimeRunnerBootstrapV1 } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
@@ -64,7 +65,6 @@ export type HostedSessionScope = {
   readonly runnerBootstrap?: Readonly<{ path: string; bootstrap: AgentRuntimeRunnerBootstrapV1 }>;
 };
 
-const hostedSessionScope = new AsyncLocalStorage<HostedSessionScope>();
 
 /**
  * Run one Session's work inside its scope. A nested call joins the scope that
@@ -92,10 +92,6 @@ export function runAddedHostedSession<T>(
   return hostedSessionScope.run({ ...input, runtimeConfiguration: new SessionRuntimeConfiguration(input.environment), termination: null }, run);
 }
 
-export function readHostedSessionScope(): HostedSessionScope | undefined {
-  return hostedSessionScope.getStore();
-}
-
 /** Retain the registering Session when a transport invokes its callback from another async context. */
 export function bindToHostedSessionScope<TArgs extends unknown[], TResult>(
   callback: (...args: TArgs) => TResult,
@@ -103,11 +99,6 @@ export function bindToHostedSessionScope<TArgs extends unknown[], TResult>(
   const scope = hostedSessionScope.getStore();
   if (!scope) return callback;
   return (...args) => hostedSessionScope.run(scope, callback, ...args);
-}
-
-/** The current Session's process environment; `process.env` outside a Session. */
-export function sessionProcessEnvironment(): NodeJS.ProcessEnv {
-  return hostedSessionScope.getStore()?.environment ?? process.env;
 }
 
 /** Bind the Session identity of the current scope (Session swaps rebind it). */
@@ -142,11 +133,6 @@ export function bindHostedSessionWorkspaceSource(source: WorkspaceSource): void 
 export function bindHostedSessionProjectFilesSource(source: ScmCredentialFreeRepositorySelectorV1): void {
   const scope = hostedSessionScope.getStore();
   if (scope) scope.projectFilesSource = source;
-}
-
-/** The current Session's working directory; the process cwd outside a Session. */
-export function sessionWorkingDirectory(): string {
-  return hostedSessionScope.getStore()?.workingDirectory ?? process.cwd();
 }
 
 /**

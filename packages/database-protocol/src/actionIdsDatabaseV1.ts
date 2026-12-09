@@ -67,4 +67,4 @@ export {
     DATABASE_ACTION_IDS_V1,
     type DatabaseActionIdV1,
 } from '@happier-dev/plugin-sdk/database';
-export { databaseActionLocalIdV1, isDatabaseActionIdV1 } from '@happier-dev/plugin-sdk/actions';
+export { databaseActionLocalIdV1, isDatabaseActionIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';

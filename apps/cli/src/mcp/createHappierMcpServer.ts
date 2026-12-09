@@ -73,7 +73,8 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/meth
 import { isMemorySessionSearchHitV1, negotiateMemorySearchV1 } from '@happier-dev/protocol/memory/memorySearch';
 import { MemoryWindowV1Schema } from '@happier-dev/protocol/memory/memoryWindow';
 import type { MemorySearchResultV1, MemoryWindowV1, SessionStateCapabilitiesV1 } from '@happier-dev/protocol';
-import { createSessionStateSyncEngine, resolveSessionModeKind } from '@happier-dev/agents';
+import { createSessionStateSyncEngine } from '@happier-dev/agents/session/state/syncEngine';
+import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
 import { createSessionActionSettingsView } from '@/settings/actionsSettingsProvider';
 import {
   createMcpActionEnablementWithServerFeatureAvailability,

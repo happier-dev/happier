@@ -4,12 +4,10 @@ import { ATTACH_USAGE, printAttachHelp } from './attachHelp';
 import { spawn } from 'node:child_process';
 import { hostname } from 'node:os';
 
-import {
-  getAgentLocalControlCapability,
-  resolveAgentNativeResumeIdentityFromSessionMetadata,
-  resolveAgentIdFromSessionMetadata,
-  type AttachSessionMetadataV1,
-} from '@happier-dev/agents';
+import { getAgentLocalControlCapability } from '@happier-dev/agents/localControl';
+import { resolveAgentNativeResumeIdentityFromSessionMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import type { AttachSessionMetadataV1 } from '@happier-dev/agents';
 
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import { configuration } from '@/configuration';

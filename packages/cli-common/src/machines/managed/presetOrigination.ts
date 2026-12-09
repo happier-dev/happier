@@ -7,7 +7,6 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { ExternalActionWorkflowPreparationV1Schema, isExternalActionRequestVersionAllowedForAccountModeV1,
     type ExternalActionSignedAuthenticationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { openExternalActionRequestV2, type ExternalActionEncryptionMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import type { WorkflowRunStartRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { captureManagedWorkflowProjectFilesSourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
@@ -84,7 +83,8 @@ export async function prepareManagedWorkflowPlacementV1(params: Readonly<{
             || !isExternalActionRequestVersionAllowedForAccountModeV1({ accountEncryptionMode: params.accountEncryptionMode,
                 envelopeVersion: root.envelope.v })) return { kind: 'refused' as const, code: 'currentness_conflict' };
         const opened = root.envelope.v === 1 ? root.envelope : params.material
-            ? openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            ? openExternalActionRequestV2({
+                projectMachineRuntimeDemand: (await import('@happier-dev/protocol/actions/actionSpecs')).projectExternalActionMachineRuntimeDemandV1,
                 envelope: root.envelope, binding: root.binding, material: params.material }) : null;
         const preparation = opened?.workflowPreparation;
         const machine = unwrapManagedMachineReadV1(retained);

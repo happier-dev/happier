@@ -797,6 +797,12 @@
       "types": "./windowsCommandInvocation.d.mts",
       "import": "./windowsCommandInvocation.mjs",
       "default": "./windowsCommandInvocation.mjs"
+    },
+    "./agents/runtimeResolution": {
+      "happier-source": "./src/agents/runtimeResolution.ts",
+      "types": "./dist/agents/runtimeResolution.d.ts",
+      "import": "./dist/agents/runtimeResolution.js",
+      "default": "./dist/agents/runtimeResolution.js"
     }
   },
   "files": [

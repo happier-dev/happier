@@ -6,8 +6,8 @@ import {
   type AgentCliRuntimeDescriptor,
 } from '@happier-dev/cli-common/agents/resolution';
 import { resolveDirectJavaScriptRuntimeCommand } from '@happier-dev/cli-common/agents/managedJavaScriptRuntime';
-import { isWindowsShellShimPath } from '@happier-dev/cli-common/process';
-import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { isWindowsShellShimPath } from '@happier-dev/cli-common/windowsCommandInvocation';
+import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 
 import { resolveCliRuntimeAssetPath } from '../assets/resolveCliRuntimeAssetPath';
 import { isBun } from '../../utils/runtime';

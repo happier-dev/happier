@@ -1,7 +1,7 @@
 /** @moduleRealm any */
 import type { JsonValue, RehydratedPluginContributionPointOperationV1 } from '@happier-dev/protocol';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
-import { readActionSessionReadSetOperand } from '@happier-dev/protocol/actions/executor/sessionTargets';
+import { readInputPath } from '@happier-dev/protocol/inputs/inputPredicates';
 import { isActionSessionReadSetV1, type ActionSessionTargetDeclarationV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 
 /** Existing targeted-operation failure contract, before or after handler entry. */
@@ -56,7 +56,7 @@ export function validateTargetedOperationResult(
   const input = sessionReadSet?.input;
   const operand = declaration && isActionSessionReadSetV1(declaration)
     && input !== null && typeof input === 'object' && !Array.isArray(input)
-    ? readActionSessionReadSetOperand(input as Readonly<Record<string, unknown>>, declaration).value
+    ? readInputPath(input, declaration.field.slice(0, -2))
     : undefined;
   const sessionIds: unknown[] | undefined = Array.isArray(operand) && operand.length > 0 ? operand : undefined;
   const envelope = sessionIds

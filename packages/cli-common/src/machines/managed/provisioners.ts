@@ -1,15 +1,11 @@
 import type { PluginAccountExecutionSelectionV1 } from '@happier-dev/protocol/plugins/availability';
 import type { GuestCliIdentityV1 } from '@happier-dev/protocol/features';
 import type { MachineProvisionersListResultV1, MachineProvisionerContributionV1, MachineProvisionerCheckResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
-import { ManagedMachineActionOutputSchemasV1,
-    type ManagedAcquireInputV1, type ManagedMachineActionInputV1, type ManagedMachineActionOutputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import type { ManagedAcquireInputV1, ManagedMachineActionInputV1, ManagedMachineActionOutputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecutorDeps, HostReviewedChildrenPlanV1 } from '@happier-dev/protocol/actions/executor/types';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { readMachineProvisionerActionRolesV1, readManagedLifecycleProvisionerRolesV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { isManagedResizeActionIdV1, MANAGED_CANCEL_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import type { ValidatedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -117,8 +113,11 @@ export async function prepareManagedAcquireProvisionerAdmissionV1(
     request: Parameters<NonNullable<ActionExecutorDeps['prepareHostReviewedChildren']>>[0],
     readSelected: ManagedProvisionerSelectionRead,
 ): Promise<ActionExecuteFailure | null> {
-    if (request.actionId !== 'machines.managed.acquire'
-        || resolveActionExecutionPlacementForInput(getActionSpec(request.actionId), request.input, request.context.actionCaller, request.context.surface ?? 'ui') !== 'account') return null;
+    if (request.actionId !== 'machines.managed.acquire') return null;
+    const { loadActionSpecAsync, resolveActionExecutionPlacementForInput } = await import('@happier-dev/protocol/actions/actionSpecsAsync');
+    const actionSpec = await loadActionSpecAsync(request.actionId)
+        ?? (await import('@happier-dev/protocol/actions/actionSpecs')).getActionSpec(request.actionId);
+    if (resolveActionExecutionPlacementForInput(actionSpec, request.input, request.context.actionCaller, request.context.surface ?? 'ui') !== 'account') return null;
     const acquisition = request.input as ManagedAcquireInputV1;
     const facts = 'reviewedFacts' in acquisition ? acquisition.reviewedFacts : undefined;
     if (!facts?.provisioner) return null;
@@ -143,6 +142,7 @@ export async function prepareManagedPowerProvisionerAdmissionV1(machine: Managed
 ): Promise<HostReviewedChildrenPlanV1 | ActionExecuteFailure | null> {
     if ('ok' in machine) return machine.errorCode === 'permission_denied' ? { children: [] } : machine;
     if (machine.controller) return null;
+    const { isManagedOpaquePresetMachineV1 } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
     if (isManagedOpaquePresetMachineV1(machine)) return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
     const resize = isManagedResizeActionIdV1(actionId);
     const entries = resize || machine.reviewedFacts?.provisioner ? await readSelected(machine.launch.provider.pluginId) : null;
@@ -151,6 +151,7 @@ export async function prepareManagedPowerProvisionerAdmissionV1(machine: Managed
     const provisioner = resize ? selected?.descriptor : machine.reviewedFacts?.provisioner;
     if (!provisioner || !resize && !matchesSelectedProvisioner(machine.launch.provider, provisioner, entries))
         return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+    const { readMachineProvisionerActionRolesV1, readManagedLifecycleProvisionerRolesV1 } = await import('@happier-dev/protocol/plugins/contributions/machineProvisioners');
     // Account Cancel reviews the same cleanup children as Delete.
     const roles = readManagedLifecycleProvisionerRolesV1(actionId === MANAGED_CANCEL_ACTION_ID_V1 ? MANAGED_DELETE_ACTION_ID_V1 : actionId,
         options?.includeGuestDiagnostics ? { includeLocalGuestDiagnostics: true } : undefined);
@@ -191,5 +192,6 @@ export async function executeManagedProvisionerDiscovery<T extends ManagedProvis
     const role = input.actionId === 'machines.provisioners.check' ? 'check' : 'options';
     if (!entry || !entry.descriptor.actions[role] || !input.invoke) throw Object.assign(new Error('provider_unavailable'), { code: 'provider_unavailable' });
     const result = await input.invoke(entry, role, role === 'options' && 'selectors' in parsed ? parsed.selectors ?? {} : {});
+    const { ManagedMachineActionOutputSchemasV1 } = await import('@happier-dev/protocol/machines/managed/actionsV1');
     return ManagedMachineActionOutputSchemasV1[input.actionId].parse(result) as ManagedMachineActionOutputV1<T>;
 }

@@ -5,7 +5,7 @@ import {
     readProductionCaptureFindingGroupKeyV1,
     type DatabaseCaptureFindingDetailV1,
 } from '@happier-dev/plugin-sdk/database';
-import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/plugin-sdk';
+import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { AutomationDatabaseFindingSubjectV1ProtocolSchema, type AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 
