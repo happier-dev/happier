@@ -10,36 +10,73 @@
   ]);
   const SENSITIVE_FIELD_NAME_RE = /(pass(word|wd)?|otp|totp|one[-_]?time|pin|cvv|cvc|secret|token)/i;
 
+  const URL_ATTR_NAMES = ['href', 'src', 'action', 'formaction', 'poster', 'data', 'cite'];
+
+  function isSensitiveElement(el) {
+    if (!(el instanceof Element)) return false;
+    const tag = el.tagName?.toLowerCase();
+    const type = (el.getAttribute?.('type') || '').toLowerCase();
+    const autocompleteTokens = (el.getAttribute?.('autocomplete') || '')
+      .toLowerCase()
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    const hasSensitiveAutocomplete = autocompleteTokens.some((tok) => SENSITIVE_AUTOCOMPLETE.has(tok));
+    const nameOrId = `${el.getAttribute?.('name') || ''} ${el.getAttribute?.('id') || ''}`;
+    let cssMasked = false;
+    if (typeof window.getComputedStyle === 'function') {
+      try {
+        const style = window.getComputedStyle(el);
+        const webkitTextSecurity = style?.getPropertyValue?.('-webkit-text-security') || '';
+        const textSecurity = style?.getPropertyValue?.('text-security') || '';
+        if ((webkitTextSecurity && webkitTextSecurity !== 'none') || (textSecurity && textSecurity !== 'none')) {
+          cssMasked = true;
+        }
+      } catch {
+        // Ignore style read failures on detached nodes.
+      }
+    }
+    return (
+      type === 'password' ||
+      hasSensitiveAutocomplete ||
+      ((tag === 'input' || tag === 'textarea') && SENSITIVE_FIELD_NAME_RE.test(nameOrId)) ||
+      el.hasAttribute?.('data-sensitive') ||
+      el.hasAttribute?.('data-happier-sensitive') ||
+      cssMasked
+    );
+  }
+
+  function redactUrlAttrValue(rawUrl) {
+    if (typeof rawUrl !== 'string' || (!rawUrl.includes('?') && !rawUrl.includes('#'))) return rawUrl;
+    const hashIndex = rawUrl.indexOf('#');
+    const withoutFragment = hashIndex >= 0 ? rawUrl.slice(0, hashIndex) : rawUrl;
+    const queryIndex = withoutFragment.indexOf('?');
+    if (queryIndex < 0) return withoutFragment;
+    const pathPart = withoutFragment.slice(0, queryIndex);
+    try {
+      const keys = [...new Set(Array.from(new URLSearchParams(withoutFragment.slice(queryIndex + 1)).keys()))];
+      return keys.length === 0 ? pathPart : `${pathPart}?${keys.map((k) => encodeURIComponent(k)).join('&')}`;
+    } catch {
+      return pathPart;
+    }
+  }
+
   function collectSensitiveFieldValues() {
     const values = new Set();
     try {
-      const inputs = document.querySelectorAll('input, textarea, [data-sensitive], [data-happier-sensitive]');
-      for (const el of inputs) {
+      const elements = document.querySelectorAll('*');
+      for (const el of elements) {
+        if (!isSensitiveElement(el)) continue;
         const tag = el.tagName?.toLowerCase();
-        const type = (el.getAttribute?.('type') || '').toLowerCase();
-        const autocomplete = (el.getAttribute?.('autocomplete') || '').toLowerCase().trim();
-        const nameOrId = `${el.getAttribute?.('name') || ''} ${el.getAttribute?.('id') || ''}`;
-        let cssMasked = false;
-        if (typeof window.getComputedStyle === 'function') {
-          try {
-            const style = window.getComputedStyle(el);
-            const textSecurity = style?.getPropertyValue?.('-webkit-text-security') || '';
-            if (textSecurity && textSecurity !== 'none') cssMasked = true;
-          } catch {
-            // Ignore style read failures on detached nodes.
-          }
-        }
-        const isSensitive =
-          type === 'password' ||
-          SENSITIVE_AUTOCOMPLETE.has(autocomplete) ||
-          SENSITIVE_FIELD_NAME_RE.test(nameOrId) ||
-          el.hasAttribute?.('data-sensitive') ||
-          el.hasAttribute?.('data-happier-sensitive') ||
-          cssMasked;
-        if (!isSensitive) continue;
-        const raw = tag === 'input' || tag === 'textarea' ? el.value : el.textContent;
-        if (typeof raw === 'string' && raw.trim().length > 0) {
-          values.add(raw);
+        if (tag === 'input' || tag === 'textarea') {
+          if (typeof el.value === 'string' && el.value.trim().length > 0) values.add(el.value);
+          const attrVal = el.getAttribute?.('value');
+          if (typeof attrVal === 'string' && attrVal.trim().length > 0) values.add(attrVal);
+        } else {
+          const text = el.textContent;
+          if (typeof text === 'string' && text.trim().length > 0) values.add(text);
+          const attrVal = el.getAttribute?.('value');
+          if (typeof attrVal === 'string' && attrVal.trim().length > 0) values.add(attrVal);
         }
       }
     } catch {
@@ -48,18 +85,36 @@
     return [...values];
   }
 
+  function sanitizeSubtreeInLockstep(liveEl, cloneEl) {
+    if (!(liveEl instanceof Element) || !(cloneEl instanceof Element)) return;
+    if (isSensitiveElement(liveEl)) {
+      if (cloneEl.hasAttribute('value')) cloneEl.setAttribute('value', '[REDACTED]');
+      if (cloneEl.tagName.toLowerCase() !== 'input') {
+        cloneEl.textContent = '[REDACTED]';
+      }
+      return;
+    }
+    for (const attr of URL_ATTR_NAMES) {
+      if (cloneEl.hasAttribute(attr)) {
+        const raw = cloneEl.getAttribute(attr);
+        if (raw !== null && (raw.includes('?') || raw.includes('#'))) {
+          cloneEl.setAttribute(attr, redactUrlAttrValue(raw));
+        }
+      }
+    }
+    const liveChildren = liveEl.children;
+    const cloneChildren = cloneEl.children;
+    const len = Math.min(liveChildren.length, cloneChildren.length);
+    for (let i = 0; i < len; i += 1) {
+      sanitizeSubtreeInLockstep(liveChildren[i], cloneChildren[i]);
+    }
+  }
+
   function sanitizeOuterHtml(target) {
     try {
       const clone = target.cloneNode(true);
       if (clone instanceof Element) {
-        const sensitiveInputs = clone.querySelectorAll('input[type="password"], input[autocomplete="one-time-code"], input[autocomplete="current-password"], input[autocomplete="new-password"], [data-sensitive], [data-happier-sensitive]');
-        for (const el of sensitiveInputs) {
-          if (el.hasAttribute('value')) el.setAttribute('value', '[REDACTED]');
-          if (el.tagName.toLowerCase() !== 'input') el.textContent = '[REDACTED]';
-        }
-        if (clone.matches?.('input[type="password"], input[autocomplete="one-time-code"]') && clone.hasAttribute('value')) {
-          clone.setAttribute('value', '[REDACTED]');
-        }
+        sanitizeSubtreeInLockstep(target, clone);
         return clone.outerHTML.slice(0, 8000);
       }
     } catch {

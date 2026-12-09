@@ -28,6 +28,8 @@ import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { getFocusedSessionId, useFocusedSessionAddress } from '@/sync/domains/session/sessionSurfaceVisibility';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { CurrentUiContextCommandsProvider, CurrentUiContextWorkspaceCommandsBoundary, useCurrentUiContextCommandInventory } from './CurrentUiContextCommands';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { useMachine, useSessionDisplayNameSource, useSetting } from '@/sync/store/hooks';
@@ -127,14 +129,14 @@ export type CurrentUiContextResolvedCommand = Readonly<{
  * target the provider's one current committed snapshot/record.
  */
 export type CurrentUiContextReader = Readonly<{
-    readCurrentUiContext: (recordPin?: CurrentUiContextRecordRef) => CurrentUiContextSnapshotV1 | null;
-    readCurrentRecordRef?: () => CurrentUiContextRecordRef | null;
+    readCurrentUiContext: (recordPin?: CurrentUiContextRecordRef, recordScope?: ServerAccountScope) => CurrentUiContextSnapshotV1 | null;
+    readCurrentRecordRef?: (recordScope?: ServerAccountScope) => CurrentUiContextRecordRef | null;
     /** Host-private Action scope authority; never serialized into the safe snapshot. */
     readCurrentSessionId?: () => string | null;
     readCurrentSessionAddress?: () => SessionAddress | null;
     readCurrentSessionRouteHydration?: () => import('@/sync/domains/session/sessionRouteHydrationState').SessionRouteHydrationState | null;
     readSelectedActionTargets?: () => readonly import('./currentUiContextSelection').CurrentUiSelectedActionTarget[];
-    resolveCurrentUiCommand: (commandId: string, recordPin?: CurrentUiContextRecordRef) => CurrentUiContextResolvedCommand | null;
+    resolveCurrentUiCommand: (commandId: string, recordPin?: CurrentUiContextRecordRef, recordScope?: ServerAccountScope) => CurrentUiContextResolvedCommand | null;
     subscribe: (listener: () => void) => () => void;
 }>;
 
@@ -199,7 +201,8 @@ function createMountRecord(input: Readonly<{
     const prior = input.previous;
     const sameOwner = prior?.owner === input.owner;
     const sameEntity = sameOwner && sameStrictJsonValue(prior?.enrichment.entity, input.enrichment.entity)
-        && sameStrictJsonValue(prior?.enrichment.recordRef, input.enrichment.recordRef);
+        && sameStrictJsonValue(prior?.enrichment.recordRef, input.enrichment.recordRef)
+        && sameStrictJsonValue(prior?.enrichment.recordScope, input.enrichment.recordScope);
     const retained = new Set<CurrentUiContextMountRecord['semanticCommands'][number]>();
     const priorByTitle = new Map<string, number[]>();
     prior?.projection.commands.forEach((descriptor, index) => {
@@ -236,6 +239,7 @@ function createMountRecord(input: Readonly<{
     }));
     const projection: CurrentUiContextMountProjection = Object.freeze({
         recordRef: input.enrichment.recordRef,
+        recordScope: input.enrichment.recordScope,
         sessionRouteHydration: input.enrichment.sessionRouteHydration,
         selectedActionTargets: input.enrichment.selectedActionTargets,
         ...(input.enrichment.entity === undefined ? {} : { entity: input.enrichment.entity }),
@@ -295,7 +299,7 @@ export function CurrentUiContextProvider(props: Readonly<{ children: React.React
     // Profile IDs can stay unchanged while startup/restore retires and reapplies the Home runtime.
     const authority = useActiveServerAccountScopeLifetime();
     return <CurrentUiContextCommandsProvider authority={authority}>
-        <CurrentUiContextProviderContent>{props.children}</CurrentUiContextProviderContent>
+        <CurrentUiContextProviderContent authority={authority}>{props.children}</CurrentUiContextProviderContent>
     </CurrentUiContextCommandsProvider>;
 }
 
@@ -450,7 +454,21 @@ function CurrentUiContextNavigationObserver(
     return null;
 }
 
-function CurrentUiContextProviderContent(props: Readonly<{ children: React.ReactNode }>): React.ReactElement {
+function matchesCurrentUiContextScope(
+    mountedScope: ServerAccountScope | null | undefined,
+    requestedScope: ServerAccountScope,
+): boolean {
+    if (!mountedScope) return false;
+    return areServerProfileIdentifiersEquivalent(mountedScope.serverId, requestedScope.serverId)
+        && mountedScope.accountId === requestedScope.accountId;
+}
+
+function CurrentUiContextProviderContent(props: Readonly<{
+    authority: ServerAccountScopeLifetime | null;
+    children: React.ReactNode;
+}>): React.ReactElement {
+    const authorityRef = React.useRef(props.authority);
+    authorityRef.current = props.authority;
     const localCommands = useCurrentUiContextCommandInventory();
     const publishedLocalCommands = React.useRef<ReturnType<typeof localCommands.read> | null>(null);
     const localOwner = React.useRef(Object.freeze({})).current;
@@ -541,30 +559,47 @@ function CurrentUiContextProviderContent(props: Readonly<{ children: React.React
     // Reads withdraw while nobody views the host; readers learn of it from the host itself, not a provider render.
     React.useLayoutEffect(() => subscribeToHostActivelyViewed(notifyReaderListeners), [notifyReaderListeners]);
 
-    const readCurrentRecordRef = React.useCallback((): CurrentUiContextRecordRef | null => {
+    const readCurrentRecordRef = React.useCallback((requestedScope?: ServerAccountScope): CurrentUiContextRecordRef | null => {
         const committed = committedSnapshotRef.current;
         if (!providerCurrentRef.current || !readHostActivelyViewed() || !committed
             || committed.snapshot.detail === CURRENT_UI_CONTEXT_BOUNDED_INCOMPLETENESS_V1) return null;
-        return currentMountProjection(currentMountRecordRef.current, committed.navigation.area,
-            committed.visibleModalId, committed.modalVisible)?.recordRef ?? null;
+        const projection = currentMountProjection(currentMountRecordRef.current, committed.navigation.area,
+            committed.visibleModalId, committed.modalVisible);
+        if (!projection?.recordRef) return null;
+        if (requestedScope) {
+            const mountedScope = projection.recordScope ?? authorityRef.current?.scope ?? null;
+            if (!matchesCurrentUiContextScope(mountedScope, requestedScope)) return null;
+        }
+        return projection.recordRef;
     }, []);
 
-    const readCurrentUiContext = React.useCallback((pin?: CurrentUiContextRecordRef): CurrentUiContextSnapshotV1 | null => {
+    const readCurrentUiContext = React.useCallback((
+        pin?: CurrentUiContextRecordRef,
+        requestedScope?: ServerAccountScope,
+    ): CurrentUiContextSnapshotV1 | null => {
         if (!providerCurrentRef.current || !readHostActivelyViewed()) return null;
         syncLocalCommands();
+        const committed = committedSnapshotRef.current;
+        if (committed === null) return null;
+        const committedSnapshot = committed.snapshot;
+        if (requestedScope) {
+            const projection = committedSnapshot.detail === CURRENT_UI_CONTEXT_BOUNDED_INCOMPLETENESS_V1
+                ? null
+                : currentMountProjection(currentMountRecordRef.current, committed.navigation.area,
+                    committed.visibleModalId, committed.modalVisible);
+            const mountedScope = projection?.recordScope ?? authorityRef.current?.scope ?? null;
+            if (!matchesCurrentUiContextScope(mountedScope, requestedScope)) return null;
+        }
         if (pin) {
-            const record = readCurrentRecordRef();
+            const record = readCurrentRecordRef(requestedScope);
             if (record?.kind !== pin.kind || record.id !== pin.id) return null;
         }
-        const committedSnapshot = committedSnapshotRef.current?.snapshot ?? null;
-        if (committedSnapshot === null) return null;
         // An invalid-context fallback intentionally omits every optional surface
         // projection. Reconstructing it from the navigation shell below would
         // let a still-private mount record resurrect withheld descriptors.
         if (committedSnapshot.detail === CURRENT_UI_CONTEXT_BOUNDED_INCOMPLETENESS_V1) {
             return committedSnapshot;
         }
-        const committed = committedSnapshotRef.current!;
         // The composer already qualified this exact publication. Command
         // lookup must not clone and re-parse its entire inventory per id.
         // Imperative publish/clear changes the record before React commits;
@@ -611,11 +646,11 @@ function CurrentUiContextProviderContent(props: Readonly<{ children: React.React
             : null,
         readCurrentSessionAddress,
         readCurrentSessionRouteHydration,
-        resolveCurrentUiCommand: (rawCommandId: string, recordPin?: CurrentUiContextRecordRef) => {
+        resolveCurrentUiCommand: (rawCommandId: string, recordPin?: CurrentUiContextRecordRef, recordScope?: ServerAccountScope) => {
             if (!readHostActivelyViewed()) return null;
             const commandId = rawCommandId.trim();
             if (!commandId) return null;
-            const currentSnapshot = readCurrentUiContext(recordPin);
+            const currentSnapshot = readCurrentUiContext(recordPin, recordScope);
             const descriptor = currentSnapshot?.commands.find((entry) => entry.id === commandId);
             // A private record is never enough for effect authority: modal /
             // workspace precedence and the bounded fallback may withhold its

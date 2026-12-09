@@ -98,9 +98,10 @@ export function HostedDataViewRunResult({ runId, accountLifetime, focused, renew
     const currentResult = renewal ? null : result;
     const context = React.useMemo(() => currentResult ? {
         recordRef,
+        recordScope: accountLifetime.scope,
         entity: { kind: recordRef.kind, label: t('workflows.bi.hostedResultTitle'),
             reference: { runId: recordRef.id, viewId: currentResult.viewId } },
-    } : null, [recordRef, currentResult]);
+    } : null, [accountLifetime.scope, recordRef, currentResult]);
     usePublishCurrentUiContext(context);
 
     React.useEffect(() => {

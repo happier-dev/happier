@@ -302,6 +302,79 @@ describe('extensionBridgeBrokerAdapter masking, redaction, broker, and custody',
     expect(serialized).not.toContain('console-secret');
   });
 
+  it('redacts relative URL query values in markup and URL fields, plus censused text and URLs in title', () => {
+    const redacted = redactExtensionBridgeCapturePayload({
+      mode: 'element',
+      destination: 'active_session',
+      url: 'https://app.example.com/reset?token=url-secret',
+      title: 'Reset for CENSUSED-SECRET-42 (/verify?otp=title-otp-99)',
+      payload: {
+        kind: 'element',
+        href: '/invite?code=rel-field-secret&step=1',
+        outerHTML:
+          '<form action="/login?otp=rel-form-secret"><a href="/reset?token=rel-href-secret&next=/home#frag">Reset</a><a href="/encoded&#63;token=entity-secret&amp;step=2">Enc</a><img src=\'/api/avatar?api_key=rel-src-secret\'><a href="?direct=rel-query-secret">Q</a></form>',
+        text: 'Check ./confirm?token=rel-inline-secret and CENSUSED-SECRET-42',
+        sensitiveValues: ['CENSUSED-SECRET-42'],
+      },
+    });
+
+    const serialized = JSON.stringify(redacted);
+    expect(redacted.redacted).toBe(true);
+    expect(serialized).not.toContain('url-secret');
+    expect(serialized).not.toContain('CENSUSED-SECRET-42');
+    expect(serialized).not.toContain('title-otp-99');
+    expect(serialized).not.toContain('rel-field-secret');
+    expect(serialized).not.toContain('rel-form-secret');
+    expect(serialized).not.toContain('rel-href-secret');
+    expect(serialized).not.toContain('entity-secret');
+    expect(serialized).not.toContain('rel-src-secret');
+    expect(serialized).not.toContain('rel-query-secret');
+    expect(serialized).not.toContain('rel-inline-secret');
+    expect(redacted.title).toContain('[REDACTED]');
+    expect(redacted.title).toContain('/verify?otp');
+  });
+
+  it('enforces userBrowserExtensionPolicy on broker openView and drag-in tab attach', async () => {
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: 'acct-alice' });
+    const adapter = createExtensionBridgeControlAdapter({
+      bridge,
+      custodianAccountId: 'acct-alice',
+      userBrowserExtensionPolicy: 'capture_only',
+    });
+
+    const openResult = await adapter.dispatchCommand(
+      {
+        kind: 'openView',
+        commandId: 'cmd-policy-open',
+        browserSessionId: 'sess-policy-1',
+        viewId: 'view-policy-1',
+        platform: 'desktop',
+        engineOverride: 'userBrowser',
+        target: { kind: 'externalUrl', targetId: 'ext-1', url: 'https://example.com' },
+        focus: false,
+      },
+      { authorization: { kind: 'session.browser', actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' } },
+    );
+    expect(openResult).toMatchObject({ status: 'failed', error: { code: 'permission_denied' } });
+
+    // Drag-in tab attach event must not bind when policy forbids attach
+    bridge.handleIncomingBridgeMessage({
+      kind: 'tab_attached',
+      targetId: 'tab-drag-1',
+      sessionId: 'ext-drag-1',
+      browserSessionId: 'sess-policy-1',
+      url: 'https://example.com',
+    });
+    expect(
+      adapter.listViews('sess-policy-1', {
+        authorization: { kind: 'session.browser', actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' },
+      }),
+    ).toEqual([]);
+
+    adapter.dispose();
+    bridge.dispose();
+  });
+
   it('preserves typed user_revoked, debugger_detached, cdp_method_blocked, and url_scheme_blocked causes (BR-R4)', async () => {
     const bridge = createExtensionCdpControlTransport({ custodianAccountId: 'acct-alice' });
     let replyMode: 'user_revoked' | 'debugger_detached' | 'cdp_method_blocked' = 'user_revoked';

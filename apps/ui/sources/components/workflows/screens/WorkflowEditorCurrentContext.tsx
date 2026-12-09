@@ -25,6 +25,7 @@ export function WorkflowEditorCurrentContext(props: Readonly<{
     const { workflowId, view, selectedBlockId } = props;
     const enrichment = React.useMemo(() => serverId && accountId ? {
         ...(workflowId === undefined ? {} : { recordRef: workflowSideChatRecord(workflowId) }),
+        recordScope: { serverId, accountId },
         entity: {
             kind: 'workflow',
             label: name.trim() || t('workflows.page.untitled'),

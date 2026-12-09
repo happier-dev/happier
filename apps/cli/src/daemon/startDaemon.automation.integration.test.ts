@@ -1938,6 +1938,7 @@ describe('startDaemon automation wiring (integration)', () => {
         expect(createDaemonPluginRuntimeOwner).toHaveBeenCalledOnce();
         expect(pluginRuntimeInitialize).toHaveBeenCalledOnce();
       });
+      expect(typeof pluginRuntimeOwnerParams.current?.openWorktreeCheckout).toBe('function');
     } finally {
       deferredWarm.resolve(false);
       harness.requestShutdown('happier-cli');

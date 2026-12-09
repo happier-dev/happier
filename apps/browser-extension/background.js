@@ -798,12 +798,21 @@ export function createExtensionController(chromeApi) {
     const ackPromise = new Promise((resolve) => {
       pendingCaptureAcks.set(captureRequestId, resolve);
     });
+    const resolvedDestination = destination || 'active_session';
+    const attachedActiveTab = attachedTabs.get(activeTab.id);
+    const resolvedSessionId =
+      (typeof sessionId === 'string' && sessionId.trim()) ||
+      (resolvedDestination !== 'side_chat' &&
+      attachedActiveTab?.ownerSessionId &&
+      !attachedActiveTab.ownerSessionId.startsWith('unscoped-session-')
+        ? attachedActiveTab.ownerSessionId
+        : undefined);
     postToNativeHost({
       kind: 'capture_submit',
       requestId: captureRequestId,
       mode: isConsoleCapture ? 'console' : mode || 'tab',
-      destination: destination || 'active_session',
-      ...(sessionId ? { sessionId } : {}),
+      destination: resolvedDestination,
+      ...(resolvedSessionId ? { sessionId: resolvedSessionId } : {}),
       url: activeTab.url,
       title: activeTab.title,
       payload,

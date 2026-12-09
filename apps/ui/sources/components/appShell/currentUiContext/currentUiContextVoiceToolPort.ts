@@ -83,6 +83,7 @@ export type CurrentUiContextVoiceInvocationOutcome = Pick<ActionExecuteResult, '
 export type CurrentUiContextVoiceCommandInvocationInput = Readonly<{
     commandId: string;
     recordPin?: Parameters<CurrentUiContextReader['readCurrentUiContext']>[0];
+    recordScope?: Parameters<CurrentUiContextReader['readCurrentUiContext']>[1];
     includeCommandTitle?: true;
     input?: PluginUiJsonValueV1;
     signal?: AbortSignal;
@@ -245,8 +246,9 @@ function isResolvedCommandCurrent(
     reader: CurrentUiContextReader,
     resolved: CurrentUiContextResolvedCommand,
     recordPin?: CurrentUiContextVoiceCommandInvocationInput['recordPin'],
+    recordScope?: CurrentUiContextVoiceCommandInvocationInput['recordScope'],
 ): boolean {
-    const current = reader.resolveCurrentUiCommand(resolved.id, recordPin);
+    const current = reader.resolveCurrentUiCommand(resolved.id, recordPin, recordScope);
     return current !== null
         && current.id === resolved.id
         && current.command === resolved.command;
@@ -468,7 +470,7 @@ export function createCurrentUiContextVoiceToolPort(
     ): Promise<CurrentUiContextVoiceInvocationOutcome> => {
         const isCurrent = (): boolean => (
             request.signal?.aborted !== true
-            && isResolvedCommandCurrent(input.reader, resolved, request.recordPin)
+            && isResolvedCommandCurrent(input.reader, resolved, request.recordPin, request.recordScope)
         );
         if (!isCurrent()) return stale();
 
@@ -594,9 +596,9 @@ export function createCurrentUiContextVoiceToolPort(
 
     const invokeCurrentUiCommand: NonNullable<CurrentUiContextVoiceToolPort['invokeCurrentUiCommand']> = async request => {
         if (request.signal?.aborted) return unavailable();
-        const resolved = input.reader.resolveCurrentUiCommand(request.commandId, request.recordPin);
+        const resolved = input.reader.resolveCurrentUiCommand(request.commandId, request.recordPin, request.recordScope);
         if (!resolved) {
-            if (request.recordPin && input.reader.readCurrentUiContext(request.recordPin) === null) {
+            if ((request.recordPin || request.recordScope) && input.reader.readCurrentUiContext(request.recordPin, request.recordScope) === null) {
                 return { ok: false, code: 'unavailable', errorCode: 'client_not_available' };
             }
             return input.reader.readCurrentUiContext() === null ? unavailable()

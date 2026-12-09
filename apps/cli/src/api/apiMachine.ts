@@ -257,7 +257,10 @@ import { registerScmHandlers } from '@/rpc/handlers/scm';
 import { registerFileSystemHandlers } from '@/rpc/handlers/fileSystem';
 import { prepareNativeFilesystemEffect } from '@/rpc/handlers/fileSystem/prepareNativeFilesystemEffect';
 import { randomUUID } from 'node:crypto';
-import { createFilesystemEffectRpcOwner, createFilesystemEffectTransferAdapter } from '@/rpc/handlers/fileSystem/filesystemEffectChannel';
+import { createFilesystemEffectRpcOwner, createFilesystemEffectTransferAdapter,
+    openFilesystemEffectWorktreeCheckout } from '@/rpc/handlers/fileSystem/filesystemEffectChannel';
+import type { OpenWorktreeCheckout } from '@/plugins/runtime/invocation/services/worktreeCheckout';
+import { openLocalWorktreeCheckout } from '@/rpc/handlers/fileSystem/worktreeCheckout';
 import type { FilesystemEffectRequester } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import type { NativeTransferSessionOwner } from '@happier-dev/transfers/node';
 import { isHostRequesterUnrestrictedOwner, isRequesterOwnWorkPlacedOnDaemonForHost, resolveHostRequesterAgentPlacementForHost } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -3121,6 +3124,24 @@ export class ApiMachineClient {
             additionalAllowedWriteDirs: [...this.additionalAllowedWriteDirs],
             additionalAllowedReadFiles: [...this.transientSessionMediaReadAllowance.readAllowedReadFiles()],
             sessionRpcTransferMaxBytes: resolveServerRoutedTransferMaxBytes() };
+    }
+
+    async openPluginWorktreeCheckout({ rootPath, context, signal, retainCleanup }: Parameters<OpenWorktreeCheckout>[0]) {
+        const placement = await this.filesystemEffectAdmission.resolveActionEffectPlacement?.({ ...context, signal });
+        if (placement?.kind === 'daemon') {
+            return await openLocalWorktreeCheckout({ rootPath, accessPolicy: this.filesystemAccessPolicy, signal });
+        }
+        if (placement?.kind === 'native' && retainCleanup) {
+            const channel = await this.openNativeFilesystemChannel({ requester: placement.requester, identity: placement.identity,
+                operationKey: context.operationAcceptance?.operationId ?? context.actionRequestId ?? '', signal,
+                ingress: { ...context, signal, callerAuthority: context.authority,
+                    callerInputAuthorization: context.externalActionExecutionAuthorization },
+            });
+            retainCleanup({ dispose: channel.dispose });
+            return await openFilesystemEffectWorktreeCheckout(channel, rootPath);
+        }
+        if (placement?.kind === 'native') await placement.requester.dispose();
+        throw new PluginError({ code: 'filesystem_identity_custody_unavailable', message: 'Requester-bound checkout access is unavailable' });
     }
 
     /** File effects keep the already admitted Action's local cancellation signal. */

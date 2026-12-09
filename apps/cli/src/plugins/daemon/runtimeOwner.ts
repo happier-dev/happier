@@ -171,6 +171,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
   automationEventWatcherTransport?: NonNullable<Parameters<typeof resolveExecutablePluginRuntimeRegistry>[0]>['automationEventWatcherTransport'];
   /** Existing daemon-local transfer carrier for host-authored Composer media. */
   resolveComposerMediaStageTransferRpcHandler?: () => RpcHandlerInvoker | null;
+  openWorktreeCheckout?: import('../runtime/invocation/services/worktreeCheckout').OpenWorktreeCheckout;
   /** Fresh server/machine identity; never the daemon feature cache. */
   resolveCurrentMachineExecutionOriginContext?: (
     signal?: AbortSignal,
@@ -321,6 +322,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
     ...(params.resolveComposerMediaStageTransferRpcHandler
       ? { resolveComposerMediaStageTransferRpcHandler: params.resolveComposerMediaStageTransferRpcHandler }
       : {}),
+    ...(params.openWorktreeCheckout ? { openWorktreeCheckout: params.openWorktreeCheckout } : {}),
     ...(params.resolveCurrentMachineExecutionOriginContext
       ? {
           resolveCurrentMachineExecutionOriginContext:
@@ -1045,6 +1047,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
                     params.resolveCurrentMachineExecutionOriginContext,
                 }
               : {}),
+            ...(params.openWorktreeCheckout ? { openWorktreeCheckout: params.openWorktreeCheckout } : {}),
             ...(params.resolveSessionResourceAccess
               ? { resolveSessionResourceAccess: params.resolveSessionResourceAccess }
               : {}),

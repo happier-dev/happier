@@ -15,6 +15,8 @@ import { restorePluginCodeFailure } from '@/plugins/runtime/moduleFailure';
 import { DeploymentRestoreCompletedUploadSchema } from '@/transfers/targets/deploymentRestoreUpload';
 import { DirectoryPreflightRefusalSchema, recordDirectoryPreflightRefusal,
   type DirectoryPreflightRefusal } from '@/session/creation/directoryPreflightDiagnostic';
+import type { WorktreeCheckout } from './worktreeCheckout';
+import { readInlineFilesystemWriteLimit } from './writeFileForRpc';
 
 export type FilesystemEffectChannel = Readonly<{
   request: (request: unknown) => Promise<unknown>;
@@ -151,23 +153,52 @@ export async function persistFilesystemEffectSessionMedia(channel: FilesystemEff
     category: 'attachment' | 'generated' | 'tool-artifact'; origin: Readonly<Record<string, unknown>> & Readonly<{ source: string }>;
     mimeType: string; fileNameHint?: string; suggestedName?: string; createdAtMs?: number }>;
 }>): Promise<unknown> {
-  const { stageId } = z.strictObject({ stageId: z.string() }).parse(await channel.request({ kind: 'session.media.prepare' }));
+  const stage = await stageFilesystemEffectBytes(channel, input.bytes, 'session_media_stage_failed');
+  return await channel.request({ kind: 'session.media.persist', stageId: stage.stageId, uploadId: stage.uploadId, input: input.media });
+}
+
+async function stageFilesystemEffectBytes(channel: FilesystemEffectChannel, bytes: Uint8Array, fallbackCode: string) {
+  const { stageId } = z.strictObject({ stageId: z.string() }).parse(await channel.request({ kind: 'upload.prepareStage' }));
   const uploads = createFilesystemEffectImportAdapter(channel, stageId);
   const rejected = (result: Readonly<{ error: string; errorCode?: string }>) =>
-    Object.assign(new Error(result.error), { code: result.errorCode ?? 'session_media_stage_failed' });
+    Object.assign(new Error(result.error), { code: result.errorCode ?? fallbackCode });
   // The stage lives as long as this operation's process: its disposal removes the staged payload.
   const opened = await uploads.openTrustedImportSession({ t: 'session_file_upload_v1', workingDirectory: '/', path: 'payload',
-    sizeBytes: input.bytes.byteLength, overwrite: false, sha256: createHash('sha256').update(input.bytes).digest('hex') });
+    sizeBytes: bytes.byteLength, overwrite: false, sha256: createHash('sha256').update(bytes).digest('hex') });
   if (!opened.success) throw rejected(opened);
   const { uploadId, chunkSizeBytes, recipientPublicKeyBase64 } = opened.response;
-  for (let offset = 0, index = 0; offset < input.bytes.byteLength; offset += chunkSizeBytes, index += 1) {
+  for (let offset = 0, index = 0; offset < bytes.byteLength; offset += chunkSizeBytes, index += 1) {
     const written = await uploads.writeImportTransferChunk({ uploadId, index, ...createEncryptedTransferChunkEnvelope({
-      transferId: uploadId, sequence: index, payload: input.bytes.subarray(offset, offset + chunkSizeBytes), recipientPublicKeyBase64 }) });
+      transferId: uploadId, sequence: index, payload: bytes.subarray(offset, offset + chunkSizeBytes), recipientPublicKeyBase64 }) });
     if (!written.success) throw rejected(written);
   }
   const finalized = await uploads.finalizeImportTransferSession({ uploadId });
   if (!finalized.success) throw rejected(finalized);
-  return await channel.request({ kind: 'session.media.persist', stageId, uploadId, input: input.media });
+  return { stageId, uploadId, sha256: finalized.sha256 };
+}
+
+export async function openFilesystemEffectWorktreeCheckout(channel: FilesystemEffectChannel, rootPath: string): Promise<Required<WorktreeCheckout> | undefined> {
+  const opened = z.boolean().parse(await channel.request({ kind: 'worktree.open', rootPath }));
+  if (!opened) return undefined;
+  return {
+    async readFiles(paths) {
+      const entries = z.array(z.nullable(z.string())).parse(await channel.request({ kind: 'worktree.readFiles', paths }));
+      return entries.map(value => value === null ? undefined : Buffer.from(value, 'base64'));
+    },
+    async listDirectory(path) {
+      const entries = z.nullable(z.array(z.strictObject({ name: z.string(), kind: z.enum(['file', 'directory']) })))
+        .parse(await channel.request({ kind: 'worktree.listDirectory', path }));
+      return entries ?? undefined;
+    },
+    async replaceFile({ bytes, ...input }) {
+      const source = bytes.byteLength > readInlineFilesystemWriteLimit()
+        ? { kind: 'staged' as const, ...await stageFilesystemEffectBytes(channel, bytes, 'file_replace_failed') }
+        : { kind: 'bytes' as const, contentBase64: Buffer.from(bytes).toString('base64') };
+      return z.discriminatedUnion('success', [z.strictObject({ success: z.literal(true), hash: z.string() }),
+        z.strictObject({ success: z.literal(false), errorCode: z.string(), error: z.string() })])
+        .parse(await channel.request({ kind: 'worktree.replaceFile', ...input, source }));
+    },
+  };
 }
 
 export type NativeFilesystemPayloadSource = Extract<TransferPayloadSource, { kind: 'native' }> & Readonly<{ name: string; dispose: () => Promise<void> }>;

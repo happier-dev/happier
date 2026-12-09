@@ -31,6 +31,7 @@ import type { DirectoryPreflightRefusal } from '@/session/creation/directoryPref
 import { persistSessionMedia } from '@/session/media/persistSessionMedia';
 import { SessionMediaOriginV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
+import { openLocalWorktreeCheckout } from './worktreeCheckout';
 
 const integer = z.number().check(z.int(), z.nonnegative());
 const id = z.string().check(z.minLength(1));
@@ -60,7 +61,17 @@ const commandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('entry.prepare'), input: z.unknown() }),
   z.strictObject({ kind: z.literal('entry.apply'), stageId: id, payloads: z.unknown() }),
   z.strictObject({ kind: z.literal('entry.close'), stageId: id, retain: z.boolean() }),
-  z.strictObject({ kind: z.literal('session.media.prepare') }),
+  z.strictObject({ kind: z.literal('upload.prepareStage') }),
+  z.strictObject({ kind: z.literal('worktree.open'), rootPath: z.string() }),
+  z.strictObject({ kind: z.literal('worktree.readFiles'), paths: z.array(z.string()) }),
+  z.strictObject({ kind: z.literal('worktree.listDirectory'), path: z.string() }),
+  z.strictObject({ kind: z.literal('worktree.replaceFile'), path: z.string(), expectedHash: z.nullable(z.string()),
+    expectedOperandHashes: z.optional(z.record(z.string(), z.nullable(z.string()))),
+    source: z.discriminatedUnion('kind', [
+      z.strictObject({ kind: z.literal('bytes'), contentBase64: z.string() }),
+      z.strictObject({ kind: z.literal('staged'), stageId: id, uploadId: id, sha256: id }),
+    ]),
+  }),
   // The staged payload is the source; the member persists it into its own Session workspace.
   z.strictObject({ kind: z.literal('session.media.persist'), stageId: id, uploadId: id, input: z.strictObject({
     sessionId: id, messageLocalId: id, role: z.enum(['input', 'output']),
@@ -76,6 +87,7 @@ const commandSchema = z.discriminatedUnion('kind', [
 export function createFilesystemEffectByteOwner(configuration: FilesystemEffectConfiguration, signal?: AbortSignal,
   onDirectoryPreflightRefused?: (diagnostic: DirectoryPreflightRefusal) => void) {
   const sources = new Map<string, TransferPayloadSource>();
+  let checkout: Awaited<ReturnType<typeof openLocalWorktreeCheckout>>;
   let closed = false;
   const assertOpen = () => { signal?.throwIfAborted(); if (closed) throw invalidOperation(); };
   const finalizeFileOperations: WorkspaceFinalizeFileOperationsFactory = () => ({ prepareCommit: async () => { assertOpen(); },
@@ -296,7 +308,30 @@ export function createFilesystemEffectByteOwner(configuration: FilesystemEffectC
         case 'entry.prepare': return await entries.prepare(command.input);
         case 'entry.apply': return await entries.apply(command.stageId, command.payloads);
         case 'entry.close': return await entries.close(command.stageId, command.retain);
-        case 'session.media.prepare': return entries.prepareStaging();
+        case 'upload.prepareStage': return entries.prepareStaging();
+        case 'worktree.open': {
+          if (checkout) throw invalidOperation();
+          checkout = await openLocalWorktreeCheckout({ rootPath: command.rootPath, accessPolicy: configuration.accessPolicy, signal });
+          return !!checkout;
+        }
+        case 'worktree.readFiles': {
+          if (!checkout) throw invalidOperation();
+          const files = await checkout.readFiles(command.paths);
+          return files.map(bytes => bytes ? Buffer.from(bytes).toString('base64') : null);
+        }
+        case 'worktree.listDirectory': {
+          if (!checkout) throw invalidOperation();
+          return await checkout.listDirectory(command.path) ?? null;
+        }
+        case 'worktree.replaceFile': {
+          if (!checkout) throw invalidOperation();
+          const source = command.source.kind === 'bytes'
+            ? { kind: 'bytes' as const, bytes: Buffer.from(command.source.contentBase64, 'base64') }
+            : { kind: 'staged' as const, sha256: command.source.sha256,
+              path: entries.readFinalizedPayloadPath(command.source.stageId, command.source.uploadId).path };
+          return await checkout.replace({ path: command.path, expectedHash: command.expectedHash,
+            expectedOperandHashes: command.expectedOperandHashes, source });
+        }
         case 'session.media.persist': {
           const staged = entries.readFinalizedPayloadPath(command.stageId, command.uploadId);
           const { mimeType, fileNameHint, ...input } = command.input;

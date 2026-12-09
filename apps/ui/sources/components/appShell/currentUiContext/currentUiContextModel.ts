@@ -108,6 +108,8 @@ export type CurrentUiContextMountedEnrichment = Readonly<{
     onActionResult?: (event: import('@happier-dev/protocol/plugins/ui').PluginUiCurrentUiActionResultV1) => void;
     /** Exact durable record identity, host-private and scoped to the current Home. */
     recordRef?: CurrentUiContextRecordRef;
+    /** Exact Home and Account that own this mounted record/surface, host-private. */
+    recordScope?: ServerAccountScope;
     sessionRouteHydration?: import('@/sync/domains/session/sessionRouteHydrationState').SessionRouteHydrationState;
     selectedActionTargets?: readonly import('./currentUiContextSelection').CurrentUiSelectedActionTarget[];
     entity?: CurrentUiContextSnapshotV1['entity'];
@@ -127,6 +129,7 @@ export type CurrentUiContextMountedEnrichment = Readonly<{
 /** Host projection; the snapshot composer explicitly omits private selected identities. */
 export type CurrentUiContextMountProjection = Readonly<{
     recordRef?: CurrentUiContextRecordRef;
+    recordScope?: ServerAccountScope;
     sessionRouteHydration?: import('@/sync/domains/session/sessionRouteHydrationState').SessionRouteHydrationState;
     selectedActionTargets?: readonly import('./currentUiContextSelection').CurrentUiSelectedActionTarget[];
     entity?: CurrentUiContextSnapshotV1['entity'];

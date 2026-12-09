@@ -1,0 +1,246 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import axios from 'axios';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { configuration } from '@/configuration';
+import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
+import * as persistence from '@/persistence';
+import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
+import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
+import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
+import { executeContributedAction } from '@/plugins/runtime/invocation/actions/executeContributedAction';
+import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
+import { openLocalWorktreeCheckout } from '@/rpc/handlers/fileSystem/worktreeCheckout';
+import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
+import { createPackedTestConnectedAccountsRuntime } from './packedTestConnectedAccounts';
+import { createDaemonPluginRuntimeOwner } from './runtimeOwner';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+describe('daemon plugin runtime owner worktree checkout composition', () => {
+  it('wires openWorktreeCheckout through initial boot and registry replacement so online repo reads admit the checkout', async () => {
+    vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
+    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(null);
+
+    const root = await mkdtemp(join(tmpdir(), 'happier-daemon-worktree-checkout-'));
+    const happyHomeDir = join(root, 'home');
+    const pluginRoot = join(root, 'plugin');
+    const checkoutRoot = join(root, 'checkout');
+    const pluginId = 'acme.daemon-worktree-checkout';
+    const machineId = 'machine-checkout-1';
+    const workspaceId = 'ws-checkout-1';
+    const requesterId = 'account-checkout-1';
+    const serverId = configuration.activeServerId;
+    const actionId = buildQualifiedPluginContributionKey({ pluginId, localId: 'read-repo' });
+    const target = { kind: 'machine' as const, machineId };
+    const releaseOrigin = publishServerHttpRuntimeOrigin('https://worktree-owner.test', 'https', undefined, serverId);
+
+    const rows = [
+      createPlainProjectAccountRefRow({ id: workspaceId, serverId, machineId, rootPath: checkoutRoot, createdAtMs: 1 }),
+    ];
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) =>
+      projectAccountRowsReadHttpResponse(rows, String(url), body),
+    );
+
+    const requestId = 'req-worktree-checkout-1';
+    const proof = ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1,
+      token: 'verified-fixture',
+      binding: {
+        accountId: requesterId,
+        custodianAccountId: requesterId,
+        authentication: { kind: 'account', tokenEpoch: 0 },
+        accountEncryptionMode: 'plain',
+        serverIdentityId: serverId,
+        machineId,
+        installationId: 'install-1',
+        actionId,
+        requestId,
+        admittedMachineRole: 'use',
+        target,
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({
+          v: 1,
+          requestId,
+          target,
+          input: { workspaceId, machineId },
+        }),
+      },
+    });
+    const authorization = {
+      ...proof,
+      requesterAccountProjection: {
+        serverId,
+        accountId: requesterId,
+        accountEncryptionMode: 'plain' as const,
+        projectAccountRowCipher: createProjectAccountRowCipherV1({
+          mode: 'plain',
+          material: null,
+          randomBytes: (bytes) => new Uint8Array(bytes),
+        }),
+        isCurrent: async () => true,
+        readArtifact: async () => null,
+      },
+      requesterHttpProjection: {
+        serverId,
+        serverIdentityId: serverId,
+        serverHttpBaseUrl: 'https://worktree-owner.test',
+        accountId: requesterId,
+        isCurrent: async () => true,
+        createRequestHeaders: async () => ({ Authorization: 'Bearer requester-token' }),
+      },
+    };
+
+    const openedCleanups: Array<() => Promise<void> | void> = [];
+    const openWorktreeCheckout = vi.fn<NonNullable<Parameters<typeof createDaemonPluginRuntimeOwner>[0]['openWorktreeCheckout']>>(
+      async ({ rootPath, context, signal, retainCleanup }) => {
+        expect(context.externalActionExecutionAuthorization).toBe(authorization);
+        const dispose = vi.fn(async () => undefined);
+        retainCleanup?.({ dispose });
+        openedCleanups.push(dispose);
+        return await openLocalWorktreeCheckout({
+          rootPath,
+          accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY,
+          signal,
+        });
+      },
+    );
+
+    const controller = createPluginReloadController({ happyHomeDir });
+    const owner = createDaemonPluginRuntimeOwner({
+      happyHomeDir,
+      staleCandidateCleanup: 'disabled',
+      reloadController: controller,
+      connectedAccounts: createPackedTestConnectedAccountsRuntime({ happyHomeDir, pluginId }).owner,
+      resolveCurrentMachineId: () => machineId,
+      openWorktreeCheckout,
+    });
+
+    const invoke = () =>
+      executeContributedAction({
+        runtimeRegistry: controller.getState().activeRegistry!,
+        actionId,
+        input: { workspaceId, machineId },
+        approvalContext: {
+          surface: 'ui',
+          authority: 'present_user',
+          actionCaller: { kind: 'host' },
+          externalActionTarget: target,
+          externalActionExecutionAuthorization: authorization,
+        },
+        context: { surface: 'ui' },
+      });
+
+    try {
+      await mkdir(checkoutRoot, { recursive: true });
+      await writeFile(join(checkoutRoot, 'README.md'), 'hello from admitted checkout', 'utf8');
+      await mkdir(join(pluginRoot, '.happier-plugin'), { recursive: true });
+      await writeFile(
+        join(pluginRoot, '.happier-plugin', 'plugin.json'),
+        JSON.stringify(
+          createPluginManifestV2Fixture({
+            id: pluginId,
+            activation: { events: [{ kind: 'startup' }] },
+            hostAccess: {
+              required: [
+                {
+                  id: 'checkout',
+                  reason: 'Read files from the admitted checkout',
+                  capability: 'filesystem',
+                  scope: { access: ['read'], locations: [{ root: 'workspace' }] },
+                },
+              ],
+            },
+            contributes: {
+              actions: [
+                {
+                  id: 'read-repo',
+                  title: 'Read repo file',
+                  scopes: ['global'],
+                  surfaces: ['ui'],
+                  placementBindings: ['detailsPanel'],
+                  dangerLevel: 'safe',
+                  execution: { target: 'daemon' },
+                  hostAccess: ['checkout'],
+                  inputSchema: {
+                    type: 'object',
+                    properties: { workspaceId: { type: 'string' }, machineId: { type: 'string' } },
+                    required: ['workspaceId', 'machineId'],
+                    additionalProperties: false,
+                  },
+                  resultSchema: {
+                    type: 'object',
+                    properties: { content: { type: 'string' } },
+                    required: ['content'],
+                    additionalProperties: false,
+                  },
+                },
+              ],
+            },
+          }),
+        ),
+        'utf8',
+      );
+      await writeFile(
+        join(pluginRoot, 'daemon.mjs'),
+        `export function activate(api) {
+          api.actions.register('read-repo', async (input, ctx) => {
+            const admit = ctx.services?.worktreeEnvironment?.admitCheckout;
+            if (!admit) throw Object.assign(new Error('checkout admission unavailable'), { code: 'source_unavailable' });
+            const checkout = await admit({ workspaceId: input.workspaceId, machineId: input.machineId, access: 'read' });
+            if (!checkout) throw Object.assign(new Error('checkout not admitted'), { code: 'source_unavailable' });
+            const [readme] = await checkout.readFiles(['README.md']);
+            return { content: Buffer.from(readme).toString('utf8') };
+          });
+        }`,
+        'utf8',
+      );
+      await seedCurrentLocalPathPluginFixture({
+        happyHomeDir,
+        pluginRoot,
+        pluginId,
+        manifestVersion: '1.0.0',
+        devWatch: false,
+      });
+
+      await owner.initialize();
+      expect(controller.getState().activeRegistry?.pluginDiagnosticsByPluginId[pluginId] ?? []).toEqual([]);
+
+      const initialResult = await invoke();
+      expect(initialResult, JSON.stringify(initialResult)).toMatchObject({
+        matched: true,
+        result: { ok: true, result: { content: 'hello from admitted checkout' } },
+      });
+      expect(openWorktreeCheckout).toHaveBeenCalledTimes(1);
+      expect(openedCleanups[0]).toHaveBeenCalledTimes(1);
+
+      // Registry replacement via changeService must retain openWorktreeCheckout wiring.
+      const initialRegistry = controller.getState().activeRegistry;
+      expect(
+        await owner.changeService.requestPluginChange({ kind: 'setUpdatePolicy', pluginId, policy: 'pinned' }),
+      ).toMatchObject({ kind: 'committed', pluginId });
+      expect(controller.getState().activeRegistry).not.toBe(initialRegistry);
+
+      const postReloadResult = await invoke();
+      expect(postReloadResult, JSON.stringify(postReloadResult)).toMatchObject({
+        matched: true,
+        result: { ok: true, result: { content: 'hello from admitted checkout' } },
+      });
+      expect(openWorktreeCheckout).toHaveBeenCalledTimes(2);
+      expect(openedCleanups[1]).toHaveBeenCalledTimes(1);
+      expect(post).toHaveBeenCalledTimes(2);
+    } finally {
+      releaseOrigin();
+      await owner.changeService.shutdown();
+      await controller.shutdown();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 90_000);
+});

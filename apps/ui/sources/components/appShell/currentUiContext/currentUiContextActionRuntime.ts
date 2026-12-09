@@ -142,8 +142,12 @@ export async function executeCurrentUiContextAction(
         return port.invokeVoiceDictation?.({ actionId: request.actionId, input: request.input as Readonly<{ commandId: string }>, context: request.context })
             ?? { ok: true, result: { status: 'unavailable', code: 'dictation_field_unmounted' } };
     }
+    const requesterAccountId = request.context.expectedAccountId ?? request.context.runtimeAccountId;
+    const requesterScope: ServerAccountScope | undefined = request.context.serverId && requesterAccountId
+        ? { serverId: request.context.serverId, accountId: requesterAccountId }
+        : undefined;
     if (request.actionId === 'ui.current_context.read') {
-        const snapshot = port.readCurrentUiContext(route?.recordPin);
+        const snapshot = port.readCurrentUiContext(route?.recordPin, requesterScope);
         if (snapshot !== null) return { ok: true, result: snapshot };
         if (route) return rendererUnavailable();
         return { ok: false, errorCode: 'unsupported_action', error: 'current_ui_context_unavailable' };
@@ -156,6 +160,7 @@ export async function executeCurrentUiContextAction(
     const input = request.input as CurrentUiContextCommandInvokeInput;
     const outcome = await port.invokeCurrentUiCommand?.({ commandId: input.commandId, includeCommandTitle: true, signal: request.context.signal,
         ...(route?.recordPin ? { recordPin: route.recordPin } : {}),
+        ...(requesterScope ? { recordScope: requesterScope } : {}),
         ...(input.input === undefined ? {} : { input: input.input }) });
     if (outcome?.ok) {
         const settlement = { ok: true, result: outcome.result ?? null } as const;

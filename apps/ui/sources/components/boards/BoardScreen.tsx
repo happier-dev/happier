@@ -273,6 +273,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
     const recordRef = React.useMemo(() => ({ kind: 'workBoard', id: board.id }), [board.id]);
     const boardContext = React.useMemo(() => routeFocused && binding ? {
         recordRef,
+        recordScope: binding.scope,
         entity: { kind: recordRef.kind, label: board.name, reference: { boardId: board.id } },
     } : null, [binding, board.id, board.name, recordRef, routeFocused]);
     usePublishCurrentUiContext(boardContext);

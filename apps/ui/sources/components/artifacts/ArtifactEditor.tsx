@@ -61,6 +61,7 @@ export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | n
         const unavailable = () => ({ ok: false as const, code: 'unavailable' as const });
         return {
             recordRef: opening ? { kind: 'artifact', id: opening.id } : { kind: 'artifact-draft', id: draftId },
+            recordScope: scope,
             entity: { kind: 'artifact', label: t('artifacts.bodyLabel') },
             commands: [{
                 title: t('common.edit'),

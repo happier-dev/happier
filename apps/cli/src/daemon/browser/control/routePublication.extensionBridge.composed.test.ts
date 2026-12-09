@@ -736,19 +736,53 @@ describe('daemon live extension bridge wiring (composed)', () => {
       ).toBe(true);
 
       // Default production capture sink delivers to daemonSessionMutationCustody.stageTranscriptMessage
+      // with ALL outgoing fields redacted (including relative URL query values in markup and title).
       const delivery = await extensionBridge.handleCaptureSubmit({
         kind: 'capture_submit',
-        mode: 'tab',
+        mode: 'element',
         destination: 'active_session',
         sessionId: 'sess-diag-1',
         url: 'https://app.example.com/diag?token=secret-val',
-        title: 'Diag Page',
-        payload: { kind: 'tab', textExcerpt: 'hello world' },
+        title: 'Diag Page CENSUSED-TITLE-SECRET',
+        payload: {
+          kind: 'element',
+          outerHTML: '<a href="/reset?token=rel-markup-secret&mode=1">Reset</a>',
+          sensitiveValues: ['CENSUSED-TITLE-SECRET'],
+        },
       });
       expect(delivery).toEqual({ captured: true });
       expect(stagedMessages).toHaveLength(1);
       expect(stagedMessages[0]!.sessionId).toBe('sess-diag-1');
-      expect(JSON.stringify(stagedMessages[0])).not.toContain('secret-val');
+      const serialized = JSON.stringify(stagedMessages[0]);
+      expect(serialized).not.toContain('secret-val');
+      expect(serialized).not.toContain('CENSUSED-TITLE-SECRET');
+      expect(serialized).not.toContain('rel-markup-secret');
+      expect(String((stagedMessages[0] as { payload?: { content?: { text?: string } } }).payload?.content?.text)).toContain('/reset?mode');
+
+      // Capture without an explicit sessionId MUST NOT fall back blindly to the first bound Browser Session.
+      const missingSession = await extensionBridge.handleCaptureSubmit({
+        kind: 'capture_submit',
+        mode: 'tab',
+        destination: 'active_session',
+        url: 'https://app.example.com/diag',
+        title: 'No Session Target',
+        payload: { kind: 'tab', textExcerpt: 'hello' },
+      });
+      expect(missingSession).toMatchObject({ captured: false, errorCode: 'capture_target_unavailable' });
+      expect(stagedMessages).toHaveLength(1);
+
+      // Side Chat destination MUST NOT dump into stageTranscriptMessage as mere metadata when no Side Chat owner is bound.
+      const unboundSideChat = await extensionBridge.handleCaptureSubmit({
+        kind: 'capture_submit',
+        mode: 'tab',
+        destination: 'side_chat',
+        sessionId: 'sess-diag-1',
+        url: 'https://app.example.com/diag',
+        title: 'Side Chat Target',
+        payload: { kind: 'tab', textExcerpt: 'hello' },
+      });
+      expect(unboundSideChat).toMatchObject({ captured: false, errorCode: 'capture_target_unavailable' });
+      expect(stagedMessages).toHaveLength(1);
     } finally {
       detach();
       await publication.dispose();

@@ -112,6 +112,12 @@ onBrowserStoragePurgeOwnerReady?: (
 extensionBridge?: ExtensionCdpControlTransport;
 extensionBridgeCustodianAccountId?: string;
 onExtensionBridgeCapture?: CreateExtensionBridgeActionHandlerInput['onCaptureAccepted'];
+resolveActiveSessionCaptureTarget?: () => Promise<string | null | undefined> | string | null | undefined;
+deliverExtensionBridgeSessionComposerCapture?: (input: Readonly<{
+  sessionId: string;
+  capture: Parameters<NonNullable<CreateExtensionBridgeActionHandlerInput['onCaptureAccepted']>>[0];
+}>) => Promise<void> | void;
+deliverExtensionBridgeSideChatCapture?: CreateExtensionBridgeActionHandlerInput['onCaptureAccepted'];
 userBrowserExtensionPolicy?: CreateExtensionBridgeActionHandlerInput['userBrowserExtensionPolicy'];
 processEnv: NodeJS.ProcessEnv;
 }>;
@@ -202,15 +208,33 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         ...(params.extensionBridgeCustodianAccountId
           ? { custodianAccountId: params.extensionBridgeCustodianAccountId }
           : {}),
+        ...(params.userBrowserExtensionPolicy !== undefined
+          ? { userBrowserExtensionPolicy: params.userBrowserExtensionPolicy }
+          : {}),
       })
     : null;
   const extensionBridgeCaptureSink: CreateExtensionBridgeActionHandlerInput['onCaptureAccepted'] =
     params.onExtensionBridgeCapture ??
     (async (capture) => {
+      if (capture.destination === 'side_chat') {
+        const explicitSessionId = capture.sessionId?.trim();
+        if (explicitSessionId && params.extensionBridgeCustodianAccountId) {
+          const sessionOwnerAccountId = readSessionAccountId(explicitSessionId);
+          if (sessionOwnerAccountId && sessionOwnerAccountId !== params.extensionBridgeCustodianAccountId) {
+            throw new Error('Capture target session does not belong to the Machine custodian account.');
+          }
+        }
+        if (!params.deliverExtensionBridgeSideChatCapture) {
+          throw new Error('No Side Chat capture target is bound.');
+        }
+        await params.deliverExtensionBridgeSideChatCapture(capture);
+        return;
+      }
+
       const targetSessionId =
-        capture.sessionId?.trim() || extensionBridgeControlAdapter?.getActiveBrowserSessionId();
+        capture.sessionId?.trim() || (await params.resolveActiveSessionCaptureTarget?.())?.trim() || undefined;
       if (!targetSessionId) {
-        throw new Error('No active session is available for capture delivery.');
+        throw new Error('No explicit active session target is available for capture delivery.');
       }
       if (params.extensionBridgeCustodianAccountId) {
         const sessionOwnerAccountId = readSessionAccountId(targetSessionId);
@@ -218,7 +242,34 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
           throw new Error('Capture target session does not belong to the Machine custodian account.');
         }
       }
+      if (params.deliverExtensionBridgeSessionComposerCapture) {
+        await params.deliverExtensionBridgeSessionComposerCapture({ sessionId: targetSessionId, capture });
+        return;
+      }
       const label = capture.title?.trim() || capture.url || `Browser ${capture.mode} capture`;
+      const payloadObj =
+        capture.payload && typeof capture.payload === 'object' && !Array.isArray(capture.payload)
+          ? (capture.payload as Record<string, unknown>)
+          : null;
+      const bodyParts: string[] = [`[Browser ${capture.mode} capture] ${label}`];
+      if (capture.url) bodyParts.push(`URL: ${capture.url}`);
+      if (typeof payloadObj?.selection === 'string' && payloadObj.selection.trim()) {
+        bodyParts.push(`Selection:\n${payloadObj.selection.trim()}`);
+      }
+      if (typeof payloadObj?.textExcerpt === 'string' && payloadObj.textExcerpt.trim()) {
+        bodyParts.push(payloadObj.textExcerpt.trim());
+      } else if (typeof payloadObj?.text === 'string' && payloadObj.text.trim()) {
+        bodyParts.push(payloadObj.text.trim());
+      }
+      if (typeof payloadObj?.outerHTML === 'string' && payloadObj.outerHTML.trim()) {
+        bodyParts.push(`\`\`\`html\n${payloadObj.outerHTML.trim()}\n\`\`\``);
+      }
+      if (Array.isArray(payloadObj?.errors) && payloadObj.errors.length > 0) {
+        const lines = payloadObj.errors
+          .map((e) => (e && typeof e === 'object' && 'text' in e ? String((e as { text?: unknown }).text ?? '') : String(e)))
+          .filter(Boolean);
+        if (lines.length > 0) bodyParts.push(`Console errors:\n${lines.join('\n')}`);
+      }
       await params.daemonSessionMutationCustody.stageTranscriptMessage({
         sessionId: targetSessionId,
         localId: `browser_capture:${randomUUID()}`,
@@ -227,7 +278,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
           role: 'user',
           content: {
             type: 'text',
-            text: `[Browser ${capture.mode} capture] ${label}`,
+            text: bodyParts.join('\n\n'),
           },
           meta: {
             happierBrowserCaptureV1: {

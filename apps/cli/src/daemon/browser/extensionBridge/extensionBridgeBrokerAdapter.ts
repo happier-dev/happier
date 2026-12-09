@@ -6,6 +6,11 @@ import type {
   BrowserViewTargetV1,
 } from '@happier-dev/protocol';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
+import {
+  DEFAULT_BROWSER_TARGET_PERMISSION_POLICY_V1,
+  evaluateUserBrowserExtensionPolicyV1,
+  type BrowserUserBrowserExtensionPolicyV1,
+} from '@happier-dev/protocol/browser/policy/v1';
 
 import { readSnapshotMasking } from '../context/cdp/snapshotMasking';
 import {
@@ -23,6 +28,7 @@ import type {
 import {
   redactSidecarContextUrl,
   redactSidecarDiagnosticsHeaders,
+  redactSidecarDiagnosticsUrl,
   type SidecarDiagnosticsHeaders,
 } from '../sidecar/diagnostics/redaction';
 import { assertAllowedExtensionNavigationUrl, CdpPolicyViolationError } from './cdpPolicy';
@@ -117,9 +123,19 @@ function mapBridgeErrorToCommandFailure(
 export function createExtensionBridgeControlAdapter(input: Readonly<{
   bridge: ExtensionCdpControlTransport;
   custodianAccountId?: string;
+  userBrowserExtensionPolicy?:
+    | BrowserUserBrowserExtensionPolicyV1
+    | ((scope: BrowserCommandScope | undefined) => BrowserUserBrowserExtensionPolicyV1 | undefined);
 }>): ExtensionBridgeControlAdapter {
   const viewsByKey = new Map<string, BoundExtensionView>();
   const lifecycleListeners = new Set<(event: BrowserDaemonViewLifecycleEvent) => void>();
+
+  function resolveExtensionPolicy(scope?: BrowserCommandScope): BrowserUserBrowserExtensionPolicyV1 {
+    const raw = typeof input.userBrowserExtensionPolicy === 'function'
+      ? input.userBrowserExtensionPolicy(scope)
+      : input.userBrowserExtensionPolicy;
+    return raw ?? DEFAULT_BROWSER_TARGET_PERMISSION_POLICY_V1.userBrowserExtension;
+  }
 
   function emitLifecycle(event: BrowserDaemonViewLifecycleEvent): void {
     for (const listener of [...lifecycleListeners]) {
@@ -179,6 +195,8 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
   const unsubscribeBridgeLifecycle = input.bridge.subscribeLifecycle((event) => {
     if (event.event === 'attached') {
       if (!event.browserSessionId) return;
+      const policyDecision = evaluateUserBrowserExtensionPolicyV1(resolveExtensionPolicy(undefined), 'attach');
+      if (!policyDecision.allowed) return;
       bindAttachedTab({
         browserSessionId: event.browserSessionId,
         ...(event.viewId ? { viewId: event.viewId } : {}),
@@ -228,15 +246,18 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
           });
         }
       }
-      for (const item of event.attachedTabs) {
-        if (!item.browserSessionId) continue;
-        bindAttachedTab({
-          browserSessionId: item.browserSessionId,
-          ...(item.viewId ? { viewId: item.viewId } : {}),
-          targetId: item.targetId,
-          ...(item.sessionId ? { sessionId: item.sessionId } : {}),
-          ...(item.url ? { url: item.url } : {}),
-        });
+      const attachPolicyDecision = evaluateUserBrowserExtensionPolicyV1(resolveExtensionPolicy(undefined), 'attach');
+      if (attachPolicyDecision.allowed) {
+        for (const item of event.attachedTabs) {
+          if (!item.browserSessionId) continue;
+          bindAttachedTab({
+            browserSessionId: item.browserSessionId,
+            ...(item.viewId ? { viewId: item.viewId } : {}),
+            targetId: item.targetId,
+            ...(item.sessionId ? { sessionId: item.sessionId } : {}),
+            ...(item.url ? { url: item.url } : {}),
+          });
+        }
       }
     }
   });
@@ -291,6 +312,16 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
         adapterKind: 'userBrowserExtension',
         code: 'permission_denied',
         message: decision.message,
+      });
+    }
+    const policyDecision = evaluateUserBrowserExtensionPolicyV1(resolveExtensionPolicy(scope), 'attach');
+    if (!policyDecision.allowed) {
+      return browserCommandDispatchFailure({
+        commandId: command.commandId,
+        adapterKind: 'userBrowserExtension',
+        code: 'permission_denied',
+        completion: 'known',
+        message: policyDecision.message,
       });
     }
     return undefined;
@@ -521,16 +552,68 @@ function maskSensitiveStrings(text: string, sensitiveValues: readonly string[]):
 
 const URL_FIELD_KEYS = new Set(['url', 'href', 'src', 'filename', 'action', 'documentURL', 'documentUrl']);
 const INLINE_HTTP_URL_PATTERN = /https?:\/\/[^\s"'<>`]+/g;
+const HTML_URL_ATTR_PATTERN =
+  /(\b(?:href|src|action|formaction|poster|data|cite)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/gi;
+const INLINE_RELATIVE_QUERY_URL_PATTERN =
+  /(?<![a-zA-Z0-9_])((?:\/\/[^\s"'<>`?#]+)?(?:\/|\.\.?\/)[^\s"'<>`?#]*\?[^\s"'<>`]+)/g;
 const PASSWORD_INPUT_VALUE_PATTERN =
   /(<input\b[^>]*\btype\s*=\s*(?:"password"|'password'|password)[^>]*\bvalue\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
 const VALUE_THEN_PASSWORD_INPUT_PATTERN =
   /(<input\b[^>]*\bvalue\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>]+))([^>]*\btype\s*=\s*(?:"password"|'password'|password))/gi;
 
+function redactRelativeOrAbsoluteUrl(rawUrl: string): string {
+  const absolute = redactSidecarContextUrl(rawUrl);
+  if (absolute !== undefined) return absolute;
+  if (!rawUrl.includes('?') && !rawUrl.includes('#')) return rawUrl;
+  const hashIndex = rawUrl.indexOf('#');
+  const withoutFragment = hashIndex >= 0 ? rawUrl.slice(0, hashIndex) : rawUrl;
+  const queryIndex = withoutFragment.indexOf('?');
+  if (queryIndex < 0) return withoutFragment;
+  const pathPart = withoutFragment.slice(0, queryIndex);
+  try {
+    const { queryKeys } = redactSidecarDiagnosticsUrl(
+      new URL(withoutFragment, 'https://happier-relative.invalid').toString(),
+    );
+    if (queryKeys.length === 0) return pathPart;
+    return `${pathPart}?${queryKeys.map((key) => encodeURIComponent(key)).join('&')}`;
+  } catch {
+    const queryKeys = [...new Set(Array.from(new URLSearchParams(withoutFragment.slice(queryIndex + 1)).keys()))];
+    if (queryKeys.length === 0) return pathPart;
+    return `${pathPart}?${queryKeys.map((key) => encodeURIComponent(key)).join('&')}`;
+  }
+}
+
+function decodeBasicHtmlEntities(value: string): string {
+  return value
+    .replace(/&amp;/gi, '&')
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex: string) => {
+      const cp = Number.parseInt(hex, 16);
+      return Number.isFinite(cp) ? String.fromCodePoint(cp) : _m;
+    })
+    .replace(/&#(\d+);/g, (_m, dec: string) => {
+      const cp = Number.parseInt(dec, 10);
+      return Number.isFinite(cp) ? String.fromCodePoint(cp) : _m;
+    });
+}
+
 function redactInlineUrlsAndSensitiveMarkup(text: string): string {
   let result = text.replace(INLINE_HTTP_URL_PATTERN, (match) => {
-    const redacted = redactSidecarContextUrl(match);
+    const redacted = redactSidecarContextUrl(decodeBasicHtmlEntities(match));
     return redacted ?? match;
   });
+  result = result.replace(
+    HTML_URL_ATTR_PATTERN,
+    (full, prefix: string, doubleQuoted?: string, singleQuoted?: string, unquoted?: string) => {
+      const rawValue = doubleQuoted ?? singleQuoted ?? unquoted ?? '';
+      const decoded = decodeBasicHtmlEntities(rawValue);
+      if (!decoded.includes('?') && !decoded.includes('#')) return full;
+      const redacted = redactRelativeOrAbsoluteUrl(decoded);
+      if (doubleQuoted !== undefined) return `${prefix}"${redacted}"`;
+      if (singleQuoted !== undefined) return `${prefix}'${redacted}'`;
+      return `${prefix}${redacted}`;
+    },
+  );
+  result = result.replace(INLINE_RELATIVE_QUERY_URL_PATTERN, (match) => redactRelativeOrAbsoluteUrl(match));
   result = result.replace(PASSWORD_INPUT_VALUE_PATTERN, (_full, prefix: string) => `${prefix}"[REDACTED]"`);
   result = result.replace(
     VALUE_THEN_PASSWORD_INPUT_PATTERN,
@@ -542,10 +625,7 @@ function redactInlineUrlsAndSensitiveMarkup(text: string): string {
 function redactUnknownPayload(value: unknown, sensitiveValues: readonly string[], keyName?: string): unknown {
   if (typeof value === 'string') {
     if (keyName && URL_FIELD_KEYS.has(keyName)) {
-      const redactedUrl = redactSidecarContextUrl(value);
-      if (redactedUrl !== undefined) {
-        return maskSensitiveStrings(redactedUrl, sensitiveValues);
-      }
+      return maskSensitiveStrings(redactRelativeOrAbsoluteUrl(value), sensitiveValues);
     }
     return maskSensitiveStrings(redactInlineUrlsAndSensitiveMarkup(value), sensitiveValues);
   }
@@ -624,9 +704,17 @@ export function redactExtensionBridgeCapturePayload(
     }
   }
 
+  const redactedUrl = capture.url
+    ? maskSensitiveStrings(redactRelativeOrAbsoluteUrl(capture.url), sensitiveValues)
+    : undefined;
+  const redactedTitle = capture.title !== undefined
+    ? maskSensitiveStrings(redactInlineUrlsAndSensitiveMarkup(capture.title), sensitiveValues)
+    : undefined;
+
   return {
     ...capture,
-    ...(capture.url ? { url: redactSidecarContextUrl(capture.url) } : {}),
+    ...(redactedUrl !== undefined ? { url: redactedUrl } : {}),
+    ...(redactedTitle !== undefined ? { title: redactedTitle } : {}),
     payload: redactUnknownPayload(capture.payload, sensitiveValues),
     redacted: true,
   };

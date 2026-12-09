@@ -1266,6 +1266,97 @@ describe('CurrentUiContextProvider', () => {
         expect(reader!.resolveCurrentUiCommand(newCommandId, secondPin)).toBeNull();
     });
 
+    it('refuses Home A Side Chat reads, commands, and record history pins for a Workflow mounted under Home B scope', async () => {
+        const { executeCurrentUiContextAction } = await import('./currentUiContextActionRuntime');
+        const { createCurrentUiContextVoiceToolPort } = await import('./currentUiContextVoiceToolPort');
+        const { apiSocket } = await import('@/sync/api/session/apiSocket');
+        const socketSpy = vi.spyOn(apiSocket, 'getSocketId').mockReturnValue('renderer-home-a');
+
+        const hook = await renderHook(() => ({
+            publisher: useCurrentUiContextMountPublisher(),
+            reader: useOptionalCurrentUiContextReader(),
+        }), { wrapper: CurrentUiContextTestProvider });
+        const { publisher, reader } = hook.getCurrent();
+        const mount = publisher!.createMount();
+        const homeAScope = { serverId: 'home-a', accountId: 'account-a' };
+        const homeBScope = { serverId: 'home-b', accountId: 'account-b' };
+        const pin = { kind: 'workflow', id: 'wf-shared-id' };
+        const invoked = vi.fn(() => ({ ok: true as const }));
+
+        await act(async () => {
+            expect(mount.publish({
+                recordRef: pin,
+                recordScope: homeBScope,
+                entity: {
+                    kind: 'workflow',
+                    label: 'Secret Home B Workflow',
+                    reference: { scope: homeBScope, workflowId: pin.id },
+                },
+                commands: [{
+                    title: 'Edit Home B workflow',
+                    command: { kind: 'hostLocal', invoke: invoked },
+                }],
+            })).toBe(true);
+        });
+
+        try {
+            // Home B scope can read the mounted Home B workflow, its recordRef, and its command.
+            const homeBSnapshot = reader!.readCurrentUiContext(pin, homeBScope);
+            expect(homeBSnapshot?.entity?.label).toBe('Secret Home B Workflow');
+            expect(reader!.readCurrentRecordRef?.(homeBScope)).toEqual(pin);
+            const commandId = homeBSnapshot?.commands[0]?.id ?? '';
+            expect(commandId).not.toBe('');
+            expect(reader!.resolveCurrentUiCommand(commandId, pin, homeBScope)).not.toBeNull();
+
+            // Home A scope MUST NOT read Home B's workflow metadata, commands, or recordRef (for SideChatSwitcher history).
+            expect(reader!.readCurrentUiContext(pin, homeAScope)).toBeNull();
+            expect(reader!.readCurrentUiContext(undefined, homeAScope)).toBeNull();
+            expect(reader!.resolveCurrentUiCommand(commandId, pin, homeAScope)).toBeNull();
+            expect(reader!.resolveCurrentUiCommand(commandId, undefined, homeAScope)).toBeNull();
+            expect(reader!.readCurrentRecordRef?.(homeAScope)).toBeNull();
+
+            // Reverse-dispatched Side Chat action from Home A is refused with client_not_available.
+            const port = createCurrentUiContextVoiceToolPort({
+                reader: reader!,
+                surface: 'agent',
+                navigate: vi.fn(),
+                openPluginSurface: vi.fn(),
+            });
+            const homeAContext = {
+                surface: 'agent' as const,
+                serverId: homeAScope.serverId,
+                expectedAccountId: homeAScope.accountId,
+                sideChatUiRouteV1: { rendererId: 'renderer-home-a', recordPin: pin },
+            };
+            await expect(executeCurrentUiContextAction(
+                { actionId: 'ui.current_context.read', input: {}, context: homeAContext },
+                undefined,
+                port,
+            )).resolves.toMatchObject({ ok: false, errorCode: 'client_not_available' });
+            await expect(executeCurrentUiContextAction(
+                { actionId: 'ui.current_context.command.invoke', input: { commandId }, context: homeAContext },
+                undefined,
+                port,
+            )).resolves.toMatchObject({ ok: false, errorCode: 'client_not_available' });
+            expect(invoked).not.toHaveBeenCalled();
+
+            // Matching Home B Side Chat action succeeds.
+            const homeBContext = {
+                surface: 'agent' as const,
+                serverId: homeBScope.serverId,
+                expectedAccountId: homeBScope.accountId,
+                sideChatUiRouteV1: { rendererId: 'renderer-home-a', recordPin: pin },
+            };
+            await expect(executeCurrentUiContextAction(
+                { actionId: 'ui.current_context.read', input: {}, context: homeBContext },
+                undefined,
+                port,
+            )).resolves.toMatchObject({ ok: true, result: { entity: { label: 'Secret Home B Workflow' } } });
+        } finally {
+            socketSpy.mockRestore();
+        }
+    });
+
     it('keeps the mounted page current while the shell presents one Side Chat across navigation', async () => {
         nativeAppState.platformOS = 'android';
         const { SideChatHost } = await import('@/components/sessions/sideChat/SideChatHost');

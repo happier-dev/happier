@@ -498,7 +498,11 @@ function OpenSideChatSwitcher(props: Readonly<{
 }>) {
     const chats = React.useSyncExternalStore(props.presentation.subscribe, props.presentation.read, readNoChats);
     const reader = useOptionalCurrentUiContextReader();
-    const record = React.useSyncExternalStore(reader?.subscribe ?? noChanges, reader?.readCurrentRecordRef ?? noRecord, noRecord);
+    const readScopedRecord = React.useCallback(
+        () => reader?.readCurrentRecordRef?.(props.scope) ?? null,
+        [props.scope, reader],
+    );
+    const record = React.useSyncExternalStore(reader?.subscribe ?? noChanges, readScopedRecord, noRecord);
     const active = React.useMemo(() => chats.map(chat => chat.address), [chats]);
     return <React.Suspense fallback={null}>
         <SideChatSwitcher anchorRef={props.anchor} onClose={props.close}
