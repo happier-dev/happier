@@ -64,6 +64,8 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import { PluginManifestV2Schema } from '@happier-dev/protocol';
 import { pluginDataRoutes } from '@/app/api/routes/plugins/data/pluginDataRoutes';
 import { PLUGIN_ACCOUNT_STORAGE_HTTP_PATH, registerPluginAccountStorageRoutes } from '@/app/api/routes/account/registerPluginAccountStorageRoutes';
+import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
+import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { materializePluginCollectionContractsFromManifestTx } from '@/app/plugins/data/collections/contracts';
 import { mutatePluginCollection } from '@/app/plugins/data/collections/mutation';
 import { createPluginAvailabilityOperations } from '@/app/plugins/availability/operations';
@@ -88,7 +90,7 @@ import { registerAccountApiTokenManagementRoutes } from '@/app/api/routes/auth/r
 import { registerAccountSessionsSignOutEverywhereRoute } from '@/app/api/routes/auth/registerAccountSessionsSignOutEverywhereRoute';
 import { inTx } from '@/storage/inTx';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
-import { plainPrivateLabel } from '@/testkit/privateLabelFixture';
+import { plainPrivateLabel, prepareE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { createUsageSnapshot } from '@/app/api/routes/connect/providerAccountUsageTestkit';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
 import { PENDING_RESET_STARTS_READ_BATCH_PATH } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -630,8 +632,15 @@ describe('signed Account Action transport purpose', () => {
         uiQueries: [], relations: [], migrations: [], identityFields: [],
       }] },
     });
-    const createRequesterMachine = async () => {
-      const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+    const createRequesterMachine = async (options: Readonly<{ e2ee?: true; fullGrant?: true }> = {}) => {
+      const accountSigning = tweetnacl.sign.keyPair();
+      const content = tweetnacl.box.keyPair();
+      const account = await db.account.create({ data: options.e2ee ? {
+        publicKey: Buffer.from(accountSigning.publicKey).toString('hex'), encryptionMode: 'e2ee',
+        contentPublicKey: Buffer.from(content.publicKey),
+        contentPublicKeySig: Buffer.from(signAccountContentKeyBindingV1({
+          accountSigningSecretKey: accountSigning.secretKey, contentPublicKey: content.publicKey })),
+      } : { publicKey: null, encryptionMode: 'plain' } });
       const keys = tweetnacl.sign.keyPair();
       const machine = await db.machine.create({ data: {
         id: crypto.randomUUID(), accountId: account.id,
@@ -641,11 +650,13 @@ describe('signed Account Action transport purpose', () => {
         installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
       } });
       // An unrestricted PAT already carries its Account's route rights; a scoped one gains only this purpose.
-      const grant = { ...API_TOKEN_FULL_GRANT_V1,
+      const grant = options.fullGrant ? API_TOKEN_FULL_GRANT_V1 : { ...API_TOKEN_FULL_GRANT_V1,
         actions: { families: [], ids: [formatQualifiedPluginActionId({ pluginId, localId: 'run' }), 'session.spawn_new'] },
         targets: { sessions: [], machines: [machine.id], environments: [] } };
-      const token = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(),
-        label: plainPrivateLabel('Plugin storage'), grant });
+      const tokenId = crypto.randomUUID();
+      const token = await auth.createApiToken({ accountId: account.id, tokenId,
+        label: options.e2ee ? await prepareE2eeAccountApiTokenLabel(account.id, tokenId, 'Plugin storage')
+          : plainPrivateLabel('Plugin storage'), grant });
       const principal = await auth.verifyPat(token.token);
       if (!principal.ok) throw new Error('Expected admitted API token');
       const homeId = await getOrCreateServerIdentityId();
@@ -801,6 +812,83 @@ describe('signed Account Action transport purpose', () => {
         expect(erase.statusCode, erase.body).toBe(401);
         expect(erase.json()).toMatchObject(refused);
         expect(await db.pluginCollectionRow.count({ where: { accountId: requester.account.id, pluginId } })).toBe(1);
+      } finally { await app.close(); }
+    });
+
+    it.each([['full', { fullGrant: true }], ['exact-Machine scoped', {}]] as const)(
+      'serves an E2EE requester’s currentness, KV and Collection reads to a %s token action.invoke root over the real routes',
+      async (_grant, grantOptions) => {
+        const requester = await createRequesterMachine({ e2ee: true, ...grantOptions });
+        const [materialized] = await inTx(tx => materializePluginCollectionContractsFromManifestTx({ tx, manifest }));
+        if (!materialized) throw new Error('Expected a materialized Collection contract');
+        // The installed daemon's declaration publication owns the writer claim; a token root never drives it.
+        await createPluginAvailabilityOperations().claimCollectionWriters({ accountId: requester.account.id, input: { manifest } });
+        const invoke = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, invokeInput(pluginId));
+        const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        app.decorate('resolveCurrentSessionMachine', async () => requester.machine.id);
+        enableAuthentication(app);
+        pluginDataRoutes(app);
+        registerPluginAccountStorageRoutes(app);
+        registerAccountEncryptionRoutes(app);
+        try {
+          const send = async (method: 'GET' | 'POST', path: string, body?: unknown) => await app.inject({ method, url: path,
+            ...(body === undefined ? {} : { payload: body as Record<string, unknown> }),
+            headers: { ...currentAccountStoredContentCompatibilityHeaders, ...requester.signedHeaders(invoke, method, path, body) } });
+          const currentness = await send('GET', '/v1/account/encryption/currentness');
+          expect(currentness.statusCode, currentness.body).toBe(200);
+          const kv = await send('GET', kvPath(pluginId));
+          expect(kv.statusCode, kv.body).toBe(200);
+          const queried = await send('POST', PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1, { pluginId, collectionId,
+            readerContext: materialized, indexId: 'by-title', prefix: [], order: 'asc', limit: 10 });
+          expect(queried.statusCode, queried.body).toBe(200);
+        } finally { await app.close(); }
+      });
+
+    it('reads a requester’s checkout row for a full token action.invoke root and refuses a Machine-scoped grant as out of scope', async () => {
+      const full = await createRequesterMachine({ fullGrant: true });
+      const scoped = await createRequesterMachine();
+      const homeId = await getOrCreateServerIdentityId();
+      const seedRow = async (accountId: string, machineId: string, installationId: string) => {
+        const key = { kind: 'workspace-ref', serverId: homeId, id: crypto.randomUUID() } as const;
+        const value = { v: 2, kind: 'managed', id: key.id, serverId: homeId, managedId: 'own',
+          controller: { machineId, installationId }, rootPath: '/own/repo', createdAtMs: 1 } as const;
+        const graph = { kind: 'relationship-graph' } as const;
+        const seeded = await mutateProjectAccountRows({ accountId, request: { mutations: [
+          { key, expectedRevision: 'absent', content: { t: 'plain', v: { key, value } } },
+          { key: graph, expectedRevision: 'absent', content: { t: 'plain', v: { key: graph, value: { relationships: [] } } } },
+        ], expectedRefs: [], topologyChange: true } });
+        expect(seeded).toMatchObject({ status: 'updated' });
+        return key;
+      };
+      const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+      app.setValidatorCompiler(validatorCompiler);
+      app.setSerializerCompiler(serializerCompiler);
+      enableAuthentication(app);
+      registerProjectAccountRowRoutes(app);
+      try {
+        const read = async (requester: typeof full, key: unknown) => {
+          const root = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, invokeInput(pluginId));
+          const url = `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`;
+          const body = { key };
+          return await app.inject({ method: 'POST', url, payload: body,
+            headers: requester.signedHeaders(root, 'POST', url, body) });
+        };
+        const fullKey = await seedRow(full.account.id, full.machine.id, full.machine.installationId!);
+        const admitted = await read(full, fullKey);
+        expect(admitted.statusCode, admitted.body).toBe(200);
+        expect(admitted.json()).toMatchObject({ status: 'present' });
+        // The API-token grant names Actions and computers; Account-wide Project rows stay outside a
+        // target-restricted grant, so Home answers the typed scope refusal rather than a credential failure.
+        const scopedKey = await seedRow(scoped.account.id, scoped.machine.id, scoped.machine.installationId!);
+        const refused = await read(scoped, scopedKey);
+        expect(refused.statusCode, refused.body).toBe(403);
+        expect(refused.json()).toMatchObject({ error: 'credential_scope_denied', details: { reason: 'target_not_granted' } });
+        // Another person's row stays unreadable to the full token as well.
+        const foreign = await read(full, scopedKey);
+        expect(foreign.statusCode, foreign.body).toBe(200);
+        expect(foreign.json()).toMatchObject({ status: 'absent' });
       } finally { await app.close(); }
     });
   });

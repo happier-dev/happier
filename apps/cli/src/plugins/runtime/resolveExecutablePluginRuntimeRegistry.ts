@@ -5,7 +5,7 @@ import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/fea
 
 import { readProjectEffectiveDefinition } from '@/workspaces/projectSetup/projectEffectiveDefinition';
 import { readProjectDotenvEnvironment } from '@/workspaces/projectSetup/projectDotenv';
-import { resolveProjectSetupAcceptedWorkspace } from '@/workspaces/projectSetup/projectSetupAcceptedWorkspace';
+import { readAcceptedWorkspaceRequesterRefusal, resolveProjectSetupAcceptedWorkspace } from '@/workspaces/projectSetup/projectSetupAcceptedWorkspace';
 import { validatePath } from '@/rpc/handlers/pathSecurity';
 import { projectRuntimeAccountRowsInput } from '@/workspaces/projectAccountRows';
 import { bindWorktreeCheckoutAdmission, type OpenWorktreeCheckout } from './invocation/services/worktreeCheckout';
@@ -5092,10 +5092,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 seed.signal.throwIfAborted();
                 // The Rows owner's typed requester cause reaches the person
                 // unchanged; only a genuinely absent Workspace reads as none.
-                const code = error instanceof Error && 'code' in error ? error.code : undefined;
-                if (code === 'requester_account_material_unavailable' || code === 'project_requester_authority_unavailable') {
-                    throw new PluginError({ code, message: code });
-                }
+                const code = readAcceptedWorkspaceRequesterRefusal(error);
+                if (code) throw new PluginError({ code, message: code });
                 return undefined;
             }
         };

@@ -11,6 +11,16 @@ import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/api
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
 
+import {
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  ExternalActionExecutionAuthorizationV1Schema,
+  verifyExternalActionMachineRequestV1,
+} from '@happier-dev/protocol';
+
+import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
+import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import { prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import {
@@ -287,6 +297,105 @@ describe('Account Data for an API-token root', () => {
       expect(
         seen.every((request) => request.headers.Authorization === undefined),
       ).toBe(true);
+    } finally {
+      custody?.dispose();
+      retire();
+    }
+  });
+
+  it("serves an E2EE PAT action.invoke root's KV and Collection through the daemon's real signer and projection", async () => {
+    // Producers as the daemon ingress runs them for a PAT `action.invoke` root:
+    // the real signed requester HTTP projection, the real token content
+    // projection, the verified-requester carrier, and the plugin seed's
+    // requester shape. Only Home HTTP and the Machine key are boundaries.
+    const machineKey = new Uint8Array(32).fill(31);
+    const contentPublicKey = encodeBase64(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey);
+    const wrappingSecret = new Uint8Array(32).fill(9);
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5));
+    const installationId = 'installation';
+    const { requesterHttpProjection: _stub, ...wire } = tokenRoot('e2ee');
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse(wire);
+    const binding = root.binding as Extract<typeof root.binding, { credentialId: string }>;
+    const projected = await projectExternalActionRequesterHttpAuthorization({ authorization: root, serverId: 'home',
+      serverIdentityId, serverHttpBaseUrl: home, target, installationId, privateKey: installation.secretKey,
+      rootAdmitted: true, resolvedTargetAdmitted: true, isCurrent: async () => true });
+    if (!projected) throw new Error('Expected the requester HTTP projection');
+    let admitted: ExternalActionExecutionAuthorizationV1 = Object.defineProperties({ ...projected },
+      Object.getOwnPropertyDescriptors(projected));
+    const encryptionAccess = wrapApiTokenEncryptionAccessV1({
+      context: { serverIdentityId, accountId: requester, tokenId: binding.credentialId, contentPublicKey },
+      wrappingSecret, contentPrivateKey: machineKey, randomBytes: (length) => new Uint8Array(length).fill(2),
+    });
+    vi.spyOn(axios, 'request').mockResolvedValue({ status: 200,
+      data: { v: 1, accountId: requester, tokenId: binding.credentialId, encryptionAccess } });
+    const retire = retainApiTokenDeploymentContentAccess(admitted, {
+      contentPublicKey, wrappingSecret: encodeBase64(wrappingSecret, 'base64url') });
+    const custody = await prepareApiTokenDeploymentAccountProjection(admitted);
+    expect(custody).not.toBeNull();
+    admitted = retainVerifiedExternalActionRequester({ authorization: admitted, isCurrent: async () => true });
+
+    // Home: a signed request is admitted only for the invoked plugin's own Data.
+    const refused: string[] = [];
+    const admit = (method: string, path: string, headers: Record<string, string>, body?: string) => {
+      const parsed = body === undefined ? undefined : JSON.parse(body) as unknown;
+      const signed = headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === root.token
+        && headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER] === 'action.invoke'
+        && verifyExternalActionMachineRequestV1({ authorizationToken: root.token, effectActionId: 'action.invoke', target,
+          installationId, requestId: binding.requestId, method, path, ...(parsed === undefined ? {} : { body: parsed }),
+          publicKey: installation.publicKey, signature: headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] ?? '' });
+      if (!signed || headers.Authorization !== undefined) refused.push(`${method} ${path}`);
+      return signed && headers.Authorization === undefined;
+    };
+    const unauthorized = { status: 401, data: { error: 'invalid_token' } };
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string, config?: { headers?: Record<string, string> }) => {
+      const path = new URL(url).pathname;
+      if (path !== '/v1/account/encryption/currentness') throw new Error(`Unexpected GET ${path}`);
+      if (!admit('GET', path, config?.headers ?? {})) return unauthorized;
+      const snapshot = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        material: { type: 'dataKey', machineKey }, dataKeyPublicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey });
+      return { status: 200, data: { mode: 'e2ee', version: 4, signingKeyFingerprint: null, updatedAt: 1,
+        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+          snapshot.contentPublicKeyFingerprint),
+        recipientEnvelopeReadiness: { status: 'available' } } };
+    });
+    const readCredentials = vi.fn(async () => ({ token: 'installed-custodian', encryption: null }));
+    const host = createAccountPluginDataStorageHost({
+      contracts: [contract], readCredentials, isCurrentAccount: () => true,
+      resolveAccountScopeKey: () => 'installed-scope', resolveBaseUrl: () => 'https://installed-home.test',
+      http: {
+        get: async (url, config) => {
+          const path = new URL(url).pathname;
+          return admit('GET', path, (config as { headers: Record<string, string> }).headers)
+            ? { status: 200, data: { status: 'absent' } } : unauthorized;
+        },
+        post: async (url, body, config) => {
+          const path = new URL(url).pathname;
+          if (!admit('POST', path, (config as { headers: Record<string, string> }).headers, body as string)) return unauthorized;
+          return { status: 200, data: path.endsWith('/query') ? { rows: [], changeCursor: 1 } : { row: null, absenceEpoch: 0 } };
+        },
+      },
+    });
+    // The plugin seed's requester, as the committed contributed-Action owner projects it.
+    const externalActionContext = {
+      authority: 'account_automation' as const, serverId: 'home', serverIdentityId, actionRequestId: binding.requestId,
+      externalActionCredential: { accountId: requester, principalId: requester, credentialId: binding.credentialId,
+        grant: binding.grant, authority: 'account_automation' as const },
+      externalActionExecutionAuthorization: admitted, externalActionTarget: target,
+    };
+    const account = host.bind({ pluginId: PLUGIN_ID, occurrenceId: '1', signal: new AbortController().signal,
+      isOccurrenceCurrent: () => true,
+      requester: { accountId: requester, externalActionContext, agentCaller: false,
+        approvalContext: { authority: 'account_automation', surface: 'http', serverId: 'home', serverIdentityId,
+          actionRequestId: binding.requestId, externalActionCredential: externalActionContext.externalActionCredential,
+          externalActionExecutionAuthorization: admitted, externalActionTarget: target } },
+    });
+    if (!account) throw new Error('Expected Account Data binding');
+    try {
+      await expect(account.kv.get('capture')).resolves.toBeNull();
+      await expect(account.collection(definition).query({ index: 'by-status', prefix: ['open'], order: 'asc' }))
+        .resolves.toMatchObject({ rows: [] });
+      expect(refused).toEqual([]);
+      expect(readCredentials).not.toHaveBeenCalled();
     } finally {
       custody?.dispose();
       retire();

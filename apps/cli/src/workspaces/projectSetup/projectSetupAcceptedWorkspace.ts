@@ -9,6 +9,19 @@ import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from 
 export type ProjectSetupWorkspaceAddress = Readonly<WorkspaceAddressV1>;
 export type ProjectSetupAcceptedAssociation = Readonly<{ workspace: WorkspaceRefV1; project: Readonly<{ serverId: string; projectId: string }> }>;
 export type ProjectSetupAcceptedWorkspace = Readonly<{ workspace: WorkspaceRefV1; project: ProjectSetupAcceptedAssociation['project'] | null }>;
+
+const ACCEPTED_WORKSPACE_REQUESTER_REFUSALS = new Set(['requester_account_material_unavailable',
+    'project_requester_authority_unavailable', 'credential_scope_denied']);
+
+/**
+ * The Rows owner's typed requester cause for a failed accepted-Workspace read, which reaches the person
+ * unchanged. That includes Home's grant-scope refusal: Project rows are Account-wide, so a target-restricted
+ * API token cannot read them. Null for every other failure, which a caller may read as no accepted Workspace.
+ */
+export function readAcceptedWorkspaceRequesterRefusal(error: unknown): string | null {
+    const code = error instanceof Error && 'code' in error ? error.code : undefined;
+    return typeof code === 'string' && ACCEPTED_WORKSPACE_REQUESTER_REFUSALS.has(code) ? code : null;
+}
 type ProjectSetupAcceptedWorkspaceInput = ProjectAccountRowsInput & Readonly<{
     address: Omit<ProjectSetupWorkspaceAddress, 'workspaceId'> & Readonly<{ workspaceId?: string }>;
     serverId: string;

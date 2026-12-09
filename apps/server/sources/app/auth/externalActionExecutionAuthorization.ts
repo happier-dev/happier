@@ -1676,7 +1676,7 @@ function readUsageAppCallsTokenGrant(binding: ExternalActionExecutionAuthorizati
         && isUsageAppCallsReadParentActionIdV1(binding.actionId) ? binding.grant : undefined;
 }
 
-function refuseScopedUsageGrant(proof: ExternalActionExecutionRequestProof, reason: ApiTokenGrantDenialReasonV1): false {
+function refuseScopedTokenGrant(proof: ExternalActionExecutionRequestProof, reason: ApiTokenGrantDenialReasonV1): false {
     proof.onRefusal?.('credential_action_admission', {
         ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', details: { reason },
     });
@@ -1701,9 +1701,9 @@ function isUsageCollectorHttpPurpose(binding: ExternalActionExecutionAuthorizati
         || read.telemetryCollector.serverId !== binding.serverIdentityId) return false;
     if (proof.path === bindExternalActionExecutionAuthorizationHttpPathV1(ACTION_INVOKE_ACTION_ID_V1)) {
         if (executionAuthorization !== undefined) return false;
-        if (!isApiTokenGrantTargetMemberV1(grant, target)) return refuseScopedUsageGrant(proof, 'target_not_granted');
+        if (!isApiTokenGrantTargetMemberV1(grant, target)) return refuseScopedTokenGrant(proof, 'target_not_granted');
         if (grant.targets && !read.telemetryCollector.environmentIds.every(id => grant.targets?.environments?.includes(id))) {
-            return refuseScopedUsageGrant(proof, 'environment_not_granted');
+            return refuseScopedTokenGrant(proof, 'environment_not_granted');
         }
         return true;
     }
@@ -4783,7 +4783,7 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
                 if (!list.success || list.data.serverId !== verified.binding.serverIdentityId || !list.data.environmentIds?.length
                     || Object.keys(list.data).some(key => !['serverId', 'environmentIds', 'cursor'].includes(key))) return false;
                 if (scopedTargets && !list.data.environmentIds.every(id => scopedTargets.environments?.includes(id))) {
-                    return refuseScopedUsageGrant(proof, 'environment_not_granted');
+                    return refuseScopedTokenGrant(proof, 'environment_not_granted');
                 }
             }
             return isAccountActionHttpOperation(verified.effectActionId, proof);
@@ -4973,7 +4973,8 @@ function isDiscussionCandidateReadHttpPurpose(verified: VerifiedExternalActionEx
  * path-associated Sessions. The roots that reach that status read are status itself, installed contributed Actions,
  * and an approved PR open, whose Session post-step attaches the PR through Channels. The signed proof names only the
  * root, so the root is matched here. Each spends the root's Account-wide, unrestricted read authority; a
- * target-restricted grant stays refused. Null when the request is not this read.
+ * target-restricted grant stays refused with the typed `credential_scope_denied` cause, because Project rows are
+ * Account-wide and outside any named Machine or Session. Null when the request is not this read.
  */
 function readAcceptedWorkspaceStatusRowsHttpPurpose(verified: VerifiedExternalActionExecutionRequest,
     proof: ExternalActionExecutionRequestProof): boolean | null {
@@ -4986,9 +4987,11 @@ function readAcceptedWorkspaceStatusRowsHttpPurpose(verified: VerifiedExternalAc
         : proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`
             ? ProjectAccountRowListRequestV1Schema.safeParse(proof.body) : null;
     if (!rows?.success) return null;
-    return ('authentication' in verified.binding
-        || verified.binding.grant.targets === null && !isApiTokenGrantRestrictedV1(verified.binding.grant))
-        && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, rows.data));
+    if (!('authentication' in verified.binding)
+        && (verified.binding.grant.targets !== null || isApiTokenGrantRestrictedV1(verified.binding.grant))) {
+        return refuseScopedTokenGrant(proof, 'target_not_granted');
+    }
+    return proof.routeInput === undefined || sameManagedInput(proof.routeInput, rows.data);
 }
 
 /** Selector preparation spends its declared root, never a Follow or Discussion child Action. */

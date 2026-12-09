@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
-import { resolveProjectSetupAcceptedWorkspace } from './projectSetupAcceptedWorkspace';
+import { readAcceptedWorkspaceRequesterRefusal, resolveProjectSetupAcceptedWorkspace } from './projectSetupAcceptedWorkspace';
 import { mockProjectAccountRowsHttpBoundary } from '../projectAccountRows.testkit';
 
 describe('preparation accepted workspace association', () => {
@@ -111,5 +111,17 @@ describe('preparation accepted workspace association', () => {
         await expect(resolveProjectSetupAcceptedWorkspace({
             ...input, address: { ...address, rootPath: 'c:/Users/alice/repo/' },
         })).resolves.toEqual({ workspace: windowsWorkspace, project: { serverId: 'home', projectId: 'stable-project' } });
+    });
+
+    it('carries Home\'s typed grant-scope refusal as the requester cause, never as an absent Workspace', async () => {
+        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+        const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 403,
+            data: { error: 'credential_scope_denied', details: { reason: 'target_not_granted' } } });
+        const refusal = async () => readAcceptedWorkspaceRequesterRefusal(
+            await resolveProjectSetupAcceptedWorkspace(input).then(() => null, (error: unknown) => error));
+        expect(await refusal()).toBe('credential_scope_denied');
+        // An untyped Rows failure stays no Workspace for the caller.
+        post.mockResolvedValue({ status: 500, data: { error: 'internal' } });
+        expect(await refusal()).toBeNull();
     });
 });

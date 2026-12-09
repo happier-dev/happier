@@ -7520,7 +7520,9 @@ describe("external Action execution authorization", () => {
             const response = await app.inject({ method: 'POST', url: path, payload: body, headers: machineHeaders({
                 authorizationToken: authorization.token, effectActionId: SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1,
                 method: 'POST', path, body, privateKey: fixture.keyPair.secretKey }) });
-            expect(response.statusCode, response.body).toBe(401);
+            // Project rows are Account-wide; the Machine-only grant answers the typed scope refusal.
+            expect(response.statusCode, response.body).toBe(403);
+            expect(response.json()).toMatchObject({ error: 'credential_scope_denied', details: { reason: 'target_not_granted' } });
         } finally { await app.close(); }
     });
 
