@@ -19,7 +19,7 @@ import { startHostedGrowthMediaDelivery } from '@/app/growth/hostedGrowthMediaDe
 import { selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
 import { reserveHostedGrowthUsageInTx } from '@/app/plans/accountPlanEntitlement';
 import { settleHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
-import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { inTx } from '@/storage/inTx';
 import { warn } from '@/utils/logging/log';
 import { subscribeHomeWorkerWake } from './homeWorkerWake';
 import { executeClaimedScheduledSocial } from './hostedScheduledSocialExecution';
@@ -339,7 +339,7 @@ async function executeGscSync(job: GscSyncJob, env: NodeJS.ProcessEnv, signal: A
     const store = createHostedGrowthStore(job.requesterAccountId);
     const placement = await store.readPlacement(job.siteId);
     if (placement?.placement.kind !== 'cloud') return { ok: false, error: 'placement_conflict' };
-    const grant = await inReadSnapshot(async tx => {
+    const grant = await inTx(async tx => {
         const minted = await mintGrowthWorkerSecretUseInTx(tx, {
             requesterAccountId: job.requesterAccountId, resourceId: parsed.data.secret.resourceId,
             expectedRevision: parsed.data.secret.revision, purpose: 'growth_gsc_sync', jobId: job.jobId ?? randomUUID(),

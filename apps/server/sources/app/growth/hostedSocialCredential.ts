@@ -1,4 +1,4 @@
-import { inReadSnapshot } from '@/storage/inTx';
+import { inTx } from '@/storage/inTx';
 import { mintGrowthWorkerSecretUseInTx, type GrowthWorkerSecretPurpose } from '@/app/account/savedSecrets/admittedSecretUse';
 import { readHostedWorkerMaterialInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { invokeHostedSocialCredential, hostedProviderForSecretPurpose, hostedSecretPurpose, isHostedSocialProvider,
@@ -26,7 +26,7 @@ export async function acquireHostedSocialCredential(input: Readonly<{
     signal?: AbortSignal;
 }>): Promise<HostedSocialCredentialResult> {
     input.signal?.throwIfAborted();
-    const material = await inReadSnapshot(async tx => {
+    const material = await inTx(async tx => {
         const minted = await mintGrowthWorkerSecretUseInTx(tx, {
             requesterAccountId: input.requesterAccountId,
             resourceId: input.resourceId,
