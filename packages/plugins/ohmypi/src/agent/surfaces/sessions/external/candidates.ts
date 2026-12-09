@@ -390,7 +390,7 @@ async function inspectCandidateFile(params: Readonly<{
     ? formatOhMyPiCandidateTitle(scanned.firstUserMessage)
     : normalizeOhMyPiCandidateTitle(persistedTitle);
   if (params.matchesMetadata && !params.matchesMetadata(
-    scanned.sessionId, persistedTitle ?? title, scanned.cwd, basename(params.sessionRoot),
+    scanned.sessionId, persistedTitle ?? title ?? '', scanned.cwd ?? '', basename(params.sessionRoot),
   )) return null;
   return {
       remoteSessionId: scanned.sessionId,
@@ -573,7 +573,7 @@ export async function listOhMyPiSessionCandidates(params: Readonly<{
       ...(params.resultBudget ? { resultBudget: params.resultBudget } : {}),
     });
   }
-  const matchesMetadata = createExternalSessionCandidateMetadataMatcher(searchTerm);
+  const matchesMetadata = createExternalSessionCandidateMetadataMatcher(searchTerm, 'invariant', 'space-separated');
   const decoded = params.cursor ? decodeSearchCursor(params.cursor) : null;
   if (params.cursor && !decoded) {
     throw new OhMyPiCandidateInvalidCursorError('Invalid Oh My Pi candidate cursor.');

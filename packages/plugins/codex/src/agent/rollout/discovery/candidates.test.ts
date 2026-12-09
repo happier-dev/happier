@@ -579,7 +579,7 @@ describe('Codex rollout candidate discovery', () => {
 
   it('filters searchable candidates and clamps provider search limits from env', () => {
     const candidates = filterCodexRolloutCandidatesBySearchTerm({
-      searchTerm: 'frontend',
+      searchTerm: 'shell /workspace/app',
       candidates: [
         { remoteSessionId: 'session-a', title: 'Backend work', details: { cwd: '/workspace/backend' } },
         { remoteSessionId: 'session-b', title: 'Frontend shell', details: { cwd: '/workspace/app' } },

@@ -461,7 +461,7 @@ export async function listClaudeExternalSessionCandidates(
     typeof params.searchTerm === 'string' ? params.searchTerm.trim() : '';
   const search = normalizeCandidateSearchContext(params);
   const searchTerm = search.searchTerm;
-  const matchesMetadata = createExternalSessionCandidateMetadataMatcher(searchTerm);
+  const matchesMetadata = createExternalSessionCandidateMetadataMatcher(searchTerm, 'invariant', 'space-separated');
   const browse = search.searchTarget === 'metadata' && !searchTerm && !params.logFacts;
   const contentFileSystem =
     search.searchTarget === 'content'

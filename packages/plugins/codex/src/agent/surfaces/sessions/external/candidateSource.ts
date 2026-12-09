@@ -375,7 +375,7 @@ async function listCodexSessionCandidatesViaAppServerWithBudget(params: Readonly
     return Object.freeze({ active: null, archived: null, incomplete: true });
   }
 
-  const matchesMetadata = createExternalSessionCandidateMetadataMatcher(searchTerm);
+  const matchesMetadata = createExternalSessionCandidateMetadataMatcher(searchTerm, 'invariant', 'space-separated');
   const applySourceAndSearch = (
     page: CodexAppServerCandidatePage | null,
   ): CodexAppServerCandidatePage | null => page && Object.freeze({
@@ -386,7 +386,7 @@ async function listCodexSessionCandidatesViaAppServerWithBudget(params: Readonly
     })).filter((candidate) => {
       const details = candidate.details as Record<string, unknown> | undefined;
       const cwd = typeof details?.cwd === 'string' ? details.cwd : undefined;
-      return matchesMetadata(candidate.remoteSessionId, candidate.title, cwd);
+      return matchesMetadata(candidate.remoteSessionId, candidate.title || undefined, cwd || undefined);
     }),
   });
   return Object.freeze({

@@ -23,6 +23,7 @@ import type {
 import {
   compareExternalSessionCandidatePrecedence,
   createAgentExternalSessionsProducerOverflowFailure,
+  createExternalSessionCandidateMetadataMatcher,
   ExternalSessionActivityPageBudgetError,
   pageExternalSessionCandidatesByActivity,
   parseExternalSessionActivityPosition,
@@ -631,6 +632,7 @@ async function listFullCandidateSearch(params: Readonly<{
   maxItems: number;
 }>): Promise<AgentExternalSessionsResult<AgentExternalSessionsListCandidatesResult>> {
   const limit = Math.trunc(params.maxItems);
+  const matchesMetadata = createExternalSessionCandidateMetadataMatcher(params.searchTerm);
   const after = params.searchTarget !== 'content' && params.cursor?.after
     ? fullCandidateSearchAnchorCandidate(params.cursor.after)
     : null;
@@ -771,10 +773,7 @@ async function listFullCandidateSearch(params: Readonly<{
         partial = true;
         break;
       }
-    } else if (
-      !candidate.remoteSessionId.toLowerCase().includes(params.searchTerm)
-      && candidate.title?.toLowerCase().includes(params.searchTerm) !== true
-    ) {
+    } else if (!matchesMetadata(candidate.remoteSessionId, candidate.title)) {
       continue;
     }
     // One bounded chunk per invocation: this chunk's scan position is past
@@ -1108,10 +1107,8 @@ export function createAntigravityExternalSessionsContribution(params: Readonly<{
           maxItems: request.maxItems,
           signal: request.signal,
         });
-        const filtered = page.candidates.filter((candidate) => (
-          candidate.conversationId.toLowerCase().includes(searchTerm)
-          || candidate.title?.toLowerCase().includes(searchTerm)
-        ));
+        const matchesMetadata = createExternalSessionCandidateMetadataMatcher(searchTerm);
+        const filtered = page.candidates.filter((candidate) => matchesMetadata(candidate.conversationId, candidate.title));
         const candidates: AgentExternalSessionCandidate[] = [];
         const baseEnvelopeBytes = Buffer.byteLength(JSON.stringify(ok({
           candidates: [],

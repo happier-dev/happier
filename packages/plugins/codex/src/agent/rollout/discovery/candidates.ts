@@ -1001,10 +1001,10 @@ export function filterCodexRolloutCandidatesBySearchTerm<T extends SearchableRol
   if (!searchTerm) {
     return [...params.candidates];
   }
-  const matchesMetadata = createExternalSessionCandidateMetadataMatcher(searchTerm);
+  const matchesMetadata = createExternalSessionCandidateMetadataMatcher(searchTerm, 'invariant', 'space-separated');
   return params.candidates.filter((candidate) => matchesMetadata(
     candidate.remoteSessionId,
-    typeof candidate.title === 'string' ? candidate.title : undefined,
-    readCandidateCwd(candidate),
+    typeof candidate.title === 'string' && candidate.title ? candidate.title : undefined,
+    readCandidateCwd(candidate) || undefined,
   ));
 }

@@ -60,7 +60,7 @@ export async function listCodeBuddyCandidates(request: AgentExternalSessionsList
   const remaining = files.filter(file => file > after);
 
   if (target !== 'content') {
-    const matchesMetadata = createExternalSessionCandidateMetadataMatcher(query);
+    const matchesMetadata = createExternalSessionCandidateMetadataMatcher(query, 'invariant', 'space-separated');
     for (let batchStart = 0; batchStart < remaining.length; batchStart += METADATA_BATCH_SIZE) {
       request.signal.throwIfAborted();
       try { control.checkWork(); } catch (error) {
@@ -85,7 +85,7 @@ export async function listCodeBuddyCandidates(request: AgentExternalSessionsList
           ...(meta.title ? { title: meta.title } : {}),
           ...(meta.cwd ? { cwd: meta.cwd } : {}),
         };
-        if (!matchesMetadata(candidate.title, candidate.remoteSessionId)) {
+        if (!matchesMetadata(candidate.title ?? '', candidate.remoteSessionId)) {
           after = file;
           continue;
         }

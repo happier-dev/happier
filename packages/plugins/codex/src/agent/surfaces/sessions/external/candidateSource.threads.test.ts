@@ -222,6 +222,25 @@ describe('Codex candidate listing internal threads', () => {
     }
   }, 60_000);
 
+  it('finds a native thread by a phrase spanning its title and working directory', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-codex-native-metadata-'));
+    try {
+      const codexHome = await writeCorpus(root);
+      const appServerOnlyId = '66666666-6666-6666-6666-666666666666';
+      appServerMockState.requestHandler = async (method, params) => ({
+        data: method === 'thread/list' && !(params as { archived?: boolean })?.archived
+          ? [{ id: appServerOnlyId, cwd: '/repo', preview: 'fix menu', updatedAt: 1_758_888_000 }]
+          : [],
+        nextCursor: null,
+      });
+      const candidates = await drain({ root, codexHome, searchTerm: 'menu /repo' });
+      expect(candidates.map(candidate => candidate.remoteSessionId)).toEqual([appServerOnlyId]);
+    } finally {
+      appServerMockState.requestHandler = null;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('dispatches thread/loaded/list concurrently with thread/list active and archived RPCs', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-codex-loaded-parallel-'));
     try {

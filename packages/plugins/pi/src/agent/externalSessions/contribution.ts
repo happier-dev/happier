@@ -978,7 +978,7 @@ async function inspectPiCandidateFile(params: Readonly<{
 
     const persistedTitle = headTitle ?? tailTitle ?? headerTitle;
     const title = persistedTitle ?? formatPiCandidateTitle(firstUserMessage);
-    if (params.matchesMetadata && !params.matchesMetadata(sessionId, title, cwd)) return null;
+    if (params.matchesMetadata && !params.matchesMetadata(sessionId, title ?? '', cwd ?? '')) return null;
     return {
       remoteSessionId: sessionId,
       ...(title ? { title } : {}),
@@ -1498,7 +1498,7 @@ export function createPiExternalSessionsContribution(params: Readonly<{
       const searchTarget = request.logFacts ? 'logFacts' : request.searchTarget ?? 'metadata';
       const contentSearch = searchTarget === 'content';
       const searchTerm = contentSearch ? request.searchTerm ?? '' : readOptionalString(request.searchTerm)?.toLowerCase() ?? '';
-      const matchesMetadata = createExternalSessionCandidateMetadataMatcher(searchTerm);
+      const matchesMetadata = createExternalSessionCandidateMetadataMatcher(searchTerm, 'invariant', 'space-separated');
       const control = contentSearch ? createExternalSessionContentSearchControl({
         signal: request.signal,
         deadlineAtMs: request.scanDeadlineAtMs ?? request.deadlineAtMs,
