@@ -1,12 +1,16 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import type { MessageReactionV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { buildSessionReactionWakeMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import {
     clearSessionMessageReactions,
     readSessionMessageReactions,
@@ -32,25 +36,6 @@ vi.mock('@/text', async () => {
     return createTextModuleMock({ translate: (key) => key });
 });
 
-const serverFetchMock = vi.hoisted(() => vi.fn());
-vi.mock('@/sync/http/client', () => ({
-    serverFetch: (...args: unknown[]) => serverFetchMock(...args),
-}));
-vi.mock('@/sync/domains/state/storageStore', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@/sync/domains/state/storageStore')>();
-    return {
-        ...actual,
-        getStorage: () => ({
-            getState: () => ({
-                profileScope: { accountId: 'acct-1' },
-                sessions: { 'sess-1': { encryptionMode: 'plain' } },
-            }),
-        }),
-    };
-});
-vi.mock('@/sync/sync', () => ({
-    sync: { encryption: { getSessionEncryption: () => null } },
-}));
 vi.mock('./MessageReactionPopovers', () => ({
     MessageQuickReactionPopover: (props: Readonly<{
         testID: string;
@@ -78,47 +63,54 @@ vi.mock('./MessageReactionPopovers', () => ({
         (props.open ? React.createElement('View', { testID: props.testID }) : null),
 }));
 
+// Credentials, HTTP and the socket are the genuine boundaries; the Home authority,
+// Session read, sealing and reaction store stay real.
+const homes = createHomeGovernanceHarness();
+const httpBoundary = { ...homes, request: createSessionReadBatchFetchBoundary(homes.request) };
+installHomeGovernanceBoundaries(httpBoundary);
+installDisconnectedServerSocketBoundary();
+
+const REACTIONS_PATH = '/v1/sessions/sess-1/messages/msg-1/reactions';
+
 describe('SessionMessageReactionsStrip (E-R-02)', () => {
     beforeAll(async () => {
         await import('./SessionMessageReactionsStrip');
     }, 180_000);
 
+    beforeEach(async () => {
+        await homes.reset();
+        installHomeGovernanceBoundaries(httpBoundary);
+    });
+
     afterEach(() => {
-        serverFetchMock.mockReset();
         clearSessionMessageReactions();
         standardCleanup();
     });
 
-    it('renders nothing when empty and popovers are closed, then adds a first reaction with wake payload and removes the last chip', async () => {
+    it('renders nothing when empty, then adds and removes a reaction on a non-focused Home as that Home Account', async () => {
         const { SessionMessageReactionsStrip } = await import('./SessionMessageReactionsStrip');
+        await homes.addHome({ name: 'Focused', serverUrl: 'https://strip-focused.test', accountId: 'bob', currentAccount: true });
+        const serverId = await homes.addHome({ name: 'Source', serverUrl: 'https://strip-source.test', accountId: 'alice',
+            currentAccount: true, active: false });
+        const session = createSessionFixture({ id: 'sess-1', encryptionMode: 'plain' });
+        homes.answer(serverId, '/v2/sessions/sess-1', { body: createPlainSessionByIdResponseFixture(session) });
         const anchorRef = React.createRef<View | null>();
         const reaction: MessageReactionV1 = { kind: 'unicode', emoji: '👍' };
         const token = deriveMessageReactionEqualityTokenV1(
-            { targetKind: 'session_message', targetId: 'msg-1', actorId: 'acct-1' },
+            { targetKind: 'session_message', targetId: 'msg-1', actorId: 'alice' },
             reaction,
             null,
         );
-
-        serverFetchMock
-            .mockResolvedValueOnce(new Response(JSON.stringify({
-                facts: [{
-                    targetKind: 'session_message',
-                    targetId: 'msg-1',
-                    actorId: 'acct-1',
-                    equalityToken: token,
-                    encryptedPayload: { t: 'plain', v: reaction },
-                }],
-                wakeStatus: 'queued',
-            }), { status: 200 }))
-            .mockResolvedValueOnce(new Response(JSON.stringify({
-                facts: [],
-                wakeStatus: 'removed',
-            }), { status: 200 }));
+        homes.answer(serverId, REACTIONS_PATH, { select: (input) => ({ body: (input as { operation: string }).operation === 'add'
+            ? { facts: [{ targetKind: 'session_message', targetId: 'msg-1', actorId: 'alice', equalityToken: token,
+                encryptedPayload: { t: 'plain', v: reaction } }], wakeStatus: 'queued' }
+            : { facts: [], wakeStatus: 'removed' } }) });
 
         // 1. Empty state renders nothing (zero pill-row height).
         const closedScreen = await renderScreen(
             <SessionMessageReactionsStrip
                 sessionId="sess-1"
+                serverId={serverId}
                 messageId="msg-1"
                 quote="Ship it?"
                 quickReactOpen={false}
@@ -128,12 +120,12 @@ describe('SessionMessageReactionsStrip (E-R-02)', () => {
         expect(closedScreen.tree.toJSON()).toBeNull();
         standardCleanup();
 
-        // 2. Opening quick-react on an empty message shows the quick-react bar without a pill row,
-        //    and picking a reaction sends the wake payload and mounts the first reaction pill.
+        // 2. Picking a quick reaction writes it to the Session's own Home, as that Home's Account, with the wake payload.
         const onCloseQuickReact = vi.fn();
         const openScreen = await renderScreen(
             <SessionMessageReactionsStrip
                 sessionId="sess-1"
+                serverId={serverId}
                 messageId="msg-1"
                 quote="Ship it?"
                 quickReactOpen
@@ -150,10 +142,10 @@ describe('SessionMessageReactionsStrip (E-R-02)', () => {
         });
 
         expect(onCloseQuickReact).toHaveBeenCalledTimes(1);
-        expect(serverFetchMock).toHaveBeenCalledTimes(1);
-        const [addPath, addInit] = serverFetchMock.mock.calls[0]!;
-        expect(addPath).toBe('/v1/sessions/sess-1/messages/msg-1/reactions');
-        expect(JSON.parse(String((addInit as RequestInit).body))).toEqual({
+        const writes = () => homes.requests.filter(request => request.path === REACTIONS_PATH);
+        expect(writes().map(write => [write.serverId, write.method, write.token]))
+            .toEqual([[serverId, 'PUT', createAccountTokenForTests('alice', { currentAccount: true })]]);
+        expect(writes()[0]!.input).toEqual({
             operation: 'add',
             equalityToken: token,
             encryptedPayload: { t: 'plain', v: reaction },
@@ -166,16 +158,12 @@ describe('SessionMessageReactionsStrip (E-R-02)', () => {
         const pill = openScreen.findByTestId('session-message-reactions:msg-1:pill:unicode:👍');
         expect(pill).not.toBeNull();
 
-        // 3. Pressing the viewer's pill removes the last reaction and removes the pill row.
+        // 3. That Home's Account owns the pill, so pressing it removes the last reaction and the pill row.
         await act(async () => {
             await pill!.props.onPress();
         });
-        expect(serverFetchMock).toHaveBeenCalledTimes(2);
-        const [, removeInit] = serverFetchMock.mock.calls[1]!;
-        expect(JSON.parse(String((removeInit as RequestInit).body))).toEqual({
-            operation: 'remove',
-            equalityToken: token,
-        });
+        expect(writes()).toHaveLength(2);
+        expect(writes()[1]!.input).toEqual({ operation: 'remove', equalityToken: token });
         expect(readSessionMessageReactions('sess-1', 'msg-1')).toEqual([]);
         expect(openScreen.findByTestId('session-message-reactions:msg-1')).toBeNull();
     });

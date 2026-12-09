@@ -3,13 +3,14 @@ import type { View } from 'react-native';
 import type { MessageReactionV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 
 import { SESSION_QUICK_REACTIONS } from '@/components/expressions/quickReactions';
-import { serverFetch } from '@/sync/http/client';
-import { getStorage } from '@/sync/domains/state/storageStore';
-import { sync } from '@/sync/sync';
+import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import {
-    mutateSessionMessageReaction,
+    reactToSessionMessageOnHome,
     useSessionMessageReactions,
 } from '@/sync/api/session/sessionMessageReactions';
+import { resolveTranscriptMessageServerId } from '../source/resolveTranscriptMessageServerId';
 
 import {
     MessageReactionPills,
@@ -50,25 +51,27 @@ export function SessionMessageReactionsStrip(props: Readonly<{
         onCloseReactPicker,
         reactionAnchorRef,
     } = props;
+    const showQuickPopover = quickReactOpen && reactionAnchorRef !== undefined && onCloseQuickReact !== undefined;
+    const showPickerPopover = reactPickerOpen && reactionAnchorRef !== undefined && onCloseReactPicker !== undefined;
+    const homeServerId = resolveTranscriptMessageServerId(sessionId, serverId, getAppliedActiveServerSnapshot().serverId);
+    // Only a row showing reactions or a picker binds its Home's credential; empty rows stay inert.
+    const { binding } = useServerCredentialAccountScopeBinding(
+        reactions.length > 0 || showQuickPopover || showPickerPopover ? homeServerId : null);
+    // The viewer is the Account this device holds on the Session's Home: its pills are the ones it can remove.
+    const viewerAccountId = (homeServerId
+        ? selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), homeServerId)?.accountId
+        : undefined) ?? binding?.scope.accountId ?? '';
+    // The actor, Session key and write all come from this Home's captured authority, never the focused Home.
     const mutate = React.useCallback(async (change: MessageReactionChange) => {
-        const state = getStorage().getState();
-        const actorId = state.profileScope?.accountId ?? '';
-        if (!actorId) return { kind: 'failed', errorCode: 'session_content_unavailable' };
-        const session = state.sessions[sessionId];
-        const encryptionMode = session?.encryptionMode === 'plain' ? 'plain' : 'e2ee';
-        const encryption = encryptionMode === 'e2ee' ? sync.encryption.getSessionEncryption(sessionId) : null;
-        return mutateSessionMessageReaction({
+        if (!homeServerId) return { kind: 'failed', errorCode: 'session_content_unavailable' };
+        return reactToSessionMessageOnHome({
+            home: { serverId: homeServerId, ...(viewerAccountId ? { accountId: viewerAccountId } : {}) },
             sessionId,
             messageId,
-            actorId,
-            encryptionMode,
-            encryption,
-            request: (path, init) => serverFetch(path, init, { serverId: serverId ?? undefined }),
             change,
             ...(quote ? { quote } : {}),
         });
-    }, [messageId, quote, serverId, sessionId]);
-    const viewerAccountId = getStorage().getState().profileScope?.accountId ?? '';
+    }, [homeServerId, messageId, quote, sessionId, viewerAccountId]);
     const { pills, toggle, busy } = useMessageReactionToggle({
         messageId,
         reactions,
@@ -78,8 +81,6 @@ export function SessionMessageReactionsStrip(props: Readonly<{
     const pickReaction = React.useCallback((reaction: MessageReactionV1) => {
         void toggle(reaction);
     }, [toggle]);
-    const showQuickPopover = quickReactOpen && reactionAnchorRef !== undefined && onCloseQuickReact !== undefined;
-    const showPickerPopover = reactPickerOpen && reactionAnchorRef !== undefined && onCloseReactPicker !== undefined;
     if (pills.length === 0 && !showQuickPopover && !showPickerPopover) return null;
     return (
         <>

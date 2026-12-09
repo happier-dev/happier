@@ -18,6 +18,9 @@ import {
     openReactionWithContentContext,
     sealReactionWithContentContext,
 } from '@/sync/encryption/messageReactionContent';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 
 const EMPTY_REACTIONS: readonly OpenedMessageReactionV1[] = Object.freeze([]);
 
@@ -218,5 +221,51 @@ export async function mutateSessionMessageReaction(input: Readonly<{
                     ? error.code
                     : 'outcome_unknown',
         };
+    }
+}
+
+/**
+ * A viewer's reaction on a Session message, written through the Session's own Home: the actor, the Session
+ * key and the HTTP write all come from one captured Account authority for that Home. An E2EE Session whose
+ * key is unavailable is refused with `session_content_unavailable`, never written as plain.
+ */
+export async function reactToSessionMessageOnHome(input: Readonly<{
+    /** The exact Home, with the Account the viewer saw when known; the authority refuses a different Account. */
+    home: Readonly<{ serverId: string; accountId?: string }>;
+    sessionId: string;
+    messageId: string;
+    change: MessageReactionChangeV1;
+    quote?: string;
+    signal?: AbortSignal;
+}>): Promise<SessionMessageReactionMutationOutcome> {
+    const { home, sessionId, messageId, change, quote, signal } = input;
+    const target = home.accountId
+        ? { scope: { serverId: home.serverId, accountId: home.accountId } satisfies ServerAccountScope }
+        : { serverId: home.serverId };
+    try {
+        return await runWithServerRequestAuthorityForServerAccountScope({ ...target,
+            activeRequest: async () => { throw new Error('Session reactions require captured Account authority'); },
+            ...(signal ? { signal } : {}),
+        }, async (authority) => {
+            const { session } = await readSessionSnapshotForAuthority({ authority, sessionId, includeTurns: false,
+                ...(signal ? { signal } : {}) });
+            const encryptionMode = session.encryptionMode;
+            if (encryptionMode !== 'plain' && encryptionMode !== 'e2ee') return { kind: 'failed', errorCode: 'session_content_unavailable' };
+            return mutateSessionMessageReaction({
+                sessionId,
+                messageId,
+                actorId: authority.scope.accountId,
+                encryptionMode,
+                encryption: encryptionMode === 'e2ee' ? authority.context.encryption?.getSessionEncryption(sessionId) ?? null : null,
+                request: authority.request,
+                change,
+                ...(quote ? { quote } : {}),
+                ...(signal ? { signal } : {}),
+            });
+        });
+    } catch (error) {
+        // Capture and the Session read fail before any write; only their typed Session cause passes through.
+        return { kind: 'failed', errorCode: signal?.aborted ? 'canceled'
+            : error instanceof SessionSnapshotReadError ? error.errorCode : 'session_content_unavailable' };
     }
 }
