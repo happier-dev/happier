@@ -3,10 +3,16 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, computeContentPublicKeyFingerprint, isPlainMachineDataKeyMarker, machineStoredContentMatchesAccountMode, openEncryptedDataKeyEnvelopeV1, signAccountContentKeyBindingV1, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { decryptWithDataKey } from '../../../../../cli/src/api/encryption';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { readMachineInstallationRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
@@ -231,6 +237,78 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
             expect(opened).toHaveLength(32);
             expect(decryptWithDataKey(Buffer.from(stored.metadata, 'base64'), opened!)).toMatchObject({ host: 'hosted-sandbox' });
             expect(stored.contentPublicKeyFingerprint).toBe(computeContentPublicKeyFingerprint(rotated.currentRecipient.publicKey));
+        } finally {
+            pqc.enabled = false;
+        }
+    });
+
+    it('enrolls the exact signed Restricted installation and seals one Machine key for both readers', async () => {
+        pqc.enabled = true;
+        try {
+            const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const presetId = randomUUID();
+            await createRealLaunchablePreset(account.id, presetId);
+            const seed = 49;
+            const rotated = await createRotatedE2eeAccount({ seed, existingAccountId: account.id });
+            const current = await inTx(tx => readCurrentAccountPqBindingInTx(tx, account.id));
+            if (!current) throw new Error('Expected the rotated Account binding');
+            const guestSigning = tweetnacl.sign.keyPair();
+            const guestRecipient = await createXWingDraft11Recipient(randomBytes(32));
+            const job = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+                homeId, presetId, requesterAccountId: account.id, requestId: randomUUID(),
+            }));
+            const { machine: managed } = await admitHostedPresetSandbox({ job });
+            const facts = {
+                installationId: randomUUID(),
+                installationEd25519Pk: encodeBase64(guestSigning.publicKey, 'base64url'),
+                installationXWingPk: encodeBase64(guestRecipient.publicKey, 'base64url'),
+            };
+            const scope = { homeId, accountId: account.id, machineId: randomUUID(), installationId: facts.installationId };
+            const binding = await signMachineInstallationBindingV1({
+                payload: { v: 1, ...scope, ...facts },
+                recoverySecret: new Uint8Array(32).fill(seed + 12),
+                accountMlDsa65Pk: current.binding.mlDsa65Pk, randomBytes,
+            });
+            if (!binding) throw new Error('Expected a signed guest binding');
+            const pinnedResource = { vmId: 'pinned-restricted' };
+            const enroll = (installation = facts, nativeResource = pinnedResource) => inTx(tx => enrollHostedPresetSandboxInTx(tx, {
+                job, managedId: managed.id, installationPublicKey: guestSigning.publicKey, nativeResource,
+                restrictedInstallation: { machineId: scope.machineId, installation, binding },
+            }));
+            await expect(enroll()).rejects.toMatchObject({ code: 'resource_mismatch' });
+            const storedLaunch = readStoredOpaquePresetLaunch((await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).launch);
+            const storedContent = ManagedMachinePresetStoredContentV1Schema.parse(storedLaunch.content);
+            if (storedContent.t !== 'plain') throw new Error('Expected the admitted hosted preset content');
+            await db.managedMachine.update({ where: { id: managed.id }, data: {
+                launch: { ...storedLaunch, content: { t: 'plain', v: { ...storedContent.v, nativeResult: { kind: 'bound', resource: {
+                    contributionRef: { pluginId: 'happier.machine.hosted', localId: 'sandbox' }, schemaVersion: 1, value: pinnedResource,
+                } } } } },
+            } });
+            await expect(enroll(facts, { vmId: 'foreign-resource' })).rejects.toMatchObject({ code: 'resource_mismatch' });
+            const foreignGuest = await createXWingDraft11Recipient(randomBytes(32));
+            const substituted = { ...facts, installationXWingPk: encodeBase64(foreignGuest.publicKey, 'base64url') };
+            await expect(enroll(substituted)).rejects.toMatchObject({ code: 'admission_unavailable' });
+            expect(await db.machine.count({ where: { accountId: account.id } })).toBe(0);
+
+            await expect(enroll()).resolves.toMatchObject({ enrolledMachineId: scope.machineId, installationId: scope.installationId });
+            const stored = await db.machine.findUniqueOrThrow({ where: { id: scope.machineId } });
+            expect(stored).toMatchObject({ accessClass: 'restricted', installationId: scope.installationId,
+                installationBinding: binding, installationXWingPublicKey: guestRecipient.publicKey });
+            await expect(inTx(tx => readMachineInstallationRecipientInTx(tx, { machineId: scope.machineId })))
+                .resolves.toMatchObject({ status: 'available' });
+            expect(stored.dataEncryptionKey).not.toBeNull();
+            expect(stored.installationDataEncryptionKey).not.toBeNull();
+            const accountKey = await openEncryptedDataKeyEnvelopeV1({ envelope: stored.dataEncryptionKey!,
+                recipient: rotated.currentRecipient, purpose: 'machine', kem: await loadXWingDraft11() });
+            const guestKey = await openMachineInstallationDataKeyEnvelopeV1({ envelope: stored.installationDataEncryptionKey!,
+                recipient: scope, installationXWing: guestRecipient, scope: { purpose: 'machine' } });
+            expect(guestKey).toHaveLength(32);
+            expect(guestKey).toEqual(accountKey);
+            expect(decryptWithDataKey(Buffer.from(stored.metadata, 'base64'), guestKey!)).toMatchObject({ host: 'hosted-sandbox' });
+            await expect(enroll()).resolves.toMatchObject({ alreadyEnrolled: true });
+            await expect(enroll(substituted)).rejects.toMatchObject({ code: 'admission_unavailable' });
+            foreignGuest.secretKey.fill(0);
+            guestRecipient.secretKey.fill(0);
         } finally {
             pqc.enabled = false;
         }
