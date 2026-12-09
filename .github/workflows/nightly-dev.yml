@@ -154,7 +154,7 @@ jobs:
 
   prepare_release_candidate:
     name: Prepare exact nightly candidate
-    needs: [resolve_resume, snapshot_source_issues]
+    needs: [resolve_resume]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

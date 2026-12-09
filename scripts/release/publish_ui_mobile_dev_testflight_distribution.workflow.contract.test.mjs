@@ -53,4 +53,5 @@ test('dev local TestFlight consumes the canonical deferred recovery owner', () =
   assert.ok(job.steps.indexOf(dispatch) > job.steps.indexOf(submit));
   assert.match(dispatch.if, /inputs.action == 'build_and_submit'/);
   assert.equal(job.permissions.actions, 'write');
+  assert.equal(job.permissions.contents, 'write', 'confirmed TestFlight uploads publish their rolling native baseline');
 });

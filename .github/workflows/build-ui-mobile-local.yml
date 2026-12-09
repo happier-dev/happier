@@ -555,7 +555,7 @@ jobs:
     runs-on: xcode-27
     permissions:
       actions: write
-      contents: read
+      contents: write
     timeout-minutes: 180
     environment: release-shared
     env:

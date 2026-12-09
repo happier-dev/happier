@@ -304,6 +304,17 @@ or compatibility change. Native dependencies/configuration/runtime-version
 changes need new native binaries; OTA cannot repair those changes or reach an
 incompatible installed runtime. An all-product release remains all-product.
 
+On development nightlies, local Android and iOS builds with `fingerprint_mode:
+if-changed` compare against the matching platform/profile baseline on
+`ui-mobile-dev`. A missing baseline requires one native build. Trusted workflow
+control owns the build helper even when the candidate predates that helper.
+Android publishes its baseline after APK publication; iOS publishes after a
+successful waited TestFlight upload. APK asset pruning preserves iOS baselines.
+An unchanged native build returns a successful skip result: OTA can still publish,
+APK signing and TestFlight reconciliation have no new artifact to process.
+Issue snapshots run alongside candidate preparation; issue advancement still
+waits for the snapshot and verified promotion.
+
 Development OTA compatibility uses `scripts/pipeline/expo/project-fingerprint.mjs`
 for both native pipeline builds and credential-free OTA preparation. It runs the
 installed Expo fingerprint tool with the resolved EAS profile environment and

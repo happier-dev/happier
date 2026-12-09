@@ -159,7 +159,7 @@ test('ordinary nightlies advance the pre-bound source issue snapshot only after 
   const raw = await readFile(join(repoRoot, '.github', 'workflows', 'nightly-dev.yml'), 'utf8');
 
   assert.match(raw, /snapshot_source_issues:[\s\S]*?issues:\s*read[\s\S]*?reconcile-issue-stage\.mjs snapshot[\s\S]*?from-stage "stage:source"/);
-  assert.match(raw, /prepare_release_candidate:[\s\S]*?needs:\s*\[resolve_resume, snapshot_source_issues\]/);
+  assert.match(raw, /prepare_release_candidate:[\s\S]*?needs:\s*\[resolve_resume\]/);
   assert.match(
     raw,
     /advance_source_issues_to_dev:[\s\S]*?source_sha == needs\.prepare_release_candidate\.outputs\.head_sha[\s\S]*?needs:\s*\[snapshot_source_issues, prepare_release_candidate, verify_promoted\][\s\S]*?issues:\s*write[\s\S]*?reconcile-issue-stage\.mjs advance[\s\S]*?from-stage "stage:source"[\s\S]*?to-stage "stage:dev"/,
