@@ -1,4 +1,4 @@
-import { healthResultProjectionIdentity, readHealthResultProjections,
+import { healthResultProjectionIdentity, readHealthResultProjectionsForSources,
     type HealthResultProjection, type HealthResultProjectionPage } from '@happier-dev/plugins-machine-services/health-results';
 import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import type { AccountKvService } from '@happier-dev/plugin-sdk/storage';
@@ -14,7 +14,7 @@ export const CONFIGURED_HEALTH_LOADING: ConfiguredHealthResultsState = Object.fr
 const NEVER_OBSERVED: ConfiguredHealthResultsState = Object.freeze({ kind: 'neverObserved' });
 const NOT_LOADED: ConfiguredHealthResultsState = Object.freeze({ kind: 'notLoaded' });
 export type ConfiguredHealthResultsSnapshot = ReadonlyMap<string, Readonly<{ revision: number; selector: string; state: ConfiguredHealthResultsState }>>;
-export type ConfiguredHealthResultsPage = Readonly<{ results: ConfiguredHealthResultsSnapshot; nextCursor?: string; preceding: boolean }>;
+export type ConfiguredHealthResultsPage = Readonly<{ results: ConfiguredHealthResultsSnapshot; pending?: true; refreshError?: Readonly<{ code: string }> }>;
 export type ConfiguredHealthResultsRead = ConfiguredHealthResultsPage | Readonly<{ kind: 'unavailable'; code: string }>;
 export const configuredHealthResultKey = (automationId: string, triggerId: string) => JSON.stringify([automationId, triggerId]);
 
@@ -41,43 +41,38 @@ export function configuredHealthResultsForTrigger(page: ConfiguredHealthResultsP
     trigger: Readonly<{ id: string; revision: number; sourceSelectorId: string }>): ConfiguredHealthResultsState {
     const result = page.results.get(configuredHealthResultKey(automationId, trigger.id));
     return result?.revision === trigger.revision && result.selector === trigger.sourceSelectorId ? result.state
-        : page.preceding || page.nextCursor !== undefined ? NOT_LOADED : NEVER_OBSERVED;
+        : page.pending ? NOT_LOADED : NEVER_OBSERVED;
 }
 
-/** A collection may ask for the whole snapshot. No row performs a read. */
-export async function readConfiguredHealthResults(kv: Pick<AccountKvService, 'list'>, signal: AbortSignal,
-    previous: ConfiguredHealthResultsPage, options: Readonly<{ cursor?: string; complete?: boolean }> = {}): Promise<ConfiguredHealthResultsPage> {
+/** One Account snapshot opens only the admitted saved sources. No row performs a read. */
+export async function readConfiguredHealthResults(kv: Pick<AccountKvService, 'transaction'>, signal: AbortSignal,
+    previous: ConfiguredHealthResultsPage, sourceIds: readonly string[]): Promise<ConfiguredHealthResultsPage> {
+    const selected: Awaited<ReturnType<typeof readHealthResultProjectionsForSources>> = sourceIds.length === 0 ? new Map()
+        : await readHealthResultProjectionsForSources(kv, [...new Set(sourceIds)], signal);
+    signal.throwIfAborted();
     const next = new Map<string, Readonly<{ revision: number; selector: string; state: ConfiguredHealthResultsState }>>();
-    let nextCursor = options.complete ? undefined : options.cursor;
-    do {
-        const page = await readHealthResultProjections(kv, { signal, cursor: nextCursor });
-        for (const { projection, source } of page.items) {
-            for (const member of projection.members) {
-                const key = configuredHealthResultKey(member.automationId, member.triggerId);
-                const prior = previous.results.get(key);
-                const retainedSource = retainDeep(prior?.state.kind === 'available' ? prior.state.source : undefined, source);
-                const equal = prior?.state.kind === 'available' && prior.revision === member.triggerRevision
-                    && prior.selector === member.sourceSelectorId && prior.state.source === retainedSource
-                    && healthResultProjectionIdentity({ ...projection, checks: prior.state.checks }) === healthResultProjectionIdentity(projection);
-                next.set(key, equal ? prior : { revision: member.triggerRevision, selector: member.sourceSelectorId,
-                    state: { kind: 'available', checks: projection.checks, ...(retainedSource ? { source: retainedSource } : {}) } });
-            }
+    for (const { projection, source } of selected.values()) {
+        for (const member of projection.members) {
+            const key = configuredHealthResultKey(member.automationId, member.triggerId);
+            const prior = previous.results.get(key);
+            const retainedSource = retainDeep(prior?.state.kind === 'available' ? prior.state.source : undefined, source);
+            const equal = prior?.state.kind === 'available' && prior.revision === member.triggerRevision
+                && prior.selector === member.sourceSelectorId && prior.state.source === retainedSource
+                && healthResultProjectionIdentity({ ...projection, checks: prior.state.checks }) === healthResultProjectionIdentity(projection);
+            next.set(key, equal ? prior : { revision: member.triggerRevision, selector: member.sourceSelectorId,
+                state: { kind: 'available', checks: projection.checks, ...(retainedSource ? { source: retainedSource } : {}) } });
         }
-        nextCursor = page.nextCursor;
-    } while (options.complete && nextCursor !== undefined);
+    }
     const results = next.size === previous.results.size && [...next].every(([key, value]) => previous.results.get(key) === value) ? previous.results : next;
-    const preceding = !options.complete && options.cursor !== undefined;
-    return results === previous.results && nextCursor === previous.nextCursor && preceding === previous.preceding ? previous
-        : { results, ...(nextCursor ? { nextCursor } : {}), preceding };
+    return results === previous.results && !previous.pending && !previous.refreshError ? previous : { results };
 }
 
-/** Share concurrent acquisition. Push returns to the first page; continuation selects one following page. */
-export function observeConfiguredHealthResults(input: Readonly<{ kv: Pick<AccountKvService, 'list'>; signal: AbortSignal;
-    complete?: boolean;
+/** One snapshot opens the saved sources demanded by this collection, never the Account inventory. */
+export function observeConfiguredHealthResults(input: Readonly<{ kv: Pick<AccountKvService, 'transaction'>; signal: AbortSignal;
+    sourceIds: readonly string[]; initial?: ConfiguredHealthResultsPage;
     subscribe(listener: () => void): () => void; publish(snapshot: ConfiguredHealthResultsRead): void }>) {
-    let previous: ConfiguredHealthResultsPage = { results: new Map(), preceding: false };
+    let previous: ConfiguredHealthResultsPage = input.initial ?? { results: new Map() };
     let published: ConfiguredHealthResultsRead | undefined;
-    let cursor: string | undefined;
     let running = false;
     let pending = false;
     const refresh = async () => {
@@ -88,18 +83,22 @@ export function observeConfiguredHealthResults(input: Readonly<{ kv: Pick<Accoun
             while (pending && !input.signal.aborted) {
                 pending = false;
                 try {
-                    const next = await readConfiguredHealthResults(input.kv, input.signal, previous, { cursor, complete: input.complete });
+                    const next = await readConfiguredHealthResults(input.kv, input.signal, previous, input.sourceIds);
                     if (!input.signal.aborted) { previous = next; if (published !== next) { published = next; input.publish(next); } }
                 } catch (error) {
                     if (!input.signal.aborted) {
                         const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'health_result_read_failed';
-                        if (!published || !('kind' in published) || published.code !== code) { published = { kind: 'unavailable', code }; input.publish(published); }
+                        if (!published || ('kind' in published ? published.code !== code : published.refreshError?.code !== code)) {
+                            published = input.initial || (published && !('kind' in published))
+                                ? { ...previous, refreshError: { code } } : { kind: 'unavailable', code };
+                            input.publish(published);
+                        }
                     }
                 }
             }
         } finally { running = false; }
     };
-    const unsubscribe = input.subscribe(() => { cursor = undefined; void refresh(); });
+    const unsubscribe = input.subscribe(() => { void refresh(); });
     void refresh();
-    return { dispose: unsubscribe, loadNext() { cursor = previous.nextCursor; void refresh(); } };
+    return { dispose: unsubscribe, retry() { void refresh(); } };
 }

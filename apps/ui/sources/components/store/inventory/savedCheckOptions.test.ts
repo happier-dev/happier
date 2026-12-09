@@ -131,7 +131,7 @@ async function savedCheck(
   });
 }
 
-it('names each saved Check as the Checks list does, from its private definition, and releases the definition demand', async () => {
+it('names every saved Check across private pages and releases the global definition demand', async () => {
   const declaration = await projectBundledPluginUiDeclaration({
     packageName: '@happier-dev/plugins-machine-services', packageVersion: bundledMachineServices.version,
     manifest: bundledMachineServices, artifactGraphs: [],
@@ -162,7 +162,13 @@ it('names each saved Check as the Checks list does, from its private definition,
     kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'http' },
     config: { endpoint: 'http://127.0.0.1:8080/health', expectStatus: 200 },
   });
-  const page = { body: { automations: [...automations, localHttp], nextCursor: null } };
+  // The host option contract returns the complete set; a Check on the final page must remain selectable.
+  const pages = [
+    { automations: [automations[0]], nextCursor: 'billing' },
+    { automations: [automations[1]], nextCursor: 'local' },
+    { automations: [localHttp], nextCursor: null },
+  ];
+  const page = (cursor?: string | null) => ({ body: pages[cursor === 'billing' ? 1 : cursor === 'local' ? 2 : 0] });
   const serverIdentityId = 'srv_saved_check_options';
   const environment = createDeploymentEnvironmentHeaderV1({
     id: 'env-billing-prod', serverId: serverIdentityId, contentArtifactId: 'artifact-billing-production',
@@ -171,8 +177,8 @@ it('names each saved Check as the Checks list does, from its private definition,
     serverIdentityId,
     machines: [],
     httpAnswers: {
-      'POST /v3/automations/query': page,
-      'GET /v3/automations': page,
+      'POST /v3/automations/query': { select: input => page((input as { cursor?: string } | null)?.cursor) },
+      'GET /v3/automations': { select: (_input, request) => page(new URL(request.url).searchParams.get('cursor')) },
       'GET /v1/deployments/environments': { body: { ok: true, items: [environment], nextCursor: null } },
     },
   });

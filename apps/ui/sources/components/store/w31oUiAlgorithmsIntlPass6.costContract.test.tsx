@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
 import { patchInboxArtifactOrder, projectInboxArtifactItems, readInboxArtifactEntry } from '@/sync/domains/artifacts/inboxArtifacts';
-import { HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { PromptArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
 import { MCP_SIGN_IN_CONNECTED_SERVICE_REF_V1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthClientIdentityV1';
@@ -15,13 +14,6 @@ import type { ManagedInventoryFamilies, ManagedInventoryQuery, ManagedInventoryR
 const textState = vi.hoisted(() => ({ language: 'en-US' }));
 const reachCalls = vi.hoisted(() => ({ machineIds: [] as readonly string[][] }));
 const agentFactsByMachine = vi.hoisted(() => new Map<string, { agents: readonly any[] }>());
-const mockAvailabilityReader = vi.hoisted(() => ({
-    current: null as null | {
-        readCurrentAccountExecutionDeclarations: () => readonly any[];
-        readInstalledPlugins: () => any;
-        readAccountUiProjection: () => any;
-    },
-}));
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -96,88 +88,12 @@ vi.mock('@/components/settings/agents/collection/agentCollectionModel', () => ({
         ],
     }),
 }));
-vi.mock('@/sync/domains/plugins/availability/projection', () => ({
-    usePluginAccountAvailabilityReader: () => mockAvailabilityReader.current,
-}));
-vi.mock('@/components/projects/deployments/useDeploymentProject', () => ({
-    useDeploymentAccountController: () => null,
-}));
-vi.mock('@/components/projects/deployments/useDeploymentReads', () => ({
-    useDeploymentCollection: () => ({ snapshot: { status: 'ready', value: { items: [] } }, hasNextPage: false }),
-    useDeploymentDomainPage: () => ({ snapshot: { status: 'ready', value: { items: [] } }, hasNextPage: false }),
-}));
-vi.mock('@/sync/domains/scope/activeServerAccountScope', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@/sync/domains/scope/activeServerAccountScope')>();
-    return {
-        ...actual,
-        captureActiveServerAccountScopeLifetime: () => ({
-            scope: { serverId: 'srv-1', accountId: 'acct-1' },
-            isCurrent: () => true,
-            onRetire: () => ({ dispose: () => {} }),
-        }),
-    };
-});
-vi.mock('@/sync/domains/automations/automationReadDemand', () => ({
-    retainAutomationDefinitionDetailsDemand: () => () => {},
-}));
-vi.mock('@/sync/sync', () => ({
-    sync: {
-        ensureAutomationsRead: vi.fn(async () => {}),
-        refreshAutomations: vi.fn(async () => {}),
-        refreshAutomationDefinitionDetail: vi.fn(async () => null),
-    },
-}));
-vi.mock('@/sync/ops/actions/actionAccountContext', () => ({
-    captureLazyActionAccountContext: vi.fn(async () => ({
-        credentials: { token: 'test' },
-        readBorrowedAccountEncryptionCurrentness: async () => ({ mode: 'plain' }),
-        assertCurrent: () => {},
-        dispose: () => {},
-    })),
-}));
-vi.mock('@/sync/domains/automations/pluginEventAutomationEditSeed', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@/sync/domains/automations/pluginEventAutomationEditSeed')>();
-    return {
-        ...actual,
-        readPluginEventAutomationPrivateDetail: (definition: any, triggerId: string) => ({
-            storedDefinition: { definitionId: definition.id, triggerId },
-            trigger: {
-                observation: {
-                    kind: 'watcher',
-                    watcher: { machineId: 'm-1', pluginId: 'plug-79', materializationId: 'mat-1' },
-                },
-            },
-        }),
-    };
-});
-vi.mock('@/components/projects/deployments/serviceCheckPresentation', () => ({
-    projectHomeServiceCheckDefinition: (seed: any) => seed,
-    readServiceCheckDefinitions: (_source: any, opts?: { kindName?: (kind: { pluginId: string; localId: string }) => string | null }) => {
-        const out = [];
-        for (let i = 0; i < 5; i += 1) {
-            const name = opts?.kindName?.({ pluginId: 'plug-79', localId: `kind-${i}` }) ?? `fallback-${i}`;
-            out.push({
-                checkId: `chk-${i}`,
-                customName: null,
-                name,
-                targetLabel: 'target',
-                titleTarget: null,
-                periodMs: 60_000,
-                domainId: null,
-                keyFlow: null,
-            });
-        }
-        return out;
-    },
-}));
-
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { promptStackDocumentChoices } = await import(
     '@/components/settings/prompts/stacks/promptStackDocumentChoices'
 );
 const { collectManagedInventoryAttention } = await import('./inventory/inventoryAttention');
 const { useManagedInventoryAttention } = await import('./inventory/useManagedInventoryAttention');
-const { useConfiguredCheckDefinitions } = await import('./inventory/useConfiguredCheckDefinitions');
 const { DateTimePickerPopover } = await import('@/components/ui/dateTime/DateTimePickerPopover.web');
 const { formatPreviewProgressMegabytes } = await import('@/components/ui/media/MediaDownloadProgress');
 
@@ -200,7 +116,6 @@ describe('W31-O UI Algorithms & Intl Pass 6 — O(N^2)->O(N) & Intl Cache Cost C
         await standardCleanup();
         reachCalls.machineIds.length = 0;
         agentFactsByMachine.clear();
-        mockAvailabilityReader.current = null;
         textState.language = 'en-US';
     });
 
@@ -374,75 +289,6 @@ describe('W31-O UI Algorithms & Intl Pass 6 — O(N^2)->O(N) & Intl Cache Cost C
         } finally {
             storage.setState({ profile: prevProfile, profileScope: prevProfileScope });
         }
-    });
-
-    it('10. useConfiguredCheckDefinitions pre-indexes declarations and installed plugins instead of O(T * C * P) scans', async () => {
-        const rawDeclarations = Array.from({ length: 80 }, (_, i) => ({
-            manifest: {
-                id: `decl-${i}`,
-                contributes: { healthCheckKinds: [] },
-            },
-        }));
-        const rawInstalledPlugins = Array.from({ length: 80 }, (_, i) => ({
-            pluginId: `plug-${i}`,
-            installations: [
-                {
-                    materialization: { machineId: 'm-1', pluginId: `plug-${i}`, materializationId: 'mat-1' },
-                    contributorDeclaration: {
-                        contributes: {
-                            healthCheckKinds: Array.from({ length: 10 }, (_, k) => ({
-                                id: `kind-${k}`,
-                                title: `Title ${i}-${k}`,
-                            })),
-                        },
-                    },
-                },
-            ],
-        }));
-
-        const { proxy: declarations, getReads: getDeclReads } = countArrayReads(rawDeclarations);
-        const { proxy: installedPlugins, getReads: getInstalledReads } = countArrayReads(rawInstalledPlugins);
-
-        mockAvailabilityReader.current = {
-            readCurrentAccountExecutionDeclarations: () => declarations,
-            readInstalledPlugins: () => ({ kind: 'available', plugins: installedPlugins }),
-            readAccountUiProjection: () => null,
-        };
-
-        const automations = Array.from({ length: 30 }, (_, i) => ({
-            id: `auto-${i}`,
-            detail: { kind: 'loaded' },
-            triggers: [{
-                id: `trig-${i}`,
-                kind: 'pluginEvent',
-                sourceContractVersion: HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1.sourceContractVersion,
-                eventRef: HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1.eventRefs[0]!,
-            }],
-        })) as any;
-
-        const lifetime = {
-            scope: { serverId: 'srv-1', accountId: 'acct-1' },
-            isCurrent: () => true,
-            onRetire: () => ({ dispose: () => {} }),
-        } as any;
-
-        let captured: any = null;
-        function Harness() {
-            captured = useConfiguredCheckDefinitions(lifetime, true, automations, true);
-            return null;
-        }
-
-        await renderScreen(<Harness />);
-        await act(async () => {
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-        });
-        expect(captured?.byTrigger.size).toBe(30);
-        // 30 triggers * 5 checks = 150 lookups: O(P) pre-indexing reads each declaration/plugin once (80),
-        // NOT 150 * 80 = 12,000!
-        expect(getDeclReads()).toBeLessThanOrEqual(200);
-        expect(getInstalledReads()).toBeLessThanOrEqual(200);
     });
 
     it('11. DateTimePickerPopover.web caches Intl.DateTimeFormat across calendar and time renders', async () => {

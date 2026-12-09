@@ -1273,8 +1273,10 @@ it('pushes configured health result batches without per-row reads or equal-resul
     const current = (id: string, status = 'up', observedAt = 1, history?: import('@happier-dev/plugins-machine-services/health-results').HealthResultProjection['checks'][number]['history']) => ({ v: 1,
         members: [{ automationId: id, triggerId: id, triggerRevision: 1, sourceSelectorId: 'selector-' + id }],
         checks: [{ checkId: 'http', ...(history ? { history } : {}), result: { status, observedAt, evidence: { v: 1, items: [{ source: { kind: 'alert', label: 'http' }, author: { kind: 'process' }, text: 'result' }] } } }] });
-    let values = { 'health:a': { version: 1, value: { current: current('a') } },
-        'health:b': { version: 1, value: { current: current('b') } } };
+    const { healthResultCheckpointKey } = await import('@happier-dev/plugins-machine-services/health-results');
+    const sourceIds = ['a', 'b'];
+    let values = { [healthResultCheckpointKey('a')]: { version: 1, value: { current: current('a') } },
+        [healthResultCheckpointKey('b')]: { version: 1, value: { current: current('b') } } };
     const harness = await loadClient({ accountKvRead: () => Response.json({ status: 'present', revision: 1,
         content: { t: 'plain', v: { v: 1, values } } }) });
     const { observeConfiguredHealthResults, configuredHealthResultKey, configuredHealthResultsForTrigger } = await import('@/components/store/inventory/configuredHealthResults');
@@ -1283,10 +1285,11 @@ it('pushes configured health result batches without per-row reads or equal-resul
     const lifetime = captureActiveServerAccountScopeLifetime()!;
     const controller = new AbortController();
     const published: Parameters<Parameters<typeof observeConfiguredHealthResults>[0]['publish']>[0][] = [];
-    const dispose = observeConfiguredHealthResults({ kv: harness.client.accountKv, signal: controller.signal,
+    const dispose = observeConfiguredHealthResults({ kv: harness.client.accountKv, signal: controller.signal, sourceIds,
         subscribe: listener => {
-            const watch = registerActivePluginCollectionChangeWatch({ pluginId, kvPrefix: 'health:', lifetime, onInvalidated: listener });
-            return () => watch.dispose();
+            const watches = sourceIds.map(id => registerActivePluginCollectionChangeWatch({ pluginId,
+                kvKey: healthResultCheckpointKey(id), lifetime, onInvalidated: listener }));
+            return () => { for (const watch of watches) watch.dispose(); };
         }, publish: value => published.push(value) });
     const reads = () => harness.transport.mock.calls.filter(([path]) => path === '/v1/account/plugin-storage/' + pluginId).length;
     const { buildPluginDomainAccountChangeEntityId, PluginDomainChangeEntrySchema } = await import('@happier-dev/protocol/changes');
@@ -1300,15 +1303,15 @@ it('pushes configured health result batches without per-row reads or equal-resul
         if ('kind' in first) throw Error('Expected health result page');
         expect(configuredHealthResultsForTrigger(first, 'a', { id: 'a', revision: 2, sourceSelectorId: 'selector-a' })).toEqual({ kind: 'neverObserved' });
         expect(configuredHealthResultsForTrigger(first, 'a', { id: 'a', revision: 1, sourceSelectorId: 'other-selector' })).toEqual({ kind: 'neverObserved' });
-        hint(10, 'other-domain:row'); await Promise.resolve();
+        hint(10, healthResultCheckpointKey('unrelated')); await Promise.resolve();
         expect(reads()).toBe(1);
-        values = { ...values, 'health:a': { version: 2, value: { current: current('a', 'up', 2) } } };
-        hint(11, 'health:a');
+        values = { ...values, [healthResultCheckpointKey('a')]: { version: 2, value: { current: current('a', 'up', 2) } } };
+        hint(11, healthResultCheckpointKey('a'));
         await vi.waitFor(() => expect(reads()).toBe(2));
         await new Promise(resolve => setTimeout(resolve, 0));
         expect(published).toHaveLength(1);
-        values = { ...values, 'health:a': { version: 3, value: { current: current('a', 'down', 3) } } };
-        hint(12, 'health:a');
+        values = { ...values, [healthResultCheckpointKey('a')]: { version: 3, value: { current: current('a', 'down', 3) } } };
+        hint(12, healthResultCheckpointKey('a'));
         await vi.waitFor(() => expect(published).toHaveLength(2));
         const second = published[1]!;
         if ('kind' in second) throw Error('Expected health result page');
@@ -1317,68 +1320,52 @@ it('pushes configured health result batches without per-row reads or equal-resul
         const { retainHealthResult, healthResultProjectionSchema } = await import('@happier-dev/plugins-machine-services/health-results');
         const sample = healthResultProjectionSchema.parse(current('a', 'down', Date.now())).checks[0]!;
         const retained = retainHealthResult(undefined, sample.checkId, sample.result);
-        values = { ...values, 'health:a': { version: 4, value: { current: current('a', 'down', sample.result.observedAt, retained.history) } } };
-        hint(13, 'health:a');
+        values = { ...values, [healthResultCheckpointKey('a')]: { version: 4, value: { current: current('a', 'down', sample.result.observedAt, retained.history) } } };
+        hint(13, healthResultCheckpointKey('a'));
         await vi.waitFor(() => expect(published).toHaveLength(3));
         const third = published[2]!;
         if ('kind' in third) throw Error('Expected health result page');
         expect(third.results.get(configuredHealthResultKey('a', 'a'))?.state).toMatchObject({ kind: 'available',
             checks: [{ history: { uptimePercent: 0, days: [{ down: 1 }] } }] });
-        hint(14, 'health:a');
+        hint(14, healthResultCheckpointKey('a'));
         await vi.waitFor(() => expect(reads()).toBe(5));
         await new Promise(resolve => setTimeout(resolve, 0));
         expect(published).toHaveLength(3);
         harness.retire();
-        hint(15, 'health:a'); await Promise.resolve();
+        hint(15, healthResultCheckpointKey('a')); await Promise.resolve();
         expect(reads()).toBe(5);
     } finally { controller.abort(); dispose.dispose(); }
 });
 
 
-it('acquires one health result page until explicit continuation and marks missing partial results notLoaded', async () => {
+it('opens an exact saved source from the Account KV snapshot without walking unrelated checkpoints', async () => {
     const { PLUGIN_ACCOUNT_STORAGE_BROWSER_NEUTRAL_LIMITS_V1 } = await import('@happier-dev/protocol/plugins/data/accountKvValueV1');
+    const { healthResultCheckpointKey, healthResultProjectionSchema } = await import('@happier-dev/plugins-machine-services/health-results');
     const total = PLUGIN_ACCOUNT_STORAGE_BROWSER_NEUTRAL_LIMITS_V1.maximumLogicalKeys;
     const values = Object.fromEntries(Array.from({ length: total }, (_, index) => {
-        const id = String(index).padStart(5, '0');
-        return ['health:' + id, { version: 1, value: { current: { v: 1,
+        const id = String(index);
+        return [healthResultCheckpointKey(id), { version: 1, value: { current: healthResultProjectionSchema.parse({ v: 1,
             members: [{ automationId: id, triggerId: id, triggerRevision: 1, sourceSelectorId: id }],
             checks: [{ checkId: 'http', result: { status: 'up', observedAt: 1,
-                evidence: { v: 1, items: [{ source: { kind: 'alert', label: 'http' }, author: { kind: 'process' }, text: 'up' }] } } }] } } }];
+                evidence: { v: 1, items: [{ source: { kind: 'alert', label: 'http' }, author: { kind: 'process' }, text: 'up' }] } } }],
+        }) } }];
     }));
     const harness = await loadClient({ accountKvRead: () => Response.json({ status: 'present', revision: 1,
         content: { t: 'plain', v: { v: 1, values } } }) });
     const { observeConfiguredHealthResults, configuredHealthResultsForTrigger } = await import('@/components/store/inventory/configuredHealthResults');
     const controller = new AbortController();
     const published: Parameters<Parameters<typeof observeConfiguredHealthResults>[0]['publish']>[0][] = [];
+    const id = String(total - 1);
     const observer = observeConfiguredHealthResults({ kv: harness.client.accountKv, signal: controller.signal,
-        subscribe: () => () => {}, publish: page => published.push(page) });
-    const reads = () => harness.transport.mock.calls.filter(([path]) => path === '/v1/account/plugin-storage/' + pluginId).length;
+        sourceIds: [id, 'never-run'], subscribe: () => () => {}, publish: page => published.push(page) });
     try {
         await vi.waitFor(() => expect(published).toHaveLength(1));
-        expect(reads()).toBe(1);
-        const first = published[0]!;
-        if ('kind' in first) throw Error('Expected health result page');
-        expect(first.results.size).toBeGreaterThan(0);
-        expect(first.results.size).toBeLessThan(total);
-        expect(first.nextCursor).toBeDefined();
-        const id = String(total - 1).padStart(5, '0');
-        expect(configuredHealthResultsForTrigger(first, id, { id, revision: 1, sourceSelectorId: id })).toEqual({ kind: 'notLoaded' });
-        let current = first;
-        let expectedReads = 1;
-        while (current.nextCursor) {
-            observer.loadNext();
-            expectedReads += 1;
-            await vi.waitFor(() => expect(published).toHaveLength(expectedReads));
-            expect(reads()).toBe(expectedReads);
-            const next = published.at(-1)!;
-            if ('kind' in next) throw Error('Expected health result page');
-            current = next;
-        }
-        const last = current;
-        if ('kind' in last) throw Error('Expected health result page');
-        expect(last.preceding).toBe(true);
-        expect(last.nextCursor).toBeUndefined();
-        expect(configuredHealthResultsForTrigger(last, id, { id, revision: 1, sourceSelectorId: id })).toMatchObject({ kind: 'available' });
-        expect(configuredHealthResultsForTrigger(last, '00000', { id: '00000', revision: 1, sourceSelectorId: '00000' })).toEqual({ kind: 'notLoaded' });
+        expect(harness.transport.mock.calls.filter(([path]) => path === '/v1/account/plugin-storage/' + pluginId)).toHaveLength(1);
+        const page = published[0]!;
+        if ('kind' in page) throw Error('Expected health result page');
+        expect(page.results.size).toBe(1);
+        expect(configuredHealthResultsForTrigger(page, id, { id, revision: 1, sourceSelectorId: id })).toMatchObject({ kind: 'available' });
+        expect(configuredHealthResultsForTrigger(page, 'never-run', { id: 'never-run', revision: 1, sourceSelectorId: 'never-run' }))
+            .toEqual({ kind: 'neverObserved' });
     } finally { controller.abort(); observer.dispose(); }
 });

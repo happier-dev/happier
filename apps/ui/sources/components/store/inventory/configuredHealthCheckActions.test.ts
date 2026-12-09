@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -9,44 +9,22 @@ import { plugin } from '../../../../../../packages/plugins/machine-services/src/
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import * as configured from './configuredHealthResults';
+import type { AccountKvService, AccountKvTransaction, AccountKvEntry } from '@happier-dev/plugin-sdk/storage';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+
+// These historical stored-row fixtures enter at the decoded Account KV boundary.
+function exactResults(kv: Pick<AccountKvService, 'list'>): Pick<AccountKvService, 'transaction'> {
+    const unused = async (): Promise<never> => { throw new Error('Unexpected storage write'); };
+    return { async transaction<T>(operation: (snapshot: AccountKvTransaction) => Promise<T>) {
+        return operation({ set: unused, delete: unused, async get<TValue extends JsonValue>() {
+            const row = (await kv.list()).items[0];
+            // The SDK's generic value type is selected by the reader of this external row.
+            return (row ?? null) as AccountKvEntry<TValue> | null;
+        } });
+    } };
+}
 
 describe('configured saved health public Action bridge', () => {
-    it('exposes a Down check from a later page together with the first page when asked for complete results', async () => {
-        const controller = new AbortController();
-        const published: configured.ConfiguredHealthResultsRead[] = [];
-        const options = {
-            kv: { list: async ({ cursor }: { cursor?: string }) => {
-                const automationId = cursor ? 'later' : 'first';
-                const status = cursor ? 'down' : 'up';
-                return { items: [{ key: automationId, version: 1, value: { current: {
-                    v: 1, members: [{ automationId, triggerId: 'trigger', triggerRevision: 1, sourceSelectorId: 'selector' }],
-                    checks: [{ checkId: 'site', result: { status, observedAt: 1000,
-                        evidence: { v: 1, items: [{ source: { kind: 'alert', label: 'HTTP' }, author: { kind: 'process' }, text: 'Check sample.' }] } } }],
-                } } }], ...(cursor ? {} : { nextCursor: 'next' }) };
-            } },
-            signal: controller.signal,
-            complete: true,
-            subscribe: () => () => {},
-            publish: (value: configured.ConfiguredHealthResultsRead) => published.push(value),
-        };
-        const observation = configured.observeConfiguredHealthResults(options);
-        try {
-            await vi.waitFor(() => {
-                const value = published.at(-1);
-                expect(value).toBeDefined();
-                if (!value || 'kind' in value) throw new Error('Expected a health results page');
-                expect(value.results.get(configured.configuredHealthResultKey('later', 'trigger'))?.state)
-                    .toMatchObject({ kind: 'available', checks: [{ result: { status: 'down' } }] });
-                expect(value.results.get(configured.configuredHealthResultKey('first', 'trigger'))?.state)
-                    .toMatchObject({ kind: 'available', checks: [{ result: { status: 'up' } }] });
-                expect(value.nextCursor).toBeUndefined();
-                expect(value.preceding).toBe(false);
-            });
-        } finally {
-            controller.abort();
-            observation.dispose();
-        }
-    });
     it('preserves the saved source identity for the owning Check page and refreshes it when it changes', async () => {
         let sourceInstanceId = 'health:first';
         const kv = { list: async () => ({ items: [{ key: 'health:saved', version: 1, value: {
@@ -56,7 +34,7 @@ describe('configured saved health public Action bridge', () => {
                     evidence: { v: 1, items: [{ source: { kind: 'alert', label: 'HTTP' }, author: { kind: 'process' }, text: 'Failed' }] } } }] },
         } }] }) };
         const signal = new AbortController().signal;
-        const first = await configured.readConfiguredHealthResults(kv, signal, { results: new Map(), preceding: false });
+        const first = await configured.readConfiguredHealthResults(exactResults(kv), signal, { results: new Map() }, ['saved']);
         const key = configured.configuredHealthResultKey('automation', 'trigger');
         expect(first.results.get(key)?.state).toMatchObject({ kind: 'available', source: {
             sourceInstanceId: 'health:first', subject: { kind: 'environment', environmentId: 'production' },
@@ -65,9 +43,9 @@ describe('configured saved health public Action bridge', () => {
             kind: 'healthCheck', serverId: 'home', sourceInstanceId: 'health:first', checkId: 'site',
         });
         expect(configured.configuredHealthCheckAutomationSubject(first.results.get(key)!.state, 'absent', 'home')).toBeNull();
-        expect(await configured.readConfiguredHealthResults(kv, signal, first)).toBe(first);
+        expect(await configured.readConfiguredHealthResults(exactResults(kv), signal, first, ['saved'])).toBe(first);
         sourceInstanceId = 'health:second';
-        const changed = await configured.readConfiguredHealthResults(kv, signal, first);
+        const changed = await configured.readConfiguredHealthResults(exactResults(kv), signal, first, ['saved']);
         expect(changed.results.get(key)?.state).toMatchObject({ source: { sourceInstanceId: 'health:second' } });
         expect(configured.configuredHealthCheckAutomationSubject(changed.results.get(key)!.state, 'site', 'home'))
             .toMatchObject({ sourceInstanceId: 'health:second' });
@@ -81,24 +59,24 @@ describe('configured saved health public Action bridge', () => {
                 evidence: { v: 1, items: [{ source: { kind: 'alert', label: 'HTTP' }, author: { kind: 'process' }, text: 'Check failed.' }] } } }],
         } } }] }) };
         const signal = new AbortController().signal;
-        const first = await configured.readConfiguredHealthResults(kv, signal, { results: new Map(), preceding: false });
+        const first = await configured.readConfiguredHealthResults(exactResults(kv), signal, { results: new Map() }, ['saved']);
         expect(first.results.get(configured.configuredHealthResultKey('automation', 'trigger'))?.state.kind).toBe('available');
         expect(configured.configuredHealthCheckAutomationSubject(first.results.get(configured.configuredHealthResultKey('automation', 'trigger'))!.state,
             'site', 'home')).toBeNull();
-        const second = await configured.readConfiguredHealthResults(kv, signal, first);
+        const second = await configured.readConfiguredHealthResults(exactResults(kv), signal, first, ['saved']);
         expect(second.results.get(configured.configuredHealthResultKey('automation', 'trigger'))?.state)
             .toMatchObject({ kind: 'available', checks: [{ checkId: 'site', result: { status: 'down', observedAt: 1000 } }] });
         expect(second).toBe(first);
     });
     it.each([503, '503'])('reads additive stored cause facts while rejecting an invalid known status (%s)', async httpStatus => {
-        const page = await configured.readConfiguredHealthResults({ list: async () => ({ items: [{ key: 'health:saved', version: 1,
+        const page = await configured.readConfiguredHealthResults(exactResults({ list: async () => ({ items: [{ key: 'health:saved', version: 1,
             value: { current: { v: 1, futureProjection: true,
                 members: [{ automationId: 'automation', triggerId: 'trigger', triggerRevision: 1, sourceSelectorId: 'selector' }],
                 checks: [{ checkId: 'site', result: { status: 'down', observedAt: 1000,
                     cause: { kind: 'http', vantage: 'outside', observerMachineId: 'observer', httpStatus, futureDiagnostic: true },
                     evidence: { v: 1, items: [{ source: { kind: 'alert', label: 'HTTP' }, author: { kind: 'process' }, text: 'Check failed.' }] } } }],
             } },
-        }] }) }, new AbortController().signal, { results: new Map(), preceding: false });
+        }] }) }), new AbortController().signal, { results: new Map() }, ['saved']);
         const state = page.results.get(configured.configuredHealthResultKey('automation', 'trigger'))?.state;
         if (typeof httpStatus === 'number') {
             expect(state).toMatchObject({ kind: 'available', checks: [{ result: { cause: { httpStatus: 503 } } }] });

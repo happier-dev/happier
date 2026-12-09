@@ -10,8 +10,6 @@ import type { InstalledFamilyResult, StoreDemand, StoreInstalledInput } from '..
 import type { MachineSetupSourceEntryV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { machineSetupSourceOriginKeyV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { isHealthCheckEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
-import { useAutomations } from '@/sync/store/hooks';
-import { useAutomationDefinitionPagination } from '@/components/automations/list/useAutomationDefinitionPagination';
 import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
 import { isPluginEventAutomationTrigger, type AutomationDefinition } from '@/sync/domains/automations/automationTypes';
 import { useMachinePresets } from '@/components/settings/machines/managed/useMachinePresets';
@@ -232,36 +230,18 @@ export function useManagedConfiguredChecks(input: StoreInstalledInput, demand: S
     selection?: ConfiguredCheckSelection, completeCoverage = false): ConfiguredCheckResult {
     const scope = admitted.scope;
     const listed = demand.presented && !!scope && !input.projectKey && !input.machine;
-    const allAutomations = useAutomations({ enabled: listed });
-    const automationId = selection?.automationId;
     const triggerId = selection?.triggerId;
-    const automations = React.useMemo(() => automationId === undefined ? allAutomations
-        : allAutomations.filter(row => row.id === automationId), [allAutomations, automationId]);
     const ready = useStorage(state => listed && state.isDataReady);
     const lifetime = React.useMemo(() => admitted.binding ? readServerAccountScopeOwnerLifetime(admitted.binding) : null, [admitted.binding]);
-    // A saved trigger already in the catalog is enough demand for its independent reads.
+    const complete = completeCoverage && !selection;
+    const definitions = useConfiguredCheckDefinitions(lifetime, listed, selection, complete);
+    const { automations, nextCursor } = definitions;
     const needsCheckFacts = listed && automations.some(native => native.triggers.some(trigger =>
         isPluginEventAutomationTrigger(trigger) && isHealthCheckEventSourceV1(trigger)));
-    const definitions = useConfiguredCheckDefinitions(lifetime, listed, automations, needsCheckFacts, selection);
-    const complete = completeCoverage && !selection;
-    const { nextCursor, loadMoreFailed, requestPage } = useAutomationDefinitionPagination({ automatic: complete && ready, enabled: listed });
-    // A Check is one kind of Automation, paged with all the others: one Show more reads on until the next saved Check
-    // arrives or the list ends, so it never answers with nothing (SERVICES-ACCEPT-1116 F4).
-    const loadAutomations = React.useCallback(async () => {
-        const { sync } = await import('@/sync/sync');
-        const checksIn = (rows: readonly AutomationDefinition[]) => rows.reduce((count, native) => count + native.triggers.filter(trigger =>
-            isPluginEventAutomationTrigger(trigger) && isHealthCheckEventSourceV1(trigger)).length, 0);
-        const before = checksIn(Object.values(getStorage().getState().automations));
-        let cursor = nextCursor;
-        while (cursor) {
-            cursor = (await sync.loadMoreAutomations(cursor)).nextCursor;
-            if (checksIn(Object.values(getStorage().getState().automations)) > before) return;
-        }
-    }, [nextCursor]);
-    const healthResults = useConfiguredHealthResults(scope, needsCheckFacts, complete);
+    const healthResults = useConfiguredHealthResults(scope, needsCheckFacts, definitions.sourceIds);
     const previous = React.useRef(EMPTY_CHECK_ROWS);
     const rows = React.useMemo(() => {
-        if (!listed || !scope || definitions.read?.kind !== 'available') return EMPTY_CHECK_ROWS;
+        if (!listed || !scope) return EMPTY_CHECK_ROWS;
         const byKey = new Map(previous.current.map(row => [row.key, row]));
         const next = automations.flatMap(native => native.triggers.flatMap((trigger): ManagedConfiguredCheckRow[] => {
             if ((triggerId !== undefined && trigger.id !== triggerId) || !isPluginEventAutomationTrigger(trigger) || !isHealthCheckEventSourceV1(trigger)) return [];
@@ -284,18 +264,15 @@ export function useManagedConfiguredChecks(input: StoreInstalledInput, demand: S
         if (!definitions.read) return { rows, coverage: 'loading' };
         if (definitions.read.kind === 'unavailable') return { rows, coverage: { unavailable: definitions.read.reason }, continuation: definitions.retry };
         if (!selection && nextCursor !== null) {
-            if (!complete) return { rows, coverage: { partial: 'automation_page' }, continuation: loadAutomations };
-            return loadMoreFailed
-                ? { rows, coverage: { unavailable: { code: 'automation_page_read_failed' } }, continuation: requestPage }
-                : { rows, coverage: { partial: 'automation_loading' } };
+            return { rows, coverage: { partial: complete ? 'automation_loading' : 'automation_page' }, continuation: definitions.loadNext };
         }
         if (rows.length === 0) return { rows, coverage: 'available' };
         if (rows.some(row => row.definitionFacts.kind !== 'available')) return { rows, coverage: { partial: 'check_definition' } };
         if (definitions.domainsPending || definitions.domainContinuation) return { rows, coverage: { partial: 'domain_page' }, continuation: definitions.domainContinuation };
         if (!healthResults) return { rows, coverage: { partial: 'health_result_loading' } };
-        if ('kind' in healthResults.value) return { rows, coverage: { partial: 'health_result_unavailable' }, continuation: healthResults.loadNext };
-        const partial = healthResults.value.preceding || healthResults.value.nextCursor !== undefined;
+        if ('kind' in healthResults.value || healthResults.value.refreshError) return { rows, coverage: { partial: 'health_result_unavailable' }, continuation: healthResults.retry };
+        const partial = healthResults.value.pending === true;
         return { rows, coverage: partial ? { partial: 'health_result_page' } : 'available',
-            ...(partial ? { continuation: healthResults.loadNext } : {}) };
-    }, [scope, admitted.coverage, input.projectKey, input.machine, demand.presented, ready, rows, nextCursor, complete, loadMoreFailed, requestPage, healthResults, loadAutomations, definitions.domainsPending, definitions.domainContinuation, definitions.read, definitions.retry, selection]);
+            ...(partial ? { continuation: healthResults.retry } : {}) };
+    }, [scope, admitted.coverage, input.projectKey, input.machine, demand.presented, ready, rows, nextCursor, complete, healthResults, definitions.loadNext, definitions.domainsPending, definitions.domainContinuation, definitions.read, definitions.retry, selection]);
 }

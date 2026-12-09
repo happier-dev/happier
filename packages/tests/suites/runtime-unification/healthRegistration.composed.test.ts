@@ -317,9 +317,8 @@ else process.exitCode=17;
             const healthTrigger = observed?.triggers.find(trigger => trigger.kind === 'pluginEvent');
             if (!healthTrigger || healthTrigger.kind !== 'pluginEvent') throw new Error('Expected registered Health trigger');
             expect(healthTrigger.revision).toBe(0);
-            const readInventoryHealth = async () => configuredHealthResultsForTrigger(await readConfiguredHealthResults({
-                list: async () => ({ items: [...rows].map(([key, entry]) => ({ key, ...entry })) }),
-            }, lifetime.signal, { results: new Map(), preceding: false }), written.set.automationId, healthTrigger);
+            const readInventoryHealth = async () => configuredHealthResultsForTrigger(await readConfiguredHealthResults(
+                kv, lifetime.signal, { results: new Map() }, [source.sourceInstanceId]), written.set.automationId, healthTrigger);
             expect(await readInventoryHealth()).toMatchObject({ kind: 'available', checks: [
                 { checkId: 'http', result: { status: 'down' } },
             ] });

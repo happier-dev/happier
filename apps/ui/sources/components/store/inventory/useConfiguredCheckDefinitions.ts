@@ -1,11 +1,10 @@
 import * as React from 'react';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
-import { isHomeMonitorEventSourceV1, isMachineHealthCheckEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import { isHealthCheckEventSourceV1, isHomeMonitorEventSourceV1, isMachineHealthCheckEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { projectHomeServiceCheckDefinition, readServiceCheckDefinitions, type ServiceCheckDefinitionFacts } from '@/components/projects/deployments/serviceCheckPresentation';
 import { useDeploymentAccountController } from '@/components/projects/deployments/useDeploymentProject';
 import { useDeploymentCollection, useDeploymentDomainPage } from '@/components/projects/deployments/useDeploymentReads';
 import { resolveAutomationRunDetailAccountMaterial } from '@/sync/domains/automations/automationRunDetailInspection';
-import { retainAutomationDefinitionDetailsDemand } from '@/sync/domains/automations/automationReadDemand';
 import { readHealthCheckMonitorPlacementEditSeed, readPluginEventAutomationPrivateDetail, type HealthCheckMonitorPlacementEditSeed, type PluginEventAutomationPrivateDetail, type PluginEventAutomationStoredContentAccess } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import { isPluginEventAutomationTrigger, type AutomationDefinition } from '@/sync/domains/automations/automationTypes';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
@@ -13,7 +12,10 @@ import { resolvePluginLocalizedText } from '@/sync/domains/plugins/ui/i18n';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { AutomationApiError } from '@/sync/api/automations/apiAutomations';
+import { AutomationApiError, getAutomationDefinition, listAutomationDefinitionDetails } from '@/sync/api/automations/apiAutomations';
+import { createAutomationDefinitionFromDetail } from '@/sync/domains/automations/automationDefinitionProjection';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { HappyError } from '@/utils/errors/errors';
 
 export type ConfiguredCheckDefinitionFacts =
@@ -45,78 +47,119 @@ export function configuredCheckDefinitionKey(automationId: string, triggerId: st
  * material, E2EE Accounts with their current material, and an Account whose material is unavailable gets null.
  */
 export async function openConfiguredCheckContentAccess(lifetime: ServerAccountScopeLifetime,
-    signal: AbortSignal): Promise<PluginEventAutomationStoredContentAccess | null> {
+    signal: AbortSignal, captured?: Awaited<ReturnType<typeof import('@/sync/ops/actions/actionAccountContext')['captureLazyActionAccountContext']>>): Promise<PluginEventAutomationStoredContentAccess | null> {
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     if (!lifetime.isCurrent()) return null;
-    const account = await captureLazyActionAccountContext(lifetime.scope.serverId, signal, undefined, lifetime.scope);
+    const account = captured ?? await captureLazyActionAccountContext(lifetime.scope.serverId, signal, undefined, lifetime.scope);
     try {
         const currentness = await account.readBorrowedAccountEncryptionCurrentness(signal);
         account.assertCurrent();
         if (!lifetime.isCurrent()) return null;
         const material = resolveAutomationRunDetailAccountMaterial({ credentials: account.credentials, accountCurrentness: currentness });
         return material.kind === 'available' ? { mode: currentness.mode, ...(material.material ? { material: material.material } : {}) } : null;
-    } finally { account.dispose(); }
+    } finally { if (!captured) account.dispose(); }
 }
 
-/** One presented Account page lends its private definitions to Checks; it never opens a detail per row. */
+/** One presented definition page owns its rows and continuation. The server's health-source filter excludes
+ * Home monitors, so complete Monitoring summaries still need all definitions until that owner supports both. */
 export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifetime | null, presented: boolean,
-    automations: readonly AutomationDefinition[], needsContent: boolean, selection?: ConfiguredCheckSelection) {
+    selection?: ConfiguredCheckSelection, complete = false) {
     const reader = usePluginAccountAvailabilityReader(lifetime?.scope ?? null, HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, { enabled: presented });
     const automationId = selection?.automationId;
+    const triggerId = selection?.triggerId;
+    type Snapshot = Readonly<{ lifetime: ServerAccountScopeLifetime; automationId: string | undefined;
+        automations: readonly AutomationDefinition[]; access: PluginEventAutomationStoredContentAccess | null;
+        nextCursor: string | null; pages: number; read: DefinitionRead }>;
+    const [snapshot, setSnapshot] = React.useState<Snapshot | null>(null);
+    const snapshotRef = React.useRef(snapshot);
+    snapshotRef.current = snapshot;
     const [attempt, setAttempt] = React.useState(0);
-    const [definitionRead, setDefinitionRead] = React.useState<Readonly<{
-        lifetime: ServerAccountScopeLifetime; automationId: string | undefined; value: DefinitionRead;
-    }> | null>(null);
-    const retry = React.useCallback(() => setAttempt(value => value + 1), []);
+    const pendingCursor = React.useRef<string | undefined>(undefined);
+    const retry = React.useCallback(() => { pendingCursor.current = undefined; setAttempt(value => value + 1); }, []);
+    const loadNext = React.useCallback(() => {
+        pendingCursor.current = snapshotRef.current?.nextCursor ?? undefined;
+        setAttempt(value => value + 1);
+    }, []);
     React.useEffect(() => {
         if (!presented || !lifetime) return;
         const active = captureActiveServerAccountScopeLifetime();
         if (!active || !areServerAccountScopesEqual(active.scope, lifetime.scope)) return;
-        let alive = true;
-        const publish = (value: DefinitionRead) => {
-            if (alive && lifetime.isCurrent()) setDefinitionRead({ lifetime, automationId, value });
-        };
-        const release = automationId === undefined ? retainAutomationDefinitionDetailsDemand(active) : undefined;
-        void import('@/sync/sync').then(async ({ sync }) => {
-            if (!alive || !lifetime.isCurrent()) return;
-            if (automationId === undefined) {
-                await (attempt === 0 ? sync.ensureAutomationsRead() : sync.refreshAutomations());
-                publish({ kind: 'available' });
-            } else {
-                const definition = await sync.refreshAutomationDefinitionDetail(automationId);
-                publish(definition ? { kind: 'available' }
-                    : { kind: 'unavailable', reason: { code: 'automation_stored_content_unavailable' } });
-            }
-        }).catch((error: unknown) => {
-            publish(automationId !== undefined && error instanceof AutomationApiError && error.status === 404 ? { kind: 'missing' }
-                : { kind: 'unavailable', reason: error instanceof HappyError
-                    ? { code: error.code ?? 'action_failed', ...(error.status === undefined ? {} : { status: error.status }),
-                        ...(error.failureCause ? { failureCause: error.failureCause } : {}) }
-                    : { code: 'action_failed' } });
-        });
-        return () => { alive = false; release?.(); };
-    }, [lifetime, presented, automationId, attempt]);
-    const read = definitionRead?.lifetime === lifetime && definitionRead.automationId === automationId ? definitionRead.value : null;
-    const [opened, setOpened] = React.useState<Readonly<{
-        lifetime: ServerAccountScopeLifetime; access: PluginEventAutomationStoredContentAccess | null;
-    }> | null>(null);
-    const needsPrivateContent = needsContent && automations.some(definition => definition.triggers.some(trigger =>
-        isPluginEventAutomationTrigger(trigger) && isMachineHealthCheckEventSourceV1(trigger)));
-    React.useEffect(() => {
-        if (!needsPrivateContent || !lifetime?.isCurrent()) return;
-        const active = captureActiveServerAccountScopeLifetime();
-        if (!active || !areServerAccountScopesEqual(active.scope, lifetime.scope)) return;
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
-        void openConfiguredCheckContentAccess(lifetime, controller.signal).then(access => {
-            if (!controller.signal.aborted && lifetime.isCurrent()) setOpened({ lifetime, access });
-        }).catch(() => { if (!controller.signal.aborted && lifetime.isCurrent()) setOpened({ lifetime, access: null }); });
-        return () => { controller.abort(); retirement.dispose(); setOpened(null); };
-    }, [lifetime, needsPrivateContent]);
+        const prior = snapshotRef.current?.lifetime === lifetime && snapshotRef.current.automationId === automationId
+            ? snapshotRef.current : null;
+        const cursor = pendingCursor.current;
+        pendingCursor.current = undefined;
+        let retained = prior;
+        const publish = (next: Snapshot) => {
+            if (!controller.signal.aborted) {
+                retained = next;
+                setSnapshot(previous => retainDeep(previous, next));
+            }
+        };
+        void import('@/sync/ops/actions/actionAccountContext').then(async ({ captureLazyActionAccountContext }) => {
+            const account = await captureLazyActionAccountContext(lifetime.scope.serverId, controller.signal, undefined, lifetime.scope);
+            try {
+                let definitions: AutomationDefinition[] = [];
+                let nextCursor: string | null = null;
+                let pages = 0;
+                let access: PluginEventAutomationStoredContentAccess | null | undefined;
+                const publishDefinitions = async () => {
+                    const automations = cursor && prior ? [...prior.automations, ...definitions] : [...definitions];
+                    const needsPrivateContent = automations.some(definition => definition.triggers.some(trigger =>
+                        isPluginEventAutomationTrigger(trigger) && isMachineHealthCheckEventSourceV1(trigger)));
+                    if (needsPrivateContent && access === undefined) {
+                        access = await openConfiguredCheckContentAccess(lifetime, controller.signal, account);
+                    }
+                    publish({ lifetime, automationId, automations, access: access ?? null,
+                        nextCursor, pages: cursor && prior ? prior.pages + pages : pages, read: { kind: 'available' } });
+                };
+                if (automationId !== undefined) {
+                    definitions = [createAutomationDefinitionFromDetail(await getAutomationDefinition(account.credentials, automationId, account))];
+                    pages = 1;
+                } else {
+                    let next = cursor;
+                    do {
+                        const page = await listAutomationDefinitionDetails(account.credentials,
+                            { ...(next ? { cursor: next } : {}) }, account);
+                        definitions.push(...page.automations.map(createAutomationDefinitionFromDetail));
+                        nextCursor = page.nextCursor;
+                        next = nextCursor ?? undefined;
+                        pages++;
+                        // Initial Monitoring shows admitted pages while the complete summary continues.
+                        // A refresh keeps its previous complete snapshot until the replacement succeeds.
+                        if (!prior && complete && next) await publishDefinitions();
+                    } while (next && (complete || (!cursor && pages < (prior?.pages ?? 1))
+                        // One explicit Show more finds the next saved Check, even across unrelated pages.
+                        || (cursor && !definitions.some(definition => definition.triggers.some(trigger =>
+                            isPluginEventAutomationTrigger(trigger) && isHealthCheckEventSourceV1(trigger))))));
+                }
+                await publishDefinitions();
+            } finally { account.dispose(); }
+        }).catch((error: unknown) => {
+            const missing = automationId !== undefined && error instanceof AutomationApiError && error.status === 404;
+            const read: DefinitionRead = missing ? { kind: 'missing' } : { kind: 'unavailable', reason: error instanceof HappyError
+                ? { code: error.code ?? 'action_failed', ...(error.status === undefined ? {} : { status: error.status }),
+                    ...(error.failureCause ? { failureCause: error.failureCause } : {}) } : { code: 'action_failed' } };
+            publish({ lifetime, automationId, automations: missing ? [] : retained?.automations ?? [], access: retained?.access ?? null,
+                nextCursor: retained?.nextCursor ?? null, pages: retained?.pages ?? 1, read });
+        });
+        return () => { controller.abort(); retirement.dispose(); };
+    }, [lifetime, presented, automationId, attempt, complete]);
+    React.useEffect(() => {
+        if (!presented || !lifetime) return;
+        return subscribeHomeAccountChange(event => {
+            if (event.workflowTriggersAffect === false) return;
+            retry();
+        }, { serverIds: [lifetime.scope.serverId], reconnect: { readNotCurrent: () => snapshotRef.current?.read.kind === 'unavailable' } });
+    }, [lifetime, presented, retry]);
+    const current = snapshot?.lifetime === lifetime && snapshot.automationId === automationId ? snapshot : null;
+    const read = current?.read ?? null;
+    const automations = current?.automations ?? NO_DOMAINS;
     const sources = React.useMemo(() => {
-        if (!presented || read?.kind !== 'available' || !lifetime?.isCurrent()) return [];
+        if (!presented || !current || !lifetime?.isCurrent()) return [];
         return automations.flatMap(definition => definition.triggers.flatMap<ConfiguredCheckSource>(trigger => {
-            if (!isPluginEventAutomationTrigger(trigger)) return [];
+            if (!isPluginEventAutomationTrigger(trigger) || (triggerId !== undefined && trigger.id !== triggerId)) return [];
             const key = configuredCheckDefinitionKey(definition.id, trigger.id);
             if (isHomeMonitorEventSourceV1(trigger)) {
                 const seed = readHealthCheckMonitorPlacementEditSeed(definition, trigger.id, { mode: 'plain' });
@@ -124,14 +167,16 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
                     source: null, observation: null, loading: definition.detail.kind === 'unloaded' }];
             }
             if (!isMachineHealthCheckEventSourceV1(trigger)) return [];
-            const privateDetail = opened?.lifetime === lifetime && opened.access
-                ? readPluginEventAutomationPrivateDetail(definition, trigger.id, opened.access) : null;
+            const privateDetail = current.access ? readPluginEventAutomationPrivateDetail(definition, trigger.id, current.access) : null;
             return [{ key, home: null,
                 source: privateDetail?.storedDefinition ?? null,
                 observation: privateDetail?.trigger.observation ?? null,
-                loading: definition.detail.kind === 'unloaded' || opened?.lifetime !== lifetime }];
+                loading: definition.detail.kind === 'unloaded' }];
         }));
-    }, [presented, read, lifetime, automations, opened]);
+    }, [presented, current, lifetime, automations, triggerId]);
+    const sourceIds = React.useMemo(() => !current || sources.some(entry => !entry.home && !entry.source) ? undefined
+        : sources.flatMap(entry => entry.source ? [entry.source.sourceInstanceId]
+            : entry.home?.machineTrigger ? [entry.home.machineTrigger.sourceInstanceId] : []).sort(), [current, sources]);
     const base = React.useMemo(() => sources.map(entry => ({ ...entry,
         checks: entry.source ? readServiceCheckDefinitions(entry.source) : null })), [sources]);
     const domainIds = React.useMemo(() => [...new Set(base.flatMap(entry => entry.checks?.flatMap(check =>
@@ -202,6 +247,6 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
                 observerMachineId: entry.observation?.kind === 'durablePush' ? null : entry.observation?.watcher?.machineId ?? null } : UNAVAILABLE];
         }));
     }, [base, domains, reader, environmentNames]);
-    return { byTrigger, read, retry, domainsPending: needsDomains && domainPage.snapshot.status !== 'ready',
+    return { byTrigger, read, retry, automations, sourceIds, nextCursor: current?.nextCursor ?? null, loadNext, domainsPending: needsDomains && domainPage.snapshot.status !== 'ready',
         domainContinuation: needsDomains && domainPage.hasNextPage ? domainPage.nextPage : undefined };
 }

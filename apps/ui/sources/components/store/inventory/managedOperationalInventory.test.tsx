@@ -286,7 +286,7 @@ it('omits a settled environment notification source that has no checks', async (
     await hook.unmount();
 });
 
-it('lists saved Checks from Automation summaries, keeps never-run and off subjects, and does not place them on a selected Machine', async () => {
+it('lists saved Checks from their presented definition page, keeps never-run and off subjects, and does not place them on a selected Machine', async () => {
     const details = await Promise.all([healthCheckDetail('a'), healthCheckDetail('b', false)]);
     await account.restore({ serverIdentityId: 'srv_inventory_checks', machines: [], httpAnswers: {
         'POST /v3/automations/query': { body: { automations: details, nextCursor: null } },
@@ -304,39 +304,65 @@ it('lists saved Checks from Automation summaries, keeps never-run and off subjec
     expect(presented.facts.status).toBe('off');
     expect(presented.home.href).toBe('/automations/b');
     await act(async () => { storage.setState({ automationDefinitionNextCursor: 'more' }); });
-    await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.coverage).toEqual({ partial: 'automation_page' }));
+    await flushHookEffects();
+    expect(hook.getCurrent().operationalFamilies.configuredCheck.coverage).toEqual({ partial: 'health_result_unavailable' });
     query = { ...query, machine: { serverIdentityId: 'srv_inventory_checks', machineId: 'unknown' } };
     await hook.rerender();
     expect(hook.getCurrent().operationalFamilies.configuredCheck.rows).toEqual([]);
     await hook.unmount();
 });
 
-// SERVICES-ACCEPT-1116 F4: a Check is one kind of Automation, paged with all the others. One Show more brings the
-// next saved Check even when the Automation page after this one holds none, instead of answering with nothing.
-it.each(['manual', 'complete'] as const)('follows the Automation pages past ones without a Check (%s coverage)', async coverage => {
-    const [a, c] = await Promise.all([healthCheckDetail('a'), healthCheckDetail('c')]);
+// Monitoring needs every Home and Machine Check; Show more alone follows pages past unrelated definitions.
+it.each(['manual', 'complete'] as const)('preserves Home Checks and pages only on demand (%s coverage)', async coverage => {
+    const [a, machine] = await Promise.all([healthCheckDetail('a'), healthCheckDetail('c')]);
+    const { HOME_MONITOR_EVENT_REFS_V1 } = await import('@happier-dev/protocol/deployments/healthCheckV1');
+    const { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AutomationDefinitionDetailSchema, HomeMonitorStoredAutomationDefinitionV1Schema } = await import('@happier-dev/protocol/automations/automationApiV3');
+    const c = AutomationDefinitionDetailSchema.parse({ ...machine, triggers: machine.triggers.map(trigger => ({ ...trigger,
+        eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor,
+        triggerDefinitionEnvelope: JSON.stringify(HomeMonitorStoredAutomationDefinitionV1Schema.parse({ v: 1,
+            definition: { kind: 'http', target: { endpoint: 'https://home.example/ready', expectStatus: 200 },
+                intervalSeconds: 300, timeoutMs: 1000, consecutiveFailuresBeforeAlerting: 1 } })),
+    })) });
     const { triggers: _triggers, ...plain } = a;
-    const other = { ...plain, id: 'other', name: 'Nightly report', triggers: [] };
+    const unrelated = Array.from({ length: 1500 }, (_, index) => ({
+        ...plain, id: `other-${index}`, name: `Nightly report ${index}`, triggers: [],
+    }));
+    const unrelatedCursors = Array.from({ length: Math.ceil(unrelated.length / AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS) },
+        (_, index) => `unrelated-page-${index}`);
     const pages: Record<string, Readonly<{ automations: unknown[]; nextCursor: string | null }>> = {
-        first: { automations: [a], nextCursor: 'p2' }, p2: { automations: [other], nextCursor: 'p3' }, p3: { automations: [c], nextCursor: null },
+        first: { automations: [a], nextCursor: unrelatedCursors[0]! }, final: { automations: [c], nextCursor: null },
     };
+    unrelatedCursors.forEach((cursor, index) => {
+        pages[cursor] = { automations: unrelated.slice(index * AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS,
+            (index + 1) * AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS), nextCursor: unrelatedCursors[index + 1] ?? 'final' };
+    });
     const page = (cursor: string | null | undefined) => ({ body: pages[cursor ?? 'first'] });
     await account.restore({ serverIdentityId: 'srv_inventory_check_pages', machines: [], httpAnswers: {
         'POST /v3/automations/query': { select: (input) => page((input as { cursor?: string } | null)?.cursor) },
         'GET /v3/automations': { select: (_input, request) => page(new URL(request.url).searchParams.get('cursor')) },
     } });
     const scope = storage.getState().settingsScope!;
-    await act(async () => { storage.setState({ automations: { a: healthCheckSummary('a') }, isDataReady: true, automationDefinitionNextCursor: 'p2' }); });
+    await act(async () => { storage.setState({ automations: { a: healthCheckSummary('a') }, isDataReady: true, automationDefinitionNextCursor: unrelatedCursors[0]! }); });
     const query = { scope, machine: null, projectKey: null, presented: true, kinds: ['configuredCheck'] as const,
         completeConfiguredChecks: coverage === 'complete' };
     const hook = await renderHook(() => useManagedInventory(query), { wrapper: Boundary });
     if (coverage === 'manual') {
         await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.coverage).toEqual({ partial: 'automation_page' }));
+        // Opening a manual list reads just its first definition page.
+        expect(account.home.requests.filter(request => request.path === '/v3/automations/query'
+            && (request.input as { cursor?: string } | undefined)?.cursor)).toHaveLength(0);
         const more = hook.getCurrent().operationalFamilies.configuredCheck.continuation as () => Promise<unknown>;
         await act(async () => { await more(); });
     }
     await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.rows.map(row => row.automationId)).toEqual(['a', 'c']));
     expect(hook.getCurrent().operationalFamilies.configuredCheck.coverage).not.toEqual({ partial: 'automation_page' });
+    const selectedReads = account.home.requests.filter(request => request.path === '/v3/automations/query');
+    expect(selectedReads.map(request => (request.input as { cursor?: string }).cursor)).toEqual([undefined, ...unrelatedCursors, 'final']);
+    expect(selectedReads.every(request => !('healthCheckSources' in (request.input as object)))).toBe(true);
+    expect(hook.getCurrent().operationalFamilies.configuredCheck.rows.find(row => row.automationId === 'a')?.definitionFacts)
+        .toMatchObject({ kind: 'available', checks: [{ targetLabel: 'shop.example/ready' }] });
+    expect(hook.getCurrent().operationalFamilies.configuredCheck.rows.find(row => row.automationId === 'c')?.definitionFacts)
+        .toMatchObject({ kind: 'available', checks: [{ targetLabel: 'home.example/ready' }] });
     await hook.unmount();
 });
 
@@ -415,7 +441,7 @@ it('removes an addressed Check cached row after its canonical read returns not f
     await hook.unmount();
 });
 
-it.each(['plain', 'e2ee'] as const)('reads never-observed Check definition facts once for the presented Account and releases private page demand when hidden (%s)', async mode => {
+it.each(['plain', 'e2ee'] as const)('reads saved Check definitions through their presented page and pauses when hidden (%s)', async mode => {
     const { createAutomationDefinitionFromDetail } = await import('@/sync/domains/automations/automationDefinitionProjection');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const { readAutomationDefinitionDetailsDemand } = await import('@/sync/domains/automations/automationReadDemand');
@@ -469,11 +495,31 @@ it.each(['plain', 'e2ee'] as const)('reads never-observed Check definition facts
             archiveDigestSha256: `sha256:${'a'.repeat(64)}`, normalizedManifest: plugin.manifest, collectionContracts: [], uiSlots: [],
             packageAssetArchive: archive.descriptor },
         packageAssets: [], uiArtifacts: [] });
+    if (mode === 'plain') {
+        const { createEmptyPluginAccountKvRowV1, setPluginAccountKvEntryV1 } = await import('@happier-dev/protocol/plugins/data/accountKvV1');
+        const { healthResultCheckpointKey, healthResultProjectionSchema, healthResultSourceSchema } = await import('@happier-dev/plugins-machine-services/health-results');
+        const checkpoint = createEmptyPluginAccountKvRowV1();
+        const trigger = detail.triggers[0]!;
+        if (trigger.kind !== 'pluginEvent') throw new Error('Expected saved Check trigger');
+        const sourceInstanceId = 'health:shop:a';
+        setPluginAccountKvEntryV1(checkpoint, healthResultCheckpointKey(sourceInstanceId), {
+            source: healthResultSourceSchema.parse({ sourceInstanceId, subject: { kind: 'environment', environmentId: 'shop' } }),
+            current: healthResultProjectionSchema.parse({ v: 1,
+                members: [{ automationId: detail.id, triggerId: trigger.id, triggerRevision: trigger.revision, sourceSelectorId: trigger.sourceSelectorId }],
+                checks: [{ checkId: 'readiness', result: { status: 'down', observedAt: 1000, evidence: { v: 1, items: [{
+                    source: { kind: 'alert', label: 'HTTP' }, author: { kind: 'process' }, text: 'Unavailable' }] } } }],
+            }),
+        }, undefined);
+        account.home.answer(scope.serverId, `GET /v1/account/plugin-storage/${HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1}`,
+            { body: { status: 'present', revision: 1, content: { t: 'plain', v: checkpoint } } });
+    }
     await act(async () => replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1,
         intentReads: [{ pluginId: plugin.manifest.id, response }], materializations: [], snapshots: [] } }));
     await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.rows[0]).toMatchObject({
         definitionFacts: { kind: 'available', checks: [{ checkId: 'readiness', name: 'HTTP' }] },
     }));
+    if (mode === 'plain') await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.rows[0]?.lastResults)
+        .toMatchObject({ kind: 'available', checks: [{ checkId: 'readiness', result: { status: 'down' } }] }));
     const { PluginMachineMaterializationV1Schema } = await import('@happier-dev/protocol/plugins/availability');
     const materialization = PluginMachineMaterializationV1Schema.parse({ serverIdentityId: 'srv_inventory_check_facts',
         machineId: 'observer', materializationId: 'health-installation', pluginId: plugin.manifest.id, version: plugin.manifest.version,
@@ -490,16 +536,22 @@ it.each(['plain', 'e2ee'] as const)('reads never-observed Check definition facts
     await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.rows[0]).toMatchObject({
         definitionFacts: { kind: 'available', observerMachineId: null, checks: [{ checkId: 'readiness', name: null }] },
     }));
-    await act(async () => storage.setState({ automations: { a: createAutomationDefinitionFromDetail({ ...detail,
-        triggers: detail.triggers.map(trigger => trigger.kind === 'pluginEvent' ? { ...trigger,
-            observation: { kind: 'checkpointedPull', watcher: { machineId: 'observer', machineInstallationId: 'observer-installation',
-                pluginId: plugin.manifest.id, materializationId: 'health-installation' } } } : trigger) }) } }));
+    const assigned = { ...detail, triggers: detail.triggers.map(trigger => trigger.kind === 'pluginEvent' ? { ...trigger,
+        observation: { kind: 'checkpointedPull', watcher: { machineId: 'observer', machineInstallationId: 'observer-installation',
+            pluginId: plugin.manifest.id, materializationId: 'health-installation' } } } : trigger) };
+    account.home.answer(scope.serverId, 'POST /v3/automations/query', { body: { automations: [assigned], nextCursor: null } });
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const beforeUnrelated = account.home.requests.filter(request => request.path === '/v3/automations/query').length;
+    await act(async () => publishHomeAccountChange(scope.serverId, ['unrelated'], { workflowTriggersAffect: false }));
+    await flushHookEffects();
+    expect(account.home.requests.filter(request => request.path === '/v3/automations/query')).toHaveLength(beforeUnrelated);
+    await act(async () => publishHomeAccountChange(scope.serverId, [detail.id], { workflowTriggersAffect: true }));
     // The Machine that runs the check is named once it is assigned (Monitoring says when it stops checking).
     await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.rows[0]).toMatchObject({
         definitionFacts: { kind: 'available', observerMachineId: 'observer', checks: [{ checkId: 'readiness', name: 'HTTP' }] },
     }));
     const lifetime = captureActiveServerAccountScopeLifetime();
-    expect(readAutomationDefinitionDetailsDemand(lifetime)).toBe(true);
+    expect(readAutomationDefinitionDetailsDemand(lifetime)).toBe(false);
     const ownedReads = () => account.home.requests.filter(request => request.path.startsWith('/v3/automations')
         || request.path.startsWith('/v1/deployments/domains') || request.path === '/v1/account/encryption/currentness');
     const reads = ownedReads().length;
@@ -515,19 +567,20 @@ it.each(['plain', 'e2ee'] as const)('reads never-observed Check definition facts
     expect(hook.getCurrent().operationalFamilies.configuredCheck.rows).toEqual([]);
     expect(readAutomationDefinitionDetailsDemand(lifetime)).toBe(false);
     expect(ownedReads().length).toBe(reads);
-    let releaseCurrentness!: () => void;
-    const currentnessGate = new Promise<void>(resolve => { releaseCurrentness = resolve; });
-    let currentnessRequested = false;
-    account.home.answer(scope.serverId, '/v1/account/encryption/currentness', {
-        select: () => { currentnessRequested = true; return { status: 503, body: { error: 'unavailable' }, respondAfter: currentnessGate }; },
+    let releaseDefinitions!: () => void;
+    const definitionsGate = new Promise<void>(resolve => { releaseDefinitions = resolve; });
+    let definitionsRequested = false;
+    account.home.answer(scope.serverId, 'POST /v3/automations/query', {
+        select: () => { definitionsRequested = true; return { status: 503, body: { error: 'database_connection_unavailable' }, respondAfter: definitionsGate }; },
     });
     try {
         query = { ...query, presented: true };
         await hook.rerender();
-        await vi.waitFor(() => expect(currentnessRequested).toBe(true));
-        expect(hook.getCurrent().operationalFamilies.configuredCheck.rows[0]?.definitionFacts.kind).toBe('loading');
-    } finally { releaseCurrentness(); }
-    await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.rows[0]?.definitionFacts.kind).toBe('unavailable'));
+        await vi.waitFor(() => expect(definitionsRequested).toBe(true));
+        expect(hook.getCurrent().operationalFamilies.configuredCheck.rows).toEqual(rows);
+    } finally { releaseDefinitions(); }
+    await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.coverage).toMatchObject({ unavailable: { code: 'database_connection_unavailable' } }));
+    expect(hook.getCurrent().operationalFamilies.configuredCheck.rows).toEqual(rows);
     query = { ...query, presented: false };
     await hook.rerender(); await flushHookEffects();
     await account.restore({ accountId: 'other-account', serverIdentityId: 'srv_inventory_check_facts', machines: [], httpAnswers: {

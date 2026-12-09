@@ -99,14 +99,13 @@ it('shows saved Checks from the next Automation page without requiring Show more
   expect(screen.findHostByTestId('monitoring.checks.paging.more')).toBeNull();
 });
 
-it('opens content access for a known Check while refreshing its definition page', async () => {
+it('keeps a known Check pending until its current definition and content are available', async () => {
   const first = await healthCheckDetail('1');
   const definitionPage = createDeferred<void>();
   await account.restore({ serverIdentityId: 'srv_monitoring_checks_overlap', machines: [], httpAnswers: {
     'POST /v3/automations/query': { body: { automations: [first], nextCursor: null }, respondAfter: definitionPage.promise },
   } });
   const definitionPath = '/v3/automations/query';
-  const accessPath = '/v1/account/encryption/currentness';
   const before = account.home.requests.length;
   await act(async () => {
     storage.setState({ automations: { '1': healthCheckSummary('1') }, isDataReady: true, automationDefinitionNextCursor: null });
@@ -118,13 +117,15 @@ it('opens content access for a known Check while refreshing its definition page'
     await vi.waitFor(() => {
       const paths = account.home.requests.slice(before).map(request => request.path);
       expect(paths.filter(path => path === definitionPath)).toHaveLength(1);
-      expect(paths.filter(path => path === accessPath)).toHaveLength(1);
     });
     expect(screen.findHostByTestId(checkRowId('1'))).toBeNull();
   } finally {
     definitionPage.resolve();
   }
   await vi.waitFor(() => expect(screen.findHostByTestId(checkRowId('1'))).not.toBeNull());
+  expect(screen.getTextContent()).toContain('shop.example');
+  expect(screen.getTextContent()).toContain('/ready');
+  expect(account.home.requests.slice(before).filter(request => request.path === definitionPath)).toHaveLength(1);
 });
 
 it('names a Check for a local Environment with one Artifact header read', async () => {
