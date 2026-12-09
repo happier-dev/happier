@@ -15,7 +15,7 @@ import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { selectVoiceConversationHistorySession } from './voiceConversationHistorySelection';
 
 export async function executeVoiceConversationHistoryListAction(input: unknown, isCurrent: () => boolean,
-  invocation?: Readonly<{ scope: ServerAccountScope; lifetime?: ServerAccountScopeLifetime; signal?: AbortSignal }>) {
+  invocation?: Readonly<{ scope: ServerAccountScope; lifetime?: ServerAccountScopeLifetime; signal?: AbortSignal; pageOnly?: boolean }>) {
   const value = VoiceConversationActionInputSchemas['ui.voice_global.conversations.list'].parse(input);
   const unavailable = (code: string) => ({ ok: false as const, errorCode: code, error: code });
   if (!isCurrent()) return unavailable('voice_action_account_changed');
@@ -53,7 +53,11 @@ export async function executeVoiceConversationHistoryListAction(input: unknown, 
       active: active?.hasNext ? active.nextCursor : null,
       archived: archived?.hasNext ? archived.nextCursor : null,
     } : null;
-    return { ...readVoiceConversationHistory(storage.getState(), { serverId,
+    const pageIds = invocation?.pageOnly ? new Set([
+      ...(active?.sessionIds ?? []).filter(id => active?.isSessionCurrent?.(id) !== false),
+      ...(archived?.sessionIds ?? []).filter(id => archived?.isSessionCurrent?.(id) !== false),
+    ]) : undefined;
+    return { ...readVoiceConversationHistory(storage.getState(), { serverId, sessionIds: pageIds,
       coverageComplete: nextCursor === null && !active?.metadataUpgradeRequiredCount && !archived?.metadataUpgradeRequiredCount
         && !active?.selectionUnavailable && !archived?.selectionUnavailable
         && !active?.membershipUnavailableReason && !archived?.membershipUnavailableReason }), nextCursor };

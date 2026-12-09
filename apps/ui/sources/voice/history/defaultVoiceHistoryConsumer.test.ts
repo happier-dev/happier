@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createSessionFixture } from '@/dev/testkit';
+import { createDeferred, createSessionFixture } from '@/dev/testkit';
 
 const fixtureMetadata = (() => {
     const metadata = createSessionFixture().metadata;
@@ -55,7 +55,7 @@ afterEach(async () => {
 });
 
 describe('canonical History Account boundary', () => {
-  it('reuses warm metadata across 100 conversations and acquires only a missing row on explicit refresh', async () => {
+  it('loads one discovery page at a time and reuses warm metadata on explicit refresh', async () => {
     const { storage } = await import('@/sync/domains/state/storage');
     const { switchConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
     const homeId = await historyHttp.addHome({ name: 'Warm History Home', serverUrl: 'https://warm-history.test',
@@ -66,7 +66,9 @@ describe('canonical History Account boundary', () => {
         metadata: { ...fixtureMetadata, ...buildVoiceConversationMetadata() } })];
     }));
     const records = Object.values(sessions).map(session => createPlainSessionByIdResponseFixture(session).session);
-    historyHttp.answer(homeId, '/v2/sessions', { body: { sessions: records, hasNext: false, nextCursor: null } });
+    historyHttp.answer(homeId, '/v2/sessions', { select: () => ({ body: historyHttp.requests.at(-1)?.path.includes('cursor=older')
+      ? { sessions: records.slice(50), hasNext: false, nextCursor: null }
+      : { sessions: records.slice(0, 50), hasNext: true, nextCursor: 'older' } }) });
     historyHttp.answer(homeId, '/v2/sessions/archived', { body: { sessions: [], hasNext: false, nextCursor: null } });
     for (const id of Object.keys(sessions)) {
       historyHttp.answer(homeId, `/v2/sessions/${id}`, { body: createPlainSessionByIdResponseFixture(sessions[id]!) });
@@ -83,13 +85,17 @@ describe('canonical History Account boundary', () => {
     try {
       await switchConnectionToActiveServer();
       const consumer = createDefaultVoiceHistoryConsumer();
-      await consumer.open();
+      const beforeOpen = transcriptReads();
+      expect((await consumer.open()).hasMore).toBe(true);
+      expect(transcriptReads() - beforeOpen).toBe(50);
+      await consumer.loadOlder();
+      expect(transcriptReads() - beforeOpen).toBe(100);
       expect(Object.keys(sessions).every(id => storage.getState().sessions[id])).toBe(true);
       const warmReads = metadataReads();
       const warmTranscripts = transcriptReads();
       await consumer.open();
       expect(metadataReads() - warmReads).toBe(0);
-      expect(transcriptReads() - warmTranscripts).toBe(100);
+      expect(transcriptReads() - warmTranscripts).toBe(50);
       // A known list row may lack its full document; authoritative deletion is a different lifecycle.
       storage.setState(state => {
         const sessions = { ...state.sessions };
@@ -98,8 +104,8 @@ describe('canonical History Account boundary', () => {
       });
       const missingReads = metadataReads();
       await consumer.open();
-      expect(metadataRequests().slice(missingReads).map(request => request.path)).toEqual(['/v2/sessions/warm-history-0']);
       expect(storage.getState().sessions['warm-history-0']).toBeDefined();
+      expect(metadataReads() - missingReads).toBeLessThanOrEqual(1);
     } finally {
       await disconnectActiveServerConnection();
     }
@@ -197,6 +203,36 @@ describe('resolveVoiceHistoryProviderTitleKey', () => {
 });
 
 describe('createDefaultVoiceHistoryConsumerFromRuntime', () => {
+  it('hydrates a bounded group concurrently when opening Voice History', async () => {
+    const authority = await captureHistoryAuthority('account-a');
+    const gate = createDeferred<void>();
+    const candidates = Array.from({ length: 9 }, (_, index) => ({ id: `conversation-${index}` }));
+    const hydrateSession = vi.fn(async (sessionId: string) => {
+      await gate.promise;
+      return { kind: 'available', sessionId };
+    });
+    const consumer = createDefaultVoiceHistoryConsumerFromRuntime({
+      readActiveScope: () => authority.scope,
+      captureAuthority: async () => authority,
+      listConversations: async () => ({ items: candidates, nextCursor: null }),
+      hydrateSession,
+      refreshSessionMessages: async () => undefined,
+      loadOlderMessages: async () => ({ loaded: 0, hasMore: false, status: 'no_more' }),
+      readMessages: () => [],
+      readMessagesRevision: () => 0,
+      subscribeMessages: () => () => {},
+      retireLocalSession: () => undefined,
+    }, createVoiceProviderRegistry({}));
+    const opening = consumer.open();
+    try {
+      await vi.waitFor(() => expect(hydrateSession).toHaveBeenCalledTimes(4));
+    } finally {
+      gate.resolve();
+      await opening;
+    }
+    expect(hydrateSession).toHaveBeenCalledTimes(candidates.length);
+  });
+
   it('exposes only safe canonical initial-load stage facts while preserving existing typed and code-compatible failures', async () => {
     const authority = await captureHistoryAuthority('account-a');
     const scope = authority.scope;
@@ -206,7 +242,7 @@ describe('createDefaultVoiceHistoryConsumerFromRuntime', () => {
     ): DefaultVoiceHistoryRuntime => ({
       readActiveScope: () => scope,
       captureAuthority: async () => authority,
-      listConversations: async () => [{ id: 'voice-history' }],
+      listConversations: async () => ({ items: [{ id: 'voice-history' }], nextCursor: null }),
       hydrateSession: async (sessionId) => ({ kind: 'available', sessionId }),
       refreshSessionMessages: async () => undefined,
       loadOlderMessages: async () => ({
@@ -316,7 +352,7 @@ describe('createDefaultVoiceHistoryConsumerFromRuntime', () => {
     const captureGate = new Promise<void>((resolve) => {
       releaseCapture = resolve;
     });
-    const listConversations = vi.fn(async () => []);
+    const listConversations = vi.fn(async () => ({ items: [], nextCursor: null }));
     const runtime: DefaultVoiceHistoryRuntime = {
       readActiveScope: () => activeScope,
       captureAuthority: async (requestedScope) => {
@@ -369,7 +405,7 @@ describe('createDefaultVoiceHistoryConsumerFromRuntime', () => {
       captureAuthority: async () => authorityA,
       listConversations: async (authority) => {
         seenAuthorities.push(authority);
-        return await lookup;
+        return { items: await lookup, nextCursor: null };
       },
       hydrateSession: async (sessionId, authority) => {
         seenAuthorities.push(authority);

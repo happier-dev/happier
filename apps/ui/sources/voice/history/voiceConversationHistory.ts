@@ -18,7 +18,7 @@ import { isVoiceTranscriptHistorySessionMetadata } from '@/voice/persistence/voi
 
 /** A demand-only projection of the existing Session list; never loads bodies or invents complete coverage. */
 export function readVoiceConversationHistory(state: Pick<StorageState, 'sessions' | 'sessionListRowsByServerId'> & Partial<Pick<StorageState, 'sessionPending'>>,
-    options?: Readonly<{ serverId: string; coverageComplete?: boolean; isSessionVisible?: SessionRecordingVisibility }>) {
+    options?: Readonly<{ serverId: string; coverageComplete?: boolean; sessionIds?: ReadonlySet<string>; isSessionVisible?: SessionRecordingVisibility }>) {
     let readableDisplays = true;
     const conversations = new Map<string, Readonly<{
         address: Readonly<{ serverId: string; sessionId: string }>;
@@ -30,7 +30,9 @@ export function readVoiceConversationHistory(state: Pick<StorageState, 'sessions
     }>>();
     for (const [serverId, rows] of Object.entries(state.sessionListRowsByServerId)) {
         if (options && !areServerProfileIdentifiersEquivalent(serverId, options.serverId)) continue;
-        for (const row of Object.values(rows)) {
+        const pageRows = options?.sessionIds ? [...options.sessionIds].map(id => rows[id]) : Object.values(rows);
+        for (const row of pageRows) {
+            if (!row) continue;
             if (!isSessionAccessOwner(row.access, row.accessLevel)) continue;
             if (row.metadata === null || row.metadataUnavailable === true) readableDisplays = false;
             const address = normalizeSessionAddress(options?.serverId ?? serverId, row.id);
@@ -48,7 +50,9 @@ export function readVoiceConversationHistory(state: Pick<StorageState, 'sessions
                 hasBlockedInputs: (row.pendingBlockedCount ?? 0) > 0, pendingInputs: [] });
         }
     }
-    for (const session of Object.values(state.sessions)) {
+    const pageSessions = options?.sessionIds ? [...options.sessionIds].map(id => state.sessions[id]) : Object.values(state.sessions);
+    for (const session of pageSessions) {
+        if (!session) continue;
         if (options && !areServerProfileIdentifiersEquivalent(session.serverId, options.serverId)) continue;
         const address = normalizeSessionAddress(options?.serverId ?? session.serverId, session.id);
         if (!address) continue;

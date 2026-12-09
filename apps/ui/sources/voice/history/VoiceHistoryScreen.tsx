@@ -395,8 +395,24 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
         ),
       }, ...messageRow];
     }
-    // A completed read without turns leaves no empty aggregate section.
-    if (snapshot.loadedRowCount === 0) return messageRow;
+    const loadOlderRow = snapshot.hasMore !== false ? (
+      <Item
+        testID="voice-history-load-older"
+        title={loadingOlder ? t('settingsVoice.history.loadingOlder') : t('settingsVoice.history.loadOlderTitle')}
+        accessibilityRole="button"
+        accessibilityLabel={t('settingsVoice.history.loadOlderTitle')}
+        disabled={operationInFlight}
+        loading={loadingOlder}
+        showChevron={false}
+        onPress={() => { void loadOlder(); }}
+      />
+    ) : null;
+    const older: TranscriptPageRow[] = loadOlderRow ? [{
+      key: 'transcripts:older', type: 'transcripts-older',
+      render: () => <ItemGroup virtualizedSegment={{ first: false, last: true }}>{loadOlderRow}</ItemGroup>,
+    }] : [];
+    // Empty discovery pages can still have an older conversation page.
+    if (snapshot.loadedRowCount === 0) return snapshot.hasMore === true ? [...messageRow, ...older] : messageRow;
     // Loaded turns that a search filtered out entirely.
     if (snapshot.rows.length === 0) {
       return [...messageRow, {
@@ -413,22 +429,10 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
             />
           </ItemGroup>
         ),
-      }];
+      }, ...(snapshot.hasMore === true ? older : [])];
     }
     const latest = snapshot.rows.reduce((a, b) => (b.createdAt > a.createdAt ? b : a));
     const openTurns = !transcriptFolded || appliedQuery.trim().length > 0;
-    const loadOlderRow = snapshot.hasMore !== false ? (
-      <Item
-        testID="voice-history-load-older"
-        title={loadingOlder ? t('settingsVoice.history.loadingOlder') : t('settingsVoice.history.loadOlderTitle')}
-        accessibilityRole="button"
-        accessibilityLabel={t('settingsVoice.history.loadOlderTitle')}
-        disabled={operationInFlight}
-        loading={loadingOlder}
-        showChevron={false}
-        onPress={() => { void loadOlder(); }}
-      />
-    ) : null;
     const header: TranscriptPageRow = {
       key: 'transcripts:conversation', type: 'transcripts-conversation',
       render: () => (
@@ -460,10 +464,6 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
         </ItemGroup>
       ),
     }));
-    const older: TranscriptPageRow[] = loadOlderRow ? [{
-      key: 'transcripts:older', type: 'transcripts-older',
-      render: () => <ItemGroup virtualizedSegment={{ first: false, last: true }}>{loadOlderRow}</ItemGroup>,
-    }] : [];
     return [header, ...turns, ...older, ...messageRow];
   }, [actionMessage, appliedQuery, language, loadOlder, loadingOlder, loadState, open, operationInFlight,
     snapshot, theme.colors.text.secondary, transcriptFolded, transcriptsTitle]);

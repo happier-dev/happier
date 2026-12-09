@@ -1,6 +1,7 @@
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import type { Message } from "@happier-dev/session-core/messages";
 import { readStoredSessionMessages } from "@happier-dev/session-core/messages";
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
@@ -20,6 +21,7 @@ import {
   createVoiceHistoryConsumer,
   VOICE_HISTORY_LOAD_FAILED_CODE,
   type VoiceHistoryCapturedScope,
+  type VoiceHistoryDiscoveryPage,
   type VoiceHistoryPageResult,
   type VoiceHistoryProviderSource,
   isVoiceHistoryOperationSupersededError,
@@ -137,12 +139,20 @@ type DefaultVoiceHistoryCapturedScope = VoiceHistoryCapturedScope & Readonly<{
   authority: ServerAccountRequestAuthority;
 }>;
 
+type ConversationListResult = Awaited<ReturnType<typeof executeVoiceConversationHistoryListAction>>;
+type ConversationCursor = NonNullable<Extract<ConversationListResult, { nextCursor: unknown }>['nextCursor']>;
+type ConversationPage = Readonly<{
+  items: readonly Readonly<{ id: string }>[];
+  nextCursor: ConversationCursor | null;
+}>;
+
 export type DefaultVoiceHistoryRuntime = Readonly<{
   readActiveScope(): ServerAccountScope | null;
   captureAuthority(scope: ServerAccountScope): Promise<ServerAccountRequestAuthority>;
   listConversations(
     authority: ServerAccountRequestAuthority,
-  ): Promise<readonly { id: string }[]>;
+    cursor?: ConversationCursor,
+  ): Promise<ConversationPage>;
   hydrateSession(
     sessionId: string,
     authority: ServerAccountRequestAuthority,
@@ -183,18 +193,22 @@ export function createDefaultVoiceHistoryConsumerFromRuntime(
         };
       },
     ),
-    discoverHistorySession: async scope => {
-      const candidates = await runVoiceHistoryLoadStage(
-        'lookup',
-        () => runtime.listConversations(scope.authority),
-      );
-      const sessions: string[] = [];
-      for (const { id } of candidates) {
-        const hydration = await runVoiceHistoryLoadStage('hydrate',
-          () => runtime.hydrateSession(id, scope.authority));
-        if (hydration.kind === 'available' && hydration.sessionId === id) sessions.push(id);
-      }
-      return sessions;
+    discoverHistorySession: scope => {
+      const readPage = async (cursor?: ConversationCursor): Promise<VoiceHistoryDiscoveryPage> => {
+        const page = await runVoiceHistoryLoadStage(
+          'lookup',
+          () => runtime.listConversations(scope.authority, cursor),
+        );
+        const sessions = await mapWithConcurrency(page.items, 4, async ({ id }) => {
+          const hydration = await runVoiceHistoryLoadStage('hydrate',
+            () => runtime.hydrateSession(id, scope.authority));
+          return hydration.kind === 'available' && hydration.sessionId === id ? id : null;
+        });
+        const { nextCursor } = page;
+        return { sessionIds: sessions.filter(id => id !== null),
+          next: nextCursor ? () => readPage(nextCursor) : null };
+      };
+      return readPage();
     },
     refreshSessionMessages: (sessionId, scope) =>
       runVoiceHistoryLoadStage(
@@ -235,18 +249,13 @@ export function createDefaultVoiceHistoryConsumer() {
         scope,
         activeRequest: (path, init) => apiSocket.request(path, init),
       }),
-    listConversations: async authority => {
+    listConversations: async (authority, cursor) => {
       const isCurrent = () => areServerAccountScopesEqual(getActiveServerAccountScope(), authority.scope);
-      const sessions = new Map<string, { id: string }>();
-      let cursor: unknown;
-      do {
-        const page = await executeVoiceConversationHistoryListAction(cursor ? { cursor } : {}, isCurrent,
-          { scope: authority.scope });
-        if ('ok' in page) throw new VoiceHistoryOperationSupersededError();
-        for (const row of page.conversations) sessions.set(row.address.sessionId, { id: row.address.sessionId });
-        cursor = 'nextCursor' in page ? page.nextCursor : null;
-      } while (cursor);
-      return [...sessions.values()];
+      const page = await executeVoiceConversationHistoryListAction(cursor ? { cursor } : {}, isCurrent,
+        { scope: authority.scope, pageOnly: true });
+      if ('ok' in page) throw new VoiceHistoryOperationSupersededError();
+      return { items: page.conversations.map(row => ({ id: row.address.sessionId })),
+        nextCursor: 'nextCursor' in page ? page.nextCursor ?? null : null };
     },
     hydrateSession: (sessionId, authority) =>
       sync.ensureSessionVisibleForMessageRoute(sessionId, {

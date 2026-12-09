@@ -87,7 +87,7 @@ export type VoiceHistoryConsumerDeps<
 > = Readonly<{
   readScopeKey(): string | null;
   captureScope(): Promise<TScope | null>;
-  discoverHistorySession(scope: TScope): Promise<string | readonly string[] | null>;
+  discoverHistorySession(scope: TScope): Promise<string | readonly string[] | VoiceHistoryDiscoveryPage | null>;
   refreshSessionMessages(sessionId: string, scope: TScope): Promise<void>;
   loadOlderMessages(sessionId: string, scope: TScope): Promise<VoiceHistoryPageResult>;
   readMessages(sessionId: string): readonly Message[];
@@ -119,6 +119,15 @@ export type VoiceHistoryConsumerDeps<
   runCarrierOperation<T>(operation: () => Promise<T>): Promise<T>;
   now(): Date;
 }>;
+
+export type VoiceHistoryDiscoveryPage = Readonly<{
+  sessionIds: readonly string[];
+  next: (() => Promise<VoiceHistoryDiscoveryPage>) | null;
+}>;
+
+function isVoiceHistoryDiscoveryPage(result: string | readonly string[] | VoiceHistoryDiscoveryPage | null): result is VoiceHistoryDiscoveryPage {
+  return typeof result === 'object' && result !== null && 'sessionIds' in result;
+}
 
 export function projectVoiceHistoryRows(
   messages: readonly Message[],
@@ -212,6 +221,7 @@ export function createVoiceHistoryConsumer<
   let sessionId: string | null = null;
   let sessionIds: readonly string[] = [];
   const pagesBySession = new Map<string, boolean | null>();
+  let nextDiscoveryPage: VoiceHistoryDiscoveryPage['next'] = null;
   let scopeKey: string | null = null;
   let capturedScope: TScope | null = null;
   let hasMore: boolean | null = null;
@@ -262,6 +272,7 @@ export function createVoiceHistoryConsumer<
     sessionId = null;
     sessionIds = [];
     pagesBySession.clear();
+    nextDiscoveryPage = null;
     scopeKey = null;
     capturedScope = null;
     hasMore = null;
@@ -304,7 +315,7 @@ export function createVoiceHistoryConsumer<
   };
 
   const read = (query = ''): VoiceHistorySnapshot => {
-    if (!sessionId || !isScopeCurrent()) return empty();
+    if (!isScopeCurrent() || (!sessionId && !nextDiscoveryPage)) return empty();
     const messagesRevision = JSON.stringify(sessionIds.map(id => deps.readMessagesRevision(id)));
     const revision = deps.readProjectionRevision?.() ?? 0;
     const projectionIsDeferredForExport = deferredExportProjectionEpoch !== null;
@@ -331,7 +342,7 @@ export function createVoiceHistoryConsumer<
     };
   };
 
-  const discover = async (epoch: number): Promise<string | null> => {
+  const discover = async (epoch: number, all = false): Promise<string | null> => {
     const nextScope = await deps.captureScope();
     if (!nextScope) {
       assertOperationCurrent(epoch);
@@ -341,8 +352,22 @@ export function createVoiceHistoryConsumer<
     let retained = false;
     try {
       const discovered = await deps.discoverHistorySession(nextScope);
-      const discoveredSessionIds = [...new Set((typeof discovered === 'string' ? [discovered] : discovered ?? [])
-        .map(id => id.trim()).filter(Boolean))];
+      let next: VoiceHistoryDiscoveryPage['next'] = null;
+      const discoveredIds: string[] = [];
+      if (isVoiceHistoryDiscoveryPage(discovered)) {
+        discoveredIds.push(...discovered.sessionIds);
+        next = discovered.next;
+        while (all && next) {
+          assertOperationCurrent(epoch);
+          if (deps.readScopeKey() !== nextScope.key) throw new VoiceHistoryOperationSupersededError();
+          const page = await next();
+          discoveredIds.push(...page.sessionIds);
+          next = page.next;
+        }
+      } else {
+        discoveredIds.push(...(typeof discovered === 'string' ? [discovered] : discovered ?? []));
+      }
+      const discoveredSessionIds = [...new Set(discoveredIds.map(id => id.trim()).filter(Boolean))];
       assertOperationCurrent(epoch);
       if (deps.readScopeKey() !== nextScope.key) {
         resetBinding();
@@ -354,6 +379,7 @@ export function createVoiceHistoryConsumer<
       capturedScope = nextScope;
       retained = true;
       sessionIds = discoveredSessionIds;
+      nextDiscoveryPage = next;
       sessionId = sessionIds[0] ?? null;
       const membership = new Set(sessionIds);
       for (const id of pagesBySession.keys()) {
@@ -362,7 +388,7 @@ export function createVoiceHistoryConsumer<
       for (const id of sessionIds) {
         if (!pagesBySession.has(id)) pagesBySession.set(id, null);
       }
-      hasMore = [...pagesBySession.values()].some(value => value !== false) ? null : false;
+      hasMore = next ? true : [...pagesBySession.values()].some(value => value !== false) ? null : false;
       updateSourceDemand();
       emit();
       return sessionId;
@@ -409,10 +435,10 @@ export function createVoiceHistoryConsumer<
     return { loaded, hasMore, status: hasMore ? 'loaded' : 'no_more' };
   };
 
-  const refreshMessages = async (epoch: number): Promise<void> => {
-    if (!capturedScope || sessionIds.length === 0) return;
+  const refreshMessages = async (epoch: number, ids = sessionIds): Promise<void> => {
+    if (!capturedScope || ids.length === 0) return;
     const operationScope = capturedScope;
-    await Promise.all(sessionIds.map(async (id) => {
+    await Promise.all(ids.map(async (id) => {
       await deps.refreshSessionMessages(id, operationScope);
       assertOperationCurrent(epoch);
     }));
@@ -423,7 +449,7 @@ export function createVoiceHistoryConsumer<
     const epoch = beginOperation();
     pagesBySession.clear();
     const discoveredSessionId = await discover(epoch);
-    if (!discoveredSessionId || !capturedScope) return empty();
+    if (!capturedScope) return empty();
     await refreshMessages(epoch);
     assertOperationCurrent(epoch);
     if (sessionId !== discoveredSessionId) throw new VoiceHistoryOperationSupersededError();
@@ -496,6 +522,22 @@ export function createVoiceHistoryConsumer<
         assertOperationCurrent(readEpoch);
       }
       const epoch = beginOperation();
+      if (isScopeCurrent() && nextDiscoveryPage) {
+        const page = await nextDiscoveryPage();
+        assertOperationCurrent(epoch);
+        if (!isScopeCurrent()) return empty();
+        const newIds = page.sessionIds.filter(id => !pagesBySession.has(id));
+        await refreshMessages(epoch, newIds);
+        if (!isScopeCurrent()) return empty();
+        nextDiscoveryPage = page.next;
+        sessionIds = [...sessionIds, ...newIds];
+        sessionId = sessionIds[0] ?? null;
+        for (const id of newIds) pagesBySession.set(id, null);
+        hasMore = Boolean(nextDiscoveryPage) || [...pagesBySession.values()].some(value => value !== false);
+        updateSourceDemand();
+        publishProjection();
+        return read(query);
+      }
       const expectedSessionId = sessionId;
       if (!expectedSessionId || !isScopeCurrent()) return read(query);
       await pageOnce(epoch, expectedSessionId);
@@ -512,7 +554,7 @@ export function createVoiceHistoryConsumer<
       // Admit the complete current membership once; warm search only filters
       // the previously loaded slice and is not an all-history admission.
       if (input.range === 'all') {
-        await discover(epoch);
+        await discover(epoch, true);
         await refreshMessages(epoch);
       }
       const expectedSessionId = sessionId;
@@ -595,7 +637,7 @@ export function createVoiceHistoryConsumer<
       readState = 'ready';
       emit();
       const result = await deps.runCarrierOperation(async () => {
-        await discover(epoch);
+        await discover(epoch, true);
         assertOperationCurrent(epoch);
         if (!sessionId || !capturedScope || !isScopeCurrent()) return { cleared: false };
         const deletingScope = capturedScope;
