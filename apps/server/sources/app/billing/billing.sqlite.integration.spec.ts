@@ -511,7 +511,9 @@ describe("Polar billing end to end on a real database", () => {
                 } });
                 await clearProviderPlanCandidatesInTx(tx, accountId);
                 expect(await tx.planGrant.count({ where: { accountId } })).toBe(0);
-                expect(await readProviderPlanCandidatesInTx(tx, accountId)).toBeNull();
+                expect(await readProviderPlanCandidatesInTx(tx, accountId, new Date())).toEqual({
+                    hasSnapshot: false, verified: false, candidates: [],
+                });
             });
             const workerAccountReadbacks: string[] = [];
             const worker = startBillingReconciliationWorker({
