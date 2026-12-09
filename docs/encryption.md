@@ -2086,7 +2086,10 @@ ruling 2026-11-11, decision arm; database workbench R15). On every Account mode
 the Home stores `deployerMode`, `dataEditorMode`, `dataAgentAccess` and the chosen
 principal rows (`DeploymentEnvironmentDeployer`: `purpose` deploy or dataEdit,
 `principalKind`, `principalId`, `principalTeamId`) because the server alone admits
-another person's deploy or database write and every agent's database access.
+another person's deploy or database write (including activity cancellation) and
+every agent's database access. Own-server PostgreSQL statistics setup uses
+Machine Manage on the database Machine (with Agents still gated by
+`dataAgentAccess`) rather than `dataEditorMode`.
 These are ids and enums only. The Environment header projects them as
 `PrincipalRefV1` ids with no display name; clients resolve names through the
 existing private-label readers, and sealed Group labels stay sealed.

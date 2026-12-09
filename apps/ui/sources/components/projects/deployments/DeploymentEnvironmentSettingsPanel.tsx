@@ -4,6 +4,7 @@ import { DeploymentDatabaseAccessSettings } from './DeploymentDatabaseAccessSett
 import { DeploymentRegistryCredentials } from './DeploymentRegistryCredentials';
 import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
 import * as React from 'react';
+import { useAppShellPluginUiPageProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { View } from 'react-native';
@@ -75,6 +76,7 @@ import { useDeploymentServiceInterruptions } from '@/sync/domains/actionOperatio
 import { useDeploymentChangePress } from './deploymentActionOutcome';
 import { createDeploymentActions } from './deploymentActions';
 import { DeployOutcomeBanner, type DeploymentReviewHandle } from './DeploymentEnvironmentDetail';
+import { selectDeploymentEnvironmentPluginPagePlacements } from './deploymentEnvironmentPluginPageNavigation';
 import { useDeploymentPlatformTargetTitles } from './DeploymentPlatformTargetSheet';
 import { PreviewTemplateRows } from './DeploymentPreviewTemplateRows';
 import { deploymentEnvironmentHealthPresentation, deploymentPreviewAvailability, readDeploymentRefusalRecovery } from './deploymentPresentation';
@@ -87,6 +89,7 @@ import {
 
 const noop = () => {};
 const NO_MORE_BACKUP_ACTIONS: readonly never[] = Object.freeze([]);
+const NO_LINKED_PLUGIN_IDS: ReadonlySet<string> = new Set();
 
 /** What a manager can change from Settings and Permissions, through the Action owner. */
 export type DeploymentEnvironmentEditing = Readonly<{
@@ -211,6 +214,12 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
     const sectionReveal = useSettingReveal(props.focusSection ?? null, REVEAL_DELAY_MS);
     const revealHost = (id: DeploymentEnvironmentSettingsSectionV1) => props.focusSection === id ? sectionReveal.hostRef : undefined;
     const { detail, machineName } = props;
+    const pluginProjection = useAppShellPluginUiPageProjection();
+    const databaseWorkbenchAvailable = pluginProjection.accountLifetime?.isCurrent() === true
+      && props.lifetime?.isCurrent() === true
+      && pluginProjection.accountLifetime.scope.accountId === props.lifetime.scope.accountId
+      && areServerProfileIdentifiersEquivalent(pluginProjection.accountLifetime.scope.serverId, detail.environment.serverId)
+      && selectDeploymentEnvironmentPluginPagePlacements(pluginProjection.pluginUiProjection, NO_LINKED_PLUGIN_IDS).length > 0;
     const previewAvailability = props.previewAvailability ?? deploymentPreviewAvailability(detail);
     // Only own-server targets support Happier PR preview creation/projection; platform targets handle previews natively.
     const previewsSupported = !detail.runtimeTargetLink || isOwnServerPreviewTargetV1(detail.runtimeTargetLink);
@@ -591,11 +600,13 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
             />
           ) : null}
         </ItemGroup>
-        <View ref={revealHost('database-access')} collapsable={false}>
-          <DeploymentDatabaseAccessSettings environment={detail.environment} lifetime={props.lifetime ?? null}
-            editing={editing} change={change} outcome={changeOutcome('database-access')}
-            environmentTitle={props.environmentTitle} />
-        </View>
+        {databaseWorkbenchAvailable ? (
+          <View ref={revealHost('database-access')} collapsable={false}>
+            <DeploymentDatabaseAccessSettings environment={detail.environment} lifetime={props.lifetime ?? null}
+              editing={editing} change={change} outcome={changeOutcome('database-access')}
+              environmentTitle={props.environmentTitle} />
+          </View>
+        ) : null}
         {/* Native backups copy a Machine's volumes and dumps; a platform Environment's data is its provider's (D14). */}
         {platformSource === null ? <View ref={revealHost('backups')} collapsable={false}>
           <BackupRows {...props} testID={section('backups')} />

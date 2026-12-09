@@ -10157,7 +10157,12 @@ for the closed request shape.
 manual database settings are changed through `database.access.set` on the Machine.
 For a deployed database, the read result identifies the Environment policy and
 its revision. Environment managers change that policy through
-`deployments.environments.update`. A Preview uses its template's policy.
+`deployments.environments.update`. A Preview uses its template's policy. On an
+own-server deployed database, enabling PostgreSQL statistics
+(`happier.database/actions/stats/enable`) uses Machine Manage on the database
+Machine (with Agents still subject to `dataAgentAccess`), whereas database writes
+and activity cancellation stay with the Environment editor policy
+(`dataEditorMode` and `dataEditors`).
 
 Worktree capture status, trace lists, endpoints, logs and costs follow ordinary
 Worktree access. On the trace detail Action, `evidence: "application"` selects
