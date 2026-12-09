@@ -2,7 +2,8 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 
-import { AccountPqEnrollmentKeyFieldsV1Schema } from '../crypto/accountPqEnrollment.js';
+import { AccountPqCurrentBindingProofSchema } from '../crypto/accountPqCurrentBinding.js';
+import { AccountPqEnrollmentFactsV1Schema, AccountPqEnrollmentKeyFieldsV1Schema } from '../crypto/accountPqEnrollment.js';
 import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connectedServiceSchemas.js';
 
@@ -36,6 +37,8 @@ export const AccountRecipientEnvelopeReadinessSchema = lazyZodSchema(() => z.dis
 ]));
 export type AccountRecipientEnvelopeReadiness = z.infer<typeof AccountRecipientEnvelopeReadinessSchema>;
 
+export const ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 = '/v1/account/encryption/currentness';
+
 export const AccountEncryptionCurrentnessResponseSchema = lazyZodSchema(() => z.strictObject({
   mode: AccountEncryptionModeSchema,
   version: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
@@ -56,6 +59,9 @@ export const AccountEncryptionCurrentnessResponseSchema = lazyZodSchema(() => z.
   // without it. Consumers that need readiness fail closed when it is absent
   // rather than rejecting the whole currentness read.
   recipientEnvelopeReadiness: z.optional(AccountRecipientEnvelopeReadinessSchema),
+  // Only the authenticated Account's current public binding and independently pinned locator.
+  signedXWingRecipient: z.optional(AccountPqCurrentBindingProofSchema),
+  recipientEd25519Pk: z.optional(AccountPqEnrollmentFactsV1Schema.shape.ed25519Pk),
 }));
 
 export type AccountEncryptionCurrentnessResponse = z.infer<

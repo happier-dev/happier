@@ -13,6 +13,8 @@ import { currentAccountStoredContentCompatibilityHeaders } from "../../testkit/a
 import { homeDomainActionPathForMethod } from '../actions/homeDomainActionRoute';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
+import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 
 function createTestApp() {
     const app = Fastify({ logger: false });
@@ -338,6 +340,32 @@ describe("accountRoutes (direct-route auth authority) (integration)", () => {
         }
     });
 
+    it.runIf(pqcWriterActivationEnabled)("projects only the authenticated Account recipient on currentness", async () => {
+        const actor = await createRotatedE2eeAccount({ seed: 201 });
+        const other = await createRotatedE2eeAccount({ seed: 202 });
+        const actorToken = await auth.createToken(actor.accountId, { session: "actor-currentness" }, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const otherToken = await auth.createToken(other.accountId, { session: "other-currentness" }, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const app = createTestApp();
+        await app.ready();
+        const read = (token: string, claimed: string) => app.inject({ method: "GET",
+            url: `/v1/account/encryption/currentness?accountId=${encodeURIComponent(claimed)}`,
+            headers: { authorization: `Bearer ${token}` } });
+        try {
+            for (const [recipient, token, foreign] of [[actor, actorToken, other], [other, otherToken, actor]] as const) {
+                const locator = await db.account.findUniqueOrThrow({ where: { id: recipient.accountId }, select: { publicKey: true } });
+                const response = await read(token, foreign.accountId);
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({
+                    recipientEd25519Pk: Buffer.from(locator.publicKey!, "hex").toString("base64url"),
+                    signedXWingRecipient: { binding: { accountId: recipient.accountId,
+                        xWingDraft11Pk: Buffer.from(recipient.currentRecipient.publicKey).toString("base64url") } },
+                });
+            }
+        } finally {
+            await app.close();
+        }
+    });
+
     it("admits an unrestricted PAT to the Account encryption currentness read while restricted and revoked tokens keep their refusal", async () => {
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" }, select: { id: true } });
         const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(),
@@ -354,6 +382,8 @@ describe("accountRoutes (direct-route auth authority) (integration)", () => {
         try {
             const admitted = await read(pat.token);
             expect(admitted.statusCode, admitted.body).toBe(200);
+            expect(admitted.json()).not.toHaveProperty("signedXWingRecipient");
+            expect(admitted.json()).not.toHaveProperty("recipientEd25519Pk");
             expect(admitted.json()).toMatchObject({
                 mode: "plain",
                 signingKeyFingerprint: null,

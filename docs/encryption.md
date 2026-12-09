@@ -1012,6 +1012,12 @@ contains mode, versions, public fingerprints, and recipient readiness. It exclud
 Account key material and encrypted content. Restricted API tokens receive HTTP 403
 with `present_user_required`. Revoked tokens receive HTTP 401.
 
+With PQC writers enabled, the same read can also return the signed current
+X-Wing public recipient and its independently admitted Ed25519 public key for
+the authenticated Account or terminal sign-in. Home resolves both from the
+actor's Account. A client verifies the pair against its pinned Home and Account
+before sealing a new resource data key.
+
 Session birth in 0.3 development preserves a failed currentness observation as
 `currentness_unavailable`, with a bounded timeout, network, HTTP-status or invalid-response
 cause. The same detail reaches daemon startup refusal and the public spawn Action;

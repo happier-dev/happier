@@ -1,4 +1,5 @@
 import {
+    ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
     AccountScopedResealCompletionRequestSchema,
     AccountScopedResealCompletionResponseSchema,
 } from '@happier-dev/protocol/account/encryptionMode';
@@ -29,10 +30,12 @@ import {
     admitAccountPqEnrollmentInTx,
     deriveAccountEncryptionCurrentnessFromRow,
     isAccountContentKeyBindingRecoveryRequired,
+    readCurrentAccountResourceRecipientsInTx,
 } from "@/app/encryption/accountContentKeyAdmission";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { accountEncryptionCurrentnessSelect, projectAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountEncryptionCurrentness';
 import {
+    isPresentUserAuthTokenKind,
     PresentUserRequiredResponseSchema,
     requireNonMachinePresentUserSignIn,
     requirePresentUser,
@@ -96,10 +99,10 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
     );
 
     app.get(
-        "/v1/account/encryption/currentness",
+        ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
         {
             preHandler: app.authenticate,
-            // Mode, versions and public fingerprints only: an unrestricted API token admits its own seal rule here.
+            // An unrestricted API token admits its own seal rule from key-free currentness.
             config: { allowApiToken: true },
             schema: {
                 response: {
@@ -111,10 +114,19 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
         },
         async (request, reply) => {
             try {
-                const user = await inTx(tx => tx.account.findUnique({
-                    where: { id: request.userId },
-                    select: accountEncryptionCurrentnessSelect,
-                }), { readOnly: true, singleStatementRead: true });
+                const actorAccountId = request.userId;
+                const readRecipient = pqcWriterActivationEnabled
+                    && (request.externalActionExecutionAuthorized === true || isPresentUserAuthTokenKind(request.authTokenKind));
+                const { user, recipient } = await inTx(async tx => {
+                    const user = await tx.account.findUnique({
+                        where: { id: actorAccountId },
+                        select: accountEncryptionCurrentnessSelect,
+                    });
+                    const recipient = readRecipient && user?.encryptionMode === 'e2ee'
+                        ? (await readCurrentAccountResourceRecipientsInTx(tx, [actorAccountId])).get(actorAccountId)
+                        : undefined;
+                    return { user, recipient };
+                }, { readOnly: true, singleStatementRead: !readRecipient });
                 if (!user) {
                     return reply.code(500).send({ error: "internal" });
                 }
@@ -129,7 +141,11 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                         recipientEnvelopeReadiness,
                     }));
                 }
-                return reply.send(currentness);
+                return reply.send(recipient ? {
+                    ...currentness,
+                    signedXWingRecipient: recipient.signedXWingRecipient,
+                    recipientEd25519Pk: recipient.recipientEd25519Pk,
+                } : currentness);
             } catch (error) {
                 if (error instanceof InactiveAccountError || readDatabaseErrorCode(error)) throw error;
                 return reply.code(500).send({ error: "internal" });
