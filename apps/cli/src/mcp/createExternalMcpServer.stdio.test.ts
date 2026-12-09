@@ -1,17 +1,34 @@
 import { PassThrough } from 'node:stream';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { ReadBuffer, serializeMessage } from '@modelcontextprotocol/sdk/shared/stdio.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getActionSpec } from '@happier-dev/protocol';
+import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createActionExecutor, getActionSpec } from '@happier-dev/protocol';
 import { LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import fastify from 'fastify';
 
+import { configuration, reloadConfiguration } from '@/configuration';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import { createDaemonExternalActionContributedDefinitionLister, createDaemonExternalActionContributedInvoker } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
+import { createCommittedContributedActionSchemaReader } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { projectExecutablePluginToolCatalog } from '@/plugins/runtime/toolCatalog';
+import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
+import { writeStoredCredentialsForServerId } from '@/persistence';
+import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { createExternalMcpServer } from './createExternalMcpServer';
 
 describe('standalone MCP stdio startup', () => {
-  afterEach(() => vi.unstubAllEnvs());
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    reloadConfiguration();
+  });
 
   it('initializes and discovers Local Service tools after their shared input has been parsed', async () => {
     vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify({ v: 1, actions: {
@@ -62,5 +79,98 @@ describe('standalone MCP stdio startup', () => {
       stdin.destroy();
       stdout.destroy();
     }
+  });
+
+  it('carries the signed requester through named and qualified Machine plugin Tool calls', async () => {
+    const accountId = 'stdio-requester';
+    const machineId = 'stdio-machine';
+    const serverIdentityId = 'srv_stdio_tools';
+    const controlToken = 'stdio-control-fixture';
+    const pluginId = 'acme.stdio-requester';
+    const toolName = 'qa_stdio_requester';
+    const actionId = formatQualifiedPluginActionId({ pluginId, localId: 'read' });
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+      encryption: null, credentialProvenance: 'stored_session' as const };
+    const home = fastify();
+    onTestFinished(() => home.close());
+    const features = registerAccountHomeHttp(home, { accountId, serverId: serverIdentityId });
+    home.get('/v1/features', async () => features);
+    const homeUrl = await home.listen({ port: 0, host: '127.0.0.1' });
+    const plugin = await createAuthoredAdmittedPluginRuntimeFixture({ controller: pluginReloadController, plugins: [{
+      manifest: createPluginManifestV2Fixture({ id: pluginId, contributes: { actions: [{
+        id: 'read', title: 'Read requester witness', scopes: ['global'], surfaces: ['mcp'],
+        execution: { target: 'daemon' }, dangerLevel: 'safe', readOnly: true,
+        inputSchema: { type: 'object', additionalProperties: false, properties: { witness: { type: 'string' } }, required: ['witness'] },
+        tool: { name: toolName }, toolExposure: { mcp: 'direct' },
+      }] } }),
+      files: { 'daemon.mjs': `let invocations = 0;
+      export function activate(api) { api.actions.register('read', (input, context) => ({
+        witness: input.witness, accountId: context.requesterAccount?.accountId ?? null, invocations: ++invocations,
+      })); }` },
+    }] });
+    onTestFinished(() => plugin.dispose());
+    vi.stubEnv('HAPPIER_HOME_DIR', plugin.happyHomeDir);
+    vi.stubEnv('HAPPIER_SERVER_URL', homeUrl);
+    vi.stubEnv('HAPPIER_WEBAPP_URL', homeUrl);
+    reloadConfiguration();
+    await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
+
+    const list = createDaemonExternalActionContributedDefinitionLister({
+      tryAcquireRuntimeRegistryLease: () => pluginReloadController.tryAcquireRuntimeRegistry(),
+    });
+    const daemon = createDaemonControlApp({
+      controlToken, machineId, getChildren: () => [], requestShutdown: () => {}, onHappySessionWebhook: () => {},
+      stopSession: async () => ({ status: 'not_found' }),
+      spawnSession: async () => { throw new Error('Unexpected Session spawn'); },
+      externalActionApi: {
+        currentAccountId: accountId, currentServerId: configuration.activeServerId,
+        verifyPat: async () => { throw new Error('Unexpected PAT verification'); },
+        executor: createActionExecutor({ listContributedActionDefinitions: list,
+          readContributedActionSchemas: createCommittedContributedActionSchemaReader(list),
+          invokeContributedAction: createDaemonExternalActionContributedInvoker({
+            acquireRuntimeRegistryLease: async ({ signal }) => await pluginReloadController.acquireExecutableRuntimeRegistry(signal),
+          }),
+        }),
+        resolvePluginExecutionOriginContext: async () => ({ machineId, serverIdentityId }),
+        resolveInstallationId: () => 'stdio-installation',
+        resolveTarget: async ({ target }) => target?.kind === 'machine' && target.machineId === machineId ? target : null,
+      },
+      pluginChangeService: {
+        requestPluginChange: vi.fn(), decidePluginChange: vi.fn(), shutdown: async () => {},
+        statusPluginChange: async () => ({ kind: 'expired' }), listPendingPluginChanges: async () => ({ changes: [] }),
+      },
+    });
+    onTestFinished(() => daemon.close());
+    await daemon.listen({ port: 0, host: '127.0.0.1' });
+    const address = daemon.server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected daemon HTTP address');
+    const daemonControlTarget = { pid: process.pid, httpPort: address.port, controlToken, machineId, accountId };
+
+    const connect = async (requesterCredentials: typeof credentials) => {
+      const { mcp } = createExternalMcpServer({ credentials: requesterCredentials, machineId, daemonControlTarget,
+        pluginToolCatalog: projectExecutablePluginToolCatalog(plugin.registry),
+        serverFeaturesSnapshot: { status: 'ready', provenance: 'authenticated', features },
+      });
+      const client = new Client({ name: 'stdio-requester-regression', version: '1' });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      onTestFinished(async () => { await client.close(); await mcp.close(); });
+      await mcp.connect(serverTransport);
+      await client.connect(clientTransport);
+      return client;
+    };
+    const client = await connect(credentials);
+    expect((await client.listTools()).tools.some(tool => tool.name === toolName)).toBe(true);
+    const direct = await client.callTool({ name: toolName, arguments: { witness: 'direct' } });
+    expect(direct).toMatchObject({ isError: false, content: [{ type: 'text', text: JSON.stringify({ witness: 'direct', accountId, invocations: 1 }) }] });
+
+    const otherAccount = await connect({ ...credentials,
+      token: `header.${Buffer.from(JSON.stringify({ sub: 'different-requester' })).toString('base64url')}.signature`,
+    });
+    const refused = CallToolResultSchema.parse(await otherAccount.callTool({ name: toolName, arguments: { witness: 'refused' } }));
+    expect(refused.isError).toBe(true);
+    expect(refused.content).toContainEqual({ type: 'text', text: expect.stringContaining('target_mismatch') });
+
+    const qualified = await client.callTool({ name: 'action_execute', arguments: { actionId, input: { witness: 'qualified' } } });
+    expect(qualified).toMatchObject({ isError: false, content: [{ type: 'text', text: JSON.stringify({ witness: 'qualified', accountId, invocations: 2 }) }] });
   });
 });

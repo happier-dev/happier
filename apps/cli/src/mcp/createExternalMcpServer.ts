@@ -2,15 +2,17 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { randomUUID } from 'node:crypto';
 
 import { getActionSpec, hasDeclaredActionDaemonIngress, PublicActionIdSchema, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
-import { ActionIdSchema, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { isActionExecutableFromStandaloneMcp } from '@happier-dev/protocol/actions/actionToolExposure';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { REGISTRY_ACTION_IDS_V1 } from '@happier-dev/protocol/registries';
 import type { ActionId } from '@happier-dev/protocol';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
 
-import type { StoredCredentials } from '@/persistence';
+import { readDaemonState, type StoredCredentials } from '@/persistence';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { listHappierMcpToolNames, registerHappierMcpResources } from '@/mcp/resources/registerHappierMcpResources';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { createChangeTitleToolHandler } from '@/agent/tools/happierTools/createChangeTitleToolHandler';
@@ -28,13 +30,13 @@ import { dispatchOriginalAccountAction, prepareOriginalAccountPresetAcquire, rea
 import { resolveSessionMetadataCryptoFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { resolveCliActionCallerWorkflowTarget } from '@/session/actions/resolveCliActionCallerSession';
-import { createDaemonPluginActionExecutor } from '@/session/actions/createDaemonPluginActionExecutor';
+import { createDaemonPluginActionExecutor, type PluginActionExecutionRequestOwner } from '@/session/actions/createDaemonPluginActionExecutor';
 import { executeAccountPluginAction } from '@/session/actions/executeAccountPluginAction';
 import {
   requestDaemonPluginActionExecution,
   requestDaemonSignedRootActionExecution,
-  type DaemonControlRequestOptions,
 } from '@/daemon/controlClient';
+import type { resolveLiveDaemonControlTargetForServer } from '@/daemon/multiDaemon';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { createSessionFollowActionDeps } from '@/api/sessionFollowActionDeps';
@@ -83,7 +85,7 @@ export function createExternalMcpServer(params: Readonly<{
    * concrete target pins an explicit Home; `null` means that Home has no live
    * daemon and must never fall back to another lifecycle scope.
    */
-  daemonControlTarget?: DaemonControlRequestOptions['target'] | null;
+  daemonControlTarget?: Awaited<ReturnType<typeof resolveLiveDaemonControlTargetForServer>>;
   /** Exact authenticated Home feature projection captured by the command owner. */
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
 }>): Readonly<{ mcp: McpServer; toolNames: string[] }> {
@@ -212,30 +214,40 @@ export function createExternalMcpServer(params: Readonly<{
             ),
         };
         const daemonControlTarget = params.daemonControlTarget;
-        const requestPluginActionExecution = daemonControlTarget === undefined
-          ? undefined
-          : daemonControlTarget
-            ? async (
-                request: Parameters<typeof requestDaemonPluginActionExecution>[0],
-                options?: Readonly<{ signal?: AbortSignal }>,
-              ) => await requestDaemonPluginActionExecution(request, {
-                ...options,
-                target: daemonControlTarget,
-              })
-            : async () => ({
-                matched: true as const,
-                result: {
-                  ok: false as const,
-                  errorCode: 'daemon_unavailable',
-                  error: 'daemon_unavailable',
-                },
-              });
+        const signedAccountId = readAccountIdFromToken(params.credentials.token);
+        const requestPluginActionExecution: PluginActionExecutionRequestOwner = async (request, options, invocation) => {
+          const action = invocation ? parseQualifiedPluginActionId(invocation.actionId) : null;
+          if (!request.requiredDangerLevel && (action || request.actionId === ACTION_INVOKE_ACTION_ID_V1)) {
+            const target = daemonControlTarget === undefined ? await readDaemonState() : daemonControlTarget;
+            if (!target?.httpPort) return { matched: true, result: daemonRelayUnavailable(invocation?.actionId ?? request.actionId, 'target_absent') };
+            // The local root belongs to this signed Account and the exact published Machine.
+            if (!signedAccountId || target.accountId !== signedAccountId || !target.controlToken
+              || !target.machineId || target.machineId !== params.machineId) {
+              return { matched: true, result: { ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' } };
+            }
+            const context = invocation?.context;
+            const sessionId = request.defaultSessionId === 'cli-global' ? null : request.defaultSessionId;
+            const actionTarget = context?.externalActionTarget ?? (sessionId
+              ? { kind: 'session' as const, sessionId }
+              : { kind: 'machine' as const, machineId: target.machineId });
+            const result = await requestDaemonSignedRootActionExecution({
+              actionId: ACTION_INVOKE_ACTION_ID_V1,
+              input: action ? { action, input: request.input, ...(request.expectedContributorOccurrenceId
+                ? { expectedContributorOccurrenceId: request.expectedContributorOccurrenceId } : {}) } : request.input,
+              surface: 'mcp', target: actionTarget,
+              ...(request.actionRequestId ? { actionRequestId: request.actionRequestId } : {}),
+            }, { ...options, target });
+            return { matched: true, result };
+          }
+          if (daemonControlTarget === null) return { matched: true, result: daemonRelayUnavailable(request.actionId, 'target_absent') };
+          return await requestDaemonPluginActionExecution(request, { ...options, ...(daemonControlTarget ? { target: daemonControlTarget } : {}) });
+        };
         const pluginExecutor = createDaemonPluginActionExecutor({
           base: pinnedBaseExecutor,
           executeInCurrentProcess: (actionId, input, context) => executeAccountPluginAction({
             host, deps, resolveContext, actionId, input, ...(context ? { context } : {}),
           }),
-          ...(requestPluginActionExecution ? { requestPluginActionExecution } : {}),
+          requestPluginActionExecution,
         });
         return {
           execute: async (...args: Parameters<typeof baseExecutor.execute>) => {
