@@ -9,6 +9,7 @@ import { inTx } from '@/storage/inTx';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
 import { registerHostedAnalyticsRoutes } from '@/app/api/routes/deployments/hostedAnalyticsRoutes';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { deleteAccountForErasure, finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
@@ -177,6 +178,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 expect(sql).toContain('FINAL');
                 return new Response(JSON.stringify({ isTotal: 1, bucket: 0, events: selected.length, actors: 0 }));
             }
+            if (sql.includes('GROUP BY key ORDER BY events DESC, key')) return new Response('');
             if (sql.includes('SELECT toUnixTimestamp64Milli(analytics_events.at)')) {
                 return new Response(selected.length ? JSON.stringify({ at: 1 }) : '');
             }
@@ -206,6 +208,34 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     function usage(f: Fixture) {
         return db.hostedUsageBucket.findFirst({ where: { ownerKind: 'account', ownerId: f.ownerId, metric: 'analytics_events' } });
     }
+
+    it('serves the Product overview trends and initial breakdowns in one admitted HTTP request', async () => {
+        await start();
+        const owner = await fixture(false);
+        const someoneElse = await fixture(false);
+        expect((await ingest(owner)).statusCode).toBe(200);
+        const until = Date.now() + 1;
+        const readOverview = (viewer: Fixture) => app.inject({
+            method: 'POST', url: '/v1/hosted/analytics/query', headers: { authorization: `Bearer ${viewer.token}` },
+            payload: { operation: 'overview', input: {
+                serverId, environmentId: owner.environmentId, since: until - 3_600_000, until, bucketMs: 60_000, limit: 6,
+            } },
+        });
+        const { result: response, readSnapshots, writeTransactions } = await captureSqliteTransactionModes(
+            'DeploymentEnvironment', () => readOverview(owner),
+        );
+        expect(response.statusCode, response.body).toBe(200);
+        expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
+        expect(response.json()).toMatchObject({ ok: true, result: {
+            trend: { totalEvents: 1 },
+            previous: { buckets: expect.any(Array) },
+            pageviews: { buckets: expect.any(Array) },
+            breakdowns: Object.fromEntries(['browser', 'device', 'event', 'path', 'referrer', 'service'].map(
+                name => [name, { rows: [], hasMore: false }],
+            )),
+        } });
+        expect((await readOverview(someoneElse)).statusCode).toBe(404);
+    });
 
     it('erases only the retiring Account ClickHouse partition after a delayed admitted insert settles', async () => {
         await start();

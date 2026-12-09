@@ -1984,9 +1984,18 @@ describe('Environment Telemetry capability views', () => {
     homes.answer(serverId, `POST ${HOSTED_ANALYTICS_QUERY_PATH_V1}`, { select: rawInput => {
       const request = HostedAnalyticsQueryInputV1Schema.parse(rawInput);
       hostedCalls.push(request);
+      const trend = { totalEvents: 12, uniqueActors: 5, buckets: [{ at: now - 60_000, events: 12, uniqueActors: 5 }] };
+      const breakdown = (key: string) => ({ rows: [{ key, events: 12, uniqueActors: 5 }], hasMore: false });
+      const initial = {
+        device: breakdown('desktop'), service: breakdown('website'), path: breakdown('/pricing'),
+        referrer: breakdown('example.com'), event: breakdown('signup'), browser: breakdown('Firefox'),
+      };
       const answers = {
-        trend: { totalEvents: 12, uniqueActors: 5, buckets: [{ at: now - 60_000, events: 12, uniqueActors: 5 }] },
-        breakdown: { rows: [{ key: '/pricing', events: 12, uniqueActors: 5 }], hasMore: false },
+        trend,
+        breakdown: 'dimension' in request.input
+          ? initial[request.input.dimension.kind as keyof typeof initial] ?? breakdown('other')
+          : undefined,
+        overview: { trend, previous: trend, pageviews: trend, breakdowns: initial },
         funnel: { definition: null, steps: [] },
         retention: { cohorts: [], stickiness: { dau: 0, wau: 0, mau: 0, dauOverWau: null, dauOverMau: null, wauOverMau: null } },
         names: { events: [], hasMore: false },
@@ -2024,9 +2033,12 @@ describe('Environment Telemetry capability views', () => {
     );
     try {
       await waitForHomeGovernance(() => {
-        expect(hostedCalls.map(c => c.operation)).toEqual(expect.arrayContaining(['trend', 'breakdown']));
         expect(screen.findAll(node => node.props.children === t('deploymentTelemetry.product.deploy')).length).toBeGreaterThan(0);
+        for (const row of ['pages.row./pricing', 'sources.row.example.com', 'events.row.signup', 'devices.row.Firefox']) {
+          expect(screen.findByTestId(`project-deployments.telemetry.product.${row}`)).not.toBeNull();
+        }
       });
+      expect(hostedCalls.filter(c => c.operation !== 'retention').map(c => c.operation)).toEqual(['overview']);
       expect(hostedCalls.map(c => c.operation)).not.toContain('funnel');
       expect(screen.findByTestId('project-deployments.telemetry.off')).toBeNull();
       expect(screen.findByTestId('project-deployments.telemetry.hosted-analytics')).not.toBeNull();

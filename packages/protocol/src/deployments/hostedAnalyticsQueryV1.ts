@@ -1,7 +1,12 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { asProtocolZod, type ProtocolZodSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
-import { HostedAnalyticsFunnelReadInputV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1 as analytics } from './telemetryAnalyticsV1.js';
+import {
+  HostedAnalyticsFunnelReadInputV1Schema,
+  HostedAnalyticsOverviewInputV1Schema,
+  HostedAnalyticsOverviewResultV1Schema,
+  TELEMETRY_ANALYTICS_SCHEMAS_V1 as analytics,
+} from './telemetryAnalyticsV1.js';
 
 export const HOSTED_ANALYTICS_QUERY_PATH_V1 = '/v1/hosted/analytics/query';
 
@@ -24,6 +29,7 @@ const querySchemas = {
   retention: asQuerySchemas(analytics.retention),
   live: asQuerySchemas(analytics.live),
   funnel: asQuerySchemas({ input: HostedAnalyticsFunnelReadInputV1Schema, result: analytics.funnelRead.result }),
+  overview: asQuerySchemas({ input: HostedAnalyticsOverviewInputV1Schema, result: HostedAnalyticsOverviewResultV1Schema }),
 } as const;
 export type HostedAnalyticsQueryOperationV1 = keyof typeof querySchemas;
 
@@ -32,7 +38,7 @@ const queryClause = <const K extends HostedAnalyticsQueryOperationV1>(operation:
 
 export const HostedAnalyticsQueryInputV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
   queryClause('names'), queryClause('properties'), queryClause('trend'), queryClause('breakdown'),
-  queryClause('retention'), queryClause('live'), queryClause('funnel'),
+  queryClause('retention'), queryClause('live'), queryClause('funnel'), queryClause('overview'),
 ]));
 export type HostedAnalyticsQueryInputV1 = z.infer<typeof HostedAnalyticsQueryInputV1Schema>;
 

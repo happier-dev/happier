@@ -12297,6 +12297,13 @@ worktree access owner enforces before any write. Addresses that omit the
 field keep their existing access. Load matching 0.3 SDK, manifest, client, and
 daemon readers together. The released 0.2 client has no matching contract.
 
+Unreleased 0.3 Hosted Analytics adds an `overview` operation to the existing
+Environment analytics query. It returns the selected and preceding trends,
+pageviews, and the initial Product breakdowns in one admitted read. An
+independently unavailable breakdown card returns null and can be retried
+through the existing breakdown operation. Load matching 0.3 App, Protocol,
+and Home on this cut. Released 0.2 has no Hosted Analytics query.
+
 Unreleased 0.3 Telemetry accepts optional `evidence: "application"` on
 `capture/trace/get` and `kind: "log"` on `capture/query/get`. These selections
 keep application detail reads within ordinary source admission. Requests that

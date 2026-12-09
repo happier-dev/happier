@@ -234,8 +234,8 @@ export function ProductAnalyticsTab(
       : retention ? { kind: 'ready', retention: retention.value } : RETENTION_READING,
   [retention, retentionFailure]);
   const onRetentionRetry = React.useCallback(() => setRetentionAttempt((value) => value + 1), []);
-  const readBreakdown = React.useCallback((segment: ProductBreakdownSegment, signal: AbortSignal) =>
-    read ? readProductBreakdown(reads, read.selection, segment, read.visitors, signal) : null,
+  const readBreakdown = React.useCallback((segment: ProductBreakdownSegment, signal: AbortSignal, retry?: boolean) =>
+    read ? readProductBreakdown(reads, read.selection, segment, read.visitors, signal, retry ? undefined : read.initialBreakdowns) : null,
   [reads, read]);
   const readEventNames = React.useCallback((signal: AbortSignal) =>
     readProductEventNames(reads, { now: read?.selection.now ?? Date.now(), windowMs }, signal),

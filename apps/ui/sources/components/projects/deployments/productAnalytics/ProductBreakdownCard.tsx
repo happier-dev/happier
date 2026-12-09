@@ -46,7 +46,11 @@ export type ProductBreakdownSegment =
   | 'properties'
   | 'browser'
   | 'os';
-export type ReadProductBreakdown = (segment: ProductBreakdownSegment, signal: AbortSignal) => Promise<ProductBreakdownList> | null;
+export type ReadProductBreakdown = (
+  segment: ProductBreakdownSegment,
+  signal: AbortSignal,
+  retry?: boolean,
+) => Promise<ProductBreakdownList> | null;
 
 type CardDefinition = Readonly<{
   id: ProductImpactDimension;
@@ -145,11 +149,11 @@ export function ProductBreakdownCard(
   const compare = props.impact !== null;
   const [loaded, setLoaded] = React.useState<{ segment: ProductBreakdownSegment; list: ProductBreakdownList } | null>(null);
   const [failure, setFailure] = React.useState<{ segment: ProductBreakdownSegment; code: string } | null>(null);
-  const [attempt, setAttempt] = React.useState(0);
+  const [retry, setRetry] = React.useState<{ read: ReadProductBreakdown | undefined; segment: ProductBreakdownSegment } | null>(null);
   React.useEffect(() => {
     if (!readBreakdown || compare) return;
     const controller = new AbortController();
-    readBreakdown(segment, controller.signal)?.then((list) => {
+    readBreakdown(segment, controller.signal, retry?.read === readBreakdown && retry.segment === segment)?.then((list) => {
       if (controller.signal.aborted) return;
       setLoaded({ segment, list });
       setFailure(null);
@@ -157,7 +161,7 @@ export function ProductBreakdownCard(
       if (!controller.signal.aborted) setFailure({ segment, code: telemetryCaptureFailure(error).code });
     });
     return () => controller.abort();
-  }, [readBreakdown, compare, segment, attempt]);
+  }, [readBreakdown, compare, segment, retry]);
   const pending = readBreakdown && loaded?.segment !== segment && failure?.segment !== segment;
   const list = readBreakdown && loaded?.segment === segment ? loaded.list : card.list(props.breakdowns, segment);
   const dimension = card.dimension(segment);
@@ -267,7 +271,7 @@ export function ProductBreakdownCard(
               ))
           : failure?.segment === segment ? (
             <SurfaceStateCard kind="unavailable" size="line" title={t('deploymentTelemetry.product.unavailable')}
-              diagnosticCode={failure.code} action={{ label: t('common.retry'), onPress: () => setAttempt((value) => value + 1) }} />
+              diagnosticCode={failure.code} action={{ label: t('common.retry'), onPress: () => setRetry({ read: readBreakdown, segment }) }} />
           ) : pending ? (
             <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />
           ) : list.rows

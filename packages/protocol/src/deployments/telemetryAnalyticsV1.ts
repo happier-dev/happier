@@ -50,6 +50,10 @@ const time = { since: integer, until: integer };
 const selection = { ...time, filters: z.optional(z.array(AnalyticsFilterV1Schema)) };
 const page = { limit: positive.check(z.maximum(PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows - 1)), offset: z.optional(integer) };
 const range = <T extends { since: number; until: number }>() => z.refine<T>(value => value.since < value.until);
+export const HostedAnalyticsOverviewInputV1Schema = projectZodProtocolSchema(
+    z.strictObject({ ...address, ...selection, bucketMs: positive, limit: page.limit })
+        .check(range(), z.refine(({ since, until }) => since - (until - since) >= 0)),
+);
 const namesInput = z.strictObject({ limit: page.limit, offset: page.offset, ...address, ...time }).check(range());
 const propertiesInput = z.strictObject({ ...address, ...time, ...page, event: z.optional(text) }).check(range());
 const trendInput = z.strictObject({ ...address, ...selection, bucketMs: positive, event: z.optional(text) }).check(range());
@@ -82,6 +86,19 @@ const breakdownRow = z.strictObject({ key: z.string(), events: integer, uniqueAc
 const bucket = z.strictObject({ at: integer, events: integer, uniqueActors: nullableCount });
 const trendResult = z.strictObject({ totalEvents: integer, uniqueActors: nullableCount, buckets: z.array(bucket) });
 const breakdownResult = z.strictObject({ rows: z.array(breakdownRow), hasMore: z.boolean() });
+export const HostedAnalyticsOverviewResultV1Schema = projectZodProtocolSchema(z.strictObject({
+    trend: trendResult,
+    previous: trendResult,
+    pageviews: trendResult,
+    breakdowns: z.strictObject({
+        device: breakdownResult,
+        service: breakdownResult,
+        path: z.nullable(breakdownResult),
+        referrer: z.nullable(breakdownResult),
+        event: z.nullable(breakdownResult),
+        browser: z.nullable(breakdownResult),
+    }),
+}));
 const retentionPoint = z.strictObject({ dayOffset: integer, actors: nullableCount, rate: z.nullable(z.number()) });
 const retentionResult = z.strictObject({
     cohorts: z.array(z.strictObject({ at: integer, actors: integer, retention: z.array(retentionPoint) })),

@@ -35,6 +35,7 @@ const DAY = 86_400_000;
 type Filters = NonNullable<TelemetryAnalyticsInput<'trend'>['filters']>;
 type Breakdown = TelemetryAnalyticsResult<'breakdown'>;
 type Dimension = TelemetryAnalyticsInput<'breakdown'>['dimension'];
+type InitialBreakdowns = Partial<Record<Dimension['kind'], Breakdown | null>>;
 
 /** The page's filter dimensions in the analytics contract's own words (`AnalyticsFilterV1.kind`). */
 const FILTER_KIND: Readonly<
@@ -222,6 +223,7 @@ export async function readProductBreakdown(
   segment: ProductBreakdownSegment,
   visitors: number | null,
   signal: AbortSignal,
+  initialBreakdowns?: InitialBreakdowns,
 ): Promise<ProductBreakdownList> {
   if (segment === 'properties') {
     const eventFilter = input.filters.find((filter) => filter.dimension === 'event' && filter.operator === 'is');
@@ -246,7 +248,11 @@ export async function readProductBreakdown(
   }
   const dimension = BREAKDOWN_DIMENSION[segment];
   if (!dimension) return EMPTY_BREAKDOWN;
-  const result = await reads.analytics('breakdown', { ...analyticsSelection(input), dimension, limit: ROWS + 1 }, signal);
+  const initial = initialBreakdowns?.[dimension.kind];
+  if (initial === null) {
+    throw new HappyError('analytics_store_unavailable', false, { code: 'analytics_store_unavailable' });
+  }
+  const result = initial ?? await reads.analytics('breakdown', { ...analyticsSelection(input), dimension, limit: ROWS + 1 }, signal);
   const list = listOf(result, visitors, segment === 'events' ? PAGEVIEW : undefined);
   if (segment !== 'events') return list;
   return {
@@ -271,18 +277,27 @@ export async function readProductAnalytics(
     collectorReadiness: ProductReadiness | null;
     signal?: AbortSignal;
   }>,
-): Promise<Readonly<{ data: Omit<ProductAnalyticsData, 'funnel'>; visitors: number | null }>> {
+): Promise<Readonly<{
+  data: Omit<ProductAnalyticsData, 'funnel'>;
+  visitors: number | null;
+  initialBreakdowns?: InitialBreakdowns;
+}>> {
   const bucketMs = productBucketMs(input.windowMs);
   const selection = analyticsSelection(input);
   const { since } = selection;
   const { signal } = input;
+  const overview = reads.productOverview
+    ? await reads.productOverview({ ...selection, bucketMs, limit: ROWS + 1 }, signal)
+    : undefined;
   const [
     trend,
     previous,
     pageviews,
     device,
     service,
-  ] = await Promise.all([
+  ] = overview ? [
+    overview.trend, overview.previous, overview.pageviews, overview.breakdowns.device, overview.breakdowns.service,
+  ] as const : await Promise.all([
     reads.analytics('trend', { ...selection, bucketMs }, signal),
     reads.analytics(
       'trend',
@@ -377,7 +392,7 @@ export async function readProductAnalytics(
     releases: [],
     surfaces: service.rows.flatMap((row) => (row.key ? [row.key] : [])),
   };
-  return { data, visitors };
+  return { data, visitors, initialBreakdowns: overview?.breakdowns };
 }
 
 /** `telemetry.funnel.read` for one named funnel; `funnelId` null reads the Environment's first. */

@@ -2,11 +2,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { DeploymentEventsPublicKeyV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
-import { HostedAnalyticsFunnelReadInputV1Schema } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
+import { HostedAnalyticsFunnelReadInputV1Schema, HostedAnalyticsOverviewInputV1Schema } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import { resolveAnalyticsRetentionDays } from '@happier-dev/protocol/plugins/data/daemonDatabaseLimitsV1';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { createAnalyticsEventNormalizer, createAnalyticsIngressBudget, createClickHouseAnalyticsStore,
+import { ANALYTICS_PAGEVIEW_EVENT, createAnalyticsEventNormalizer, createAnalyticsIngressBudget, createClickHouseAnalyticsStore,
     parseAnalyticsIngestBatch, resolveDeploymentTelemetryFunnelsV1, selectFunnel,
     TELEMETRY_ANALYTICS_SCHEMAS_V1 as schemas } from '@happier-dev/plugins-telemetry/analytics';
 import { requiresHappierCloudTerms } from '@/app/legal/termsAcceptance';
@@ -450,6 +450,20 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
 
         try {
             switch (operation) {
+                case 'overview': return await run(HostedAnalyticsOverviewInputV1Schema, async ({ bucketMs, limit, ...window }) => {
+                    const { since, until } = window;
+                    const breakdown = (kind: 'device' | 'service' | 'path' | 'referrer' | 'event' | 'browser') =>
+                        clickhouse.queryBreakdown({ ...window, limit, dimension: { kind }, signal });
+                    // The initial cards fail independently, just as their individual reads do.
+                    const card = (kind: 'path' | 'referrer' | 'event' | 'browser') => breakdown(kind).catch(() => null);
+                    const [trend, previous, pageviews, device, service, path, referrer, event, browser] = await Promise.all([
+                        clickhouse.queryTrend({ ...window, bucketMs, signal }),
+                        clickhouse.queryTrend({ ...window, since: since - (until - since), until: since, bucketMs, signal }),
+                        clickhouse.queryTrend({ ...window, event: ANALYTICS_PAGEVIEW_EVENT, bucketMs, signal }),
+                        breakdown('device'), breakdown('service'), card('path'), card('referrer'), card('event'), card('browser'),
+                    ]);
+                    return { trend, previous, pageviews, breakdowns: { device, service, path, referrer, event, browser } };
+                });
                 case 'trend': return await run(schemas.trend.input, input => clickhouse.queryTrend({ ...input, signal }));
                 case 'breakdown': return await run(schemas.breakdown.input, input => clickhouse.queryBreakdown({ ...input, signal }));
                 case 'retention': return await run(schemas.retention.input, input => clickhouse.queryRetention({ ...input, signal }));
