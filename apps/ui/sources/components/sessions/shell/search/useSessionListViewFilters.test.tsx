@@ -294,8 +294,13 @@ describe('useSessionListViewFilters', () => {
         }));
         expect(remounted.getCurrent().filters.homeServerIds).toEqual([]);
         expect(remounted.getCurrent().filters.audiences).toEqual({ include: [], exclude: [] });
+        // Empty list selections do not narrow the mounted Home census. Pruning
+        // a selection and removing a Home from that census are distinct inputs.
         expect(buildSessionListFilterQueryHomes(remounted.getCurrent().filters, {
             storage: 'active', includeInactive: true, mountedHomeServerIds: [team.serverId],
+        }).map(home => home.serverId)).toEqual([team.serverId]);
+        expect(buildSessionListFilterQueryHomes(remounted.getCurrent().filters, {
+            storage: 'active', includeInactive: true, mountedHomeServerIds: [],
         })).toEqual([]);
     });
 

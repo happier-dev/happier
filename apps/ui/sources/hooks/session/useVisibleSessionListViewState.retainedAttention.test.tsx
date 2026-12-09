@@ -146,6 +146,17 @@ describe('visible session-list retained attention through real state', () => {
     let listedSessions: ReturnType<typeof createSessionFixture>[] = [];
     const transportRequests: string[] = [];
 
+    async function prepareDraftCollection() {
+        const { getSyncSingleton } = await import('@/sync/runtime/getSyncSingleton');
+        const { storage } = await import('@/sync/domains/state/storage');
+        // Collection hydration belongs to mounted list demand, not Account
+        // restoration. Prepare through the same owner before measuring rows.
+        const stop = getSyncSingleton().observeSessionDraftCollection({ serverId, accountId: 'u1' });
+        try {
+            await vi.waitFor(() => expect(storage.getState().isSessionDraftsReady).toBe(true));
+        } finally { stop(); }
+    }
+
     beforeEach(async () => {
         transportRequests.length = 0;
         archiveResponse = undefined;
@@ -315,7 +326,7 @@ describe('visible session-list retained attention through real state', () => {
         storage.getState().applyServerScopedSessionListRows(serverId,
             sessions.map(session => storage.getState().sessionListRowsByServerId[serverId]![session.id]!),
             { source: 'ordinary', mode: 'replace' });
-        await vi.waitFor(() => expect(storage.getState().isSessionDraftsReady).toBe(true));
+        await prepareDraftCollection();
         route.pathname = '/';
         mountedRowCost.os = 'ios';
         const rowId = (sessionId: string, role: 'base' | 'needsYou' = 'base') => `session-list-item-${buildSessionListIndexNodeId({
@@ -458,7 +469,7 @@ describe('visible session-list retained attention through real state', () => {
         await getSyncSingleton().refreshSessions({ awaitSessionListHydration: true });
         storage.getState().applySettingsLocal({ sessionListLayoutV1: 'projects', hideInactiveSessions: false,
             sessionListAttentionPlacementV1: 'both' });
-        await vi.waitFor(() => expect(storage.getState().isSessionDraftsReady).toBe(true));
+        await prepareDraftCollection();
         const draftId = '00000000-0000-4000-8000-000000000008';
         writeNewSessionDraft({ scope: { serverId, accountId: 'u1' }, draftId,
             patch: { text: 'Keep this draft focused' }, materializationIntent: 'userEdit' });
@@ -543,7 +554,7 @@ describe('visible session-list retained attention through real state', () => {
         storage.getState().applySessions(sessions);
         storage.getState().applyServerScopedSessionListRows(serverId, sessions.map(session =>
             storage.getState().sessionListRowsByServerId[serverId]![session.id]!), { source: 'ordinary', mode: 'replace' });
-        await vi.waitFor(() => expect(storage.getState().isSessionDraftsReady).toBe(true));
+        await prepareDraftCollection();
         route.pathname = '/';
         mountedRowCost.os = 'ios';
         const occurrenceId = (sessionId: string) => buildSessionListIndexNodeId({ type: 'session', serverId, sessionId });
@@ -936,20 +947,11 @@ describe('visible session-list retained attention through real state', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('keeps an idle list off an unrelated Machine grace deadline while presence expires on time', async () => {
+    it('keeps an idle list off unrelated Home-owned Machine presence changes', async () => {
         const { storage } = await import('@/sync/domains/state/storage');
         const { getSyncSingleton } = await import('@/sync/runtime/getSyncSingleton');
         const { useVisibleSessionListViewState } = await import('./useVisibleSessionListViewState');
-        // Account restoration returns before locally durable draft hydration settles.
-        // Wait for its real readiness publication before measuring only clock work.
-        const draftsReady = createDeferred<void>();
-        const stopReadiness = storage.subscribe(state => {
-            if (state.isSessionDraftsReady) draftsReady.resolve();
-        });
-        try {
-            if (storage.getState().isSessionDraftsReady) draftsReady.resolve();
-            await draftsReady.promise;
-        } finally { stopReadiness(); }
+        await prepareDraftCollection();
         const { settingsVersion, settingsScope } = storage.getState();
         if (settingsVersion === null) throw new Error('Expected hydrated Account settings before the idle-clock measurement');
         await getSyncSingleton().refreshAccountSettingsFromServer(
@@ -967,7 +969,8 @@ describe('visible session-list retained attention through real state', () => {
             { source: 'ordinary', mode: 'replace' });
         route.pathname = '/';
         const listCounter = createRenderCommitCounter();
-        const machines = [{ active: true, activeAt: now }];
+        const machines = [{ active: true, activeAt: now, presenceProtocolVersion: 1 as const }];
+        publishMachineActivity(machines[0], machines[0], []);
         function Presence() {
             const instant = useMachinePresenceNowMs(machines);
             return React.createElement('machine-presence', { online: isMachineOnline(machines[0], instant) });
