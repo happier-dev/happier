@@ -38,7 +38,13 @@ import {
   createDesignPackageAssetV1, decodeDesignPackageV1, includeDesignWorkAssetIds, type DesignPackageAssetV1,
 } from '../artifacts/designPackageV1.js';
 import { importDesignSvg } from '../artifacts/designMarkup.js';
-import { DESIGN_IMAGE_MIME_TYPES } from '../artifacts/designMediaImport.js';
+import {
+  createDesignMediaSourceAsset,
+  DESIGN_IMAGE_MIME_TYPES,
+  validateKeepOriginalSvgBytes,
+  type DesignMediaSourceIntakeItem,
+  type DesignSvgImportMode,
+} from '../artifacts/designMediaImport.js';
 import { designImageResolver } from './designPanelCard.js';
 import { createDesignLayerHistory, designHistoryOverlaps, designHistorySteps, type DesignHistoryDirection, type DesignLayerHistoryEntry, type DesignLayerHistoryStep } from './editor/designLayerHistory.js';
 import type { DesignAppearanceSource } from './designAppearance.js';
@@ -62,8 +68,19 @@ import {
 } from './editor/DesignCanvasEditor.js';
 import type { DesignFillControls, DesignFillCreateRequest } from './editor/DesignFill.js';
 import { designNextViewports, designWorkWithEffectiveViewports, type DesignFramePlacement } from './editor/designWorkProjection.js';
-import { createDesignPresenceStore, DesignDiscussionDemand, DesignPresenceSource, designPresenceViewers,
-  type DesignCommentModeration, type DesignCommentThread, type DesignPresenceSnapshot } from './editor/designCollaboration.js';
+import {
+  buildDesignCommentParts,
+  createDesignPresenceStore,
+  designCommentInputText,
+  DesignDiscussionDemand,
+  DesignPresenceSource,
+  designPresenceViewers,
+  type DesignCommentExpressionHost,
+  type DesignCommentInput,
+  type DesignCommentModeration,
+  type DesignCommentThread,
+  type DesignPresenceSnapshot,
+} from './editor/designCollaboration.js';
 import {
   loadDesignStudioPreviousLinkReviews,
   type DesignLinkReviewHistoryEntry,
@@ -175,6 +192,8 @@ export type DesignEditorMountInput = Readonly<{
    * presence and never reads the Work's discussions. The page decides it once, from the opened Artifact's kind.
    */
   frozenPreview?: boolean;
+  /** Shared expression/pack/GIF resolution and picker host for rich comments. */
+  expressionHost?: DesignCommentExpressionHost;
   /** Open a Work this editor just created (Fill's Create design); absent, the status line names it instead. */
   onCreatedWork?(artifactId: string): Promise<void>;
   /** Optional host reader for rotated/revoked preview-link review discussions (`GET /v1/artifacts/:artifactId/public-review-discussions`). */
@@ -483,17 +502,18 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (linkReviewInvalidated) { linkReviewInvalidated = false; openLinkReview(); }
     });
   }
-  async function replyOnLink(parent: DesignLinkReviewParent, text: string) {
+  async function replyOnLink(parent: DesignLinkReviewParent, draft: DesignCommentInput) {
     try {
       // Guests see the name a reply carries; the owner's profile name, else "Owner".
       const profile = await input.executeAction('account.profile.get', {}, options);
       const name = !isPluginActionApprovalRequestCreated(profile) && isRecord(profile) && typeof profile.name === 'string' && profile.name.trim()
         ? profile.name.trim() : 'Owner';
+      const parts = buildDesignCommentParts(draft);
       const result = await input.executeAction('artifact.public_link.comments.reply', {
         artifactId: parent.artifactId, shareId: parent.shareId,
         comment: { localId: globalThis.crypto.randomUUID(), replyTo: parent.commentId,
-          content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text }], publicReview: { name } } } },
-      }, options);
+          content: { t: 'plain', v: { v: 1, parts, publicReview: { name } } } },
+      } as unknown as JsonValue, options);
       if (isPluginActionApprovalRequestCreated(result) || !root || input.signal.aborted) return;
       input.onStatus('');
       openLinkReview();
@@ -558,8 +578,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (discussion.throughSeq !== undefined && post.message.seq === discussion.throughSeq + 1) discussion.throughSeq = post.message.seq;
     projectDiscussion(discussion);
   }
-  function comment(actionId: string, target: Readonly<{ frameId: string; nodeId: string }>, text: string, parent: unknown, extra: Record<string, JsonValue>) {
-    const content = { v: 1, parts: [{ t: 'text', text }] };
+  function comment(actionId: string, target: Readonly<{ frameId: string; nodeId: string }>, draft: DesignCommentInput, parent: unknown, extra: Record<string, JsonValue>) {
+    const content = { v: 1, parts: buildDesignCommentParts(draft) };
     return input.executeAction(actionId, {
       target: nodeRef(target), localId: globalThis.crypto.randomUUID(), content, ...(parent ? { parentMessageRef: parent as JsonValue } : {}), ...extra,
     } as unknown as JsonValue, options).then(result => {
@@ -588,8 +608,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     } });
   }
 
-  async function askAgent(target: { frameId: string; nodeId: string }, text: string, parent: unknown) {
+  async function askAgent(target: { frameId: string; nodeId: string }, draft: DesignCommentInput, parent: unknown) {
     if (!input.sessionId && !input.hostApi) return;
+    const text = designCommentInputText(draft);
     if (isDesignLinkReviewParent(parent)) {
       if (root && !input.signal.aborted && input.hostApi) {
         try {
@@ -613,12 +634,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       return undefined;
     }
-    const created = !parent && text ? await comment(DESIGN_ACTION_IDS.commentsReply, target, text, null, {}) : undefined;
+    const hasDraft = buildDesignCommentParts(draft).length > 0;
+    const created = !parent && hasDraft ? await comment(DESIGN_ACTION_IDS.commentsReply, target, draft, null, {}) : undefined;
     const committedParent = DiscussionMessageRefV1Schema.safeParse(parent ?? created);
     if (committedParent.success && root && !input.signal.aborted) {
       try {
         if (input.sessionId) {
-          await comment(DESIGN_ACTION_IDS.commentsAskAgent, target, parent && text ? text : 'Please look at this.',
+          await comment(DESIGN_ACTION_IDS.commentsAskAgent, target, parent && hasDraft ? draft : 'Please look at this.',
             committedParent.data, { sessionId: input.sessionId });
           if (root && !input.signal.aborted) await input.hostApi?.openSideChat({
             kind: 'existing', serverId: input.serverId, sessionId: input.sessionId,
@@ -851,13 +873,79 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const libraries = new Map<string, DesignLibrarySnapshot>();
   const libraryReads = new Set<string>();
   let libraryBasis: DesignWorkV1 | undefined;
+  let libraryPlacements: readonly DesignLibraryPlacement[] = [];
   let libraryBehind: readonly DesignLibraryPlacement[] = [];
 
-  function behindLibraries() {
-    if (libraryBasis === work) return libraryBehind;
+  function syncLibraryProjection() {
+    if (libraryBasis === work) return;
     libraryBasis = work;
-    libraryBehind = projectDesignLibraryPlacements(work, libraries).behind;
+    const projectedLibrary = projectDesignLibraryPlacements(work, libraries);
+    libraryPlacements = projectedLibrary.placements;
+    libraryBehind = projectedLibrary.behind;
+  }
+
+  function behindLibraries() {
+    syncLibraryProjection();
     return libraryBehind;
+  }
+
+  function allLibraryPlacements() {
+    syncLibraryProjection();
+    return libraryPlacements;
+  }
+
+  function swapTargetsForSystem(systemId: string) {
+    const library = libraries.get(systemId);
+    if (!library) return [];
+    return library.blocks.map((block) => ({
+      systemId,
+      blockId: block.id,
+      title: block.title,
+      ...(block.category ? { category: block.category } : {}),
+    }));
+  }
+
+  function refreshLibraryPlacement(
+    placement: DesignLibraryPlacement,
+    mode: 'reset' | 'detach' | 'swap',
+    swapTarget?: Readonly<{ systemId: string; blockId: string }>,
+  ) {
+    let localChangesKept: number | undefined;
+    return enqueue(async () => {
+      const payload: Record<string, JsonValue> = {
+        ...mutationBasis(),
+        frameId: placement.frameId,
+        nodeId: placement.nodeId,
+        mode,
+        ...(mode === 'detach'
+          ? {}
+          : {
+              systemRef: {
+                serverId: input.serverId,
+                artifactId: swapTarget?.systemId ?? placement.systemId,
+              },
+            }),
+        ...(mode === 'swap' && swapTarget ? { blockId: swapTarget.blockId } : {}),
+      };
+      const result = await input.executeAction(DESIGN_BLOCK_ACTION_IDS.refresh, payload, options);
+      if (awaitingApproval(result, `library ${mode}`)) return;
+      if (!isRecord(result) || typeof result.frameRevision !== 'number') {
+        throw new Error('The library block change could not be read.');
+      }
+      if (typeof result.localChangesKept === 'number') {
+        localChangesKept = result.localChangesKept;
+      }
+      acceptMutation(result);
+      const inverse = DesignLayerEditV1Schema.array().safeParse(result.inverse);
+      await reopen();
+      if (
+        inverse.success
+        && inverse.data.length
+        && committed?.frames[placement.frameId]?.frameRevision === result.frameRevision
+      ) {
+        layerHistory.record({ frameId: placement.frameId, inverse: inverse.data });
+      }
+    }).then(() => (localChangesKept === undefined ? undefined : { localChangesKept }));
   }
 
   function observeLibraries() {
@@ -875,7 +963,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!entry || !isRecord(entry[1]) || !Array.isArray(entry[1].blocks)) continue;
       libraries.set(entry[0], { blocks: entry[1].blocks.flatMap((block: unknown) => isRecord(block) && typeof block.id === 'string'
         && typeof block.title === 'string' && typeof block.revision === 'number'
-        ? [{ id: block.id, title: block.title, revision: block.revision }] : []) });
+        ? [{ id: block.id, title: block.title, revision: block.revision, ...(typeof block.category === 'string' ? { category: block.category } : {}) }] : []) });
     }
     libraryBasis = undefined;
     if (writes === 0) render();
@@ -1181,7 +1269,17 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             sideChatDocked={input.appearanceSource ? input.appearanceSource.current().sideChatDocked : Boolean(input.sideChatDocked)}
             {...(artifact && !input.readOnly && !input.frozenPreview ? { fill: fillControls() } : {})}
             {...(artifact && editable() && canWrite() ? {
-              library: { behind: behindLibraries(), onUpdate: updateLibraryPlacements, save: librarySave },
+              library: {
+                behind: behindLibraries(),
+                placements: allLibraryPlacements(),
+                onUpdate: updateLibraryPlacements,
+                onReset: (placement: DesignLibraryPlacement) => refreshLibraryPlacement(placement, 'reset'),
+                onDetach: (placement: DesignLibraryPlacement) => refreshLibraryPlacement(placement, 'detach'),
+                onSwap: (placement: DesignLibraryPlacement, target: Readonly<{ systemId: string; blockId: string }>) =>
+                  refreshLibraryPlacement(placement, 'swap', target),
+                swapTargets: swapTargetsForSystem,
+                save: librarySave,
+              },
             } : {})}
             {...(editable() ? {
               ...(artifact ? { history } : {}),
@@ -1191,6 +1289,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               onRedo: () => replay('redo'),
               ...(canWrite() ? {
                 onInsertImage: insertImage,
+                onInsertMediaSource: insertMediaSourceItem,
                 ...(artifact ? {
                   removeBackground: {
                     state: bgRemovalState,
@@ -1211,10 +1310,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               ...(artifact ? { onDecideProposal: (proposal: Parameters<NonNullable<Parameters<typeof DesignCanvasEditor>[0]['onDecideProposal']>>[0], decision: 'accept' | 'decline') =>
                 decideProposal(proposal.ref, decision) } : {}),
             } : {})}
+            {...(input.expressionHost ? { expressionHost: input.expressionHost } : {})}
             {...(artifact ? {
               onResolveThread: resolveThread,
-              onComment: (target: Parameters<typeof nodeRef>[0], text: string, parent: unknown) => isDesignLinkReviewParent(parent)
-                ? void replyOnLink(parent, text) : comment(DESIGN_ACTION_IDS.commentsReply, target, text, parent, {}),
+              onComment: (target: Parameters<typeof nodeRef>[0], draft: DesignCommentInput, parent: unknown) => isDesignLinkReviewParent(parent)
+                ? void replyOnLink(parent, draft) : comment(DESIGN_ACTION_IDS.commentsReply, target, draft, parent, {}),
               ...(!input.frozenPreview && !input.readOnly ? { onModerateComment: moderateLinkComment } : {}),
               ...(input.sessionId || input.hostApi ? { onAskAgent: askAgent } : {}),
               onMix: mix,
@@ -1757,7 +1857,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
   }
 
-  async function insertImage(file: File, target?: DesignLayerInsertTarget): Promise<readonly string[] | undefined> {
+  async function insertImage(
+    file: File,
+    target?: DesignLayerInsertTarget,
+    importOptions?: Readonly<{ svgMode?: DesignSvgImportMode }>,
+  ): Promise<readonly string[] | undefined> {
     if (!editable()) return;
     const frameId = target?.frameId ?? Object.keys(work.frames)[0];
     if (!frameId) {
@@ -1773,11 +1877,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (!root || input.signal.aborted) return;
       const replace = target?.replace;
-      const asset = mime === 'image/svg+xml' ? undefined : createDesignPackageAssetV1(mime, bytes);
+      const keepOriginalSvg = mime === 'image/svg+xml' && importOptions?.svgMode === 'keep-original';
+      const asset = mime === 'image/svg+xml'
+        ? (keepOriginalSvg ? createDesignPackageAssetV1(mime, validateKeepOriginalSvgBytes(bytes)) : undefined)
+        : createDesignPackageAssetV1(mime, bytes);
       let operation: DesignLayerEditV1;
       let selection: readonly string[];
       if (replace) {
-        if (!asset) throw new Error('Choose a PNG, JPEG, WebP, or GIF image to replace this one.');
+        if (!asset) throw new Error('Choose a PNG, JPEG, WebP, GIF, or Keep-original SVG image to replace this one.');
         operation = { op: 'set_asset', nodeId: replace, assetId: asset.assetId };
         selection = [replace];
       } else {
@@ -1785,7 +1892,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (asset) {
           const id = globalThis.crypto.randomUUID();
           layerTree = { roots: [id], nodes: { [id]: {
-            kind: 'element', namespace: 'html', tag: 'img', children: [], attributes: { alt: file.name }, styles: {}, assetId: asset.assetId,
+            kind: 'element', namespace: 'html', tag: 'img', children: [],
+            attributes: {
+              alt: file.name,
+              ...(keepOriginalSvg ? { 'data-design-svg-mode': 'keep-original' } : {}),
+            },
+            styles: {}, assetId: asset.assetId,
           } } };
         } else {
           layerTree = importDesignSvg(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
@@ -1817,11 +1929,53 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return inserted;
   }
 
+  /** Single Design intake path for Plan B mediaSource / Store asset-pack items. */
+  async function insertMediaSourceItem(
+    item: DesignMediaSourceIntakeItem,
+    target?: DesignLayerInsertTarget,
+  ): Promise<readonly string[] | undefined> {
+    if (!editable()) return;
+    const frameId = target?.frameId ?? Object.keys(work.frames)[0];
+    if (!frameId) {
+      input.onStatus('Open a frame to insert an image.');
+      return;
+    }
+    let inserted: readonly string[] | undefined;
+    try {
+      const { asset, layerTree } = createDesignMediaSourceAsset(item);
+      const operation: DesignLayerEditV1 = { op: 'insert_layers', parentId: target?.parentId ?? null, layerTree };
+      const operations = [operation];
+      await enqueue(async snapshot => {
+        if (!editable()) return;
+        const frame = snapshot.frames[frameId];
+        if (!frame) throw new Error('The selected frame is missing.');
+        const alreadyOpened = repo ? media?.assets.has(asset.assetId) : snapshot.assets.includes(asset.assetId);
+        const suppliedAsset = alreadyOpened ? undefined : asset;
+        if (repo && suppliedAsset) {
+          if (await writeLayers(snapshot, frameId, frame.frameRevision, operations, { asset: suppliedAsset })) {
+            inserted = layerTree.roots;
+          }
+          return;
+        }
+        editDesignWorkLayers(snapshot, frameId, operations, (artifact?.revision.bodyVersion ?? frame.frameRevision) + 1);
+        const withAsset = suppliedAsset ? await storeImageAsset(snapshot, suppliedAsset) : snapshot;
+        if (withAsset && await writeLayers(withAsset, frameId, frame.frameRevision, operations)) inserted = layerTree.roots;
+      });
+    } catch (error) {
+      if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The asset could not be inserted.');
+    }
+    return inserted;
+  }
+
   /** Images are saved by the own-Account Design write, the path every other Studio edit takes: a press asks nothing. */
   async function storeImageAsset(snapshot: DesignWorkV1, asset: DesignPackageAssetV1) {
     const active = artifactBasis();
     const result = await input.executeAction(DESIGN_ACTION_IDS.assetsAdd, {
-      ref: active.ref, expectedRevision: active.revision, mime: asset.mime, data: encodeBase64(asset.bytes),
+      ref: active.ref,
+      expectedRevision: active.revision,
+      mime: asset.mime,
+      data: encodeBase64(asset.bytes),
+      ...(asset.mime === 'image/svg+xml' ? { svgMode: 'keep-original' } : {}),
     }, options);
     if (awaitingApproval(result, 'image')) return undefined;
     active.revision = readRevision(result);

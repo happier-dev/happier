@@ -101,10 +101,12 @@ const DesignSocialDraftSchema = z.object({ text: z.string().min(1) });
 export type DesignSocialDraft = z.infer<typeof DesignSocialDraftSchema>;
 
 /** What Home, the Project tab and Social open the Studio with; each fact is read on its own, so one bad one drops only itself. */
+export type DesignStudioStarter = 'figma' | 'assets';
 export type DesignStudioLaunch = Readonly<{
   project?: DesignStudioProject;
   socialDraft?: DesignSocialDraft;
   repoEvidence?: DesignEvidenceV1;
+  starter?: DesignStudioStarter;
 }>;
 
 function launchField(launchInput: unknown, key: keyof DesignStudioLaunch): unknown {

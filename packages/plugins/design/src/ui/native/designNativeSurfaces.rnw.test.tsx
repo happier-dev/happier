@@ -421,12 +421,15 @@ describe('Design Home (native)', () => {
     const view = await mount(renderHome, catalog, {}, draft);
     await view.pressStarting('Pricing');
     await view.press('New design');
+    await view.pressStarting('Blank canvas');
     expect(view.opened).toEqual([studio('work/pricing', draft), studio('work/untitled', draft)]);
   });
 
-  it('New design creates an Untitled Work in one press and opens it in the Studio', async () => {
+  it('New design opens the starter chooser and creates an Untitled Work once Blank canvas is chosen', async () => {
     const view = await mount(renderHome, catalog);
     await view.press('New design');
+    expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create)).toEqual([]);
+    await view.pressStarting('Blank canvas');
     expect(
       view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create),
     ).toEqual([
@@ -443,6 +446,7 @@ describe('Design Home (native)', () => {
       return catalog(id, input);
     });
     await view.press('New design');
+    await view.pressStarting('Blank canvas');
     expect(view.text()).toContain('Your Home is offline.');
     expect(view.opened).toEqual([]);
     await view.press('Retry');

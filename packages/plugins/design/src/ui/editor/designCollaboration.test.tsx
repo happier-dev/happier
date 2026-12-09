@@ -2,9 +2,10 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { projectDesignLinkReview } from '../../actions/designCommentActions.js';
 import { createPricingWork, layerIdByName } from '../../testkit/pricingWork.js';
 import { DesignCanvasEditor, type DesignCanvasEditorProps } from './DesignCanvasEditor.js';
-import { designPresenceViewers, designProposedFrame, type DesignCommentThread, type DesignProposalReviewItem } from './designCollaboration.js';
+import { buildDesignCommentParts, designPresenceViewers, designProposedFrame, type DesignCommentThread, type DesignProposalReviewItem } from './designCollaboration.js';
 
 beforeAll(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -281,5 +282,111 @@ describe('Design collaboration', () => {
             await editor.unmount();
             rect.mockRestore();
         }
+    });
+
+    it('E-R-03: authors expression-only comments, renders admitted pack assets and consented GIFs, and falls back when denied/unavailable', async () => {
+        const work = createPricingWork();
+        const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
+        const admittedSticker = {
+            kind: 'pack_asset' as const,
+            packId: 'party-pack',
+            assetId: 'ship',
+            version: '2',
+            label: 'Ship it',
+        };
+        const deniedSticker = {
+            kind: 'pack_asset' as const,
+            packId: 'private-pack',
+            assetId: 'secret',
+            version: '1',
+            label: 'Secret',
+        };
+        const consentedGif = {
+            kind: 'linked_gif' as const,
+            providerId: 'klipy',
+            vendorId: 'gif-1',
+            label: 'Celebration',
+            attribution: 'via KLIPY',
+        };
+        const unavailableGif = {
+            kind: 'linked_gif' as const,
+            providerId: 'disabled-provider',
+            vendorId: 'gif-2',
+            label: 'Offline dance',
+        };
+        const thread: DesignCommentThread = {
+            id: 't-expr', frameId: 'pricing-page', nodeId: cta, where: 'Pricing › Start a Team', resolved: false, parent: { messageId: 'm1' },
+            messages: [{
+                id: 'm1',
+                author: { name: 'Jules Ortega', initials: 'JO', color: '#E0862D', agent: false },
+                text: ':Ship it: :Secret: Celebration Offline dance',
+                parts: [
+                    { text: ':Ship it:', expression: admittedSticker },
+                    { text: ':Secret:', expression: deniedSticker },
+                    { text: 'Celebration', expression: consentedGif },
+                    { text: 'Offline dance', expression: unavailableGif },
+                ],
+                at: '10:14',
+            }],
+        };
+        const onComment = vi.fn();
+        const editor = await mount({
+            work,
+            comments: [thread],
+            onComment,
+            initialSelection: null,
+            expressionHost: {
+                resolvePackAsset: async (ref) => ref.packId === 'party-pack'
+                    ? { mediaType: 'image/png', dataUrl: 'data:image/png;base64,iVBORw0KGgo=' }
+                    : null,
+                resolveLinkedGif: async (ref) => ref.providerId === 'klipy'
+                    ? { url: 'https://media.example.test/celebration.gif', alt: ref.label, attribution: ref.attribution }
+                    : { unavailable: true },
+                availableExpressions: [
+                    { label: 'Ship it', expression: admittedSticker },
+                ],
+            },
+        });
+        await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-pin')!.click());
+        const popover = editor.container.querySelector('.dce-thread')!;
+
+        // Admitted sticker renders as <img>; denied sticker renders fallback label only.
+        const stickerImg = popover.querySelector<HTMLImageElement>('img.dce-expr-img');
+        expect(stickerImg?.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=');
+        expect(popover.textContent).toContain(':Secret:');
+
+        // Consented GIF renders as <img>; unavailable GIF renders unavailable notice.
+        const gifImg = popover.querySelector<HTMLImageElement>('img.dce-expr-gif');
+        expect(gifImg?.getAttribute('src')).toBe('https://media.example.test/celebration.gif');
+        expect(popover.textContent).toContain('Offline dance');
+        expect(popover.textContent).toContain('GIF unavailable');
+
+        // Author an expression-only comment without typing text.
+        await act(async () => editor.button('Add expression')!.click());
+        await act(async () => editor.button('Ship it')!.click());
+        await act(async () => editor.button('Send')!.click());
+        expect(onComment).toHaveBeenCalledWith(
+            { frameId: 'pricing-page', nodeId: cta },
+            { text: '', expressions: [admittedSticker] },
+            { messageId: 'm1' },
+        );
+
+        // Link review projection preserves expression-only guest comments through canonical expression parts.
+        const projected = projectDesignLinkReview([
+            {
+                id: 'g1',
+                createdAt: 1700000000000,
+                hidden: false,
+                author: 'guest',
+                content: {
+                    parts: buildDesignCommentParts({ text: '', expressions: [admittedSticker] }) as readonly Readonly<{ t: string; text?: string; attachment?: unknown; reference?: unknown }>[],
+                    publicReview: { name: 'Guest' },
+                },
+            },
+        ], { artifactId: 'work-1', shareId: 'share-1' }, work);
+        expect(projected[0]?.messages[0]?.text).toBe(':Ship it:');
+        expect(projected[0]?.messages[0]?.parts?.[0]?.expression).toEqual(admittedSticker);
+
+        await editor.unmount();
     });
 });

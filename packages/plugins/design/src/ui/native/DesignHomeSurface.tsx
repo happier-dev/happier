@@ -41,14 +41,17 @@ import {
 } from '@happier-dev/plugin-sdk/resources';
 import type { PluginUiHostApi, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 
+import { DESIGN_FRAME_PRESETS } from '../../artifacts/designFramePresets.js';
 import { listDesignArtifacts } from '../designArtifactReads.js';
 import { designHandoffOutcome } from '../designMessages.js';
 import { designProjectLabel, listDesignProjects } from '../designProjects.js';
 import {
   DESIGN_STUDIO_IMPORT_PATH,
+  designStudioProjectPath,
   designStudioSystemPath,
   designStudioWorkPath,
   readDesignSocialDraft,
+  type DesignStudioLaunch,
 } from '../designStudioRoutes.js';
 import { readWebsiteUrl } from '../systems/designSystemsModel.js';
 import {
@@ -86,6 +89,7 @@ import {
   designExecute,
   errorText,
   openDesignStudio,
+  type DesignFramePresetId,
 } from './designNativeActions.js';
 
 type Catalog = Readonly<{
@@ -422,17 +426,31 @@ type Notice = Readonly<{
   retry?: () => void;
 }>;
 
-/** The library-empty "Or start from": each starter is one press into an existing owner. */
+/** Shared 7-starter + preset entry owner used by both empty Home and the New design chooser. */
 function HomeStarters({
   busy,
-  onImport,
+  title = 'Or start from',
   onBlank,
+  onPreset,
   onRedesign,
+  onFigma,
+  onImport,
+  onExtractSystem,
+  onBrowseSystems,
+  onImportAssets,
+  onClose,
 }: Readonly<{
   busy: boolean;
-  onImport(): void;
+  title?: string;
   onBlank(): void;
+  onPreset(presetId: DesignFramePresetId): void;
   onRedesign(url: URL): Promise<string>;
+  onFigma(): void;
+  onImport(): void;
+  onExtractSystem(): void;
+  onBrowseSystems(): void;
+  onImportAssets(): void;
+  onClose?: () => void;
 }>) {
   const [asking, setAsking] = useState(false);
   const [draft, setDraft] = useState('');
@@ -450,70 +468,130 @@ function HomeStarters({
       .finally(() => setSending(false));
   };
   return (
-    <ItemGroup title="Or start from">
-      <Item
-        title="From a Project’s DESIGN.md"
-        subtitle="Bring in its tokens, type and voice"
-        icon={<Icon name="file" />}
-        showChevron
-        onPress={busy ? undefined : onImport}
-        testID="design.home.start.import"
-      />
-      <Item
-        title="Redesign a live page"
-        subtitle="Paste a URL; your agent rebuilds it as frames"
-        icon={<Icon name="globe" />}
-        showChevron
-        onPress={() => setAsking(true)}
-        testID="design.home.start.redesign"
-      />
-      {asking ? (
-        <Item
-          title="Page to redesign"
-          subtitle="Your configured Session rebuilds it as frames."
-          accessoryBelow
-          accessory={
-            <Stack gap="small">
-              <TextField
-                label="Page URL"
-                placeholder="example.com/pricing"
-                keyboardType="url"
-                autoCapitalize="none"
-                autoCorrect={false}
-                value={draft}
-                onChange={setDraft}
-                testID="design.home.redesign.url"
-              />
-              <Button
-                title={sending ? 'Sending…' : 'Redesign'}
-                variant="primary"
-                size="small"
-                disabled={!url || sending}
-                busy={sending}
-                onPress={send}
-                testID="design.home.redesign.send"
-              />
-              {outcome ? (
-                <Text
-                  variant="meta"
-                  tone="secondary"
-                  value={outcome}
-                  testID="design.home.redesign.outcome"
+    <Stack gap="small" testID="design.home.starters">
+      <ItemGroup
+        title={title}
+        {...(onClose
+          ? {
+              action: (
+                <Button
+                  title="Close"
+                  variant="plain"
+                  size="small"
+                  onPress={onClose}
+                  testID="design.home.starters.close"
                 />
-              ) : null}
-            </Stack>
-          }
+              ),
+            }
+          : {})}
+      >
+        <Item
+          title="Blank canvas"
+          subtitle="Desktop and phone frames, ready to sketch"
+          icon={<Icon name="edit" />}
+          showChevron
+          onPress={busy ? undefined : onBlank}
+          testID="design.home.start.blank"
         />
-      ) : null}
-      <Item
-        title="Blank canvas"
-        subtitle="Desktop and phone frames, ready to sketch"
-        icon={<Icon name="edit" />}
-        showChevron
-        onPress={busy ? undefined : onBlank}
-        testID="design.home.start.blank"
-      />
-    </ItemGroup>
+        {DESIGN_FRAME_PRESETS.map((preset) => (
+          <Item
+            key={preset.id}
+            title={preset.name}
+            subtitle={`${preset.width} × ${preset.height}`}
+            icon={<Icon name="edit" />}
+            showChevron
+            onPress={busy ? undefined : () => onPreset(preset.id)}
+            testID={`design.home.start.preset.${preset.id}`}
+          />
+        ))}
+        <Item
+          title="Redesign a live page"
+          subtitle="Paste a URL; your agent rebuilds it as frames"
+          icon={<Icon name="globe" />}
+          showChevron
+          onPress={() => setAsking(true)}
+          testID="design.home.start.redesign"
+        />
+        {asking ? (
+          <Item
+            title="Page to redesign"
+            subtitle="Your configured Session rebuilds it as frames."
+            accessoryBelow
+            accessory={
+              <Stack gap="small">
+                <TextField
+                  label="Page URL"
+                  placeholder="example.com/pricing"
+                  keyboardType="url"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  value={draft}
+                  onChange={setDraft}
+                  testID="design.home.redesign.url"
+                />
+                <Button
+                  title={sending ? 'Sending…' : 'Redesign'}
+                  variant="primary"
+                  size="small"
+                  disabled={!url || sending}
+                  busy={sending}
+                  onPress={send}
+                  testID="design.home.redesign.send"
+                />
+                {outcome ? (
+                  <Text
+                    variant="meta"
+                    tone="secondary"
+                    value={outcome}
+                    testID="design.home.redesign.outcome"
+                  />
+                ) : null}
+              </Stack>
+            }
+          />
+        ) : null}
+        <Item
+          title="Import from Figma"
+          subtitle="Bring in frames and styles from a .fig or JSON export"
+          icon={<Icon name="file" />}
+          showChevron
+          onPress={busy ? undefined : onFigma}
+          testID="design.home.start.figma"
+        />
+        <Item
+          title="From a Project’s DESIGN.md"
+          subtitle="Bring in its tokens, type and voice"
+          icon={<Icon name="file" />}
+          showChevron
+          onPress={busy ? undefined : onImport}
+          testID="design.home.start.import"
+        />
+        <Item
+          title="Extract a design system"
+          subtitle="Capture tokens, typography and surfaces from a codebase or URL"
+          icon={<Icon name="book" />}
+          showChevron
+          onPress={busy ? undefined : onExtractSystem}
+          testID="design.home.start.extract"
+        />
+        <Item
+          title="Browse design systems"
+          subtitle="Start from a curated or community design system"
+          icon={<Icon name="book" />}
+          showChevron
+          onPress={busy ? undefined : onBrowseSystems}
+          testID="design.home.start.systems"
+        />
+        <Item
+          title="Import assets"
+          subtitle="Bring in images, SVGs, icon sets or asset packs"
+          icon={<Icon name="folder" />}
+          showChevron
+          onPress={busy ? undefined : onImportAssets}
+          testID="design.home.start.assets"
+        />
+      </ItemGroup>
+    </Stack>
   );
 }
 
@@ -533,6 +611,7 @@ export function DesignHomePage({
   const [sort, setSort] = useState<DesignCatalogSort>('recent');
   const [view, setView] = useState<'grid' | 'list'>('grid');
   const [busy, setBusy] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [notice, setNotice] = useState<Notice>();
   const rows = useMemo(
     () => [...works.catalog.page.rows, ...systems.catalog.page.rows],
@@ -610,24 +689,49 @@ export function DesignHomePage({
       setBusy(false);
     }
   };
-  const studioLaunch = () =>
-    socialDraftText ? { socialDraft: { text: socialDraftText } } : undefined;
-  const create = () =>
+  const studioLaunch = (extra?: Partial<DesignStudioLaunch>): DesignStudioLaunch | undefined => {
+    const base: DesignStudioLaunch = {
+      ...(socialDraftText ? { socialDraft: { text: socialDraftText } } : {}),
+      ...extra,
+    };
+    return Object.keys(base).length > 0 ? base : undefined;
+  };
+  const createWork = (presetId?: DesignFramePresetId) =>
     void run(
       async () => {
-        const created = await createAndOpenDesignWork(hostApi, studioLaunch());
+        const created = await createAndOpenDesignWork(
+          hostApi,
+          studioLaunch(),
+          presetId ? { presetId } : undefined,
+        );
         if (created.kind === 'approval')
           setNotice({
             tone: 'info',
             text: 'Approve the request to finish creating your design.',
           });
+        setCreating(false);
       },
       'Design work could not be created.',
-      () => create(),
+      () => createWork(presetId),
     );
-  const openImport = () =>
+  const openImport = (starter?: DesignStudioLaunch['starter']) =>
     void run(
-      () => openDesignStudio(hostApi, DESIGN_STUDIO_IMPORT_PATH, studioLaunch()),
+      () =>
+        openDesignStudio(
+          hostApi,
+          DESIGN_STUDIO_IMPORT_PATH,
+          studioLaunch(starter ? { starter } : undefined),
+        ),
+      'Design could not be opened.',
+    );
+  const openSystemFlow = (flow: 'create' | 'registry') =>
+    void run(
+      () =>
+        openDesignStudio(
+          hostApi,
+          designStudioProjectPath(flow),
+          studioLaunch(),
+        ),
       'Design could not be opened.',
     );
   const openRow = (row: DesignCatalogRow) =>
@@ -770,7 +874,7 @@ export function DesignHomePage({
                 variant="primary"
                 busy={busy}
                 disabled={busy}
-                onPress={create}
+                onPress={() => createWork()}
                 testID="design.home.new"
               />
             }
@@ -779,16 +883,21 @@ export function DesignHomePage({
                 title="Import DESIGN.md"
                 variant="plain"
                 disabled={busy}
-                onPress={openImport}
+                onPress={() => openImport()}
                 testID="design.home.import"
               />
             }
           />
           <HomeStarters
             busy={busy}
-            onImport={openImport}
-            onBlank={create}
+            onBlank={() => createWork()}
+            onPreset={(presetId) => createWork(presetId)}
             onRedesign={redesign}
+            onFigma={() => openImport('figma')}
+            onImport={() => openImport()}
+            onExtractSystem={() => openSystemFlow('create')}
+            onBrowseSystems={() => openSystemFlow('registry')}
+            onImportAssets={() => openImport('assets')}
           />
         </Stack>
       </ScrollArea>
@@ -910,7 +1019,7 @@ export function DesignHomePage({
             }}
             primary={{
               label: busy ? 'Creating…' : 'New design',
-              onPress: create,
+              onPress: () => setCreating((current) => !current),
               testID: 'design.home.new',
             }}
             more={{
@@ -923,6 +1032,21 @@ export function DesignHomePage({
               },
             }}
           />
+          {creating ? (
+            <HomeStarters
+              title="Start a new design"
+              busy={busy}
+              onBlank={() => createWork()}
+              onPreset={(presetId) => createWork(presetId)}
+              onRedesign={redesign}
+              onFigma={() => openImport('figma')}
+              onImport={() => openImport()}
+              onExtractSystem={() => openSystemFlow('create')}
+              onBrowseSystems={() => openSystemFlow('registry')}
+              onImportAssets={() => openImport('assets')}
+              onClose={() => setCreating(false)}
+            />
+          ) : null}
           {folderPath}
           <HomeFolderCards folders={folderCards} tree={tree} onOpen={setChosenFolder} />
         </>

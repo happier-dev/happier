@@ -101,7 +101,7 @@ export type DesignLinkReviewComment = Readonly<{
     author: 'guest' | 'owner';
     email?: string;
     content: Readonly<{
-        parts: readonly Readonly<{ t: string; text?: string }>[];
+        parts: readonly Readonly<{ t: string; text?: string; attachment?: unknown; reference?: unknown }>[];
         publicReview?: Readonly<{ name: string; pin?: Readonly<{ frameId: string; nodeId: string }> }>;
     }> | null;
 }>;
@@ -156,10 +156,18 @@ export function projectDesignLinkReview(
             messages: messages.map(message => {
                 const owner = message.author === 'owner';
                 const name = message.content?.publicReview?.name ?? (owner ? 'You' : 'Guest');
-                const text = message.content?.parts.flatMap(part => part.t === 'text' && part.text ? [part.text] : []).join('')
+                const parts = message.content?.parts.flatMap(part => {
+                    if (part.t === 'text' && part.text) return [{ text: part.text }];
+                    if ((part.t === 'expression' && part.attachment) || (part.t === 'reference' && part.reference)) {
+                        const expression = readDiscussionMessageExpressionV1(part as Parameters<typeof readDiscussionMessageExpressionV1>[0]);
+                        if (expression) return [{ text: formatExpressionFallbackV1(expression), expression }];
+                    }
+                    return [];
+                }) ?? [];
+                const text = parts.map(part => part.text).join('')
                     || (owner ? 'Unreadable reply' : 'Unreadable guest comment');
                 return {
-                    id: message.id, text, hidden: message.hidden, ...(message.email ? { email: message.email } : {}),
+                    id: message.id, text, ...(parts.length ? { parts } : {}), hidden: message.hidden, ...(message.email ? { email: message.email } : {}),
                     author: { name, initials: name.split(/\s+/u).slice(0, 2).map(word => word[0]).join('').toUpperCase(),
                         color: 'var(--dce-accent)', agent: false, relation: owner ? 'Owner' : GUEST_RELATION },
                     at: new Date(message.createdAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }),

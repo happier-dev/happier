@@ -72,13 +72,17 @@ import {
 } from '../../render/renderDesignFrame.js';
 import { inlineDesignCascade } from '../../artifacts/designCode.js';
 import { DESIGN_CODE_EXPORT_FORMATS, DESIGN_TOKEN_EXPORT_FORMATS } from '../../artifacts/designExport.js';
-import { DESIGN_IMAGE_MIME_TYPES } from '../../artifacts/designMediaImport.js';
+import {
+  DESIGN_IMAGE_MIME_TYPES,
+  type DesignMediaSourceIntakeItem,
+  type DesignSvgImportMode,
+} from '../../artifacts/designMediaImport.js';
 import { rasterizeMountedDesignFrame } from '../../render/mountedDesignRender.js';
 import type { DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
 import { resolveDesignRenderScene, resolveDesignSceneTokens } from '../../render/resolveDesignRenderScene.js';
 import { DesignWorkHistory, type DesignHistoryActions } from './DesignWorkHistory.js';
 import { DesignMenu } from './DesignMenu.js';
-import { DESIGN_LIBRARY_CSS, DesignLibraryUpdates, DesignSaveToLibrary, type DesignLibraryControls } from './DesignLibrary.js';
+import { DESIGN_LIBRARY_CSS, DesignLibraryBlockSection, DesignLibraryUpdates, DesignSaveToLibrary, type DesignLibraryControls } from './DesignLibrary.js';
 import { DesignColorWell, DesignTokenPicker, swatchOf, tokenOf } from './designColorControls.js';
 import { Field } from './designField.js';
 import { paintDesignLayerPreview, restoreDesignLayerPreview, type DesignLayerPreviewOriginals } from '../../render/designLayerPreview.js';
@@ -118,6 +122,8 @@ import {
   DesignCommentsList,
   DesignPresenceStack,
   DesignProposalBanner,
+  type DesignCommentExpressionHost,
+  type DesignCommentInput,
   DesignProposalReview,
   type DesignCommentModeration,
   type DesignCommentThread,
@@ -243,10 +249,12 @@ export type DesignCanvasEditorProps = Readonly<{
   presence?: readonly DesignPresenceViewer[];
   /** Open comment threads on this work, each anchored to a layer of a frame. */
   comments?: readonly DesignCommentThread[];
+  /** Shared expression/pack/GIF resolution and picker host for rich comments. */
+  expressionHost?: DesignCommentExpressionHost;
   /** Post a comment on a layer (a new thread, or a reply when `parent` is set). */
-  onComment?: (target: Readonly<{ frameId: string; nodeId: string }>, text: string, parent: unknown) => void;
+  onComment?: (target: Readonly<{ frameId: string; nodeId: string }>, draft: DesignCommentInput, parent: unknown) => void;
   /** Hand the thread (or a new note on the layer) to an agent Session. */
-  onAskAgent?: (target: Readonly<{ frameId: string; nodeId: string }>, text: string, parent: unknown) => void | Promise<string | undefined>;
+  onAskAgent?: (target: Readonly<{ frameId: string; nodeId: string }>, draft: DesignCommentInput, parent: unknown) => void | Promise<string | undefined>;
   /** Agent edit proposals waiting for a person. */
   proposals?: readonly DesignProposalReviewItem[];
   onDecideProposal?: (proposal: DesignProposalReviewItem, decision: 'accept' | 'decline') => void;
@@ -264,7 +272,15 @@ export type DesignCanvasEditorProps = Readonly<{
   onUndo?: () => void | Promise<void>;
   onRedo?: () => void | Promise<void>;
   onEditError?: (message: string) => void;
-  onInsertImage?: (file: File, target?: DesignLayerInsertTarget) => Promise<readonly string[] | undefined>;
+  onInsertImage?: (
+    file: File,
+    target?: DesignLayerInsertTarget,
+    options?: Readonly<{ svgMode?: DesignSvgImportMode }>,
+  ) => Promise<readonly string[] | undefined>;
+  onInsertMediaSource?: (
+    item: DesignMediaSourceIntakeItem,
+    target?: DesignLayerInsertTarget,
+  ) => Promise<readonly string[] | undefined>;
   removeBackground?: Readonly<{
     state?: Readonly<{ frameId: string; nodeId: string; busy: boolean; progressLabel?: string | null; error?: string | null }> | null;
     onStart: (frameId: string, nodeId: string) => void;
@@ -1275,6 +1291,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       viewportId={exportPlacement?.viewport.id}
       tokens={tokens}
       stylesOf={stylesOf}
+      library={props.library}
       headerAction={
         studio ? (
           <button
@@ -1324,9 +1341,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       style={chrome === 'touch' ? {} : thread.x < 0 ? { right: 16, top: 16 } : { left: `max(8px, min(${thread.x + 12}px, calc(100% - 388px)))`, top: `max(8px, min(${thread.y}px, calc(100% - 440px)))` }}
       // A preview-link thread is moderated (not resolved); the owner can still privately Ask agent via Side Chat.
       canAskAgent={Boolean(props.onAskAgent && (openedThread || (chrome === 'touch' && thread.threadId === null)))}
-      onReply={(text) => props.onComment?.({ frameId: thread.frameId, nodeId: thread.nodeId }, text, openedThread?.parent ?? null)}
-      onAskAgent={async (text) => {
-        const threadId = await props.onAskAgent?.({ frameId: thread.frameId, nodeId: thread.nodeId }, text, openedThread?.parent ?? null);
+      expressionHost={props.expressionHost}
+      onReply={(draft) => props.onComment?.({ frameId: thread.frameId, nodeId: thread.nodeId }, draft, openedThread?.parent ?? null)}
+      onAskAgent={async (draft) => {
+        const threadId = await props.onAskAgent?.({ frameId: thread.frameId, nodeId: thread.nodeId }, draft, openedThread?.parent ?? null);
         if (threadId) setThread(current => current === thread ? { ...current, threadId } : current);
       }}
       {...(props.onResolveThread && openedThread && openedThread.source !== 'link' ? { onResolve: () => { props.onResolveThread?.(openedThread.id); setThread(null); } } : {})}
@@ -3646,6 +3664,8 @@ type InspectorProps = {
   previewLayer: (frameId: string, layerId: string, styles: Readonly<Record<string, string>> | null) => void;
   /** The canvas renderer's asset URLs, for the Levels histogram of a selected image layer. */
   resolveAsset?: ((assetId: string) => string | null) | undefined;
+  /** Library block controls for a selected placed block instance. */
+  library?: DesignLibraryControls | undefined;
 };
 
 /** The contextual Inspector keeps the Work's Tokens and the selected layer's Style and Code available. */
@@ -3746,24 +3766,34 @@ function InspectorBody(props: InspectorProps) {
         ) : !element ? (
           <p className="dce-empty">This layer has no styles.</p>
         ) : (
-          <StyleSections
-            key={`${frameId}:${layerId}`}
-            frameId={frameId}
-            layerId={layerId}
-            work={work}
-            tokens={props.tokens}
-            stylesOf={props.stylesOf(frameId)}
-            onMakeToken={props.onMakeToken ? (value, name) => props.onMakeToken?.(frameId, layerId, value, name) : null}
-            onEdit={props.onEdit}
-            requestPaint={props.requestPaint}
-            onMaskLayer={props.onMaskLayer}
-            onFocusGradient={props.onFocusGradient}
-            previewLayer={props.previewLayer}
-            resolveAsset={props.resolveAsset}
-            measure={props.measure}
-            onInsertImage={props.onInsertImage}
-            removeBackground={props.removeBackground}
-          />
+          <>
+            {(() => {
+              const placement = props.library?.placements?.find(
+                (candidate) => candidate.frameId === frameId && candidate.nodeId === layerId,
+              );
+              return placement && props.library ? (
+                <DesignLibraryBlockSection placement={placement} library={props.library} />
+              ) : null;
+            })()}
+            <StyleSections
+              key={`${frameId}:${layerId}`}
+              frameId={frameId}
+              layerId={layerId}
+              work={work}
+              tokens={props.tokens}
+              stylesOf={props.stylesOf(frameId)}
+              onMakeToken={props.onMakeToken ? (value, name) => props.onMakeToken?.(frameId, layerId, value, name) : null}
+              onEdit={props.onEdit}
+              requestPaint={props.requestPaint}
+              onMaskLayer={props.onMaskLayer}
+              onFocusGradient={props.onFocusGradient}
+              previewLayer={props.previewLayer}
+              resolveAsset={props.resolveAsset}
+              measure={props.measure}
+              onInsertImage={props.onInsertImage}
+              removeBackground={props.removeBackground}
+            />
+          </>
         )}
       </div>
     </div>

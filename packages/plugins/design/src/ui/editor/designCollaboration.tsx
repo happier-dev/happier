@@ -81,7 +81,59 @@ export function DesignPresenceStack(props: { viewers: readonly DesignPresenceVie
 /* ───────── comments ───────── */
 
 export type DesignCommentAuthor = Readonly<{ name: string; initials: string; color: string; agent: boolean; relation?: string }>;
-type DesignCommentPart = Readonly<{ text: string; expression?: NonNullable<ReturnType<typeof readDiscussionMessageExpressionV1>> }>;
+export type DesignCommentExpression = NonNullable<ReturnType<typeof readDiscussionMessageExpressionV1>>;
+export type DesignCommentPart = Readonly<{ text: string; expression?: DesignCommentExpression }>;
+export type DesignCommentDraft = Readonly<{ text: string; expressions?: readonly DesignCommentExpression[] }>;
+export type DesignCommentInput = string | DesignCommentDraft;
+
+export type DesignCommentExpressionOption = Readonly<{
+    label: string;
+    expression: DesignCommentExpression;
+    previewUrl?: string;
+}>;
+
+export type DesignCommentExpressionHost = Readonly<{
+    resolvePackAsset?: (
+        ref: Extract<DesignCommentExpression, { kind: 'pack_asset' }>,
+    ) => Promise<Readonly<{ mediaType: string; dataUrl: string }> | null>;
+    resolveLinkedGif?: (
+        ref: Extract<DesignCommentExpression, { kind: 'linked_gif' }>,
+    ) => Promise<Readonly<{ url: string; alt: string; attribution?: string }> | Readonly<{ unavailable: true }>>;
+    availableExpressions?: readonly DesignCommentExpressionOption[];
+    openExpressionPicker?: () => Promise<DesignCommentExpression | null>;
+}>;
+
+/** Builds canonical Discussion message parts from either plain text or a rich draft with expressions. */
+export function buildDesignCommentParts(draft: DesignCommentInput): readonly Record<string, unknown>[] {
+    if (typeof draft === 'string') {
+        const trimmed = draft.trim();
+        return trimmed ? [{ t: 'text', text: trimmed }] : [];
+    }
+    const parts: Record<string, unknown>[] = [];
+    const trimmed = draft.text.trim();
+    if (trimmed) parts.push({ t: 'text', text: trimmed });
+    for (const [index, expression] of (draft.expressions ?? []).entries()) {
+        const key = expression.kind === 'pack_asset'
+            ? `pack:${expression.packId}:${expression.version}:${expression.assetId}`
+            : `gif:${expression.providerId}:${expression.vendorId}`;
+        parts.push({
+            t: 'expression',
+            attachment: {
+                v: 1,
+                instanceId: `expr-${index}-${globalThis.crypto.randomUUID()}`,
+                attachment: { pluginId: 'happier.core', localId: 'expression' },
+                key,
+                value: expression,
+                presentation: { label: expression.label },
+            },
+        });
+    }
+    return parts;
+}
+
+export function designCommentInputText(draft: DesignCommentInput): string {
+    return typeof draft === 'string' ? draft : draft.text;
+}
 export type DesignCommentMessage = Readonly<{
     id: string; author: DesignCommentAuthor; text: string; parts?: readonly DesignCommentPart[]; at: string;
     /** A preview-link comment the owner moderates: whether guests no longer see it. */
@@ -167,6 +219,54 @@ export function DesignCommentsList(props: { threads: readonly DesignCommentThrea
     );
 }
 
+function DesignCommentPartView({
+    part,
+    expressionHost,
+}: {
+    part: DesignCommentPart;
+    expressionHost?: DesignCommentExpressionHost;
+}) {
+    const [packMedia, setPackMedia] = useState<Readonly<{ mediaType: string; dataUrl: string }> | null | undefined>(undefined);
+    const [gifMedia, setGifMedia] = useState<
+        Readonly<{ url: string; alt: string; attribution?: string }> | Readonly<{ unavailable: true }> | undefined
+    >(undefined);
+    const expression = part.expression;
+    useEffect(() => {
+        let cancelled = false;
+        if (expression?.kind === 'pack_asset' && expressionHost?.resolvePackAsset) {
+            void expressionHost.resolvePackAsset(expression).then(
+                (resolved) => { if (!cancelled) setPackMedia(resolved); },
+                () => { if (!cancelled) setPackMedia(null); },
+            );
+        } else if (expression?.kind === 'linked_gif' && expressionHost?.resolveLinkedGif) {
+            void expressionHost.resolveLinkedGif(expression).then(
+                (resolved) => { if (!cancelled) setGifMedia(resolved); },
+                () => { if (!cancelled) setGifMedia({ unavailable: true }); },
+            );
+        }
+        return () => { cancelled = true; };
+    }, [expression, expressionHost]);
+
+    if (expression?.kind === 'pack_asset') {
+        if (packMedia?.dataUrl) {
+            return <img className="dce-expr-img" src={packMedia.dataUrl} alt={part.text} title={part.text} />;
+        }
+        return <span>{part.text}</span>;
+    }
+    if (expression?.kind === 'linked_gif') {
+        if (gifMedia && 'url' in gifMedia) {
+            return (
+                <span className="dce-expr-gif-wrap">
+                    <img className="dce-expr-gif" src={gifMedia.url} alt={gifMedia.alt} />
+                    {gifMedia.attribution ? <span className="dce-expr-attr">{gifMedia.attribution}</span> : null}
+                </span>
+            );
+        }
+        return <span>{part.text} · GIF unavailable</span>;
+    }
+    return <span>{part.text}</span>;
+}
+
 /** A thread anchored to its pin (or, on a phone, the bottom sheet's body), or the composer of a new one on a layer. */
 export function DesignCommentPopover(props: {
     thread: DesignCommentThread | null;
@@ -174,8 +274,9 @@ export function DesignCommentPopover(props: {
     placement: 'anchored' | 'sheet';
     style: React.CSSProperties;
     canAskAgent: boolean;
-    onReply: (text: string) => void;
-    onAskAgent: (text: string) => void;
+    expressionHost?: DesignCommentExpressionHost;
+    onReply: (draft: DesignCommentInput) => void;
+    onAskAgent: (draft: DesignCommentInput) => void;
     /** Resolve the thread; offered only for an existing thread when the host can close it. */
     onResolve?: () => void;
     /** Hide, show or delete one preview-link comment; offered on link threads the owner moderates. */
@@ -188,12 +289,32 @@ export function DesignCommentPopover(props: {
         return threadId ? openThread?.(threadId) : undefined;
     }, [threadId, openThread]);
     const [draft, setDraft] = useState('');
+    const [pendingExpressions, setPendingExpressions] = useState<readonly DesignCommentExpression[]>([]);
+    const [pickerOpen, setPickerOpen] = useState(false);
+    const hasContent = Boolean(draft.trim() || pendingExpressions.length > 0);
     const send = (ask: boolean) => {
         const text = draft.trim();
-        if (!text && (!ask || !threadId)) return;
-        if (ask) props.onAskAgent(text);
-        else props.onReply(text);
+        if (!text && pendingExpressions.length === 0 && (!ask || !threadId)) return;
+        const payload: DesignCommentInput = pendingExpressions.length > 0
+            ? { text, expressions: pendingExpressions }
+            : text;
+        if (ask) props.onAskAgent(payload);
+        else props.onReply(payload);
         setDraft('');
+        setPendingExpressions([]);
+        setPickerOpen(false);
+    };
+    const canAttachExpression = Boolean(
+        props.expressionHost?.availableExpressions?.length || props.expressionHost?.openExpressionPicker,
+    );
+    const openPicker = () => {
+        if (props.expressionHost?.openExpressionPicker) {
+            void props.expressionHost.openExpressionPicker().then((picked) => {
+                if (picked) setPendingExpressions((current) => [...current, picked]);
+            });
+            return;
+        }
+        setPickerOpen((current) => !current);
     };
     return (
         <div className={props.placement === 'sheet' ? 'dce-thread sheet' : 'dce-flt dce-thread'} role={props.placement === 'sheet' ? 'group' : 'dialog'} aria-label={`Comments on ${props.where}`} style={props.style}>
@@ -219,17 +340,53 @@ export function DesignCommentPopover(props: {
                                 </span> : null}</div>
                             {message.email ? <div className="em">{message.email}</div> : null}
                             <p>{message.parts ? message.parts.map((part, index) => (
-                                <span key={index}>{part.text}{part.expression?.kind === 'linked_gif' ? ' · GIF unavailable' : ''}</span>
+                                <DesignCommentPartView key={index} part={part} expressionHost={props.expressionHost} />
                             )) : message.text}</p>
                         </div>
                     </div>
                 ))}
             </div>
+            {pendingExpressions.length > 0 ? (
+                <div className="dce-expr-tray" role="list" aria-label="Attached expressions">
+                    {pendingExpressions.map((expr, index) => (
+                        <button
+                            key={index}
+                            type="button"
+                            className="dce-expr-chip"
+                            onClick={() => setPendingExpressions((current) => current.filter((_, i) => i !== index))}
+                        >
+                            {expr.label} ×
+                        </button>
+                    ))}
+                </div>
+            ) : null}
+            {pickerOpen && props.expressionHost?.availableExpressions?.length ? (
+                <div className="dce-expr-picker" role="listbox" aria-label="Expressions">
+                    {props.expressionHost.availableExpressions.map((option, index) => (
+                        <button
+                            key={index}
+                            type="button"
+                            className="dce-btn ghost sm"
+                            onClick={() => {
+                                setPendingExpressions((current) => [...current, option.expression]);
+                                setPickerOpen(false);
+                            }}
+                        >
+                            {option.label}
+                        </button>
+                    ))}
+                </div>
+            ) : null}
             <div className="compose">
                 <input className="dce-prompt" value={draft} autoFocus={!props.thread} placeholder={props.thread ? 'Reply or @mention' : 'Add a comment'}
                     onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') send(false); if (event.key === 'Escape') props.onClose(); }} />
-                {props.canAskAgent ? <button type="button" className="dce-btn ghost sm" disabled={!threadId && !draft.trim()} onClick={() => send(true)}><DesignIcon name="sparkle" size={14} />Ask agent</button> : null}
-                <button type="button" className="send" aria-label="Send" disabled={!draft.trim()} onClick={() => send(false)}><DesignIcon name="arrowUp" size={15} /></button>
+                {canAttachExpression ? (
+                    <button type="button" className="dce-ib" aria-label="Add expression" title="Add expression" onClick={openPicker}>
+                        <DesignIcon name="sparkle" size={14} />
+                    </button>
+                ) : null}
+                {props.canAskAgent ? <button type="button" className="dce-btn ghost sm" disabled={!threadId && !hasContent} onClick={() => send(true)}><DesignIcon name="sparkle" size={14} />Ask agent</button> : null}
+                <button type="button" className="send" aria-label="Send" disabled={!hasContent} onClick={() => send(false)}><DesignIcon name="arrowUp" size={15} /></button>
             </div>
         </div>
     );

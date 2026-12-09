@@ -8,19 +8,34 @@ import valueParser from 'postcss-value-parser';
 import { z } from 'zod/v4';
 
 import { createDesignPackageAssetV1, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from './designPackageV1.js';
-import { importDesignSvg } from './designMarkup.js';
+import { importDesignSvg, type DesignLayerTreeV1 } from './designMarkup.js';
 import { serializeDesignMarkup } from './designCode.js';
 
 export const DESIGN_RASTER_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
 export const DESIGN_IMAGE_MIME_TYPES = [...DESIGN_RASTER_MIME_TYPES, 'image/svg+xml'] as const;
+export const DESIGN_SVG_IMPORT_MODES = ['editable', 'keep-original'] as const;
+export type DesignSvgImportMode = (typeof DESIGN_SVG_IMPORT_MODES)[number];
 export const DesignUploadedImageV1Schema = z.strictObject({
-    mime: z.enum(DESIGN_IMAGE_MIME_TYPES), data: z.string().regex(/^[A-Za-z0-9+/]+={0,2}$/u),
+    mime: z.enum(DESIGN_IMAGE_MIME_TYPES),
+    data: z.string().regex(/^[A-Za-z0-9+/]+={0,2}$/u),
+    svgMode: z.enum(DESIGN_SVG_IMPORT_MODES).optional(),
 });
 
 export function sanitizeDesignSvgBytes(bytes: Uint8Array): Uint8Array {
     try {
         const tree = importDesignSvg(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
         return new TextEncoder().encode(serializeDesignMarkup(tree, { syntax: 'xml' }));
+    } catch {
+        throw new PluginError({ code: 'design_package_invalid', message: 'Choose a valid SVG image.' });
+    }
+}
+
+/** Validates UTF-8 SVG structure while preserving original bytes unchanged for keep-original image mode. */
+export function validateKeepOriginalSvgBytes(bytes: Uint8Array): Uint8Array {
+    try {
+        const source = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        if (!/<svg[\s>]/iu.test(source)) throw new Error('missing svg root');
+        return bytes;
     } catch {
         throw new PluginError({ code: 'design_package_invalid', message: 'Choose a valid SVG image.' });
     }
@@ -39,8 +54,17 @@ export function isRasterImage(mime: string, bytes: Uint8Array): boolean {
 
 type DesignImageMime = (typeof DESIGN_IMAGE_MIME_TYPES)[number];
 
-function createDesignImageAsset(mime: DesignImageMime, bytes: Uint8Array): DesignPackageAssetV1 {
-    if (mime === 'image/svg+xml') return createDesignPackageAssetV1(mime, sanitizeDesignSvgBytes(bytes));
+function createDesignImageAsset(
+    mime: DesignImageMime,
+    bytes: Uint8Array,
+    svgMode: DesignSvgImportMode = 'editable',
+): DesignPackageAssetV1 {
+    if (mime === 'image/svg+xml') {
+        const svgBytes = svgMode === 'keep-original'
+            ? validateKeepOriginalSvgBytes(bytes)
+            : sanitizeDesignSvgBytes(bytes);
+        return createDesignPackageAssetV1(mime, svgBytes);
+    }
     if (!isRasterImage(mime, bytes)) {
         throw new PluginError({ code: 'design_package_invalid', message: 'The image does not match its file type.' });
     }
@@ -48,7 +72,50 @@ function createDesignImageAsset(mime: DesignImageMime, bytes: Uint8Array): Desig
 }
 
 export function decodeDesignImageAsset(input: z.infer<typeof DesignUploadedImageV1Schema>): DesignPackageAssetV1 {
-    return createDesignImageAsset(input.mime, decodeBase64(input.data));
+    return createDesignImageAsset(input.mime, decodeBase64(input.data), input.svgMode ?? 'editable');
+}
+
+export type DesignMediaSourceIntakeItem = Readonly<{
+    mime: DesignImageMime;
+    bytes: Uint8Array;
+    label: string;
+    providerId?: string;
+    credit?: string;
+    svgMode?: DesignSvgImportMode;
+}>;
+
+/**
+ * Single Design intake owner for Plan B mediaSource / Store asset-pack items:
+ * validates and stores exact bytes as a DesignPackageAssetV1 and builds an <img> layer carrying attribution metadata.
+ */
+export function createDesignMediaSourceAsset(
+    item: DesignMediaSourceIntakeItem,
+    createLayerId: () => string = () => globalThis.crypto.randomUUID(),
+): Readonly<{ asset: DesignPackageAssetV1; layerTree: DesignLayerTreeV1 }> {
+    const svgMode = item.svgMode ?? (item.mime === 'image/svg+xml' ? 'keep-original' : 'editable');
+    const asset = createDesignImageAsset(item.mime, item.bytes, svgMode);
+    const id = createLayerId();
+    const attributes: Record<string, string> = {
+        alt: item.label,
+        ...(item.credit ? { 'data-design-credit': item.credit } : {}),
+        ...(item.providerId ? { 'data-design-media-provider': item.providerId } : {}),
+        ...(item.mime === 'image/svg+xml' && svgMode === 'keep-original' ? { 'data-design-svg-mode': 'keep-original' } : {}),
+    };
+    const layerTree: DesignLayerTreeV1 = {
+        roots: [id],
+        nodes: {
+            [id]: {
+                kind: 'element',
+                namespace: 'html',
+                tag: 'img',
+                children: [],
+                attributes,
+                styles: {},
+                assetId: asset.assetId,
+            },
+        },
+    };
+    return { asset, layerTree };
 }
 
 const imageMimeByExtension = new Map<string, DesignImageMime>([

@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { readDesignWorkspaceImage, readGoogleFontAssets } from './designMediaImport.js';
+import {
+    createDesignMediaSourceAsset,
+    decodeDesignImageAsset,
+    readDesignWorkspaceImage,
+    readGoogleFontAssets,
+} from './designMediaImport.js';
+import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { decodeDesignPackageV1, encodeDesignPackageV1 } from './designPackageV1.js';
 
 describe('Design media acquisition', () => {
@@ -70,5 +76,42 @@ describe('Design media acquisition', () => {
         });
         await expect(readGoogleFontAssets({ request }, { family: 'Example' })).rejects.toMatchObject({ code: 'design_google_font_unavailable' });
         expect(request).toHaveBeenCalledTimes(1);
+    });
+
+    it('DESIGN-C3: preserves exact original SVG bytes in keep-original mode while editable mode sanitizes', () => {
+        const rawSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><metadata>keep-me</metadata><rect width="24" height="24" fill="#123456"/></svg>';
+        const rawBytes = new TextEncoder().encode(rawSvg);
+        const encoded = encodeBase64(rawBytes);
+
+        const kept = decodeDesignImageAsset({ mime: 'image/svg+xml', data: encoded, svgMode: 'keep-original' });
+        expect(kept.mime).toBe('image/svg+xml');
+        expect(kept.bytes).toEqual(rawBytes);
+
+        const editable = decodeDesignImageAsset({ mime: 'image/svg+xml', data: encoded, svgMode: 'editable' });
+        expect(editable.mime).toBe('image/svg+xml');
+        expect(new TextDecoder().decode(editable.bytes)).not.toContain('<metadata>');
+    });
+
+    it('DESIGN-C3: intakes a mediaSource or Store pack item with attribution metadata into one Design asset + layer', () => {
+        const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0);
+        const intake = createDesignMediaSourceAsset({
+            mime: 'image/png',
+            bytes: png,
+            label: 'Sunset mountains',
+            providerId: 'unsplash',
+            credit: 'Photo by Alex on Unsplash',
+        });
+        expect(intake.asset.mime).toBe('image/png');
+        expect(intake.asset.bytes).toEqual(png);
+        const rootId = intake.layerTree.roots[0]!;
+        const node = intake.layerTree.nodes[rootId]!;
+        expect(node.kind).toBe('element');
+        if (node.kind === 'element') {
+            expect(node.tag).toBe('img');
+            expect(node.assetId).toBe(intake.asset.assetId);
+            expect(node.attributes.alt).toBe('Sunset mountains');
+            expect(node.attributes['data-design-credit']).toBe('Photo by Alex on Unsplash');
+            expect(node.attributes['data-design-media-provider']).toBe('unsplash');
+        }
     });
 });

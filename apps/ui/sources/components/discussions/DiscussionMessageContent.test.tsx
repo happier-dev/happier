@@ -1,0 +1,144 @@
+import * as React from 'react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { HAPPIER_COMMUNITY_SOURCE_ID } from '@happier-dev/protocol/registries';
+import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+
+import { renderScreen } from '@/dev/testkit';
+import { buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
+import type { MarkdownInlineReferences } from '@/components/markdown/MarkdownView';
+
+const routerPushSpy = vi.fn();
+let capturedInlineReferences: MarkdownInlineReferences | undefined;
+
+vi.mock('@/components/appShell/workspace/destinationRoute', () => ({
+    useRouter: () => ({ push: routerPushSpy }),
+}));
+
+vi.mock('@/components/markdown/MarkdownView', () => ({
+    MarkdownView: (props: { inlineReferences?: MarkdownInlineReferences; markdown: string; testID?: string }) => {
+        capturedInlineReferences = props.inlineReferences;
+        return React.createElement('MarkdownView', { testID: props.testID, markdown: props.markdown });
+    },
+}));
+
+vi.mock('@/components/expressions/LinkedGifView', () => ({
+    LinkedGifView: () => null,
+}));
+
+import { DiscussionMessageContent, resolvePublicPackAssetStoreReference } from './DiscussionMessageContent';
+
+describe('DiscussionMessageContent public sticker pack tap (E-C7)', () => {
+    beforeEach(() => {
+        routerPushSpy.mockReset();
+        capturedInlineReferences = undefined;
+    });
+
+    it('classifies public community pack refs and rejects private Artifact UUID packs', () => {
+        expect(resolvePublicPackAssetStoreReference({
+            kind: 'pack_asset',
+            packId: 'party-pack',
+            assetId: 'ship',
+            version: '2',
+            label: 'Ship it',
+        })).toEqual({
+            type: 'registryItem',
+            kind: 'asset',
+            sourceId: HAPPIER_COMMUNITY_SOURCE_ID,
+            itemId: 'party-pack',
+            version: '2',
+        });
+
+        expect(resolvePublicPackAssetStoreReference({
+            kind: 'pack_asset',
+            packId: '11111111-1111-4111-8111-111111111111',
+            assetId: 'secret-wave',
+            version: '3',
+            label: 'Secret wave',
+        })).toBeNull();
+    });
+
+    it('routes tapping a posted public sticker to the canonical Store pack listing', async () => {
+        await renderScreen(
+            <DiscussionMessageContent
+                serverId="srv-1"
+                message={{
+                    id: 'msg-public',
+                    content: {
+                        v: 1,
+                        parts: [
+                            {
+                                t: 'expression',
+                                attachment: {
+                                    v: 1,
+                                    instanceId: 'expr-public-1',
+                                    attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1,
+                                    key: 'pack:party-pack:2:ship',
+                                    value: {
+                                        kind: 'pack_asset',
+                                        packId: 'party-pack',
+                                        assetId: 'ship',
+                                        version: '2',
+                                        label: 'Ship it',
+                                    },
+                                    presentation: { label: 'Ship it' },
+                                },
+                            },
+                        ],
+                    },
+                }}
+            />,
+        );
+
+        expect(capturedInlineReferences?.onPress).toBeTypeOf('function');
+        capturedInlineReferences?.onPress?.('expression:0');
+
+        expect(routerPushSpy).toHaveBeenCalledTimes(1);
+        expect(routerPushSpy).toHaveBeenCalledWith(
+            buildStoreListingRoute({
+                type: 'registryItem',
+                kind: 'asset',
+                sourceId: HAPPIER_COMMUNITY_SOURCE_ID,
+                itemId: 'party-pack',
+                version: '2',
+            }),
+        );
+    });
+
+    it('does not route a private Artifact pack sticker to a public Store listing', async () => {
+        await renderScreen(
+            <DiscussionMessageContent
+                serverId="srv-1"
+                message={{
+                    id: 'msg-private',
+                    content: {
+                        v: 1,
+                        parts: [
+                            {
+                                t: 'expression',
+                                attachment: {
+                                    v: 1,
+                                    instanceId: 'expr-private-1',
+                                    attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1,
+                                    key: 'pack:11111111-1111-4111-8111-111111111111:3:secret-wave',
+                                    value: {
+                                        kind: 'pack_asset',
+                                        packId: '11111111-1111-4111-8111-111111111111',
+                                        assetId: 'secret-wave',
+                                        version: '3',
+                                        label: 'Secret wave',
+                                    },
+                                    presentation: { label: 'Secret wave' },
+                                },
+                            },
+                        ],
+                    },
+                }}
+            />,
+        );
+
+        expect(capturedInlineReferences?.onPress).toBeTypeOf('function');
+        capturedInlineReferences?.onPress?.('expression:0');
+
+        expect(routerPushSpy).not.toHaveBeenCalled();
+    });
+});

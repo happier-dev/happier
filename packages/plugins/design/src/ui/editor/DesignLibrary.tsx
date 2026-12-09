@@ -25,10 +25,34 @@ export type DesignLibrarySaveRequest = Readonly<{
   category?: string;
 }>;
 
+export type DesignLibrarySwapTarget = Readonly<{
+  systemId: string;
+  blockId: string;
+  title: string;
+  category?: string;
+}>;
+
+export type DesignLibraryBlockActionResult = Readonly<{
+  localChangesKept?: number;
+}>;
+
 export type DesignLibraryControls = Readonly<{
   behind: readonly DesignLibraryPlacement[];
+  /** Every placed block instance in the Work (current and behind). */
+  placements?: readonly DesignLibraryPlacement[];
   /** Brings these placements up to their library's latest revision; matching parameter values are kept. */
   onUpdate(placements: readonly DesignLibraryPlacement[]): Promise<void>;
+  /** Resets a placed block instance's local overrides to its library defaults. */
+  onReset?(placement: DesignLibraryPlacement): Promise<DesignLibraryBlockActionResult | void>;
+  /** Detaches a placed block instance from its library while keeping its current layers. */
+  onDetach?(placement: DesignLibraryPlacement): Promise<void>;
+  /** Swaps a placed block instance to another block from a Design system. */
+  onSwap?(
+    placement: DesignLibraryPlacement,
+    target: Readonly<{ systemId: string; blockId: string }>,
+  ): Promise<DesignLibraryBlockActionResult | void>;
+  /** Available replacement blocks for a placed instance's system (from the already-loaded library snapshot). */
+  swapTargets?(systemId: string): readonly DesignLibrarySwapTarget[];
   save?: Readonly<{
     /** The Design systems the person can save a block to, read when the sheet opens. */
     destinations(
@@ -379,6 +403,128 @@ export function DesignSaveToLibrary({
         </button>
       </div>
     </form>,
+  );
+}
+
+/** Inspector controls for a selected placed library block: Update, Reset overrides, Swap block, and Detach. */
+export function DesignLibraryBlockSection({
+  placement,
+  library,
+}: {
+  placement: DesignLibraryPlacement;
+  library: DesignLibraryControls;
+}) {
+  const [busy, setBusy] = useState<'update' | 'reset' | 'detach' | 'swap' | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const targets = useMemo(
+    () => (library.swapTargets?.(placement.systemId) ?? []).filter((candidate) => candidate.blockId !== placement.blockId),
+    [library, placement.blockId, placement.systemId],
+  );
+  const runAction = (
+    kind: 'update' | 'reset' | 'detach' | 'swap',
+    task: () => Promise<DesignLibraryBlockActionResult | void>,
+    doneMessage: (result: DesignLibraryBlockActionResult | void) => string,
+  ) => {
+    if (busy) return;
+    setBusy(kind);
+    setFeedback(null);
+    void task().then(
+      (result) => {
+        setFeedback(doneMessage(result));
+      },
+      (error: unknown) => {
+        setFeedback(error instanceof Error ? error.message : 'The library block could not be updated.');
+      },
+    ).finally(() => setBusy(null));
+  };
+  return (
+    <div className="dce-sec dce-libins" role="region" aria-label="Library block">
+      <div className="dce-sh">
+        <span className="t">Library block</span>
+        <span className="dce-hint">
+          {placement.title ?? placement.blockId} · v{placement.revision}
+          {placement.behind && placement.latest !== undefined ? ` → v${placement.latest}` : ''}
+        </span>
+      </div>
+      <div className="dce-libins-actions">
+        {placement.behind ? (
+          <button
+            type="button"
+            className="dce-btn secondary"
+            disabled={busy !== null}
+            onClick={() => runAction('update', () => library.onUpdate([placement]), () => 'Updated to latest')}
+          >
+            Update
+          </button>
+        ) : null}
+        {library.onReset ? (
+          <button
+            type="button"
+            className="dce-btn secondary"
+            disabled={busy !== null}
+            onClick={() => runAction('reset', () => library.onReset!(placement), () => 'Local overrides reset')}
+          >
+            Reset overrides
+          </button>
+        ) : null}
+        {library.onSwap && targets.length > 0 ? (
+          <DesignMenu
+            label="Swap block"
+            triggerLabel="Swap block"
+            role="menu"
+            triggerClassName="dce-btn secondary"
+            menuClassName="dce-libdest"
+            trigger={
+              <>
+                <span>Swap block</span>
+                <DesignIcon name="chevD" size={12} />
+              </>
+            }
+          >
+            {(close) =>
+              targets.map((target) => (
+                <button
+                  key={`${target.systemId}:${target.blockId}`}
+                  type="button"
+                  role="menuitem"
+                  className="dce-mi2"
+                  disabled={busy !== null}
+                  onClick={() => {
+                    close();
+                    runAction(
+                      'swap',
+                      () => library.onSwap!(placement, { systemId: target.systemId, blockId: target.blockId }),
+                      (result) => {
+                        const kept = result?.localChangesKept ?? 0;
+                        return kept > 0
+                          ? `${plural(kept, 'local change')} kept`
+                          : `Swapped to ${target.title}`;
+                      },
+                    );
+                  }}
+                >
+                  <span className="t">
+                    {target.title}
+                    {target.category ? <em> · {target.category}</em> : null}
+                  </span>
+                </button>
+              ))
+            }
+          </DesignMenu>
+        ) : null}
+        {library.onDetach ? (
+          <button
+            type="button"
+            className="dce-btn ghost"
+            disabled={busy !== null}
+            onClick={() => runAction('detach', () => library.onDetach!(placement), () => 'Detached from library')}
+          >
+            Detach
+          </button>
+        ) : null}
+      </div>
+      {feedback ? <p className="dce-hint" role="status">{feedback}</p> : null}
+    </div>
   );
 }
 

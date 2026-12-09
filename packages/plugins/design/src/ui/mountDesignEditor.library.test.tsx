@@ -400,4 +400,92 @@ describe('Studio component library', () => {
       result: { inverse: [{ op: 'set_asset', nodeId: imgId, assetId: 'asset-1' }] },
     }));
   });
+
+  it('DESIGN-C7: exposes Reset overrides, Detach, and Swap block controls for a selected placed block with Undo support', async () => {
+    const base = createPricingWork();
+    const nodeId = layerIdByName(base, frameId, 'Start a Team');
+    const work = placed(base, nodeId, 2);
+    const calls: Array<readonly [string, unknown]> = [];
+    let bodyVersion = 1;
+    const { host } = await mount(
+      work,
+      async (id, input) => {
+        calls.push([id, input]);
+        if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+        if (id === DESIGN_BLOCK_ACTION_IDS.list) {
+          return {
+            revision: { headerVersion: 1, bodyVersion: 4 },
+            blocks: [
+              { id: 'cta', title: 'Call to action', revision: 2 },
+              { id: 'cta-alt', title: 'Secondary CTA', revision: 1, category: 'Buttons' },
+            ],
+          };
+        }
+        if (id === DESIGN_BLOCK_ACTION_IDS.refresh) {
+          bodyVersion += 1;
+          return {
+            revision: { headerVersion: 1, bodyVersion },
+            frameRevision: bodyVersion,
+            localChangesKept: (input as { mode?: string }).mode === 'swap' ? 1 : 0,
+            inverse: [{ op: 'set_stylesheet', stylesheet: `/* undo-${(input as { mode?: string }).mode} */` }],
+          };
+        }
+        if (id === DESIGN_ACTION_IDS.read) {
+          return {
+            artifactId: 'work',
+            revision: { headerVersion: 1, bodyVersion },
+            header: { title: 'Pricing' },
+            work: {
+              ...work,
+              frames: {
+                ...work.frames,
+                [frameId]: { ...work.frames[frameId]!, frameRevision: bodyVersion },
+              },
+            },
+          };
+        }
+        if (id === DESIGN_ACTION_IDS.edit) {
+          bodyVersion += 1;
+          return {
+            revision: { headerVersion: 1, bodyVersion },
+            frameRevision: bodyVersion,
+            rebased: true,
+            result: { inverse: [] },
+          };
+        }
+        throw new Error(id);
+      },
+      { editorOptions: { initialSelection: { frameId, layerId: nodeId } } },
+    );
+
+    const resetBtn = button(host, 'Reset overrides');
+    expect(resetBtn).toBeDefined();
+    await act(async () => resetBtn!.click());
+    expect(calls.find(([id, payload]) => id === DESIGN_BLOCK_ACTION_IDS.refresh && (payload as { mode?: string }).mode === 'reset')).toBeDefined();
+
+    const swapTrigger = host.querySelector<HTMLButtonElement>('button[aria-label="Swap block"]');
+    expect(swapTrigger).not.toBeNull();
+    await act(async () => swapTrigger!.click());
+    const swapOption = [...host.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]')].find(
+      (element) => element.textContent?.includes('Secondary CTA'),
+    );
+    expect(swapOption).toBeDefined();
+    await act(async () => swapOption!.click());
+    expect(calls.find(([id, payload]) =>
+      id === DESIGN_BLOCK_ACTION_IDS.refresh
+      && (payload as { mode?: string; blockId?: string }).mode === 'swap'
+      && (payload as { blockId?: string }).blockId === 'cta-alt',
+    )).toBeDefined();
+    expect(host.textContent).toContain('1 local change kept');
+
+    const detachBtn = button(host, 'Detach');
+    expect(detachBtn).toBeDefined();
+    await act(async () => detachBtn!.click());
+    expect(calls.find(([id, payload]) => id === DESIGN_BLOCK_ACTION_IDS.refresh && (payload as { mode?: string }).mode === 'detach')).toBeDefined();
+
+    const undo = host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
+    expect(undo.disabled).toBe(false);
+    await act(async () => undo.click());
+    expect(calls.some(([id]) => id === DESIGN_ACTION_IDS.edit)).toBe(true);
+  });
 });

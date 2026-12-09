@@ -2,10 +2,19 @@ import * as React from 'react';
 import type { StyleProp, TextStyle } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
+import { ArtifactCreateIdV1Schema } from '@happier-dev/protocol/artifacts/artifactIdV1';
+import {
+    CommunityIndexSlugV1Schema,
+    CommunityIndexVersionV1Schema,
+    HAPPIER_COMMUNITY_SOURCE_ID,
+    type RegistryAssetMessageReferenceV1,
+} from '@happier-dev/protocol/registries';
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
+import { buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
+import type { StoreListingReference } from '@/components/settings/plugins/model/storeListingSelection';
 import { MarkdownView, type MarkdownInlineReferences } from '@/components/markdown/MarkdownView';
 import { Text } from '@/components/ui/text/Text';
 import { referenceChipFill } from '@/components/ui/referenceChip/referenceChipFill';
@@ -17,6 +26,25 @@ import { View } from 'react-native';
 
 import { projectDiscussionMessageReferences } from './discussionTimelineProjection';
 import type { DiscussionTaskSource } from './useDiscussionTaskSources';
+
+/** Canonical Store listing reference for a public pack asset; private Artifact packs have no public Store listing. */
+export function resolvePublicPackAssetStoreReference(
+    reference: RegistryAssetMessageReferenceV1,
+): Extract<StoreListingReference, { type: 'registryItem'; kind: 'asset' }> | null {
+    if (ArtifactCreateIdV1Schema.safeParse(reference.packId).success) return null;
+    const slug = CommunityIndexSlugV1Schema.safeParse(reference.packId);
+    const version = CommunityIndexVersionV1Schema.safeParse(reference.version);
+    if (!slug.success || slug.data !== reference.packId || !version.success || version.data !== reference.version) {
+        return null;
+    }
+    return {
+        type: 'registryItem',
+        kind: 'asset',
+        sourceId: HAPPIER_COMMUNITY_SOURCE_ID,
+        itemId: slug.data,
+        version: version.data,
+    };
+}
 
 /** Discussion parts use the same inline reference presentation as the Session transcript. */
 export function DiscussionMessageContent(props: Readonly<{
@@ -92,6 +120,11 @@ export function DiscussionMessageContent(props: Readonly<{
                     router.push(buildScopedSessionRouteHref({ serverId: props.serverId, sessionId: reference.sessionId }) as Href);
                 } else if (reference?.entry) {
                     props.onOpenTaskSource?.(reference.entry);
+                } else if (reference?.packAsset) {
+                    const storeReference = resolvePublicPackAssetStoreReference(reference.packAsset);
+                    if (storeReference) {
+                        router.push(buildStoreListingRoute(storeReference) as Href);
+                    }
                 }
             },
         };
