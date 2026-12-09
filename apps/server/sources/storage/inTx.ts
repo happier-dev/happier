@@ -238,11 +238,21 @@ export async function inTx<T>(fn: (tx: Tx) => Promise<T>, options: InTxOptions =
             ? await transactionWriteLanes.acquire(options.writeLaneKey, retryGateConfig.maxWaitMs)
             : transactionWriteLanes.tryAcquire(options.writeLaneKey);
         try {
-            return await inTx(fn, { ...options, writeLaneKey: undefined });
+            return await runTransactionAttempts(fn, options, { provider, sqliteTransactionConfig, retryGateConfig, inWriteLane: true });
         } finally {
             releaseLane?.();
         }
     }
+    return await runTransactionAttempts(fn, options, { provider, sqliteTransactionConfig, retryGateConfig, inWriteLane: false });
+}
+
+async function runTransactionAttempts<T>(fn: (tx: Tx) => Promise<T>, options: InTxOptions, context: Readonly<{
+    provider: ReturnType<typeof getDbProviderFromEnv>;
+    sqliteTransactionConfig: ReturnType<typeof readSqliteTransactionConfigFromEnv> | null;
+    retryGateConfig: ReturnType<typeof readTransactionRetryGateConfigFromEnv>;
+    inWriteLane: boolean;
+}>): Promise<T> {
+    const { provider, sqliteTransactionConfig, retryGateConfig, inWriteLane } = context;
     let conflicts = 0;
     const maxRetries = sqliteTransactionConfig?.maxRetries
         ?? readTransactionMaxRetriesFromEnv(process.env, DEFAULT_POSTGRES_TRANSACTION_MAX_RETRIES);
@@ -262,9 +272,11 @@ export async function inTx<T>(fn: (tx: Tx) => Promise<T>, options: InTxOptions =
         try {
             if (retryGateConfig) {
                 const gateMode = conflicts > 0 ? "exclusive" : "shared";
-                // A deadline-bound request never waits on the gate, so another writer's conflict
-                // retry cannot spend its budget; it holds the gate only when the gate is free.
-                releaseGate = options.deadlineAtMs === undefined
+                // Only conflict retries and first attempts of write-lane (hot account) writers wait
+                // on the gate. Any other first attempt, and every deadline-bound attempt, holds the
+                // gate only when it is free, so another writer's retry cannot delay it.
+                const waitForGate = options.deadlineAtMs === undefined && (conflicts > 0 || inWriteLane);
+                releaseGate = waitForGate
                     ? await transactionRetryGate.acquire(gateMode, retryGateConfig.maxWaitMs)
                     : transactionRetryGate.tryAcquire(gateMode);
             }
