@@ -6,7 +6,7 @@ import { catchupFollowupFetchesCounter } from "@/app/monitoring/metrics/index";
 import { EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_PAGE_ROWS_V1, EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_REFERENCED_USER_ROWS_V1, EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_SNAPSHOT_TURNS_V1, ExternalShareableTranscriptSnapshotV1Schema } from '@happier-dev/protocol/sessions/messages/sessionExternalShareableTranscriptV1';
 import { projectSessionMessageAccountActors } from "@/app/session/messages/projectSessionMessageAccountActors";
 import { parseSessionMessageSidechainId } from "@/app/session/parseSessionMessageSidechainId";
-import { buildSessionMessagePublicationWhere, buildShareableSessionMessagePublicationWhere, isExternalShareableSessionTurnVisible, isSessionTranscriptPublicationBlocked, hasSessionTranscriptPublicationLiveFacts, loadSessionTranscriptPublication, resolveExternalShareableTranscriptBlockedFromSeq, resolveExternalShareableTranscriptTurnSettlementBlockedFromSeq, resolveSessionTranscriptPublicationCeiling } from "@/app/session/sessionTranscriptPublicationPolicy";
+import { buildSessionMessagePublicationWhere, buildShareableSessionMessagePublicationWhere, isExternalShareableSessionTurnVisible, isSessionTranscriptPublicationBlocked, hasSessionTranscriptPublicationLiveFacts, loadSessionTranscriptPublication, POSTGRES_MESSAGE_PUBLICATION_CEILING_CLAUSE, resolveExternalShareableTranscriptBlockedFromSeq, resolveExternalShareableTranscriptTurnSettlementBlockedFromSeq, resolveSessionTranscriptPublicationCeiling } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { parseStoredSessionTurns } from "@/app/session/turns/parseSessionTurnState";
 import { isSessionTurnTranscriptAnchorProjectionCurrent } from "@/app/session/turns/sessionTurnTranscriptAnchorProjection";
 import { ensureSessionTurnTranscriptAnchorProjection } from "@/app/session/turns/sessionTurnTranscriptAnchorProjectionBackfill";
@@ -23,32 +23,6 @@ import { type SessionMessagePageResponse, type SessionListPreviewQuery, isAdmitt
 import { decodeSessionMessageToolOutput } from '@/storage/sessionMessageToolOutput';
 import { readSessionMessagePageActivity } from './readSessionMessagePageActivity';
 import { readMessageReactionsForTargetsInTx } from '@/app/expressions/messageReactions';
-const POSTGRES_MESSAGE_PUBLICATION_CEILING_CLAUSE = `(
-    sa."currentStorageState" = 'hosted'
-    OR (
-        sa."currentStorageState" = 'server_partial'
-        AND m."seq" <= CASE WHEN sa."acceptedThroughServerSeq" IS NOT NULL AND sa."acceptedThroughServerSeq" >= 0 THEN sa."acceptedThroughServerSeq" ELSE 0 END
-    )
-    OR (
-        sa."currentStorageState" = 'snapshot_complete'
-        AND m."seq" <= CASE
-            WHEN sa."materializationPublicationId" IS NOT NULL
-                 AND btrim(sa."materializationPublicationId") <> ''
-                 AND sa."materializedThroughSourceAt" IS NOT NULL
-                 AND sa."materializedThroughSourceAt" >= 0
-                 AND sa."publishedThroughServerSeq" IS NOT NULL
-                 AND sa."publishedThroughServerSeq" >= 0
-                 AND sa."seq" >= 0
-                 AND sa."publishedThroughServerSeq" <= sa."seq"
-            THEN sa."publishedThroughServerSeq"
-            ELSE 0
-        END
-    )
-    OR (
-        sa."currentStorageState" NOT IN ('hosted', 'server_partial', 'snapshot_complete')
-        AND m."seq" <= 0
-    )
-)`;
 
 const MAX_CACHED_MESSAGE_PAGE_CTE_SQL = 64;
 const messagePageCteSqlCache = new Map<string, string>();

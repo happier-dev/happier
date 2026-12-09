@@ -216,9 +216,47 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('W
             expect(partialSummary?.txCount).toBe(0);
             expect(partialSummary?.sqlCount).toBe(1);
 
+            const publicationId = randomUUID();
+            const maxSafeSourceTime = BigInt(Number.MAX_SAFE_INTEGER);
             await db.session.update({
                 where: { id: session.id },
-                data: { currentStorageState: 'hosted', acceptedThroughServerSeq: null },
+                data: {
+                    currentStorageState: 'snapshot_complete',
+                    acceptedThroughServerSeq: null,
+                    publishedThroughServerSeq: 3,
+                },
+            });
+            const snapshots = [
+                { label: 'complete publication', id: publicationId, sourceTime: maxSafeSourceTime, expectedSeqs: [3, 2, 1] },
+                { label: 'out-of-range source timestamp', id: publicationId, sourceTime: maxSafeSourceTime + 1n, expectedSeqs: [] },
+                { label: 'whitespace-only publication id', id: ' \t\u00a0\ufeff', sourceTime: maxSafeSourceTime, expectedSeqs: [] },
+            ];
+            for (const snapshot of snapshots) {
+                await db.session.update({
+                    where: { id: session.id },
+                    data: {
+                        materializationPublicationId: snapshot.id,
+                        materializedThroughSourceAt: snapshot.sourceTime,
+                    },
+                });
+                const { result: snapshotPage, summary: snapshotSummary } = await captureSqlTelemetry(() =>
+                    readSessionMessagePage({ userId: owner.id, sessionId: session.id, authentication, query: { limit: 50 } }),
+                );
+                if (snapshotPage.status !== 200) throw new Error(`${snapshot.label}: expected 200, got ${snapshotPage.status}`);
+                expect.soft(snapshotPage.body.messages.map(m => m.seq), snapshot.label).toEqual(snapshot.expectedSeqs);
+                expect(snapshotSummary?.txCount, snapshot.label).toBe(0);
+                expect(snapshotSummary?.sqlCount, snapshot.label).toBe(1);
+                expect(snapshotSummary?.ormCount, snapshot.label).toBe(1);
+            }
+
+            await db.session.update({
+                where: { id: session.id },
+                data: {
+                    currentStorageState: 'hosted',
+                    materializationPublicationId: null,
+                    materializedThroughSourceAt: null,
+                    publishedThroughServerSeq: null,
+                },
             });
 
             const { result: batchPages, summary: batchSummary } = await captureSqlTelemetry(() =>

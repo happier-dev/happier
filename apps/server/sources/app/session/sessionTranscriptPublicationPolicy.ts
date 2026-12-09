@@ -15,6 +15,26 @@ import {
 } from "@/app/session/turns/parseSessionTurnState";
 import { db } from "@/storage/db";
 
+const MAX_SERVER_TIMESTAMP = BigInt(Number.MAX_SAFE_INTEGER);
+
+// Match String.trim() for persisted publication IDs, independent of the database collation.
+const POSTGRES_PUBLICATION_ID_WHITESPACE_SQL = String.raw`U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF'`;
+
+/** SQL form of the publication ceiling for the scalar Session access/message CTE (`sa`, `m`). */
+export const POSTGRES_MESSAGE_PUBLICATION_CEILING_CLAUSE = `(
+    sa."currentStorageState" = 'hosted'
+    OR m."seq" <= CASE
+        WHEN sa."currentStorageState" = 'server_partial' AND sa."acceptedThroughServerSeq" >= 0
+            THEN sa."acceptedThroughServerSeq"
+        WHEN sa."currentStorageState" = 'snapshot_complete'
+            AND btrim(sa."materializationPublicationId", ${POSTGRES_PUBLICATION_ID_WHITESPACE_SQL}) <> ''
+            AND sa."materializedThroughSourceAt" BETWEEN 0 AND ${MAX_SERVER_TIMESTAMP}
+            AND sa."publishedThroughServerSeq" BETWEEN 0 AND sa."seq"
+            THEN sa."publishedThroughServerSeq"
+        ELSE 0
+    END
+)`;
+
 export const SESSION_TRANSCRIPT_PUBLICATION_SELECT = {
     accountId: true,
     seq: true,
@@ -94,7 +114,7 @@ function readServerSequence(value: unknown): number | null {
 
 function readServerTimestamp(value: unknown): number | null {
     if (typeof value === "bigint") {
-        return value >= 0n && value <= BigInt(Number.MAX_SAFE_INTEGER)
+        return value >= 0n && value <= MAX_SERVER_TIMESTAMP
             ? Number(value)
             : null;
     }
@@ -204,7 +224,7 @@ function createCompleteSnapshotPublicationWhere(): Prisma.SessionWhereInput {
         materializationPublicationId: { not: "" },
         materializedThroughSourceAt: {
             gte: 0,
-            lte: BigInt(Number.MAX_SAFE_INTEGER),
+            lte: MAX_SERVER_TIMESTAMP,
         },
         publishedThroughServerSeq: {
             gte: 0,
