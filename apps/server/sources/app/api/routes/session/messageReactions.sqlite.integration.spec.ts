@@ -15,6 +15,8 @@ import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { encodeBase64, encrypt } from '../../../../../../cli/src/api/encryption';
 import { registerSessionMessageRoutes } from './registerSessionMessageRoutes';
+import { readSessionMessagePages } from './readSessionMessagePages';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 
 const authentication = createPresentUserSessionAccessAuthentication();
 const thumbsUp = { kind: 'unicode', emoji: '👍' } as const;
@@ -136,6 +138,20 @@ describe('Message reactions through Discussion and Session HTTP owners', () => {
             expect((await react(outsider.id, visible!.id)).statusCode).toBe(404);
             expect(await change()).toStrictEqual(afterFirst);
             expect((await page(reactor.id)).json().messages).toMatchObject([{ id: visible!.id, reactions: result.json().facts }]);
+            // The batched first page (Session open's initial transcript) carries the same facts as the scalar page.
+            const batched = await readSessionMessagePages({ userId: reactor.id, sessionIds: [session.id], authentication, scope: 'main' });
+            const batchedPage = batched.get(session.id);
+            expect(batchedPage?.status === 'fulfilled' && batchedPage.value.status === 200 ? batchedPage.value.body.messages : null)
+                .toMatchObject([{ id: visible!.id, reactions: result.json().facts }]);
+            // A list preview (latest message only) carries no reactions and reads none.
+            let previewReactionReads = 0;
+            const stop = observeSqliteRequests({ before: (request: { model?: string; action: string }) => {
+                if (request.model === 'MessageReaction') previewReactionReads += 1;
+            } });
+            try {
+                await readSessionMessagePages({ userId: reactor.id, sessionIds: [session.id], authentication, latestMessageOnly: true });
+            } finally { stop(); }
+            expect(previewReactionReads).toBe(0);
             expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(0);
         });
     });

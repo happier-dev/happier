@@ -348,8 +348,14 @@ export function sessionReadBatchCostContract(provider: 'sqlite' | 'postgres') {
                 // transcript demand reuses detail's existing access/publication row read.
                 const sessionQueries = kind === 'messages' ? 1 : 2;
                 expect(rows.map(row => row.operations['Session.findMany'])).toEqual([sessionQueries, sessionQueries, sessionQueries]);
+                if (kind !== 'turns') {
+                    // Reactions are one set read per page batch, chunked only at the portable bind limit; never per Session or row.
+                    expect(rows.map(row => row.operations['MessageReaction.findMany'] ?? 0)).toEqual(rows.map(({ size }) => portableQueryChunks({
+                        values: Array.from({ length: size * 150 }), bindingsPerValue: 1, fixedBindings: 1,
+                    }).length));
+                }
                 const batchOperations = rows.map(({ size, operations }) => {
-                    const { 'SessionMessage.findMany': messageReads, ...rest } = operations;
+                    const { 'SessionMessage.findMany': messageReads, 'MessageReaction.findMany': _reactionReads, ...rest } = operations;
                     if (kind !== 'turns') {
                         const toolAvailabilityChunks = portableQueryChunks({
                             values: Array.from({ length: size * 150 }), bindingsPerValue: 1, fixedBindings: 2,
