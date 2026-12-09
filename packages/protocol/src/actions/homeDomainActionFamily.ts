@@ -55,6 +55,7 @@ import { DeploymentActionFailureV1Schema } from '../deployments/deploymentAction
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { HostedAnalyticsQueryFailureV1Schema } from '../deployments/hostedAnalyticsQueryV1.js';
 import { ProjectDeploymentDefaultsFailureV1Schema } from '../projects/projectDeploymentDefaultsV1.js';
+import { ProjectSourcesFailureV1Schema } from '../projects/sources/projectSourceV1.js';
 import {
   SavedSecretResourceActionErrorV1Schema,
 } from '../account/settings/savedSecretResourceActionsV1.js';
