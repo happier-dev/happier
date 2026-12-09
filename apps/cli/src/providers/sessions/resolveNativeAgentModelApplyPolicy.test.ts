@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { getAgentModelConfig } from '@happier-dev/agents';
 
 import { resolveNativeAgentModelApplyPolicy } from './resolveNativeAgentModelApplyPolicy';
 
 describe('resolveNativeAgentModelApplyPolicy', () => {
+  it('admits a native Codex model change on the existing Session', () => {
+    expect(resolveNativeAgentModelApplyPolicy(getAgentModelConfig('codex'))).toBe('live');
+  });
+
   it.each([
     [{ supportsSelection: false, nonAcpApplyScope: 'next_prompt' }, 'unsupported'],
     [{ supportsSelection: true, nonAcpApplyScope: 'spawn_only' }, 'restart_session'],

@@ -9971,7 +9971,7 @@ describe('runHostSessionRuntime', () => {
     expect(runSessionLoopLifecycleFn).not.toHaveBeenCalled();
   });
 
-  it('preserves exact capture and conditional refusal through the registered live model RPC owner', async () => {
+  it.each(['claude', 'codex'] as const)('preserves exact capture and conditional refusal through the registered %s live model RPC owner', async agentId => {
     const harness = createHarness('session-1', { credentials: {
       token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner-account' })).toString('base64url')}.signature`, encryption: null,
     } });
@@ -9984,8 +9984,8 @@ describe('runHostSessionRuntime', () => {
       swapSession = options.onSessionSwap;
       return await initialize(options);
     };
-    const before = { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'old-model' };
-    harness.config.policyAgentId = 'claude';
+    const before = { agentTargetKey: `agent:happier.agent.${agentId}/${agentId}`, providerConnectionId: null, modelId: 'old-model' };
+    harness.config.policyAgentId = agentId;
     harness.opts.modelSelection = { v: 1, updatedAt: 10, ref: before };
     let metadata: Record<string, unknown> = { ...harness.session.getMetadataSnapshot(), path: '/tmp/workspace', permissionMode: 'default',
       modelSelectionIntentV1: { v: 1, updatedAt: 10, selection: before } };
@@ -10249,58 +10249,6 @@ describe('runHostSessionRuntime', () => {
         expect(await controls?.readAppliedChildSelection?.()).toEqual({ status: 'unavailable', reason: 'direct_custody' });
       }
     };
-    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
-  });
-
-  it('classifies a spawn-only Agent native model change as restart-required before runtime effect', async () => {
-    const harness = createHarness();
-    let metadata: Record<string, unknown> = {
-      ...harness.session.getMetadataSnapshot(),
-      path: '/tmp/workspace',
-      permissionMode: 'default',
-    };
-    harness.session.getMetadataSnapshot = () => metadata;
-    harness.session.updateMetadata.mockImplementation(async (
-      update:
-        | Record<string, unknown>
-        | ((current: Record<string, unknown>) => Record<string, unknown>),
-    ) => {
-      metadata = typeof update === 'function' ? update(metadata) : update;
-    });
-    harness.config.policyAgentId = 'codex';
-    harness.opts.modelSelection = {
-      v: 1,
-      updatedAt: 1,
-      ref: {
-        agentTargetKey: 'agent:happier.agent.codex/codex',
-        providerConnectionId: null,
-        modelId: 'old-model',
-      },
-    };
-
-    harness.deps.runPermissionModePromptLoopFn = async () => {
-      const transition = harness.handlers.get(
-        SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION,
-      );
-      const selection = {
-        agentTargetKey: 'agent:happier.agent.codex/codex',
-        providerConnectionId: null,
-        modelId: 'next-model',
-      } as const;
-      const runtimeUpdateCount =
-        harness.runtime.updateSessionRuntimeConfig.mock.calls.length;
-
-      await expect(transition?.({ v: 1, selection })).resolves.toMatchObject({
-        ok: false,
-        status: 'restart_required',
-        activeSelection: harness.opts.modelSelection?.ref,
-        requestedSelection: selection,
-      });
-      expect(harness.runtime.updateSessionRuntimeConfig).toHaveBeenCalledTimes(
-        runtimeUpdateCount,
-      );
-    };
-
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
   });
 

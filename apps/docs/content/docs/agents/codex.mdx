@@ -79,6 +79,8 @@ Important Codex behavior:
 
 Codex model availability depends on the active Codex runtime, installed version, and account state. The new-session agent and model picker shows currently available Codex models, model-specific options such as reasoning effort, and favorite Codex model shortcuts when those models are available.
 
+In 0.3 development, change the model in an open Codex App Server Session to use it on the next prompt in the same thread. Switching to a different Provider connection follows that connection's [model selection policy](/agents/model-and-engine-selection).
+
 In 0.3 development, a new Codex session using the CLI default can show a warning if the model configured for the selected folder is missing from the live model picker. The warning uses discovery that completed while the setup screen was open. Choose **Back** to select a listed model or **Continue** to launch with the CLI settings.
 
 In unreleased 0.3 development, an explicitly selected custom upstream, including Muse through a Provider gateway, disables inherited ChatGPT Apps for that Codex Session. This keeps unrelated App tool definitions out of its context and can reduce input-token usage. Your native OpenAI route keeps its existing Apps behavior, and configured Session MCP tools follow their normal policy. This does not establish vendor prompt-cache behavior or a fixed token saving.

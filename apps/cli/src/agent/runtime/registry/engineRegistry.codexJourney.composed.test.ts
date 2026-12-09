@@ -26,7 +26,7 @@ import { bindNativeAgentLaunchPreparationFixture, createNativeAgentLaunchPrepara
 afterAll(() => pluginReloadController.shutdown());
 
 describe('Codex catalog-to-native Session journey', () => {
-    it.skipIf(process.platform === 'win32')('prepares the selected Account, uses the native default, replies, and resumes the exact provider thread', async () => {
+    it.skipIf(process.platform === 'win32')('changes the selected Account model in place and resumes the exact provider thread', async () => {
         const prompts: string[] = [];
         let nativeHome: string | undefined;
         const phases: unknown[] = [];
@@ -176,6 +176,11 @@ server.listen(endpoint.slice('unix://'.length));
                             credentials: account.credentials,
                             directory,
                             backendTarget: { kind: 'backend' as const, backendId: 'codex' },
+                            modelSelection: { v: 1 as const, updatedAt: 1, ref: {
+                                agentTargetKey: 'agent:happier.agent.codex/codex',
+                                providerConnectionId: null,
+                                modelId: 'fixture-model',
+                            } },
                             permissionMode: 'read-only' as const,
                             environmentVariables,
                             unsetEnvironmentVariables: native.launchEnvironment.unset.filter(key => !Object.hasOwn(environmentVariables, key)),
@@ -199,8 +204,6 @@ server.listen(endpoint.slice('unix://'.length));
                                 .toMatchObject({ type: 'chatgptAuthTokens', chatgptAccountId: 'work-account' });
                             expect(native.requests.findIndex(request => request.method === 'account/login/start'))
                                 .toBeLessThan(native.requests.findIndex(request => request.method === 'turn/start'));
-                            // No model was supplied by the caller. The native thread's
-                            // selected default must become the model of the first turn.
                             expect(native.requests.find(request => request.method === 'turn/start')?.params.model).toBe('fixture-model');
                             expect(events).toEqual(expect.arrayContaining([
                                 expect.objectContaining({ kind: 'message-delta', text: 'CODEX_FIRST_REPLY' }),

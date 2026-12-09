@@ -1858,7 +1858,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     ],
     "defaultMode": "default",
     "dynamicProbe": "auto",
-    "nonAcpApplyScope": "spawn_only",
+    "nonAcpApplyScope": "next_prompt",
     "supportsSelection": true
   },
   "releasedFlatSessionMetadataRuntimeDescriptorReader": {

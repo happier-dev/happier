@@ -159,7 +159,7 @@ export const AGENT_DEFINITION = Object.freeze({
   sessionModesKind: 'acpPolicyPresets',
   modelConfig: {
     supportsSelection: true,
-    nonAcpApplyScope: 'spawn_only',
+    nonAcpApplyScope: 'next_prompt',
     acpModelConfigOptionId: 'model',
     dynamicProbe: 'auto',
     defaultMode: 'default',
