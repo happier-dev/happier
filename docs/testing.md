@@ -1587,6 +1587,11 @@ Resident dependencies, caches and retained outputs do not establish additional w
 Insufficient measured headroom triggers
 ordered custody reclamation of retired runtime-build staging and stale lane scratch.
 Explicit maintenance can run that retention policy independently.
+For the development fleet, `run_worker_maintenance.mjs` runs disk maintenance even
+above the floor, then runs the host tool-cache reclaimer. The host's systemd user
+timer runs the entry from its checkout or Mutagen mirror with its own worker cache
+path. It records both owners' results in the service log. The user manager needs
+lingering enabled to run after logout.
 In current 0.3 development, a cold or incomplete command replica also requires room
 for its measured missing source bytes before creating its root or starting synchronization.
 Before remote dependency bootstrap, a cold Yarn checkout uses a matching admitted
