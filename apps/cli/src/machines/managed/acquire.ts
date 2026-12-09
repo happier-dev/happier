@@ -276,6 +276,8 @@ export type ManagedMachineExecutionOptions = Readonly<{
     expectedProvisioner?: Readonly<{ pluginId: string; localId: string }>;
     /** Preset already read by the receiving policy to pin the reviewed acquisition revision. */
     configuredPreset?: ManagedMachinePresetV1;
+    /** The wake's bound controller keeps its local Account custody through guest enrollment. */
+    workflowEnrollmentCredentials?: StoredCredentials;
     onLocalSessionPlacement?: (placement: NonNullable<MachineProvisionerContributionV1['sessionPlacement']>, projectFiles?: SessionProjectFilesV1) => void;
     context?: ActionExecutorContext;
     signal?: AbortSignal;

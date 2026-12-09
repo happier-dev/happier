@@ -5,7 +5,7 @@ import { projectManagedMachineRolePurposeBindingsV1, readManagedMachineRoleCrede
     readManagedOpaquePresetAcquireEffectDigestV1 } from '@happier-dev/cli-common/machines/managed';
 import { captureManagedMachineRoleCredentialConfigurationsV1, type ManagedNativeInvocationIO } from '@happier-dev/cli-common/machines/managed/reconcile';
 import type { ConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
-import { generateKeyPair, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, generateKeyPair, randomBytes, randomUUID } from 'node:crypto';
 import { readManagedGuestHomeWarning, resolveManagedGuestHome } from './homeQualification';
 import { join } from 'node:path';
 import { reconcileManagedMachine as reconcileManagedMachineShared, reconcileManagedAcquisitionIdentity as reconcileManagedAcquisitionIdentityShared,
@@ -25,6 +25,11 @@ import type { ManagedMachineFullV1, ManagedMachineV1 } from '@happier-dev/protoc
 import { readManagedMachineRequesterEnrollmentAccountIdV1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import type { DevcontainerRebuildIntentV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import type { ManagedMachineActionIdV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import {
+    ManagedRestrictedEnrollmentContextV1Schema,
+    ManagedRestrictedEnrollmentCredentialV1Schema,
+    type ManagedRestrictedEnrollmentRegistrationV1,
+} from '@happier-dev/protocol/machines/enrollmentV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { digestManagedControllerPresetContentV1, ManagedMachineSignInOccurrenceReportResultV1Schema, type ManagedMachineSignInOccurrenceReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_PREPARED_INPUT_UNAVAILABLE_V1, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
@@ -892,6 +897,40 @@ async function runManagedEnrollment(params: ManagedMachineReconciliationInput, e
     const preset = params.hydrator?.readPresetDefinition(machine);
     const preparation = preset?.preparationExecution;
     try {
+        const credentials = params.options.workflowEnrollmentCredentials;
+        if (credentials && !bootstrapRegistration && !machine.enrolledMachineId) {
+            const path = '/v1/machines/managed/controller/enrollment-context';
+            const context = await params.client.post(path, { ...homeCorrelation,
+                restrictedEnrollment: { kind: 'prepare' } }, ManagedRestrictedEnrollmentContextV1Schema, signal);
+            if (context.kind === 'restricted') {
+                const { grant, accountBinding: { binding }, frozenInputs } = context;
+                const { homeId, managedId, requestId } = homeCorrelation;
+                if (grant.homeId !== homeId || binding.homeId !== homeId || binding.accountId !== grant.accountId
+                    || grant.accountId !== readAccountIdFromToken(credentials.token)
+                    || frozenInputs.runId !== requestId || frozenInputs.automationRunId !== requestId) {
+                    throw new ManagedMachineControllerError('automation_rearm_required');
+                }
+                const { sealManagedEnrollmentRestrictedGrant } = await import('./enrollmentRestrictedGrant');
+                const { prepareRestrictedWorkflowRunClaimPlaintext } = await import('@/daemon/workflows/restrictedWorkflowRunClaimPlaintext');
+                bootstrapRegistration = async (installation): Promise<ManagedRestrictedEnrollmentRegistrationV1> => {
+                    const machineId = `managed_guest_${createHash('sha256').update(JSON.stringify([
+                        homeId, grant.accountId, managedId, installation.installationId,
+                    ])).digest('hex')}`;
+                    const placement = { runId: requestId, automationRunId: requestId, managedId, machineId };
+                    const { installationBinding, restrictedRunGrant } = await sealManagedEnrollmentRestrictedGrant({
+                        grant, accountMlDsa65Pk: binding.mlDsa65Pk, accountXWingPk: binding.xWingDraft11Pk, placement, installation, credentials,
+                        prepareRun: openedArm => prepareRestrictedWorkflowRunClaimPlaintext({
+                            credentials, grant, frozenInputs, openedArm, randomBytes, serverHttpBaseUrl: params.input.serverUrl, signal,
+                        }),
+                    });
+                    const { token } = await params.client.post(path, { ...homeCorrelation,
+                        restrictedEnrollment: { kind: 'issue', installationBinding, restrictedRunGrant } },
+                    ManagedRestrictedEnrollmentCredentialV1Schema, signal);
+                    return { managedId, installationId: installation.installationId, token, installationBinding, restrictedRunGrant,
+                        accountMlDsa65Pk: binding.mlDsa65Pk, accountXWingPk: binding.xWingDraft11Pk };
+                };
+            }
+        }
         const enrollment = await runManagedMachineEnrollment({ correlation, homeCorrelation, target, carrier, signal, bootstrapRegistration,
             supportsAgentNativeSandbox: readMachineProvisionerAgentNativeSandboxSupportV1(contribution.definition, machine.launch.choices),
             ...(params.action === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 && !enrollmentInput.resumeSetup
