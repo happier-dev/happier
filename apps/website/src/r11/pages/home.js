@@ -290,11 +290,11 @@ function paintHero(p) {
   syncPlanet();
 }
 const duskHost = $('#duskStage');
+let frameVisible = true, duskVisible = false;
 function syncPlanet() {
-  const dr = duskHost.getBoundingClientRect();
-  if (dr.top < innerHeight && dr.bottom > 0) { field.setPlanet(dusk.screen); return; }
-  const fr = frame.getBoundingClientRect();
-  field.setPlanet(fr.bottom > 0 ? stage.screen : null);
+  if (duskVisible) { field.setPlanet(dusk.screen); return; }
+  if (frameVisible) { field.setPlanet(stage.screen); return; }
+  field.setPlanet(null);
 }
 const queue = () => { if (!raf) raf = requestAnimationFrame(stepHero); };
 addEventListener('scroll', queue, { passive: true });
@@ -320,9 +320,23 @@ Promise.all([appImg, appPhoneImg].map(arrived)).then(() => {
 let planetSyncTimer = 0;
 const syncPlanetLoop = () => {
   clearInterval(planetSyncTimer); planetSyncTimer = 0;
-  if (!document.hidden) planetSyncTimer = setInterval(syncPlanet, 500); // the planet's light moves too
+  if (!document.hidden && (frameVisible || duskVisible)) {
+    planetSyncTimer = setInterval(syncPlanet, 500); // the planet's light moves too
+  }
 };
-document.addEventListener('visibilitychange', () => { syncPlanetLoop(); if (!document.hidden) syncPlanet(); });
+if (typeof IntersectionObserver !== 'undefined') {
+  const planetIO = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (e.target === frame) frameVisible = e.isIntersecting;
+      else if (e.target === duskHost) duskVisible = e.isIntersecting;
+    }
+    syncPlanet();
+    syncPlanetLoop();
+  });
+  if (frame) planetIO.observe(frame);
+  if (duskHost) planetIO.observe(duskHost);
+}
+document.addEventListener('visibilitychange', () => { syncPlanetLoop(); if (!document.hidden && (frameVisible || duskVisible)) syncPlanet(); });
 syncPlanetLoop();
 
 // ── The headline's first line: Round 2's scramble, in a line that cannot jiggle. Its height is fixed and the lead ("Run",

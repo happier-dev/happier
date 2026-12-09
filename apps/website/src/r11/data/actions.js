@@ -282,34 +282,72 @@ function mountHero(stage) {
   };
   const paintSurf = () =>
     surf.forEach((li, j) => li.toggleAttribute('data-on', j === S.s));
+  let inView = false;
+  let tick = 0;
+  const stopTick = () => {
+    if (tick) {
+      clearInterval(tick);
+      tick = 0;
+    }
+  };
+  let io = null;
+  const cleanup = () => {
+    stopTick();
+    io?.disconnect();
+    document.removeEventListener('visibilitychange', syncTick);
+  };
+  const syncTick = () => {
+    if (!root.isConnected) {
+      cleanup();
+      return;
+    }
+    if (!inView || S.paused || document.hidden || reduceMotion()) {
+      stopTick();
+      return;
+    }
+    if (tick) return;
+    tick = setInterval(() => {
+      if (!root.isConnected) {
+        cleanup();
+        return;
+      }
+      if (!inView || S.paused || document.hidden) {
+        stopTick();
+        return;
+      }
+      S.s = (S.s + 1) % surf.length;
+      paintSurf();
+    }, 1800);
+  };
   root.addEventListener('click', (e) => {
     const row = e.target.closest('[data-hero-i]');
     if (row) {
       S.i = Number(row.dataset.heroI);
       S.paused = true;
+      stopTick();
       return paint(true);
     }
     const ans = e.target.closest('[data-hero-ans]');
     if (!ans) return;
     S.paused = true;
+    stopTick();
     const ok = ans.dataset.heroAns === 'approve';
     root.querySelector('[data-hero-btns]').outerHTML =
       `<p class="ac-apc__done is-${ok ? 'allowed' : 'off'}">${ok ? 'Approved. Codex runs it now.' : 'Denied. Nothing changed, and Codex is told why.'}</p>`;
   });
-  root.addEventListener('pointerenter', () => (S.paused = true));
+  root.addEventListener('pointerenter', () => {
+    S.paused = true;
+    stopTick();
+  });
   paintSurf();
   if (reduceMotion()) return;
   // A slow walk through the surfaces: the same card answers each of them.
-  let inView = false;
-  new IntersectionObserver(([en]) => (inView = en.isIntersecting)).observe(
-    root,
-  );
-  const tick = setInterval(() => {
-    if (!root.isConnected) return clearInterval(tick);
-    if (!inView || S.paused || document.hidden) return;
-    S.s = (S.s + 1) % surf.length;
-    paintSurf();
-  }, 1800);
+  io = new IntersectionObserver(([en]) => {
+    inView = en.isIntersecting;
+    syncTick();
+  });
+  io.observe(root);
+  document.addEventListener('visibilitychange', syncTick);
 }
 
 /* ═══ 1 · The catalog ═══ */

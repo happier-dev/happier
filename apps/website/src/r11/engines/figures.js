@@ -36,11 +36,58 @@ export function armRise(selector) {
 }
 
 // The line-up looks at you. Five poses per bot from the real renderer; the pointer only picks one.
-const YAWS = [-0.36, -0.18, 0, 0.18, 0.36]; let lookIdx = new Map(), lookRaf = 0, px = null, armed = false;
-function look() {
-  lookRaf = 0; if (px === null || !cast) return; const t = theme();
-  for (const el of $$('[data-look]')) { const c = el.firstElementChild; if (!c) continue; const r = el.getBoundingClientRect(); if (r.bottom < 0 || r.top > innerHeight) continue; const q = Math.max(-1, Math.min(1, (px - (r.left + r.width / 2)) / 520)); const i = Math.round((q + 1) * 2); if (lookIdx.get(el) === i) continue; lookIdx.set(el, i); cast.paintBot(c, el.dataset.bot, { size: sizeOf(el), theme: t, mood: el.dataset.mood || 'quiet', yaw: YAWS[i] }); }
+const YAWS = [-0.36, -0.18, 0, 0.18, 0.36];
+let lookIdx = new Map(), lookRaf = 0, px = null, armed = false;
+const visibleLooks = new Set();
+const lookCenterX = new WeakMap();
+let lookIO = null, lookCentersDirty = true;
+
+function observeLooks() {
+  if (!lookIO) return;
+  for (const el of $$('[data-look]')) lookIO.observe(el);
 }
-export function armLook() { if (armed || reduced() || !matchMedia('(pointer: fine)').matches) return; armed = true; addEventListener('pointermove', (e) => { px = e.clientX; if (!lookRaf) lookRaf = requestAnimationFrame(look); }, { passive: true }); }
+function look() {
+  lookRaf = 0; if (px === null || !cast || document.hidden) return;
+  const targets = lookIO ? visibleLooks : $$('[data-look]');
+  if (lookIO && targets.size === 0) return;
+  const t = theme();
+  for (const el of targets) {
+    const c = el.firstElementChild; if (!c) continue;
+    let cx = lookCenterX.get(el);
+    if (lookCentersDirty || cx === undefined) {
+      const r = el.getBoundingClientRect();
+      if (r.bottom < 0 || r.top > innerHeight) continue;
+      cx = r.left + r.width / 2;
+      lookCenterX.set(el, cx);
+    }
+    const q = Math.max(-1, Math.min(1, (px - cx) / 520));
+    const i = Math.round((q + 1) * 2);
+    if (lookIdx.get(el) === i) continue;
+    lookIdx.set(el, i);
+    cast.paintBot(c, el.dataset.bot, { size: sizeOf(el), theme: t, mood: el.dataset.mood || 'quiet', yaw: YAWS[i] });
+  }
+  lookCentersDirty = false;
+}
+export function armLook() {
+  if (armed || reduced() || !matchMedia('(pointer: fine)').matches) return;
+  armed = true;
+  if (typeof IntersectionObserver !== 'undefined') {
+    lookIO = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (e.isIntersecting) { visibleLooks.add(e.target); lookCentersDirty = true; }
+        else visibleLooks.delete(e.target);
+      }
+    });
+    observeLooks();
+  }
+  const invalidate = () => { lookCentersDirty = true; };
+  addEventListener('resize', invalidate, { passive: true });
+  addEventListener('scroll', invalidate, { passive: true });
+  addEventListener('pointermove', (e) => {
+    if (document.hidden || (lookIO && visibleLooks.size === 0)) return;
+    px = e.clientX;
+    if (!lookRaf) lookRaf = requestAnimationFrame(look);
+  }, { passive: true });
+}
 /** After a repaint the faces face forward again; the next pointer move turns them. */
-export const resetLook = () => { lookIdx = new Map(); };
+export const resetLook = () => { lookIdx = new Map(); lookCentersDirty = true; observeLooks(); };

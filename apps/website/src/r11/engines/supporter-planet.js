@@ -40,6 +40,21 @@ export function mountSupporterPlanet(
   let wp = null;
   let risen = false;
   let seen = false;
+  let baseCanvas = null;
+  let baseBuilt = false;
+  let cvRect = null;
+  let cvRectDirty = true;
+  const invalidateRect = () => {
+    cvRectDirty = true;
+  };
+  addEventListener('scroll', invalidateRect, { passive: true });
+  const readRect = () => {
+    if (!cvRect || cvRectDirty) {
+      cvRect = cv.getBoundingClientRect();
+      cvRectDirty = false;
+    }
+    return cvRect;
+  };
 
   function build() {
     const S = cv.parentElement.clientWidth;
@@ -78,14 +93,15 @@ export function mountSupporterPlanet(
         PLANET_PALETTES.dark.body,
         clamp01(k / lat.length) * 0.96,
       ).map((v) => v | 0);
+      d.fill = `rgb(${d.rgb})`;
     });
+    baseBuilt = false;
+    cvRectDirty = true;
     wp = { S, r, pitch, lat, cx: S / 2, cy: S / 2 };
   }
 
-  function draw(progress = 1, hover = null) {
-    if (!wp) return;
-    const { S, r, pitch, lat, cx, cy } = wp;
-    const c = prep(cv, S, S, { css: false });
+  function paintBase(c, progress) {
+    const { r, pitch, lat, cx, cy } = wp;
     disc(c, cx, cy, r + pitch * 0.5, 'night');
     // night dots: everyone who could still come
     c.fillStyle = 'rgba(92,106,186,.26)';
@@ -97,25 +113,36 @@ export function mountSupporterPlanet(
     }
     c.fill();
     const upto = Math.floor(Math.min(file.total, lat.length) * progress);
+    const byFill = new Map();
     for (let k = 0; k < upto; k++) {
       const d = lat[k];
-      c.fillStyle = `rgb(${d.rgb})`;
+      let bucket = byFill.get(d.fill);
+      if (!bucket) {
+        bucket = [];
+        byFill.set(d.fill, bucket);
+      }
+      bucket.push(d);
+    }
+    for (const [fill, bucket] of byFill) {
+      c.fillStyle = fill;
       c.beginPath();
-      c.arc(cx + d.x, cy + d.y, pitch * (d.entry ? 0.42 : 0.3), 0, 7);
+      for (const d of bucket) {
+        const rad = pitch * (d.entry ? 0.42 : 0.3);
+        c.moveTo(cx + d.x + rad, cy + d.y);
+        c.arc(cx + d.x, cy + d.y, rad, 0, 7);
+      }
       c.fill();
     }
-    const mark = (d, col, w) => {
-      c.strokeStyle = col;
-      c.lineWidth = w;
-      c.beginPath();
-      c.arc(cx + d.x, cy + d.y, pitch * 1.05, 0, 7);
-      c.stroke();
-    };
     if (entry && progress >= 1) {
       const d = lat[entry.number - 1];
-      if (d) mark(d, 'rgba(255,233,160,.95)', 1.5);
+      if (d) {
+        c.strokeStyle = 'rgba(255,233,160,.95)';
+        c.lineWidth = 1.5;
+        c.beginPath();
+        c.arc(cx + d.x, cy + d.y, pitch * 1.05, 0, 7);
+        c.stroke();
+      }
     }
-    if (hover) mark(hover, 'rgba(255,255,255,.9)', 1.25);
     // No one yet: the first dot waits at the limb
     if (file.total === 0) {
       const d = lat[0];
@@ -127,16 +154,49 @@ export function mountSupporterPlanet(
     }
   }
 
+  function ensureBase() {
+    if (!baseCanvas) baseCanvas = document.createElement('canvas');
+    if (baseBuilt) return baseCanvas;
+    const bc = prep(baseCanvas, wp.S, wp.S, { css: false });
+    paintBase(bc, 1);
+    baseBuilt = true;
+    return baseCanvas;
+  }
+
+  function draw(progress = 1, hover = null) {
+    if (!wp) return;
+    const { S, pitch, cx, cy } = wp;
+    const c = prep(cv, S, S, { css: false });
+    if (progress >= 1) {
+      const base = ensureBase();
+      c.drawImage(base, 0, 0, S, S);
+    } else {
+      paintBase(c, progress);
+    }
+    if (hover) {
+      c.strokeStyle = 'rgba(255,255,255,.9)';
+      c.lineWidth = 1.25;
+      c.beginPath();
+      c.arc(cx + hover.x, cy + hover.y, pitch * 1.05, 0, 7);
+      c.stroke();
+    }
+  }
+
   // The dots light once, the first time the planet is on screen. Until then the disc waits unlit; under reduced motion, or
   // with no one to light, it is drawn whole at once.
   const still = () => reduced() || !file.total;
   const rest = () => draw(risen || still() ? 1 : 0);
   function rise() {
     if (!wp) return;
-    if (risen || !seen || still()) { if (seen) risen = true; rest(); return; }
+    if (risen || !seen || still() || document.hidden) { if (seen) risen = true; rest(); return; }
     risen = true;
     const t0 = performance.now(); const D = 1400;
-    const tick = (now) => { const p = Math.min(1, (now - t0) / D); draw(1 - Math.pow(1 - p, 3)); if (p < 1) requestAnimationFrame(tick); };
+    const tick = (now) => {
+      if (document.hidden) { draw(1); return; }
+      const p = Math.min(1, (now - t0) / D);
+      draw(1 - Math.pow(1 - p, 3));
+      if (p < 1) requestAnimationFrame(tick);
+    };
     requestAnimationFrame(tick);
   }
   if (typeof IntersectionObserver !== 'undefined') {
@@ -155,16 +215,19 @@ export function mountSupporterPlanet(
 
   let cur = null;
   const at = (e) => {
-    const b = cv.getBoundingClientRect();
+    const b = readRect();
     const x = e.clientX - b.left - wp.cx,
       y = e.clientY - b.top - wp.cy;
     let best = null,
-      bd = wp.pitch * 0.9;
-    for (let k = 0; k < Math.min(file.total, wp.lat.length); k++) {
+      bd2 = (wp.pitch * 0.9) ** 2;
+    const limit = Math.min(file.total, wp.lat.length);
+    for (let k = 0; k < limit; k++) {
       const d = wp.lat[k];
-      const q2 = Math.hypot(d.x - x, d.y - y);
-      if (q2 < bd) {
-        bd = q2;
+      const dx = d.x - x,
+        dy = d.y - y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bd2) {
+        bd2 = d2;
         best = d;
       }
     }
@@ -185,7 +248,7 @@ export function mountSupporterPlanet(
     const pad = 90;
     tip.style.left = `${Math.max(pad, Math.min(wp.S - pad, wp.cx + d.x))}px`;
     tip.style.top = `${wp.cy + d.y - wp.pitch * 1.4}px`;
-  });
+  }, { passive: true });
   cv.addEventListener('pointerleave', () => {
     cur = null;
     tip.hidden = true;
@@ -202,6 +265,7 @@ export function mountSupporterPlanet(
       rise();
     },
     repaint() {
+      baseBuilt = false;
       if (wp) rest();
     },
     resize() {

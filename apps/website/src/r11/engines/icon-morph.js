@@ -32,6 +32,49 @@ const M = { d: 0.94, travel: 0.6, stagger: 0.22 };
 // Comfortably inside the viewport: waits until the target is ~22% up from the bottom edge.
 const SCROLL_MARGIN = '-4% 0px -22% 0px';
 
+let numeralCanvas = null;
+let numeralCtx = null;
+const numeralSrcCache = new Map();
+
+function sampleNumeralSource(fromChar, size) {
+  const key = `${fromChar}|${size}`;
+  if (numeralSrcCache.has(key)) return numeralSrcCache.get(key);
+  const S = 64;
+  if (!numeralCanvas) {
+    numeralCanvas = document.createElement('canvas');
+    numeralCanvas.width = S;
+    numeralCanvas.height = S;
+    numeralCtx = numeralCanvas.getContext('2d', { willReadFrequently: true });
+  }
+  numeralCtx.clearRect(0, 0, S, S);
+  numeralCtx.font = `400 ${Math.round(S * 0.52)}px "JetBrains Mono", ui-monospace, monospace`;
+  numeralCtx.textAlign = 'center';
+  numeralCtx.textBaseline = 'middle';
+  numeralCtx.fillStyle = '#fff';
+  numeralCtx.fillText(fromChar, S / 2, S / 2 + 1);
+  const px = numeralCtx.getImageData(0, 0, S, S).data;
+  const pts = [];
+  const step = Math.max(2, Math.round((S / Math.max(20, size)) * 2));
+  for (let y = step / 2; y < S; y += step) {
+    for (let xx = step / 2; xx < S; xx += step) {
+      if (px[(Math.floor(y) * S + Math.floor(xx)) * 4 + 3] > 90) {
+        pts.push([(xx / S) * size, (y / S) * size]);
+      }
+    }
+  }
+  let src = null;
+  if (pts.length) {
+    let a = 1e9, b = 1e9, c = -1e9, d = -1e9;
+    for (const [px2, py] of pts) { a = Math.min(a, px2); b = Math.min(b, py); c = Math.max(c, px2); d = Math.max(d, py); }
+    const sw = Math.max(1, c - a), sh = Math.max(1, d - b);
+    src = pts
+      .map(([X, Y]) => [X, Y, (X - a) / sw, (Y - b) / sh])
+      .sort((p, q) => (Math.round(p[3] * 8) - Math.round(q[3] * 8)) || p[2] - q[2]);
+  }
+  numeralSrcCache.set(key, src);
+  return src;
+}
+
 /** Build flying-digit particles from a tight center cluster (or numeral) to the destination halftone dots. */
 function buildParticles(dots, size, seed, fromChar = '') {
   if (!dots || !dots.length) return [];
@@ -50,32 +93,7 @@ function buildParticles(dots, size, seed, fromChar = '') {
     .sort((a, b) => (Math.round(a[3] * 8) - Math.round(b[3] * 8)) || a[2] - b[2]);
 
   // Optional numeral source points (used when `fromChar` is provided, e.g. numbered summary rows).
-  let src = null;
-  if (fromChar) {
-    const S = 64, m = document.createElement('canvas'); m.width = m.height = S;
-    const x = m.getContext('2d', { willReadFrequently: true });
-    x.font = `400 ${Math.round(S * 0.52)}px "JetBrains Mono", ui-monospace, monospace`;
-    x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillStyle = '#fff';
-    x.fillText(fromChar, S / 2, S / 2 + 1);
-    const px = x.getImageData(0, 0, S, S).data;
-    const pts = [];
-    const step = Math.max(2, Math.round((S / Math.max(20, size)) * 2));
-    for (let y = step / 2; y < S; y += step) {
-      for (let xx = step / 2; xx < S; xx += step) {
-        if (px[(Math.floor(y) * S + Math.floor(xx)) * 4 + 3] > 90) {
-          pts.push([(xx / S) * size, (y / S) * size]);
-        }
-      }
-    }
-    if (pts.length) {
-      let a = 1e9, b = 1e9, c = -1e9, d = -1e9;
-      for (const [px2, py] of pts) { a = Math.min(a, px2); b = Math.min(b, py); c = Math.max(c, px2); d = Math.max(d, py); }
-      const sw = Math.max(1, c - a), sh = Math.max(1, d - b);
-      src = pts
-        .map(([X, Y]) => [X, Y, (X - a) / sw, (Y - b) / sh])
-        .sort((p, q) => (Math.round(p[3] * 8) - Math.round(q[3] * 8)) || p[2] - q[2]);
-    }
-  }
+  const src = fromChar ? sampleNumeralSource(fromChar, size) : null;
 
   const n = Math.max(Math.min(min, dst.length), Math.min(cap, dst.length));
   const pick = (arr, i) => arr[Math.min(arr.length - 1, Math.floor((i * arr.length) / n))];
@@ -153,6 +171,17 @@ function createOverlay() {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
+  const finishAll = () => {
+    if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    for (const item of [...active]) item.finish();
+    active.clear();
+    fx.width = fx.height = 0;
+    fx.style.visibility = 'hidden';
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && active.size) finishAll();
+  });
+
   function frame(now) {
     raf = 0;
     if (!active.size) {
@@ -167,19 +196,30 @@ function createOverlay() {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
+    // Phase 1: Batch all DOM geometry reads before any style writes to prevent layout thrashing.
+    const toDraw = [];
+    const toFinish = [];
     for (const item of [...active]) {
       const p = (now - item.t0) / 1000 / M.d;
       if (p >= 1 || document.hidden || !item.canvas.isConnected) {
-        item.finish();
-        active.delete(item);
+        toFinish.push(item);
         continue;
       }
       const rect = item.canvas.getBoundingClientRect();
       // If scrolled completely offscreen, finish cleanly.
       if (rect.bottom < -40 || rect.top > innerHeight + 40 || !rect.width) {
-        if (rect.bottom < -40) { item.finish(); active.delete(item); }
+        if (rect.bottom < -40) toFinish.push(item);
         continue;
       }
+      toDraw.push({ item, p, rect });
+    }
+
+    // Phase 2: Paint overlay canvas and apply batched opacity writes.
+    for (const item of toFinish) {
+      item.finish();
+      active.delete(item);
+    }
+    for (const { item, p, rect } of toDraw) {
       const scale = rect.width / Math.max(1, item.size);
       const lift = rect.width * 0.34;
       const gsize = Math.max(6, Math.round(rect.width * 0.21));
@@ -228,7 +268,19 @@ export function armR11IconMorphs(root) {
 
   const overlay = createOverlay();
   let seedCounter = 1;
-  const pending = [];
+  const remaining = new Set();
+  let sweepT = 0;
+  let scrollAttached = false;
+  const detachScroll = () => {
+    if (!scrollAttached) return;
+    scrollAttached = false;
+    clearTimeout(sweepT);
+    removeEventListener('scroll', onScroll);
+  };
+  const markSettled = (item) => {
+    remaining.delete(item);
+    if (remaining.size === 0) detachScroll();
+  };
 
   const registerCanvas = (canvas, { fromChar = '' } = {}) => {
     if (!canvas || canvas.dataset.r11Morph) return null;
@@ -246,11 +298,13 @@ export function armR11IconMorphs(root) {
       finish() {
         clearTimeout(item.timer);
         item.state = 'done';
+        markSettled(item);
         canvas.style.opacity = '';
         overlay.remove(item);
       },
       play(delay = 0) {
         if (item.state !== 'before') return;
+        markSettled(item);
         if (still()) { item.finish(); return; }
         item.state = 'waiting';
         item.timer = setTimeout(async () => {
@@ -267,7 +321,7 @@ export function armR11IconMorphs(root) {
       },
     };
     canvas.style.opacity = '0';
-    pending.push(item);
+    remaining.add(item);
     return item;
   };
 
@@ -332,15 +386,20 @@ export function armR11IconMorphs(root) {
   }
 
   // Safety sweep: if the visitor jumps via anchor link or scrolls past an item quickly, finish anything above viewport.
-  let sweepT = 0;
-  addEventListener('scroll', () => {
+  // Self-removes once every registered icon has started or finished (0 permanent post-morph scroll listeners).
+  function onScroll() {
+    if (remaining.size === 0) { detachScroll(); return; }
     clearTimeout(sweepT);
     sweepT = setTimeout(() => {
-      for (const item of pending) {
-        if (item.state !== 'before') continue;
+      for (const item of [...remaining]) {
+        if (item.state !== 'before') { markSettled(item); continue; }
         const r = item.canvas.getBoundingClientRect();
         if (r.width && r.bottom < 0) item.finish();
       }
     }, 180);
-  }, { passive: true });
+  }
+  if (remaining.size > 0) {
+    scrollAttached = true;
+    addEventListener('scroll', onScroll, { passive: true });
+  }
 }

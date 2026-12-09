@@ -35,6 +35,16 @@ declare module '*.js' {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     export function createStage(...args: any[]): any;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function attachDots(...args: any[]): any;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function createMarks(...args: any[]): any;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function attachStepMorph(...args: any[]): any;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function armLook(...args: any[]): any;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function resetLook(...args: any[]): any;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     export function screenOf(...args: any[]): any;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     export function deviceHTML(...args: any[]): any;

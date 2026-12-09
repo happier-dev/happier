@@ -34,8 +34,10 @@ function AgentName({ agent }: { agent: RosterAgent }) {
 }
 
 function paintAgentMarks(container: HTMLElement | null, theme: 'dark' | 'light') {
-    if (!container) return;
+    if (!container || container.dataset.paintedMarksTheme === theme) return;
+    container.dataset.paintedMarksTheme = theme;
     void import('../engines/marks-r11.js').then(({ paintMarks }) => {
+        if (container.dataset.paintedMarksTheme !== theme) return;
         paintMarks(container, theme);
     });
 }
@@ -78,8 +80,10 @@ const CLOSE_SVG = (
 );
 
 function paintMegaIcons(container: HTMLElement | null, theme: 'dark' | 'light') {
-    if (!container) return;
+    if (!container || container.dataset.paintedIconsTheme === theme) return;
+    container.dataset.paintedIconsTheme = theme;
     void import('../engines/doticon.js').then(({ paintDotIcon, DOT_ICONS }) => {
+        if (container.dataset.paintedIconsTheme !== theme) return;
         container.querySelectorAll<HTMLCanvasElement>('canvas[data-mi]').forEach((cv) => {
             const key = cv.dataset.mi;
             if (!key || !DOT_ICONS[key]) return;
@@ -115,10 +119,17 @@ export function R11Nav({ activeSlug = '', litePrice, storeLinks, useCases }: R11
     const storeRef = useRef<HTMLDivElement>(null);
     const sheetRef = useRef<HTMLDivElement>(null);
     const closeTimer = useRef<number | null>(null);
+    const floatingRef = useRef(false);
 
     // Floating glass pill on scroll
     useEffect(() => {
-        const onScroll = () => setFloating(window.scrollY > 28);
+        const onScroll = () => {
+            const next = window.scrollY > 28;
+            if (next !== floatingRef.current) {
+                floatingRef.current = next;
+                setFloating(next);
+            }
+        };
         onScroll();
         window.addEventListener('scroll', onScroll, { passive: true });
         return () => window.removeEventListener('scroll', onScroll);
@@ -204,8 +215,8 @@ export function R11Nav({ activeSlug = '', litePrice, storeLinks, useCases }: R11
             >
                 <div className="nav__bar">
                     <a className="nav__brand" {...linkProps('/')} aria-label="Happier home">
-                        <img className="logo-light" src="/r11/assets/logotype-light.png" alt="Happier" width={84} height={21} loading="lazy" />
-                        <img className="logo-dark" src="/r11/assets/logotype-dark.png" alt="Happier" width={84} height={21} loading="lazy" />
+                        <img className="logo-light" src="/r11/assets/logotype-light.png" alt="Happier" width={84} height={21} loading="lazy" decoding="async" />
+                        <img className="logo-dark" src="/r11/assets/logotype-dark.png" alt="Happier" width={84} height={21} loading="lazy" decoding="async" />
                     </a>
 
                     <nav className="nav__links" aria-label="Primary">
@@ -512,8 +523,8 @@ export function R11Nav({ activeSlug = '', litePrice, storeLinks, useCases }: R11
                 <div ref={sheetRef} className="navsheet is-open" role="dialog" aria-modal="true" aria-label="Menu">
                     <div className="navsheet__top">
                         <a className="nav__brand" {...linkProps('/')} aria-label="Happier home" onClick={() => setSheetOpen(false)}>
-                            <img className="logo-light" src="/r11/assets/logotype-light.png" alt="Happier" height={21} />
-                            <img className="logo-dark" src="/r11/assets/logotype-dark.png" alt="Happier" height={21} />
+                            <img className="logo-light" src="/r11/assets/logotype-light.png" alt="Happier" width={84} height={21} loading="lazy" decoding="async" />
+                            <img className="logo-dark" src="/r11/assets/logotype-dark.png" alt="Happier" width={84} height={21} loading="lazy" decoding="async" />
                         </a>
                         <button type="button" className="navsheet__close" aria-label="Close menu" onClick={() => setSheetOpen(false)}>
                             {CLOSE_SVG}

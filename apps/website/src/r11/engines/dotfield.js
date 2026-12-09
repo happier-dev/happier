@@ -38,14 +38,31 @@ function frame(now) {
   if (painted) { const ms = performance.now() - started; cost.sum += ms; cost.n += 1; cost.paints += painted; if (ms > cost.peak) cost.peak = ms; last = now; }
   schedule();
 }
+function stopLoop() {
+  if (raf) { cancelAnimationFrame(raf); raf = 0; }
+  if (timer) { clearTimeout(timer); timer = 0; }
+}
 function schedule() {
-  if (raf || timer || !anyLive()) return;
+  if (!anyLive()) { stopLoop(); return; }
+  if (raf || timer) return;
   if (anyHover()) raf = requestAnimationFrame(frame);
-  else timer = setTimeout(() => { timer = 0; raf = requestAnimationFrame(frame); }, Math.max(0, last + 1000 / IDLE_FPS - performance.now() - 4));
+  else timer = setTimeout(() => { timer = 0; if (anyLive() && !raf) raf = requestAnimationFrame(frame); }, Math.max(0, last + 1000 / IDLE_FPS - performance.now() - 4));
 }
 const nudge = () => { if (timer && anyHover()) { clearTimeout(timer); timer = 0; } schedule(); };
 document.addEventListener('visibilitychange', schedule);
 reduce.addEventListener?.('change', () => { for (const c of cards) c.refresh(); schedule(); });
+
+let scrollListening = false;
+const invalidateRects = () => { for (const c of cards) c.rectDirty = true; };
+const syncScrollListener = () => {
+  if (cards.size > 0 && !scrollListening) {
+    scrollListening = true;
+    addEventListener('scroll', invalidateRects, { passive: true });
+  } else if (cards.size === 0 && scrollListening) {
+    scrollListening = false;
+    removeEventListener('scroll', invalidateRects);
+  }
+};
 
 const io = new IntersectionObserver((entries) => {
   for (const e of entries) { const c = e.target.__dots; if (!c) continue; c.on = e.isIntersecting; if (c.on) c.ensure(); }
@@ -66,27 +83,34 @@ export function attachDots(host, initial = {}) {
   const ctx = live.getContext('2d');
   const rest = document.createElement('canvas'), lit = document.createElement('canvas'), mask = document.createElement('canvas');
   const mctx = mask.getContext('2d', { willReadFrequently: false });
-  let W = 0, H = 0, dpr = 1, built = false, image = null, P1 = null, P2 = null, mw = 0, mh = 0;
+  let W = 0, H = 0, dpr = 1, built = false, image = null, P1 = null, P2 = null, mw = 0, mh = 0, hostRect = null;
   const lens = { x: 0, y: 0, tx: 0, ty: 0, on: false, k: 0 };
 
   function build() {
     W = Math.max(1, Math.round(host.clientWidth)); H = Math.max(1, Math.round(host.clientHeight));
     dpr = Math.min(2, devicePixelRatio || 1);
-    for (const c of [live, rest, lit]) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
+    const pw = Math.round(W * dpr), ph = Math.round(H * dpr);
+    for (const c of [live, rest, lit]) { if (c.width !== pw || c.height !== ph) { c.width = pw; c.height = ph; } }
     const dark = o.theme !== 'light'; const p = o.pitch;
     const dots = sceneDots({ scene: o.scene, theme: o.theme, seed: o.seed, pitch: p, w: W, h: H });
     if (o.grid) addGrid(dots, dark, p);
     const R = rest.getContext('2d'), L = lit.getContext('2d');
     R.setTransform(dpr, 0, 0, dpr, 0, 0); L.setTransform(dpr, 0, 0, dpr, 0, 0);
+    R.clearRect(0, 0, W, H); L.clearRect(0, 0, W, H);
     paintSky(R, { scene: o.scene, theme: o.theme, w: W, h: H });
     paintSparkles(R, { theme: o.theme, seed: o.seed, w: W, h: H });
+    const restByFill = new Map(), litByFill = new Map();
     for (const d of dots) {
       const s = LOOK[d.kind];
-      R.fillStyle = `rgba(${d.rgb[0] | 0},${d.rgb[1] | 0},${d.rgb[2] | 0},${Math.min(1, d.a * s.restA)})`;
-      R.beginPath(); R.arc(d.x, d.y, d.r * s.restR, 0, 7); R.fill();
-      L.fillStyle = `rgba(${d.rgb[0] | 0},${d.rgb[1] | 0},${d.rgb[2] | 0},${Math.min(1, d.a * s.litA + s.litAdd)})`;
-      L.beginPath(); L.arc(d.x, d.y, Math.min(p * 0.49, d.r * s.litR), 0, 7); L.fill();
+      const rf = `rgba(${d.rgb[0] | 0},${d.rgb[1] | 0},${d.rgb[2] | 0},${Math.min(1, d.a * s.restA).toFixed(3)})`;
+      let rb = restByFill.get(rf); if (!rb) { rb = []; restByFill.set(rf, rb); }
+      rb.push(d.x, d.y, d.r * s.restR);
+      const lf = `rgba(${d.rgb[0] | 0},${d.rgb[1] | 0},${d.rgb[2] | 0},${Math.min(1, d.a * s.litA + s.litAdd).toFixed(3)})`;
+      let lb = litByFill.get(lf); if (!lb) { lb = []; litByFill.set(lf, lb); }
+      lb.push(d.x, d.y, Math.min(p * 0.49, d.r * s.litR));
     }
+    for (const [fill, b] of restByFill) { R.fillStyle = fill; R.beginPath(); for (let k = 0; k < b.length; k += 3) { R.moveTo(b[k] + b[k + 2], b[k + 1]); R.arc(b[k], b[k + 1], b[k + 2], 0, 7); } R.fill(); }
+    for (const [fill, b] of litByFill) { L.fillStyle = fill; L.beginPath(); for (let k = 0; k < b.length; k += 3) { L.moveTo(b[k] + b[k + 2], b[k + 1]); L.arc(b[k], b[k + 1], b[k + 2], 0, 7); } L.fill(); }
     paintHaze(R, { theme: o.theme, w: W, h: H });
     // The haze also calms the lit dots: same gradient, as a fade of their alpha.
     L.globalCompositeOperation = 'destination-out'; paintHazeOut(L, H, W); L.globalCompositeOperation = 'source-over';
@@ -122,7 +146,7 @@ export function attachDots(host, initial = {}) {
   }
 
   const api = {
-    on: false, hover: false, lastPaint: 0,
+    on: false, hover: false, lastPaint: 0, rectDirty: true,
     get motion() { return o.motion && !reduce.matches; },
     ensure() { if (!built) build(); else if (!api.motion) api.paint(performance.now(), 0); },
     paint(now, dt) {
@@ -161,12 +185,13 @@ export function attachDots(host, initial = {}) {
       if (re) { built = false; if (api.on) build(); } else api.refresh();
       schedule();
     },
-    destroy() { io.unobserve(host); ro.disconnect(); cards.delete(api); delete host.__dots; host.removeEventListener('pointermove', onMove); host.removeEventListener('pointerleave', onLeave); live.remove(); },
+    destroy() { io.unobserve(host); ro.disconnect(); cards.delete(api); delete host.__dots; host.removeEventListener('pointermove', onMove); host.removeEventListener('pointerleave', onLeave); live.remove(); syncScrollListener(); if (!anyLive()) stopLoop(); },
   };
 
+  const readRect = () => { if (!hostRect || api.rectDirty) { hostRect = host.getBoundingClientRect(); api.rectDirty = false; } return hostRect; };
   const onMove = (e) => {
     if (e.pointerType === 'touch' || !api.motion) return;
-    const r = host.getBoundingClientRect(); const k = W / (r.width || 1);
+    const r = readRect(); const k = W / (r.width || 1);
     lens.tx = (e.clientX - r.left) * k; lens.ty = (e.clientY - r.top) * k;
     if (!lens.on && lens.k < 0.02) { lens.x = lens.tx; lens.y = lens.ty; }
     lens.on = true; api.hover = true; nudge();
@@ -174,10 +199,10 @@ export function attachDots(host, initial = {}) {
   const onLeave = () => { lens.on = false; };
   host.addEventListener('pointermove', onMove, { passive: true });
   host.addEventListener('pointerleave', onLeave);
-  const ro = new ResizeObserver(() => { if (built && (Math.abs(host.clientWidth - W) > 1 || Math.abs(host.clientHeight - H) > 1)) build(); });
+  const ro = new ResizeObserver(() => { api.rectDirty = true; if (built && (Math.abs(host.clientWidth - W) > 1 || Math.abs(host.clientHeight - H) > 1)) build(); });
   ro.observe(host);
 
-  host.__dots = api; cards.add(api); io.observe(host);
+  host.__dots = api; cards.add(api); syncScrollListener(); io.observe(host);
   return api;
 }
 

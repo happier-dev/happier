@@ -38,11 +38,13 @@ export function createMarks(host, { items, theme = 'dark', motion = true }) {
   function paint(m, now = 0) {
     if (!m.mark) return; const { dots, size } = m.mark; const ctx = m.ctx, ink = INK[theme], spark = SPARK[theme];
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, size, size);
-    const moved = new Map(); for (const g of m.gl) moved.set(g.k, g);
+    const hasGlitch = m.gl.length > 0;
+    let moved = null;
+    if (hasGlitch) { moved = new Set(); for (const g of m.gl) moved.add(g.k); }
     ctx.fillStyle = `rgb(${ink[0]},${ink[1]},${ink[2]})`; ctx.beginPath();
-    for (let k = 0; k < dots.length; k += 4) { if (moved.has(k)) continue; ctx.moveTo(dots[k] + dots[k + 2], dots[k + 1]); ctx.arc(dots[k], dots[k + 1], dots[k + 2], 0, TAU); }
+    for (let k = 0; k < dots.length; k += 4) { if (moved && moved.has(k)) continue; ctx.moveTo(dots[k] + dots[k + 2], dots[k + 1]); ctx.arc(dots[k], dots[k + 1], dots[k + 2], 0, TAU); }
     ctx.fill();
-    if (moved.size) {
+    if (hasGlitch) {
       ctx.fillStyle = `rgb(${spark[0]},${spark[1]},${spark[2]})`; ctx.beginPath();
       for (const g of m.gl) { const r = Math.min(dots[g.k + 2], m.mark.pitch * 0.34); const x = dots[g.k] + g.dx, y = dots[g.k + 1] + g.dy; ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, TAU); }
       ctx.fill();
@@ -81,9 +83,16 @@ export function createMarks(host, { items, theme = 'dark', motion = true }) {
     for (const m of list) { if (!m.slot) continue; place(m, t); glitch(m, now); }
     raf = requestAnimationFrame(frame);
   }
-  const kick = () => { if (!raf && live()) raf = requestAnimationFrame(frame); };
-  const io = new IntersectionObserver(([e]) => { onscreen = e.isIntersecting; kick(); }); io.observe(host);
-  document.addEventListener('visibilitychange', kick);
+  const sync = () => {
+    if (!live()) {
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      return;
+    }
+    if (!raf) raf = requestAnimationFrame(frame);
+  };
+  const io = new IntersectionObserver(([e]) => { onscreen = e.isIntersecting; sync(); }); io.observe(host);
+  document.addEventListener('visibilitychange', sync);
+  reduce.addEventListener?.('change', sync);
 
   async function setSlots(slots, g, pitch) {
     geo = g; const tk = ++token;
@@ -93,10 +102,13 @@ export function createMarks(host, { items, theme = 'dark', motion = true }) {
       m.size = s.size;
       m.mark = await markDots(m.markup, m.viewBox, { size: s.size, pitch });
       if (tk !== token) return;
-      m.c.width = Math.round(s.size * dpr); m.c.height = Math.round(s.size * dpr); m.c.style.width = s.size + 'px'; m.c.style.height = s.size + 'px'; m.hot.width = m.c.width; m.hot.height = m.c.height; m.hot.style.width = m.c.style.width; m.hot.style.height = m.c.style.height;
+      const px = Math.round(s.size * dpr);
+      if (m.c.width !== px || m.c.height !== px) { m.c.width = px; m.c.height = px; }
+      if (m.hot.width !== px || m.hot.height !== px) { m.hot.width = px; m.hot.height = px; }
+      m.c.style.width = s.size + 'px'; m.c.style.height = s.size + 'px'; m.hot.style.width = m.c.style.width; m.hot.style.height = m.c.style.height;
       m.gl = []; m.next = performance.now() + rnd(300, 3000); paint(m); paintHot(m); place(m, live() ? (performance.now() - t0) / 1000 : null);
     }));
-    kick();
+    sync();
   }
   return {
     layer,
@@ -106,11 +118,19 @@ export function createMarks(host, { items, theme = 'dark', motion = true }) {
       const s = list.find((m) => m.id === id)?.slot;
       if (s?.dial) { const span = TAU * 0.8; const want = -s.a; let d = ((want - dialTo) % span + span) % span; if (d > span / 2) d -= span; dialTo += d; if (!live()) { dial = dialTo; list.forEach((m) => place(m, null)); } }
     },
-    set(next) { if ('theme' in next) { theme = next.theme; list.forEach((m) => { paint(m); paintHot(m); }); } if ('motion' in next) { motion = next.motion; if (!motion) { list.forEach((m) => { m.gl = []; paint(m); place(m, null); }); } kick(); } },
+    set(next) { if ('theme' in next) { theme = next.theme; list.forEach((m) => { paint(m); paintHot(m); }); } if ('motion' in next) { motion = next.motion; if (!motion) { list.forEach((m) => { m.gl = []; paint(m); place(m, null); }); } sync(); } },
     /** The planet grew under the marks: keep their rings around it at the same mark size. */
     follow(cx, cy, k) { if (geo) { geo = { ...geo, cx, cy }; ringK = k; } },
     /** Hide the layer while the window covers it; costs nothing while hidden. */
-    setActive(active, opacity = 1) { layer.style.opacity = opacity.toFixed(3); layer.style.visibility = opacity > 0.001 ? '' : 'hidden'; if (active !== on) { on = active; kick(); } },
+    setActive(active, opacity = 1) { layer.style.opacity = opacity.toFixed(3); layer.style.visibility = opacity > 0.001 ? '' : 'hidden'; if (active !== on) { on = active; sync(); } },
     get count() { return list.filter((m) => m.slot).length; },
+    destroy() {
+      on = false;
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      io.disconnect();
+      document.removeEventListener('visibilitychange', sync);
+      reduce.removeEventListener?.('change', sync);
+      layer.remove();
+    },
   };
 }

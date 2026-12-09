@@ -61,9 +61,32 @@ function isReduced(): boolean {
 }
 
 function whileVisible(el: Element, start: () => void, stop: () => void) {
-    const io = new IntersectionObserver(([e]) => (e.isIntersecting ? start() : stop()), { threshold: 0.2 });
+    let inView = false;
+    let active = false;
+    const sync = () => {
+        const shouldRun = inView && !document.hidden;
+        if (shouldRun === active) return;
+        active = shouldRun;
+        if (active) start();
+        else stop();
+    };
+    const io = new IntersectionObserver(
+        ([e]) => {
+            inView = e.isIntersecting;
+            sync();
+        },
+        { threshold: 0.2 },
+    );
     io.observe(el);
-    return () => io.disconnect();
+    document.addEventListener('visibilitychange', sync);
+    return () => {
+        io.disconnect();
+        document.removeEventListener('visibilitychange', sync);
+        if (active) {
+            active = false;
+            stop();
+        }
+    };
 }
 
 export function armTabs(el: HTMLElement) {

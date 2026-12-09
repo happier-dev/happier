@@ -64,10 +64,13 @@ export function createStage(host, initial = {}) {
 
   const worker = new Worker(new URL('./field-worker.js', import.meta.url), { type: 'module' });
   let W = 0, H = 0, dpr = 1, underDpr = 1, geo = null, rest0 = null, geoAt = -1e9, field = null, pending = false, jobId = 0, dirty = true;
-  let t0 = performance.now(), last = t0, raf = 0, running = false, visible = true, onscreen = true;
+  let t0 = performance.now(), last = t0, raf = 0, idleTimer = 0, running = false, visible = true, onscreen = true;
   let pointer = { x: -1e4, y: -1e4, active: false, lastMove: 0, lens: 0 };
   let light = lightForReveal(0), ripples = [], scrollP = 0, atlas = null, atlasKey = '';
+  let hostRect = null, hostRectDirty = true, toneBuf = null, pastelBuf = null, lastMaskKey = '', lastBloomKey = '';
   const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+  const resizeCanvas = (c, w, h) => { if (c.width !== w || c.height !== h) { c.width = w; c.height = h; } };
+  const readHostRect = () => { if (!hostRect || hostRectDirty) { hostRect = host.getBoundingClientRect(); hostRectDirty = false; } return hostRect; };
 
   function spec() { const s = STYLES[o.style]; return { ...s, cell: o.cell ?? s.cell }; }
   const layer = (key) => o[key] ?? (LAYER_DEFAULTS[o.style] || LAYER_DEFAULTS.other)[key];
@@ -75,17 +78,18 @@ export function createStage(host, initial = {}) {
   const cost = { draw: 0, draws: 0, peak: 0, job: 0, jobs: 0, flips: 0, since: t0 };
 
   function layout() {
-    const r = host.getBoundingClientRect();
+    hostRect = host.getBoundingClientRect(); hostRectDirty = false;
+    const r = hostRect;
     W = Math.max(1, Math.round(r.width)); H = Math.max(1, Math.round(r.height));
     dpr = Math.min(2, devicePixelRatio || 1);
     if (o.grid) { if (W * H * dpr * dpr > 6.4e6) dpr = Math.sqrt(6.4e6 / (W * H)); dpr = Math.max(1, Math.floor(dpr * 4) / 4); } // quarter steps, so an 8x16 cell stays whole device pixels
     else if (W * H * dpr * dpr > 4.2e6) dpr = Math.sqrt(4.2e6 / (W * H)); // backing store cap ~4 MP
     // The layers under the marks stay at 1x when marks are glyphs: the body is soft and the dots get their shape from the CSS mask.
     underDpr = o.style === 'daybreak' || o.style === 'pixel' ? dpr : Math.min(dpr, 1);
-    main.width = Math.round(W * dpr); main.height = Math.round(H * dpr);
-    for (const c of [masked, under]) { c.width = Math.round(W * underDpr); c.height = Math.round(H * underDpr); }
+    resizeCanvas(main, Math.round(W * dpr), Math.round(H * dpr));
+    for (const c of [masked, under]) resizeCanvas(c, Math.round(W * underDpr), Math.round(H * underDpr));
     for (const c of [main, masked, under]) { c.style.width = W + 'px'; c.style.height = H + 'px'; }
-    bloom.width = Math.round(W / 4); bloom.height = Math.round(H / 4); bloom.style.width = W + 'px'; bloom.style.height = H + 'px';
+    resizeCanvas(bloom, Math.round(W / 4), Math.round(H / 4)); bloom.style.width = W + 'px'; bloom.style.height = H + 'px';
     const narrow = W < 760;
     if (o.comp === 'horizon') { const R = Math.max(W * (narrow ? 0.95 : 0.62), H * 0.85); geo = { cx: W / 2, cy: H + R * (narrow ? 0.5 : 0.66), R }; }
     else if (o.comp === 'eclipse') { const R = Math.min(W, H) * (narrow ? 0.42 : 0.38); geo = { cx: W / 2, cy: H * (narrow ? 0.44 : 0.5), R }; }
@@ -173,11 +177,18 @@ export function createStage(host, initial = {}) {
     if (data.id !== jobId) return;
     const meta = worker._meta;
     cost.job += data.ms; cost.jobs += 1;
-    field = { ...meta, cov: data.cov, rgb: data.rgb, tone: new Float32Array(data.cov.length), dots: data.dots, limb: data.limb, lat: meta.lat ?? (layer('lattice') > 0 ? field?.lat : null) };
-    if (data.body) { paintCanvas.width = field.cols; paintCanvas.height = field.rows; pctx.putImageData(new ImageData(data.body, field.cols, field.rows), 0, 0); }
+    const n = data.cov.length;
+    if (!toneBuf || toneBuf.length !== n) toneBuf = new Float32Array(n);
+    field = { ...meta, cov: data.cov, rgb: data.rgb, tone: toneBuf, dots: data.dots, limb: data.limb, lat: meta.lat ?? (layer('lattice') > 0 ? field?.lat : null) };
+    if (data.body) { resizeCanvas(paintCanvas, field.cols, field.rows); pctx.putImageData(new ImageData(data.body, field.cols, field.rows), 0, 0); }
     field.hasBody = !!data.body;
-    const n = data.cov.length, rgb = data.rgb, light = o.theme === 'light';
-    const pastel = light ? new Uint8ClampedArray(rgb) : null;
+    const rgb = data.rgb, light = o.theme === 'light';
+    let pastel = null;
+    if (light) {
+      if (!pastelBuf || pastelBuf.length !== rgb.length) pastelBuf = new Uint8ClampedArray(rgb.length);
+      pastelBuf.set(rgb);
+      pastel = pastelBuf;
+    }
     for (let k = 0; k < n; k++) {
       const r = rgb[k * 4], g = rgb[k * 4 + 1], b = rgb[k * 4 + 2];
       const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
@@ -187,9 +198,9 @@ export function createStage(host, initial = {}) {
       if (rgb[k * 4 + 3] && !o.productInk) { const d = deepInk(r, g, b, data.cov[k]); rgb[k * 4] = d[0]; rgb[k * 4 + 1] = d[1]; rgb[k * 4 + 2] = d[2]; }
       pastel[k * 4 + 3] = Math.round(255 * Math.min(1, data.cov[k] * 1.6 + (rgb[k * 4 + 3] ? 0.25 : 0)));
     }
-    color.width = field.cols; color.height = field.rows;
+    resizeCanvas(color, field.cols, field.rows);
     cctx.putImageData(new ImageData(field.rgb, field.cols, field.rows), 0, 0);
-    if (light) { glow.width = field.cols; glow.height = field.rows; gctx.putImageData(new ImageData(pastel, field.cols, field.rows), 0, 0); }
+    if (light) { resizeCanvas(glow, field.cols, field.rows); gctx.putImageData(new ImageData(pastel, field.cols, field.rows), 0, 0); }
     dirty = true; kick();
   };
 
@@ -227,7 +238,10 @@ export function createStage(host, initial = {}) {
     const keepLattice = field && field.lat && !field.dots && o.style !== 'daybreak' && o.style !== 'pixel';
     if (!keepLattice) {
       mctx.setTransform(1, 0, 0, 1, 0, 0); mctx.clearRect(0, 0, masked.width, masked.height);
-      masked.style.maskImage = masked.style.webkitMaskImage = 'none'; masked.style.opacity = '';
+      if (lastMaskKey !== 'none') {
+        masked.style.maskImage = masked.style.webkitMaskImage = 'none'; masked.style.opacity = '';
+        lastMaskKey = 'none';
+      }
     }
     uctx.setTransform(1, 0, 0, 1, 0, 0); uctx.clearRect(0, 0, under.width, under.height);
     if (!field) return;
@@ -244,13 +258,18 @@ export function createStage(host, initial = {}) {
     }
     if (f.dots) {
       const { cols: dc, rows: dr, x0: dx, y0: dy, px: pitchX, py: pitchY } = f.lat; const dot = Math.min(pitchX, pitchY) * 0.33;
-      bits.width = dc; bits.height = dr; kctx.putImageData(new ImageData(f.dots, dc, dr), 0, 0);
+      resizeCanvas(bits, dc, dr); kctx.putImageData(new ImageData(f.dots, dc, dr), 0, 0);
       mctx.imageSmoothingEnabled = false; mctx.setTransform(underDpr, 0, 0, underDpr, 0, 0); mctx.drawImage(bits, dx, dy, dc * pitchX, dr * pitchY);
-      masked.style.maskImage = masked.style.webkitMaskImage = `radial-gradient(circle at 50% 50%, #000 ${dot}px, transparent ${dot + 0.75}px)`;
-      masked.style.maskSize = masked.style.webkitMaskSize = `${pitchX}px ${pitchY}px`;
-      masked.style.maskRepeat = masked.style.webkitMaskRepeat = 'repeat';
-      masked.style.maskPosition = masked.style.webkitMaskPosition = `${dx}px ${dy}px`;
-      masked.style.opacity = layer('lattice');
+      const latOpacity = layer('lattice');
+      const maskKey = `lat|${dot}|${pitchX}|${pitchY}|${dx}|${dy}|${latOpacity}`;
+      if (lastMaskKey !== maskKey) {
+        masked.style.maskImage = masked.style.webkitMaskImage = `radial-gradient(circle at 50% 50%, #000 ${dot}px, transparent ${dot + 0.75}px)`;
+        masked.style.maskSize = masked.style.webkitMaskSize = `${pitchX}px ${pitchY}px`;
+        masked.style.maskRepeat = masked.style.webkitMaskRepeat = 'repeat';
+        masked.style.maskPosition = masked.style.webkitMaskPosition = `${dx}px ${dy}px`;
+        masked.style.opacity = latOpacity;
+        lastMaskKey = maskKey;
+      }
     }
 
     if (o.style === 'daybreak' || o.style === 'pixel') {
@@ -266,19 +285,24 @@ export function createStage(host, initial = {}) {
         if (o.style === 'pixel') { const q = 5; r = Math.round(r / 255 * q) / q * 255; g = Math.round(g / 255 * q) / q * 255; b = Math.round(b / 255 * q) / q * 255; }
         img.data[k * 4] = r; img.data[k * 4 + 1] = g; img.data[k * 4 + 2] = b; img.data[k * 4 + 3] = 255;
       }
-      bits.width = cols; bits.height = rows; kctx.putImageData(img, 0, 0);
+      resizeCanvas(bits, cols, rows); kctx.putImageData(img, 0, 0);
       mctx.imageSmoothingEnabled = false;
       mctx.setTransform(underDpr, 0, 0, underDpr, 0, 0);
       mctx.drawImage(bits, x0, y0, cols * sx, rows * sy);
-      const m = o.style === 'daybreak'
-        ? `radial-gradient(circle at 50% 50%, #000 ${sx * 0.33}px, transparent ${sx * 0.33 + 0.75}px)`
-        : `linear-gradient(#000, #000)`;
-      masked.style.maskImage = masked.style.webkitMaskImage = m;
-      const gap = o.style === 'pixel' ? 1 : 0;
-      masked.style.maskSize = masked.style.webkitMaskSize = o.style === 'pixel' ? `${sx - gap}px ${sy - gap}px` : `${sx}px ${sy}px`;
-      masked.style.maskRepeat = masked.style.webkitMaskRepeat = o.style === 'pixel' ? 'no-repeat' : 'repeat';
-      if (o.style === 'pixel') { masked.style.maskImage = masked.style.webkitMaskImage = 'none'; drawPixelGaps(); }
-      masked.style.maskPosition = masked.style.webkitMaskPosition = `${x0}px ${y0}px`;
+      const maskKey = `dp|${o.style}|${sx}|${sy}|${x0}|${y0}`;
+      if (lastMaskKey !== maskKey) {
+        const m = o.style === 'daybreak'
+          ? `radial-gradient(circle at 50% 50%, #000 ${sx * 0.33}px, transparent ${sx * 0.33 + 0.75}px)`
+          : `linear-gradient(#000, #000)`;
+        masked.style.maskImage = masked.style.webkitMaskImage = m;
+        const gap = o.style === 'pixel' ? 1 : 0;
+        masked.style.maskSize = masked.style.webkitMaskSize = o.style === 'pixel' ? `${sx - gap}px ${sy - gap}px` : `${sx}px ${sy}px`;
+        masked.style.maskRepeat = masked.style.webkitMaskRepeat = o.style === 'pixel' ? 'no-repeat' : 'repeat';
+        if (o.style === 'pixel') masked.style.maskImage = masked.style.webkitMaskImage = 'none';
+        masked.style.maskPosition = masked.style.webkitMaskPosition = `${x0}px ${y0}px`;
+        lastMaskKey = maskKey;
+      }
+      if (o.style === 'pixel') drawPixelGaps();
     } else if (o.style === 'glyph') {
       const a = ensureAtlas(RAMP + '01#@%&', s0.cell, Math.round(sx * dpr), Math.round(sy * dpr));
       // While the planet grows a cell may change sooner, or the bright band at the limb would smear behind it. The ramp's hysteresis below still holds.
@@ -378,21 +402,29 @@ export function createStage(host, initial = {}) {
       }
     }
 
-    bloom.style.filter = o.theme === 'light' ? 'blur(22px) saturate(1.15)' : 'blur(14px) saturate(1.5)';
-    bloom.style.mixBlendMode = o.theme === 'light' ? 'multiply' : 'screen';
+    const bloomFilter = o.theme === 'light' ? 'blur(22px) saturate(1.15)' : 'blur(14px) saturate(1.5)';
+    const bloomBlend = o.theme === 'light' ? 'multiply' : 'screen';
+    let bloomOpacity = '';
     if (o.bloom && o.theme === 'dark' && o.style !== 'daybreak') {
       bctx.clearRect(0, 0, bloom.width, bloom.height);
       bctx.drawImage(main, 0, 0, bloom.width, bloom.height);
       if (o.style === 'pixel') bctx.drawImage(masked, 0, 0, bloom.width, bloom.height);
       if (o.fill) { bctx.globalAlpha = 0.28; bctx.drawImage(masked, 0, 0, bloom.width, bloom.height); bctx.globalAlpha = 1; }
-      bloom.style.opacity = o.style === 'engrave' ? '0.35' : o.style === 'pixel' ? '0.45' : '0.85';
+      bloomOpacity = o.style === 'engrave' ? '0.35' : o.style === 'pixel' ? '0.45' : '0.85';
     } else if (o.bloom && o.theme === 'dark') {
-      bctx.clearRect(0, 0, bloom.width, bloom.height); bctx.drawImage(masked, 0, 0, bloom.width, bloom.height); bloom.style.opacity = '0.5';
+      bctx.clearRect(0, 0, bloom.width, bloom.height); bctx.drawImage(masked, 0, 0, bloom.width, bloom.height); bloomOpacity = '0.5';
     } else if (o.bloom && o.theme === 'light') {
       // Paper analogue of the bloom: the pastel planet, blurred and multiplied under the ink (see .stage__bloom).
       bctx.clearRect(0, 0, bloom.width, bloom.height); bctx.imageSmoothingEnabled = true;
-      bctx.drawImage(glow, x0 / 4, y0 / 4, cols * sx / 4, rows * sy / 4); bloom.style.opacity = String(o.paperBloom ?? 0.34);
+      bctx.drawImage(glow, x0 / 4, y0 / 4, cols * sx / 4, rows * sy / 4); bloomOpacity = String(o.paperBloom ?? 0.34);
     } else { bctx.clearRect(0, 0, bloom.width, bloom.height); }
+    const bloomKey = `${bloomFilter}|${bloomBlend}|${bloomOpacity}`;
+    if (lastBloomKey !== bloomKey) {
+      bloom.style.filter = bloomFilter;
+      bloom.style.mixBlendMode = bloomBlend;
+      if (bloomOpacity) bloom.style.opacity = bloomOpacity;
+      lastBloomKey = bloomKey;
+    }
 
     function colorize() {
       ctx.save(); ctx.globalCompositeOperation = 'source-in'; ctx.imageSmoothingEnabled = true;
@@ -434,27 +466,41 @@ export function createStage(host, initial = {}) {
     }
     wasLens = pointer.lens > 0.001 || ripples.length > 0; dirty = false;
     const settled = !anim && !pointer.active && !ripples.length && pointer.lens < 0.01;
-    if (!settled) raf = requestAnimationFrame(frame);
+    if (!settled) {
+      const slowIdle = o.jobMs > 16 && field && intro >= 1 && !pointer.active && !ripples.length && pointer.lens < 0.001 && !wasLens && o.style !== 'digits' && now - geoAt >= GROW_HOLD;
+      if (slowIdle) {
+        const wait = Math.max(4, o.jobMs - (now - lastJob));
+        idleTimer = setTimeout(() => { idleTimer = 0; if (running && !raf) raf = requestAnimationFrame(frame); }, wait);
+      } else {
+        raf = requestAnimationFrame(frame);
+      }
+    }
   }
 
   let sampled = false; // sticky: the worker has answered once, so the planet can be drawn (the hero intro waits on it)
   let drawn = null, wasLens = false, wantJob = true, latticeTurn = false, lastJob = 0; // wantJob: something outside the animation changed, so resample once
   function start() { if (running) return; running = true; last = performance.now(); raf = requestAnimationFrame(frame); }
-  function stop() { running = false; if (raf) cancelAnimationFrame(raf); raf = 0; }
-  function kick() { if (!running && visible && onscreen) start(); else if (running && !raf) raf = requestAnimationFrame(frame); }
+  function stop() { running = false; if (raf) cancelAnimationFrame(raf); raf = 0; if (idleTimer) { clearTimeout(idleTimer); idleTimer = 0; } }
+  function kick() { if (!running && visible && onscreen) start(); else if (running && !raf) { if (idleTimer) { clearTimeout(idleTimer); idleTimer = 0; } raf = requestAnimationFrame(frame); } }
   function sync() { if (visible && onscreen) { stop(); start(); } else stop(); } // restart cancels the old loop, so loops never stack
 
   const ro = new ResizeObserver(() => { layout(); kick(); }); ro.observe(host);
   const io = new IntersectionObserver(([e]) => { onscreen = e.isIntersecting; sync(); }); io.observe(host);
   const onVis = () => { visible = !document.hidden; sync(); }; document.addEventListener('visibilitychange', onVis);
   const zone = o.pointerZone || host;
-  const toLocal = (e) => { const r = host.getBoundingClientRect(); return [(e.clientX - r.left) * W / (r.width || 1), (e.clientY - r.top) * H / (r.height || 1)]; };
+  const toLocal = (e) => { const r = readHostRect(); return [(e.clientX - r.left) * W / (r.width || 1), (e.clientY - r.top) * H / (r.height || 1)]; };
   const still = () => !o.motion || reduce.matches;
   const onMove = (e) => { if (still()) return; [pointer.x, pointer.y] = toLocal(e); pointer.active = true; pointer.lastMove = performance.now(); kick(); };
   const onLeave = () => { pointer.active = false; kick(); };
   const onDown = (e) => { if (still() || e.target.closest('a,button,input,select,label,[role="button"]')) return; const [x, y] = toLocal(e); ripples.push({ x, y, t: performance.now() }); kick(); };
   zone.addEventListener('pointermove', onMove, { passive: true }); zone.addEventListener('pointerleave', onLeave); zone.addEventListener('pointerdown', onDown);
-  const onScroll = () => { const el = o.scrollEl || document.scrollingElement; scrollP = clamp(el.scrollTop / Math.max(1, el.scrollHeight - el.clientHeight)); if (o.light === 'scroll') kick(); };
+  const onScroll = () => {
+    hostRectDirty = true;
+    if (o.light !== 'scroll') return;
+    const el = o.scrollEl || document.scrollingElement;
+    scrollP = clamp(el.scrollTop / Math.max(1, el.scrollHeight - el.clientHeight));
+    kick();
+  };
   addEventListener('scroll', onScroll, { passive: true });
 
   layout(); start();
@@ -470,7 +516,7 @@ export function createStage(host, initial = {}) {
     /** Planet centre and radius in the host's own (untransformed) pixels. */
     get geo() { return geo ? { ...geo, W, H } : null; },
     /** The planet as it is on screen right now, transforms included, in viewport px: what field.setPlanet takes. */
-    get screen() { if (!geo) return null; const r = host.getBoundingClientRect(); const k = r.width / W; return { x: r.left + geo.cx * k, y: r.top + geo.cy * k, r: geo.R * k, light: [...light] }; },
+    get screen() { if (!geo) return null; const r = readHostRect(); const k = r.width / W; return { x: r.left + geo.cx * k, y: r.top + geo.cy * k, r: geo.R * k, light: [...light] }; },
     /** Measured cost since the last call: draw ms (mean, peak), draws per second, worker ms per job, jobs per second. */
     stats() { const now = performance.now(), s = Math.max(0.001, (now - cost.since) / 1000); const out = { drawMs: cost.draws ? cost.draw / cost.draws : 0, drawPeak: cost.peak, draws: cost.draws / s, jobMs: cost.jobs ? cost.job / cost.jobs : 0, jobs: cost.jobs / s, flips: cost.flips / s, cells: field ? field.cols * field.rows : 0, dots: field && field.lat ? field.lat.cols * field.lat.rows : 0 }; cost.flips = 0; cost.draw = 0; cost.draws = 0; cost.peak = 0; cost.job = 0; cost.jobs = 0; cost.since = now; return out; },
     destroy() { stop(); ro.disconnect(); io.disconnect(); worker.terminate(); document.removeEventListener('visibilitychange', onVis); zone.removeEventListener('pointermove', onMove); zone.removeEventListener('pointerleave', onLeave); zone.removeEventListener('pointerdown', onDown); removeEventListener('scroll', onScroll); host.replaceChildren(); },
