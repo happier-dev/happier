@@ -8,8 +8,14 @@ import {
     serializePrivateLabelStoredV1,
     validatePrivateLabelStoredForModeV1,
 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { prepareSavedSecretResourceRecipientEnvelopesV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { TeamGroupLabelProjectionV1 } from '@happier-dev/protocol/teams';
+import {
+    AccountRecipientKeyUnavailableError,
+    projectVerifiedOtherResourceRecipientV1,
+    sealAccountRecipientDataKey,
+} from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import * as privacyKit from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
 
@@ -132,33 +138,46 @@ async function sealTeamGroupNameToCurrentAudienceInTx(params: Readonly<{
         ...(params.ownerAccountId === undefined ? {} : { ownerAccountId: params.ownerAccountId }),
         teamIds: [params.teamId],
     });
-    if (recipients.length === 0 || recipients.some((recipient) => recipient.readiness.status !== 'available')) {
+    if (recipients.length === 0 || (!pqcWriterActivationEnabled
+        && recipients.some((recipient) => recipient.readiness.status !== 'available'))) {
         return { kind: 'recipient_unavailable' };
     }
     const dataKey = tweetnacl.randomBytes(tweetnacl.secretbox.keyLength);
-    const prepared = prepareSavedSecretResourceRecipientEnvelopesV1({
-        recipients,
-        resourceDataKey: dataKey,
-        randomBytes: tweetnacl.randomBytes,
-    });
-    if (prepared.length !== recipients.length) return { kind: 'recipient_unavailable' };
-    return {
-        kind: 'ready',
-        serialized: serializePrivateLabelStoredV1(sealPrivateLabelV1({
-            mode: 'e2ee',
-            binding,
-            value: params.value,
-            dataKey,
-            recipients: prepared.map((recipient) => ({
-                accountId: recipient.recipientAccountId,
-                envelope: {
-                    encryptedDataKey: recipient.encryptedDataKey,
-                    recipientContentPublicKeyFingerprint: recipient.recipientContentPublicKeyFingerprint,
-                },
+    try {
+        const prepared = [];
+        if (pqcWriterActivationEnabled) {
+            for (const { signedXWingRecipient } of recipients) {
+                // The in-transaction Home census verifies this proof against the Account row.
+                prepared.push(await sealAccountRecipientDataKey({
+                    recipient: signedXWingRecipient
+                        ? { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(signedXWingRecipient.binding) }
+                        : { kind: 'unavailable', reason: 'encryption_setup_required' },
+                    purpose: 'private-label', dataKey, randomBytes: tweetnacl.randomBytes,
+                }));
+            }
+        } else {
+            prepared.push(...prepareSavedSecretResourceRecipientEnvelopesV1({
+                recipients, resourceDataKey: dataKey, randomBytes: tweetnacl.randomBytes,
+            }));
+        }
+        if (prepared.length !== recipients.length) return { kind: 'recipient_unavailable' };
+        return {
+            kind: 'ready',
+            serialized: serializePrivateLabelStoredV1(sealPrivateLabelV1({
+                mode: 'e2ee',
+                binding,
+                value: params.value,
+                dataKey,
+                recipients: prepared.map(({ recipientAccountId, ...envelope }) => ({ accountId: recipientAccountId, envelope })),
+                randomBytes: tweetnacl.randomBytes,
             })),
-            randomBytes: tweetnacl.randomBytes,
-        })),
-    };
+        };
+    } catch (error) {
+        if (error instanceof AccountRecipientKeyUnavailableError) return { kind: 'recipient_unavailable' };
+        throw error;
+    } finally {
+        dataKey.fill(0);
+    }
 }
 
 /** Initial directory-created Group labels enter through a human-authorized binding action. */

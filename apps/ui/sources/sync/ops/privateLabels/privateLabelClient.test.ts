@@ -1,15 +1,26 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderHook } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { Encryption } from '@/sync/encryption/encryption';
 
 const {
     createPrivateLabelActionOpener,
     createPrivateLabelClient,
+    createPrivateLabelClientForActionAccountContext,
     createPrivateLabelClientForAccountContext,
     isPrivateLabelLifecycleFailureV1,
 } = await import('./privateLabelClient');
@@ -17,6 +28,36 @@ const { useOpenedPrivateLabels } = await import('./useOpenedPrivateLabels');
 // The lifecycle case needs the real Account capture graph before case deadlines.
 await import('@/sync/ops/actions/actionAccountContext');
 type LabelRequests = Parameters<typeof useOpenedPrivateLabels>[0];
+
+it('opens a directory Team Group label through the captured Account after rotation', async () => {
+    const accountId = 'directory-member';
+    const serverId = 'directory-home';
+    const contentRoot = new Uint8Array(32).fill(11);
+    const currentRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+    const dataKey = new Uint8Array(32).fill(12);
+    const { recipientAccountId, ...envelope } = await sealAccountRecipientDataKey({
+        recipient: { kind: 'other', recipient: { recipientAccountId: accountId, publicKey: currentRecipient.publicKey,
+            bindingFingerprint: computeContentPublicKeyFingerprint(currentRecipient.publicKey) } },
+        dataKey, purpose: 'private-label', randomBytes: length => new Uint8Array(length).fill(13),
+    });
+    const binding = { entity: 'team_group', field: 'name', id: 'group-current-label' } as const;
+    const stored = sealPrivateLabelV1({ mode: 'e2ee', binding, value: 'Rotated label', dataKey,
+        recipients: [{ accountId: recipientAccountId, envelope }], randomBytes: length => new Uint8Array(length).fill(14) });
+    const label = projectPrivateLabelForRecipientV1({ stored, recipientAccountId: accountId });
+    const encryption = Encryption.createForRotatedAccount({
+        readContentRoot: async () => contentRoot,
+        readHistory: { readContent: async () => null },
+    });
+    try {
+        const client = createPrivateLabelClientForActionAccountContext({ accountId, serverId,
+            assertCurrent: () => undefined, request: async () => { throw new Error('Unneeded transport'); },
+            resolveAccountEncryption: async () => ({ accountMode: 'e2ee', encryption }),
+        });
+        await expect(client.open({ binding, label, readPolicy: { kind: 'team-resource' } })).resolves.toBe('Rotated label');
+    } finally {
+        encryption.retireAccountMaterial();
+    }
+});
 
 function labelRequest(key: string, value: string): LabelRequests['requests'][number] {
     return {

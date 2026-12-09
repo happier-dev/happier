@@ -262,6 +262,7 @@ export function createPrivateLabelClientForActionAccountContext(account: Private
                 ? await encryption.decryptEncryptionKey(encryptedDataKey, {
                     serverId: account.serverId,
                     accountId: account.accountId,
+                    dataKeyPurpose: 'private-label', workClass: 'interactive',
                     signal,
                 })
                 : null;
@@ -354,6 +355,7 @@ export function createPrivateLabelClient(scope: ServerAccountScope) {
                 const dataKey = encryption
                     ? await encryption.decryptEncryptionKey(encryptedDataKey, {
                         serverId: scope.serverId, accountId: scope.accountId, signal,
+                        dataKeyPurpose: 'private-label', workClass: 'interactive',
                     })
                     : null;
                 account.assertCurrent();
