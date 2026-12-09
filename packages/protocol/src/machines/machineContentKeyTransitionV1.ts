@@ -2,7 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { ResourceTeamShareScopeV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
-import { AccessibleMachineAccessV1Schema } from './machineAccessV1.js';
+import { AccessibleMachineAccessV1Schema, MachineAccessClassV1Schema } from './machineAccessV1.js';
 import { MachineKindFromLegacyProjectionSchema } from './machineKind.js';
 import { RunnerMachineContentKeyBindingV1Schema } from '../ephemeralRunner/machineContentKeyBindingSchema.js';
 import { MachineOperationProtocolCapabilitiesV1Schema } from './operationProtocolCapabilitiesV1.js';
@@ -69,6 +69,7 @@ export type MachineContentKeyTransitionResultV1<PublishedMachineRow> =
 
 /** Known fields of the incumbent Machine row; stored reads drop additive fields. */
 const MachinePublishedRowCanonicalV1Schema = lazyZodSchema(() => z.strictObject({
+  accessClass: z.optional(MachineAccessClassV1Schema),
   id: z.string().check(z.minLength(1)),
   managedMachineRef: defineStoredReadProjection(z.nullable(ManagedMachineRefV1Schema), () => ManagedMachineRefReadV1Schema),
   managedInputRuntime: z.optional(z.nullable(ManagedMachineInputRuntimeV1Schema)),

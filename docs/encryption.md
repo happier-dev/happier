@@ -5961,6 +5961,11 @@ without an installation key requires re-pairing.
   date to demand history individually when due, and Machine Storage can read
   the retained daemon-state date for a legacy row. There is no separate clear
   index, history record, or route.
+- In unreleased 0.3 source, the existing Machine census, exact GET and
+  read-batch projection carry the persisted `accessClass` (`full` or
+  `restricted`) when the reader sends `X-Happier-Machine-Access-Class: 1`.
+  Unavailable or concealed Machines stay absent. The projection confers no
+  installation or key-transfer authority.
 - In unreleased 0.3 source, the existing Machine census and exact-row projection
   carry `recipientWorkPending` and `recipientWorkCursor` for current encrypted
   Manage holders. The access owner derives pending work through the same

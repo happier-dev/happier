@@ -86,7 +86,7 @@ import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MACHINE_PREPARED_BIRTH_PROJECTI
 import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { transitionMachineContentKeyInTx, readMachineContentKeySnapshotInTx } from "@/app/machines/transitionMachineContentKeyInTx";
 import { readCurrentManagedGuestActivityInTx } from '@/app/auth/externalActionExecutionAuthorization';
-import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1, MachineAccessClassV1Schema, type SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { registerMachineAccessRoutes } from './machineAccessRoutes';
 import { registerMachineDriveReachRoutes } from './registerMachineDriveReachRoutes';
 import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
@@ -147,6 +147,7 @@ async function readAccessibleMachineProjectionsInTx(
         ...(preparedBirth ? { includeInstallationRecipient: true as const } : {}),
         ...(input.admission ? { admission: input.admission } : {}),
         ...(schedulesRecipientRepair ? { includeRecipientWork: schedulesTerminalRepair ? 'owned' : true } : {}) });
+    const includeAccessClass = input.request.headers[MACHINE_ACCESS_CLASS_HTTP_HEADER_V1] === '1';
     const openingRows = [...openings.values()].map(opening => opening.machine);
     const includeOrdinaryBodies = input.projection === undefined || preparedBirth;
     const children = includeOrdinaryBodies ? await projectMachineDevcontainerChildrenInTx(tx, openingRows) : null;
@@ -171,6 +172,7 @@ async function readAccessibleMachineProjectionsInTx(
                     recipientAccountStoredContentProtocolVersion:
                         readAccountStoredContentCompatibilityForHttpRequest(input.request).declaration?.protocolVersion,
                 }),
+                ...(includeAccessClass && { accessClass: MachineAccessClassV1Schema.parse(machine.accessClass) }),
                 ...(preparedBirth && opening.access.accessState === 'ready' && machine.installationId
                     && machine.installationPublicKey && machine.installationXWingPublicKey
                     ? {

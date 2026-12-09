@@ -102,6 +102,40 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         return { account, legacyBearer, register, id, installation, proposal, storePredecessor };
     }
 
+    it("projects the persisted Access class through opted-in Machine readers", async () => {
+        const f = await fixture();
+        await f.storePredecessor(f.installation.publicKey);
+        const token = await auth.createToken(f.account.id, undefined, {
+            signIn: "new", kind: "account", authority: "present_user",
+        });
+        const headers = { authorization: `Bearer ${token}`, "x-happier-machine-access-class": "1" };
+        const path = `/v1/machines/${f.id}`;
+        const full = await app.inject({ method: "GET", url: path, headers });
+        expect(full.statusCode, full.body).toBe(200);
+        expect.soft(full.json().machine.accessClass).toBe("full");
+
+        await db.machine.update({ where: { id: f.id }, data: { accessClass: "restricted" } });
+        const exact = await app.inject({ method: "GET", url: path, headers });
+        const list = await app.inject({ method: "GET", url: "/v1/machines", headers });
+        const batch = await app.inject({
+            method: "POST", url: "/v1/machines/read-batch", headers, payload: { machineIds: [f.id] },
+        });
+        expect(exact.statusCode, exact.body).toBe(200);
+        expect(list.statusCode, list.body).toBe(200);
+        expect(batch.statusCode, batch.body).toBe(200);
+        expect.soft(exact.json().machine.accessClass).toBe("restricted");
+        expect.soft(list.json()).toEqual([expect.objectContaining({ id: f.id, accessClass: "restricted" })]);
+        expect.soft(batch.json().results).toEqual([
+            expect.objectContaining({ machineId: f.id, machine: expect.objectContaining({ accessClass: "restricted" }) }),
+        ]);
+
+        const legacy = await app.inject({ method: "POST", url: "/v1/machines/read-batch",
+            headers: { authorization: `Bearer ${token}` }, payload: { machineIds: [f.id] },
+        });
+        expect(legacy.statusCode, legacy.body).toBe(200);
+        expect(legacy.json().results[0].machine).not.toHaveProperty("accessClass");
+    });
+
     it("rejects a correctly signed predecessor upgrade request until Account enrollment exists", async () => {
         const f = await fixture();
         await f.storePredecessor(f.installation.publicKey);

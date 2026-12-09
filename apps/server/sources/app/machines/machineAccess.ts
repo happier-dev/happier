@@ -63,6 +63,7 @@ const refusal = (code: MachineAccessRefusalCode): MachineAccessRefusalV1 => ({ k
 
 const MACHINE_OPENING_BASE_SELECT = {
     ...MACHINE_RESOURCE_FACTS_SELECT,
+    accessClass: true,
     managedResource: true,
     runnerContentKeyBinding: true,
     installationPublicKey: true,
