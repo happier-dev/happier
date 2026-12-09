@@ -1,7 +1,7 @@
 import { createHmac, randomUUID } from "node:crypto";
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
     AutomationSourceSelectorIdV1Schema,
     AutomationTriggerIdSchema,
@@ -11,6 +11,7 @@ import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from "@happier-de
 import { McpUntrustedExternalEventEnvelopeV1Schema } from "@happier-dev/protocol/mcp/protocol2026V1";
 
 import { registerPluginWebhookIngressRoute } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookIngressRoute";
+import { createIntrinsicExpiryRetentionRules } from "@/app/retention/rules/intrinsicExpiryRetentionRules";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import {
@@ -948,5 +949,70 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 warningCode: "mcp_webhook_subscription_expiring_machine_required",
             },
         });
+    });
+
+    it("W4D-R7: intrinsicExpiryRetentionRules passes the real HTTP renewal callback and extends expiring Home-eligible subscriptions", async () => {
+        const fixture = await seedOfflineAutomationTriggerFixture();
+        const now = new Date("2026-12-09T14:00:00.000Z");
+        const soonExpiresAt = new Date(now.getTime() + 5 * 60_000).toISOString();
+        const extendedExpiresAt = new Date(now.getTime() + 24 * 60 * 60_000).toISOString();
+
+        const setup = await setupSep3415WebhookSubscriptionV1({
+            accountId: fixture.account.id,
+            triggerId: fixture.triggerId,
+            serverId: "linear-http-renew",
+            eventName: "issues.updated",
+            inputArgs: { team: "ENG" },
+            publicBaseUrl: "https://home.happier.example",
+            mcpEndpointUrl: "https://mcp.linear.example/mcp",
+            requiresMachineOnlySecret: false,
+            ttlMs: 3_600_000,
+            targetMachineId: fixture.machineId,
+            subscribe: async () => ({ id: "sub_intrinsic_renew_1", refreshBefore: soonExpiresAt }),
+        });
+
+        const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+            expect(String(url)).toBe("https://mcp.linear.example/mcp");
+            const payload = JSON.parse(String(init?.body ?? "{}")) as {
+                method?: string;
+                params?: { name?: string; arguments?: Record<string, unknown>; delivery?: { url?: string } };
+            };
+            expect(payload.method).toBe("events/subscribe");
+            expect(payload.params?.name).toBe("issues.updated");
+            expect(payload.params?.arguments).toEqual({ team: "ENG" });
+            expect(payload.params?.delivery?.url).toBe(setup.callbackUrl);
+            return new Response(
+                JSON.stringify({
+                    jsonrpc: "2.0",
+                    id: "renew",
+                    result: { id: "sub_intrinsic_renew_1", refreshBefore: extendedExpiresAt },
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+            );
+        });
+
+        try {
+            const rule = createIntrinsicExpiryRetentionRules().find(
+                (candidate) => candidate.id === "sep3415WebhookSubscriptionRenewal",
+            );
+            expect(rule).toBeDefined();
+            const result = await rule!.run({ batchSize: 100, now });
+            expect(result.deleted).toBeGreaterThanOrEqual(1);
+            expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+            const updated = await db.pluginWebhookEndpoint.findUnique({
+                where: { id: setup.endpointId },
+                select: { routingPolicy: true },
+            });
+            expect(updated?.routingPolicy).toMatchObject({
+                sep3415Subscription: {
+                    subscriptionId: "sub_intrinsic_renew_1",
+                    expiresAt: extendedExpiresAt,
+                    renewedAt: now.toISOString(),
+                },
+            });
+        } finally {
+            fetchSpy.mockRestore();
+        }
     });
 });

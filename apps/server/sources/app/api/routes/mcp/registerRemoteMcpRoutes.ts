@@ -49,6 +49,7 @@ import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from "@happier-dev/protoco
 import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
 import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import { runWithAdmittedInternalMcpDispatch } from "@/app/api/utils/enableAuthentication";
 import { createArtifact } from "@/app/artifacts/artifactWriteService";
 import { db } from "@/storage/db";
 
@@ -345,16 +346,22 @@ async function tryExecuteHomeDomainAction(
             message: error instanceof Error ? error.message : "Invalid action input",
         });
     }
-    const authorization = request.headers.authorization;
-    const injected = await app.inject({
-        method: bound.method as "GET" | "POST" | "PUT" | "DELETE" | "PATCH",
-        url: bound.path,
-        headers: {
-            ...(typeof authorization === "string" ? { authorization } : {}),
-            ...(bound.body !== undefined ? { "content-type": "application/json" } : {}),
+    const injected = await runWithAdmittedInternalMcpDispatch(
+        {
+            sourceRequest: request,
+            targetMethod: bound.method,
+            targetUrl: bound.path,
         },
-        ...(bound.body !== undefined ? { payload: bound.body } : {}),
-    });
+        (internalHeaders) => app.inject({
+            method: bound.method as "GET" | "POST" | "PUT" | "DELETE" | "PATCH",
+            url: bound.path,
+            headers: {
+                ...internalHeaders,
+                ...(bound.body !== undefined ? { "content-type": "application/json" } : {}),
+            },
+            ...(bound.body !== undefined ? { payload: bound.body } : {}),
+        }),
+    );
     const parsedBody = injected.body.length > 0 ? tryParseJson(injected.body) : null;
     if (injected.statusCode >= 200 && injected.statusCode < 300) {
         return formatMcpToolSuccess(parsedBody);

@@ -6,11 +6,13 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-
 
 import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol";
 import { ApiTokenGrantV1Schema } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { ACCOUNT_PLAN_GET_ACTION_ID } from "@happier-dev/protocol/actions/actionIds";
 import { listActionSpecMcpToolBindings } from "@happier-dev/protocol/actions/actionSpecs";
 import { prepareExternalActionResponseEnvelopeV1 } from "@happier-dev/protocol/actions";
 import { MCP_PROTOCOL_VERSION_2026_07_28 } from "@happier-dev/protocol/mcp/protocol2026V1";
 
 import { auth } from "@/app/auth/auth";
+import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
 import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
@@ -877,6 +879,188 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             });
             expect(wrongScopeRes.statusCode).toBe(403);
             expect(wrongScopeRes.json()).toMatchObject({ error: "credential_scope_denied" });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("W4D-R7: completes native browser consent form POST without Authorization header via single-use consent_token, dispatches internal Home-domain Action with OAuth token, and preserves R3 403 on external non-MCP routes", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const userSessionToken = await auth.createToken(account.id, undefined, {
+            signIn: "new",
+            kind: "account",
+            authority: "present_user",
+        });
+
+        const fetchClientMetadata = vi.fn(async () => VALID_CIMD_DOCUMENT);
+        const app = createTestApp({ oauth: { fetchClientMetadata } });
+        registerAccountPlanRoute(app);
+        app.get(
+            "/v1/test-external-non-mcp",
+            {
+                preHandler: app.authenticate,
+                config: { allowApiToken: true, allowScopedApiToken: true },
+            },
+            async (request) => ({ ok: true, userId: request.userId }),
+        );
+        await app.ready();
+        try {
+            const { codeVerifier, codeChallenge } = createPkcePair();
+
+            // 1. Signed-in browser GET with session cookie receives HTML form with embedded single-use consent_token
+            const htmlGet = await app.inject({
+                method: "GET",
+                url: `/oauth/mcp/authorize?${new URLSearchParams({
+                    response_type: "code",
+                    client_id: VALID_CLIENT_ID,
+                    redirect_uri: VALID_REDIRECT_URI,
+                    code_challenge: codeChallenge,
+                    code_challenge_method: "S256",
+                    state: "browser-cookie-state",
+                    scope: "mcp:tools",
+                    resource: "https://home.happier.example/mcp",
+                }).toString()}`,
+                headers: {
+                    accept: "text/html",
+                    cookie: `happier_mcp_oauth_session=${encodeURIComponent(userSessionToken)}`,
+                },
+            });
+            expect(htmlGet.statusCode).toBe(200);
+            const tokenMatch = htmlGet.body.match(/name="consent_token"\s+value="([^"]+)"/u);
+            expect(tokenMatch?.[1]).toBeTruthy();
+            const consentToken = tokenMatch![1]!;
+
+            // 2. Submitting form POST without Authorization AND without consent_token fails closed with 401
+            const unauthForm = await app.inject({
+                method: "POST",
+                url: "/oauth/mcp/authorize",
+                headers: {
+                    "content-type": "application/x-www-form-urlencoded",
+                    accept: "text/html",
+                },
+                payload: new URLSearchParams({
+                    decision: "approve",
+                    response_type: "code",
+                    client_id: VALID_CLIENT_ID,
+                    redirect_uri: VALID_REDIRECT_URI,
+                    code_challenge: codeChallenge,
+                    code_challenge_method: "S256",
+                    state: "browser-cookie-state",
+                    scope: "mcp:tools",
+                    resource: "https://home.happier.example/mcp",
+                }).toString(),
+            });
+            expect(unauthForm.statusCode).toBe(401);
+
+            // 3. Submitting native browser form POST WITHOUT Authorization header succeeds using consent_token
+            const approveForm = await app.inject({
+                method: "POST",
+                url: "/oauth/mcp/authorize",
+                headers: {
+                    "content-type": "application/x-www-form-urlencoded",
+                    accept: "text/html",
+                },
+                payload: new URLSearchParams({
+                    decision: "approve",
+                    consent_token: consentToken,
+                    response_type: "code",
+                    client_id: VALID_CLIENT_ID,
+                    redirect_uri: VALID_REDIRECT_URI,
+                    code_challenge: codeChallenge,
+                    code_challenge_method: "S256",
+                    state: "browser-cookie-state",
+                    scope: "mcp:tools",
+                    resource: "https://home.happier.example/mcp",
+                }).toString(),
+            });
+            expect(approveForm.statusCode).toBe(302);
+            const redirectLoc = new URL(String(approveForm.headers.location));
+            const code = redirectLoc.searchParams.get("code");
+            expect(typeof code).toBe("string");
+            expect(redirectLoc.searchParams.get("state")).toBe("browser-cookie-state");
+
+            // 4. Replaying the single-use consent_token fails with 401
+            const replayForm = await app.inject({
+                method: "POST",
+                url: "/oauth/mcp/authorize",
+                headers: {
+                    "content-type": "application/x-www-form-urlencoded",
+                    accept: "text/html",
+                },
+                payload: new URLSearchParams({
+                    decision: "approve",
+                    consent_token: consentToken,
+                    response_type: "code",
+                    client_id: VALID_CLIENT_ID,
+                    redirect_uri: VALID_REDIRECT_URI,
+                    code_challenge: codeChallenge,
+                    code_challenge_method: "S256",
+                    state: "browser-cookie-state",
+                    scope: "mcp:tools",
+                    resource: "https://home.happier.example/mcp",
+                }).toString(),
+            });
+            expect(replayForm.statusCode).toBe(401);
+
+            // 5. Exchange code for OAuth-bound MCP access token
+            const tokenRes = await app.inject({
+                method: "POST",
+                url: "/oauth/mcp/token",
+                headers: { "content-type": "application/x-www-form-urlencoded" },
+                payload: new URLSearchParams({
+                    grant_type: "authorization_code",
+                    code: code!,
+                    redirect_uri: VALID_REDIRECT_URI,
+                    client_id: VALID_CLIENT_ID,
+                    code_verifier: codeVerifier,
+                    resource: "https://home.happier.example/mcp",
+                }).toString(),
+            });
+            expect(tokenRes.statusCode).toBe(200);
+            const oauthAccessToken = tokenRes.json().access_token as string;
+
+            // 6. Internal Home-domain Action dispatch via POST /mcp succeeds with the OAuth-bound MCP token
+            const accountPlanToolName = listActionSpecMcpToolBindings().find(
+                ([, id]) => id === ACCOUNT_PLAN_GET_ACTION_ID,
+            )![0];
+            const mcpToolCall = await app.inject({
+                method: "POST",
+                url: "/mcp",
+                headers: {
+                    authorization: `Bearer ${oauthAccessToken}`,
+                    "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
+                },
+                payload: {
+                    jsonrpc: "2.0",
+                    id: 10,
+                    method: "tools/call",
+                    params: {
+                        name: accountPlanToolName,
+                        arguments: {},
+                    },
+                },
+            });
+            expect(mcpToolCall.statusCode).toBe(200);
+            const toolPayload = mcpToolCall.json();
+            expect(toolPayload.error).toBeUndefined();
+            expect(toolPayload.result?.isError).not.toBe(true);
+            const parsedResult = JSON.parse(toolPayload.result.content[0].text);
+            expect(typeof parsedResult.supporterRing).toBe("boolean");
+
+            // 7. R3 PRESERVED: External non-MCP HTTP routes STILL return 403 for the exact same OAuth-bound MCP token!
+            const externalDirectPlan = await app.inject({
+                method: "GET",
+                url: "/v1/account/plan",
+                headers: { authorization: `Bearer ${oauthAccessToken}` },
+            });
+            expect(externalDirectPlan.statusCode).toBe(403);
+
+            const externalNonMcp = await app.inject({
+                method: "GET",
+                url: "/v1/test-external-non-mcp",
+                headers: { authorization: `Bearer ${oauthAccessToken}` },
+            });
+            expect(externalNonMcp.statusCode).toBe(403);
         } finally {
             await app.close();
         }

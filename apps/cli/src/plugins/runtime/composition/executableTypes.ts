@@ -148,6 +148,7 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
     /** Exact daemon-admitted sources for a background child; this does not activate them. */
     readAdmittedBackgroundServicePlugins?(pluginIds: readonly string[]): readonly AdmittedBackgroundServicePlugin[];
     targetActivationFacts?: Awaited<ReturnType<typeof activatePluginRuntimeRegistry>>['targetActivationFacts'];
+    readServingTargetActivationFacts?(pluginIds: ReadonlySet<string>): NonNullable<ResolvedExecutablePluginRuntimeRegistry['targetActivationFacts']>;
     targetActionInvocations: ReturnType<typeof buildTargetActionInvocationRegistry>;
     /** Existing authenticated machine reverse RPC; the answering UI owns client execution. */
     executeClientAction?: ClientContributedActionExecutor;
@@ -276,6 +277,7 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
     /** Applied package admission facts. Real registries provide them; partial
      * consumer fixtures may omit them and consumers must then fail closed. */
     pluginFinalPolicyCurrentRuntimesById?: ReadonlyMap<string, PluginFinalPolicyCurrentRuntime>;
+    readPluginFinalPolicyCurrentRuntimes?(pluginIds: ReadonlySet<string>): ReadonlyMap<string, PluginFinalPolicyCurrentRuntime>;
     /** Exact current-generation owner for one admitted Voice provider. */
     resolveVoiceProviderRuntimeLifecycle?(
         identity: PluginContributionIdentityV1,
@@ -590,6 +592,22 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
     ): Promise<PluginServices['sessions']['external']>;
     /** Host-private cancellation boundary for consumers of this resolved registry. */
     retirementSignal?: AbortSignal;
+    /** Demand-driven SEP-3415 MCP Events lifecycle wired through the runtime's automation assembly. */
+    registerMcpEventTransport?(
+        serverId: string,
+        transport: import('@/mcp/events/sep3415EventObserver').Sep3415ClientTransport,
+    ): () => void;
+    discoverMcpEventCatalog?(
+        params: Omit<
+            import('@/mcp/events/projectMcpEventsToAutomationCatalog').ProjectMcpEventsToAutomationCatalogParams,
+            'events'
+        > & Readonly<{ signal?: AbortSignal }>,
+    ): Promise<readonly import('@happier-dev/protocol/daemon/automationEligibleEvents').AutomationEligibleEventCatalogEntryV1[]>;
+    readMcpEventCatalog?(): readonly import('@happier-dev/protocol/daemon/automationEligibleEvents').AutomationEligibleEventCatalogEntryV1[];
+    reconcileMcpEventSubscriptions?(
+        specs: readonly import('@/mcp/events/sep3415EventObserver').Sep3415SubscriptionSpec[],
+    ): Promise<void>;
+    getMcpEventOpenConnectionCount?(): number;
     /** Internal daemon-lifetime broker shared by every registry generation. */
     stableEventsBroker?: import('../invocation/services/events').StablePluginEventsBroker;
     publishHostEvent?(event: HostSemanticEventV1): void;

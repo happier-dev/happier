@@ -316,6 +316,7 @@ export const McpEventsActiveNotificationSchema = z.object({
   params: z.optional(z.object({
     cursor: z.optional(z.nullable(z.string())),
     truncated: z.optional(z.boolean()),
+    heartbeatMs: z.optional(z.number()),
     ...McpEventsCorrelationMetaParamsShape,
   })),
 });
@@ -333,6 +334,7 @@ export const McpEventsErrorNotificationSchema = z.object({
   params: z.optional(z.object({
     code: z.optional(z.union([z.string(), z.number()])),
     message: z.optional(z.string()),
+    data: z.optional(z.unknown()),
     ...McpEventsCorrelationMetaParamsShape,
   })),
 });

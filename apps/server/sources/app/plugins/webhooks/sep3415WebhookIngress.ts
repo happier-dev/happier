@@ -4,6 +4,7 @@ import type { AutomationOccurrenceKeyV1 } from "@happier-dev/protocol/automation
 import {
     buildSep3415EventSourceIdentityV1 as buildCanonicalSep3415EventSourceIdentityV1,
     McpEventEnvelopeV1Schema,
+    McpEventsSubscribeResultSchema,
     type McpEventEnvelopeV1,
     type McpEventsSubscribeResult,
     type McpUntrustedExternalEventEnvelopeV1,
@@ -355,6 +356,9 @@ export type Sep3415StoredSubscriptionMetadataV1 = Readonly<{
     subscriptionId: string;
     eventName: string;
     callbackUrl: string;
+    mcpEndpointUrl?: string;
+    inputArgs?: Readonly<Record<string, unknown>>;
+    ttlMs?: number;
     expiresAt?: string;
     requiresMachineOnlySecret: boolean;
     warningCode?: "mcp_webhook_subscription_expiring_machine_required";
@@ -379,17 +383,108 @@ function readStoredSubscriptionMetadata(routingPolicy: unknown): Sep3415StoredSu
     ) {
         return null;
     }
+    const inputArgs =
+        record.inputArgs && typeof record.inputArgs === "object" && !Array.isArray(record.inputArgs)
+            ? (record.inputArgs as Readonly<Record<string, unknown>>)
+            : undefined;
     return {
         v: 1,
         subscriptionId: record.subscriptionId,
         eventName: record.eventName,
         callbackUrl: record.callbackUrl,
+        ...(typeof record.mcpEndpointUrl === "string" ? { mcpEndpointUrl: record.mcpEndpointUrl } : {}),
+        ...(inputArgs ? { inputArgs } : {}),
+        ...(typeof record.ttlMs === "number" && Number.isFinite(record.ttlMs) && record.ttlMs > 0
+            ? { ttlMs: record.ttlMs }
+            : {}),
         ...(typeof record.expiresAt === "string" ? { expiresAt: record.expiresAt } : {}),
         requiresMachineOnlySecret: record.requiresMachineOnlySecret,
         ...(record.warningCode === "mcp_webhook_subscription_expiring_machine_required"
             ? { warningCode: record.warningCode }
             : {}),
         ...(typeof record.renewedAt === "string" ? { renewedAt: record.renewedAt } : {}),
+    };
+}
+
+export type Sep3415WebhookRenewalRequestV1 = Readonly<{
+    endpointId: string;
+    accountId: string;
+    subscriptionId: string;
+    eventName: string;
+    callbackUrl: string;
+    mcpEndpointUrl?: string;
+    inputArgs?: Readonly<Record<string, unknown>>;
+    ttlMs?: number;
+}>;
+
+export type Sep3415WebhookRenewalResultV1 = Readonly<{
+    expiresAt?: string;
+    skipped?: boolean;
+}>;
+
+/**
+ * Default production HTTP JSON-RPC `events/subscribe` renewal callback for
+ * Home-eligible (`requiresMachineOnlySecret === false`) SEP-3415 webhook endpoints.
+ * Used by Home's existing `intrinsicExpiryRetentionRules` maintenance sweep (`OQ-MCP-3`).
+ */
+export async function renewSep3415WebhookSubscriptionOverHttpV1(
+    input: Sep3415WebhookRenewalRequestV1,
+    options?: Readonly<{
+        fetchImpl?: typeof fetch;
+        allowInsecureHttp?: boolean;
+    }>,
+): Promise<Sep3415WebhookRenewalResultV1> {
+    if (!input.mcpEndpointUrl) {
+        return { skipped: true };
+    }
+    let parsedUrl: URL;
+    try {
+        parsedUrl = new URL(input.mcpEndpointUrl);
+    } catch {
+        return { skipped: true };
+    }
+    const isHttps = parsedUrl.protocol === "https:";
+    const isAllowedHttp = options?.allowInsecureHttp === true && parsedUrl.protocol === "http:";
+    if (!isHttps && !isAllowedHttp) {
+        return { skipped: true };
+    }
+    const fetchFn = options?.fetchImpl ?? fetch;
+    const response = await fetchFn(parsedUrl.toString(), {
+        method: "POST",
+        headers: {
+            "content-type": "application/json",
+            accept: "application/json",
+        },
+        body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: `renew_${input.subscriptionId}_${Date.now()}`,
+            method: "events/subscribe",
+            params: {
+                name: input.eventName,
+                ...(input.inputArgs ? { arguments: input.inputArgs } : {}),
+                delivery: {
+                    type: "webhook",
+                    url: input.callbackUrl,
+                },
+                ...(input.ttlMs !== undefined ? { ttlMs: input.ttlMs } : {}),
+            },
+        }),
+        signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) {
+        throw new Error(`SEP-3415 webhook renewal HTTP ${response.status}`);
+    }
+    const body = (await response.json()) as { result?: unknown; error?: unknown };
+    if (body.error) {
+        throw new Error("SEP-3415 webhook renewal JSON-RPC error");
+    }
+    const parsedResult = McpEventsSubscribeResultSchema.safeParse(body.result ?? {});
+    if (!parsedResult.success) {
+        return {};
+    }
+    const expiresAt = parsedResult.data.refreshBefore ?? parsedResult.data.expiresAt;
+    return {
+        ...(expiresAt ? { expiresAt } : {}),
     };
 }
 
@@ -406,6 +501,7 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
     eventName: string;
     inputArgs?: Readonly<Record<string, unknown>>;
     publicBaseUrl: string;
+    mcpEndpointUrl?: string;
     requiresMachineOnlySecret: boolean;
     ttlMs?: number;
     targetMachineId?: string;
@@ -486,6 +582,9 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
         subscriptionId,
         eventName: params.eventName,
         callbackUrl,
+        ...(params.mcpEndpointUrl ? { mcpEndpointUrl: params.mcpEndpointUrl } : {}),
+        ...(params.inputArgs ? { inputArgs: params.inputArgs } : {}),
+        ...(params.ttlMs !== undefined ? { ttlMs: params.ttlMs } : {}),
         ...(expiresAt ? { expiresAt } : {}),
         requiresMachineOnlySecret: params.requiresMachineOnlySecret,
     };
@@ -521,13 +620,7 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
 export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly<{
     batchSize?: number;
     now?: Date;
-    renewSubscription?: (input: Readonly<{
-        endpointId: string;
-        accountId: string;
-        subscriptionId: string;
-        eventName: string;
-        callbackUrl: string;
-    }>) => Promise<Readonly<{ expiresAt?: string }>>;
+    renewSubscription?: (input: Sep3415WebhookRenewalRequestV1) => Promise<Sep3415WebhookRenewalResultV1>;
 }> = {}): Promise<Readonly<{ examined: number; renewed: number; warned: number }>> {
     const now = params.now ?? new Date();
     const take = Math.max(1, Math.min(params.batchSize ?? 100, 500));
@@ -579,13 +672,25 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
             continue;
         }
         if (params.renewSubscription) {
-            const renewedResult = await params.renewSubscription({
-                endpointId: endpoint.id,
-                accountId: endpoint.accountId,
-                subscriptionId: decision.subscriptionId,
-                eventName: meta.eventName,
-                callbackUrl: meta.callbackUrl,
-            });
+            let renewedResult: Sep3415WebhookRenewalResultV1;
+            try {
+                renewedResult = await params.renewSubscription({
+                    endpointId: endpoint.id,
+                    accountId: endpoint.accountId,
+                    subscriptionId: decision.subscriptionId,
+                    eventName: meta.eventName,
+                    callbackUrl: meta.callbackUrl,
+                    ...(meta.mcpEndpointUrl ? { mcpEndpointUrl: meta.mcpEndpointUrl } : {}),
+                    ...(meta.inputArgs ? { inputArgs: meta.inputArgs } : {}),
+                    ...(meta.ttlMs !== undefined ? { ttlMs: meta.ttlMs } : {}),
+                });
+            } catch {
+                // Transient upstream renewal failure does not abort other endpoints in this sweep.
+                continue;
+            }
+            if (renewedResult.skipped) {
+                continue;
+            }
             await db.pluginWebhookEndpoint.update({
                 where: { id: endpoint.id },
                 data: {

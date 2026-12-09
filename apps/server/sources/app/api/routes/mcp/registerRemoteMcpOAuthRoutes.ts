@@ -10,8 +10,9 @@ import { ApiTokenGrantV1Schema, type ApiTokenGrantV1 } from "@happier-dev/protoc
 import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { requireAccountSecurityMutation } from "@/app/api/utils/requirePresentUser";
+import { verifyRequestPrincipal } from "@/app/api/utils/verifyRequestPrincipal";
 import { auth, ApiTokenOperationError } from "@/app/auth/auth";
-import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
+import { readRequestHomeEnv, readRequestHomeLoginEligibilityEnv } from "@/app/home/settings/requestHomeEnv";
 import { normalizeHttpUrl, resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 
 import {
@@ -29,9 +30,26 @@ export const MCP_OAUTH_AUTHORIZE_PATH = "/oauth/mcp/authorize" as const;
 export const MCP_OAUTH_TOKEN_PATH = "/oauth/mcp/token" as const;
 
 export const MCP_OAUTH_DEFAULT_SCOPE = "mcp:tools" as const;
+export const MCP_OAUTH_SESSION_COOKIE_NAME = "happier_mcp_oauth_session" as const;
 const MCP_OAUTH_AUTH_CODE_TTL_MS = 5 * 60 * 1000;
 const MCP_OAUTH_MAX_PENDING_CODES = 1024;
 const MCP_OAUTH_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60;
+
+interface PendingMcpOAuthConsentSession {
+    readonly accountId: string;
+    readonly signedCredential: Readonly<{
+        tokenEpoch?: number;
+        signInId?: string;
+        legacySignIn?: true;
+    }>;
+    readonly clientId: string;
+    readonly redirectUri: string;
+    readonly codeChallenge: string;
+    readonly scope: string;
+    readonly resource: string;
+    readonly state?: string;
+    readonly expiresAtMs: number;
+}
 
 export type RegisterRemoteMcpOAuthRoutesDependencies = Readonly<{
     fetchClientMetadata?: FetchMcpOAuthClientMetadata;
@@ -69,6 +87,7 @@ const AuthorizeQuerySchema = z.object({
 
 const AuthorizeConsentBodySchema = z.object({
     decision: z.union([z.literal("approve"), z.literal("deny")]),
+    consent_token: z.optional(z.string().check(z.minLength(1))),
     response_type: z.optional(z.string()),
     client_id: z.string().check(z.minLength(1)),
     redirect_uri: z.string().check(z.minLength(1)),
@@ -184,11 +203,43 @@ function pruneExpiredCodes(store: Map<string, PendingMcpOAuthAuthorizationCode>,
  * verification, scope enforcement, and next-request revocation share the exact
  * canonical Account API token owner with zero split-brain.
  */
+function readCookieValue(cookieHeader: string | undefined, name: string): string | null {
+    if (!cookieHeader) return null;
+    for (const part of cookieHeader.split(";")) {
+        const eqIdx = part.indexOf("=");
+        if (eqIdx === -1) continue;
+        const key = part.slice(0, eqIdx).trim();
+        if (key !== name) continue;
+        const rawValue = part.slice(eqIdx + 1).trim();
+        if (!rawValue) return null;
+        try {
+            return decodeURIComponent(rawValue);
+        } catch {
+            return rawValue;
+        }
+    }
+    return null;
+}
+
+function pruneExpiredEntries<T extends Readonly<{ expiresAtMs: number }>>(store: Map<string, T>, nowMs: number): void {
+    for (const [key, entry] of store) {
+        if (entry.expiresAtMs <= nowMs) {
+            store.delete(key);
+        }
+    }
+    while (store.size >= MCP_OAUTH_MAX_PENDING_CODES) {
+        const oldestKey = store.keys().next().value;
+        if (oldestKey === undefined) break;
+        store.delete(oldestKey);
+    }
+}
+
 export function registerRemoteMcpOAuthRoutes(
     app: Fastify,
     dependencies: RegisterRemoteMcpOAuthRoutesDependencies = {},
 ): void {
     const pendingCodes = new Map<string, PendingMcpOAuthAuthorizationCode>();
+    const pendingConsentSessions = new Map<string, PendingMcpOAuthConsentSession>();
 
     const buildProtectedResourceMetadata = async (request: FastifyRequest) => {
         const publicBaseUrl = await resolveRemoteMcpPublicBaseUrl(request, dependencies.resolvePublicBaseUrl);
@@ -309,6 +360,7 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
     codeChallenge: string;
     resource: string;
     consentEndpoint: string;
+    consentToken?: string;
 }>): string {
     const hiddenField = (name: string, value: string | undefined) =>
         value === undefined ? "" : `<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(value)}">`;
@@ -327,6 +379,7 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
   <p>Resource: <code>${escapeHtml(params.resource)}</code></p>
   <p>Redirect URI: <code>${escapeHtml(params.redirectUri)}</code></p>
   <form method="post" action="${escapeHtml(params.consentEndpoint)}">
+    ${hiddenField("consent_token", params.consentToken)}
     ${hiddenField("response_type", "code")}
     ${hiddenField("client_id", params.clientId)}
     ${hiddenField("redirect_uri", params.redirectUri)}
@@ -346,6 +399,49 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
             if (!prefersJsonResponse(request)) {
                 const effectiveScope = query.scope?.trim() || MCP_OAUTH_DEFAULT_SCOPE;
                 const effectiveResource = resource ?? `${publicBaseUrl}/mcp`;
+                let consentToken: string | undefined;
+                const sessionCookieToken = readCookieValue(
+                    typeof request.headers.cookie === "string" ? request.headers.cookie : undefined,
+                    MCP_OAUTH_SESSION_COOKIE_NAME,
+                );
+                const browserAuthHeader =
+                    typeof request.headers.authorization === "string" && request.headers.authorization.length > 0
+                        ? request.headers.authorization
+                        : sessionCookieToken
+                            ? `Bearer ${sessionCookieToken}`
+                            : undefined;
+                if (browserAuthHeader) {
+                    const verification = await verifyRequestPrincipal({
+                        request,
+                        authorizationHeader: browserAuthHeader,
+                        allowLegacyHomeToken: true,
+                        readEnv: () => readRequestHomeLoginEligibilityEnv(request),
+                    });
+                    if (
+                        verification.status === "verified"
+                        && verification.principal.kind === "account"
+                        && verification.principal.authority === "present_user"
+                    ) {
+                        const nowMs = Date.now();
+                        pruneExpiredEntries(pendingConsentSessions, nowMs);
+                        consentToken = randomBytes(32).toString("base64url");
+                        pendingConsentSessions.set(digestAuthCode(consentToken), {
+                            accountId: verification.principal.accountId,
+                            signedCredential: {
+                                tokenEpoch: verification.principal.tokenEpoch,
+                                signInId: verification.principal.signIn?.id,
+                                legacySignIn: verification.principal.legacySignIn,
+                            },
+                            clientId: query.client_id,
+                            redirectUri: query.redirect_uri,
+                            codeChallenge: query.code_challenge,
+                            scope: effectiveScope,
+                            resource: effectiveResource,
+                            ...(query.state !== undefined ? { state: query.state } : {}),
+                            expiresAtMs: nowMs + MCP_OAUTH_AUTH_CODE_TTL_MS,
+                        });
+                    }
+                }
                 const html = renderMcpOAuthConsentHtml({
                     clientId: query.client_id,
                     clientName: cimd.clientName,
@@ -355,6 +451,7 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
                     codeChallenge: query.code_challenge,
                     resource: effectiveResource,
                     consentEndpoint: MCP_OAUTH_AUTHORIZE_PATH,
+                    ...(consentToken !== undefined ? { consentToken } : {}),
                 });
                 return reply
                     .code(200)
@@ -409,7 +506,49 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
                 config: {
                     rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.mutate"),
                 },
-                preHandler: [app.authenticate, requireAccountSecurityMutation],
+                preHandler: [
+                    async (request, reply) => {
+                        if (typeof request.headers.authorization === "string" && request.headers.authorization.length > 0) {
+                            await app.authenticate(request, reply);
+                            if (reply.sent) return;
+                            await requireAccountSecurityMutation(request, reply);
+                            return;
+                        }
+                        const rawBody = request.body as { consent_token?: unknown } | undefined;
+                        const consentToken = typeof rawBody?.consent_token === "string" ? rawBody.consent_token : "";
+                        if (!consentToken) {
+                            return reply.code(401).send({ error: "Missing authorization header" });
+                        }
+                        const tokenKey = digestAuthCode(consentToken);
+                        const session = pendingConsentSessions.get(tokenKey);
+                        // Single-use: consume immediately to prevent replay.
+                        pendingConsentSessions.delete(tokenKey);
+                        if (!session || session.expiresAtMs <= Date.now()) {
+                            return reply.code(401).send({ error: "Invalid or expired consent session" });
+                        }
+                        const parsedConsentBody = AuthorizeConsentBodySchema.safeParse(request.body);
+                        if (!parsedConsentBody.success) {
+                            return sendOAuthError(reply, 400, "invalid_request", "Malformed authorization consent payload");
+                        }
+                        const consentBody = parsedConsentBody.data;
+                        const submittedScope = consentBody.scope?.trim() || MCP_OAUTH_DEFAULT_SCOPE;
+                        const submittedResource = normalizeOptionalResource(consentBody.resource) ?? session.resource;
+                        if (
+                            consentBody.client_id !== session.clientId
+                            || consentBody.redirect_uri !== session.redirectUri
+                            || consentBody.code_challenge !== session.codeChallenge
+                            || submittedScope !== session.scope
+                            || submittedResource !== session.resource
+                            || (consentBody.state ?? undefined) !== session.state
+                        ) {
+                            return sendOAuthError(reply, 400, "invalid_request", "Consent session parameters do not match");
+                        }
+                        request.userId = session.accountId;
+                        request.authTokenEpoch = session.signedCredential.tokenEpoch;
+                        request.authSignInId = session.signedCredential.signInId;
+                        request.authLegacySignIn = session.signedCredential.legacySignIn;
+                    },
+                ],
             },
             async (request, reply) => {
                 const parsedBody = AuthorizeConsentBodySchema.safeParse(request.body);

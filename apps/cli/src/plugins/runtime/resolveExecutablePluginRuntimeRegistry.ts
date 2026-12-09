@@ -622,6 +622,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
         connectedAccounts?: StablePluginConnectedAccountsOwner;
         settleEventWatcherMaterialization?: (registry: ResolvedExecutablePluginRuntimeRegistry) => Promise<void>;
         automationEventWatcherTransport?: import('@/providers/broker/teamCredentialWatcherClient').TeamCredentialWatcherTransport;
+        /** Optional SEP-3415 MCP Events collaborator overrides for the daemon's automation assembly. */
+        mcpEvents?: Parameters<typeof assembleAutomationRuntime>[0]['mcpEvents'];
         /** Canonical current Account resolver for dynamic target-Action form refs. */
         actionFormConnectedAccounts?: Pick<
             ConnectedAccountPurposeBindingOwner,
@@ -3470,10 +3472,28 @@ export async function resolveExecutablePluginRuntimeRegistry(
         if (suppressingCollectorDatabaseDemandReset > 0) return;
         for (const listener of collectorDatabaseDemandListeners) listener();
     }
+    // Demand-driven SEP-3415 MCP Events transport map: zero work until a connected
+    // MCP server registers or an MCP event trigger is discovered/reconciled.
+    const registeredMcpEventTransports = new Map<
+        string,
+        import('@/mcp/events/sep3415EventObserver').Sep3415ClientTransport
+    >();
     const automationAssembly = assembleAutomationRuntime({
         credentials: sessionCredentials,
         ...(params?.resolveAuthenticatedAccountId ? { resolveAccountId: params.resolveAuthenticatedAccountId } : {}),
         ...(params?.automationEventWatcherTransport ? { watcherTransport: params.automationEventWatcherTransport } : {}),
+        mcpEvents: {
+            resolveTransport: (serverId) => (
+                registeredMcpEventTransports.get(serverId)
+                ?? params?.mcpEvents?.resolveTransport(serverId)
+                ?? null
+            ),
+            ...(params?.mcpEvents?.checkpointStore ? { checkpointStore: params.mcpEvents.checkpointStore } : {}),
+            admitOccurrence: params?.mcpEvents?.admitOccurrence
+                ?? (async () => ({ kind: 'unsettled' as const, reason: 'unsettled_admission' as const })),
+            ...(params?.mcpEvents?.onStatus ? { onStatus: params.mcpEvents.onStatus } : {}),
+            ...(params?.mcpEvents?.onCatalogRefreshed ? { onCatalogRefreshed: params.mcpEvents.onCatalogRefreshed } : {}),
+        },
         async readNativePresence(definition, target, signal) {
             const activation = resolveExactActivationTarget(definition.eventRef.pluginId);
             const occurrenceId = readCurrentPluginOccurrenceId(definition.eventRef.pluginId);
@@ -4585,6 +4605,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         currentGlobalExternalSessions = null;
         currentGlobalExternalSessionsPublicationBasis = null;
         const results = await Promise.allSettled([
+            automationAssembly.disposeMcpEventObserver(),
             invocationServiceOwners.dispose(),
             daemonManagedServicesOwner.dispose({
                 preserveProjectServices: preserveProjectServicesOnRegistryRetirement,
@@ -8931,7 +8952,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
         },
         async dispose(options) {
             retireLiveSubscriptionConsumers();
-            const [subscriptionsResult, activationResult] = await Promise.allSettled([
+            const [mcpEventsResult, subscriptionsResult, activationResult] = await Promise.allSettled([
+                automationAssembly.disposeMcpEventObserver(),
                 Promise.all([...declaredEventSubscriptionBindings.values()].map((binding) => binding.dispose())),
                 activationRegistryLease.release({
                     ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
@@ -8949,8 +8971,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     } : {}),
                 }),
             ]);
+            registeredMcpEventTransports.clear();
             declaredEventSubscriptionBindings.clear();
-            const failures = [subscriptionsResult, activationResult]
+            const failures = [mcpEventsResult, subscriptionsResult, activationResult]
                 .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
                 .map((result) => result.reason);
             if (failures.length === 1) throw failures[0];
@@ -8959,6 +8982,18 @@ export async function resolveExecutablePluginRuntimeRegistry(
             }
         },
         uiResourceWatches,
+        registerMcpEventTransport(serverId, transport) {
+            registeredMcpEventTransports.set(serverId, transport);
+            return () => {
+                if (registeredMcpEventTransports.get(serverId) === transport) {
+                    registeredMcpEventTransports.delete(serverId);
+                }
+            };
+        },
+        discoverMcpEventCatalog: automationAssembly.discoverMcpEventCatalog,
+        readMcpEventCatalog: automationAssembly.readMcpEventCatalog,
+        reconcileMcpEventSubscriptions: automationAssembly.reconcileMcpEventSubscriptions,
+        getMcpEventOpenConnectionCount: automationAssembly.getMcpEventOpenConnectionCount,
         fencePluginConsumers,
         subscribePluginOccurrenceFence(listener) {
             pluginOccurrenceFenceListeners.add(listener);

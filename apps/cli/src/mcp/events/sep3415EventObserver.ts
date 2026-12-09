@@ -38,11 +38,29 @@ const DEFAULT_INITIAL_BACKOFF_MS = 1_000;
 const DEFAULT_MAX_BACKOFF_MS = 60_000;
 const MAX_IN_MEMORY_DEDUPE_KEYS = 10_000;
 
+export type Sep3415EventStreamActiveInfo = Readonly<{
+  cursor?: string | null;
+  truncated?: boolean;
+  heartbeatMs?: number;
+}>;
+
+export type Sep3415EventStreamHeartbeatInfo = Readonly<{
+  cursor?: string | null;
+}>;
+
+export type Sep3415EventStreamRecoverableErrorInfo = Readonly<{
+  code?: string | number;
+  message?: string;
+  data?: unknown;
+}>;
+
 export type Sep3415EventStreamHandlers = Readonly<{
   onEvent: (event: McpEventEnvelopeV1) => Promise<void> | void;
-  onHeartbeat?: () => void;
+  onActive?: (active: Sep3415EventStreamActiveInfo) => Promise<void> | void;
+  onHeartbeat?: (heartbeat?: Sep3415EventStreamHeartbeatInfo) => Promise<void> | void;
   onListChanged?: () => void;
   onTruncated?: (cursor?: string | null) => void;
+  onRecoverableError?: (error: Sep3415EventStreamRecoverableErrorInfo) => void;
   onTerminated?: (reason?: string) => void;
   onError?: (error: unknown) => void;
 }>;
@@ -124,8 +142,10 @@ function readNotificationCorrelationIds(
 
 type RegisteredStreamCallbacks = Readonly<{
   onEvent: (event: McpEventEnvelopeV1) => Promise<void> | void;
-  onHeartbeat?: () => void;
+  onActive?: (active: Sep3415EventStreamActiveInfo) => Promise<void> | void;
+  onHeartbeat?: (heartbeat?: Sep3415EventStreamHeartbeatInfo) => Promise<void> | void;
   onTruncated?: (cursor?: string | null) => void;
+  onRecoverableError?: (error: Sep3415EventStreamRecoverableErrorInfo) => void;
   onTerminated?: (reason?: string) => void;
   onError?: (error: unknown) => void;
   cleanup: () => void;
@@ -182,25 +202,37 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
       }
     });
 
-    client.setNotificationHandler(McpEventsActiveNotificationSchema, (notification) => {
+    client.setNotificationHandler(McpEventsActiveNotificationSchema, async (notification) => {
       const { stream } = findCorrelatedStream(notification.params);
-      if (stream && notification.params?.truncated) {
-        stream.onTruncated?.(notification.params.cursor ?? null);
+      if (stream) {
+        await stream.onActive?.({
+          cursor: notification.params?.cursor,
+          truncated: notification.params?.truncated,
+          heartbeatMs: notification.params?.heartbeatMs,
+        });
+        if (notification.params?.truncated) {
+          stream.onTruncated?.(notification.params.cursor ?? null);
+        }
       }
     });
 
-    client.setNotificationHandler(McpEventsHeartbeatNotificationSchema, (notification) => {
+    client.setNotificationHandler(McpEventsHeartbeatNotificationSchema, async (notification) => {
       const { stream } = findCorrelatedStream(notification.params);
       if (stream) {
-        stream.onHeartbeat?.();
+        await stream.onHeartbeat?.({ cursor: notification.params?.cursor });
       }
     });
 
     client.setNotificationHandler(McpEventsErrorNotificationSchema, (notification) => {
       const { stream } = findCorrelatedStream(notification.params);
       if (stream) {
-        stream.cleanup();
-        stream.onError?.(new Error(notification.params?.message ?? 'MCP event stream error'));
+        // Per published MCP Events Beta `events.mdx`, `notifications/events/error`
+        // reports a recoverable per-event/stream error and is NOT subscription termination.
+        stream.onRecoverableError?.({
+          code: notification.params?.code,
+          message: notification.params?.message,
+          data: notification.params?.data,
+        });
       }
     });
 
@@ -263,8 +295,10 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
 
       const callbacks: RegisteredStreamCallbacks = {
         onEvent: handlers.onEvent,
+        onActive: handlers.onActive,
         onHeartbeat: handlers.onHeartbeat,
         onTruncated: handlers.onTruncated,
+        onRecoverableError: handlers.onRecoverableError,
         onTerminated: handlers.onTerminated,
         onError: handlers.onError,
         cleanup: () => cleanup(),
@@ -451,9 +485,10 @@ export type Sep3415ObserverStatusEvent = Readonly<{
   subscriptionId: string;
   sourceIdentity: string;
   state: 'observing' | 'backingOff' | 'attention';
-  code?: 'historyGap' | 'mcp_event_payload_too_large' | 'admissionUnavailable';
+  code?: 'historyGap' | 'mcp_event_payload_too_large' | 'admissionUnavailable' | 'recoverableEventError';
   cursor?: string | null;
   message?: string;
+  details?: unknown;
 }>;
 
 export type Sep3415SubscriptionSpec = Readonly<{
@@ -825,16 +860,33 @@ export function createSep3415EventObserverManager(
           signal.addEventListener('abort', onParentAbort, { once: true });
           if (signal.aborted) endStream();
 
+          let grantedHeartbeatMs: number | null = null;
           const armHeartbeatWatchdog = () => {
-            if (!spec.heartbeatTimeoutMs || spec.heartbeatTimeoutMs <= 0) return;
+            const timeoutMs = grantedHeartbeatMs !== null && Number.isFinite(grantedHeartbeatMs) && grantedHeartbeatMs > 0
+              ? Math.max(1, Math.round(grantedHeartbeatMs * 2))
+              : spec.heartbeatTimeoutMs;
+            if (!timeoutMs || timeoutMs <= 0) return;
             clearHeartbeatTimer();
             heartbeatTimer = setTimeout(() => {
               // Dead stream detected: close and reconnect from last persisted cursor.
               endStream();
-            }, spec.heartbeatTimeoutMs);
+            }, timeoutMs);
           };
 
           let streamCursorHalted = false;
+          const persistWatermarkCursor = async (cursor: string | null | undefined): Promise<void> => {
+            if (
+              streamCursorHalted
+              || signal.aborted
+              || typeof cursor !== 'string'
+              || cursor === lastCursor
+            ) {
+              return;
+            }
+            lastCursor = cursor;
+            await options.checkpointStore.saveCursor(spec.subscriptionId, lastCursor);
+          };
+
           try {
             const handle = await openEventStream(
               {
@@ -852,9 +904,20 @@ export function createSep3415EventObserverManager(
                     streamCursorHalted = true;
                   }
                 },
-                onHeartbeat: () => {
-                  // Heartbeat resets watchdog with 0 admissions and 0 checkpoint writes.
+                onActive: async (active) => {
+                  if (typeof active.heartbeatMs === 'number' && Number.isFinite(active.heartbeatMs) && active.heartbeatMs > 0) {
+                    grantedHeartbeatMs = active.heartbeatMs;
+                    armHeartbeatWatchdog();
+                  }
+                  if (!active.truncated) {
+                    await persistWatermarkCursor(active.cursor);
+                  }
+                },
+                onHeartbeat: async (heartbeat) => {
+                  // Approved 2026-12-09 amendment: heartbeat resets watchdog and persists
+                  // non-null replay watermark cursors on the existing checkpoint owner with 0 admissions.
                   armHeartbeatWatchdog();
+                  await persistWatermarkCursor(heartbeat?.cursor);
                 },
                 ...(!transport.onListChanged
                   ? {
@@ -870,6 +933,17 @@ export function createSep3415EventObserverManager(
                     state: 'attention',
                     code: 'historyGap',
                     cursor: cursor ?? lastCursor,
+                  });
+                },
+                onRecoverableError: (error) => {
+                  options.onStatus?.({
+                    subscriptionId: spec.subscriptionId,
+                    sourceIdentity,
+                    state: 'attention',
+                    code: 'recoverableEventError',
+                    cursor: lastCursor,
+                    ...(error.message ? { message: error.message } : {}),
+                    ...(error.data !== undefined ? { details: error.data } : {}),
                   });
                 },
                 onTerminated: () => {

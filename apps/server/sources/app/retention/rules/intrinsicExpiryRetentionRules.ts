@@ -5,7 +5,10 @@ import {
 } from '@/app/plugins/webhooks/claimStore';
 import { retireExpiredPluginWebhookCredentialsV1 } from '@/app/plugins/webhooks/credentialStore';
 import { purgeExpiredPluginWebhookDeliveriesV1 } from '@/app/plugins/webhooks/retention';
-import { sweepSep3415WebhookSubscriptionRenewalsV1 } from '@/app/plugins/webhooks/sep3415WebhookIngress';
+import {
+    renewSep3415WebhookSubscriptionOverHttpV1,
+    sweepSep3415WebhookSubscriptionRenewalsV1,
+} from '@/app/plugins/webhooks/sep3415WebhookIngress';
 import type { RetentionRule, RetentionRuleResult } from '@/app/retention/runtime/retentionRuleRegistry';
 import { log } from '@/utils/logging/log';
 
@@ -68,7 +71,11 @@ export function createIntrinsicExpiryRetentionRules(): readonly RetentionRule[] 
             return { changed, full: changed >= batchSize };
         }),
         intrinsicRule('sep3415WebhookSubscriptionRenewal', async (batchSize, now) => {
-            const result = await sweepSep3415WebhookSubscriptionRenewalsV1({ batchSize, now });
+            const result = await sweepSep3415WebhookSubscriptionRenewalsV1({
+                batchSize,
+                now,
+                renewSubscription: renewSep3415WebhookSubscriptionOverHttpV1,
+            });
             const changed = result.renewed + result.warned;
             return { changed, full: result.examined >= batchSize && changed > 0 };
         }),

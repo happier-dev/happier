@@ -36,6 +36,8 @@ import {
   type Sep3415SubscriptionSpec,
 } from './sep3415EventObserver';
 import { assembleAutomationRuntime } from '@/plugins/runtime/composition/automationAssembly';
+import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 
 function createInMemoryCheckpointStore(): Sep3415CheckpointStore & {
   cursors: Map<string, string | null>;
@@ -1534,6 +1536,256 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       ]);
     } finally {
       await assembly.disposeMcpEventObserver();
+      await Promise.allSettled([client.close(), server.close()]);
+    }
+  });
+
+  it('W4D-AMEND: persists heartbeat and active cursor watermarks, honors server-granted heartbeatMs, and keeps stream open on recoverable notifications/events/error', async () => {
+    const server = new Server(
+      { name: 'sep3415-amend-stub', version: '1.0.0' },
+      { capabilities: { experimental: { 'io.modelcontextprotocol/events': {} } } },
+    );
+    const streamCursors: Array<string | null | undefined> = [];
+    const streamRequestIds: Array<string | number> = [];
+
+    server.setRequestHandler(McpEventsStreamRequestSchema, async (request, extra) => {
+      streamCursors.push(request.params.cursor ?? null);
+      streamRequestIds.push(extra.requestId);
+      return await new Promise<Record<string, unknown>>((_resolve, reject) => {
+        extra.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      });
+    });
+
+    const client = new Client({ name: 'happier-amend-test', version: '1.0.0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    const checkpointStore = createInMemoryCheckpointStore();
+    const admitted: Sep3415AdmittedOccurrenceInput[] = [];
+    const statuses: Sep3415ObserverStatusEvent[] = [];
+    const transport = createMcpClientSep3415Transport(client);
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore,
+      admitOccurrence: async (occurrence) => {
+        admitted.push(occurrence);
+        return { kind: 'checkpointSafe' };
+      },
+      onStatus: (status) => {
+        statuses.push(status);
+      },
+    });
+
+    try {
+      await manager.reconcileSubscriptions([
+        {
+          subscriptionId: 'trig-amend-1',
+          serverId: 'amend-srv',
+          eventName: 'build.updated',
+          mode: 'stream',
+          enabled: true,
+          // Deliberately large local fallback timeout so only server-granted heartbeatMs triggers reconnect.
+          heartbeatTimeoutMs: 60_000,
+          initialBackoffMs: 10,
+          maxBackoffMs: 25,
+        },
+      ]);
+
+      await vi.waitFor(() => {
+        expect(streamRequestIds).toHaveLength(1);
+      });
+      const reqId0 = String(streamRequestIds[0]);
+
+      // 1. notifications/events/active carries non-truncated cursor watermark and granted heartbeatMs.
+      await server.notification({
+        method: 'notifications/events/active',
+        params: {
+          cursor: 'cur-active-1',
+          truncated: false,
+          heartbeatMs: 35,
+          _meta: { 'io.modelcontextprotocol/subscriptionId': reqId0 },
+        },
+      });
+      await vi.waitFor(() => {
+        expect(checkpointStore.cursors.get('trig-amend-1')).toBe('cur-active-1');
+      });
+      expect(admitted).toHaveLength(0);
+
+      // 2. Recoverable notifications/events/error preserves nested data and does NOT terminate the stream.
+      await server.notification({
+        method: 'notifications/events/error',
+        params: {
+          code: 'transient_parse_error',
+          message: 'Transient per-event decode error',
+          data: { eventId: 'bad-evt-1', retryable: true },
+          _meta: { 'io.modelcontextprotocol/subscriptionId': reqId0 },
+        },
+      });
+      await vi.waitFor(() => {
+        expect(
+          statuses.some(
+            (s) =>
+              s.code === 'recoverableEventError'
+              && s.message === 'Transient per-event decode error'
+              && (s.details as { eventId?: string } | undefined)?.eventId === 'bad-evt-1',
+          ),
+        ).toBe(true);
+      });
+      // Stream is STILL attempt 1 (not terminated or reconnected by recoverable error).
+      expect(streamRequestIds).toHaveLength(1);
+
+      // 3. Subsequent event on the SAME stream still arrives cleanly.
+      await server.notification({
+        method: 'notifications/events/event',
+        params: {
+          eventId: 'evt-after-err-1',
+          name: 'build.updated',
+          timestamp: '2026-12-09T12:00:00.000Z',
+          data: { ok: true },
+          cursor: 'cur-evt-2',
+          _meta: { 'io.modelcontextprotocol/subscriptionId': reqId0 },
+        },
+      });
+      await vi.waitFor(() => {
+        expect(admitted).toHaveLength(1);
+        expect(checkpointStore.cursors.get('trig-amend-1')).toBe('cur-evt-2');
+      });
+
+      // 4. Heartbeat with a new cursor watermark advances checkpoint with 0 admissions.
+      const savesBeforeHb = checkpointStore.saveCalls.length;
+      await server.notification({
+        method: 'notifications/events/heartbeat',
+        params: {
+          cursor: 'cur-hb-3',
+          _meta: { 'io.modelcontextprotocol/subscriptionId': reqId0 },
+        },
+      });
+      await vi.waitFor(() => {
+        expect(checkpointStore.cursors.get('trig-amend-1')).toBe('cur-hb-3');
+      });
+      expect(admitted).toHaveLength(1);
+      expect(checkpointStore.saveCalls.length).toBe(savesBeforeHb + 1);
+
+      // 5. Heartbeat with the SAME cursor produces 0 extra checkpoint writes.
+      await server.notification({
+        method: 'notifications/events/heartbeat',
+        params: {
+          cursor: 'cur-hb-3',
+          _meta: { 'io.modelcontextprotocol/subscriptionId': reqId0 },
+        },
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      expect(checkpointStore.saveCalls.length).toBe(savesBeforeHb + 1);
+
+      // 6. Silence past the server-granted heartbeatMs (35ms -> 70ms watchdog) triggers reconnect from 'cur-hb-3'.
+      await vi.waitFor(
+        () => {
+          expect(streamCursors.length).toBeGreaterThanOrEqual(2);
+        },
+        { timeout: 1_500 },
+      );
+      expect(streamCursors[1]).toBe('cur-hb-3');
+    } finally {
+      await manager.dispose();
+      await Promise.allSettled([client.close(), server.close()]);
+    }
+  });
+
+  it('W4D-R7: wires demand-driven mcpEvents into production resolveExecutablePluginRuntimeRegistry with 0 idle work and clean dispose', async () => {
+    const server = new Server(
+      { name: 'sep3415-prod-registry-stub', version: '1.0.0' },
+      { capabilities: { experimental: { 'io.modelcontextprotocol/events': {} } } },
+    );
+    server.setRequestHandler(McpEventsListRequestSchema, async () => ({
+      events: [
+        {
+          name: 'release.published',
+          description: 'Published release',
+          delivery: ['poll'],
+        },
+      ],
+    }));
+    let pollCalls = 0;
+    server.setRequestHandler(McpEventsPollRequestSchema, async () => {
+      pollCalls += 1;
+      if (pollCalls === 1) {
+        return {
+          events: [
+            {
+              eventId: 'rel-1',
+              name: 'release.published',
+              timestamp: '2026-12-09T13:00:00.000Z',
+              data: { tag: 'v1.0.0' },
+              cursor: 'cur-rel-1',
+            },
+          ],
+          cursor: 'cur-rel-1',
+          hasMore: false,
+          nextPollMs: 60_000,
+        };
+      }
+      return { events: [], cursor: 'cur-rel-1', hasMore: false, nextPollMs: 60_000 };
+    });
+
+    const client = new Client({ name: 'happier-prod-registry-test', version: '1.0.0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    const admitted: Sep3415AdmittedOccurrenceInput[] = [];
+    const checkpointStore = createInMemoryCheckpointStore();
+    const registry = await resolveExecutablePluginRuntimeRegistry({
+      contributes: createResolvedContributionRegistry({}),
+      pluginIds: [],
+      mcpEvents: {
+        resolveTransport: () => null,
+        checkpointStore,
+        admitOccurrence: async (occurrence) => {
+          admitted.push(occurrence);
+          return { kind: 'checkpointSafe' };
+        },
+      },
+    });
+
+    try {
+      // Demand-driven: 0 open connections, 0 catalog entries, 0 polls before registration/reconcile.
+      expect(registry.getMcpEventOpenConnectionCount?.()).toBe(0);
+      expect(registry.readMcpEventCatalog?.()).toEqual([]);
+      expect(pollCalls).toBe(0);
+
+      // Register live MCP transport on the production runtime registry and discover catalog.
+      const transport = createMcpClientSep3415Transport(client);
+      const unregister = registry.registerMcpEventTransport?.('github-mcp', transport);
+      expect(typeof unregister).toBe('function');
+
+      const entries = await registry.discoverMcpEventCatalog?.({
+        serverId: 'github-mcp',
+        serverTitle: 'GitHub MCP',
+      });
+      expect(entries).toHaveLength(1);
+      expect(registry.readMcpEventCatalog?.()).toHaveLength(1);
+      expect(registry.getMcpEventOpenConnectionCount?.()).toBe(0);
+
+      // Reconcile an active subscription -> observes, admits occurrence, and persists cursor.
+      await registry.reconcileMcpEventSubscriptions?.([
+        {
+          subscriptionId: 'trig-prod-reg-1',
+          serverId: 'github-mcp',
+          eventName: 'release.published',
+          mode: 'poll',
+          enabled: true,
+        },
+      ]);
+      await vi.waitFor(() => {
+        expect(admitted).toHaveLength(1);
+      });
+      expect(admitted[0]!.eventId).toBe('rel-1');
+      expect(checkpointStore.cursors.get('trig-prod-reg-1')).toBe('cur-rel-1');
+      expect(registry.getMcpEventOpenConnectionCount?.()).toBe(1);
+
+      unregister?.();
+    } finally {
+      await registry.dispose();
+      expect(registry.getMcpEventOpenConnectionCount?.()).toBe(0);
       await Promise.allSettled([client.close(), server.close()]);
     }
   });

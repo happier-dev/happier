@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod/mini";
 
@@ -117,6 +118,34 @@ function sendInvalidConnectionCredentialFailure(request: FastifyRequest, reply: 
         ...(failure?.failureCause === undefined ? {} : { failureCause: failure.failureCause }) });
 }
 
+export type AdmittedInternalMcpDispatchContext = Readonly<{
+    sourceRequest: FastifyRequest;
+    targetMethod: string;
+    targetUrl: string;
+}>;
+
+const INTERNAL_MCP_DISPATCH_HEADER = `x-happier-internal-mcp-${randomBytes(8).toString("hex")}`;
+const admittedInternalMcpDispatches = new Map<string, AdmittedInternalMcpDispatchContext>();
+
+/**
+ * Carries an already-admitted Remote MCP principal across a process-internal
+ * Home-domain Action `app.inject` dispatch without re-running `verifyRequestPrincipal`.
+ * Uses a per-process random header name + single-use 256-bit nonce deleted immediately
+ * on consumption (and in `finally`), so no external HTTP caller can ever forge or replay it.
+ */
+export async function runWithAdmittedInternalMcpDispatch<T>(
+    context: AdmittedInternalMcpDispatchContext,
+    fn: (internalHeaders: Readonly<Record<string, string>>) => Promise<T>,
+): Promise<T> {
+    const nonce = randomBytes(32).toString("base64url");
+    admittedInternalMcpDispatches.set(nonce, context);
+    try {
+        return await fn({ [INTERNAL_MCP_DISPATCH_HEADER]: nonce });
+    } finally {
+        admittedInternalMcpDispatches.delete(nonce);
+    }
+}
+
 export function enableAuthentication(app: Fastify) {
     const earlyRequestPrincipals = new WeakMap<FastifyRequest, RequestPrincipalVerification>();
 
@@ -145,6 +174,57 @@ export function enableAuthentication(app: Fastify) {
     app.decorate('authenticate', async function (request: any, reply: any) {
         const headers = request.headers;
         const authHeader = headers.authorization;
+        const rawInternalDispatchNonce = authHeader === undefined
+            ? readScalarHeader(headers[INTERNAL_MCP_DISPATCH_HEADER])
+            : null;
+        const internalMcpDispatch = rawInternalDispatchNonce !== null
+            ? admittedInternalMcpDispatches.get(rawInternalDispatchNonce)
+            : undefined;
+        if (rawInternalDispatchNonce !== null) {
+            admittedInternalMcpDispatches.delete(rawInternalDispatchNonce);
+        }
+        if (
+            internalMcpDispatch
+            && request.method.toUpperCase() === internalMcpDispatch.targetMethod.toUpperCase()
+            && request.url === internalMcpDispatch.targetUrl
+        ) {
+            const source = internalMcpDispatch.sourceRequest;
+            request.authTokenEpoch = source.authTokenEpoch;
+            request.authSignInId = source.authSignInId;
+            request.authMachineId = source.authMachineId;
+            request.authLegacySignIn = source.authLegacySignIn;
+            request.authTerminalPairingClaimConsumed = source.authTerminalPairingClaimConsumed;
+            request.authTerminalCredential = source.authTerminalCredential;
+            request.authRestrictedMachine = source.authRestrictedMachine;
+            if (source.apiTokenPrincipal) {
+                stampApiTokenPrincipal(request, source.apiTokenPrincipal);
+            } else {
+                request.userId = source.userId;
+                request.authTokenKind = source.authTokenKind;
+                request.authAuthority = source.authAuthority;
+                request.authTokenLegacy = source.authTokenLegacy;
+                request.authTokenAuthenticationEvidence = source.authTokenAuthenticationEvidence;
+            }
+            const routeOptionsWithInternalMcp = {
+                ...request.routeOptions,
+                config: {
+                    ...request.routeOptions?.config,
+                    allowOAuthMcpToken: true as const,
+                },
+            };
+            if (isRestrictedAuthTokenDeniedForRoute({
+                ...request,
+                routeOptions: routeOptionsWithInternalMcp,
+            })) {
+                const error = request.routeOptions?.config?.allowAccountDirectoryToken === true
+                    ? ACCOUNT_DIRECTORY_ERROR_CODES_V1.invalidRequest
+                    : request.routeOptions?.config?.restrictedAuthFailureError
+                        ?? PRESENT_USER_REQUIRED_ERROR;
+                return reply.code(403).send({ error });
+            }
+            captureAccountStoredContentCompatibilityForHttpRequest(request);
+            return;
+        }
         const rawExecutionAuthorization = headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER];
         const rawMachineSignature = headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
         const rawEffectActionId = headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER];
