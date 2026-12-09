@@ -117,10 +117,15 @@ fn records_on_forgotten_homes(records: impl IntoIterator<Item = AppWindowRecord>
 }
 
 #[derive(Default)]
+struct AppWindowRecordStore {
+    cached: Option<(std::path::PathBuf, BTreeMap<String, AppWindowRecord>)>,
+}
+
+#[derive(Default)]
 pub struct AppWindowState {
     live: Mutex<BTreeMap<String, LiveAppWindow>>,
-    // Disk operations are serialized at this owner; no retained second tab/placement projection.
-    persistence: Mutex<()>,
+    // Disk operations and the canonical in-process record copy are serialized at this owner.
+    persistence: Mutex<AppWindowRecordStore>,
 }
 
 fn route_for_record(record: &AppWindowRecord) -> &'static str {
@@ -238,18 +243,8 @@ fn records_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
 }
 
 #[cfg(desktop)]
-fn read_records(app: &AppHandle) -> Result<BTreeMap<String, AppWindowRecord>, String> {
-    let state = app.state::<AppWindowState>();
-    let _guard = state
-        .persistence
-        .lock()
-        .map_err(|error| error.to_string())?;
-    read_records_from_disk(app)
-}
-
-#[cfg(desktop)]
-fn read_records_from_disk(app: &AppHandle) -> Result<BTreeMap<String, AppWindowRecord>, String> {
-    match fs::read(records_path(app)?) {
+fn read_records_from_path(path: &std::path::Path) -> Result<BTreeMap<String, AppWindowRecord>, String> {
+    match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| error.to_string()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
         Err(error) => Err(error.to_string()),
@@ -257,31 +252,122 @@ fn read_records_from_disk(app: &AppHandle) -> Result<BTreeMap<String, AppWindowR
 }
 
 #[cfg(desktop)]
+fn load_cached_records<'a>(
+    store: &'a mut AppWindowRecordStore,
+    path: &std::path::Path,
+    mut read_disk: impl FnMut(&std::path::Path) -> Result<BTreeMap<String, AppWindowRecord>, String>,
+) -> Result<&'a BTreeMap<String, AppWindowRecord>, String> {
+    let hit = store
+        .cached
+        .as_ref()
+        .is_some_and(|(cached_path, _)| cached_path == path);
+    if !hit {
+        let loaded = read_disk(path)?;
+        store.cached = Some((path.to_path_buf(), loaded));
+    }
+    Ok(&store.cached.as_ref().expect("populated record cache").1)
+}
+
+#[cfg(desktop)]
+fn read_records_at_with(
+    state: &AppWindowState,
+    path: &std::path::Path,
+    read_disk: impl FnMut(&std::path::Path) -> Result<BTreeMap<String, AppWindowRecord>, String>,
+) -> Result<BTreeMap<String, AppWindowRecord>, String> {
+    let mut store = state
+        .persistence
+        .lock()
+        .map_err(|error| error.to_string())?;
+    Ok(load_cached_records(&mut store, path, read_disk)?.clone())
+}
+
+#[cfg(desktop)]
+fn read_record_at_with(
+    state: &AppWindowState,
+    path: &std::path::Path,
+    id: &str,
+    read_disk: impl FnMut(&std::path::Path) -> Result<BTreeMap<String, AppWindowRecord>, String>,
+) -> Result<Option<AppWindowRecord>, String> {
+    let mut store = state
+        .persistence
+        .lock()
+        .map_err(|error| error.to_string())?;
+    Ok(load_cached_records(&mut store, path, read_disk)?
+        .get(id)
+        .cloned())
+}
+
+#[cfg(desktop)]
+fn edit_records_at_with<R>(
+    state: &AppWindowState,
+    path: &std::path::Path,
+    read_disk: impl FnMut(&std::path::Path) -> Result<BTreeMap<String, AppWindowRecord>, String>,
+    mut write_disk: impl FnMut(&std::path::Path, &[u8]) -> Result<(), String>,
+    edit: impl FnOnce(&mut BTreeMap<String, AppWindowRecord>) -> R,
+) -> Result<(bool, R, BTreeMap<String, AppWindowRecord>), String> {
+    let mut store = state
+        .persistence
+        .lock()
+        .map_err(|error| error.to_string())?;
+    let current = load_cached_records(&mut store, path, read_disk)?.clone();
+    let mut next = current.clone();
+    let output = edit(&mut next);
+    if next == current {
+        return Ok((false, output, next));
+    }
+    let bytes = serde_json::to_vec(&next).map_err(|error| error.to_string())?;
+    write_disk(path, &bytes)?;
+    store.cached = Some((path.to_path_buf(), next.clone()));
+    Ok((true, output, next))
+}
+
+#[cfg(desktop)]
+fn write_records_to_path(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    fs::write(path, bytes).map_err(|error| error.to_string())
+}
+
+#[cfg(desktop)]
+fn read_records(app: &AppHandle) -> Result<BTreeMap<String, AppWindowRecord>, String> {
+    let path = records_path(app)?;
+    read_records_at_with(&app.state::<AppWindowState>(), &path, read_records_from_path)
+}
+
+#[cfg(desktop)]
+fn read_record(app: &AppHandle, id: &str) -> Result<Option<AppWindowRecord>, String> {
+    let path = records_path(app)?;
+    read_record_at_with(
+        &app.state::<AppWindowState>(),
+        &path,
+        id,
+        read_records_from_path,
+    )
+}
+
+#[cfg(desktop)]
+fn edit_records_with<R>(
+    app: &AppHandle,
+    edit: impl FnOnce(&mut BTreeMap<String, AppWindowRecord>) -> R,
+) -> Result<(bool, R, BTreeMap<String, AppWindowRecord>), String> {
+    let path = records_path(app)?;
+    edit_records_at_with(
+        &app.state::<AppWindowState>(),
+        &path,
+        read_records_from_path,
+        write_records_to_path,
+        edit,
+    )
+}
+
+#[cfg(desktop)]
 fn edit_records(
     app: &AppHandle,
     edit: impl FnOnce(&mut BTreeMap<String, AppWindowRecord>),
 ) -> Result<(bool, BTreeMap<String, AppWindowRecord>), String> {
-    let state = app.state::<AppWindowState>();
-    let _guard = state
-        .persistence
-        .lock()
-        .map_err(|error| error.to_string())?;
-    let mut records = read_records_from_disk(app)?;
-    let previous = records.clone();
-    edit(&mut records);
-    if records == previous {
-        return Ok((false, records));
-    }
-    let path = records_path(app)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    fs::write(
-        path,
-        serde_json::to_vec(&records).map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
-    Ok((true, records))
+    let (changed, (), records) = edit_records_with(app, edit)?;
+    Ok((changed, records))
 }
 
 #[cfg(desktop)]
@@ -398,9 +484,8 @@ pub fn desktop_app_window_open(
             .decorations(false)
             .inner_size(480., 640.)
     };
-    let previous_record = read_records(&app)?.remove(&record.window_id);
-    let (_, opened_records) = edit_records(&app, |records| {
-        records.insert(record.window_id.clone(), record.clone());
+    let (_, previous_record, opened_records) = edit_records_with(&app, |records| {
+        records.insert(record.window_id.clone(), record.clone())
     })?;
     let created = crate::window_chrome::apply_window_creation_chrome(
             builder,
@@ -528,7 +613,7 @@ pub fn desktop_app_window_read(
     let Some(id) = caller_window.label().strip_prefix("destination_") else {
         return Err("desktop_app_window_caller_refused".into());
     };
-    Ok(read_records(&app)?.remove(id))
+    read_record(&app, id)
 }
 
 #[cfg(desktop)]
@@ -575,9 +660,8 @@ pub fn desktop_app_window_placement(
 #[tauri::command]
 pub fn desktop_app_window_update(app: AppHandle, record: AppWindowRecord) -> Result<(), String> {
     let label = label_for_id(&record.window_id)?;
-    let previous = read_records(&app)?.remove(&record.window_id);
-    let (changed, records) = edit_records(&app, |records| {
-        records.insert(record.window_id.clone(), record.clone());
+    let (changed, previous, records) = edit_records_with(&app, |records| {
+        records.insert(record.window_id.clone(), record.clone())
     })?;
     if changed {
         edit_live(&app, |live| {
@@ -911,5 +995,87 @@ mod tests {
         let responders = home_responders(&live);
         assert_eq!(responders.iter().map(|r| (r.home_id.as_str(), r.window_id.as_str())).collect::<Vec<_>>(),
             [("home-a", "third"), ("home-b", "main")]);
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn record_store_caches_disk_reads_and_rolls_back_cache_on_write_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app-windows.json");
+        let state = AppWindowState::default();
+        let mut disk_reads = 0usize;
+        let mut disk_writes = 0usize;
+
+        let first = record("win-1", "home-a", "account-a");
+        let (changed, previous, records) = edit_records_at_with(
+            &state,
+            &path,
+            |p| {
+                disk_reads += 1;
+                read_records_from_path(p)
+            },
+            |p, bytes| {
+                disk_writes += 1;
+                write_records_to_path(p, bytes)
+            },
+            |map| map.insert(first.window_id.clone(), first.clone()),
+        )
+        .unwrap();
+        assert!(changed);
+        assert_eq!(previous, None);
+        assert_eq!(records.get("win-1"), Some(&first));
+        assert_eq!(disk_reads, 1);
+        assert_eq!(disk_writes, 1);
+
+        // Subsequent reads and edits hit the in-memory store with 0 additional disk reads.
+        let loaded = read_records_at_with(&state, &path, |p| {
+            disk_reads += 1;
+            read_records_from_path(p)
+        })
+        .unwrap();
+        assert_eq!(loaded.get("win-1"), Some(&first));
+        assert_eq!(disk_reads, 1, "cached read must not re-read disk");
+
+        // No-op edit issues 0 disk reads and 0 disk writes.
+        let (changed, previous, _) = edit_records_at_with(
+            &state,
+            &path,
+            |p| {
+                disk_reads += 1;
+                read_records_from_path(p)
+            },
+            |p, bytes| {
+                disk_writes += 1;
+                write_records_to_path(p, bytes)
+            },
+            |map| map.insert(first.window_id.clone(), first.clone()),
+        )
+        .unwrap();
+        assert!(!changed);
+        assert_eq!(previous, Some(first.clone()));
+        assert_eq!(disk_reads, 1);
+        assert_eq!(disk_writes, 1);
+
+        // Failed write must leave cached records unchanged so memory never diverges from disk.
+        let second = record("win-2", "home-a", "account-a");
+        let failed = edit_records_at_with(
+            &state,
+            &path,
+            |p| {
+                disk_reads += 1;
+                read_records_from_path(p)
+            },
+            |_, _| Err("disk full".into()),
+            |map| map.insert(second.window_id.clone(), second.clone()),
+        );
+        assert!(failed.is_err());
+        let after_failure = read_records_at_with(&state, &path, |p| {
+            disk_reads += 1;
+            read_records_from_path(p)
+        })
+        .unwrap();
+        assert_eq!(after_failure.get("win-2"), None);
+        assert_eq!(after_failure.get("win-1"), Some(&first));
+        assert_eq!(disk_reads, 1);
     }
 }

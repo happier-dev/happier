@@ -20,11 +20,18 @@ use serde_json::{json, Value};
 use crate::outbox::Outbox;
 use crate::platform;
 
+pub(crate) type StreamStdin = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
+
+pub(crate) fn stream_stdin(writer: Box<dyn Write + Send>) -> StreamStdin {
+    Arc::new(Mutex::new(Some(writer)))
+}
+
 pub(crate) struct Stream {
     /// The process group to signal; `None` for a watch.
     pub(crate) pid: Option<u32>,
     /// Stdin of a pipe process, or the master side of a terminal.
-    pub(crate) stdin: Option<Box<dyn Write + Send>>,
+    /// Locked per-stream so a backpressured pipe write never holds `Streams::live`.
+    pub(crate) stdin: Option<StreamStdin>,
     /// Ends a watch (its thread polls this with the inotify descriptor).
     pub(crate) stop: Option<crate::terminal::StopSignal>,
     /// The terminal master, for `resize`.
@@ -45,6 +52,7 @@ impl Streams {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn tagged(stream: u32, data: &[u8]) -> Vec<u8> {
     let mut payload = Vec::with_capacity(4 + data.len());
     payload.extend_from_slice(&stream.to_be_bytes());
@@ -96,13 +104,13 @@ impl Streams {
                     loop {
                         match reader.read(&mut buffer) {
                             Ok(0) | Err(_) => break,
-                            Ok(n) => outbox.send(kind, &tagged(stream, &buffer[..n])),
+                            Ok(n) => outbox.send_tagged(kind, stream, &buffer[..n]),
                         }
                     }
                 })
             })
             .collect();
-        let stdin = child.stdin.take().map(|pipe| Box::new(pipe) as Box<dyn Write + Send>);
+        let stdin = child.stdin.take().map(|pipe| stream_stdin(Box::new(pipe)));
         self.live.lock().unwrap().insert(stream, Stream { pid: Some(child.id()), stdin, stop: None, pty: None });
         let outbox = outbox.clone();
         let streams = self.clone();
@@ -112,7 +120,7 @@ impl Streams {
                 let _ = pump.join();
             }
             streams.live.lock().unwrap().remove(&stream);
-            outbox.send(b'X', &tagged(stream, status.to_string().as_bytes()));
+            outbox.send_tagged(b'X', stream, status.to_string().as_bytes());
         });
         Ok(json!({ "stream": stream }))
     }
@@ -122,8 +130,14 @@ impl Streams {
             return;
         }
         let stream = u32::from_be_bytes(payload[..4].try_into().unwrap());
-        if let Some(entry) = self.live.lock().unwrap().get_mut(&stream) {
-            if let Some(pipe) = entry.stdin.as_mut() {
+        let stdin = self
+            .live
+            .lock()
+            .unwrap()
+            .get(&stream)
+            .and_then(|entry| entry.stdin.as_ref().map(Arc::clone));
+        if let Some(stdin) = stdin {
+            if let Some(pipe) = stdin.lock().unwrap().as_mut() {
                 let _ = pipe.write_all(&payload[4..]).and_then(|_| pipe.flush());
             }
         }
@@ -134,8 +148,14 @@ impl Streams {
             return;
         }
         let stream = u32::from_be_bytes(payload[..4].try_into().unwrap());
-        if let Some(entry) = self.live.lock().unwrap().get_mut(&stream) {
-            entry.stdin.take();
+        let stdin = self
+            .live
+            .lock()
+            .unwrap()
+            .get_mut(&stream)
+            .and_then(|entry| entry.stdin.take());
+        if let Some(stdin) = stdin {
+            stdin.lock().unwrap().take();
         }
     }
 
@@ -232,5 +252,49 @@ mod tests {
         assert!(resolve_cwd("").is_ok());
         assert_eq!(resolve_cwd("/etc"), Err("workspace_root_unsafe"));
         assert_eq!(resolve_cwd("../../.."), Err("workspace_root_unsafe"));
+    }
+
+    #[test]
+    fn blocking_stream_write_does_not_hold_live_streams_lock() {
+        struct LockCheckingWriter {
+            streams: Arc<Streams>,
+            written: Arc<Mutex<Vec<u8>>>,
+        }
+        impl Write for LockCheckingWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                assert!(
+                    self.streams.live.try_lock().is_ok(),
+                    "Streams::write must not hold Streams::live mutex across blocking pipe write"
+                );
+                self.written.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                assert!(
+                    self.streams.live.try_lock().is_ok(),
+                    "Streams::write must not hold Streams::live mutex across pipe flush"
+                );
+                Ok(())
+            }
+        }
+
+        let streams = Arc::new(Streams::default());
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let stream = streams.allocate();
+        streams.live.lock().unwrap().insert(
+            stream,
+            Stream {
+                pid: None,
+                stdin: Some(stream_stdin(Box::new(LockCheckingWriter {
+                    streams: Arc::clone(&streams),
+                    written: Arc::clone(&written),
+                }))),
+                stop: None,
+                pty: None,
+            },
+        );
+
+        streams.write(&tagged(stream, b"hello-stream"));
+        assert_eq!(*written.lock().unwrap(), b"hello-stream");
     }
 }

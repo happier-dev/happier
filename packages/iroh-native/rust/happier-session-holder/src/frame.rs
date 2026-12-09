@@ -40,6 +40,14 @@ pub fn encode_sequenced(kind: u8, seq: u64, data: &[u8]) -> Vec<u8> {
     frame
 }
 
+pub fn encode_sequenced_tagged(kind: u8, seq: u64, stream: u32, data: &[u8]) -> Vec<u8> {
+    let mut frame = frame_header(kind, 12 + data.len());
+    frame.extend_from_slice(&seq.to_be_bytes());
+    frame.extend_from_slice(&stream.to_be_bytes());
+    frame.extend_from_slice(data);
+    frame
+}
+
 /// Reads one frame; `Ok(None)` at a clean end of stream.
 pub fn read_frame<R: Read + ?Sized>(reader: &mut R) -> io::Result<Option<(u8, Vec<u8>)>> {
     let mut header = [0u8; 5];
@@ -77,5 +85,13 @@ mod tests {
         assert!(read_frame(&mut [].as_slice()).unwrap().is_none());
         let truncated = [b'o', 0, 0, 0, 4, 1];
         assert!(read_frame(&mut truncated.as_slice()).is_err());
+    }
+
+    #[test]
+    fn sequenced_tagged_frames_match_tagged_encoding() {
+        let direct = encode_sequenced_tagged(b'O', 9, 42, b"stream-chunk");
+        let mut tagged = 42u32.to_be_bytes().to_vec();
+        tagged.extend_from_slice(b"stream-chunk");
+        assert_eq!(direct, encode_sequenced(b'O', 9, &tagged));
     }
 }

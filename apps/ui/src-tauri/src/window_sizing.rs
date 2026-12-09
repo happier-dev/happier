@@ -530,10 +530,12 @@ pub struct WindowSizingState {
 }
 
 /// App-lifetime normal-frame state shared by main and app windows, including recreated windows.
+/// Lock order is strictly `write_lock` -> `frames`; `frames` is never held across disk I/O.
 #[cfg(desktop)]
 #[derive(Clone)]
 struct FramePersistence {
     frames: Arc<Mutex<HashMap<PathBuf, PendingFrame>>>,
+    write_lock: Arc<Mutex<()>>,
     wake: mpsc::Sender<()>,
 }
 
@@ -541,6 +543,7 @@ struct FramePersistence {
 struct PendingFrame {
     value: PersistedWindowState,
     dirty: bool,
+    revision: u64,
 }
 
 #[cfg(desktop)]
@@ -553,27 +556,34 @@ enum FrameObservation {
 impl Default for FramePersistence {
     fn default() -> Self {
         let frames = Arc::new(Mutex::new(HashMap::new()));
+        let write_lock = Arc::new(Mutex::new(()));
         let (wake, events) = mpsc::channel();
-        let worker = Arc::clone(&frames);
+        let worker_frames = Arc::clone(&frames);
+        let worker_write_lock = Arc::clone(&write_lock);
         std::thread::spawn(move || {
             while events.recv().is_ok() {
                 while events.recv_timeout(WRITE_DEBOUNCE).is_ok() {}
-                flush_frames(&worker);
+                flush_frames(&worker_frames, &worker_write_lock);
             }
         });
-        Self { frames, wake }
+        Self {
+            frames,
+            write_lock,
+            wake,
+        }
     }
 }
 
 #[cfg(desktop)]
 impl FramePersistence {
     fn saved(&self, path: &Path) -> Option<PersistedWindowState> {
-        self.frames
+        let cached = self
+            .frames
             .lock()
             .ok()?
             .get(path)
-            .map(|frame| frame.value.clone())
-            .or_else(|| read_json(path))
+            .map(|frame| frame.value.clone());
+        cached.or_else(|| read_json(path))
     }
 
     fn initialize(&self, path: PathBuf, value: PersistedWindowState, persist_initial: bool) {
@@ -585,10 +595,16 @@ impl FramePersistence {
         if let Ok(mut frames) = self.frames.lock() {
             frames
                 .entry(path)
-                .and_modify(|frame| frame.value = value.clone())
+                .and_modify(|frame| {
+                    if frame.value != value {
+                        frame.value = value.clone();
+                        frame.revision = frame.revision.wrapping_add(1);
+                    }
+                })
                 .or_insert(PendingFrame {
                     value,
                     dirty: false,
+                    revision: 0,
                 });
         }
     }
@@ -598,22 +614,37 @@ impl FramePersistence {
             let Ok(mut frames) = self.frames.lock() else {
                 return;
             };
-            let value = match observation {
+            let (value, next_revision) = match observation {
                 FrameObservation::Maximized => {
                     let Some(previous) = frames.get(&path) else {
                         return;
                     };
-                    PersistedWindowState {
-                        maximized: true,
-                        ..previous.value.clone()
-                    }
+                    (
+                        PersistedWindowState {
+                            maximized: true,
+                            ..previous.value.clone()
+                        },
+                        previous.revision.wrapping_add(1),
+                    )
                 }
-                FrameObservation::Normal(value) => value,
+                FrameObservation::Normal(value) => (
+                    value,
+                    frames
+                        .get(&path)
+                        .map_or(1, |previous| previous.revision.wrapping_add(1)),
+                ),
             };
             if frames.get(&path).is_some_and(|frame| frame.value == value) {
                 return;
             }
-            frames.insert(path, PendingFrame { value, dirty: true });
+            frames.insert(
+                path,
+                PendingFrame {
+                    value,
+                    dirty: true,
+                    revision: next_revision,
+                },
+            );
         }
         if let Err(error) = self.wake.send(()) {
             log::warn!("could not schedule window-frame persistence: {error}");
@@ -621,18 +652,68 @@ impl FramePersistence {
     }
 
     fn flush(&self) {
-        flush_frames(&self.frames);
+        flush_frames(&self.frames, &self.write_lock);
     }
 }
 
 #[cfg(desktop)]
-fn flush_frames(frames: &Mutex<HashMap<PathBuf, PendingFrame>>) {
-    let Ok(mut frames) = frames.lock() else {
+fn flush_frames(
+    frames: &Mutex<HashMap<PathBuf, PendingFrame>>,
+    write_lock: &Mutex<()>,
+) {
+    flush_frames_with(frames, write_lock, write_json);
+}
+
+#[cfg(desktop)]
+fn flush_frames_with(
+    frames: &Mutex<HashMap<PathBuf, PendingFrame>>,
+    write_lock: &Mutex<()>,
+    mut write: impl FnMut(&Path, &PersistedWindowState) -> bool,
+) {
+    let Ok(_write_guard) = write_lock.lock() else {
         return;
     };
-    for (path, frame) in frames.iter_mut() {
-        if frame.dirty && write_json(path, &frame.value) {
-            frame.dirty = false;
+    loop {
+        let pending: Vec<(PathBuf, PersistedWindowState, u64)> = {
+            let Ok(frames) = frames.lock() else {
+                return;
+            };
+            frames
+                .iter()
+                .filter(|(_, frame)| frame.dirty)
+                .map(|(path, frame)| (path.clone(), frame.value.clone(), frame.revision))
+                .collect()
+        };
+        if pending.is_empty() {
+            return;
+        }
+        let mut results = Vec::with_capacity(pending.len());
+        for (path, value, revision) in pending {
+            let ok = write(&path, &value);
+            results.push((path, revision, ok));
+        }
+        let mut has_newer_dirty = false;
+        {
+            let Ok(mut frames) = frames.lock() else {
+                return;
+            };
+            for (path, revision, ok) in &results {
+                if let Some(frame) = frames.get_mut(path) {
+                    if *ok && frame.revision == *revision {
+                        frame.dirty = false;
+                    } else if frame.dirty && frame.revision != *revision {
+                        has_newer_dirty = true;
+                    }
+                }
+            }
+            if !has_newer_dirty {
+                has_newer_dirty = frames.iter().any(|(path, frame)| {
+                    frame.dirty && !results.iter().any(|(flushed, _, _)| flushed == path)
+                });
+            }
+        }
+        if !has_newer_dirty {
+            return;
         }
     }
 }
@@ -1077,6 +1158,51 @@ mod tests {
         fs::remove_file(&parent).unwrap();
         frames.flush();
         assert_eq!(read_json(&path), Some(replacement));
+    }
+
+    #[test]
+    fn flush_frames_does_not_hold_frames_mutex_during_disk_write_and_flushes_concurrent_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.json");
+        let frames = FramePersistence::default();
+        let initial = PersistedWindowState {
+            x: 10.0,
+            y: 20.0,
+            width: 900.0,
+            height: 700.0,
+            maximized: false,
+            units: PersistedWindowUnits::Logical,
+            monitor_name: None,
+        };
+        let concurrent_drag = PersistedWindowState {
+            x: 240.0,
+            y: 180.0,
+            ..initial.clone()
+        };
+        frames.record(path.clone(), FrameObservation::Normal(initial.clone()));
+
+        let mut written_states = Vec::new();
+        let mut injected_drag = false;
+        flush_frames_with(&frames.frames, &frames.write_lock, |write_path, state| {
+            let lock_attempt = frames.frames.try_lock();
+            assert!(
+                lock_attempt.is_ok(),
+                "frames mutex must not be held across synchronous disk writes"
+            );
+            drop(lock_attempt);
+            written_states.push(state.clone());
+            if !injected_drag {
+                injected_drag = true;
+                frames.record(
+                    path.clone(),
+                    FrameObservation::Normal(concurrent_drag.clone()),
+                );
+            }
+            write_json(write_path, state)
+        });
+
+        assert_eq!(written_states, vec![initial, concurrent_drag.clone()]);
+        assert_eq!(read_json(&path), Some(concurrent_drag));
     }
 
     #[test]

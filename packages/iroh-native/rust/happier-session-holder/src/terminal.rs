@@ -167,13 +167,13 @@ pub fn spawn_pty(streams: &Arc<Streams>, request: &Value, outbox: &Arc<Outbox>) 
                 if n == 0 {
                     break;
                 }
-                outbox.send(b'O', &crate::streams::tagged(stream, &buffer[..n]));
+                outbox.send_tagged(b'O', stream, &buffer[..n]);
             }
         })
     };
     streams.live.lock().unwrap().insert(stream, crate::streams::Stream {
         pid: Some(child.id()),
-        stdin: Some(Box::new(writer)),
+        stdin: Some(crate::streams::stream_stdin(Box::new(writer))),
         stop: None,
         pty: Some(master),
     });
@@ -184,7 +184,7 @@ pub fn spawn_pty(streams: &Arc<Streams>, request: &Value, outbox: &Arc<Outbox>) 
         // The master stays open until the entry is removed, so read the rest first.
         let _ = pump.join();
         streams.live.lock().unwrap().remove(&stream);
-        outbox.send(b'X', &crate::streams::tagged(stream, status.to_string().as_bytes()));
+        outbox.send_tagged(b'X', stream, status.to_string().as_bytes());
     });
     Ok(json!({ "stream": stream }))
 }
@@ -326,12 +326,12 @@ pub fn spawn_watch(streams: &Arc<Streams>, request: &Value, outbox: &Arc<Outbox>
                     "change"
                 };
                 let line = format!("{}\n", json!({ "path": relative(&path), "kind": kind, "event": change }));
-                outbox.send(b'O', &crate::streams::tagged(stream, line.as_bytes()));
+                outbox.send_tagged(b'O', stream, line.as_bytes());
             }
         }
         unsafe { libc::close(fd) };
         streams.live.lock().unwrap().remove(&stream);
-        outbox.send(b'X', &crate::streams::tagged(stream, json!({ "code": 0, "signal": null }).to_string().as_bytes()));
+        outbox.send_tagged(b'X', stream, json!({ "code": 0, "signal": null }).to_string().as_bytes());
     });
     Ok(json!({ "stream": stream }))
 }

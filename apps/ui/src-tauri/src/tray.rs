@@ -63,14 +63,18 @@ const TRAY_TOOLTIP: &str = "Happier";
 const PERSISTED_TRAY_STATE_FILE: &str = "tray-state.json";
 
 /// The one tray model and what the web UI persisted for native use.
+/// Field `.0` guards in-memory state only (never held across disk I/O);
+/// field `.1` serializes disk persistence of `tray-state.json` (lock order: `.1` -> `.0`).
 #[cfg(desktop)]
-pub struct TrayState(Mutex<TrayStateInner>);
+pub struct TrayState(Mutex<TrayStateInner>, Mutex<()>);
 
 #[cfg(desktop)]
 struct TrayStateInner {
     model: TrayMenuModel,
     persisted: PersistedTrayState,
     persisted_path: Option<PathBuf>,
+    persisted_revision: u64,
+    written_revision: u64,
     recording_clock: Option<recording::RecordingClock>,
     recording_elapsed: Option<tauri::menu::MenuItem<tauri::Wry>>,
 }
@@ -93,13 +97,52 @@ impl TrayState {
         model.start_at_login = persisted
             .service_autostart
             .map(|mode| mode == AutostartMode::AtLogin);
-        Self(Mutex::new(TrayStateInner {
-            model,
-            persisted,
-            persisted_path,
-            recording_clock: None,
-            recording_elapsed: None,
-        }))
+        Self(
+            Mutex::new(TrayStateInner {
+                model,
+                persisted,
+                persisted_path,
+                persisted_revision: 0,
+                written_revision: 0,
+                recording_clock: None,
+                recording_elapsed: None,
+            }),
+            Mutex::new(()),
+        )
+    }
+
+    fn flush_persisted_with(
+        &self,
+        mut write: impl FnMut(&std::path::Path, &PersistedTrayState) -> bool,
+    ) {
+        let Ok(_io_guard) = self.1.lock() else {
+            return;
+        };
+        loop {
+            let pending = {
+                let Ok(inner) = self.0.lock() else {
+                    return;
+                };
+                if inner.written_revision == inner.persisted_revision {
+                    return;
+                }
+                let Some(path) = inner.persisted_path.clone() else {
+                    return;
+                };
+                (path, inner.persisted.clone(), inner.persisted_revision)
+            };
+            let (path, snapshot, revision) = pending;
+            if !write(&path, &snapshot) {
+                return;
+            }
+            let Ok(mut inner) = self.0.lock() else {
+                return;
+            };
+            inner.written_revision = inner.written_revision.max(revision);
+            if inner.written_revision == inner.persisted_revision {
+                return;
+            }
+        }
     }
 }
 
@@ -120,21 +163,36 @@ pub(crate) fn persisted_service_autostart(app: &AppHandle) -> Option<AutostartMo
 }
 
 #[cfg(desktop)]
+fn persist_service_autostart_with(
+    state: &TrayState,
+    mode: Option<AutostartMode>,
+    write: impl FnMut(&std::path::Path, &PersistedTrayState) -> bool,
+) {
+    let changed = {
+        let Ok(mut inner) = state.0.lock() else {
+            return;
+        };
+        let mut persisted = inner.persisted.clone();
+        persisted.observe_service_autostart(mode);
+        if persisted != inner.persisted {
+            inner.persisted = persisted;
+            inner.persisted_revision = inner.persisted_revision.wrapping_add(1);
+            true
+        } else {
+            false
+        }
+    };
+    if changed {
+        state.flush_persisted_with(write);
+    }
+}
+
+#[cfg(desktop)]
 pub(crate) fn persist_service_autostart(app: &AppHandle, mode: Option<AutostartMode>) {
     let Some(state) = app.try_state::<TrayState>() else {
         return;
     };
-    let Ok(mut inner) = state.0.lock() else {
-        return;
-    };
-    let mut persisted = inner.persisted.clone();
-    persisted.observe_service_autostart(mode);
-    if persisted != inner.persisted {
-        if let Some(path) = &inner.persisted_path {
-            write_persisted_state(path, &persisted);
-        }
-        inner.persisted = persisted;
-    }
+    persist_service_autostart_with(&state, mode, write_persisted_state);
 }
 
 #[cfg(desktop)]
@@ -186,19 +244,32 @@ pub(crate) fn set_capture_shortcuts(app: &AppHandle, capture: Option<String>, re
 }
 
 #[cfg(desktop)]
+fn update_model_with(
+    state: &TrayState,
+    change: impl FnOnce(&mut TrayMenuModel),
+    mut on_rebuild: impl FnMut(),
+) {
+    let changed = {
+        let Ok(mut inner) = state.0.lock() else {
+            return;
+        };
+        let inner = &mut *inner;
+        let previous = inner.model.clone();
+        change(&mut inner.model);
+        name_rows(&mut inner.model.services, &inner.persisted.relay_names);
+        inner.model != previous
+    };
+    if changed {
+        on_rebuild();
+    }
+}
+
+#[cfg(desktop)]
 pub(crate) fn update_model(app: &AppHandle, change: impl FnOnce(&mut TrayMenuModel)) {
     let Some(state) = app.try_state::<TrayState>() else {
         return;
     };
-    {
-        let Ok(mut inner) = state.0.lock() else {
-            return;
-        };
-        change(&mut inner.model);
-        let names = inner.persisted.relay_names.clone();
-        name_rows(&mut inner.model.services, &names);
-    }
-    request_menu_rebuild(app);
+    update_model_with(&state, change, || request_menu_rebuild(app));
 }
 
 /// Rows a native read produced carry no name; the web UI's last one stands in.
@@ -486,7 +557,11 @@ fn apply_web_state(app: &AppHandle, payload: DesktopTrayStatePayload) {
     };
     let status_line = format!("{} · {}", payload.label, payload.detail);
 
-    if let Ok(mut inner) = tray_state.0.lock() {
+    let (persisted_changed, model_changed) = {
+        let Ok(mut inner) = tray_state.0.lock() else {
+            return;
+        };
+        let inner = &mut *inner;
         let mut persisted = inner.persisted.clone();
         persisted.observe_service_autostart(payload.service_autostart);
         if let Some(labels) = &labels {
@@ -505,28 +580,37 @@ fn apply_web_state(app: &AppHandle, payload: DesktopTrayStatePayload) {
                 }
             }
         }
-        if persisted != inner.persisted {
-            if let Some(path) = &inner.persisted_path {
-                write_persisted_state(path, &persisted);
-            }
+        let persisted_changed = if persisted != inner.persisted {
             inner.persisted = persisted;
-        }
-    }
+            inner.persisted_revision = inner.persisted_revision.wrapping_add(1);
+            true
+        } else {
+            false
+        };
 
-    update_model(app, |model| {
+        let previous_model = inner.model.clone();
         if let Some(labels) = labels {
-            model.labels = labels;
+            inner.model.labels = labels;
         }
-        model.status_line = Some(status_line);
-        model.updates = updates;
+        inner.model.status_line = Some(status_line);
+        inner.model.updates = updates;
         if let Some(services) = services {
-            model.services = services;
+            inner.model.services = services;
         }
-        model.running_managed_service_count = payload.running_managed_service_count;
-        model.start_at_login = payload
+        inner.model.running_managed_service_count = payload.running_managed_service_count;
+        inner.model.start_at_login = payload
             .service_autostart
             .map(|mode| mode == AutostartMode::AtLogin);
-    });
+        name_rows(&mut inner.model.services, &inner.persisted.relay_names);
+        (persisted_changed, inner.model != previous_model)
+    };
+
+    if persisted_changed {
+        tray_state.flush_persisted_with(write_persisted_state);
+    }
+    if model_changed {
+        request_menu_rebuild(app);
+    }
     if let Some(mode) = payload.service_autostart {
         crate::autostart::follow_login_start_setting(app, Some(mode));
     }
@@ -536,7 +620,7 @@ fn apply_web_state(app: &AppHandle, payload: DesktopTrayStatePayload) {
 /// labels (English stands in) and its status reads until the web UI runs again — logged, never
 /// fatal.
 #[cfg(desktop)]
-fn write_persisted_state(path: &std::path::Path, state: &PersistedTrayState) {
+fn write_persisted_state(path: &std::path::Path, state: &PersistedTrayState) -> bool {
     let result = path
         .parent()
         .map(std::fs::create_dir_all)
@@ -548,7 +632,9 @@ fn write_persisted_state(path: &std::path::Path, state: &PersistedTrayState) {
         });
     if let Err(error) = result {
         log::warn!("failed to persist the tray state for menu-bar mode: {error}");
+        return false;
     }
+    true
 }
 
 #[cfg(desktop)]
@@ -734,5 +820,79 @@ mod tests {
         assert_eq!(minimal.service_autostart, None);
         assert_eq!(minimal.running_managed_service_count, None);
         assert_eq!(minimal.updates_label, None);
+    }
+
+    fn test_tray_state(persisted_path: Option<PathBuf>) -> TrayState {
+        TrayState(
+            Mutex::new(TrayStateInner {
+                model: TrayMenuModel::new(MenuPlatform::current()),
+                persisted: PersistedTrayState::default(),
+                persisted_path,
+                persisted_revision: 0,
+                written_revision: 0,
+                recording_clock: None,
+                recording_elapsed: None,
+            }),
+            Mutex::new(()),
+        )
+    }
+
+    #[test]
+    fn unchanged_model_update_skips_menu_rebuild() {
+        let state = test_tray_state(None);
+        let mut rebuilds = 0usize;
+
+        update_model_with(&state, |_| {}, || rebuilds += 1);
+        assert_eq!(rebuilds, 0, "no-op model update must not rebuild native menu");
+
+        update_model_with(
+            &state,
+            |model| model.status_line = Some("Connected · Online".into()),
+            || rebuilds += 1,
+        );
+        assert_eq!(rebuilds, 1);
+
+        update_model_with(
+            &state,
+            |model| model.status_line = Some("Connected · Online".into()),
+            || rebuilds += 1,
+        );
+        assert_eq!(
+            rebuilds, 1,
+            "repeating an identical status line must not rebuild native menu"
+        );
+    }
+
+    #[test]
+    fn persisting_tray_state_does_not_hold_state_mutex_during_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(PERSISTED_TRAY_STATE_FILE);
+        let state = test_tray_state(Some(path));
+        let mut written_modes = Vec::new();
+        let mut injected_update = false;
+
+        persist_service_autostart_with(&state, Some(AutostartMode::AtLogin), |_, persisted| {
+            let lock_attempt = state.0.try_lock();
+            assert!(
+                lock_attempt.is_ok(),
+                "TrayState mutex must not be held during synchronous disk write"
+            );
+            drop(lock_attempt);
+            written_modes.push(persisted.service_autostart);
+            if !injected_update {
+                injected_update = true;
+                let mut inner = state.0.lock().unwrap();
+                inner
+                    .persisted
+                    .observe_service_autostart(Some(AutostartMode::OnDemand));
+                inner.persisted_revision = inner.persisted_revision.wrapping_add(1);
+            }
+            true
+        });
+
+        assert_eq!(
+            written_modes,
+            vec![Some(AutostartMode::AtLogin), Some(AutostartMode::OnDemand)]
+        );
     }
 }

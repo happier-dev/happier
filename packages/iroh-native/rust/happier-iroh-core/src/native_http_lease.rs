@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_tungstenite::{
     client_async_with_config,
-    tungstenite::{client::IntoClientRequest, protocol::WebSocketConfig, Message},
+    tungstenite::{client::IntoClientRequest, protocol::WebSocketConfig, Bytes, Message},
     WebSocketStream,
 };
 
@@ -214,16 +214,58 @@ async fn open_mux(
 fn encode(mut header: Value, payload: &[u8]) -> Result<Message> {
     header["version"] = json!(2);
     header["payloadLength"] = json!(payload.len());
-    let bytes = serde_json::to_vec(&header).map_err(|_| invalid())?;
-    let length = u32::try_from(bytes.len()).map_err(|_| invalid())?;
-    let mut frame = Vec::with_capacity(4 + bytes.len() + payload.len());
-    frame.extend_from_slice(&length.to_be_bytes());
-    frame.extend_from_slice(&bytes);
+    let mut frame = Vec::with_capacity(4 + 128 + payload.len());
+    frame.extend_from_slice(&[0u8; 4]);
+    serde_json::to_writer(&mut frame, &header).map_err(|_| invalid())?;
+    let length = u32::try_from(frame.len() - 4).map_err(|_| invalid())?;
+    frame[..4].copy_from_slice(&length.to_be_bytes());
     frame.extend_from_slice(payload);
     Ok(Message::Binary(frame.into()))
 }
 
-fn decode(bytes: &[u8], config: &MuxConfig) -> Result<(Value, Vec<u8>)> {
+fn encode_data_frame(
+    tunnel_id_json: &str,
+    substream_id_json: &str,
+    sequence: u64,
+    payload: &[u8],
+) -> Result<Message> {
+    use std::io::Write as _;
+    let mut frame = Vec::with_capacity(
+        4 + 128 + tunnel_id_json.len() + substream_id_json.len() + payload.len(),
+    );
+    frame.extend_from_slice(&[0u8; 4]);
+    write!(
+        &mut frame,
+        r#"{{"version":2,"kind":"data","tunnelId":{tunnel_id_json},"substreamId":{substream_id_json},"direction":"client_to_daemon","sequence":{sequence},"payloadLength":{}}}"#,
+        payload.len()
+    )
+    .map_err(|_| invalid())?;
+    let length = u32::try_from(frame.len() - 4).map_err(|_| invalid())?;
+    frame[..4].copy_from_slice(&length.to_be_bytes());
+    frame.extend_from_slice(payload);
+    Ok(Message::Binary(frame.into()))
+}
+
+fn encode_ack_frame(
+    tunnel_id_json: &str,
+    substream_id_json: &str,
+    ack: u64,
+    window: u64,
+) -> Result<Message> {
+    use std::io::Write as _;
+    let mut frame = Vec::with_capacity(4 + 144 + tunnel_id_json.len() + substream_id_json.len());
+    frame.extend_from_slice(&[0u8; 4]);
+    write!(
+        &mut frame,
+        r#"{{"version":2,"kind":"ack","tunnelId":{tunnel_id_json},"substreamId":{substream_id_json},"direction":"daemon_to_client","ack":{ack},"window":{window},"payloadLength":0}}"#
+    )
+    .map_err(|_| invalid())?;
+    let length = u32::try_from(frame.len() - 4).map_err(|_| invalid())?;
+    frame[..4].copy_from_slice(&length.to_be_bytes());
+    Ok(Message::Binary(frame.into()))
+}
+
+fn decode(bytes: Bytes, config: &MuxConfig) -> Result<(Value, Bytes)> {
     let prefix: [u8; 4] = bytes
         .get(..4)
         .ok_or_else(invalid)?
@@ -234,7 +276,7 @@ fn decode(bytes: &[u8], config: &MuxConfig) -> Result<(Value, Vec<u8>)> {
         return Err(invalid());
     }
     let header: Value = serde_json::from_slice(&bytes[4..4 + length]).map_err(|_| invalid())?;
-    let payload = &bytes[4 + length..];
+    let payload_len = bytes.len() - (4 + length);
     let fields = header.as_object().ok_or_else(invalid)?;
     if fields.keys().any(|field| {
         !matches!(
@@ -255,12 +297,12 @@ fn decode(bytes: &[u8], config: &MuxConfig) -> Result<(Value, Vec<u8>)> {
         )
     }) || header["version"] != 2
         || header["tunnelId"] != config.tunnel_id
-        || header["payloadLength"].as_u64() != Some(payload.len() as u64)
-        || payload.len() > config.max_frame
+        || header["payloadLength"].as_u64() != Some(payload_len as u64)
+        || payload_len > config.max_frame
     {
         return Err(invalid());
     }
-    Ok((header, payload.to_vec()))
+    Ok((header, bytes.slice(4 + length..)))
 }
 
 async fn send(outgoing: &mpsc::Sender<Message>, header: Value, payload: &[u8]) -> Result<()> {
@@ -270,7 +312,7 @@ async fn send(outgoing: &mpsc::Sender<Message>, header: Value, payload: &[u8]) -
         .map_err(|_| IrohError::TransportClosed)
 }
 
-type Incoming = (Value, Vec<u8>);
+type Incoming = (Value, Bytes);
 
 async fn pump_guest(
     mut socket: TcpStream,
@@ -281,7 +323,8 @@ async fn pump_guest(
     initial_window: u64,
     max_frame: usize,
 ) -> Result<()> {
-    let base = json!({"tunnelId": tunnel_id, "substreamId": substream_id});
+    let tunnel_id_json = serde_json::to_string(&tunnel_id).map_err(|_| invalid())?;
+    let substream_id_json = serde_json::to_string(&substream_id).map_err(|_| invalid())?;
     let mut sequence = 0u64;
     let mut acknowledged = 0u64;
     let mut send_window = initial_window;
@@ -306,13 +349,19 @@ async fn pump_guest(
         tokio::select! {
             read = socket.read(&mut buffer[..capacity]), if !read_closed && capacity > 0 => {
                 let count = read.map_err(|_| IrohError::TransportClosed)?;
-                let mut header = base.clone();
-                header["direction"] = json!("client_to_daemon");
                 if count == 0 {
                     read_closed = true;
-                    header["kind"] = json!("close"); header["halfClose"] = json!(true); header["reasonCode"] = json!("local_eof");
-                } else { header["kind"] = json!("data"); header["sequence"] = json!(sequence); sequence += count as u64; }
-                send(&outgoing, header, &buffer[..count]).await?;
+                    send(
+                        &outgoing,
+                        json!({"kind":"close", "tunnelId": tunnel_id, "substreamId": substream_id, "direction": "client_to_daemon", "halfClose": true, "reasonCode": "local_eof"}),
+                        &[],
+                    )
+                    .await?;
+                } else {
+                    let frame = encode_data_frame(&tunnel_id_json, &substream_id_json, sequence, &buffer[..count])?;
+                    sequence += count as u64;
+                    outgoing.send(frame).await.map_err(|_| IrohError::TransportClosed)?;
+                }
             }
             frame = incoming.recv() => {
                 let Some((header, payload)) = frame else { return Err(IrohError::TransportClosed) };
@@ -321,7 +370,8 @@ async fn pump_guest(
                         socket.write_all(&payload).await.map_err(|_| IrohError::TransportClosed)?;
                         received += payload.len() as u64;
                         // Credit is returned only after the OS socket accepted these bytes.
-                        send(&outgoing, json!({"kind":"ack", "tunnelId":tunnel_id, "substreamId":substream_id, "direction":"daemon_to_client", "ack":received, "window":initial_window}), &[]).await?;
+                        let ack = encode_ack_frame(&tunnel_id_json, &substream_id_json, received, initial_window)?;
+                        outgoing.send(ack).await.map_err(|_| IrohError::TransportClosed)?;
                     }
                     Some("ack") if payload.is_empty() && header["direction"] == "client_to_daemon" => {
                         let ack = header["ack"].as_u64().filter(|ack| *ack >= acknowledged && *ack <= sequence).ok_or_else(invalid)?;
@@ -385,7 +435,7 @@ async fn serve(
             frame = source.next() => {
                 match frame {
                     Some(Ok(Message::Binary(bytes))) => {
-                        let Ok((header, payload)) = decode(&bytes, &config) else { break };
+                        let Ok((header, payload)) = decode(bytes, &config) else { break };
                         let Some(id) = header["substreamId"].as_str().map(str::to_owned) else { break };
                         if let Some(sender) = incoming.get(&id) {
                             // The writer runs independently, so a slow guest cannot
@@ -491,6 +541,65 @@ mod tests {
         let handshake = json!({"v":1,"flow":"tcp_tunnel","target":{"machineId":"machine-1","endpointId":"endpoint-1"},"grant":grant,"proof":proof});
         let open = json!({"v":2,"kind":"open","routeKind":"iroh_peer","targetMachineId":"machine-1","tunnelId":"preview-tunnel","destination":{"host":"127.0.0.1","port":3000},"grant":grant,"proof":proof});
         (handshake, open)
+    }
+
+    #[test]
+    fn decode_returns_zero_copy_payload_slice_from_binary_frame() {
+        let config = MuxConfig {
+            tunnel_id: "preview \"quoted\"/?#ü".into(),
+            initial_window: 65536,
+            max_frame: 16384,
+        };
+        let Message::Binary(frame) = encode(
+            json!({
+                "kind": "data",
+                "tunnelId": config.tunnel_id,
+                "substreamId": "native_http_1",
+                "direction": "daemon_to_client",
+                "sequence": 0,
+            }),
+            b"zero-copy-payload",
+        )
+        .unwrap()
+        else {
+            panic!("expected binary frame");
+        };
+        let header_len = u32::from_be_bytes(frame[..4].try_into().unwrap()) as usize;
+        let raw_payload_ptr = frame[4 + header_len..].as_ptr();
+        let (_, payload) = decode(frame.clone(), &config).unwrap();
+        assert_eq!(payload.as_ref(), b"zero-copy-payload");
+        assert_eq!(
+            payload.as_ptr(),
+            raw_payload_ptr,
+            "decode must slice the incoming binary frame without copying the payload"
+        );
+
+        let tunnel_json = serde_json::to_string(&config.tunnel_id).unwrap();
+        let substream_json = serde_json::to_string("native_http_\"1\"").unwrap();
+        let Message::Binary(data_frame) =
+            encode_data_frame(&tunnel_json, &substream_json, 42, b"payload-bytes").unwrap()
+        else {
+            panic!("expected binary data frame");
+        };
+        let (data_header, data_payload) = decode(data_frame, &config).unwrap();
+        assert_eq!(data_header["kind"], "data");
+        assert_eq!(data_header["direction"], "client_to_daemon");
+        assert_eq!(data_header["tunnelId"], config.tunnel_id);
+        assert_eq!(data_header["substreamId"], "native_http_\"1\"");
+        assert_eq!(data_header["sequence"], 42);
+        assert_eq!(data_payload.as_ref(), b"payload-bytes");
+
+        let Message::Binary(ack_frame) =
+            encode_ack_frame(&tunnel_json, &substream_json, 128, 65536).unwrap()
+        else {
+            panic!("expected binary ack frame");
+        };
+        let (ack_header, ack_payload) = decode(ack_frame, &config).unwrap();
+        assert_eq!(ack_header["kind"], "ack");
+        assert_eq!(ack_header["direction"], "daemon_to_client");
+        assert_eq!(ack_header["ack"], 128);
+        assert_eq!(ack_header["window"], 65536);
+        assert!(ack_payload.is_empty());
     }
 
     #[test]
@@ -633,7 +742,7 @@ mod tests {
             let Message::Binary(bytes) = message else {
                 break;
             };
-            let (header, payload) = decode(&bytes, &config).unwrap();
+            let (header, payload) = decode(bytes, &config).unwrap();
             let id = header["substreamId"].as_str().unwrap().to_owned();
             match header["kind"].as_str().unwrap() {
                 "open" => {

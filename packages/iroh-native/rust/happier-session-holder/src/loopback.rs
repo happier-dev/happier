@@ -12,7 +12,7 @@ pub fn listen(streams: &Arc<Streams>, outbox: &Arc<Outbox>) -> Result<Value, &'s
     use std::net::TcpListener;
     use std::os::fd::AsRawFd;
     use serde_json::json;
-    use crate::{streams::{Stream, tagged}, terminal::StopSignal};
+    use crate::{streams::Stream, terminal::StopSignal};
 
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).map_err(|_| "loopback_listener_unavailable")?;
     let address = listener.local_addr().map_err(|_| "loopback_listener_unavailable")?;
@@ -26,12 +26,12 @@ pub fn listen(streams: &Arc<Streams>, outbox: &Arc<Outbox>) -> Result<Value, &'s
         while readable(listener.as_raw_fd(), stop_read) {
             let Ok((socket, _)) = listener.accept() else { break };
             if let Ok(connection) = accept(socket, &streams, &outbox) {
-                outbox.send(b'O', &tagged(stream, format!("{}\n", json!({ "stream": connection })).as_bytes()));
+                outbox.send_tagged(b'O', stream, format!("{}\n", json!({ "stream": connection })).as_bytes());
             }
         }
         drop(listener);
         streams.live.lock().unwrap().remove(&stream);
-        outbox.send(b'X', &tagged(stream, br#"{"code":0,"signal":null}"#));
+        outbox.send_tagged(b'X', stream, br#"{"code":0,"signal":null}"#);
     });
     Ok(json!({ "stream": stream, "origin": format!("http://{address}") }))
 }
@@ -57,14 +57,14 @@ fn readable(fd: i32, stop: i32) -> bool {
 fn accept(mut socket: std::net::TcpStream, streams: &Arc<Streams>, outbox: &Arc<Outbox>) -> std::io::Result<u32> {
     use std::io::Read;
     use std::os::fd::AsRawFd;
-    use crate::{streams::{Stream, tagged}, terminal::StopSignal};
+    use crate::{streams::{stream_stdin, Stream}, terminal::StopSignal};
 
     let writer = socket.try_clone()?;
     let stop = StopSignal::new()?;
     let stop_read = stop.read;
     let stream = streams.allocate();
     streams.live.lock().unwrap().insert(stream, Stream {
-        pid: None, stdin: Some(Box::new(ToSocket(writer))), stop: Some(stop), pty: None,
+        pid: None, stdin: Some(stream_stdin(Box::new(ToSocket(writer)))), stop: Some(stop), pty: None,
     });
     let streams = streams.clone();
     let outbox = outbox.clone();
@@ -73,12 +73,12 @@ fn accept(mut socket: std::net::TcpStream, streams: &Arc<Streams>, outbox: &Arc<
         while readable(socket.as_raw_fd(), stop_read) {
             match socket.read(&mut buffer) {
                 Ok(0) | Err(_) => break,
-                Ok(n) => outbox.send(b'O', &tagged(stream, &buffer[..n])),
+                Ok(n) => outbox.send_tagged(b'O', stream, &buffer[..n]),
             }
         }
         let _ = socket.shutdown(std::net::Shutdown::Both);
         streams.live.lock().unwrap().remove(&stream);
-        outbox.send(b'X', &tagged(stream, br#"{"code":0,"signal":null}"#));
+        outbox.send_tagged(b'X', stream, br#"{"code":0,"signal":null}"#);
     });
     Ok(stream)
 }

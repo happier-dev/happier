@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use std::io::Write;
 use std::sync::{Condvar, Mutex};
 
-use crate::frame::{encode, encode_sequenced, write_frame};
+use crate::frame::{encode, encode_sequenced, encode_sequenced_tagged, write_frame};
 
 pub trait ClientWriter: Write + Send {
     /// Ends the connection so its reader thread returns (a newer client replaced it).
@@ -49,23 +49,31 @@ impl Outbox {
     pub fn send(&self, kind: u8, data: &[u8]) {
         let state = self.state.lock().unwrap();
         let mut state = self.changed.wait_while(state, |state| state.client.is_none()).unwrap();
-        self.push(&mut state, kind, data);
+        self.push_with(&mut state, kind, |seq| encode_sequenced(kind, seq, data));
+    }
+
+    /// Like `send`, for a numbered stream (`O`/`E`/`X`/`M`), encoding `[seq][stream][data]`
+    /// directly into the single wire frame without an intermediate tagged allocation.
+    pub fn send_tagged(&self, kind: u8, stream: u32, data: &[u8]) {
+        let state = self.state.lock().unwrap();
+        let mut state = self.changed.wait_while(state, |state| state.client.is_none()).unwrap();
+        self.push_with(&mut state, kind, |seq| encode_sequenced_tagged(kind, seq, stream, data));
     }
 
     /// Like `send`, but never waits for a client: used after the Agent's exit
     /// frame, when nothing is left to backpressure.
     pub fn send_if_attached(&self, kind: u8, data: &[u8]) {
         let mut state = self.state.lock().unwrap();
-        self.push(&mut state, kind, data);
+        self.push_with(&mut state, kind, |seq| encode_sequenced(kind, seq, data));
     }
 
-    fn push(&self, state: &mut State, kind: u8, data: &[u8]) {
+    fn push_with(&self, state: &mut State, kind: u8, encode_frame: impl FnOnce(u64) -> Vec<u8>) {
         let seq = state.next_seq;
         state.next_seq += 1;
         if kind == b'x' {
             state.exit_queued = true;
         }
-        let frame = encode_sequenced(kind, seq, data);
+        let frame = encode_frame(seq);
         let failed = match state.client.as_mut() {
             Some((_, writer)) => write_frame(writer.as_mut(), &frame).is_err(),
             None => false,
@@ -284,5 +292,19 @@ mod tests {
         assert!(!waiter.is_finished());
         outbox.ack(1);
         waiter.join().unwrap();
+    }
+
+    #[test]
+    fn send_tagged_produces_wire_identical_replayed_frames() {
+        let outbox = Outbox::new();
+        let first = Sink::default();
+        outbox.attach(Box::new(first.clone()), |_| b"{}".to_vec()).unwrap();
+        outbox.send_tagged(b'O', 7, b"chunk");
+        let frames = first.frames();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[1].0, b'O');
+        assert_eq!(u64::from_be_bytes(frames[1].1[..8].try_into().unwrap()), 1);
+        assert_eq!(u32::from_be_bytes(frames[1].1[8..12].try_into().unwrap()), 7);
+        assert_eq!(&frames[1].1[12..], b"chunk");
     }
 }

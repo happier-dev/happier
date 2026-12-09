@@ -143,14 +143,30 @@ fn forward_core_stdout(reader: &mut impl std::io::Read, mut emit: impl FnMut(Str
         if count == 0 {
             break;
         }
-        buffer.extend_from_slice(&bytes[..count]);
-        while let Some(index) = buffer.iter().position(|byte| *byte == b'\n') {
-            let line: Vec<u8> = buffer.drain(..=index).collect();
-            emit(String::from_utf8_lossy(&line).to_string());
+        let chunk = &bytes[..count];
+        let mut cursor = 0;
+        if !buffer.is_empty() {
+            if let Some(rel) = chunk.iter().position(|byte| *byte == b'\n') {
+                buffer.extend_from_slice(&chunk[..=rel]);
+                emit(String::from_utf8_lossy(&buffer).into_owned());
+                buffer.clear();
+                cursor = rel + 1;
+            } else {
+                buffer.extend_from_slice(chunk);
+                continue;
+            }
+        }
+        while let Some(rel) = chunk[cursor..].iter().position(|byte| *byte == b'\n') {
+            let end = cursor + rel + 1;
+            emit(String::from_utf8_lossy(&chunk[cursor..end]).into_owned());
+            cursor = end;
+        }
+        if cursor < chunk.len() {
+            buffer.extend_from_slice(&chunk[cursor..]);
         }
     }
     if !buffer.is_empty() {
-        emit(String::from_utf8_lossy(&buffer).to_string());
+        emit(String::from_utf8_lossy(&buffer).into_owned());
     }
 }
 
@@ -408,5 +424,25 @@ mod tests {
             emitted,
             vec!["one\n".to_string(), "two\n".to_string(), "three".to_string()],
         );
+    }
+
+    #[test]
+    fn forwards_multi_line_bursts_multi_chunk_continuations_and_empty_lines() {
+        let burst: Vec<u8> = (0..1_000)
+            .flat_map(|i| format!("{{\"seq\":{i}}}\n").into_bytes())
+            .collect();
+        let emitted = collect(vec![
+            burst,
+            b"\n\npart-1-".to_vec(),
+            b"part-2-".to_vec(),
+            b"part-3\ntail".to_vec(),
+        ]);
+        assert_eq!(emitted.len(), 1_004);
+        assert_eq!(emitted[0], "{\"seq\":0}\n");
+        assert_eq!(emitted[999], "{\"seq\":999}\n");
+        assert_eq!(emitted[1000], "\n");
+        assert_eq!(emitted[1001], "\n");
+        assert_eq!(emitted[1002], "part-1-part-2-part-3\n");
+        assert_eq!(emitted[1003], "tail");
     }
 }

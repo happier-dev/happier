@@ -157,7 +157,7 @@ mod unix {
     use serde_json::json;
 
     use crate::outbox::Outbox;
-    use crate::streams::{tagged, Stream, Streams};
+    use crate::streams::{stream_stdin, Stream, Streams};
 
     /// Protocol boundary: the relay's upgrade head is a few short lines (`mcp_relay.rs`).
     const HEAD_MAX_BYTES: usize = 4096;
@@ -197,20 +197,20 @@ mod unix {
             return;
         }
         let stream = streams.allocate();
-        streams.live.lock().unwrap().insert(stream, Stream { pid: None, stdin: Some(Box::new(ToRelay(writer))), stop: None, pty: None });
-        outbox.send(b'M', &tagged(stream, opened.to_string().as_bytes()));
+        streams.live.lock().unwrap().insert(stream, Stream { pid: None, stdin: Some(stream_stdin(Box::new(ToRelay(writer)))), stop: None, pty: None });
+        outbox.send_tagged(b'M', stream, opened.to_string().as_bytes());
         if !early.is_empty() {
-            outbox.send(b'O', &tagged(stream, &early));
+            outbox.send_tagged(b'O', stream, &early);
         }
         let mut buffer = vec![0u8; 64 * 1024];
         loop {
             match connection.read(&mut buffer) {
                 Ok(0) | Err(_) => break,
-                Ok(n) => outbox.send(b'O', &tagged(stream, &buffer[..n])),
+                Ok(n) => outbox.send_tagged(b'O', stream, &buffer[..n]),
             }
         }
         streams.live.lock().unwrap().remove(&stream);
-        outbox.send(b'X', &tagged(stream, br#"{"code":0,"signal":null}"#));
+        outbox.send_tagged(b'X', stream, br#"{"code":0,"signal":null}"#);
     }
 
     /// Endpoint -> relay bytes; dropping it (the client's `C`, or the stream's end)
