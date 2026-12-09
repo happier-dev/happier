@@ -59,7 +59,7 @@ import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentat
 import { CurrentUiContextActionHost } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
 import { CommandPaletteProvider } from '@/components/appShell/commandPalette/CommandPaletteProvider';
 import { useUniversalSearchRuntime, type UniversalSearchRuntime } from '@/components/appShell/search/UniversalSearchRuntimeContext';
-import { executeSessionTriage } from './sessionTriage';
+import { executeSessionTriage, requestSessionSnooze } from './sessionTriage';
 
 vi.hoisted(async () => {
     const { mkdirSync, realpathSync } = await import('node:fs');
@@ -254,7 +254,11 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         const targets = [{ sessionId: 'one', serverId: homes.homes.projection!.id, agentStateVersion: 7 },
             { sessionId: 'two', serverId: homes.homes.focused!.id, agentStateVersion: 9 }];
         const execute = vi.fn(async () => ({ ok: true as const, result: {} }));
-        const pending = executeSessionTriage({ verb: 'snooze', targets, execute });
+        const chooseAndSchedule = async () => {
+            const remindAt = await requestSessionSnooze(targets[0]);
+            return remindAt === undefined ? [] : executeSessionTriage({ verb: 'snooze', remindAt, targets, execute });
+        };
+        const pending = chooseAndSchedule();
         await vi.waitFor(() => expect(modalShow).toHaveBeenCalledTimes(1));
         const shown = modalShow.mock.calls[0]![0] as { props: {
             form: import('@/components/plugins/actions/actionInputForm').ActionInputForm;
@@ -266,12 +270,12 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         await form.submit();
         expect((await pending).map(row => row.result.ok)).toEqual([true, true]);
         expect(execute.mock.calls).toEqual([
-            ['session.attention.set', { sessionId: 'one', remindAt: 2_000_000_000_000, expectedAgentStateVersion: 7 }, targets[0]],
-            ['session.attention.set', { sessionId: 'two', remindAt: 2_000_000_000_000, expectedAgentStateVersion: 9 }, targets[1]],
+            ['session.attention.set', { sessionIds: ['one'], remindAt: 2_000_000_000_000, expectedAgentStateVersion: 7 }, targets[0]],
+            ['session.attention.set', { sessionIds: ['two'], remindAt: 2_000_000_000_000, expectedAgentStateVersion: 9 }, targets[1]],
         ]);
         execute.mockClear();
         modalShow.mockClear();
-        const canceled = executeSessionTriage({ verb: 'snooze', targets, execute });
+        const canceled = chooseAndSchedule();
         await vi.waitFor(() => expect(modalShow).toHaveBeenCalledTimes(1));
         (modalShow.mock.calls[0]![0] as { onRequestClose(): void }).onRequestClose();
         expect(await canceled).toEqual([]);
@@ -375,7 +379,7 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         await act(async () => {
             expect(executeCommandPaletteKeyboardCommand(`session.action:${SESSION_ACTION_RENAME_ID}`)).toBe('handled');
         });
-        expect(modalPrompt).toHaveBeenCalledWith(expect.any(String), undefined, expect.objectContaining({ defaultValue: expect.any(String) }));
+        expect(modalPrompt).toHaveBeenCalledWith(expect.any(String), expect.any(String), expect.objectContaining({ defaultValue: expect.any(String) }));
         const editingTags = commands.find(command => command.id === 'session.action:ui.session.tags.edit')!.action();
         await flushHookEffects();
         const tagsModal = modalShow.mock.calls.at(-1)![0] as { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> };
@@ -732,7 +736,7 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
                 defaultSessionId: session.id,
                 input: {
                     expectedContributorOccurrenceId: OCCURRENCE_ID,
-                    action: { pluginId: 'acme.preview', localId: 'run' }, sessionId: session.id,
+                    action: { pluginId: 'acme.preview', localId: 'run' },
                 },
             });
             if (!request?.input || typeof request.input !== 'object') throw new Error('Missing Action transport payload');
