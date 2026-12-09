@@ -83,6 +83,8 @@ const { resetServerFeaturesClientForTests } = await import("@/sync/api/capabilit
 const { TeamSettingsScreen } = await import('./TeamSettingsScreen');
 const { TeamNewMembersScreen } = await import('./newMembers/TeamNewMembersScreen');
 await import('@/sync/ops/actions/defaultActionExecutor');
+// Resolve the lazily imported review renderer before any interaction deadline starts.
+await import('@/components/approvals/ActionConfirmationReview');
 
 const TEAM_GET_PATH = '/v1/teams/get';
 const TEAM_UPDATE_PATH = '/v1/teams/update';
@@ -93,6 +95,7 @@ const TEAM_LOGO_SET_PATH = '/v1/teams/logo/set';
 const TEAM_LOGO_REMOVE_PATH = '/v1/teams/logo/remove';
 const ACCOUNT_SETTINGS_V2_PATH = '/v2/account/settings';
 const ARTIFACT_CREATE_PATH = '/v1/artifacts';
+const PRINCIPALS_RESOLVE_PATH = '/v1/session-access/principals/resolve';
 
 async function renderSettings(serverId: string) {
     return renderScreen(<TeamSettingsScreen serverId={serverId} teamId="team-1" />);
@@ -116,6 +119,8 @@ async function addHomeWithTeam(
     });
     await harness.selectHomes([serverId]);
     harness.answer(serverId, TEAM_GET_PATH, { body: team });
+    // A confirmation names its Team through the Home's principal read before it asks; no name is a valid answer.
+    harness.answer(serverId, `POST ${PRINCIPALS_RESOLVE_PATH}`, { body: { v: 1, principals: [] } });
     // Default UI + present-user dispatches rely on the shared policy's normal
     // surface-confirmation behavior. The opt-out branch models a user who has
     // explicitly required another approval on the UI surface.
