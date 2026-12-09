@@ -160,6 +160,17 @@ export function HappierUiThemeProvider({ theme, children }: HappierUiThemeProvid
   );
 }
 
+const frozenThemeSnapshotJson = new WeakMap<PluginUiThemeV1, string>();
+
+function serializeThemeSnapshot(theme: PluginUiThemeV1): string {
+  if (!Object.isFrozen(theme)) return JSON.stringify(theme);
+  const cached = frozenThemeSnapshotJson.get(theme);
+  if (cached !== undefined) return cached;
+  const serialized = JSON.stringify(theme);
+  frozenThemeSnapshotJson.set(theme, serialized);
+  return serialized;
+}
+
 /**
  * Install the environment.
  *
@@ -174,7 +185,7 @@ export function HappierUiEnvironmentProvider(props: HappierUiEnvironmentProvider
 
   // The public theme is a JSON snapshot. Context transport copies must not
   // invalidate every theme consumer when only another surface fact changed.
-  const themeSnapshotJson = JSON.stringify(theme);
+  const themeSnapshotJson = useMemo(() => serializeThemeSnapshot(theme), [theme]);
   const themeValue = useMemo(
     () => resolveHappierUiPresentationTheme(theme, accessibility.contrast),
     [themeSnapshotJson, accessibility.contrast],

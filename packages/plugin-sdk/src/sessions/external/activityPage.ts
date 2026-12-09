@@ -79,6 +79,93 @@ export function createExternalSessionCandidateArrayByteCounter<TCandidate>(
  * `fits` is the caller's real serialized-result predicate. A row that does not
  * fit ends the page before it, and the continuation resumes at that row.
  */
+function compareIndexedEntries<TEntry extends ExternalSessionActivityPosition>(
+    entries: readonly TEntry[],
+    leftIndex: number,
+    rightIndex: number,
+): number {
+    return compareExternalSessionActivityPositions(entries[leftIndex]!, entries[rightIndex]!)
+        || (leftIndex - rightIndex);
+}
+
+/** Max-heap ordered so the WORST (latest in traversal order) of the top-K sits at index 0. */
+function maxHeapPush<TEntry extends ExternalSessionActivityPosition>(
+    heap: number[],
+    entries: readonly TEntry[],
+    entryIndex: number,
+): void {
+    heap.push(entryIndex);
+    let pos = heap.length - 1;
+    while (pos > 0) {
+        const parent = (pos - 1) >>> 1;
+        if (compareIndexedEntries(entries, heap[pos]!, heap[parent]!) <= 0) break;
+        const tmp = heap[parent]!;
+        heap[parent] = heap[pos]!;
+        heap[pos] = tmp;
+        pos = parent;
+    }
+}
+
+function maxHeapSiftDown<TEntry extends ExternalSessionActivityPosition>(
+    heap: number[],
+    entries: readonly TEntry[],
+    start: number,
+): void {
+    const length = heap.length;
+    let pos = start;
+    while (true) {
+        const left = (pos << 1) + 1;
+        if (left >= length) break;
+        const right = left + 1;
+        let worst = left;
+        if (right < length && compareIndexedEntries(entries, heap[right]!, heap[left]!) > 0) {
+            worst = right;
+        }
+        if (compareIndexedEntries(entries, heap[pos]!, heap[worst]!) >= 0) break;
+        const tmp = heap[pos]!;
+        heap[pos] = heap[worst]!;
+        heap[worst] = tmp;
+        pos = worst;
+    }
+}
+
+/** Min-heap ordered so the BEST (earliest in traversal order) sits at index 0. */
+function minHeapSiftDown<TEntry extends ExternalSessionActivityPosition>(
+    heap: number[],
+    entries: readonly TEntry[],
+    start: number,
+): void {
+    const length = heap.length;
+    let pos = start;
+    while (true) {
+        const left = (pos << 1) + 1;
+        if (left >= length) break;
+        const right = left + 1;
+        let best = left;
+        if (right < length && compareIndexedEntries(entries, heap[right]!, heap[left]!) < 0) {
+            best = right;
+        }
+        if (compareIndexedEntries(entries, heap[pos]!, heap[best]!) <= 0) break;
+        const tmp = heap[pos]!;
+        heap[pos] = heap[best]!;
+        heap[best] = tmp;
+        pos = best;
+    }
+}
+
+function minHeapPop<TEntry extends ExternalSessionActivityPosition>(
+    heap: number[],
+    entries: readonly TEntry[],
+): number {
+    const top = heap[0]!;
+    const last = heap.pop()!;
+    if (heap.length > 0) {
+        heap[0] = last;
+        minHeapSiftDown(heap, entries, 0);
+    }
+    return top;
+}
+
 export async function pageExternalSessionCandidatesByActivity<
     TEntry extends ExternalSessionActivityPosition,
     TCandidate,
@@ -103,34 +190,31 @@ export async function pageExternalSessionCandidatesByActivity<
     rowsRead: number;
 }>> {
     const limit = Math.max(1, Math.trunc(params.limit));
-    const sorted = [...params.entries].sort(compareExternalSessionActivityPositions);
+    const entries = params.entries;
     const after = params.after ?? null;
-    let low = 0;
-    let high = sorted.length;
-    if (after) {
-        while (low < high) {
-            const middle = (low + high) >>> 1;
-            if (compareExternalSessionActivityPositions(sorted[middle]!, after) <= 0) low = middle + 1;
-            else high = middle;
-        }
+    if (entries.length === 0) {
+        return { candidates: [], next: null, rowsRead: 0 };
     }
+
     const candidates: TCandidate[] = [];
-    let consumed = after ? low : 0;
+    let consumed = 0;
     let rowsRead = 0;
     let budgetStopped = false;
-    while (!budgetStopped && candidates.length < limit && consumed < sorted.length) {
+    let lastConsumed: TEntry | undefined;
+
+    const processBatch = async (batch: readonly TEntry[], totalEligible: number): Promise<void> => {
         params.signal?.throwIfAborted();
-        const batch = sorted.slice(consumed, consumed + (limit - candidates.length));
         const rows = await params.readRows(batch);
         params.signal?.throwIfAborted();
         if (rows.length !== batch.length) {
             throw new Error('External-session activity page reader must return one result per row');
         }
         rowsRead += batch.length;
-        for (const row of rows) {
+        for (let index = 0; index < rows.length; index += 1) {
+            const row = rows[index]!;
+            const rowEntry = batch[index]!;
             if (row !== null) {
-                const rowEntry = sorted[consumed]!;
-                const nextIfLast = consumed + 1 < sorted.length
+                const nextIfLast = consumed + 1 < totalEligible
                     ? Object.freeze({ updatedAtMs: rowEntry.updatedAtMs, remoteSessionId: rowEntry.remoteSessionId })
                     : null;
                 const fits = params.fitsAppend
@@ -147,14 +231,78 @@ export async function pageExternalSessionCandidatesByActivity<
                 }
                 candidates.push(row);
             }
+            lastConsumed = rowEntry;
             consumed += 1;
         }
+    };
+
+    // Bounded top-K selection avoids an O(N log N) full sort and full array copy when
+    // reading a small page from a large unsorted corpus (e.g. limit=20 on 50k sessions).
+    if (limit * 8 < entries.length) {
+        const topK: number[] = [];
+        let eligibleCount = 0;
+        for (let i = 0; i < entries.length; i += 1) {
+            const entry = entries[i]!;
+            if (after !== null && compareExternalSessionActivityPositions(entry, after) <= 0) continue;
+            eligibleCount += 1;
+            if (topK.length < limit) {
+                maxHeapPush(topK, entries, i);
+            } else if (compareIndexedEntries(entries, i, topK[0]!) < 0) {
+                topK[0] = i;
+                maxHeapSiftDown(topK, entries, 0);
+            }
+        }
+        if (eligibleCount === 0) {
+            return { candidates: [], next: null, rowsRead: 0 };
+        }
+        topK.sort((a, b) => compareIndexedEntries(entries, a, b));
+        await processBatch(topK.map((idx) => entries[idx]!), eligibleCount);
+
+        if (!budgetStopped && candidates.length < limit && consumed < eligibleCount) {
+            // Some rows in the top-K batch were excluded by `readRows` (returned null).
+            // Heapify only the remaining eligible entries in O(M) and pop exact batches.
+            const consumedIndices = new Set<number>(topK);
+            const remaining: number[] = [];
+            for (let i = 0; i < entries.length; i += 1) {
+                if (consumedIndices.has(i)) continue;
+                if (after !== null && compareExternalSessionActivityPositions(entries[i]!, after) <= 0) continue;
+                remaining.push(i);
+            }
+            for (let i = (remaining.length >>> 1) - 1; i >= 0; i -= 1) {
+                minHeapSiftDown(remaining, entries, i);
+            }
+            while (!budgetStopped && candidates.length < limit && remaining.length > 0) {
+                const need = Math.min(limit - candidates.length, remaining.length);
+                const batch: TEntry[] = [];
+                for (let k = 0; k < need; k += 1) {
+                    batch.push(entries[minHeapPop(remaining, entries)]!);
+                }
+                await processBatch(batch, eligibleCount);
+            }
+        }
+
+        return {
+            candidates,
+            next: consumed < eligibleCount && lastConsumed
+                ? Object.freeze({ updatedAtMs: lastConsumed.updatedAtMs, remoteSessionId: lastConsumed.remoteSessionId })
+                : null,
+            rowsRead,
+        };
     }
-    const last = consumed > 0 ? sorted[consumed - 1] : undefined;
+
+    // Small corpus or large limit: filter by `after` first so already-paged rows are never sorted.
+    const eligible = after !== null
+        ? entries.filter((entry) => compareExternalSessionActivityPositions(entry, after) > 0)
+        : [...entries];
+    eligible.sort(compareExternalSessionActivityPositions);
+    while (!budgetStopped && candidates.length < limit && consumed < eligible.length) {
+        const batch = eligible.slice(consumed, consumed + (limit - candidates.length));
+        await processBatch(batch, eligible.length);
+    }
     return {
         candidates,
-        next: consumed < sorted.length && last
-            ? Object.freeze({ updatedAtMs: last.updatedAtMs, remoteSessionId: last.remoteSessionId })
+        next: consumed < eligible.length && lastConsumed
+            ? Object.freeze({ updatedAtMs: lastConsumed.updatedAtMs, remoteSessionId: lastConsumed.remoteSessionId })
             : null,
         rowsRead,
     };

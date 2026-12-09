@@ -141,18 +141,23 @@ export function HappierItemGroupBehavior(props: HappierItemGroupBehaviorProps) {
     entries: projection.entries,
     selectedIndex: projection.entries.findIndex((entry) => entry.selected && !entry.disabled),
   }), [projection.entries]);
+  const entriesRef = React.useRef(projection.entries);
+  entriesRef.current = projection.entries;
+  const rtlRef = React.useRef(rtl);
+  rtlRef.current = rtl;
   const move = React.useCallback((index: number, key: string) => {
+    const entries = entriesRef.current;
     const next = resolveHappierRovingSelection({
-      entries: projection.entries,
+      entries,
       currentIndex: index,
       key,
-      rtl,
+      rtl: rtlRef.current,
     });
     if (next === null) return false;
-    projection.entries[next]?.onPress?.();
+    entries[next]?.onPress?.();
     targets.current.get(next)?.focus?.();
     return true;
-  }, [projection.entries, rtl]);
+  }, []);
   const value = React.useMemo(() => ({
     selectableItemCount: props.selectableItemCount,
     radioGroup: props.accessibilityRole === 'radiogroup' ? { tabStopIndex, register, move } : null,

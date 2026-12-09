@@ -258,23 +258,54 @@ export function deriveHappierCollectionTree<Item>(input: HappierCollectionSectio
   tree: HappierCollectionTree | null;
 }> {
   if (input.parentKey === undefined) return { sections: deriveFlatSections(input), tree: null };
-  admitHappierCollectionKeys(input.items.map(input.keyOf), 'Collection items');
   const { keyOf, parentKey } = input;
-  const byKey = new Map(input.items.map((item) => [keyOf(item), item]));
+  const itemKeys: HappierCollectionKey[] = new Array(input.items.length);
+  const byKey = new Map<HappierCollectionKey, Item>();
+  const keyByItem = new Map<Item, HappierCollectionKey>();
+  for (let i = 0; i < input.items.length; i += 1) {
+    const item = input.items[i]!;
+    const key = keyOf(item);
+    if (byKey.has(key)) throw new Error(`Collection items contain duplicate key "${key}".`);
+    itemKeys[i] = key;
+    byKey.set(key, item);
+    keyByItem.set(item, key);
+  }
   const groupOf = (item: Item) => input.groups?.groupOf(item) ?? '';
   const parentOf = new Map<HappierCollectionKey, HappierCollectionKey | null>();
-  for (const item of input.items) {
-    const key = keyOf(item);
+  for (let i = 0; i < input.items.length; i += 1) {
+    const item = input.items[i]!;
+    const key = itemKeys[i]!;
     const parent = parentKey(item);
     const parentItem = parent === null ? undefined : byKey.get(parent);
     parentOf.set(key, parentItem !== undefined && parent !== key && groupOf(parentItem) === groupOf(item) ? parent : null);
   }
   // A cycle (a stale parent reported by the caller) roots its first member rather than hiding the loop.
+  // Maintain a verified set of cycle-free nodes so acyclic trees run in O(N) instead of O(N^2),
+  // while preserving exact first-member cycle-breaking order when a cycle exists.
+  const verified = new Set<HappierCollectionKey>();
   for (const key of parentOf.keys()) {
+    if (verified.has(key)) continue;
+    const firstParent = parentOf.get(key) ?? null;
+    if (firstParent === null || verified.has(firstParent)) {
+      verified.add(key);
+      continue;
+    }
+    const path: HappierCollectionKey[] = [key];
     const seen = new Set<HappierCollectionKey>([key]);
-    for (let parent = parentOf.get(key) ?? null; parent !== null; parent = parentOf.get(parent) ?? null) {
-      if (seen.has(parent)) { parentOf.set(key, null); break; }
+    let cycle = false;
+    for (let parent: HappierCollectionKey | null = firstParent; parent !== null; parent = parentOf.get(parent) ?? null) {
+      if (verified.has(parent)) break;
+      if (seen.has(parent)) {
+        parentOf.set(key, null);
+        verified.add(key);
+        cycle = true;
+        break;
+      }
       seen.add(parent);
+      path.push(parent);
+    }
+    if (!cycle) {
+      for (const node of path) verified.add(node);
     }
   }
   const allChildren = new Map<HappierCollectionKey, HappierCollectionKey[]>();
@@ -282,7 +313,14 @@ export function deriveHappierCollectionTree<Item>(input: HappierCollectionSectio
     if (parent !== null) (allChildren.get(parent) ?? allChildren.set(parent, []).get(parent)!).push(key);
   }
   const filter = input.filter;
-  const listed = new Set(filter === undefined ? parentOf.keys() : input.items.filter(filter).map(keyOf));
+  const listed = new Set<HappierCollectionKey>();
+  if (filter === undefined) {
+    for (let i = 0; i < itemKeys.length; i += 1) listed.add(itemKeys[i]!);
+  } else {
+    for (let i = 0; i < input.items.length; i += 1) {
+      if (filter(input.items[i]!)) listed.add(itemKeys[i]!);
+    }
+  }
   const context = new Set<HappierCollectionKey>();
   if (filter !== undefined) {
     for (const key of [...listed]) {
@@ -300,19 +338,21 @@ export function deriveHappierCollectionTree<Item>(input: HappierCollectionSectio
     narrowed.set(key, result);
     return result;
   };
-  const items = input.items.filter((item) => listed.has(keyOf(item)));
+  const items = filter === undefined
+    ? input.items
+    : input.items.filter((_, index) => listed.has(itemKeys[index]!));
   const ordered = input.order ? [...items].sort(input.order) : items;
   const tree = new Map<HappierCollectionKey, HappierCollectionTreeNode>();
   const flatten = (rows: readonly Item[]): Item[] => {
     const childrenOf = new Map<HappierCollectionKey | null, Item[]>();
     for (const item of rows) {
-      const parent = parentOf.get(keyOf(item)) ?? null;
+      const parent = parentOf.get(keyByItem.get(item)!) ?? null;
       (childrenOf.get(parent) ?? childrenOf.set(parent, []).get(parent)!).push(item);
     }
     const out: Item[] = [];
     const visit = (siblings: readonly Item[], parent: HappierCollectionKey | null, depth: number) => {
       siblings.forEach((item, index) => {
-        const key = keyOf(item);
+        const key = keyByItem.get(item)!;
         const children = childrenOf.get(key) ?? [];
         tree.set(key, {
           key,

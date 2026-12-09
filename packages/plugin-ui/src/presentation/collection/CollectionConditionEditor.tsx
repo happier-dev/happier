@@ -163,8 +163,24 @@ export function isCollectionConditionMenuId(id: string): boolean {
 }
 
 const valueKey = (value: JsonValue) => JSON.stringify(value);
-const includesValue = (values: readonly JsonValue[], value: JsonValue) =>
-  values.some((candidate) => valueKey(candidate) === valueKey(value));
+function buildValueKeySet(values: readonly JsonValue[]): ReadonlySet<string> {
+  const keys = new Set<string>();
+  for (const value of values) keys.add(valueKey(value));
+  return keys;
+}
+function isOptionPickedInKeySet(
+  rowValueKeys: ReadonlySet<string>,
+  option: CollectionConditionValueOption,
+  primaryKey?: string,
+): boolean {
+  if (option.values === undefined) {
+    return rowValueKeys.has(primaryKey ?? valueKey(option.value));
+  }
+  for (const value of option.values) {
+    if (!rowValueKeys.has(valueKey(value))) return false;
+  }
+  return true;
+}
 const isMultiValue = (field: CollectionConditionField) => field.kind === 'set';
 const liveRow = (row: CollectionConditionRow | null | undefined) =>
   row && row.operator !== 'unavailable' ? row : null;
@@ -236,13 +252,13 @@ function projectConditionValueItems(
 ): CollectionConditionValueMenuItem[] {
   const rowId = options.rowId ?? null;
   const row = liveRow(rowFor(source.model, field.id, rowId));
-  const checked = (option: CollectionConditionValueOption) => row !== null && isCollectionConditionOptionPicked(row.values, option);
+  const rowValueKeys = row === null ? null : buildValueKeySet(row.values);
   const pinned = options.checkedAtOpen;
   const leading: CollectionConditionValueMenuItem[] = [];
   const remaining: CollectionConditionValueMenuItem[] = [];
   for (const option of choices) {
     const key = valueKey(option.value);
-    const isChecked = checked(option);
+    const isChecked = rowValueKeys !== null && isOptionPickedInKeySet(rowValueKeys, option, key);
     const destination = (pinned === undefined ? isChecked : pinned.has(key)) ? leading : remaining;
     destination.push({
       id: encodeId([options.searchResult === true ? 'search-value' : 'value', field.id, key, rowId]),
@@ -301,7 +317,13 @@ function valueSubmenu(
 function menuFields(source: CollectionConditionSource, canAuthorTime: boolean): readonly CollectionConditionField[] {
   const conditioned = new Set(source.model.rows.map((row) => row.fieldId));
   const fields = [...source.model.availableFields];
-  for (const row of source.model.rows) if (!fields.some((field) => field.id === row.fieldId)) fields.push(row.field);
+  const seenFieldIds = new Set(fields.map((field) => field.id));
+  for (const row of source.model.rows) {
+    if (!seenFieldIds.has(row.fieldId)) {
+      seenFieldIds.add(row.fieldId);
+      fields.push(row.field);
+    }
+  }
   return fields.filter((field) => (conditioned.has(field.id) || source.addableFieldIds === undefined
       || source.addableFieldIds.has(field.id))
     && (field.valueOptions.length > 0 || field.valuesLoading === true || source.renderValuePicker !== undefined
@@ -334,9 +356,15 @@ export function prepareCollectionConditionMenu(source: CollectionConditionSource
   const groupsIn = source.fieldGroups ?? [];
   const grouped = new Set(groupsIn.flatMap((group) => group.fieldIds));
   const items = fields.filter(({ field }) => !grouped.has(field.id)).map(({ property }) => property);
+  const propertiesByFieldId = new Map<string, CollectionConditionMenuItem[]>();
+  for (const entry of fields) {
+    const bucket = propertiesByFieldId.get(entry.field.id);
+    if (bucket) bucket.push(entry.property);
+    else propertiesByFieldId.set(entry.field.id, [entry.property]);
+  }
   const groups = groupsIn.map((group) => ({
     id: group.id, title: group.title,
-    items: group.fieldIds.flatMap((id) => fields.filter(({ field }) => field.id === id).map(({ property }) => property)),
+    items: group.fieldIds.flatMap((id) => propertiesByFieldId.get(id) ?? []),
   })).filter((group) => group.items.length > 0);
   const search = (query: string) => {
     const needle = query.trim().toLocaleLowerCase();
@@ -371,8 +399,10 @@ export function readCollectionConditionCheckedValues(model: CollectionConditionM
   for (const row of model.rows) {
     if (row.operator === 'unavailable') continue;
     const set = checked.get(row.fieldId) ?? new Set<string>();
+    const rowValueKeys = buildValueKeySet(row.values);
     for (const option of row.field.valueOptions) {
-      if (isCollectionConditionOptionPicked(row.values, option)) set.add(valueKey(option.value));
+      const optionKey = valueKey(option.value);
+      if (isOptionPickedInKeySet(rowValueKeys, option, optionKey)) set.add(optionKey);
     }
     checked.set(row.fieldId, set);
   }
@@ -408,9 +438,11 @@ export function resolveCollectionConditionMenuSelection(
     return live ? { type: 'change', rowId: live.id, condition } : { type: 'add', condition };
   }
   const current = live?.values ?? [];
-  const values = isCollectionConditionOptionPicked(current, option)
-    ? current.filter((value) => !includesValue(picked, value))
-    : [...current, ...picked.filter((value) => !includesValue(current, value))];
+  const currentKeys = buildValueKeySet(current);
+  const pickedKeys = buildValueKeySet(picked);
+  const values = isOptionPickedInKeySet(currentKeys, option)
+    ? current.filter((value) => !pickedKeys.has(valueKey(value)))
+    : [...current, ...picked.filter((value) => !currentKeys.has(valueKey(value)))];
   if (live && values.length === 0) return { type: 'remove', rowId: live.id };
   const condition = { fieldId: field.id, operator, values };
   return live ? { type: 'change', rowId: live.id, condition } : { type: 'add', condition };
@@ -465,9 +497,17 @@ export function buildCollectionConditionTokens(source: CollectionConditionSource
       const summary = source.summarizeValues?.(field, row.values) ?? null;
       const words = summary ?? collectionConditionValueLabels(field, row.values, source.formatValue);
       // A value no option names any more, with no words of its own from the list: an unknown value, still removable.
-      const unknown = summary === null && source.formatValue === undefined && field.kind !== 'time'
-        && field.valueOptions.length > 0 && row.values.some((value) =>
-          !field.valueOptions.some((option) => includesValue(collectionConditionOptionValues(option), value)));
+      let unknown = false;
+      if (summary === null && source.formatValue === undefined && field.kind !== 'time'
+        && field.valueOptions.length > 0 && row.values.length > 0) {
+        const knownKeys = new Set<string>();
+        for (const option of field.valueOptions) {
+          for (const candidate of collectionConditionOptionValues(option)) {
+            knownKeys.add(valueKey(candidate));
+          }
+        }
+        unknown = row.values.some((value) => !knownKeys.has(valueKey(value)));
+      }
       const value = row.operator === 'unavailable' ? labels.operators.unavailable
         : unknown ? labels.unknownValue(field.label)
         : words.join(row.operator === 'between' ? ' – ' : `${labels.or} `);

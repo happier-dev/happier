@@ -776,38 +776,97 @@ type VirtualizedListRowProps<Item> = Readonly<{
 class VirtualizedListRow<Item> extends PureComponent<
   VirtualizedListRowProps<Item>
 > {
+  private cachedRoving: HappierRovingCollectionItem | null = null;
+  private cachedSelection: ListItemSelectionContextValue | null = null;
+
+  private readonly handleFocus = (): void => {
+    this.props.onFocus(this.props.itemKey);
+  };
+
+  private readonly handleKeyDown = (key: string, event: unknown): boolean =>
+    this.props.onRovingKey(this.props.rowIndex, key, event);
+
+  private readonly handleRegister = (target: HappierFocusable | null): void => {
+    this.props.registerTarget(this.props.itemKey, target);
+  };
+
+  private readonly handleSelect = (
+    event?: HappierGestureResponderEvent,
+  ): ListItemSelectionDisposition => this.props.onSelect(this.props.itemKey, event);
+
+  private resolveRoving(
+    props: VirtualizedListRowProps<Item>,
+  ): HappierRovingCollectionItem | null {
+    if (!props.selectionEnabled && !props.rovingEnabled) {
+      this.cachedRoving = null;
+      return null;
+    }
+    const previous = this.cachedRoving;
+    if (previous !== null && previous.isTabStop === props.isTabStop) {
+      return previous;
+    }
+    const next: HappierRovingCollectionItem = {
+      isTabStop: props.isTabStop,
+      onFocus: this.handleFocus,
+      onKeyDown: this.handleKeyDown,
+      register: this.handleRegister,
+    };
+    this.cachedRoving = next;
+    return next;
+  }
+
+  private resolveSelection(
+    props: VirtualizedListRowProps<Item>,
+    roving: HappierRovingCollectionItem | null,
+  ): ListItemSelectionContextValue | null {
+    if (!props.selectionEnabled || roving === null) {
+      this.cachedSelection = null;
+      return null;
+    }
+    const positionInSet = props.index + 1;
+    const rowCount =
+      props.accessibilityPattern === 'grid'
+        ? props.collectionSize
+        : props.setSize;
+    const previous = this.cachedSelection;
+    if (
+      previous !== null &&
+      previous.itemKey === props.itemKey &&
+      previous.multiSelectable === props.multiSelectable &&
+      previous.selected === props.selected &&
+      previous.activatable === props.activatable &&
+      previous.positionInSet === positionInSet &&
+      previous.setSize === props.setSize &&
+      previous.roving === roving &&
+      previous.accessibilityPattern === props.accessibilityPattern &&
+      previous.unavailableReason === props.unavailableReason &&
+      previous.rowIndex === props.accessibilityRowIndex &&
+      previous.rowCount === rowCount
+    ) {
+      return previous;
+    }
+    const next: ListItemSelectionContextValue = {
+      itemKey: props.itemKey,
+      multiSelectable: props.multiSelectable,
+      selected: props.selected,
+      activatable: props.activatable,
+      select: this.handleSelect,
+      positionInSet,
+      setSize: props.setSize,
+      roving,
+      accessibilityPattern: props.accessibilityPattern,
+      unavailableReason: props.unavailableReason,
+      rowIndex: props.accessibilityRowIndex,
+      rowCount,
+    };
+    this.cachedSelection = next;
+    return next;
+  }
+
   render(): ReactElement {
     const props = this.props;
-    const roving: HappierRovingCollectionItem | null =
-      props.selectionEnabled || props.rovingEnabled
-        ? {
-            isTabStop: props.isTabStop,
-            onFocus: () => props.onFocus(props.itemKey),
-            onKeyDown: (key, event) =>
-              props.onRovingKey(props.rowIndex, key, event),
-            register: (target) => props.registerTarget(props.itemKey, target),
-          }
-        : null;
-    const selection: ListItemSelectionContextValue | null =
-      props.selectionEnabled && roving !== null
-        ? {
-            itemKey: props.itemKey,
-            multiSelectable: props.multiSelectable,
-            selected: props.selected,
-            activatable: props.activatable,
-            select: (event) => props.onSelect(props.itemKey, event),
-            positionInSet: props.index + 1,
-            setSize: props.setSize,
-            roving,
-            accessibilityPattern: props.accessibilityPattern,
-            unavailableReason: props.unavailableReason,
-            rowIndex: props.accessibilityRowIndex,
-            rowCount:
-              props.accessibilityPattern === 'grid'
-                ? props.collectionSize
-                : props.setSize,
-          }
-        : null;
+    const roving = this.resolveRoving(props);
+    const selection = this.resolveSelection(props, roving);
     const authoredItem = props.renderItem(
       props.item,
       props.index,

@@ -152,9 +152,8 @@ export type CreateReviewCommentFingerprintInput = Readonly<{
     engineId?: string | null;
 }>;
 
-function escapeRegExp(value: string): string {
-    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
+const SENSITIVE_ASSIGNMENT_PATTERN = /\b([A-Z0-9_]*(?:API_?KEY|SECRET|TOKEN|PASSWORD|CREDENTIAL|AUTH)[A-Z0-9_]*)\s*=\s*([^\s,;]+)/gi;
+const SENSITIVE_FLAG_PATTERN = /(^|[\s,;])(--(?:api-?key|secret|token|password|credential|auth)(?:=|\s+))([^\s,;]+)/gi;
 
 function normalizeOptionalText(value: string | null | undefined): string | undefined {
     const normalized = String(value ?? '').trim();
@@ -181,12 +180,12 @@ export function redactReviewCommentSensitiveText(
     let out = redactBugReportSensitiveText(String(input ?? ''));
     for (const raw of options.redactedValues ?? []) {
         const secret = String(raw ?? '').trim();
-        if (!secret) continue;
-        out = out.replace(new RegExp(escapeRegExp(secret), 'g'), '[REDACTED]');
+        if (!secret || !out.includes(secret)) continue;
+        out = out.replaceAll(secret, '[REDACTED]');
     }
     return out
-        .replace(/\b([A-Z0-9_]*(?:API_?KEY|SECRET|TOKEN|PASSWORD|CREDENTIAL|AUTH)[A-Z0-9_]*)\s*=\s*([^\s,;]+)/gi, '$1=[REDACTED]')
-        .replace(/(^|[\s,;])(--(?:api-?key|secret|token|password|credential|auth)(?:=|\s+))([^\s,;]+)/gi, '$1$2[REDACTED]');
+        .replace(SENSITIVE_ASSIGNMENT_PATTERN, '$1=[REDACTED]')
+        .replace(SENSITIVE_FLAG_PATTERN, '$1$2[REDACTED]');
 }
 
 export function createReviewCommentFingerprintV1(

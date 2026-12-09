@@ -67,14 +67,29 @@ export function captureSeverityTone(severity: number | null | undefined): 'dange
   return word === 'error' || word === 'fatal' ? 'danger' : word === 'warn' ? 'warning' : 'secondary';
 }
 
-/** A log line's own clock, to the millisecond, in the reader's locale. */
-export function captureClockOf(locale: string, at: number): string {
-  return new Intl.DateTimeFormat(locale, {
+const CAPTURE_CLOCK_FORMATTER_CACHE_MAX = 32;
+const captureClockFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function getCaptureClockFormatter(locale: string): Intl.DateTimeFormat {
+  let formatter = captureClockFormatters.get(locale);
+  if (formatter) return formatter;
+  formatter = new Intl.DateTimeFormat(locale, {
     hour: 'numeric',
     minute: '2-digit',
     second: '2-digit',
     fractionalSecondDigits: 3,
-  }).format(at);
+  });
+  if (captureClockFormatters.size >= CAPTURE_CLOCK_FORMATTER_CACHE_MAX) {
+    const oldest = captureClockFormatters.keys().next().value;
+    if (oldest !== undefined) captureClockFormatters.delete(oldest);
+  }
+  captureClockFormatters.set(locale, formatter);
+  return formatter;
+}
+
+/** A log line's own clock, to the millisecond, in the reader's locale. */
+export function captureClockOf(locale: string, at: number): string {
+  return getCaptureClockFormatter(locale).format(at);
 }
 
 /**
@@ -97,12 +112,28 @@ export function requestLabelOf(summary: DatabaseCaptureSummaryV1): string {
     : summary.shape ?? summary.kind;
 }
 
+const CAPTURE_SHARE_FORMATTER_CACHE_MAX = 64;
+const captureShareFormatters = new Map<string, Intl.NumberFormat>();
+
+function getCaptureShareFormatter(locale: string | undefined, maxFractionDigits: 0 | 1): Intl.NumberFormat {
+  const key = `${locale ?? ''}\0${maxFractionDigits}`;
+  let formatter = captureShareFormatters.get(key);
+  if (formatter) return formatter;
+  formatter = new Intl.NumberFormat(locale, {
+    maximumFractionDigits: maxFractionDigits,
+    minimumFractionDigits: 0,
+  });
+  if (captureShareFormatters.size >= CAPTURE_SHARE_FORMATTER_CACHE_MAX) {
+    const oldest = captureShareFormatters.keys().next().value;
+    if (oldest !== undefined) captureShareFormatters.delete(oldest);
+  }
+  captureShareFormatters.set(key, formatter);
+  return formatter;
+}
+
 export function formatCaptureShare(value: number | null, locale?: string): string {
   if (value === null || !Number.isFinite(value)) return '—';
-  return `${new Intl.NumberFormat(locale, {
-    maximumFractionDigits: value < 0.1 ? 1 : 0,
-    minimumFractionDigits: 0,
-  }).format(value * 100)}%`;
+  return `${getCaptureShareFormatter(locale, value < 0.1 ? 1 : 0).format(value * 100)}%`;
 }
 
 const TIGHT_BEFORE = new Set(['.', ',', ')', ']', ';', ':']);

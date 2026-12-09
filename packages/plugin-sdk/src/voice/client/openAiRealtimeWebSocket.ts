@@ -114,9 +114,26 @@ export function createOpenAiRealtimeWebSocketDriver(input: OpenAiRealtimeWebSock
     if (socket.bufferedAmount > maxBufferedAmountBytes) throw providerError('voice_connection_backpressure');
     socket.send(JSON.stringify(value));
   };
+  const exceedsUtf8ByteLimit = (value: string, maxBytes: number): boolean => {
+    // Each UTF-16 code unit encodes to 1..3 UTF-8 bytes (a surrogate pair is 2 code units -> 4 bytes <= 6).
+    if (value.length * 3 <= maxBytes) return false;
+    if (value.length > maxBytes) return true;
+    return textEncoder.encode(value).byteLength > maxBytes;
+  };
   const flushEarlyAudio = (): void => {
-    while (earlyAudio.length > 0) sendJson({ type: 'input_audio_buffer.append', audio: earlyAudio.shift()! });
-    earlyAudioBytes = 0;
+    let sentCount = 0;
+    try {
+      for (; sentCount < earlyAudio.length; sentCount += 1) {
+        sendJson({ type: 'input_audio_buffer.append', audio: earlyAudio[sentCount]! });
+      }
+      earlyAudio.length = 0;
+      earlyAudioBytes = 0;
+    } catch (error) {
+      if (sentCount > 0) {
+        earlyAudio.splice(0, sentCount);
+      }
+      throw error;
+    }
   };
 
   return Object.freeze({
@@ -185,7 +202,7 @@ export function createOpenAiRealtimeWebSocketDriver(input: OpenAiRealtimeWebSock
         listen(ws, 'message', (raw) => {
           const data = record(raw)?.data;
           if (typeof data !== 'string') return;
-          if (textEncoder.encode(data).byteLength > INBOUND_CONTROL_MAX_BYTES) {
+          if (exceedsUtf8ByteLimit(data, INBOUND_CONTROL_MAX_BYTES)) {
             if (!closing) handlers.onRemoteClose(`${input.diagnosticPrefix}_control_oversized`);
             return;
           }

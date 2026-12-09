@@ -29,9 +29,11 @@ export type WorkflowActivityPublisher = Readonly<{
 }>;
 
 type CommittedRunState = Readonly<{
+  sourceSnapshot: SessionWorkflowRunSnapshotV1;
   snapshot: SessionWorkflowRunSnapshotV1;
   display: SessionWorkflowRunSnapshotV1;
   headline: SessionWorkflowRunHeadlineV1;
+  entries: readonly SessionAgentActivityEntryV1[];
 }>;
 
 function buildRunHeadline(
@@ -123,6 +125,7 @@ export function createWorkflowActivityPublisher(params: Readonly<{
   const committedByRun = new Map<string, CommittedRunState>();
   const seededRunIds = new Set<string>();
   let lastPublishedHeadlineFingerprint: string | null = null;
+  let headlinesDirty = true;
 
   async function seedCommittedRunState(runId: string): Promise<void> {
     if (committedByRun.has(runId) || seededRunIds.has(runId) || !params.readCommittedRunSnapshot) return;
@@ -130,10 +133,13 @@ export function createWorkflowActivityPublisher(params: Readonly<{
     seededRunIds.add(runId);
     if (!snapshot) return;
     committedByRun.set(runId, {
+      sourceSnapshot: snapshot,
       snapshot,
       display: snapshot,
       headline: buildRunHeadline(snapshot, now()),
+      entries: projectWorkflowRunAgentActivityEntries(snapshot),
     });
+    headlinesDirty = true;
   }
 
   async function publish(input: WorkflowActivityPublishInput): Promise<WorkflowActivityPublishResult> {
@@ -153,14 +159,18 @@ export function createWorkflowActivityPublisher(params: Readonly<{
         continue;
       }
       const committed = committedByRun.get(runId);
+      if (committed && committed.sourceSnapshot === snapshot) continue;
       const materialChange = isWorkflowRunSnapshotMaterialChange(committed?.snapshot, snapshot);
       if (!materialChange && committed) {
         const display = { ...snapshot, recordRevision: committed.snapshot.recordRevision };
         committedByRun.set(runId, {
+          sourceSnapshot: snapshot,
           snapshot: committed.snapshot,
           display,
           headline: buildRunHeadline(display, committed.headline.recordUpdatedAt),
+          entries: projectWorkflowRunAgentActivityEntries(display),
         });
+        headlinesDirty = true;
         continue;
       }
       const snapshotToCommit = {
@@ -170,10 +180,13 @@ export function createWorkflowActivityPublisher(params: Readonly<{
       try {
         await params.commitRecord(snapshotToCommit);
         committedByRun.set(runId, {
+          sourceSnapshot: snapshot,
           snapshot: snapshotToCommit,
           display: snapshotToCommit,
           headline: buildRunHeadline(snapshotToCommit, now()),
+          entries: projectWorkflowRunAgentActivityEntries(snapshotToCommit),
         });
+        headlinesDirty = true;
       } catch (error) {
         const retryable = isRetryableWorkflowActivityRecordWriteError(error);
         (retryable ? failedRunIds : permanentFailedRunIds).push(runId);
@@ -182,32 +195,48 @@ export function createWorkflowActivityPublisher(params: Readonly<{
     }
 
     for (const runId of [...committedByRun.keys()]) {
-      if (!input.snapshots.has(runId)) committedByRun.delete(runId);
+      if (!input.snapshots.has(runId)) {
+        committedByRun.delete(runId);
+        headlinesDirty = true;
+      }
     }
     for (const [runId, snapshot] of input.snapshots) {
       if (changed.has(runId)) continue;
       const committed = committedByRun.get(runId);
-      if (!committed) continue;
+      if (!committed || committed.sourceSnapshot === snapshot) continue;
       const display = { ...snapshot, recordRevision: committed.snapshot.recordRevision };
       committedByRun.set(runId, {
+        sourceSnapshot: snapshot,
         snapshot: committed.snapshot,
         display,
         headline: buildRunHeadline(display, committed.headline.recordUpdatedAt),
+        entries: projectWorkflowRunAgentActivityEntries(display),
       });
+      headlinesDirty = true;
+    }
+
+    if (!headlinesDirty) {
+      return { failedRunIds, permanentFailedRunIds };
     }
 
     const committedStates = [...committedByRun.values()];
-    const entries = committedStates.flatMap((state) => projectWorkflowRunAgentActivityEntries(state.display));
-    const updatedAt = entries.reduce(
-      (latest, entry) => Math.max(latest, entry.updatedAt),
-      committedStates.reduce((latest, state) => Math.max(latest, state.headline.updatedAt), 0),
-    );
+    const entries: SessionAgentActivityEntryV1[] = [];
+    let updatedAt = 0;
+    const runs: SessionWorkflowRunHeadlineV1[] = [];
+    for (const state of committedStates) {
+      runs.push(state.headline);
+      if (state.headline.updatedAt > updatedAt) updatedAt = state.headline.updatedAt;
+      for (const entry of state.entries) {
+        entries.push(entry);
+        if (entry.updatedAt > updatedAt) updatedAt = entry.updatedAt;
+      }
+    }
     const bundle: SessionActivityHeadlineBundleV1 = {
       workflow: buildSessionWorkflowActivityHeadline({
         backendId: params.backendId,
         ...(params.agentId ? { agentId: params.agentId } : {}),
         updatedAt,
-        runs: committedStates.map((state) => state.headline),
+        runs,
       }),
       agentActivity: buildSessionAgentActivityHeadline({
         backendId: params.backendId,
@@ -227,6 +256,7 @@ export function createWorkflowActivityPublisher(params: Readonly<{
       // Rejected metadata writes remain retryable even when the durable record already landed.
       lastPublishedHeadlineFingerprint = fingerprint;
     }
+    headlinesDirty = false;
     return { failedRunIds, permanentFailedRunIds };
   }
 
