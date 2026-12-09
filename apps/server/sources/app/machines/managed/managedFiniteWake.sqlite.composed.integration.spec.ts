@@ -45,6 +45,7 @@ import { defineMachineProvisionerSchemas, MachineProvisionerCheckResultProtocolV
     MachineProvisionerPowerResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { registerSocketRpcHandlers } from '@/app/api/socket/rpc/registerSocketRpcHandlers';
+import { buildRpcMethodRoom } from '@/app/api/socket/rpc/rpcMethodRoom';
 import { registerSocketRoomDiscovery } from '@/app/api/socket/socketRoomDiscovery';
 import { createFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from '@/app/api/testkit/socketHarness';
 import { qualifyCurrentAccountStoredContentSocket } from '@/app/api/testkit/accountStoredContentCompatibility';
@@ -143,6 +144,20 @@ describe('finite managed wake original Action authority (real storage)', () => {
         const check = (origin?: ExternalActionExecutionAuthorizationV1) => inTx(tx =>
             assertManagedWakeOriginCurrentInTx(tx, { row, target, ...{ actionOrigin: origin } }));
         return { account, controller, controllerKeys, guest, guestKeys, row, target, actionOrigin, check, requestId };
+    }
+
+    function setupStoppedGuestDispatch(test: Awaited<ReturnType<typeof setup>>) {
+        const emitWake = vi.fn(async () => { throw new Error('Passive discovery must not wake the guest'); });
+        const controllerSocket = createFakeSocket({ id: 'wake-controller', data: {
+            clientType: 'machine-scoped', userId: test.account.id, machineId: test.controller.id,
+            verifiedMachineInstallationId: test.controller.installationId,
+        }, timeout: () => ({ emitWithAck: emitWake }) });
+        qualifyCurrentAccountStoredContentSocket(controllerSocket);
+        const wakeRoom = buildRpcMethodRoom({ userId: test.account.id,
+            method: `${test.controller.id}:${MANAGED_FINITE_WAKE_RPC_METHOD}` });
+        const io = createSocketRoomDiscoveryHarness(async room =>
+            room === wakeRoom || room === controllerSocket.id ? [controllerSocket] : []);
+        return { dispatch: createExternalActionDaemonDispatcher({ io }), emitWake };
     }
 
     it('delivers four explicit Sends after a confirmed managed Stop without leaving Pending inputs', async () => {
@@ -1111,7 +1126,8 @@ describe('finite managed wake original Action authority (real storage)', () => {
             // A retained signed root cannot outlive its installed signer.
             await db.machine.update({ where: { id: test.guest.id }, data: { installationId: randomUUID() } });
             expect(await runWithServerHttpBaseUrl(origin, () => executor.execute(actionId, actionInput, context)))
-                .toMatchObject({ ok: false, errorCode: 'action_failed', failureCause: { httpStatus: 401 } });
+                .toMatchObject({ ok: false, errorCode: 'action_forbidden',
+                    failureCause: { httpStatus: 401, phase: 'home.authorization.machine_identity' } });
             expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toEqual(retried);
         } finally { await app.close(); restoreEnv(envBefore); }
     });
@@ -1731,11 +1747,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
 
     it('leaves passive file discovery asleep through the real Home route', async () => {
         const test = await setup();
-        const methods: string[] = [];
-        const dispatch = createExternalActionDaemonDispatcher({ io: new Server(), forwardRpc: async request => {
-            methods.push(request.method);
-            throw new Error('Passive discovery must not contact the stopped guest or its controller');
-        } });
+        const { dispatch, emitWake } = setupStoppedGuestDispatch(test);
         const token = await auth.createToken(test.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as unknown as ServerFastify;
         app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
@@ -1746,9 +1758,11 @@ describe('finite managed wake original Action authority (real storage)', () => {
                 headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${token}` },
                 payload: { v: 1, requestId: test.requestId, target: { kind: 'machine', machineId: test.guest.id },
                     input: { rootPath: '/work', path: '.' } } });
-            expect(result.json()).toMatchObject({ execution: { ok: false, errorCode: 'target_unavailable' } });
-            expect(methods).toEqual([]);
-            expect((await db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } })).desired).toBe('stop');
+            expect(result.json()).toMatchObject({ execution: { ok: false, errorCode: 'target_unavailable',
+                details: { reason: 'machine_stopped', requiredFact: 'machine_online', remedy: 'reconnect_machine' } } });
+            expect(emitWake).not.toHaveBeenCalled();
+            expect(await db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } }))
+                .toMatchObject({ desired: 'stop', intentRevision: test.row.intentRevision });
         } finally { await app.close(); }
     });
 
@@ -1772,18 +1786,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
             material: { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) }, randomBytes: tweetnacl.randomBytes,
             projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
         }), machineRuntimeDemand: 'required' as const };
-        const methods: string[] = [];
-        const admittedRoots: ExternalActionExecutionAuthorizationV1[] = [];
-        const dispatch = createExternalActionDaemonDispatcher({ io: new Server(), forwardRpc: async request => {
-            methods.push(request.method);
-            if (request.method === `${test.controller.id}:${MANAGED_FINITE_WAKE_RPC_METHOD}`) {
-                const root = ExternalActionExecutionAuthorizationV1Schema.parse(
-                    (request.callParams as { actionOrigin: unknown }).actionOrigin);
-                await test.check(root);
-                admittedRoots.push(root);
-            }
-            return { ok: false, error: 'passive_guest_unavailable' };
-        } });
+        const { dispatch, emitWake } = setupStoppedGuestDispatch(test);
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as unknown as ServerFastify;
         app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
         enableAuthentication(app); registerExternalActionRoutes(app, { dispatch });
@@ -1792,11 +1795,11 @@ describe('finite managed wake original Action authority (real storage)', () => {
             const response = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`,
                 headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${pat.token}` },
                 payload: envelope });
-            expect(response.json()).toMatchObject({ code: 'target_unavailable' });
-            expect(admittedRoots.map(root => ({ actionId: root.binding.actionId, credentialId: root.binding.credentialId })))
-                .toEqual([]);
-            expect(methods).toEqual([]);
-            expect((await db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } })).desired).toBe('stop');
+            expect(response.json()).toMatchObject({ code: 'target_unavailable',
+                diagnostic: { reason: 'machine_stopped', requiredFact: 'machine_online', remedy: 'reconnect_machine' } });
+            expect(emitWake).not.toHaveBeenCalled();
+            expect(await db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } }))
+                .toMatchObject({ desired: 'stop', intentRevision: test.row.intentRevision });
         } finally { await app.close(); }
     });
 
