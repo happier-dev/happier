@@ -18,12 +18,12 @@ import { Item } from '@/components/ui/lists/Item';
 import { Modal } from '@/modal';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
-import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import { useGlobalSearchParams } from '@/components/appShell/workspace/destinationRoute';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
@@ -79,11 +79,7 @@ export const AccountTriggersSection = React.memo(function AccountTriggersSection
     answersLink?: boolean }>) {
     const params = useGlobalSearchParams<{ serverId?: string | string[] }>();
     const serverId = readSessionRouteServerId(params);
-    const { binding, resolution } = useServerCredentialAccountScopeBinding(serverId);
-    const lastBinding = React.useRef<ServerAccountScopeLifetime | null>(null);
-    const displayBinding = binding ?? (resolution.kind === 'bound'
-        && areServerAccountScopesEqual(lastBinding.current?.scope, resolution.scope) ? lastBinding.current : null);
-    lastBinding.current = displayBinding;
+    const { displayBinding, resolution } = useServerCredentialAccountScopeDisplayBinding(serverId);
     const activeScope = useActiveServerAccountScope();
     const scope = serverId ? displayBinding?.scope : activeScope;
     if (serverId && !displayBinding && resolution.kind !== 'resolving') return <SurfaceStateCard size="line" kind="unavailable"

@@ -250,6 +250,8 @@ describe('retired Automation routes', () => {
         await waitForHomeGovernance(() => expect(body()?.projectTarget).toEqual(projectB));
         await act(async () => { body()!.onChange({ ...body()!.draftStore.get(), name: 'B updated' }, 'rename', true); });
         const credentialsRead = TokenStorage.getCredentialsForServerUrl.bind(TokenStorage);
+        const credentials = await credentialsRead('https://other-automation.test', { serverId: serverB });
+        if (!credentials) throw new Error('Expected the synthetic B Home credential');
         const recheck = createDeferred<void>();
         let rechecking = false;
         const credentialBoundary = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (url, options) => {
@@ -257,8 +259,9 @@ describe('retired Automation routes', () => {
             return credentialsRead(url, options);
         });
         try {
-            const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
-            await act(async () => { await upsertServerProfile({ serverUrl: 'https://other-automation.test', name: 'B renamed' }); });
+            await act(async () => {
+                expect(await TokenStorage.setCredentialsForServerUrl('https://other-automation.test', { serverId: serverB }, credentials)).toBe(true);
+            });
             await waitForHomeGovernance(() => expect(rechecking).toBe(true));
             expect(body()?.draftStore.get().name).toBe('B updated');
             await act(async () => { body()!.onSave!(); });
@@ -277,6 +280,49 @@ describe('retired Automation routes', () => {
         expect(homes.requests.filter(request => request.serverId === serverA && request.path.includes(`/v1/artifacts/${workflowId}`)
             && request.input !== null)).toEqual([]);
         expect(storage.getState().authoringMemory.workflowProjectTargetsByDefinitionId[workflowId]).toEqual(projectA);
+    });
+    it('never shows the unsaved B draft to a different Account that settles after a credential recheck', async () => {
+        const workflowId = '22222222-2222-4222-8222-222222222222';
+        await seedWorkflow(serverB, workflowId, 'B workflow');
+        homes.requests.splice(0);
+        homes.answer(serverB, '/v1/features', { body: createRootLayoutFeaturesResponse({ features: {
+            workflows: { enabled: true }, automations: { enabled: true },
+        } }) });
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        await getServerFeaturesSnapshot({ serverId: serverB, force: true });
+        route.params = { id: workflowId, serverId: serverB };
+        const { WorkflowEditorRoute } = await import('@/components/workflows/screens/WorkflowEditorRoute');
+        const { WorkflowEditorBody } = await import('@/components/workflows/screens/WorkflowEditorBody');
+        const { WorkflowEditorHostScreen } = await import('@/components/workflows/screens/WorkflowEditorHostScreen');
+        const screen = await renderRoute(<WorkflowEditorRoute />);
+        const body = (): React.ComponentProps<typeof WorkflowEditorBody> | undefined =>
+            screen.findAllByType<typeof WorkflowEditorBody>(WorkflowEditorBody)[0]?.props;
+        const lifetime = () => screen.findAllByType(WorkflowEditorHostScreen)[0]?.props.accountLifetime;
+        await waitForHomeGovernance(() => expect(body()?.draftStore.get().name).toBe('B workflow'));
+        await act(async () => { body()!.onChange({ ...body()!.draftStore.get(), name: 'B updated' }, 'rename', true); });
+        expect(lifetime()?.scope.accountId).toBe('account-b');
+        const credentialsRead = TokenStorage.getCredentialsForServerUrl.bind(TokenStorage);
+        const recheck = createDeferred<void>();
+        let rechecking = false;
+        const credentialBoundary = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (url, options) => {
+            if (url === 'https://other-automation.test') { rechecking = true; await recheck.promise; }
+            return credentialsRead(url, options);
+        });
+        try {
+            await act(async () => {
+                const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-c' })).toString('base64url')}.signature`;
+                expect(await TokenStorage.setCredentialsForServerUrl('https://other-automation.test', { serverId: serverB }, { token })).toBe(true);
+            });
+            await waitForHomeGovernance(() => expect(rechecking).toBe(true));
+        } finally {
+            recheck.resolve();
+            credentialBoundary.mockRestore();
+        }
+        await waitForHomeGovernance(() => expect(lifetime()?.scope.accountId).toBe('account-c'));
+        expect(lifetime()?.isCurrent()).toBe(true);
+        await waitForHomeGovernance(() => expect(body()?.draftStore.get().name).toBe('B workflow'));
+        expect(homes.requests.filter(request => request.path.includes(`/v1/artifacts/${workflowId}`)
+            && request.input !== null)).toEqual([]);
     });
     it('a reviewed B Plan never offers report-back from A same-id owned Session', async () => {
         const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');

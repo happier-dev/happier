@@ -8,11 +8,10 @@ import { WorkflowBuiltinEditorHostScreen, WorkflowPluginEditorHostScreen } from 
 import { WorkflowEditorHostScreen, type WorkflowEditorSource, type WorkflowSavedEntryIntent } from './WorkflowEditorHostScreen';
 import { WorkflowMissingDefinitionState } from './WorkflowMissingDefinitionState';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
-import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
-import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 const LazyWorkflowRepositoryEditorRoute = retryableLazy(() => import('./WorkflowRepositoryEditor')
     .then(module => ({ default: module.WorkflowRepositoryEditorRoute })));
@@ -29,13 +28,9 @@ export function WorkflowEditorRoute(): React.ReactElement {
         serverId?: string | string[];
     }>();
     const serverId = readSessionRouteServerId(params);
-    const { binding, resolution } = useServerCredentialAccountScopeBinding(serverId);
-    const lastBinding = React.useRef<ServerAccountScopeLifetime | null>(null);
     // A same-Account credential recheck retires authority, not the mounted draft.
     // Unknown, signed-out and different-Account resolutions cannot inherit its bytes.
-    const displayBinding = binding ?? (resolution.kind === 'bound'
-        && areServerAccountScopesEqual(lastBinding.current?.scope, resolution.scope) ? lastBinding.current : null);
-    lastBinding.current = displayBinding;
+    const { displayBinding, resolution } = useServerCredentialAccountScopeDisplayBinding(serverId);
     if (serverId && !displayBinding) return <WorkflowsGate>{resolution.kind === 'resolving'
         ? <SurfaceStateCard kind="loading" title={t('workflows.editor.loadingTitle')} />
         : <WorkflowMissingDefinitionState testID="workflow-detail-unavailable"

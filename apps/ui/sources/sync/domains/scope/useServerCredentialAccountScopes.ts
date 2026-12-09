@@ -14,6 +14,7 @@ import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/home
 import { prepareSessionListAccountScope } from '@/sync/runtime/orchestration/concurrentSessionCache';
 import { preparePluginUiProjectionWarmCacheEntries } from '@/sync/domains/state/warmCachePersistence';
 import {
+    areServerAccountScopesEqual,
     type ServerAccountScope,
     type ServerAccountScopeLifetime,
 } from './serverAccountScope';
@@ -408,6 +409,33 @@ export function useServerCredentialAccountScopeBinding(
         });
     }, [entry, normalized]);
     return inherited ?? own;
+}
+
+export type ServerCredentialAccountScopeDisplayState = ServerCredentialAccountScopeBindingState & Readonly<{
+    /**
+     * The lifetime a surface holding unsent state keeps showing. It is `binding` while current authority exists,
+     * and the last shown lifetime only while a credential recheck is still resolving or has settled to that same
+     * verified Account. It is display identity, never authority: after withdrawal `isCurrent()` is false and
+     * every read, write and action refuses through it. A different-Account, signed-out, unavailable or
+     * unknown-Home settlement yields `null`, so the surface retires and its state is never shown to them.
+     */
+    displayBinding: ServerAccountScopeLifetime | null;
+}>;
+
+/** One exact Home's identity, plus the display lifetime that carries unsent editor state through a same-Account recheck. */
+export function useServerCredentialAccountScopeDisplayBinding(
+    serverId: string | null | undefined,
+): ServerCredentialAccountScopeDisplayState {
+    const state = useServerCredentialAccountScopeBinding(serverId);
+    const normalized = normalizeCredentialScopeServerId(serverId);
+    const lastBinding = React.useRef<ServerAccountScopeLifetime | null>(null);
+    const { binding, resolution } = state;
+    const retained = lastBinding.current;
+    const displayBinding = binding ?? (retained !== null && (resolution.kind === 'resolving'
+        ? retained.scope.serverId === normalized
+        : resolution.kind === 'bound' && areServerAccountScopesEqual(retained.scope, resolution.scope)) ? retained : null);
+    lastBinding.current = displayBinding;
+    return React.useMemo(() => Object.freeze({ ...state, displayBinding }), [state, displayBinding]);
 }
 
 const InheritedServerCredentialAccountScopeContext = React.createContext<Readonly<{
