@@ -14,16 +14,6 @@ import { snapshotPluginHttpStreamRequest, wrapPluginHttpStream } from './stream'
 let httpDispatcher: import('undici').Agent | undefined;
 const plaintextGuardDispatchers = new WeakMap<(address: string) => void, import('undici').Agent>();
 
-type FetchInit = NonNullable<Parameters<typeof globalThis.fetch>[1]>;
-type FetchBody = FetchInit['body'];
-
-function toFetchBody(body: Uint8Array | undefined): FetchBody | undefined {
-  if (body === undefined || body === null) {
-    return undefined;
-  }
-  return body as FetchBody;
-}
-
 function createRequestAbortController(signal: AbortSignal | undefined): Readonly<{
   controller: AbortController;
   dispose(): void;
@@ -147,18 +137,24 @@ export function createGlobalFetchRuntime(runtimePolicy: Readonly<{
             const dispatcher = observationDispatcher ?? (guardsConnection ? guardDispatcher : undefined) ?? (httpDispatcher ??= new Agent({ headersTimeout: 0, bodyTimeout: 0 }));
       // Both body modes retain the invocation's deadline; Node/Bun add no shorter cutoff.
       const init = {
-        method: request.method, headers: request.headers, body: toFetchBody(request.body),
+        method: request.method, headers: request.headers,
         signal: requestAbort.controller.signal,
         redirect: request.redirect === 'follow' ? 'manual' : request.redirect,
-        dispatcher, timeout: false,
-                ...(nativeTlsValidation ? { tls: nativeTlsValidation } : {}),
-            } satisfies RequestInit & { dispatcher: typeof dispatcher; timeout: false; tls?: typeof nativeTlsValidation };
+      } satisfies Pick<RequestInit, 'method' | 'headers' | 'signal' | 'redirect'>;
       // Node's native fetch can use a different dispatcher ABI than this package.
       // Bun owns the native TLS callback above and ignores the Undici dispatcher.
       // A guarded plaintext request needs the Undici connector on every runtime.
-      const response = process.versions.bun && !guardsConnection
-        ? await globalThis.fetch(request.url, init)
-        : await fetchWithDispatcher(request.url, { ...init, body: request.body });
+      if (process.versions.bun && !guardsConnection) {
+        const nativeInit = {
+          ...init,
+          body: request.body == null ? undefined : Uint8Array.from(request.body),
+          timeout: false,
+          ...(nativeTlsValidation ? { tls: nativeTlsValidation } : {}),
+        };
+        const response = await globalThis.fetch(request.url, nativeInit);
+        return { response, requestAbort, tlsPeer, dispose };
+      }
+      const response = await fetchWithDispatcher(request.url, { ...init, body: request.body, dispatcher });
             return { response, requestAbort, tlsPeer, dispose };
         } catch (error) {
             await dispose();

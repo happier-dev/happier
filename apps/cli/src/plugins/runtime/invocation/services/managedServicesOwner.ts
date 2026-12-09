@@ -2253,8 +2253,14 @@ function mergeManagedServiceRequestHeaders(
     return merged;
 }
 
+type ManagedServiceFetchResponse = Pick<Response, 'type' | 'status' | 'statusText' | 'body'> & {
+    headers: Pick<Headers, 'get' | 'forEach'>;
+};
+
+type ManagedServiceFetch = (...args: Parameters<typeof globalThis.fetch>) => Promise<ManagedServiceFetchResponse>;
+
 function readManagedServiceResponseHeaders(
-    response: Response,
+    response: ManagedServiceFetchResponse,
 ): Readonly<Record<string, string>> {
     const headers: Record<string, string> = Object.create(null);
     Object.entries(readDecodedFetchResponseHeaders(response)).forEach(([rawName, value]) => {
@@ -2381,7 +2387,7 @@ function trackManagedServiceResponseBody(input: Readonly<{
 }
 
 async function executeManagedServiceFetch(input: Readonly<{
-    fetch: typeof globalThis.fetch;
+    fetch: ManagedServiceFetch;
     target: URL;
     init: RequestInit;
     /** Host-injected headers carry credentials even when their names are custom. */
@@ -2453,7 +2459,7 @@ async function executeManagedServiceFetch(input: Readonly<{
             'Managed-service request is unavailable',
         );
     }
-    let response: Response;
+    let response: ManagedServiceFetchResponse;
     try {
         response = await fetchWithCredentialRedirectRefusal(input.target, {
             ...input.init,
@@ -3163,15 +3169,24 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
         }
     };
     const platformFetch = globalThis.fetch.bind(globalThis);
-    const hostFetch: typeof globalThis.fetch = input.fetch ?? (async (target, init) => {
+    const hostFetch: ManagedServiceFetch = input.fetch ?? (async (target, init) => {
         init?.signal?.throwIfAborted();
-        const { Agent } = await loadUndici();
+        if (process.versions.bun) {
+            const options = { ...init, timeout: false };
+            return platformFetch(target, options);
+        }
+
+        // Managed requests and their redirects use URL targets and buffered byte bodies.
+        const body = init?.body;
+        if ((typeof target !== 'string' && !(target instanceof URL))
+            || (body != null && !(body instanceof Uint8Array))) {
+            throw new TypeError('Managed-service fetch requires a URL and a buffered body');
+        }
+        const { Agent, fetch } = await loadUndici();
         init?.signal?.throwIfAborted();
+        // Keep transport deadlines under the owning request and handle lifetimes.
         const dispatcher = managedServiceHttpDispatcher ??= new Agent({ headersTimeout: 0, bodyTimeout: 0 });
-        // Node consumes the dispatcher; Bun consumes timeout:false. Both keep
-        // transport deadlines beneath the owning caller/handle lifetime.
-        const options = { ...init, dispatcher, timeout: false };
-        return platformFetch(target, options);
+        return fetch(target, { ...init, body, headers: Array.from(new Headers(init?.headers)), dispatcher });
     });
     const removeSemanticEntry = (
         entry: ManagedServicesSemanticEntry,

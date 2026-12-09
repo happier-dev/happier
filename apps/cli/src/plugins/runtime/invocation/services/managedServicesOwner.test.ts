@@ -4181,14 +4181,11 @@ describe('managed-services SVC09 owner', () => {
         const previousDispatcher = getGlobalDispatcher();
         const ambientDispatcher = new Agent({ headersTimeout: 25, bodyTimeout: 25 });
         setGlobalDispatcher(ambientDispatcher);
-        // Negative wiring control at the real fetch boundary: losing the
-        // host dispatcher must expose the ambient header deadline again.
-        const platformFetch = globalThis.fetch.bind(globalThis);
-        const miswiredFetch = wiring === 'missing-dispatcher'
-            ? vi.spyOn(globalThis, 'fetch').mockImplementation((target, init) => {
-                const { dispatcher: _dispatcher, ...options } = init as RequestInit & { dispatcher?: unknown };
-                return platformFetch(target, options);
-            }) : undefined;
+        // A Node fetch backed by the ambient dispatcher is the negative control.
+        const ambientFetch = globalThis.fetch.bind(globalThis);
+        const unexpectedNativeFetch = wiring === 'bound' && !process.versions.bun
+            ? vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Managed HTTP called native Node fetch'))
+            : undefined;
         const arrived = deferred<ServerResponse>();
         const server = createServer((request, response) => {
             request.resume();
@@ -4205,7 +4202,7 @@ describe('managed-services SVC09 owner', () => {
             await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
             const address = server.address();
             if (!address || typeof address === 'string') throw new Error('Missing loopback endpoint');
-            const harness = createHarness();
+            const harness = createHarness(wiring === 'missing-dispatcher' ? ambientFetch : undefined);
             harness.moveHealthyEndpoint(`http://127.0.0.1:${address.port}`, address.port);
             handle = await harness.owner.bindScope(harness.scope, exec).supervise({
                 id: 'gateway', mode: { kind: 'spawn', launch: { executable: {} as never },
@@ -4213,7 +4210,12 @@ describe('managed-services SVC09 owner', () => {
             });
             const pending = handle.request({ pathAndQuery: '/native/message', method: 'POST', body: new TextEncoder().encode('input') })
                 .then(response => ({ response }), error => ({ error }));
-            const nativeResponse = await arrived.promise;
+            const nativeResponse = await Promise.race([
+                arrived.promise,
+                pending.then(result => {
+                    throw ('error' in result ? result.error : new Error('Managed HTTP completed before reaching the server'));
+                }),
+            ]);
             if (phase === 'headers') {
                 // As for the body case, allow the ambient coarse timer to tick.
                 await new Promise(resolve => setTimeout(resolve, 2_000));
@@ -4246,7 +4248,7 @@ describe('managed-services SVC09 owner', () => {
             }
         } finally {
             await handle?.dispose();
-            miswiredFetch?.mockRestore();
+            unexpectedNativeFetch?.mockRestore();
             setGlobalDispatcher(previousDispatcher);
             vi.useRealTimers();
             server.closeAllConnections();

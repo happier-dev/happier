@@ -75,12 +75,31 @@ export function resolveCredentialRequestRedirect(params: Readonly<{
   return { url: destination.href, method: dropBody ? 'GET' : method, headers, dropBody, crossOrigin };
 }
 
+type RedirectResponse = Pick<Response, 'type' | 'status'> & {
+  body: Pick<ReadableStream, 'cancel'> | null;
+  headers: Pick<Headers, 'get'>;
+};
+
+type RedirectFetch<T extends RedirectResponse> = (...args: Parameters<typeof fetch>) => Promise<T>;
+
+export function fetchWithCredentialRedirectRefusal(
+  input: Parameters<typeof fetch>[0],
+  init?: Parameters<typeof fetch>[1],
+  fetchImpl?: typeof fetch,
+  privateCredentialHeaderNames?: ReadonlySet<string>,
+): Promise<Response>;
+export function fetchWithCredentialRedirectRefusal<T extends RedirectResponse>(
+  input: Parameters<typeof fetch>[0],
+  init: Parameters<typeof fetch>[1],
+  fetchImpl: RedirectFetch<T>,
+  privateCredentialHeaderNames?: ReadonlySet<string>,
+): Promise<T>;
 export async function fetchWithCredentialRedirectRefusal(
   input: Parameters<typeof fetch>[0],
   init?: Parameters<typeof fetch>[1],
-  fetchImpl: typeof fetch = (input, init) => globalThis.fetch(input, init),
+  fetchImpl: RedirectFetch<RedirectResponse> = (input, init) => globalThis.fetch(input, init),
   privateCredentialHeaderNames?: ReadonlySet<string>,
-): Promise<Response> {
+): Promise<RedirectResponse> {
   let currentInput = input;
   let currentInit = { ...init, redirect: CREDENTIAL_REQUEST_REDIRECT_POLICY.redirect };
   // A Request may own a one-shot stream. Retain a clone for a permitted same-origin replay.

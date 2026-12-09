@@ -8,7 +8,9 @@ function createResponseTooLargeError(): PluginError {
   });
 }
 
-function hasOversizedDeclaredResponseBody(response: Response): boolean {
+type BoundedFetchResponse = Pick<Response, 'body'> & { headers: Pick<Headers, 'get'> };
+
+function hasOversizedDeclaredResponseBody(response: BoundedFetchResponse): boolean {
   const contentLength = response.headers.get('content-length');
   if (contentLength === null || !/^\d+$/.test(contentLength)) {
     return false;
@@ -19,7 +21,7 @@ function hasOversizedDeclaredResponseBody(response: Response): boolean {
 }
 
 export async function readBoundedPluginHttpResponseBody(
-  response: Response,
+  response: BoundedFetchResponse,
   requestAbort: AbortController,
 ): Promise<Uint8Array> {
   const responseBody = response.body;
@@ -64,7 +66,10 @@ export async function readBoundedPluginHttpResponseBody(
 }
 
 /** Fetch decodes standard content codings but retains their wire metadata. */
-export function readDecodedFetchResponseHeaders(response: Pick<Response, 'headers' | 'body'>): Readonly<Record<string, string>> {
+export function readDecodedFetchResponseHeaders(response: {
+  body: unknown;
+  headers: Pick<Headers, 'get' | 'forEach'>;
+}): Readonly<Record<string, string>> {
   const encoding = response.headers.get('content-encoding');
   const decoded = response.body !== null && encoding !== null
     && encoding.split(',').every(value => /^(?:gzip|x-gzip|deflate|br|zstd)$/iu.test(value.trim()));
