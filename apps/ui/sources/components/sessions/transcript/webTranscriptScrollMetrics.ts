@@ -7,6 +7,11 @@ export type WebTranscriptScrollMetrics = Readonly<{
     clientHeight: number;
 }>;
 
+function isElementExplicitlyHidden(element: HTMLElement): boolean {
+    const checkVisibility = (element as HTMLElement & { checkVisibility?: () => boolean }).checkVisibility;
+    return typeof checkVisibility === 'function' && !checkVisibility.call(element);
+}
+
 function readWebTranscriptScrollMetrics(element: HTMLElement): WebTranscriptScrollMetrics {
     return {
         element,
@@ -46,15 +51,27 @@ export function resolveWebTranscriptScrollMetrics(params: Readonly<{
             ? Math.max(0, Math.trunc(params.minOverflowPx))
             : 50;
 
+    const rootHidden = isElementExplicitlyHidden(root);
     const cachedElement = params.cachedElement ?? null;
     if (
         cachedElement
         && (cachedElement as any).isConnected !== false
         && typeof (root as any).contains === 'function'
         && (root as any).contains(cachedElement)
-        && isWebElementScrollable({ el: cachedElement, win: params.win, minOverflowPx })
     ) {
-        return readWebTranscriptScrollMetrics(cachedElement);
+        // Hidden retained transcripts (display: none) report 0x0 scroll boxes; never fall through
+        // into an 1,800-node getComputedStyle descendant walk when the cached scroller is simply hidden.
+        if (rootHidden || isElementExplicitlyHidden(cachedElement)) {
+            return readWebTranscriptScrollMetrics(cachedElement);
+        }
+        if (isWebElementScrollable({ el: cachedElement, win: params.win, minOverflowPx })) {
+            return readWebTranscriptScrollMetrics(cachedElement);
+        }
+    }
+
+    if (rootHidden) {
+        if (params.allowRootFallback !== true) return null;
+        return readWebTranscriptScrollMetrics(root);
     }
 
     const element = resolveWebScrollableElement(root, {

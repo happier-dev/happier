@@ -1,42 +1,45 @@
 import { Platform } from 'react-native';
 import type { PopoverWindowRect } from './_types';
 
+function resolveDomElement(candidate: any): any {
+    let current: any = candidate;
+    const visited = new Set<any>();
+    while (current && !visited.has(current)) {
+        visited.add(current);
+
+        if (typeof current?.getBoundingClientRect === 'function') {
+            return current;
+        }
+
+        const scrollable = current?.getScrollableNode?.();
+        if (scrollable && typeof scrollable.getBoundingClientRect === 'function') {
+            return scrollable;
+        }
+
+        if (typeof current?.getNode === 'function') {
+            current = current.getNode();
+            continue;
+        }
+        if (typeof current?.getHostNode === 'function') {
+            current = current.getHostNode();
+            continue;
+        }
+        if (typeof current?.getDOMNode === 'function') {
+            current = current.getDOMNode();
+            continue;
+        }
+
+        break;
+    }
+    return null;
+}
+
 /** Read the actual DOM geometry during layout when a browser ref already has it. */
 export function measureDomRectInWindow(candidate: any): PopoverWindowRect | null {
     try {
-        let el: any = null;
-        let current: any = candidate;
-        const visited = new Set<any>();
-        while (current && !visited.has(current)) {
-            visited.add(current);
-
-            if (typeof current?.getBoundingClientRect === 'function') {
-                el = current;
-                break;
-            }
-
-            const scrollable = current?.getScrollableNode?.();
-            if (scrollable && typeof scrollable.getBoundingClientRect === 'function') {
-                el = scrollable;
-                break;
-            }
-
-            if (typeof current?.getNode === 'function') {
-                current = current.getNode();
-                continue;
-            }
-            if (typeof current?.getHostNode === 'function') {
-                current = current.getHostNode();
-                continue;
-            }
-            if (typeof current?.getDOMNode === 'function') {
-                current = current.getDOMNode();
-                continue;
-            }
-
-            break;
-        }
+        const el = resolveDomElement(candidate);
         if (!el || typeof el.getBoundingClientRect !== 'function') return null;
+        if ('isConnected' in el && el.isConnected === false) return null;
         const rect = el.getBoundingClientRect();
         const x = rect?.left ?? rect?.x;
         const y = rect?.top ?? rect?.y;
@@ -58,11 +61,12 @@ export function measureInWindow(node: any): Promise<PopoverWindowRect | null> {
         try {
             if (!node) return resolve(null);
 
-            // On web, prefer DOM measurement. It's synchronous and avoids cases where
-            // RN-web's `measureInWindow` returns invalid values or never calls back.
+            // On web, prefer DOM measurement. When a real DOM element is resolved, one
+            // getBoundingClientRect() read is authoritative — falling through to RN-web's
+            // measureInWindow on a 0x0 or disconnected element only forces duplicate layouts.
             if (Platform.OS === 'web') {
-                const rect = measureDomRectInWindow(node);
-                if (rect) return resolve(rect);
+                const domEl = resolveDomElement(node);
+                if (domEl) return resolve(measureDomRectInWindow(domEl));
             }
 
             // On native, `measure` can provide pageX/pageY values that are sometimes more reliable

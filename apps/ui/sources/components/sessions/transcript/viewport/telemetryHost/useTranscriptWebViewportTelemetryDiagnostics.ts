@@ -40,10 +40,13 @@ export function useTranscriptWebViewportTelemetryDiagnostics(params: Readonly<{
     const resolveWebScrollMetrics = React.useCallback(() => {
         if (typeof document === 'undefined') return null;
         if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return null;
-        const root = document.getElementById(chatListNativeId);
+        const scrollElement = listRef.current?.getScrollableNode?.();
+        const hasConnectedScrollElement =
+            typeof HTMLElement !== 'undefined' && scrollElement instanceof HTMLElement && scrollElement.isConnected;
+        const root = hasConnectedScrollElement ? null : document.getElementById(chatListNativeId);
         const metrics = resolveWebTranscriptScrollMetrics({
             root,
-            scrollElement: listRef.current?.getScrollableNode?.(),
+            scrollElement,
             cachedElement: webScrollContainerRef.current,
             win: window,
             minOverflowPx: 50,

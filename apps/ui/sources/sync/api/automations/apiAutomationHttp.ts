@@ -45,19 +45,27 @@ export async function readAutomationApiJson(path: string, init: RequestInit, opt
     options = { recoveryRead: 'unbounded', ...options };
     context ??= captureNativeAutomationRequestContext(credentials);
     context?.assertCurrent?.();
+    const method = (init.method ?? 'GET').toUpperCase();
+    const abort = new AbortController();
+    const retirement = context.accountLifetime?.onRetire(() => abort.abort());
+    const cancellation = mergeAbortSignals([init.signal ?? undefined, context.invocationSignal, abort.signal]);
     if (!context?.readTransport) {
-        const result = await readAutomationJsonOrThrow(await (context?.request ?? fallback)(path, init, options));
-        context?.assertCurrent?.();
-        return result;
+        const requestFn = context?.request ?? fallback;
+        try {
+            const result = await automationReads.run(
+                JSON.stringify([context?.serverId ?? '', path, method, init.body ?? null]),
+                signal => requestFn(path, { ...init, signal }, options).then(readAutomationJsonOrThrow),
+                { scope: [requestFn, context?.serverId ?? ''], signal: cancellation.signal },
+            );
+            context?.assertCurrent?.();
+            return result;
+        } finally { cancellation.dispose(); retirement?.dispose(); }
     }
     const transport = context.readTransport;
     const bindingKey = transport.key;
     const scope = transport.scope ?? bindingKey;
-    const abort = new AbortController();
-    const retirement = context.accountLifetime?.onRetire(() => abort.abort());
-    const cancellation = mergeAbortSignals([init.signal ?? undefined, context.invocationSignal, abort.signal]);
     try {
-        const result = await automationReads.run(JSON.stringify([bindingKey, path, init.method ?? 'GET', init.body ?? null]),
+        const result = await automationReads.run(JSON.stringify([bindingKey, path, method, init.body ?? null]),
             signal => transport.read(path, { ...init, signal }, options, readAutomationJsonOrThrow),
             { scope, signal: cancellation.signal });
         context.assertCurrent?.();
@@ -69,6 +77,7 @@ export async function readAutomationApiJson(path: string, init: RequestInit, opt
 export function invalidateAutomationReadAcquisitions(context?: AutomationRequestContext): void {
     const transport = context?.readTransport;
     if (transport) automationReads.invalidate(transport.scope ?? transport.key);
+    else if (context?.request) automationReads.invalidate([context.request, context.serverId]);
 }
 
 export type AutomationApiErrorPayload = Readonly<{

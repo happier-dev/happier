@@ -95,6 +95,23 @@ async function readAutomationMutationReceipt<T>(response: Promise<Response>, par
     }
 }
 
+// Coalesced in-flight callers receive the exact same parsed JSON object from readAutomationApiJson;
+// cache the validated schema projection per raw payload identity so N concurrent callers parse once.
+const parsedAutomationListResponses = new WeakMap<object, AutomationDefinitionListResponse>();
+
+function parseAutomationDefinitionListResponse(raw: unknown): AutomationDefinitionListResponse {
+    if (raw !== null && typeof raw === 'object') {
+        const cached = parsedAutomationListResponses.get(raw);
+        if (cached) {
+            return { ...cached, automations: [...cached.automations] };
+        }
+        const parsed = AutomationDefinitionListResponseSchema.parse(raw);
+        parsedAutomationListResponses.set(raw, parsed);
+        return { ...parsed, automations: [...parsed.automations] };
+    }
+    return AutomationDefinitionListResponseSchema.parse(raw);
+}
+
 /**
  * Current list items deliberately exclude private definition and recipe
  * content. Consumers that need those bytes must read the exact definition.
@@ -117,7 +134,7 @@ export async function listAutomationDefinitions(
         headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: selectedPage }),
         ...(selectedPage ? { method: 'POST', body: JSON.stringify(query) } : {}),
     }, { includeAuth: false }, context, context?.request ?? serverFetch, credentials);
-    return AutomationDefinitionListResponseSchema.parse(raw);
+    return parseAutomationDefinitionListResponse(raw);
 }
 
 /** One demanded private definition page, with the same selection and cursor owner as summaries. */

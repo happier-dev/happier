@@ -59,6 +59,7 @@ type ProjectHideUndo = Readonly<{ isCurrent(): boolean; undo(): Promise<boolean>
  */
 /** A Session folder no checkout covers yet: its Add opens it through Project Open on its Machine. */
 const SESSION_FOLDER_KEY_PREFIX = 'session-folder:';
+const EMPTY_SERVER_IDS: readonly string[] = Object.freeze([]);
 
 function alertProjectRemovalFailure(failure: ActionExecuteFailure, fallbackMessage?: string): void {
     const presentation = presentWorkspaceSyncFailure(failure, undefined, fallbackMessage);
@@ -86,7 +87,8 @@ export function useProjectsListModel() {
     const machineListSettled = useIsActiveMachineListSettled();
     // Subscribe to this Home's actual Machine facts, not the request revision of
     // every Home. The presence owner also keeps grace expiry and recovery live.
-    const machinePresence = useMachinePresenceSummaries(activeServer.serverId, allMachines.map(machine => machine.id));
+    const allMachineIds = React.useMemo(() => allMachines.map(machine => machine.id), [allMachines]);
+    const machinePresence = useMachinePresenceSummaries(activeServer.serverId, allMachineIds);
     const addFirstMachines = React.useMemo(() => resolveMachineActionCandidates(accountScope, allMachines),
         [accountScope, allMachines, machinePresence]);
 
@@ -161,7 +163,10 @@ export function useProjectsListModel() {
     }, [accountScope, allMachines, machineNames, machinePresence, machinesById]);
     const readTreeMachine = React.useCallback((machineId: string) => treeMachines[machineId]
         ?? { name: null, homeDir: null, online: null, unlisted: machineListSettled }, [machineListSettled, treeMachines]);
-    const managedServerIds = treeRefs.some(isManagedWorkspaceRefV2) && activeServer.serverId ? [activeServer.serverId] : [];
+    const managedServerIds = React.useMemo(
+        () => (treeRefs.some(isManagedWorkspaceRefV2) && activeServer.serverId ? [activeServer.serverId] : EMPTY_SERVER_IDS),
+        [activeServer.serverId, treeRefs],
+    );
     const { machinesByServerId } = useManagedMachineInventory(managedServerIds);
     const managedNames = React.useMemo(() => new Map(machinesByServerId[activeServer.serverId]?.map(row =>
         [row.id, readManagedLaunchName(row)] as const)), [activeServer.serverId, machinesByServerId]);
@@ -514,6 +519,9 @@ export function useProjectsListModel() {
     // The one "no Projects yet" fact both hosts say: nothing open, nothing hidden, no saved Source to offer.
     const noProjects = !hasAnyProjects && !rowsUnconfirmed && !saved?.items.length && deployOnlyCount === 0;
 
+    const dismissProjectActionApproval = React.useCallback(() => setProjectActionApproval(null), []);
+    const dismissProjectHideUndo = React.useCallback(() => setProjectHideUndo(null), []);
+
     return {
         ...composition,
         saved,
@@ -529,7 +537,7 @@ export function useProjectsListModel() {
         projectOpenResolution: openProject.resolution,
         dismissProjectOpenResolution: openProject.dismissResolution,
         projectActionApproval: projectActionApproval?.isCurrent() ? projectActionApproval.request : null,
-        dismissProjectActionApproval: () => setProjectActionApproval(null),
+        dismissProjectActionApproval,
         groups,
         hasAnyProjects,
         rowsUnconfirmed,
@@ -551,7 +559,7 @@ export function useProjectsListModel() {
         readGroupTargets,
         // U2 owns the existing toast presentation/lifetime; Undo retains this Hide's acknowledged CAS revision.
         projectHideUndo: projectHideUndo?.isCurrent() ? projectHideUndo : null,
-        dismissProjectHideUndo: () => setProjectHideUndo(null),
+        dismissProjectHideUndo,
         hiddenProjectCount: groups.hiddenProjectGroups.length,
         addProjectToMachine,
         addProjectFromRemoteWorkspace,

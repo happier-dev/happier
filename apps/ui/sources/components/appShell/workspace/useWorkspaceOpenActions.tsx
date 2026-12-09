@@ -76,6 +76,13 @@ export function resolveWorkspaceOpenModeFromPointer(event: unknown): WorkspaceOp
     return null;
 }
 
+const EMPTY_WORKSPACE_CATALOG: readonly never[] = Object.freeze([]);
+const EMPTY_OPEN_ACTION_ITEMS: readonly (DropdownMenuItem & Readonly<{ icon: React.ReactElement }>)[] = Object.freeze([]);
+const ICON_OPEN_NEW_TAB = <Icon name="plus" size={16} />;
+const ICON_OPEN_RIGHT = <Icon name="square-split-horizontal" size={16} />;
+const ICON_OPEN_BELOW = <Icon name="square-split-vertical" size={16} />;
+const ICON_OPEN_WINDOW = <Icon name="arrow-square-out" size={16} />;
+
 /**
  * "Open in new tab / to the right / below" for a row that opens `href`: the menu items and their
  * handler, from the one workspace owner. A phone offers only "Open in new tab" (it has no canvas to
@@ -94,7 +101,8 @@ export function useWorkspaceOpenActions(href: string | null, onOpened?: () => vo
     const paneSubscription = React.useContext(AppPaneContext);
     const active = facts?.active === true && href !== null;
     const phone = facts?.hasPhone === true && href !== null;
-    const target = React.useMemo(() => href ? resolveDestinationRefFromHref(facts?.catalog ?? [], href) : null, [facts?.catalog, href]);
+    const catalog = facts?.catalog ?? EMPTY_WORKSPACE_CATALOG;
+    const target = React.useMemo(() => href ? resolveDestinationRefFromHref(catalog, href) : null, [catalog, href]);
     const browserWindow = Platform.OS === 'web' && canOpenBrowserAppWindow();
     const canOpenWindow = !facts?.hasPhone && (browserWindow
         ? Boolean(options?.windowTarget?.kind === 'paneTab' || (facts?.active && (options?.sourceTabId || target)))
@@ -106,21 +114,28 @@ export function useWorkspaceOpenActions(href: string | null, onOpened?: () => vo
     const open = React.useCallback((mode: WorkspaceOpenMode) => (href ? openInWorkspace(factsRef.current?.read() ?? null, href, mode, undefined, onOpened) : false), [href, onOpened]);
     const items = React.useMemo((): readonly (DropdownMenuItem & Readonly<{ icon: React.ReactElement }>)[] => (phone ? [
         { id: WORKSPACE_OPEN_IN_NEW_TAB_ID, testID: 'workspace-open-new-tab', title: t('workspaceBar.openInNewTab'),
-            icon: <Icon name="plus" size={16} /> },
+            icon: ICON_OPEN_NEW_TAB },
     ] : active ? [
         { id: WORKSPACE_OPEN_IN_NEW_TAB_ID, testID: 'workspace-open-new-tab', title: t('workspaceBar.openInNewTab'),
-            icon: <Icon name="plus" size={16} /> },
+            icon: ICON_OPEN_NEW_TAB },
         { id: WORKSPACE_OPEN_TO_RIGHT_ID, testID: 'workspace-open-right', title: t('workspaceBar.openToRight'),
-            icon: <Icon name="square-split-horizontal" size={16} /> },
+            icon: ICON_OPEN_RIGHT },
         { id: WORKSPACE_OPEN_BELOW_ID, testID: 'workspace-open-below', title: t('workspaceBar.openBelow'),
-            icon: <Icon name="square-split-vertical" size={16} /> },
-    ] : []), [active, phone]);
-    const presentationItems = React.useMemo((): readonly (DropdownMenuItem & Readonly<{ icon: React.ReactElement }>)[] => [
-        ...(canOpenWindow ? [{ id: WORKSPACE_OPEN_IN_WINDOW_ID, testID: 'workspace-open-window', title: t('workspaceBar.openInWindow'),
-            icon: <Icon name="arrow-square-out" size={16} /> }] : []),
-        ...(presentationAction ? [presentationAction.item] : []),
-    ], [canOpenWindow, presentationAction]);
-    const allItems = React.useMemo(() => [...items, ...presentationItems], [items, presentationItems]);
+            icon: ICON_OPEN_BELOW },
+    ] : EMPTY_OPEN_ACTION_ITEMS), [active, phone]);
+    const presentationItems = React.useMemo((): readonly (DropdownMenuItem & Readonly<{ icon: React.ReactElement }>)[] => {
+        if (!canOpenWindow && !presentationAction) return EMPTY_OPEN_ACTION_ITEMS;
+        return [
+            ...(canOpenWindow ? [{ id: WORKSPACE_OPEN_IN_WINDOW_ID, testID: 'workspace-open-window', title: t('workspaceBar.openInWindow'),
+                icon: ICON_OPEN_WINDOW }] : []),
+            ...(presentationAction ? [presentationAction.item] : []),
+        ];
+    }, [canOpenWindow, presentationAction]);
+    const allItems = React.useMemo(() => {
+        if (presentationItems.length === 0) return items;
+        if (items.length === 0) return presentationItems;
+        return [...items, ...presentationItems];
+    }, [items, presentationItems]);
     const select = React.useCallback((itemId: string) => {
         if (presentationAction?.item.id === itemId) { presentationAction.onSelect(); return true; }
         switch (itemId) {

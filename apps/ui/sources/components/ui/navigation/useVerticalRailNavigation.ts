@@ -10,11 +10,9 @@ const RAIL_CONTROLS = 'button, a[href], [role="button"], [role="link"]';
 /** Manual activation: arrows move focus; activation runs the control's existing press action. */
 export function useVerticalRailNavigation(forwardedRef?: React.Ref<View>): React.RefCallback<View> {
     const detach = React.useRef<(() => void) | null>(null);
-    const synchronize = React.useRef<(() => void) | null>(null);
     const attach = React.useCallback((node: View | null) => {
         detach.current?.();
         detach.current = null;
-        synchronize.current = null;
         if (typeof forwardedRef === 'function') forwardedRef(node);
         else if (forwardedRef) forwardedRef.current = node;
         if (Platform.OS !== 'web' || typeof HTMLElement === 'undefined' || !(node instanceof HTMLElement)) return;
@@ -84,15 +82,18 @@ export function useVerticalRailNavigation(forwardedRef?: React.Ref<View>): React
         root.addEventListener('focusin', focus);
         root.addEventListener('keydown', keydown);
         // Descendant-owned controls can arrive without re-rendering the rail.
-        // Badge/text mutations do not change this control inventory.
+        // Badge/text mutations do not change this control inventory, and hidden retained rails
+        // defer reconciliation until visible/focused/interacted.
         const observer = new MutationObserver(records => {
+            if (!root.isConnected) return;
+            const checkVisibility = (root as HTMLElement & { checkVisibility?: () => boolean }).checkVisibility;
+            if (typeof checkVisibility === 'function' && !checkVisibility.call(root)) return;
             if (records.some(record => record.type === 'attributes'
                 || [...record.addedNodes, ...record.removedNodes].some(changed => changed instanceof Element
                     && (changed.matches(RAIL_CONTROLS) || changed.querySelector(RAIL_CONTROLS))))) reconcile();
         });
         observer.observe(root, { subtree: true, childList: true, attributes: true,
             attributeFilter: ['disabled', 'aria-disabled', 'aria-pressed', 'aria-selected', 'aria-current', 'hidden', 'aria-hidden', 'inert'] });
-        synchronize.current = reconcile;
         reconcile();
         detach.current = () => {
             observer.disconnect();
@@ -101,6 +102,5 @@ export function useVerticalRailNavigation(forwardedRef?: React.Ref<View>): React
             for (const [control, original] of originalTabIndexes) restore(control, original);
         };
     }, [forwardedRef]);
-    React.useLayoutEffect(() => { synchronize.current?.(); });
     return attach;
 }

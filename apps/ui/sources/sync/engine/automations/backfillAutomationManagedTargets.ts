@@ -27,7 +27,12 @@ export async function backfillAutomationManagedTargetsForAccount(lifetime: Serve
             if (!isCurrent()) throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
         };
         assertCurrent();
-        const context = { request: captured.request, serverId: captured.serverId };
+        const context = {
+            request: captured.request,
+            serverId: captured.serverId,
+            readTransport: captured.readTransport,
+            accountLifetime: captured.accountLifetime,
+        };
         const resolveEncryption = async (
             readCurrentness: (signal?: AbortSignal) => ReturnType<typeof fetchAccountEncryptionCurrentness>,
         ) => {

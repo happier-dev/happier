@@ -1,15 +1,20 @@
 import * as React from 'react';
 
 import type { ActivityAttentionSource } from '@/activity/source/activityAttentionSourceTypes';
+import { createActivitySourceAddressTable } from '@/activity/source/activitySourceSessionAddresses';
 import { forEachActivitySummaryCandidate } from '@/activity/source/buildActivityOverviewFromSource';
-import { useActivityAttentionSummarySource } from '@/activity/source/useActivityAttentionSource';
-import { storage } from '@/sync/domains/state/storage';
+import {
+    useSharedActivitySourceProjection,
+    type ActivitySourceProjector,
+} from '@/activity/source/sharedActivitySourceProjection';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { readSessionRuntimePresentationFreshnessExpirations } from '@/sync/domains/session/attention/runtimePresentation';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import {
     resolveDisplayMachineIdForSessionFromState,
     type SessionMachineTargetState,
 } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
+import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 
 export type MachineWorkingTarget = Readonly<{ serverId: string; machineId: string }>;
 
@@ -123,15 +128,135 @@ function MachineWorkingCountsDemand({ store }: Readonly<{ store: MachineWorkingC
     return demanded ? <MachineWorkingCountsSource store={store} /> : null;
 }
 
+type WorkingSessionFact = Readonly<{
+    machineKey: string;
+    nextExpiryAtMs: number | null;
+}>;
+
+type ProjectedMachineWorkingCounts = MachineWorkingCounts & Readonly<{
+    nextAttentionBoundaryMs: number | null;
+}>;
+
+function readNextWorkingFreshnessExpiryMs(session: Parameters<typeof readSessionRuntimePresentationFreshnessExpirations>[0], nowMs: number): number | null {
+    let earliest: number | null = null;
+    for (const expiresAtMs of readSessionRuntimePresentationFreshnessExpirations(session, nowMs)) {
+        if (expiresAtMs <= nowMs) continue;
+        if (earliest === null || expiresAtMs < earliest) earliest = expiresAtMs;
+    }
+    return earliest;
+}
+
+function areWorkingSessionFactsEqual(left: WorkingSessionFact, right: WorkingSessionFact): boolean {
+    return left.machineKey === right.machineKey && left.nextExpiryAtMs === right.nextExpiryAtMs;
+}
+
+function retainMachineWorkingCounts(
+    previous: ProjectedMachineWorkingCounts | undefined,
+    next: ProjectedMachineWorkingCounts,
+): ProjectedMachineWorkingCounts {
+    if (
+        previous
+        && previous.total === next.total
+        && previous.nextAttentionBoundaryMs === next.nextAttentionBoundaryMs
+        && previous.byMachine.size === next.byMachine.size
+    ) {
+        for (const [key, count] of previous.byMachine) {
+            if (next.byMachine.get(key) !== count) return next;
+        }
+        return previous;
+    }
+    return next;
+}
+
+/**
+ * Per-address incremental projector for working counts per machine: a single Session update
+ * reclassifies only the changed address(es) via the canonical Activity summary walk rather than
+ * rescanning the entire Session corpus or projecting audience details for every Session.
+ */
+function createMachineWorkingCountsProjector(): ActivitySourceProjector<ProjectedMachineWorkingCounts> {
+    const byMachine = new Map<string, number>();
+    let total = 0;
+    let boundary: { ms: number | null; holders: number } = { ms: null, holders: 0 };
+    let boundaryStale = false;
+    let nowMs = Date.now();
+    let currentState: SessionMachineTargetState = {};
+    const table = createActivitySourceAddressTable<WorkingSessionFact>({
+        includeWarmSourceWhenNotReady: true,
+        classify: (source, addresses) => {
+            const facts = new Map<string, WorkingSessionFact>();
+            forEachActivitySummaryCandidate(
+                { source, nowMs, includeWarmSourceWhenNotReady: true, addresses },
+                ({ entry, candidate }) => {
+                    if (!candidate.reasons.isThinking) return;
+                    const machineId = resolveDisplayMachineIdForSessionFromState({
+                        state: currentState,
+                        serverId: entry.address.serverId,
+                        sessionId: entry.address.sessionId,
+                        metadata: readSessionOwnerMetadataView(entry.session),
+                    });
+                    if (!machineId) return;
+                    facts.set(sessionAddressKey(entry.address), {
+                        machineKey: machineWorkingKey({ serverId: entry.address.serverId, machineId }),
+                        nextExpiryAtMs: readNextWorkingFreshnessExpiryMs(entry.session, nowMs),
+                    });
+                },
+            );
+            return facts;
+        },
+        isSame: areWorkingSessionFactsEqual,
+        onChange: (_key, previous, next) => {
+            if (previous) {
+                const count = (byMachine.get(previous.machineKey) ?? 0) - 1;
+                if (count > 0) byMachine.set(previous.machineKey, count);
+                else byMachine.delete(previous.machineKey);
+                total -= 1;
+                if (previous.nextExpiryAtMs !== null && previous.nextExpiryAtMs === boundary.ms) {
+                    boundary.holders -= 1;
+                    if (boundary.holders === 0) boundaryStale = true;
+                }
+            }
+            if (next) {
+                byMachine.set(next.machineKey, (byMachine.get(next.machineKey) ?? 0) + 1);
+                total += 1;
+                const ms = next.nextExpiryAtMs;
+                if (ms !== null && !boundaryStale) {
+                    if (boundary.ms === null || ms < boundary.ms) boundary = { ms, holders: 1 };
+                    else if (ms === boundary.ms) boundary.holders += 1;
+                }
+            }
+        },
+    });
+    let published: ProjectedMachineWorkingCounts | undefined;
+    return {
+        project: ({ source, nowMs: projectedAtMs, state }) => {
+            nowMs = projectedAtMs;
+            currentState = state as SessionMachineTargetState;
+            const changed = table.update(source, state);
+            if (boundaryStale) {
+                boundaryStale = false;
+                boundary = { ms: null, holders: 0 };
+                for (const fact of table.entries().values()) {
+                    const ms = fact.nextExpiryAtMs;
+                    if (ms === null) continue;
+                    if (boundary.ms === null || ms < boundary.ms) boundary = { ms, holders: 1 };
+                    else if (ms === boundary.ms) boundary.holders += 1;
+                }
+            }
+            if (published && !changed && published.nextAttentionBoundaryMs === boundary.ms) return published;
+            published = { byMachine: new Map(byMachine), total, nextAttentionBoundaryMs: boundary.ms };
+            return published;
+        },
+        observeUnchangedSource: state => table.observeUnchangedSource(state),
+    };
+}
+
 /** The provider's one Activity reader; it renders before the rows when both update together. */
 function MachineWorkingCountsSource(props: Readonly<{ store: MachineWorkingCountsStore }>): null {
-    const source = useActivityAttentionSummarySource();
-    const counts = React.useMemo(() => buildMachineWorkingCounts({
-        source,
-        nowMs: Date.now(),
-        state: storage.getState() as SessionMachineTargetState,
-        includeWarmSourceWhenNotReady: true,
-    }), [source]);
+    const counts = useSharedActivitySourceProjection(
+        createMachineWorkingCountsProjector,
+        retainMachineWorkingCounts,
+        { changeDetection: 'identity' },
+    );
     usePublishedMachineWorkingCounts(props.store, counts);
     return null;
 }

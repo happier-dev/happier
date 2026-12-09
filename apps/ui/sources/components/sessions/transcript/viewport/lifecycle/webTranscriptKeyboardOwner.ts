@@ -11,6 +11,7 @@ type RegisteredEntry = Readonly<{
     onViewportKeyboardInput: WebTranscriptKeyboardOwnerRegistration['onViewportKeyboardInput'];
     resolveScroller: WebTranscriptKeyboardOwnerRegistration['resolveScroller'];
 }> & {
+    cachedScroller: HTMLElement | null;
     ownedTabIndexElement: HTMLElement | null;
 };
 
@@ -82,21 +83,39 @@ function isNode(target: EventTarget | null): target is Node {
     return target !== null && typeof (target as Node).nodeType === 'number';
 }
 
+function resolveEntryScroller(entry: RegisteredEntry): HTMLElement | null {
+    const cached = entry.cachedScroller;
+    if (cached && cached.isConnected) return cached;
+    const resolved = entry.resolveScroller();
+    entry.cachedScroller = resolved && resolved.isConnected ? resolved : null;
+    return resolved;
+}
+
 function resolveContainingEntry(
     registry: DocumentRegistry,
     target: EventTarget | null,
 ): RegisteredEntry | null {
     if (!isNode(target)) return null;
-    // Resolving a scroller searches the DOM (computed styles, scroll sizes): once per entry per event,
-    // never once per ancestor of the target.
+    if (registry.entries.size === 1) {
+        const only = registry.entries.values().next().value;
+        if (!only) return null;
+        const scroller = resolveEntryScroller(only);
+        if (!scroller) return null;
+        return typeof scroller.contains === 'function'
+            ? (scroller.contains(target) ? only : null)
+            : (scroller === target ? only : null);
+    }
+    // Resolving a scroller searches the DOM (computed styles, scroll sizes): cache each connected
+    // scroller per entry and never re-walk hidden/unrelated transcripts on every click.
     const entriesByScroller = new Map<Node, RegisteredEntry[]>();
     for (const entry of registry.entries.values()) {
-        const scroller = entry.resolveScroller();
+        const scroller = resolveEntryScroller(entry);
         if (!scroller) continue;
         const entries = entriesByScroller.get(scroller);
         if (entries) entries.push(entry);
         else entriesByScroller.set(scroller, [entry]);
     }
+    if (entriesByScroller.size === 0) return null;
     for (let current: Node | null = target; current; current = current.parentNode) {
         const matches = entriesByScroller.get(current);
         if (matches) return matches.length === 1 ? matches[0] ?? null : null;
@@ -107,7 +126,7 @@ function resolveContainingEntry(
 function resolveSoleConnectedEntry(registry: DocumentRegistry): RegisteredEntry | null {
     let soleEntry: RegisteredEntry | null = null;
     for (const entry of registry.entries.values()) {
-        if (!entry.resolveScroller()?.isConnected) continue;
+        if (!resolveEntryScroller(entry)?.isConnected) continue;
         if (soleEntry) return null;
         soleEntry = entry;
     }
@@ -151,9 +170,12 @@ export function focusRegisteredWebTranscriptKeyboardViewport(params: Readonly<{
     if (!params.scroller.isConnected) return false;
     const registry = documentRegistries.get(params.document);
     if (!registry) return false;
-    const matches = Array.from(registry.entries.values()).filter((entry) => (
-        entry.resolveScroller() === params.scroller
-    ));
+    const matches = Array.from(registry.entries.values()).filter((entry) => {
+        if (entry.cachedScroller === params.scroller) return true;
+        const resolved = entry.resolveScroller();
+        entry.cachedScroller = resolved && resolved.isConnected ? resolved : null;
+        return resolved === params.scroller;
+    });
     if (matches.length !== 1) return false;
     const entry = matches[0];
     if (!entry) return false;
@@ -194,8 +216,9 @@ function createDocumentRegistry(document: Document): DocumentRegistry {
                     : null
             );
             if (!entry || !registry.entries.has(entry.id)) return;
-            const scroller = entry.resolveScroller();
+            const scroller = resolveEntryScroller(entry);
             if (!scroller?.isConnected) {
+                entry.cachedScroller = null;
                 if (registry.lastExplicitlyInteractedEntry === entry) {
                     registry.lastExplicitlyInteractedEntry = null;
                 }
@@ -224,6 +247,7 @@ export function registerWebTranscriptKeyboardOwner(
     }
     const entry: RegisteredEntry = {
         id: Symbol('web-transcript-keyboard-owner'),
+        cachedScroller: null,
         onViewportKeyboardInput: registration.onViewportKeyboardInput,
         ownedTabIndexElement: null,
         resolveScroller: registration.resolveScroller,
@@ -232,6 +256,7 @@ export function registerWebTranscriptKeyboardOwner(
 
     return () => {
         if (!registry?.entries.delete(entry.id)) return;
+        entry.cachedScroller = null;
         if (registry.lastExplicitlyInteractedEntry === entry) {
             registry.lastExplicitlyInteractedEntry = null;
         }

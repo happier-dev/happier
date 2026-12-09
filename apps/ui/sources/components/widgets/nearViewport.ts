@@ -110,10 +110,20 @@ export function createNearViewportTracker(input: Readonly<{
         });
         return batch.measurement;
     };
+    let layoutInvalidationScheduled = false;
     const invalidateLayout = () => {
+        layoutInvalidationScheduled = false;
         webOrigin = undefined;
         layoutRevision++;
         for (const listener of [...listeners]) listener();
+    };
+    const scheduleContentSizeInvalidation = () => {
+        if (layoutInvalidationScheduled) return;
+        layoutInvalidationScheduled = true;
+        queueMicrotask(() => {
+            if (!layoutInvalidationScheduled) return;
+            invalidateLayout();
+        });
     };
     const update = (nextTop: number, nextHeight: number) => {
         if (nextTop === windowTopOffset && nextHeight === viewportHeight) return;
@@ -157,11 +167,14 @@ export function createNearViewportTracker(input: Readonly<{
         onContentSizeChange: (width, height) => {
             if (width === contentWidth && height === contentHeight) return;
             contentWidth = width; contentHeight = height;
-            invalidateLayout();
+            scheduleContentSizeInvalidation();
         },
         measureSpan: async node => {
             const contentNode = input.readContentNode?.();
             if (!node || !contentNode) return null;
+            if (Platform.OS === 'web' && typeof node === 'object' && 'isConnected' in node && (node as { isConnected?: unknown }).isConnected === false) {
+                return null;
+            }
             const [rect, content] = await Promise.all([measureInWindow(node), measureOrigin(contentNode)]);
             if (!rect || !content || input.readContentNode?.() !== contentNode) return null;
             return input.axis === 'x' ? { top: rect.x - content.x, height: rect.width }
