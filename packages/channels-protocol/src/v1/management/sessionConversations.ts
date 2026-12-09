@@ -13,6 +13,9 @@ import { ConversationBindingIdV1ProtocolSchema } from '../identity.js';
 /** Presentation input for the Connections inspector, which owns the vertical scroll. */
 export const CHANNELS_SESSION_CONVERSATIONS_INSPECTOR_INPUT = 'connections-section';
 
+export const CHANNELS_PLUGIN_ID = 'happier.channels';
+export const CHANNELS_SESSION_CONVERSATIONS_RESOURCE_ID = 'session-conversations-v1';
+
 /** Display-only external origin; never carries provider config, recipients or message content. */
 export const ConversationExternalConversationV1Schema = defineProtocolObject({
     bindingId: ConversationBindingIdV1ProtocolSchema,

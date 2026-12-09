@@ -24,6 +24,7 @@ import {
   PLUGIN_DECLARATIVE_DOCUMENT_CONTENT_TYPE_V1,
 } from '@happier-dev/plugin-sdk/ui';
 import {
+  CHANNELS_PLUGIN_ID,
   CONVERSATION_CORE_PROVIDER_ACTION_DECLARATIONS_V1,
   CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
   CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1,
@@ -151,7 +152,7 @@ import {
 
 export { CHANNELS_PROVIDER_POINT_ID } from './targetedContributions.js';
 
-export const CHANNELS_PLUGIN_ID = 'happier.channels';
+export { CHANNELS_PLUGIN_ID };
 export const CHANNELS_NATIVE_BUNDLE_ID = 'channels-app-native';
 export const CHANNELS_RENDERER_ID = 'channels-renderer';
 

@@ -76,6 +76,8 @@ import type {
 } from '../actionDeclarations.js';
 
 export {
+    CHANNELS_PLUGIN_ID,
+    CHANNELS_SESSION_CONVERSATIONS_RESOURCE_ID,
     ConversationExternalConversationV1Schema,
     ConversationExternalConversationV1JsonSchema,
     ConversationSessionLastDeliveryOutcomeV1Schema,

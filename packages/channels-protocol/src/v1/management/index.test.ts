@@ -2,9 +2,17 @@ import { describe, expect, it } from 'vitest';
 
 import { PLUGIN_COLLECTION_REVISION_MAX } from '@happier-dev/plugin-sdk/collections';
 
+import * as channelsV1 from '../index.js';
 import * as management from './index.js';
 
 describe('Channels V1 public management barrel', () => {
+    it('publishes the persisted Session conversations resource identity for Bot setup', () => {
+        expect(channelsV1).toMatchObject({
+            CHANNELS_PLUGIN_ID: 'happier.channels',
+            CHANNELS_SESSION_CONVERSATIONS_RESOURCE_ID: 'session-conversations-v1',
+        });
+    });
+
     it('projects every complete action contract', () => {
         expect(management.ConversationConnectionCreateManagementActionDeclarationV1).toEqual({
             inputSchema: management.ConversationConnectionCreateInputV1JsonSchema,
