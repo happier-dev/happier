@@ -174,8 +174,8 @@ it("repairs overdue and unverified Accounts, Vault-only lapses, and Team seat dr
         await vi.waitFor(async () => {
             expect(await db.account.findUniqueOrThrow({ where: { id: failing.id } })).toMatchObject({ planEndsAt: renewed });
             expect(pendingUnits).toBe(1);
+            expect(await db.team.findUniqueOrThrow({ where: { id: team.id } })).toMatchObject({ paidSeats: 3, planEndsAt: renewed });
         });
-        expect(await db.team.findUniqueOrThrow({ where: { id: team.id } })).toMatchObject({ paidSeats: 3, planEndsAt: renewed });
 
         await vi.waitFor(() => expect(dailyWakes()).toBeGreaterThanOrEqual(3), { timeout: 5_000 });
         await vi.advanceTimersByTimeAsync(MIN_GLOBAL_LOCK_TTL_MS);
