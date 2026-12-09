@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SESSION_SETTINGS } from '@/components/settings/session/sessionSettings';
+import { COLLECTION_DISPLAY_SETTING_ANCHOR } from '@/components/ui/lists/collection/collectionDisplaySettings';
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -476,15 +477,20 @@ describe('ProjectGroupHeader menu items', () => {
         await vi.waitFor(() => expect(setSettingSpy).toHaveBeenCalledWith(SESSION_SETTINGS.settings.attentionPromotion, 'top'));
     });
 
-    it('offers status words as a row choice written to the one Account setting (P4 statusWords)', async () => {
+    it('offers row presets written through the collection display setting', async () => {
         const { SessionListViewOptionsButton } = await import('./sessionListChrome');
         await renderScreen(<SessionListViewOptionsButton rowLayout={{ preset: 'calm' }} />);
         const latestMenuProps = dropdownMenuSpy.mock.calls.at(-1)?.[0] as any;
-        const item = latestMenuProps?.items.find((entry: { id: string }) => entry.id.startsWith('statusWords:'));
-        // Off by default, so choosing it turns words on.
-        expect(item).toEqual(expect.objectContaining({ id: 'statusWords:true', checked: false }));
-        latestMenuProps?.onSelect?.('statusWords:true');
-        await vi.waitFor(() => expect(setSettingSpy).toHaveBeenCalledWith(SESSION_SETTINGS.settings.statusWords, true));
+        const item = latestMenuProps?.items.find((entry: { id: string }) => entry.id === 'menu:lines');
+        expect(item?.segments).toEqual(expect.objectContaining({
+            selectedId: 'preset:calm',
+            options: expect.arrayContaining([expect.objectContaining({ id: 'preset:detailed' })]),
+        }));
+        latestMenuProps?.onSelect?.('preset:detailed');
+        await vi.waitFor(() => expect(setSettingSpy).toHaveBeenCalledWith(
+            { anchor: COLLECTION_DISPLAY_SETTING_ANCHOR },
+            { kind: 'sessionWork', rowLayout: { preset: 'detailed' } },
+        ));
     });
 
     it('routes section disclosure and offers the section operations, not folder-tree ones (P5 §6)', async () => {
@@ -540,7 +546,7 @@ describe('ProjectGroupHeader menu items', () => {
         const latestMenuProps = dropdownMenuSpy.mock.calls.at(-1)?.[0] as any;
         const ids = (latestMenuProps?.items ?? []).map((item: any) => item.id);
         // Lab `clsections:custom` menu: the edits, then Archive all and Remove under one hairline.
-        expect(ids).toEqual(['rename', 'icon', 'new-session', 'archive-all', 'remove']);
+        expect(ids).toEqual(['move-up', 'move-down', 'rename', 'icon', 'new-session', 'archive-all', 'remove']);
         expect(latestMenuProps.items.find((item: any) => item.id === 'archive-all'))
             .toEqual(expect.objectContaining({ category: 'remove', disabled: false }));
         const iconItem = latestMenuProps.items.find((item: any) => item.id === 'icon');
@@ -574,6 +580,12 @@ describe('ProjectGroupHeader menu items', () => {
         });
         expect(onMoveUp).toHaveBeenCalledTimes(1);
         expect(onMoveDown).toHaveBeenCalledTimes(1);
+        await act(async () => {
+            await latestMenuProps.onSelect('move-up');
+            await latestMenuProps.onSelect('move-down');
+        });
+        expect(onMoveUp).toHaveBeenCalledTimes(2);
+        expect(onMoveDown).toHaveBeenCalledTimes(2);
     });
 
     it('says where sessions go only when the section is proven empty (P5 §4 Sections)', async () => {

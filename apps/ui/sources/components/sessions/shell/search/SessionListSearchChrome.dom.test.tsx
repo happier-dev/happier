@@ -8,10 +8,6 @@ import { installSessionShellCommonModuleMocks } from '../sessionShellTestHelpers
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
-    useReducedMotionPreference: () => true,
-}));
-
 vi.mock('@/components/ui/forms/dropdown/DropdownMenu', () => ({
     DropdownMenu: (props: Readonly<{ trigger?: (input: { toggle: () => void }) => React.ReactNode }>) => (
         <>{props.trigger?.({ toggle: () => undefined })}</>
@@ -95,8 +91,8 @@ describe('SessionListSearchChrome (DOM)', () => {
         for (const testID of ['session-list-search-trigger', 'session-list-view-options-trigger']) {
             const button = byTestId(testID);
             if (!button) throw new Error(`missing ${testID}`);
-            expect(getComputedStyle(button).height).toBe('30px');
-            expect(getComputedStyle(button).width).toBe('30px');
+            expect(getComputedStyle(button).height).toBe('28px');
+            expect(getComputedStyle(button).width).toBe('28px');
         }
         // The field's close button is a small square inside the field, not a 44px touch frame.
         const close = byTestId('session-list-search-close');
@@ -108,7 +104,7 @@ describe('SessionListSearchChrome (DOM)', () => {
         const compose = byTestId('session-list-new-session');
         if (!compose) throw new Error('missing new session');
         expect(compose.getAttribute('aria-label')).toBe('newSession.title');
-        expect(getComputedStyle(compose).height).toBe('30px');
+        expect(getComputedStyle(compose).height).toBe('28px');
         const { useRouter } = await import('expo-router');
         const push = vi.mocked(useRouter().push);
         push.mockClear();

@@ -98,16 +98,19 @@ async function renderListAndNeighbours(params: Readonly<{
     anchorSessionId: string;
 }>) {
     const observed: { previous: string | null; next: string | null } = { previous: null, next: null };
+    let readNeighbours = () => {};
     function NeighbourProbe() {
         const switcher = useSessionSwitcher({
             sessionId: params.anchorSessionId,
             serverId: 'server_a',
         });
         // The sideways switcher's rows in the default Session list order, nearest first.
-        const rows = switcher.prepare().rows;
-        const sessionIdOf = (row: (typeof rows.next)[number] | undefined) => (row?.target.kind === 'session' ? row.target.sessionId : null);
-        observed.previous = sessionIdOf(rows.previous[0]);
-        observed.next = sessionIdOf(rows.next[0]);
+        readNeighbours = () => {
+            const rows = switcher.prepare().rows;
+            const sessionIdOf = (row: (typeof rows.next)[number] | undefined) => (row?.target.kind === 'session' ? row.target.sessionId : null);
+            observed.previous = sessionIdOf(rows.previous[0]);
+            observed.next = sessionIdOf(rows.next[0]);
+        };
         return null;
     }
 
@@ -127,6 +130,8 @@ async function renderListAndNeighbours(params: Readonly<{
             <NeighbourProbe />
         </UniversalSearchRuntimeProvider>,
     );
+    // A real gesture prepares after the list's effects have published its cursor.
+    readNeighbours();
     return { observed, screen };
 }
 

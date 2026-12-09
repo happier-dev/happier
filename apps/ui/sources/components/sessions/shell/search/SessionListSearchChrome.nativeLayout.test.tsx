@@ -10,10 +10,6 @@ vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () =
     splitStreamingRevealTextParts: () => [],
 }));
 
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
-    useReducedMotionPreference: () => true,
-}));
-
 vi.mock('@/components/ui/forms/dropdown/DropdownMenu', () => ({
     DropdownMenu: (props: React.Attributes & Record<string, unknown> & Readonly<{
         trigger?: (input: { toggle: () => void }) => React.ReactNode;

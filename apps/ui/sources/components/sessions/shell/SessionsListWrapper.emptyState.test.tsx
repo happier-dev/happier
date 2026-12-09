@@ -1,14 +1,8 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { renderScreen as renderScreenWithProviders, standardCleanup } from '@/dev/testkit';
-import { NavigationContext, useNavigation } from 'expo-router/build/react-navigation/native/index';
 import type { VisibleSessionListPaneStateOptions } from '@/hooks/session/useVisibleSessionListPaneState';
-import { SessionsListWrapper } from './SessionsListWrapper';
-import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { PhoneTabNavRowProvider } from '@/components/navigation/shell/phoneTabNavRow';
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
-import { readActiveRetainedSessionListQueryStates, resetSessionListPaneRetentionForTests } from './sessionListPaneRetention';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -86,21 +80,22 @@ installSessionShellCommonModuleMocks({
             },
         });
     },
+    router: async () => {
+        const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+        return createExpoRouterMock({
+            pathname: () => routeState.pathname,
+            navigation: {
+                isFocused: () => focusState.focused,
+                addListener: () => () => undefined,
+            },
+        }).module;
+    },
 });
 vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
-    return {
-        ...createReactNavigationNativeMock(),
-        // These scenarios render a navigator-owned screen, so the optional focus
-        // reader must observe a navigation context rather than a standalone host.
-        NavigationContext: React.createContext({}),
-        useIsFocused: () => focusState.focused,
-    };
-});
-vi.mock('expo-router', async () => {
-    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    const boundary = createExpoRouterMock();
-    return { ...boundary.module, usePathname: () => routeState.pathname };
+    return createReactNavigationNativeMock({
+        navigation: { isFocused: () => focusState.focused },
+    });
 });
 vi.mock('@/hooks/server/useEffectiveServerSelection', () => ({
     useResolvedActiveServerSelection: () => serverSelectionState.selection,
@@ -203,6 +198,14 @@ vi.mock('@expo/vector-icons', async () => {
     const { createExpoVectorIconsMock } = await import('@/dev/testkit/mocks/icons');
     return createExpoVectorIconsMock();
 });
+
+// Configure shell boundaries before loading consumers that cache the native ports.
+const { renderScreen: renderScreenWithProviders, standardCleanup } = await import('@/dev/testkit');
+const { NavigationContext, useNavigation } = await import('expo-router/build/react-navigation/native/index');
+const { SessionsListWrapper } = await import('./SessionsListWrapper');
+const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+const { PhoneTabNavRowProvider } = await import('@/components/navigation/shell/phoneTabNavRow');
+const { readActiveRetainedSessionListQueryStates, resetSessionListPaneRetentionForTests } = await import('./sessionListPaneRetention');
 
 describe('SessionsListWrapper (empty state)', () => {
     beforeEach(() => {
