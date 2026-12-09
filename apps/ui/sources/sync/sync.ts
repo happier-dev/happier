@@ -4350,6 +4350,7 @@ class Sync {
                     storage.getState().mergeSessionListRenderables(sessions);
                     return;
                 }
+                this.setHydratedSessionListServerId(null);
                 storage.getState().replaceSessionListRenderables(sessions, {
                     coversWholeList: applyOptions?.coversWholeList === true,
                 });
@@ -4366,7 +4367,7 @@ class Sync {
                     : new Set(sessionIds);
                 if (!isRequiredScope) this.hasFetchedSessionsSnapshotForActiveServer = true;
             },
-            onSnapshotHydrationSettled: activeServerId && !isAppend && !isRequiredScope && !this.isSessionListSnapshotReady()
+            onSnapshotHydrationComplete: activeServerId && !isAppend && !isRequiredScope
                 ? () => {
                     if (publishedOrdinaryPage) this.setHydratedSessionListServerId(activeServerId);
                 }

@@ -1323,18 +1323,18 @@ export async function fetchAndApplySessions(
                 abortAndRelease();
             } else {
                 lease.finishAcquisition();
-                const finishHydration = (succeeded: boolean): void => {
-                    const notify = params.onSnapshotHydrationSettled
+                const finishHydration = (): void => {
+                    lease.release();
+                    if (params.onSnapshotHydrationComplete
                         && !lease.controller.signal.aborted
-                        && params.shouldContinue?.() !== false;
-                    if (succeeded) lease.release();
-                    else abortAndRelease();
-                    if (notify) params.onSnapshotHydrationSettled?.();
+                        && params.shouldContinue?.() !== false) {
+                        params.onSnapshotHydrationComplete();
+                    }
                 };
                 if (background) {
-                    void background.then(() => finishHydration(true), () => finishHydration(false));
+                    void background.then(finishHydration, abortAndRelease);
                 } else {
-                    finishHydration(true);
+                    finishHydration();
                 }
             }
         }
@@ -1360,8 +1360,8 @@ async function fetchAndApplySessionsOnce(params: {
     request?: (path: string, init: RequestInit) => Promise<Response>;
     applySessions: (sessions: HydratedSession[]) => void;
     onSnapshotFetched?: (sessionIds: string[]) => void;
-    /** Fires after scheduled hydration settles for a published, still-current page. */
-    onSnapshotHydrationSettled?: () => void;
+    /** Fires after scheduled hydration completes for a still-current page. */
+    onSnapshotHydrationComplete?: () => void;
     applySessionListRenderables?: (
         sessions: SessionListRenderableSession[],
         options?: { replace?: boolean; coversWholeList?: boolean },
