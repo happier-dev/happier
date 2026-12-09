@@ -142,6 +142,10 @@ export function createKeyedStreamedTranscriptBridge<TArgs extends KeyedStreamArg
       return summaries;
     },
 
+    hasStream(streamKey: string) {
+      return writerByStreamKey.has(streamKey);
+    },
+
     clear() {
       for (const { writer } of writerByStreamKey.values()) {
         writer.discard();

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { COPILOT_ACP_RUNTIME_DEFINITION } from '@happier-dev/plugins-copilot/agent';
 import { activate as activateQwen, PLUGIN_MANIFEST as qwenManifest } from '@happier-dev/plugins-qwen/manifest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -211,8 +212,7 @@ it('projects Qwen child text and tools live under the native launch while keepin
       media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
       models: { bind: () => ({ dispose() {} }) }, modes: { bind: () => ({ dispose() {} }) },
     };
-    const agent = qwenManifest.contributes.agents?.find(candidate => candidate.id === 'qwen');
-    if (!agent) throw new Error('Qwen Agent declaration unavailable');
+    const agent = PluginAgentContributionV2Schema.parse(qwenManifest.contributes.agents?.find(candidate => candidate.id === 'qwen'));
     const host = await createPluginTestkit({ manifest: qwenManifest, module: { activate: activateQwen } });
     const context = createAcpSessionRuntimeContextFixture({
       agent, pluginId: qwenManifest.id, sessionId: 'host-session', directory: dir, signal,
