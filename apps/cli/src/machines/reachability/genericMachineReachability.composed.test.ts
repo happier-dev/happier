@@ -612,6 +612,9 @@ describe.each([
         expect(fixture.hostNative.dockerUnitMutations.length).toBeGreaterThan(0);
         return;
       }
+      // The native admission owner resolves the local engine before checking
+      // its collision with the retained Compose project.
+      expect(fixture.hostNative.engineReads()).toBe(1);
       expect(fixture.hostNative.dockerUnitMutations).toEqual([]);
       expect(result).toMatchObject({ ok: false, errorCode: 'effect_in_progress',
         effectAttempted: false });
@@ -623,7 +626,6 @@ describe.each([
         expect(readApprovalExecutionFailure(request)).toMatchObject({ errorCode: 'effect_in_progress',
           details: { actionOperationId: 'held-public-compose' } });
       }
-      expect(fixture.hostNative.engineReads()).toBe(incumbent ? 0 : 1);
       expect(fixture.home.approvalRequests().map(request => request.actionId)).toEqual(['machines.reachability.configure']);
       expect(await fixture.home.readConnectorGrantCount()).toBe(0);
       expect(fixture.elevation.launches).toHaveLength(0);
