@@ -178,6 +178,10 @@ describe('cross-Machine reviewed child owner', () => {
       effectActionId: 'machines.vitals.summaries.list' } })).toBeNull();
     expect(readOriginalActionEnvelopeMachineRpcKindV1({ ...packet, execution: { ...packet.execution,
       authorization: { ...root, binding: { ...root.binding, custodianAccountId: 'other-account' } } } })).toBeNull();
+    expect(isReviewedChildRecipientPurposeV1(root, {
+      kind: 'machine_rpc', method: RPC_METHODS.MACHINES_VITALS_GET, params: packet.params,
+      recipient: { machineId: 'receiver', installationId: 'receiver-installation' },
+    })).toBe(false);
   });
 
   it('admits the Backup receiver Setup child only on the receiver its root review named', async () => {

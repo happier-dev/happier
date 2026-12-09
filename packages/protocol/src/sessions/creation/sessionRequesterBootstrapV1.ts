@@ -893,8 +893,8 @@ export function isReviewedChildRecipientPurposeV1(authorization: ExternalActionE
         reviewedChild: purpose.reviewedChild, machineId: recipient.machineId, params: purpose.params,
       });
     case 'service_move': case 'creation': case 'project_setup_set': return true;
-    // Readiness stays on the root's own installation; no recipient is sealed for it.
-    case 'readiness': case null: return false;
+    // Readiness and Fleet Vitals stay on the root's own installation; no recipient is sealed for them.
+    case 'readiness': case 'fleet_vitals': case null: return false;
   }
 }
 
