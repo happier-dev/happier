@@ -3,7 +3,8 @@ import type { SessionListViewItem } from '../session/listing/sessionListViewData
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { SessionListFallbackGroupDisplay } from '../workspaces/projectGroupDisplay';
 import type { CollectionGroupRollup } from '@happier-dev/plugin-ui/components';
-import { getSessionStorageKind, type SessionStorageKind } from '../session/sessionStorageKind';
+import type { SessionStorageKind } from '../session/sessionStorageKind';
+import { getSessionListRenderableStorageKind } from '../session/listing/sessionListRenderableSessionProjection';
 import type { SessionFolderWorkspaceRefV1 } from '../session/folders/types';
 import type {
     SessionListAttentionPlacementReason,
@@ -367,7 +368,7 @@ export function buildSessionListIndexFromViewData(
             fallbackGroupDisplay: item.fallbackGroupDisplay,
             supplementalAttention: item.supplementalAttention,
             keyParts,
-            storageKind: getSessionStorageKind(item.session),
+            storageKind: getSessionListRenderableStorageKind(item.session),
             section: item.section,
             groupKey: item.groupKey,
             groupKind: item.groupKind,

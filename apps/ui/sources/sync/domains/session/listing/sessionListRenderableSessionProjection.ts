@@ -7,6 +7,7 @@ import { readSessionDisplayTitleField } from '@/sync/state/selectors';
 import { reconcileSessionLifecycleProjection, type SessionLifecycleProjection } from '../sessionLifecycleProjection';
 import { SESSION_OWNER_METADATA_PROJECTION, type SessionOwnerMetadataAuthority } from '../readSessionOwnerMetadataView';
 import { isSessionContentReadable, readSessionContentAvailability } from '../encryptedContentAvailability';
+import { getSessionStorageKind, type SessionStorageKind } from '../sessionStorageKind';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 
 import type { SessionListRenderableSession } from './sessionListRenderable';
@@ -165,6 +166,12 @@ export function readSessionListRenderableOwnerMetadataView(
         return renderable.metadata as Metadata | null;
     }
     return null;
+}
+
+export function getSessionListRenderableStorageKind(row: SessionListRenderableSession | null): SessionStorageKind {
+    // The compact owner reader has already resolved the row's layout and access.
+    const ownerMetadata = row && !row.metadataUnavailable ? readSessionListRenderableOwnerMetadataView(row) : null;
+    return getSessionStorageKind({ metadata: ownerMetadata });
 }
 
 // Display selectors expose metadata under useShallow; an unchanged row must retain this reference.

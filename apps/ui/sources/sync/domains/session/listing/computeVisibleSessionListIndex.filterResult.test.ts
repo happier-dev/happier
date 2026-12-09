@@ -1,26 +1,44 @@
 import { describe, expect, it } from 'vitest';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { listSessionPresentationStatesForWorkStatusFilterV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
-import { createSessionListRenderableSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { projectSessionDisplayV1 } from '@happier-dev/protocol/sessions';
+import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createSessionFixture, createSessionListRenderableSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
-import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import { buildSessionListIndexFromViewData, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import { buildSessionListCacheEntryFromRenderable, buildSessionListRenderableFromCacheEntry } from '@/sync/domains/state/warmCacheAdapters';
+import { SessionListCacheEntryV1Schema } from '@/sync/domains/state/warmCachePersistence';
 import { computeVisibleSessionListProjection } from './computeVisibleSessionListIndex';
+import { buildSessionListRenderableFromSession, type SessionListRenderableSession } from './sessionListRenderable';
 
 describe('visible Session membership projection', () => {
     it('projects Source from one row lookup per Session and keeps converted history with Happier Runs', () => {
-        const convertedMetadata = {
-            path: '/happier',
-            externalHistoryImportV1: { v: 1, agentId: 'codex', remoteSessionId: 'converted-remote',
-                importedAtMs: 1_000, source: { kind: 'codexHome', home: 'user' } },
+        const openOwnerRow = (id: string, metadata: Record<string, unknown>, previous?: SessionListRenderableSession) => {
+            const owner = createSessionOwnerMetadataV1({ metadata });
+            if (!owner.ok) throw new Error('Invalid owner metadata fixture');
+            const display = projectSessionDisplayV1({ sharedMetadata: projectSessionSharedMetadataV1({ metadata }),
+                ownerMetadata: owner.ownerMetadata });
+            const session = { ...createSessionFixture({ id, active: true, metadataLayoutVersion: 1,
+                metadata: null, ownerMetadataView: null, metadataVersion: previous ? previous.metadataVersion + 1 : 1 }),
+                metadataUndecided: true as const };
+            return buildSessionListRenderableFromSession(session, previous, undefined, undefined, display);
         };
-        const rows = new Map([
-            createSessionListRenderableSessionFixture({ id: 'indexed-direct', active: true, metadata: { path: '/external' } }),
-            createSessionListRenderableSessionFixture({ id: 'converted', active: true, metadata: convertedMetadata }),
-        ].map(row => [row.id, row]));
-        const source: SessionListIndexItem[] = [
-            { type: 'session', serverId: 'home', sessionId: 'indexed-direct', storageKind: 'direct' },
-            { type: 'session', serverId: 'home', sessionId: 'converted' },
-        ];
+        const linked = openOwnerRow('linked', { path: '/external', flavor: 'claude',
+            externalSessionV1: { v: 1, agentId: 'claude', machineId: 'machine-1', remoteSessionId: 'linked-remote',
+                source: { kind: 'claudeConfig', configDir: '/owner/private/claude' } },
+        });
+        const hosted = openOwnerRow('hosted', { path: '/happier', flavor: 'claude' });
+        const convertedMetadata = {
+            path: '/external', flavor: 'claude',
+            externalHistoryImportV1: { v: 1, agentId: 'claude', remoteSessionId: 'linked-remote',
+                importedAtMs: 1_000, source: { kind: 'claudeConfig', configDir: '/owner/private/claude' } },
+        };
+        const rows = new Map([linked, hosted].map(row => [row.id, row]));
+        const buildIndex = (previous?: readonly SessionListIndexItem[]) => buildSessionListIndexFromViewData(
+            [...rows.values()].map(session => ({ type: 'session', serverId: 'home', session })), previous,
+        )!;
+        const source = buildIndex();
+        expect(linked.metadata?.externalSessionV1?.source).toEqual({ kind: 'claudeConfig' });
         const resolves = new Map<string, number>();
         const params = {
             source,
@@ -33,19 +51,39 @@ describe('visible Session membership projection', () => {
                 scope: 'all_accessible', startedBy: ['you', 'triggers', 'agents'] }),
             hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {}, nowMs: 20,
             sessionListAttentionPlacementV1: 'inPlace' as const, presentation: { enabled: false, presentation: 'grouped' as const },
+            conditionValueCountRequest: { fieldId: 'source', options: [{ value: 'direct' }, { value: 'persisted' }] },
         };
         const ids = (result: ReturnType<typeof computeVisibleSessionListProjection>) => (result.items ?? []).flatMap(item =>
             item.type === 'session' ? [item.sessionId] : item.type === 'workflow_run' ? [item.runId] : []).sort();
         const direct = computeVisibleSessionListProjection({ ...params, storageFilter: 'direct' });
-        expect(ids(direct)).toEqual(['indexed-direct']);
+        expect(ids(direct)).toEqual(['linked']);
         expect(direct.filterResult.matchedCount).toBe(1);
-        expect([...resolves]).toEqual([['indexed-direct', 1], ['converted', 1]]);
+        expect(direct.conditionValueCounts?.options).toEqual([{ value: 'direct', count: 1 }, { value: 'persisted', count: 2 }]);
+        expect([...resolves]).toEqual([['linked', 1], ['hosted', 1]]);
         resolves.clear();
         const persisted = computeVisibleSessionListProjection({ ...params, storageFilter: 'persisted',
             previousMembership: direct.membership });
-        expect(ids(persisted)).toEqual(['converted', 'run']);
+        expect(ids(persisted)).toEqual(['hosted', 'run']);
         expect(persisted.filterResult.matchedCount).toBe(2);
-        expect([...resolves]).toEqual([['indexed-direct', 1], ['converted', 1]]);
+        expect([...resolves]).toEqual([['linked', 1], ['hosted', 1]]);
+
+        const cached = JSON.stringify(buildSessionListCacheEntryFromRenderable(linked));
+        expect(cached).not.toContain('/owner/private/claude');
+        const restored = buildSessionListRenderableFromCacheEntry(SessionListCacheEntryV1Schema.parse(JSON.parse(cached)));
+        rows.set(restored.id, restored);
+        expect(buildIndex(source)).toBe(source);
+        const fallbackIndex = source.map(item => item.type === 'session' ? { ...item, storageKind: undefined } : item);
+        const restoredDirect = computeVisibleSessionListProjection({ ...params, source: fallbackIndex, storageFilter: 'direct' });
+        expect(ids(restoredDirect)).toEqual(['linked']);
+        expect(restoredDirect.conditionValueCounts?.options).toEqual(direct.conditionValueCounts?.options);
+
+        rows.set(linked.id, openOwnerRow(linked.id, convertedMetadata, linked));
+        const convertedIndex = buildIndex(source);
+        expect(convertedIndex[1]).toBe(source[1]);
+        const converted = computeVisibleSessionListProjection({ ...params, source: convertedIndex, storageFilter: 'persisted',
+            previousMembership: persisted.membership });
+        expect(ids(converted)).toEqual(['hosted', 'linked', 'run']);
+        expect(converted.conditionValueCounts?.options).toEqual([{ value: 'direct', count: 0 }, { value: 'persisted', count: 3 }]);
     });
 
     it('admits proven manual membership despite unknown smart facts, qualified to the current Home Account', () => {

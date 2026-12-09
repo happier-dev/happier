@@ -113,7 +113,7 @@ export function buildSessionListRowFilterFacts(
             kind: 'session', facts: readSessionWorkStatusFacts(row, options.nowMs, source),
         })) : {}),
         source: options.storageKind ?? (options.includeSource !== false && row
-            ? getSessionStorageKind({ ...row, ownerMetadataView: ownerMetadata }) : undefined),
+            ? getSessionStorageKind({ metadata: ownerMetadata }) : undefined),
         attentionRequired: options.attentionRequired ?? row?.viewer?.attention.needsAttention,
         scopeMatches, underSessionMatches: options.underSessionMatches,
         audiences: options.audiences, tagIds: options.tagIds,

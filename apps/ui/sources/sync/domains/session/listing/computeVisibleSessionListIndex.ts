@@ -23,7 +23,8 @@ import { projectSessionListIndexGroupRollups,
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import { reconcileSupplementalSessionListAttention } from './sessionListSupplementalAttention';
 import { inboxItemViewV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
-import { getSessionStorageKind, type SessionListStorageFilter } from '../sessionStorageKind';
+import type { SessionListStorageFilter } from '../sessionStorageKind';
+import { getSessionListRenderableStorageKind } from './sessionListRenderableSessionProjection';
 import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
 import { projectSessionListConditionValueCounts, type SessionListConditionValueCountProjection,
     type SessionListConditionValueCountRequest, type SessionListConditionValueCounts } from './sessionListConditionValueCounts';
@@ -332,7 +333,7 @@ function projectWorkMembership(params: ComputeVisibleSessionListIndexParams): Se
         const old = previous?.sessions.get(key);
         const sourceKind = !readsSourceKind ? undefined : item.storageKind
             ?? (old?.row === row && old.storageKind === item.storageKind && old.sourceKind !== undefined
-                ? old.sourceKind : getSessionStorageKind(row));
+                ? old.sourceKind : getSessionListRenderableStorageKind(row));
         const unchanged = old && old.row === row && old.viewerAccountId === viewerAccountId && old.ordinary === ordinary
             && old.storageKind === item.storageKind && old.sectionId === sectionId && old.tagIds === tagIds
             && previous?.sessionPredicates.get(serverId) === predicate
@@ -1831,7 +1832,7 @@ function readVisibleSessionListRowFacts(
         ordering.updated.bucket, ordering.updated.createdAtSecondary, ordering.createdAt, readSessionListMeaningfulActivityAt(row),
         row.active === true, row.keepVisibleWhenInactive === true, row.archivedAt != null, row.archiving === true,
         row.metadata == null, row.origin?.kind ?? null, row.origin?.kind === 'run_step' ? row.origin.runId ?? null : null,
-        readSessionManagerSessionIdV1(row), getSessionStorageKind(row),
+        readSessionManagerSessionIdV1(row), getSessionListRenderableStorageKind(row),
         // Accepted Project grouping and storage kind resolve from these by identity.
         row.metadata, row.metadataLayoutVersion, row.projectKey, row.ownerAccountId, row.access, row.accessLevel,
     ];
