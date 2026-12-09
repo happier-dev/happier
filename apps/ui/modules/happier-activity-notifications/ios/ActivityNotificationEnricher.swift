@@ -287,18 +287,24 @@ enum ActivityNotificationEnricher {
     #endif
   }
 
+  private static let redirectRejector = RejectRedirects()
+
+  /// Shared ephemeral session with no disk cache, no cookie store, and redirects
+  /// disabled so sequential enrichment requests reuse the existing TLS connection.
+  private static let ephemeralSession: URLSession = {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.urlCache = nil
+    configuration.httpCookieStorage = nil
+    return URLSession(configuration: configuration, delegate: redirectRejector, delegateQueue: nil)
+  }()
+
   private static func requestJSON(url: URL, token: String, machineStoredContent: Bool = false,
                                   completion: @escaping ([String: Any]?) -> Void) {
     var request = URLRequest(url: url, timeoutInterval: 2.5)
     request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     if machineStoredContent { request.setValue("2", forHTTPHeaderField: "x-happier-account-stored-content-protocol") }
-    let configuration = URLSessionConfiguration.ephemeral
-    configuration.urlCache = nil
-    configuration.httpCookieStorage = nil
-    let session = URLSession(configuration: configuration, delegate: RejectRedirects(), delegateQueue: nil)
-    session.dataTask(with: request) { data, response, _ in
-      defer { session.finishTasksAndInvalidate() }
+    ephemeralSession.dataTask(with: request) { data, response, _ in
       guard (response as? HTTPURLResponse)?.statusCode == 200, let data,
             let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
         completion(nil)

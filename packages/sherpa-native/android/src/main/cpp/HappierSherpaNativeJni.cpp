@@ -1,9 +1,11 @@
 #include <jni.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -162,26 +164,41 @@ std::string JStringToUtf8(JNIEnv *env, jstring str) {
   return out;
 }
 
-std::vector<float> Pcm16LeToMonoFloats(const int16_t *samples, size_t n, int32_t channels) {
-  if (!samples || n == 0) return {};
+void Pcm16LeToMonoFloatsInto(const int16_t *samples, size_t n, int32_t channels, std::vector<float> &out) {
+  out.clear();
+  if (!samples || n == 0) return;
   if (channels <= 1) {
-    std::vector<float> out(n);
+    out.resize(n);
+    constexpr float kInvScale = 1.0f / 32768.0f;
     for (size_t i = 0; i < n; i++) {
-      out[i] = static_cast<float>(samples[i]) / 32768.0f;
+      out[i] = static_cast<float>(samples[i]) * kInvScale;
     }
-    return out;
+    return;
   }
 
   const size_t frames = n / static_cast<size_t>(channels);
-  std::vector<float> out(frames);
+  out.resize(frames);
+  const float invScale = 1.0f / (32768.0f * static_cast<float>(channels));
   for (size_t i = 0; i < frames; i++) {
     int32_t sum = 0;
     for (int32_t c = 0; c < channels; c++) {
       sum += samples[i * static_cast<size_t>(channels) + static_cast<size_t>(c)];
     }
-    out[i] = (static_cast<float>(sum) / static_cast<float>(channels)) / 32768.0f;
+    out[i] = static_cast<float>(sum) * invScale;
   }
-  return out;
+}
+
+constexpr size_t kMaxRetainedScratchSamples = 65536;
+
+void TrimOversizedScratch(std::vector<int16_t> &samples, std::vector<float> &mono) {
+  if (samples.capacity() > kMaxRetainedScratchSamples) {
+    samples.clear();
+    samples.shrink_to_fit();
+  }
+  if (mono.capacity() > kMaxRetainedScratchSamples) {
+    mono.clear();
+    mono.shrink_to_fit();
+  }
 }
 
 VadSession *CreateVadSession(const std::string &modelPath, int32_t sampleRate, float minSpeechSec, float minSilenceSec) {
@@ -224,24 +241,87 @@ jintArray MakeIntPair(JNIEnv *env, jint first, jint second) {
   return out;
 }
 
+struct JniResultClassCache {
+  std::mutex mutex;
+  std::atomic<bool> ready{false};
+  jclass hashMapClass = nullptr;
+  jmethodID hashMapCtor = nullptr;
+  jmethodID hashMapPut = nullptr;
+  jclass booleanClass = nullptr;
+  jmethodID booleanValueOf = nullptr;
+
+  bool ensureInitialized(JNIEnv *env) {
+    if (ready.load(std::memory_order_acquire)) return true;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (ready.load(std::memory_order_relaxed)) return true;
+
+    jclass localMapClass = env->FindClass("java/util/HashMap");
+    if (!localMapClass) return false;
+    jclass globalMapClass = reinterpret_cast<jclass>(env->NewGlobalRef(localMapClass));
+    env->DeleteLocalRef(localMapClass);
+    if (!globalMapClass) return false;
+
+    jmethodID mapCtor = env->GetMethodID(globalMapClass, "<init>", "(I)V");
+    jmethodID mapPut = env->GetMethodID(
+        globalMapClass, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;");
+    if (!mapCtor || !mapPut) {
+      env->DeleteGlobalRef(globalMapClass);
+      return false;
+    }
+
+    jclass localBoolClass = env->FindClass("java/lang/Boolean");
+    if (!localBoolClass) {
+      env->DeleteGlobalRef(globalMapClass);
+      return false;
+    }
+    jclass globalBoolClass = reinterpret_cast<jclass>(env->NewGlobalRef(localBoolClass));
+    env->DeleteLocalRef(localBoolClass);
+    if (!globalBoolClass) {
+      env->DeleteGlobalRef(globalMapClass);
+      return false;
+    }
+
+    jmethodID boolValueOf = env->GetStaticMethodID(globalBoolClass, "valueOf", "(Z)Ljava/lang/Boolean;");
+    if (!boolValueOf) {
+      env->DeleteGlobalRef(globalMapClass);
+      env->DeleteGlobalRef(globalBoolClass);
+      return false;
+    }
+
+    hashMapClass = globalMapClass;
+    hashMapCtor = mapCtor;
+    hashMapPut = mapPut;
+    booleanClass = globalBoolClass;
+    booleanValueOf = boolValueOf;
+    ready.store(true, std::memory_order_release);
+    return true;
+  }
+};
+
+JniResultClassCache &ResultClasses() {
+  static JniResultClassCache cache;
+  return cache;
+}
+
 jobject MakePushFrameResult(JNIEnv *env, const std::string &text, bool endpoint) {
-  jclass mapClass = env->FindClass("java/util/HashMap");
-  if (!mapClass) return nullptr;
-  jmethodID ctor = env->GetMethodID(mapClass, "<init>", "()V");
-  jmethodID put = env->GetMethodID(mapClass, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;");
-  jobject map = env->NewObject(mapClass, ctor);
+  auto &cache = ResultClasses();
+  if (!cache.ensureInitialized(env)) return nullptr;
+
+  jobject map = env->NewObject(cache.hashMapClass, cache.hashMapCtor, static_cast<jint>(4));
+  if (!map) return nullptr;
 
   jstring keyText = env->NewStringUTF("text");
   jstring valText = env->NewStringUTF(text.c_str());
-  env->CallObjectMethod(map, put, keyText, valText);
+  jobject prevText = env->CallObjectMethod(map, cache.hashMapPut, keyText, valText);
+  env->DeleteLocalRef(prevText);
   env->DeleteLocalRef(keyText);
   env->DeleteLocalRef(valText);
 
   jstring keyEndpoint = env->NewStringUTF("isEndpoint");
-  jclass boolClass = env->FindClass("java/lang/Boolean");
-  jmethodID boolCtor = env->GetMethodID(boolClass, "<init>", "(Z)V");
-  jobject valEndpoint = env->NewObject(boolClass, boolCtor, endpoint ? JNI_TRUE : JNI_FALSE);
-  env->CallObjectMethod(map, put, keyEndpoint, valEndpoint);
+  jobject valEndpoint = env->CallStaticObjectMethod(
+      cache.booleanClass, cache.booleanValueOf, endpoint ? JNI_TRUE : JNI_FALSE);
+  jobject prevEndpoint = env->CallObjectMethod(map, cache.hashMapPut, keyEndpoint, valEndpoint);
+  env->DeleteLocalRef(prevEndpoint);
   env->DeleteLocalRef(keyEndpoint);
   env->DeleteLocalRef(valEndpoint);
 
@@ -256,22 +336,24 @@ jobject MakePushFrameResult(JNIEnv *env, const std::string &text, bool endpoint)
  * is what let the JS controller promote its last interim partial to a final.
  */
 jobject MakeFinishResult(JNIEnv *env, const char *status, const char *text) {
-  jclass mapClass = env->FindClass("java/util/HashMap");
-  if (!mapClass) return nullptr;
-  jmethodID ctor = env->GetMethodID(mapClass, "<init>", "()V");
-  jmethodID put = env->GetMethodID(mapClass, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;");
-  jobject map = env->NewObject(mapClass, ctor);
+  auto &cache = ResultClasses();
+  if (!cache.ensureInitialized(env)) return nullptr;
+
+  jobject map = env->NewObject(cache.hashMapClass, cache.hashMapCtor, static_cast<jint>(4));
+  if (!map) return nullptr;
 
   jstring keyStatus = env->NewStringUTF("status");
   jstring valStatus = env->NewStringUTF(status);
-  env->CallObjectMethod(map, put, keyStatus, valStatus);
+  jobject prevStatus = env->CallObjectMethod(map, cache.hashMapPut, keyStatus, valStatus);
+  env->DeleteLocalRef(prevStatus);
   env->DeleteLocalRef(keyStatus);
   env->DeleteLocalRef(valStatus);
 
   if (text) {
     jstring keyText = env->NewStringUTF("text");
     jstring valText = env->NewStringUTF(text);
-    env->CallObjectMethod(map, put, keyText, valText);
+    jobject prevText = env->CallObjectMethod(map, cache.hashMapPut, keyText, valText);
+    env->DeleteLocalRef(prevText);
     env->DeleteLocalRef(keyText);
     env->DeleteLocalRef(valText);
   }
@@ -467,17 +549,20 @@ Java_dev_happier_sherpa_HappierSherpaNativeJni_nativePushAudioFrame(
   const jsize len = env->GetArrayLength(pcm16le);
   if (len <= 0) return MakePushFrameResult(env, "", false);
 
-  std::vector<int16_t> samples16(static_cast<size_t>(len) / sizeof(int16_t));
+  thread_local std::vector<int16_t> samples16;
+  thread_local std::vector<float> mono;
+  samples16.resize(static_cast<size_t>(len) / sizeof(int16_t));
   env->GetByteArrayRegion(pcm16le, 0, static_cast<jsize>(samples16.size() * sizeof(int16_t)),
                           reinterpret_cast<jbyte *>(samples16.data()));
 
-  const auto mono = Pcm16LeToMonoFloats(samples16.data(), samples16.size(), channels);
+  Pcm16LeToMonoFloatsInto(samples16.data(), samples16.size(), channels, mono);
   if (!mono.empty()) {
     const int32_t inputSampleRate = sampleRate > 0 ? sampleRate : 16000;
     job->recordInputSampleRate(inputSampleRate);
     SherpaOnnxOnlineStreamAcceptWaveform(job->stream(), inputSampleRate, mono.data(),
                                          static_cast<int32_t>(mono.size()));
   }
+  TrimOversizedScratch(samples16, mono);
 
   while (!job->cancelled() && SherpaOnnxIsOnlineStreamReady(job->recognizer(), job->stream())) {
     SherpaOnnxDecodeOnlineStream(job->recognizer(), job->stream());
@@ -611,15 +696,19 @@ Java_dev_happier_sherpa_HappierSherpaNativeJni_nativeVadAcceptPcm16(
     return 0;
   }
 
-  std::vector<int16_t> samples16(static_cast<size_t>(sampleCount));
+  thread_local std::vector<int16_t> samples16;
+  thread_local std::vector<float> mono;
+  samples16.resize(static_cast<size_t>(sampleCount));
   env->GetShortArrayRegion(pcm16, 0, sampleCount, reinterpret_cast<jshort *>(samples16.data()));
 
-  const auto mono = Pcm16LeToMonoFloats(samples16.data(), samples16.size(), channels);
+  Pcm16LeToMonoFloatsInto(samples16.data(), samples16.size(), channels, mono);
   if (mono.empty()) {
+    TrimOversizedScratch(samples16, mono);
     return 0;
   }
 
   SherpaOnnxVoiceActivityDetectorAcceptWaveform(session->vad, mono.data(), static_cast<int32_t>(mono.size()));
+  TrimOversizedScratch(samples16, mono);
   jint result = SherpaOnnxVoiceActivityDetectorDetected(session->vad) != 0 ? 1 : 0;
   if (SherpaOnnxVoiceActivityDetectorEmpty(session->vad) != 0) {
     return result;

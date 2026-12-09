@@ -2,6 +2,7 @@ import ExpoModulesCore
 import Network
 
 public final class HappierNetworkPathModule: Module {
+  private let monitorQueue = DispatchQueue(label: "dev.happier.networkpath", qos: .utility)
   private var monitor: NWPathMonitor?
   private var previousPath: NWPath?
 
@@ -10,13 +11,13 @@ public final class HappierNetworkPathModule: Module {
     Events("defaultPathChanged")
 
     OnStartObserving("defaultPathChanged") {
-      DispatchQueue.main.async { self.startObserving() }
+      self.monitorQueue.async { self.startObserving() }
     }
     OnStopObserving("defaultPathChanged") {
-      DispatchQueue.main.async { self.stopObserving() }
+      self.monitorQueue.async { self.stopObserving() }
     }
     OnDestroy {
-      DispatchQueue.main.async { self.stopObserving() }
+      self.monitorQueue.async { self.stopObserving() }
     }
   }
 
@@ -32,7 +33,7 @@ public final class HappierNetworkPathModule: Module {
         self.sendEvent("defaultPathChanged")
       }
     }
-    monitor.start(queue: .main)
+    monitor.start(queue: monitorQueue)
   }
 
   private func stopObserving() {

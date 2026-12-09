@@ -195,10 +195,24 @@ struct ActivityReadingText: View {
       .fixedSize(horizontal: false, vertical: true)
   }
 
+  private static let markdownOptions = AttributedString.MarkdownParsingOptions(
+    interpretedSyntax: .inlineOnlyPreservingWhitespace
+  )
+
   /// Inline code in an ask ("Run `pnpm test`") reads as code; nothing else is interpreted.
   static func attributed(_ text: String) -> AttributedString {
-    let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-    guard var attributed = try? AttributedString(markdown: text, options: options) else { return AttributedString(text) }
+    var hasMarkdownSyntax = false
+    for byte in text.utf8 {
+      switch byte {
+      case 0x60, 0x2A, 0x5F, 0x5B, 0x7E, 0x5C, 0x3C, 0x26:
+        hasMarkdownSyntax = true
+      default:
+        continue
+      }
+      break
+    }
+    guard hasMarkdownSyntax else { return AttributedString(text) }
+    guard var attributed = try? AttributedString(markdown: text, options: markdownOptions) else { return AttributedString(text) }
     for run in attributed.runs where run.inlinePresentationIntent?.contains(.code) == true {
       attributed[run.range].font = ActivityType.code
     }
@@ -573,7 +587,6 @@ struct ActivityRailView: View {
     let x: CGFloat = isFirst ? 0 : isLast ? width - span : xs[index] - span / 2
     let color: Color = state == .failed ? palette.dangerText : lit ? palette.primary : palette.tertiary
     // On a duration rail short steps crowd: an unlit name with too little room beside its node is left out.
-    let xs = positions(width: width)
     let room = min(index > 0 ? xs[index] - xs[index - 1] : .infinity, index < xs.count - 1 ? xs[index + 1] - xs[index] : .infinity)
     let crowded = rail.weights != nil && !lit && room < 60
     return Text(crowded ? "" : rail.names[index] ?? "")
@@ -851,6 +864,29 @@ struct ActivityBranchView: View {
 
 // MARK: - Identity mark
 
+/// Caches asset-catalog existence checks across widget renders so repeated mark rows
+/// avoid redundant `UIImage(named:)` lookups inside the 30 MB widget extension budget.
+enum ActivityMarkAssetCache {
+  private static let lock = NSLock()
+  private static var availability: [String: Bool] = [:]
+
+  static func exists(_ name: String) -> Bool {
+    lock.lock()
+    if let cached = availability[name] {
+      lock.unlock()
+      return cached
+    }
+    lock.unlock()
+
+    let found = UIImage(named: name) != nil
+
+    lock.lock()
+    availability[name] = found
+    lock.unlock()
+    return found
+  }
+}
+
 /// Who: the agent mark (or the Happier mark), with the one amber needs-you dot anchored to the slot.
 struct ActivityMark: View {
   let identity: ActivityIdentity?
@@ -871,30 +907,32 @@ struct ActivityMark: View {
   var palette: ActivityPalette = .ink
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-  private var assetName: String? {
-    guard identity?.kind == "agent", let key = identity?.assetKey, !key.isEmpty else { return nil }
+  private func resolveAssetName() -> String? {
+    guard itemGlyph == nil, identity?.kind == "agent", let key = identity?.assetKey, !key.isEmpty else { return nil }
     let name = "agent-mark-\(key)"
-    return UIImage(named: name) == nil ? nil : name
+    return ActivityMarkAssetCache.exists(name) ? name : nil
   }
 
   /// The share of the slot the drawing fills: marks and item glyphs share one box, the solid Happier mark a touch less
   /// so it weighs the same as the stroked ones; inside an orbit the mark steps down so the ring keeps the slot.
-  private var inkScale: CGFloat {
-    let base: CGFloat = itemGlyph == nil && assetName == nil ? 0.66 : 0.72
+  private func inkScale(hasCustomAsset: Bool) -> CGFloat {
+    let base: CGFloat = itemGlyph == nil && !hasCustomAsset ? 0.66 : 0.72
     return orbit == nil ? base : base * 0.66
   }
 
   var body: some View {
+    let resolvedAsset = resolveAssetName()
+    let scale = inkScale(hasCustomAsset: resolvedAsset != nil)
     ZStack(alignment: .bottomTrailing) {
       Group {
         // The notch's glyph for an item, the agent's mark, or the one-bit Happier mark (packages/brand/glyph-mark.mjs):
         // all ink, in one box, so the column reads as one set and the dot is the only hue.
-        Image(itemGlyph?.assetName ?? assetName ?? ActivityMark.happierMarkAsset)
+        Image(itemGlyph?.assetName ?? resolvedAsset ?? ActivityMark.happierMarkAsset)
           .renderingMode(.template)
           .resizable()
           .scaledToFit()
           .foregroundStyle(fullColor ? palette.primary : Color.primary)
-          .frame(width: slot * inkScale, height: slot * inkScale)
+          .frame(width: slot * scale, height: slot * scale)
       }
       .frame(width: slot, height: slot)
       .overlay {
@@ -918,7 +956,7 @@ struct ActivityMark: View {
       }
     }
     .frame(width: slot, height: slot)
-    .offset(x: inkOnLeadingEdge ? -slot * (1 - inkScale) / 2 : 0)
+    .offset(x: inkOnLeadingEdge ? -slot * (1 - scale) / 2 : 0)
   }
 
   /// The template asset of the Happier mark (widgets/native/assets/happier-mark.svg). The planet stays an app-icon

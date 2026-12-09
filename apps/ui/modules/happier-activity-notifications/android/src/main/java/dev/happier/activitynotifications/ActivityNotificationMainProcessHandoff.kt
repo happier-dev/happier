@@ -39,11 +39,15 @@ object ActivityNotificationMainProcessHandoff {
   private const val EXTRA_TAG = "tag"
   private const val RESULT_PRESENTED = Activity.RESULT_FIRST_USER + 1
 
-  private val executor = Executors.newSingleThreadExecutor { runnable ->
-    Thread(runnable, "happier-activity-notification-handoff").apply { isDaemon = true }
+  private val executor by lazy {
+    Executors.newSingleThreadExecutor { runnable ->
+      Thread(runnable, "happier-activity-notification-handoff").apply { isDaemon = true }
+    }
   }
-  private val fallbackThread = HandlerThread("happier-activity-notification-fallback").apply { start() }
-  private val fallbackHandler = Handler(fallbackThread.looper)
+  private val fallbackHandler: Handler by lazy {
+    val thread = HandlerThread("happier-activity-notification-fallback").apply { start() }
+    Handler(thread.looper)
+  }
   private var registeredContext: Context? = null
   private var registeredReceiver: BroadcastReceiver? = null
 

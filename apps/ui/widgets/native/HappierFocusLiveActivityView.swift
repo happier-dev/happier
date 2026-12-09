@@ -99,9 +99,39 @@ struct LiveActivitySnapshot: Decodable, Hashable {
   let decisionsAllowed: Bool?
   let otherItems: [LiveActivityOtherItem]?
 
+  private static let jsonDecoder = JSONDecoder()
+
+  static let empty = LiveActivitySnapshot(
+    item: nil,
+    title: nil,
+    titleKey: nil,
+    subtitle: nil,
+    previewText: nil,
+    statusText: nil,
+    statusLabelKey: nil,
+    attentionState: nil,
+    staleAt: nil,
+    sessionTarget: nil,
+    overflowTarget: nil,
+    overflowCount: nil,
+    totalAttentionCount: nil,
+    allowActionButtons: nil,
+    work: nil,
+    turnStartedAtMs: nil,
+    ask: nil,
+    identity: nil,
+    overflowIdentities: nil,
+    pendingAction: nil,
+    previewCeiling: nil,
+    askHeadline: nil,
+    askSinceMs: nil,
+    decisionsAllowed: nil,
+    otherItems: nil
+  )
+
   static func decode(_ props: String) -> LiveActivitySnapshot? {
     guard let data = props.data(using: .utf8) else { return nil }
-    return try? JSONDecoder().decode(LiveActivitySnapshot.self, from: data)
+    return try? jsonDecoder.decode(LiveActivitySnapshot.self, from: data)
   }
 }
 
@@ -123,38 +153,48 @@ struct LiveActivityModel {
   let activityName: String
   let snapshot: LiveActivitySnapshot
   let isStale: Bool
+  let itemGlyph: ActivityItemGlyph?
+  let phase: ActivityPhase
+  let previewLevel: ActivityPreviewLevel
+  /// The item's one form; a Session's form is its clock.
+  let form: ActivityForm?
+  /// Times are bounded by staleAt, so a frozen activity stops counting on its own.
+  private let timerEnd: Date
 
   init(state: LiveActivityAttributes.ContentState, isStale: Bool) {
     activityName = state.name
-    snapshot = LiveActivitySnapshot.decode(state.props) ?? LiveActivitySnapshot.decode("{}")!
+    let decoded = LiveActivitySnapshot.decode(state.props) ?? .empty
+    snapshot = decoded
     self.isStale = isStale
+    let resolvedGlyph = ActivityItemGlyph(decoded.item?.glyph)
+    itemGlyph = resolvedGlyph
+    let resolvedPhase = decoded.work?.phase ?? .idle
+    phase = resolvedPhase
+    previewLevel = ActivityPreviewLevel(
+      ceiling: decoded.previewCeiling,
+      statusOnlyMarker: decoded.titleKey == "liveActivity.state" || (decoded.item != nil && (decoded.title ?? "").isEmpty)
+    )
+    if let item = decoded.item {
+      form = ActivityForm.resolve(
+        kind: item.kind, glyph: resolvedGlyph, phase: resolvedPhase, workflow: item.workflow, review: item.review,
+        triage: item.triage, executionRun: item.executionRun, progress: item.progress
+      )
+    } else {
+      form = nil
+    }
+    if let staleAt = decoded.staleAt {
+      timerEnd = Date(timeIntervalSince1970: staleAt / 1000)
+    } else {
+      timerEnd = Date().addingTimeInterval(8 * 3600)
+    }
   }
 
   // MARK: Facts
 
-  var itemGlyph: ActivityItemGlyph? { ActivityItemGlyph(snapshot.item?.glyph) }
   var isItem: Bool { snapshot.item != nil }
 
   /// Where a tap on an item goes: its opaque token, which the app resolves to the exact Run or notice.
   var itemTarget: String? { snapshot.item?.openTarget.flatMap { $0.isEmpty ? nil : $0 } }
-
-  var phase: ActivityPhase { snapshot.work?.phase ?? .idle }
-
-  var previewLevel: ActivityPreviewLevel {
-    ActivityPreviewLevel(
-      ceiling: snapshot.previewCeiling,
-      statusOnlyMarker: snapshot.titleKey == "liveActivity.state" || (isItem && (snapshot.title ?? "").isEmpty)
-    )
-  }
-
-  /// The item's one form; a Session's form is its clock.
-  var form: ActivityForm? {
-    guard let item = snapshot.item else { return nil }
-    return ActivityForm.resolve(
-      kind: item.kind, glyph: itemGlyph, phase: phase, workflow: item.workflow, review: item.review,
-      triage: item.triage, executionRun: item.executionRun, progress: item.progress
-    )
-  }
 
   var orbit: ActivityOrbit? { if case let .orbit(orbit) = form { return orbit } else { return nil } }
   private var queue: ActivityQueue? { if case let .queue(queue) = form { return queue } else { return nil } }
@@ -317,12 +357,6 @@ struct LiveActivityModel {
   }
 
   // MARK: Measures
-
-  /// Times are bounded by staleAt, so a frozen activity stops counting on its own.
-  private var timerEnd: Date {
-    if let staleAt = snapshot.staleAt { return Date(timeIntervalSince1970: staleAt / 1000) }
-    return Date().addingTimeInterval(8 * 3600)
-  }
 
   private func timer(sinceMs: Double?, color: Color, paused: Date? = nil) -> ActivityMeasure {
     guard let sinceMs else { return .none }

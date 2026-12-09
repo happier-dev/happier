@@ -134,6 +134,29 @@ private func widgetString(_ key: String, _ args: CVarArg...) -> String {
 // MARK: - Formatting (Happier formats; plugins never send formatted text)
 
 enum HomeFormat {
+  private static let currencySymbolLock = NSLock()
+  private static var currencySymbols: [String: String] = [:]
+
+  private static func currencySymbol(for code: String) -> String {
+    let cacheKey = "\(Locale.current.identifier)|\(code)"
+    currencySymbolLock.lock()
+    if let cached = currencySymbols[cacheKey] {
+      currencySymbolLock.unlock()
+      return cached
+    }
+    currencySymbolLock.unlock()
+
+    let formatter = NumberFormatter()
+    formatter.numberStyle = .currency
+    formatter.currencyCode = code
+    let symbol = formatter.currencySymbol ?? code
+
+    currencySymbolLock.lock()
+    currencySymbols[cacheKey] = symbol
+    currencySymbolLock.unlock()
+    return symbol
+  }
+
   /// `like`: a reading this value is said beside (a delta, a range end) takes the reading's precision, never finer.
   static func value(_ value: Double, unit: HomeWidgetSnapshot.Unit?, compact: Bool = false, like reading: Double? = nil) -> String {
     switch unit?.kind {
@@ -141,10 +164,7 @@ enum HomeFormat {
       let code = unit?.code.flatMap { $0.isEmpty ? nil : $0 } ?? "USD"
       if compact, abs(value) >= 100_000 {
         // Compact currency notation needs iOS 18; the symbol before a compact number reads the same ("$12.4K").
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .currency
-        formatter.currencyCode = code
-        return (formatter.currencySymbol ?? code) + number(value, compact: true)
+        return currencySymbol(for: code) + number(value, compact: true)
       }
       return value.formatted(.currency(code: code).precision(.fractionLength(abs(reading ?? value) >= 100 ? 0 : 2)))
     case "duration":
@@ -1077,35 +1097,80 @@ struct HomeLineChart: View {
     let now: Date
     let zeroBased: Bool
     let stale: Bool
-
     /// Runs of observed points; a missing observation breaks the line instead of drawing a zero.
-    var segments: [[HomeWidgetData.Point]] {
-      var runs: [[HomeWidgetData.Point]] = [[]]
-      for point in points {
-        if point.v == nil { if !(runs.last?.isEmpty ?? true) { runs.append([]) } } else { runs[runs.count - 1].append(point) }
-      }
-      return runs.filter { !$0.isEmpty }
-    }
-
-    var last: HomeWidgetData.Point? { points.last { $0.v != nil } }
-
+    let segments: [[HomeWidgetData.Point]]
+    let last: HomeWidgetData.Point?
     /// Time runs to now: the right edge is the moment the tile renders while the window is open.
-    var xDomain: ClosedRange<Double> {
+    let xDomain: ClosedRange<Double>
+    let yDomain: ClosedRange<Double>
+
+    init(
+      points: [HomeWidgetData.Point],
+      compare: [HomeWidgetData.Point],
+      usual: HomeWidgetSnapshot.Usual?,
+      limits: [HomeWidgetData.Limit],
+      window: HomeWidgetSnapshot.Window?,
+      now: Date,
+      zeroBased: Bool,
+      stale: Bool
+    ) {
+      self.points = points
+      self.compare = compare
+      self.usual = usual
+      self.limits = limits
+      self.window = window
+      self.now = now
+      self.zeroBased = zeroBased
+      self.stale = stale
+
+      var runs: [[HomeWidgetData.Point]] = [[]]
+      var lastObserved: HomeWidgetData.Point?
+      var minValue = Double.infinity
+      var maxValue = -Double.infinity
+      for point in points {
+        if let v = point.v {
+          runs[runs.count - 1].append(point)
+          lastObserved = point
+          if v < minValue { minValue = v }
+          if v > maxValue { maxValue = v }
+        } else if !(runs.last?.isEmpty ?? true) {
+          runs.append([])
+        }
+      }
+      segments = runs.filter { !$0.isEmpty }
+      last = lastObserved
+
       let first = points.first?.t ?? window?.start ?? 0
       let lastT = points.last?.t ?? first
       let nowMs = now.timeIntervalSince1970 * 1000
       let edge = max(lastT, min(nowMs, window?.end ?? lastT))
-      return first...max(edge, first + 1)
-    }
+      xDomain = first...max(edge, first + 1)
 
-    var yDomain: ClosedRange<Double> {
-      var values = points.compactMap(\.v) + compare.compactMap(\.v) + limits.map(\.v)
-      if let usual { values += [usual.low, usual.high] }
-      guard var low = values.min(), var high = values.max() else { return 0...1 }
-      if zeroBased { low = min(low, 0) }
-      if high == low { high = low + 1 }
-      let pad = (high - low) * 0.08
-      return (zeroBased && low >= 0 ? low : low - pad)...(high + pad)
+      for point in compare {
+        if let v = point.v {
+          if v < minValue { minValue = v }
+          if v > maxValue { maxValue = v }
+        }
+      }
+      for limit in limits {
+        if limit.v < minValue { minValue = limit.v }
+        if limit.v > maxValue { maxValue = limit.v }
+      }
+      if let usual {
+        if usual.low < minValue { minValue = usual.low }
+        if usual.high < minValue { minValue = usual.high }
+        if usual.low > maxValue { maxValue = usual.low }
+        if usual.high > maxValue { maxValue = usual.high }
+      }
+      if minValue.isFinite && maxValue.isFinite {
+        let low = zeroBased ? min(minValue, 0) : minValue
+        var high = maxValue
+        if high == low { high = low + 1 }
+        let pad = (high - low) * 0.08
+        yDomain = (zeroBased && low >= 0 ? low : low - pad)...(high + pad)
+      } else {
+        yDomain = 0...1
+      }
     }
   }
 
@@ -1233,8 +1298,18 @@ struct HomeBarsChart: View {
     let buckets: [HomeWidgetData.Point]
     let partial: Bool
     let stale: Bool
+    let yMax: Double
 
-    var yMax: Double { max(buckets.compactMap(\.v).max() ?? 1, 1e-9) * 1.05 }
+    init(buckets: [HomeWidgetData.Point], partial: Bool, stale: Bool) {
+      self.buckets = buckets
+      self.partial = partial
+      self.stale = stale
+      var peak = -Double.infinity
+      for bucket in buckets {
+        if let v = bucket.v, v > peak { peak = v }
+      }
+      yMax = max(peak.isFinite ? peak : 1, 1e-9) * 1.05
+    }
   }
 
   let model: Model

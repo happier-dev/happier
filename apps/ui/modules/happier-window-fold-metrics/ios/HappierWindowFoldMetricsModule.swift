@@ -12,8 +12,20 @@ public final class HappierWindowFoldMetricsModule: Module {
 
 /// The mounted view identifies the actual window/scene instead of guessing a global key window.
 final class HappierWindowFoldMetricsView: ExpoView {
+  private struct DivisionRect: Equatable {
+    let x: CGFloat
+    let y: CGFloat
+    let width: CGFloat
+    let height: CGFloat
+  }
+
+  private enum MetricsSnapshot: Equatable {
+    case empty
+    case measured(width: CGFloat, height: CGFloat, divisions: [DivisionRect], verticalBarEdge: String?)
+  }
+
   let onMetricsChange = EventDispatcher()
-  private var lastMetrics: NSDictionary?
+  private var lastMetrics: MetricsSnapshot?
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -51,12 +63,12 @@ final class HappierWindowFoldMetricsView: ExpoView {
 
   private func publishMetrics() {
     guard let window, window.bounds.width > 0, window.bounds.height > 0 else {
-      publish([:])
+      publish(.empty)
       return
     }
 
-    var divisions: [[String: CGFloat]] = []
-    var verticalBarEdge: Any = NSNull()
+    var divisions: [DivisionRect] = []
+    var verticalBarEdge: String?
     #if canImport(UIKit, _version: 9127.0.85)
     if #available(iOS 27.1, *) {
       switch traitCollection.verticalBarEdge {
@@ -68,12 +80,12 @@ final class HappierWindowFoldMetricsView: ExpoView {
         let frame = convert(region.frame, to: window).intersection(window.bounds)
         // A division can be a line. Do not discard it merely because CGRect.isEmpty is true.
         guard !frame.isNull, frame.width > 0 || frame.height > 0 else { continue }
-        divisions.append([
-          "x": frame.minX - window.bounds.minX,
-          "y": frame.minY - window.bounds.minY,
-          "width": frame.width,
-          "height": frame.height,
-        ])
+        divisions.append(DivisionRect(
+          x: frame.minX - window.bounds.minX,
+          y: frame.minY - window.bounds.minY,
+          width: frame.width,
+          height: frame.height
+        ))
       }
     }
     #endif
@@ -81,13 +93,32 @@ final class HappierWindowFoldMetricsView: ExpoView {
     // No hinge-detection timeout: publish current regions immediately, including an empty list.
     // UIHingeInteraction's documented initial/change callbacks and view layout invalidate geometry.
     // RN safe areas already expose the Duo vertical bar (observed right=84pt, left=0pt folded).
-    publish(["width": window.bounds.width, "height": window.bounds.height, "divisions": divisions, "verticalBarEdge": verticalBarEdge])
+    publish(.measured(
+      width: window.bounds.width,
+      height: window.bounds.height,
+      divisions: divisions,
+      verticalBarEdge: verticalBarEdge
+    ))
   }
 
-  private func publish(_ metrics: [String: Any]) {
-    let next = metrics as NSDictionary
-    guard lastMetrics?.isEqual(next) != true else { return }
-    lastMetrics = next
-    onMetricsChange(metrics)
+  private func publish(_ snapshot: MetricsSnapshot) {
+    guard lastMetrics != snapshot else { return }
+    lastMetrics = snapshot
+    switch snapshot {
+    case .empty:
+      onMetricsChange([:])
+    case let .measured(width, height, divisions, verticalBarEdge):
+      onMetricsChange([
+        "width": width,
+        "height": height,
+        "divisions": divisions.map { [
+          "x": $0.x,
+          "y": $0.y,
+          "width": $0.width,
+          "height": $0.height,
+        ] },
+        "verticalBarEdge": verticalBarEdge ?? NSNull(),
+      ])
+    }
   }
 }

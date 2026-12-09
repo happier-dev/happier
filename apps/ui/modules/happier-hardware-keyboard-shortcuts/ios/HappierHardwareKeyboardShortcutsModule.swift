@@ -48,6 +48,9 @@ private final class HardwareKeyboardTextViewInterceptor {
   }
 
   private func installIfNeeded() {
+    guard installedClassNames.count < textInputClassNames.count else {
+      return
+    }
     for className in textInputClassNames where !installedClassNames.contains(className) {
       install(className: className)
     }
@@ -216,13 +219,14 @@ private final class HardwareKeyboardTextViewInterceptor {
   }
 
   private func codeNameForPrintableKey(_ key: String?) -> String {
-    guard let key else {
+    guard let key, let scalar = key.unicodeScalars.first, key.unicodeScalars.count == 1 else {
       return "Unidentified"
     }
-    if key.range(of: "^[a-z]$", options: .regularExpression) != nil {
-      return "Key\(key.uppercased())"
+    let value = scalar.value
+    if value >= 0x61 && value <= 0x7A {
+      return "Key\(Character(UnicodeScalar(value - 32)!))"
     }
-    if key.range(of: "^[0-9]$", options: .regularExpression) != nil {
+    if value >= 0x30 && value <= 0x39 {
       return "Digit\(key)"
     }
     switch key {
@@ -297,13 +301,7 @@ private final class HardwareKeyboardTextViewInterceptor {
   }
 
   private func signatureForKey(key: String, modifiers: [String: Bool]) -> String {
-    return [
-      key,
-      "shift=\(modifiers["shift"] == true)",
-      "ctrl=\(modifiers["ctrl"] == true)",
-      "meta=\(modifiers["meta"] == true)",
-      "alt=\(modifiers["alt"] == true)",
-    ].joined(separator: "|")
+    "\(key)|shift=\(modifiers["shift"] == true)|ctrl=\(modifiers["ctrl"] == true)|meta=\(modifiers["meta"] == true)|alt=\(modifiers["alt"] == true)"
   }
 
   private static func callOriginalPressesBegan(
@@ -334,15 +332,15 @@ public final class HappierHardwareKeyboardShortcutsModule: Module {
 
     AsyncFunction("setHardwareKeyEventsEnabled") { [weak self] (enabled: Bool) in
       self?.setHardwareKeyEventsEnabled(enabled)
-    }
+    }.runOnQueue(.main)
 
     AsyncFunction("setHardwareKeyConsumableEventSignatures") { [weak self] (signatures: [String]) in
       self?.setHardwareKeyConsumableEventSignatures(signatures)
-    }
+    }.runOnQueue(.main)
 
     AsyncFunction("setShiftEnterEnabled") { [weak self] (enabled: Bool) in
       self?.setLegacyShiftEnterEnabled(enabled)
-    }
+    }.runOnQueue(.main)
   }
 
   private func setHardwareKeyEventsEnabled(_ enabled: Bool) {
@@ -395,7 +393,7 @@ public final class HappierHardwareKeyboardShortcutsModule: Module {
     if Thread.isMainThread {
       updateRegistration()
     } else {
-      DispatchQueue.main.sync(execute: updateRegistration)
+      DispatchQueue.main.async(execute: updateRegistration)
     }
   }
 

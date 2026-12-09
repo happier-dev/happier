@@ -3,6 +3,7 @@ import Foundation
 final class SileroVadDetector: FrameFedVadDetector {
   private let lock = NSLock()
   private var inner: HappierSherpaSileroVadDetector?
+  private var sampleBuffer = [Float]()
 
   init(modelPath: String, sampleRate: Int32, minSpeechSec: Float, minSilenceSec: Float) throws {
     let d = try HappierSherpaSileroVadDetector(
@@ -28,31 +29,35 @@ final class SileroVadDetector: FrameFedVadDetector {
       return FrameFedVadDetection(speechDetected: false, speechEnded: false)
     }
 
-    var samples = [Float]()
-    samples.reserveCapacity(rawSampleCount / channelCount)
-    data.withUnsafeBytes { bytes in
-      let raw = bytes.bindMemory(to: UInt8.self)
-      var frameIndex = 0
-      while frameIndex + channelCount <= rawSampleCount {
-        var sum: Float = 0
-        for channel in 0..<channelCount {
-          let sampleIndex = frameIndex + channel
-          let byteIndex = sampleIndex * 2
-          let bits = UInt16(raw[byteIndex]) | (UInt16(raw[byteIndex + 1]) << 8)
-          sum += Float(Int16(bitPattern: bits)) / 32768.0
-        }
-        samples.append(sum / Float(channelCount))
-        frameIndex += channelCount
-      }
-    }
-
     lock.lock()
     defer { lock.unlock() }
     guard let inner else {
       throw NSError(domain: "HappierSherpaNative", code: 416, userInfo: [NSLocalizedDescriptionKey: "VAD detector is closed"])
     }
+
+    let frameCount = rawSampleCount / channelCount
+    sampleBuffer.removeAll(keepingCapacity: true)
+    if sampleBuffer.capacity < frameCount {
+      sampleBuffer.reserveCapacity(frameCount)
+    }
+    let invScale: Float = 1.0 / (32768.0 * Float(channelCount))
+    data.withUnsafeBytes { bytes in
+      let raw = bytes.bindMemory(to: UInt8.self)
+      var frameIndex = 0
+      while frameIndex + channelCount <= rawSampleCount {
+        var sum: Int32 = 0
+        for channel in 0..<channelCount {
+          let byteIndex = (frameIndex + channel) * 2
+          let bits = UInt16(raw[byteIndex]) | (UInt16(raw[byteIndex + 1]) << 8)
+          sum += Int32(Int16(bitPattern: bits))
+        }
+        sampleBuffer.append(Float(sum) * invScale)
+        frameIndex += channelCount
+      }
+    }
+
     var speechDetected = ObjCBool(false)
-    let speechEnded = samples.withUnsafeBufferPointer { buffer -> Bool in
+    let speechEnded = sampleBuffer.withUnsafeBufferPointer { buffer -> Bool in
       guard let baseAddress = buffer.baseAddress else { return false }
       return inner.acceptWaveform(baseAddress, count: Int32(buffer.count), speechDetected: &speechDetected)
     }
@@ -64,6 +69,7 @@ final class SileroVadDetector: FrameFedVadDetector {
     defer { lock.unlock() }
     inner?.close()
     inner = nil
+    sampleBuffer.removeAll(keepingCapacity: false)
   }
 }
 

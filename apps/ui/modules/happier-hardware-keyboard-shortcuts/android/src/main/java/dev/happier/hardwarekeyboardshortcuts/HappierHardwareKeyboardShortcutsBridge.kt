@@ -37,10 +37,7 @@ object HappierHardwareKeyboardShortcutsBridge {
 
     // Native IME navigation/commit/cancel must precede the configured host shortcuts.
     if (focusedView is EditText && BaseInputConnection.getComposingSpanStart(focusedView.text) >= 0 &&
-      event.keyCode in listOf(KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
-        KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT,
-        KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_ESCAPE,
-        KeyEvent.KEYCODE_DEL, KeyEvent.KEYCODE_FORWARD_DEL)) return false
+      isImeComposingNavigationKey(event.keyCode)) return false
 
     val module = moduleRef?.get() ?: return false
     if (!module.canReceiveHardwareKeyEvents()) return false
@@ -133,4 +130,18 @@ object HappierHardwareKeyboardShortcutsBridge {
 
   private fun isSupportedEnterModifier(modifiers: Map<String, Boolean>): Boolean =
     modifiers["shift"] == true || modifiers["ctrl"] == true || modifiers["meta"] == true
+
+  private fun isImeComposingNavigationKey(keyCode: Int): Boolean = when (keyCode) {
+    KeyEvent.KEYCODE_ENTER,
+    KeyEvent.KEYCODE_NUMPAD_ENTER,
+    KeyEvent.KEYCODE_DPAD_UP,
+    KeyEvent.KEYCODE_DPAD_DOWN,
+    KeyEvent.KEYCODE_DPAD_LEFT,
+    KeyEvent.KEYCODE_DPAD_RIGHT,
+    KeyEvent.KEYCODE_TAB,
+    KeyEvent.KEYCODE_ESCAPE,
+    KeyEvent.KEYCODE_DEL,
+    KeyEvent.KEYCODE_FORWARD_DEL -> true
+    else -> false
+  }
 }

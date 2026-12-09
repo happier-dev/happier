@@ -154,10 +154,12 @@ struct WidgetSurfaceSnapshot: Decodable, Hashable {
     inboxRoute: nil
   )
 
+  private static let jsonDecoder = JSONDecoder()
+
   static func decode(_ props: [String: Any]?) -> WidgetSurfaceSnapshot {
     guard let props, JSONSerialization.isValidJSONObject(props),
           let data = try? JSONSerialization.data(withJSONObject: props),
-          let snapshot = try? JSONDecoder().decode(WidgetSurfaceSnapshot.self, from: data) else { return .empty }
+          let snapshot = try? jsonDecoder.decode(WidgetSurfaceSnapshot.self, from: data) else { return .empty }
     return snapshot
   }
 }
@@ -171,6 +173,17 @@ struct WidgetSurfaceModel {
   let fullColor: Bool
   /// The widget kind, named as the source of an item's open press.
   let source: String
+  /// Sessions and items as one list, in the selection's order: each item stands before the first Session
+  /// that did not read before it. Materialized once so view bodies do not rebuild rows or forms per read.
+  let sessions: [WidgetSurfaceSession]
+  let primary: WidgetSurfaceSession?
+  /// The rows after the primary, in the list's order.
+  let others: [WidgetSurfaceSession]
+  let isStale: Bool
+  /// Times are bounded by staleAt, so a frozen widget stops counting on its own.
+  private let timerEnd: Date
+  let staleLabel: String?
+  let needsYouCount: Int
 
   init(snapshot: WidgetSurfaceSnapshot, date: Date, fullColor: Bool, source: String) {
     self.snapshot = snapshot
@@ -178,40 +191,46 @@ struct WidgetSurfaceModel {
     self.fullColor = fullColor
     self.source = source
     palette = fullColor ? .system : .monochrome
-  }
 
-  /// Sessions and items as one list, in the selection's order: each item stands before the first Session
-  /// that did not read before it.
-  var sessions: [WidgetSurfaceSession] {
     let sessionRows = snapshot.sessions ?? []
     let items = snapshot.items ?? []
-    guard !items.isEmpty else { return sessionRows }
-    var rows: [WidgetSurfaceSession] = []
-    var pending = items[...]
-    for (index, session) in sessionRows.enumerated() {
-      while let next = pending.first, (next.sessionsBefore ?? 0) <= index {
-        rows.append(next.row)
-        pending = pending.dropFirst()
+    let merged: [WidgetSurfaceSession]
+    if items.isEmpty {
+      merged = sessionRows
+    } else {
+      var rows: [WidgetSurfaceSession] = []
+      rows.reserveCapacity(sessionRows.count + items.count)
+      var pending = items[...]
+      for (index, session) in sessionRows.enumerated() {
+        while let next = pending.first, (next.sessionsBefore ?? 0) <= index {
+          rows.append(next.row)
+          pending = pending.dropFirst()
+        }
+        rows.append(session)
       }
-      rows.append(session)
+      rows.append(contentsOf: pending.map(\.row))
+      merged = rows
     }
-    rows.append(contentsOf: pending.map(\.row))
-    return rows
-  }
+    sessions = merged
 
-  var primary: WidgetSurfaceSession? { snapshot.primaryItem?.row ?? snapshot.primary ?? sessions.first }
-  /// The rows after the primary, in the list's order.
-  var others: [WidgetSurfaceSession] { sessions.filter { $0.sessionId != primary?.sessionId } }
+    let lead = snapshot.primaryItem?.row ?? snapshot.primary ?? merged.first
+    primary = lead
+    if let leadId = lead?.sessionId {
+      others = merged.filter { $0.sessionId != leadId }
+    } else {
+      others = merged
+    }
 
-  var isStale: Bool {
-    guard let staleAt = snapshot.staleAt else { return false }
-    return date >= Date(timeIntervalSince1970: staleAt / 1000)
-  }
-
-  /// Times are bounded by staleAt, so a frozen widget stops counting on its own.
-  private var timerEnd: Date {
-    if let staleAt = snapshot.staleAt { return Date(timeIntervalSince1970: staleAt / 1000) }
-    return date.addingTimeInterval(8 * 3600)
+    if let staleAt = snapshot.staleAt {
+      let staleDate = Date(timeIntervalSince1970: staleAt / 1000)
+      isStale = date >= staleDate
+      timerEnd = staleDate
+    } else {
+      isStale = false
+      timerEnd = date.addingTimeInterval(8 * 3600)
+    }
+    staleLabel = isStale ? snapshot.labels?.staleLabel.map(liveActivityString) : nil
+    needsYouCount = snapshot.summaryCounts?.attentionCount ?? merged.filter { $0.phase == .needsYou }.count
   }
 
   func showsDot(_ session: WidgetSurfaceSession) -> Bool { session.phase == .needsYou }
@@ -225,8 +244,6 @@ struct WidgetSurfaceModel {
     if let title = session.title, !word.isEmpty, title.caseInsensitiveCompare(word) == .orderedSame { return "" }
     return word
   }
-
-  var staleLabel: String? { isStale ? snapshot.labels?.staleLabel.map(liveActivityString) : nil }
 
   func stateColor(_ session: WidgetSurfaceSession) -> Color {
     isStale ? palette.secondary : palette.stateColor(for: session.phase)
@@ -266,7 +283,6 @@ struct WidgetSurfaceModel {
     return activitySentence([ask.localizedCaseInsensitiveContains(name) ? "" : name, session.item?.form?.words ?? ""])
   }
 
-  var needsYouCount: Int { snapshot.summaryCounts?.attentionCount ?? sessions.filter { $0.phase == .needsYou }.count }
   var runningCount: Int { snapshot.summaryCounts?.runningCount ?? 0 }
 
   /// The whole widget opens what the snapshot says it opens; an empty widget opens the Inbox.
@@ -307,7 +323,9 @@ struct HappierSessionsKindView: View {
         .homeTileBackground(context)
     } else {
       let model = WidgetSurfaceModel(
-        snapshot: WidgetSurfaceSnapshot.decode(entry.activity?.props), date: entry.date, fullColor: renderingMode == .fullColor,
+        snapshot: entry.decodedSnapshot ?? WidgetSurfaceSnapshot.decode(entry.activity?.props),
+        date: entry.date,
+        fullColor: renderingMode == .fullColor,
         source: HomeWidgetKind.sessions.widgetKind
       )
       HappierFocusWidgetBody(model: model, family: family)
@@ -562,23 +580,25 @@ struct WidgetStateLine: View {
   private var whisper: String? { usesWhisper ? model.whisper(session) : nil }
 
   var body: some View {
-    if !model.stateWord(session).isEmpty || (showsContext && !(session.context ?? "").isEmpty) || whisper != nil {
-      if whisper == nil, showsContext, !model.stateWord(session).isEmpty, !(session.context ?? "").isEmpty {
+    let whisperText = whisper
+    let wordText = whisperText == nil ? model.stateWord(session) : ""
+    let hasContext = showsContext && !(session.context ?? "").isEmpty
+    if !wordText.isEmpty || hasContext || whisperText != nil {
+      if whisperText == nil, hasContext, !wordText.isEmpty {
         // The suffix ("· Approve the deploy?") drops whole when it does not fit, rather than cutting the line mid-word.
         ViewThatFits(in: .horizontal) {
-          line(withContext: true).font(font).lineLimit(1).fixedSize(horizontal: true, vertical: false)
-          line(withContext: false).font(font).lineLimit(1)
+          line(whisperText: nil, wordText: wordText, withContext: true).font(font).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+          line(whisperText: nil, wordText: wordText, withContext: false).font(font).lineLimit(1)
         }
       } else {
-        line(withContext: showsContext).font(font).lineLimit(1)
+        line(whisperText: whisperText, wordText: wordText, withContext: showsContext).font(font).lineLimit(1)
       }
     }
   }
 
-  private func line(withContext: Bool) -> Text {
+  private func line(whisperText: String?, wordText: String, withContext: Bool) -> Text {
     // Under an ask the work's name is the line; the state word would repeat the dot.
-    if let whisper { return Text(whisper).foregroundColor(model.palette.secondary) }
-    let wordText = model.stateWord(session)
+    if let whisperText { return Text(whisperText).foregroundColor(model.palette.secondary) }
     let word = Text(wordText).foregroundColor(model.stateColor(session))
     guard withContext, let context = session.context, !context.isEmpty else { return word }
     if wordText.isEmpty { return Text(context).foregroundColor(model.palette.secondary) }
@@ -593,23 +613,25 @@ struct WidgetHeaderRow: View {
   let slot: CGFloat
 
   var body: some View {
+    let whisperText = model.whisper(session)
+    let sessionMeasure = model.measure(session)
     HStack(alignment: .top, spacing: 12) {
       WidgetSessionMark(model: model, session: session, slot: slot, inkOnLeadingEdge: true)
       VStack(alignment: .leading, spacing: 2) {
-        if let whisper = model.whisper(session) {
-          Text(whisper).font(ActivityType.whisper).foregroundStyle(model.palette.secondary).lineLimit(1)
+        if let whisperText {
+          Text(whisperText).font(ActivityType.whisper).foregroundStyle(model.palette.secondary).lineLimit(1)
         }
         HStack(alignment: .firstTextBaseline, spacing: 8) {
           Text(model.title(session))
             .font(ActivityType.title)
             .foregroundStyle(model.palette.primary)
-            .lineLimit(model.whisper(session) == nil ? 1 : 2)
+            .lineLimit(whisperText == nil ? 1 : 2)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-          ActivityMeasureView(measure: model.measure(session), font: ActivityType.timer, slot: 56, minimumScale: 0.7, formSize: 18, palette: model.palette)
-            .alignmentGuide(.firstTextBaseline) { model.measure(session).isTimer ? $0[.firstTextBaseline] : $0[VerticalAlignment.center] + 4 }
+          ActivityMeasureView(measure: sessionMeasure, font: ActivityType.timer, slot: 56, minimumScale: 0.7, formSize: 18, palette: model.palette)
+            .alignmentGuide(.firstTextBaseline) { sessionMeasure.isTimer ? $0[.firstTextBaseline] : $0[VerticalAlignment.center] + 4 }
         }
-        if model.whisper(session) == nil { WidgetStateLine(model: model, session: session) }
+        if whisperText == nil { WidgetStateLine(model: model, session: session) }
       }
     }
     .accessibilityElement(children: .combine)
@@ -709,8 +731,9 @@ struct WidgetCompactRow: View {
         WidgetStateLine(model: model, session: session, showsContext: false, font: ActivityType.smallLine)
       }
       Spacer(minLength: 0)
-      if !model.measure(session).isTimer {
-        ActivityMeasureView(measure: model.measure(session), font: ActivityType.smallTitle, slot: 30, formSize: 14, palette: model.palette)
+      let sessionMeasure = model.measure(session)
+      if !sessionMeasure.isTimer {
+        ActivityMeasureView(measure: sessionMeasure, font: ActivityType.smallTitle, slot: 30, formSize: 14, palette: model.palette)
       }
     }
     .accessibilityElement(children: .combine)

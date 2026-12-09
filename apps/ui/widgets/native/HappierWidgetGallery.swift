@@ -67,12 +67,14 @@ struct HomeWidgetEntityRecord: Decodable, Hashable {
 
 enum HomeWidgetFiles {
   private static let version = 1
+  static let decoder = JSONDecoder()
+  static let encoder = JSONEncoder()
 
-  static var directory: URL? {
+  static let directory: URL? = {
     guard let group = Bundle.main.object(forInfoDictionaryKey: "ExpoWidgetsAppGroupIdentifier") as? String else { return nil }
     return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?
       .appendingPathComponent("happier-home-widgets-v1", isDirectory: true)
-  }
+  }()
 
   private struct EntityList: Decodable {
     let v: Int
@@ -83,24 +85,34 @@ enum HomeWidgetFiles {
   static func entities(_ kind: HomeWidgetKind) -> [HomeWidgetEntityRecord]? {
     guard let url = directory?.appendingPathComponent("entities-\(kind.rawValue).json"),
           let data = try? Data(contentsOf: url),
-          let list = try? JSONDecoder().decode(EntityList.self, from: data), list.v == version else { return nil }
+          let list = try? decoder.decode(EntityList.self, from: data), list.v == version else { return nil }
     return list.entities
   }
 
   static func snapshot(_ kind: HomeWidgetKind, placement: String) -> HomeWidgetSnapshot? {
     guard let url = directory?.appendingPathComponent("snapshot-\(kind.rawValue)-\(placement).json"),
           let data = try? Data(contentsOf: url),
-          var snapshot = try? JSONDecoder().decode(HomeWidgetSnapshot.self, from: data), snapshot.v == version else { return nil }
+          var snapshot = try? decoder.decode(HomeWidgetSnapshot.self, from: data), snapshot.v == version else { return nil }
     if let subject = snapshot.route, let quietURL = quietURL(subject),
        let data = try? Data(contentsOf: quietURL),
-       let quiet = try? JSONDecoder().decode(HomeWidgetQuietPeriod.self, from: data), quiet.subject == subject {
+       let quiet = try? decoder.decode(HomeWidgetQuietPeriod.self, from: data), quiet.subject == subject {
       snapshot.quietUntil = quiet.quietUntil
     }
     return snapshot
   }
 
+  private static func isLowercaseSha256Hex(_ value: String) -> Bool {
+    guard value.utf8.count == 64 else { return false }
+    for byte in value.utf8 {
+      let isDigit = byte >= 0x30 && byte <= 0x39
+      let isLowerHex = byte >= 0x61 && byte <= 0x66
+      if !isDigit && !isLowerHex { return false }
+    }
+    return true
+  }
+
   static func quietURL(_ subject: String) -> URL? {
-    guard subject.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { return nil }
+    guard isLowercaseSha256Hex(subject) else { return nil }
     return directory?.appendingPathComponent("quiet-\(subject).json")
   }
 
@@ -127,7 +139,7 @@ enum HomeWidgetFiles {
     for info in infos {
       guard let pin = HomeWidgetPin.read(info) else { continue }
       // The app rejects the whole file on any malformed entry, so only well-formed subject ids go in.
-      guard pin.entityId.count == 64, pin.entityId.allSatisfy({ $0.isHexDigit && !$0.isUppercase }) else { continue }
+      guard isLowercaseSha256Hex(pin.entityId) else { continue }
       placements.insert(Placement(
         id: placementId(entityId: pin.entityId, showSensitive: pin.showSensitive),
         kind: pin.kind.rawValue, entityId: pin.entityId, showSensitive: pin.showSensitive
@@ -135,7 +147,7 @@ enum HomeWidgetFiles {
     }
     let sorted = placements.sorted { ($0.kind, $0.id) < ($1.kind, $1.id) }
     struct File: Encodable { let v: Int; let placements: [Placement] }
-    guard let data = try? JSONEncoder().encode(File(v: version, placements: sorted)) else { return }
+    guard let data = try? encoder.encode(File(v: version, placements: sorted)) else { return }
     let url = directory.appendingPathComponent("placements.json")
     if (try? Data(contentsOf: url)) == data { return }
     try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -166,7 +178,7 @@ struct HomeWidgetLaterTodayIntent: AppIntent {
       throw CocoaError(.fileWriteInvalidFileName)
     }
     let period = HomeWidgetQuietPeriod(subject: subject, quietUntil: midnight.timeIntervalSince1970 * 1000)
-    try JSONEncoder().encode(period).write(to: url, options: .atomic)
+    try HomeWidgetFiles.encoder.encode(period).write(to: url, options: .atomic)
     WidgetCenter.shared.reloadAllTimelines()
     return .result()
   }
@@ -221,8 +233,10 @@ extension HomeWidgetSubject {
 
   /// A Session's row leads with its Agent's mark, in ink, as on the island; a record without one keeps the kind's glyph.
   private var agentMark: DisplayRepresentation.Image? {
-    guard let key = record.agentId, !key.isEmpty, UIImage(named: "agent-mark-\(key)") != nil else { return nil }
-    return DisplayRepresentation.Image(named: "agent-mark-\(key)", isTemplate: true)
+    guard let key = record.agentId, !key.isEmpty else { return nil }
+    let name = "agent-mark-\(key)"
+    guard ActivityMarkAssetCache.exists(name) else { return nil }
+    return DisplayRepresentation.Image(named: name, isTemplate: true)
   }
 }
 
@@ -574,6 +588,7 @@ struct HomeWidgetProvider<Intent: HomeWidgetIntent>: AppIntentTimelineProvider {
 struct SessionsWidgetEntry: TimelineEntry {
   let date: Date
   let activity: WidgetsTimelineEntry?
+  let decodedSnapshot: WidgetSurfaceSnapshot?
   let pinned: HomeWidgetEntry.Content?
   let relevance: TimelineEntryRelevance?
 }
@@ -583,16 +598,17 @@ struct SessionsWidgetProvider: AppIntentTimelineProvider {
   private let activity = WidgetsTimelineProvider(name: HomeWidgetKind.sessions.widgetKind)
 
   func placeholder(in context: Context) -> SessionsWidgetEntry {
-    SessionsWidgetEntry(date: Date(), activity: nil, pinned: nil, relevance: nil)
+    SessionsWidgetEntry(date: Date(), activity: nil, decodedSnapshot: nil, pinned: nil, relevance: nil)
   }
 
   func snapshot(for configuration: SessionsWidgetIntent, in context: Context) async -> SessionsWidgetEntry {
     if configuration.subjectId != nil {
       let pinned = HomeWidgetEntry.content(for: configuration)
-      return SessionsWidgetEntry(date: Date(), activity: nil, pinned: pinned, relevance: HomeWidgetProvider<SessionsWidgetIntent>.relevance(pinned, at: Date()))
+      return SessionsWidgetEntry(date: Date(), activity: nil, decodedSnapshot: nil, pinned: pinned, relevance: HomeWidgetProvider<SessionsWidgetIntent>.relevance(pinned, at: Date()))
     }
     let entry = await withCheckedContinuation { continuation in activity.getSnapshot(in: context) { continuation.resume(returning: $0) } }
-    return SessionsWidgetEntry(date: entry.date, activity: entry, pinned: nil, relevance: nil)
+    let decoded = WidgetSurfaceSnapshot.decode(entry.props)
+    return SessionsWidgetEntry(date: entry.date, activity: entry, decodedSnapshot: decoded, pinned: nil, relevance: nil)
   }
 
   func timeline(for configuration: SessionsWidgetIntent, in context: Context) async -> Timeline<SessionsWidgetEntry> {
@@ -604,7 +620,7 @@ struct SessionsWidgetProvider: AppIntentTimelineProvider {
          let quietUntil = snapshot.quietUntil {
         let end = Date(timeIntervalSince1970: quietUntil / 1000)
         if end > entry.date {
-          entries.append(SessionsWidgetEntry(date: end, activity: nil, pinned: pinned,
+          entries.append(SessionsWidgetEntry(date: end, activity: nil, decodedSnapshot: nil, pinned: pinned,
             relevance: HomeWidgetProvider<SessionsWidgetIntent>.relevance(pinned, at: end)))
         }
       }
@@ -612,8 +628,9 @@ struct SessionsWidgetProvider: AppIntentTimelineProvider {
     }
     let timeline = await withCheckedContinuation { continuation in activity.getTimeline(in: context) { continuation.resume(returning: $0) } }
     let entries = timeline.entries.map { entry in
-      let needsYou = WidgetSurfaceSnapshot.decode(entry.props).sessions?.contains { $0.phase == .needsYou } == true
-      return SessionsWidgetEntry(date: entry.date, activity: entry, pinned: nil, relevance: TimelineEntryRelevance(score: needsYou ? 1 : 0))
+      let decoded = WidgetSurfaceSnapshot.decode(entry.props)
+      let needsYou = decoded.sessions?.contains { $0.phase == .needsYou } == true
+      return SessionsWidgetEntry(date: entry.date, activity: entry, decodedSnapshot: decoded, pinned: nil, relevance: TimelineEntryRelevance(score: needsYou ? 1 : 0))
     }
     return Timeline(entries: entries.isEmpty ? [placeholder(in: context)] : entries, policy: .atEnd)
   }
