@@ -6,7 +6,7 @@ import { createConnection } from 'node:net';
 import { homedir } from 'node:os';
 import { dirname, join, posix as posixPath } from 'node:path';
 
-import { PUBLIC_RELEASE_RING_IDS, getReleaseRingPublicLabel, normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { PUBLIC_RELEASE_RING_IDS, getReleaseRingPublicLabel, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import type { resolveBuildDefaultProfile as ResolveBuildDefaultProfile } from '../happierCloud.js';
 import type { OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 
@@ -72,6 +72,7 @@ let readPersonalHomeIdentityValueFromSqlite!: typeof import('../firstPartyRuntim
 let readPersonalHomeDataCountsFromSqlite!: typeof import('../firstPartyRuntime/personalHome/productionAdapters.js').readPersonalHomeDataCountsFromSqlite;
 let readPersonalHomeSanitizedConfiguration!: typeof import('../firstPartyRuntime/personalHome/productionAdapters.js').readPersonalHomeSanitizedConfiguration;
 let validateCanonicalPersonalHomeLayout!: typeof import('../firstPartyRuntime/personalHome/productionAdapters.js').validateCanonicalPersonalHomeLayout;
+let readRelayRuntimeTaskRing!: typeof import('../systemTasks/kinds/relayRuntimeKinds.js').readRelayRuntimeTaskRing;
 let parseJsonLinesBestEffort!: typeof import('../ssh/index.js').parseJsonLinesBestEffort;
 
 let relayHostEngineRuntimePromise: Promise<void> | undefined;
@@ -97,11 +98,12 @@ function ensureRelayHostEngineRuntime(): Promise<void> {
     import('../firstPartyRuntime/personalHome/restorePoint.js'),
     import('../firstPartyRuntime/personalHome/productionAdapters.js'),
     import('../ssh/index.js'),
+    import('../systemTasks/kinds/relayRuntimeKinds.js'),
   ]).then(([
     spawnMod, cloudMod, serviceSharedMod, serviceMod, relayRuntimeMod, relayInstallMod,
     portMod, envMod, purposeMod, layoutMod, lockMod, admissionMod, restoreMod,
     relocCoordMod, relocDestMod, signupPolicyMod, payloadLockMod, restorePointMod,
-    prodAdaptersMod, sshMod,
+    prodAdaptersMod, sshMod, relayRuntimeKindsMod,
   ]) => {
     ({ spawnBackgroundSync } = spawnMod);
     ({ DEFAULT_HAPPIER_CLOUD_SERVER_URL, resolveBuildDefaultProfile } = cloudMod);
@@ -139,6 +141,7 @@ function ensureRelayHostEngineRuntime(): Promise<void> {
       readPersonalHomeSanitizedConfiguration, validateCanonicalPersonalHomeLayout,
     } = prodAdaptersMod);
     ({ parseJsonLinesBestEffort } = sshMod);
+    ({ readRelayRuntimeTaskRing } = relayRuntimeKindsMod);
   }).catch((error) => {
     relayHostEngineRuntimePromise = undefined;
     throw error;
@@ -146,6 +149,7 @@ function ensureRelayHostEngineRuntime(): Promise<void> {
 }
 
 import type {
+  RelayRuntimeTaskRing as RelayTaskRing,
   RelayRuntimeStatusSnapshot,
   RelayRuntimeTaskParams,
   SystemTaskSshConnectionConfig,
@@ -424,12 +428,8 @@ async function assertLocalRelayRuntimeHealthy(params: Readonly<{
   throw new Error(message);
 }
 
-type RelayTaskRing = Exclude<PublicReleaseRingId, 'alpha'>;
-
 function normalizeChannel(raw: unknown): RelayTaskRing {
-  const ring = normalizePublicReleaseRingId(raw);
-  if (ring === 'alpha') throw new Error('Alpha is unavailable in the relay runtime task contract.');
-  return ring || 'stable';
+  return readRelayRuntimeTaskRing(raw) || 'stable';
 }
 
 function normalizeMode(raw: unknown): 'user' | 'system' {

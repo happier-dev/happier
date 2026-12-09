@@ -21,6 +21,7 @@ export {
   PERSONAL_HOME_SYSTEM_TASK_KINDS,
   PERSONAL_HOME_SYSTEM_TASK_KIND_IDS,
   parseRelayRuntimeTaskParams,
+  readRelayRuntimeTaskRing,
   parseSystemTaskSshConfig,
   type RelayRuntimeKindDeps,
   type RelayRuntimeStatusSnapshot,

@@ -294,6 +294,24 @@ describe('installOrUpdateRelayRuntimeDefault', () => {
 });
 
 describe('installOrUpdateRelayRuntimeDefault', () => {
+    it('refuses alpha before preparing an SSH relay install', async () => {
+        const fakeSsh = createFakeSsh();
+
+        try {
+            await withPatchedPath(fakeSsh.binDir, async () => {
+                // Exercise untyped callers without widening the relay task contract.
+                const install = Reflect.apply(installOrUpdateRelayRuntimeDefault, undefined, [{
+                    target: { kind: 'ssh', ssh: { target: 'dev@example.test', auth: 'agent' } },
+                    channel: 'alpha',
+                }]);
+                await expect(install).rejects.toMatchObject({ code: 'unsupported' });
+            });
+            expect(fakeSsh.readInvocations()).toEqual([]);
+        } finally {
+            fakeSsh.cleanup();
+        }
+    });
+
     it('avoids piping the remote relay runtime installer over curl and bash', async () => {
         const fakeSsh = createFakeSsh();
         const controller = new AbortController();

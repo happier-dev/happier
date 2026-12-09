@@ -4,6 +4,7 @@ import {
   installRemoteFirstPartyComponent as installRemoteFirstPartyComponentShared,
   normalizeRemoteReleaseArch,
   normalizeRemoteReleaseOs,
+  readRelayRuntimeTaskRing,
   type RelayHostEngineDeps,
   type RelayHostEngine,
   type RelayRuntimeStatusSnapshot,
@@ -23,7 +24,8 @@ import {
 import { runOpenSshRemoteCommand, safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 
 import { buildScpCommand, redactSshText } from '../ssh/index.js';
-import { normalizeBootstrapChannel, parseFirstJsonObject, runCommandCapture, type CommandExecutionResult } from './taskRuntime.js';
+import { getReleaseRingPublicLabel } from '@happier-dev/release-runtime/releaseRings';
+import { parseFirstJsonObject, runCommandCapture, type CommandExecutionResult } from './taskRuntime.js';
 import { loadOrganizationPolicy } from '@happier-dev/cli-common/organizationPolicy/readOrganizationPolicyFile';
 
 const organizationPolicy = loadOrganizationPolicy();
@@ -106,8 +108,8 @@ export async function installOrUpdateRelayRuntimeDefault(
   }> = {},
 ): Promise<Readonly<{ relayUrl: string; mode: 'user' | 'system' }>> {
   const mode = params.mode === 'system' ? 'system' : 'user';
-  const bootstrapChannel = normalizeBootstrapChannel(params.channel);
-  const releaseRing = bootstrapChannel.releaseChannel;
+  const releaseRing = readRelayRuntimeTaskRing(params.channel) || 'stable';
+  const channel = getReleaseRingPublicLabel(releaseRing);
 
   const engine = createRelayHostEngine(buildRelayHostEngineDeps({
     installRemoteFirstPartyComponent: deps.installRemoteFirstPartyComponent,
@@ -131,7 +133,7 @@ export async function installOrUpdateRelayRuntimeDefault(
     return await engine.installOrUpdate({
       ...params,
       mode,
-      channel: releaseRing === 'publicdev' ? 'dev' : releaseRing,
+      channel,
     });
   }
 
@@ -147,7 +149,7 @@ export async function installOrUpdateRelayRuntimeDefault(
   return await engine.installOrUpdate({
     ...params,
     mode,
-    channel: releaseRing === 'publicdev' ? 'dev' : releaseRing,
+    channel,
     selfHostRelayBinaryOverride: serverBinaryPath,
   });
 }

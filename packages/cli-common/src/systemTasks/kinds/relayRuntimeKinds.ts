@@ -3,7 +3,7 @@ import { ManagedSshHostKeyEvidenceV1Schema, type ManagedSshHostKeyEvidenceV1 } f
 import { HomeOwnerClaimAccountIdV1Schema } from '@happier-dev/protocol/home/governance/claim';
 import { SystemTaskJsonValueSchema } from '@happier-dev/protocol/system/tasks/spec';
 import type { HomeConnectionDescriptorV1, SystemTaskJsonValue } from '@happier-dev/protocol';
-import { normalizePublicReleaseRingLabel, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
+import { getReleaseRingPublicLabel, normalizePublicReleaseRingLabel, resolvePublicReleaseRingIdForLabel, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { type InteractiveSystemTaskKind } from '../interactiveTaskKinds.js';
@@ -37,14 +37,21 @@ export interface SystemTaskSshConnectionConfig {
   hostKeyEvidence?: ManagedSshHostKeyEvidenceV1;
 }
 
-type RelayRuntimeTaskChannel = Exclude<PublicReleaseRingLabel, 'alpha'>;
+export type RelayRuntimeTaskRing = Exclude<PublicReleaseRingId, 'alpha'>;
+type RelayRuntimeTaskChannel = ReturnType<typeof getReleaseRingPublicLabel<RelayRuntimeTaskRing>>;
 
-export function readRelayRuntimeTaskChannel(raw: unknown): RelayRuntimeTaskChannel | '' {
-  const channel = normalizePublicReleaseRingLabel(raw);
-  if (channel === 'alpha') {
+export function readRelayRuntimeTaskRing(raw: unknown): RelayRuntimeTaskRing | '' {
+  const label = normalizePublicReleaseRingLabel(raw);
+  const ring = label && resolvePublicReleaseRingIdForLabel(label);
+  if (ring === 'alpha') {
     throw new SystemTaskExecutionError('unsupported', 'Alpha is unavailable in the relay runtime task contract.');
   }
-  return channel;
+  return ring;
+}
+
+export function readRelayRuntimeTaskChannel(raw: unknown): RelayRuntimeTaskChannel | '' {
+  const ring = readRelayRuntimeTaskRing(raw);
+  return ring ? getReleaseRingPublicLabel(ring) : '';
 }
 
 export interface RelayRuntimeTaskParams {
