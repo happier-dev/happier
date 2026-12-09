@@ -8985,14 +8985,25 @@ the restricted runner receives no Account settings document. Missing requester
 authority refuses admission. When the Session MCP server cannot read current
 requester policy, it returns `native_agent_privileged_effect_authority_unavailable`
 before forwarding the Action. Session spawn, Workflow leaves and attached Runs consume the
-same requester-owned policy. In unreleased 0.3, its `machineReach` allows any
-available Machine, only the authenticated caller's own Machine, or an explicit
-list of Machine ids. `machineReachByMachineId` selects a caller-Machine override
-before the Account fallback. The resolved target is checked even when it was
-inherited or chosen by placement; a denied target returns `machine_reach_denied`
-with `machineId`. Permission mode does not widen Machine reach. Settings Actions
-address these fields through `actions.createSession.machineReach` and
-`actions.createSession.machineReachByMachineId`.
+same requester-owned policy. In unreleased 0.3, Home owns Machine reach. The
+rule allows any available Machine, only the caller's own Machine, or an explicit
+list of Machine ids. Home stores it server-side as Machine ids only, never in the
+encrypted Account settings: `Account.machineDriveReach` is the Account rule and
+`Machine.driveReach` an optional per-Machine override that wins over it. Home
+resolves the effective rule from the caller Machine's verified sign-in
+(`apps/server/sources/app/machines/machineDriveReach.ts`), so it binds agents,
+the daemon and the Happier CLI on that Machine alike; a terminal or Account
+automation sign-in with no verified Machine gets an empty rule, a malformed stored
+rule refuses every target, and an app sign-in bound to no Machine is never
+limited. Only that app sign-in can read or change the rules
+(`/v1/account/machine-drive-reach`, `/v1/machines/:id/drive-reach`); any other
+caller gets `present_user_required`. The daemon reads the same rule from
+`/v1/machines/self/drive-reach` for an early local refusal and fails closed when
+it cannot read it; Home still decides. Workflows carry the admitted rule and its
+caller Machine to every step, including Machines chosen at run time. The
+resolved target is checked even when it was inherited or chosen by placement; a
+denied target returns `machine_reach_denied` with the refusing rule. Permission
+mode does not widen Machine reach.
 Existing-Session drives use the Action's `machineRuntimeDemandForInput`
 declaration rather than a separate Action-id list. Selector sends admit reach
 for each resolved Session; Goal resumes, Workflow Session participants, attached

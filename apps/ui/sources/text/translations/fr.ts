@@ -13817,7 +13817,7 @@ deleteWarning: "Les connexions et données des sites enregistrées dans ce profi
                 title: "Les agents peuvent utiliser",
                 subtitle: "Sur lesquelles de vos machines les agents peuvent lancer ou piloter du travail.",
                 sectionTitle: "Où les agents peuvent travailler",
-                sectionDescription: "Les agents peuvent lancer et piloter du travail sur vos autres machines. Choisissez où. Ce que vous faites vous-même n’est jamais limité, et une machine peut avoir sa propre règle dans son onglet Sécurité.",
+                sectionDescription: "Les agents peuvent lancer et piloter du travail sur vos autres machines. Choisissez où. La CLI Happier d’une machine suit la même règle ; depuis l’application Happier, vous n’êtes jamais limité. Une machine peut avoir sa propre règle dans son onglet Sécurité.",
                 options: {
                     any: "Toute machine",
                     ownMachine: "Même machine",
@@ -13833,7 +13833,7 @@ deleteWarning: "Les connexions et données des sites enregistrées dans ce profi
                 noMachinesToAdd: "Toutes les machines sont déjà dans la liste.",
                 machine: {
                     title: "Où ses agents peuvent travailler",
-                    description: ({ machine }: { machine: string }) => `Les agents qui tournent sur ${machine} suivent la règle de votre compte, sauf si vous choisissez ici. Ce que vous faites vous-même n’est jamais limité.`,
+                    description: ({ machine }: { machine: string }) => `Les agents et la CLI Happier sur ${machine} suivent la règle de votre compte, sauf si vous choisissez ici. Depuis l’application Happier, vous n’êtes jamais limité.`,
                     rowTitle: "Ses agents peuvent utiliser",
                     options: {
                         default: "Par défaut",

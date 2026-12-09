@@ -13610,7 +13610,7 @@ deleteWarning: "这会删除配置文件中保存的登录信息和网站数据�
                 title: "代理可使用",
                 subtitle: "代理可以在你的哪些机器上启动或驱动工作。",
                 sectionTitle: "代理可以在哪里工作",
-                sectionDescription: "代理可以在你的其他机器上启动和驱动工作。选择在哪里。你自己的操作永远不受限制，每台机器也可以在它的“安全”标签页中设置自己的规则。",
+                sectionDescription: "代理可以在你的其他机器上启动和驱动工作。选择在哪里。机器上的 Happier CLI 也遵循同一规则；在 Happier 应用中的操作永远不受限制。每台机器也可以在它的“安全”标签页中设置自己的规则。",
                 options: {
                     any: "任意机器",
                     ownMachine: "同一台机器",
@@ -13626,7 +13626,7 @@ deleteWarning: "这会删除配置文件中保存的登录信息和网站数据�
                 noMachinesToAdd: "所有机器都已在列表中。",
                 machine: {
                     title: "它的代理可以在哪里工作",
-                    description: ({ machine }: { machine: string }) => `在 ${machine} 上运行的代理会遵循你的账户规则，除非你在这里另选。你自己的操作永远不受限制。`,
+                    description: ({ machine }: { machine: string }) => `${machine} 上的代理和 Happier CLI 会遵循你的账户规则，除非你在这里另选。在 Happier 应用中的操作永远不受限制。`,
                     rowTitle: "这里的代理可使用",
                     options: {
                         default: "默认",

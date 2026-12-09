@@ -14096,7 +14096,7 @@ deleteWarning: "Isso exclui os logins e dados de sites salvos no perfil e fecha 
                 title: "Agentes podem usar",
                 subtitle: "Em quais das suas máquinas os agentes podem iniciar ou conduzir trabalho.",
                 sectionTitle: "Onde os agentes podem trabalhar",
-                sectionDescription: "Os agentes podem iniciar e conduzir trabalho nas suas outras máquinas. Escolha onde. O que você faz nunca é limitado, e uma máquina pode ter a própria regra na aba Segurança.",
+                sectionDescription: "Os agentes podem iniciar e conduzir trabalho nas suas outras máquinas. Escolha onde. O Happier CLI de uma máquina segue a mesma regra; no app Happier você nunca é limitado. Uma máquina pode ter a própria regra na aba Segurança.",
                 options: {
                     any: "Qualquer máquina",
                     ownMachine: "Mesma máquina",
@@ -14112,7 +14112,7 @@ deleteWarning: "Isso exclui os logins e dados de sites salvos no perfil e fecha 
                 noMachinesToAdd: "Todas as máquinas já estão na lista.",
                 machine: {
                     title: "Onde os agentes dela podem trabalhar",
-                    description: ({ machine }: { machine: string }) => `Os agentes que rodam em ${machine} seguem a regra da sua conta, a menos que você escolha aqui. O que você faz nunca é limitado.`,
+                    description: ({ machine }: { machine: string }) => `Os agentes e o Happier CLI em ${machine} seguem a regra da sua conta, a menos que você escolha aqui. No app Happier você nunca é limitado.`,
                     rowTitle: "Os agentes daqui podem usar",
                     options: {
                         default: "Padrão",

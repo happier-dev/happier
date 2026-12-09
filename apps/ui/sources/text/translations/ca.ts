@@ -13166,7 +13166,7 @@ deleteWarning: "Això elimina els inicis de sessió i les dades dels llocs desat
                 title: "Els agents poden fer servir",
                 subtitle: "En quines de les teves màquines poden els agents iniciar o dirigir feina.",
                 sectionTitle: "On poden treballar els agents",
-                sectionDescription: "Els agents poden iniciar i dirigir feina a les teves altres màquines. Tria on. El que fas tu mai no queda limitat, i una màquina pot tenir la seva pròpia regla a la pestanya Seguretat.",
+                sectionDescription: "Els agents poden iniciar i dirigir feina a les teves altres màquines. Tria on. El CLI de Happier d’una màquina segueix la mateixa regla; des de l’app Happier mai no tens límits. Una màquina pot tenir la seva pròpia regla a la pestanya Seguretat.",
                 options: {
                     any: "Qualsevol màquina",
                     ownMachine: "Mateixa màquina",
@@ -13182,7 +13182,7 @@ deleteWarning: "Això elimina els inicis de sessió i les dades dels llocs desat
                 noMachinesToAdd: "Totes les màquines ja són a la llista.",
                 machine: {
                     title: "On poden treballar els seus agents",
-                    description: ({ machine }: { machine: string }) => `Els agents que s’executen a ${machine} segueixen la regla del teu compte, tret que triïs aquí. El que fas tu mai no queda limitat.`,
+                    description: ({ machine }: { machine: string }) => `Els agents i el CLI de Happier a ${machine} segueixen la regla del teu compte, tret que triïs aquí. Des de l’app Happier mai no tens límits.`,
                     rowTitle: "Els seus agents poden fer servir",
                     options: {
                         default: "Per defecte",

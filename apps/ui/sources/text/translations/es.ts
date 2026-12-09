@@ -13979,7 +13979,7 @@ deleteWarning: "Se borran los inicios de sesión y datos de sitios guardados en 
                 title: "Los agentes pueden usar",
                 subtitle: "En qué máquinas tuyas pueden los agentes iniciar o dirigir trabajo.",
                 sectionTitle: "Dónde pueden trabajar los agentes",
-                sectionDescription: "Los agentes pueden iniciar y dirigir trabajo en tus otras máquinas. Elige dónde. Lo que haces tú nunca se limita, y una máquina puede tener su propia regla en su pestaña Seguridad.",
+                sectionDescription: "Los agentes pueden iniciar y dirigir trabajo en tus otras máquinas. Elige dónde. La CLI de Happier de una máquina sigue la misma regla; desde la app de Happier nunca tienes límites. Una máquina puede tener su propia regla en su pestaña Seguridad.",
                 options: {
                     any: "Cualquier máquina",
                     ownMachine: "Misma máquina",
@@ -13995,7 +13995,7 @@ deleteWarning: "Se borran los inicios de sesión y datos de sitios guardados en 
                 noMachinesToAdd: "Todas las máquinas ya están en la lista.",
                 machine: {
                     title: "Dónde pueden trabajar sus agentes",
-                    description: ({ machine }: { machine: string }) => `Los agentes que se ejecutan en ${machine} siguen la regla de tu cuenta, salvo que elijas aquí. Lo que haces tú nunca se limita.`,
+                    description: ({ machine }: { machine: string }) => `Los agentes y la CLI de Happier en ${machine} siguen la regla de tu cuenta, salvo que elijas aquí. Desde la app de Happier nunca tienes límites.`,
                     rowTitle: "Sus agentes pueden usar",
                     options: {
                         default: "Predeterminado",

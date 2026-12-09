@@ -11625,7 +11625,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 title: "代理可使用",
                 subtitle: "代理可以在你的哪些機器上啟動或驅動工作。",
                 sectionTitle: "代理可以在哪裡工作",
-                sectionDescription: "代理可以在你的其他機器上啟動和驅動工作。選擇在哪裡。你自己的操作永遠不受限制，每台機器也可以在它的「安全性」分頁中設定自己的規則。",
+                sectionDescription: "代理可以在你的其他機器上啟動和驅動工作。選擇在哪裡。機器上的 Happier CLI 也遵循同一規則；在 Happier 應用程式中的操作永遠不受限制。每台機器也可以在它的「安全性」分頁中設定自己的規則。",
                 options: {
                     any: "任何機器",
                     ownMachine: "同一台機器",
@@ -11641,7 +11641,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 noMachinesToAdd: "所有機器都已在清單中。",
                 machine: {
                     title: "它的代理可以在哪裡工作",
-                    description: ({ machine }: { machine: string }) => `在 ${machine} 上執行的代理會遵循你的帳號規則，除非你在這裡另選。你自己的操作永遠不受限制。`,
+                    description: ({ machine }: { machine: string }) => `${machine} 上的代理和 Happier CLI 會遵循你的帳號規則，除非你在這裡另選。在 Happier 應用程式中的操作永遠不受限制。`,
                     rowTitle: "這裡的代理可使用",
                     options: {
                         default: "預設",

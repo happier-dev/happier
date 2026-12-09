@@ -13860,7 +13860,7 @@ deleteWarning: "Gespeicherte Anmeldungen und Website-Daten dieses Profils werden
                 title: "Agenten dürfen nutzen",
                 subtitle: "Auf welchen deiner Rechner Agenten Arbeit starten oder steuern dürfen.",
                 sectionTitle: "Wo Agenten arbeiten dürfen",
-                sectionDescription: "Agenten können auf deinen anderen Rechnern Arbeit starten und steuern. Wähle, wo. Was du selbst tust, ist nie eingeschränkt, und ein Rechner kann auf seinem Tab „Sicherheit“ eine eigene Regel haben.",
+                sectionDescription: "Agenten können auf deinen anderen Rechnern Arbeit starten und steuern. Wähle, wo. Die Happier-CLI auf einem Rechner folgt derselben Regel; in der Happier-App bist du nie eingeschränkt. Ein Rechner kann auf seinem Tab „Sicherheit“ eine eigene Regel haben.",
                 options: {
                     any: "Jeder Rechner",
                     ownMachine: "Gleicher Rechner",
@@ -13876,7 +13876,7 @@ deleteWarning: "Gespeicherte Anmeldungen und Website-Daten dieses Profils werden
                 noMachinesToAdd: "Alle Rechner sind schon in der Liste.",
                 machine: {
                     title: "Wo seine Agenten arbeiten dürfen",
-                    description: ({ machine }: { machine: string }) => `Agenten auf ${machine} folgen der Regel deines Kontos, außer du wählst hier etwas anderes. Was du selbst tust, ist nie eingeschränkt.`,
+                    description: ({ machine }: { machine: string }) => `Agenten und die Happier-CLI auf ${machine} folgen der Regel deines Kontos, außer du wählst hier etwas anderes. In der Happier-App bist du nie eingeschränkt.`,
                     rowTitle: "Agenten hier dürfen nutzen",
                     options: {
                         default: "Standard",

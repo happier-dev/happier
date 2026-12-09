@@ -13812,7 +13812,7 @@ deleteWarning: "Spowoduje to usunięcie zapisanych logowań i danych witryn prof
                 title: "Agenci mogą używać",
                 subtitle: "Na których twoich maszynach agenci mogą uruchamiać lub prowadzić pracę.",
                 sectionTitle: "Gdzie agenci mogą pracować",
-                sectionDescription: "Agenci mogą uruchamiać i prowadzić pracę na twoich innych maszynach. Wybierz gdzie. To, co robisz sam, nigdy nie jest ograniczone, a maszyna może mieć własną regułę na karcie Bezpieczeństwo.",
+                sectionDescription: "Agenci mogą uruchamiać i prowadzić pracę na twoich innych maszynach. Wybierz gdzie. Happier CLI na maszynie stosuje tę samą regułę; w aplikacji Happier nic cię nie ogranicza. Maszyna może mieć własną regułę na karcie Bezpieczeństwo.",
                 options: {
                     any: "Dowolna maszyna",
                     ownMachine: "Ta sama maszyna",
@@ -13828,7 +13828,7 @@ deleteWarning: "Spowoduje to usunięcie zapisanych logowań i danych witryn prof
                 noMachinesToAdd: "Wszystkie maszyny są już na liście.",
                 machine: {
                     title: "Gdzie jej agenci mogą pracować",
-                    description: ({ machine }: { machine: string }) => `Agenci działający na ${machine} stosują regułę twojego konta, chyba że wybierzesz tutaj inaczej. To, co robisz sam, nigdy nie jest ograniczone.`,
+                    description: ({ machine }: { machine: string }) => `Agenci i Happier CLI na ${machine} stosują regułę twojego konta, chyba że wybierzesz tutaj inaczej. W aplikacji Happier nic cię nie ogranicza.`,
                     rowTitle: "Agenci tutaj mogą używać",
                     options: {
                         default: "Domyślnie",

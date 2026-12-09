@@ -14204,7 +14204,7 @@ deleteWarning: "Le credenziali e i dati dei siti salvati nel profilo vengono eli
                 title: "Gli agenti possono usare",
                 subtitle: "Su quali delle tue macchine gli agenti possono avviare o guidare lavoro.",
                 sectionTitle: "Dove gli agenti possono lavorare",
-                sectionDescription: "Gli agenti possono avviare e guidare lavoro sulle tue altre macchine. Scegli dove. Ciò che fai tu non è mai limitato, e una macchina può avere una regola propria nella scheda Sicurezza.",
+                sectionDescription: "Gli agenti possono avviare e guidare lavoro sulle tue altre macchine. Scegli dove. La CLI Happier di una macchina segue la stessa regola; dall’app Happier non sei mai limitato. Una macchina può avere una regola propria nella scheda Sicurezza.",
                 options: {
                     any: "Qualsiasi macchina",
                     ownMachine: "Stessa macchina",
@@ -14220,7 +14220,7 @@ deleteWarning: "Le credenziali e i dati dei siti salvati nel profilo vengono eli
                 noMachinesToAdd: "Tutte le macchine sono già nell’elenco.",
                 machine: {
                     title: "Dove i suoi agenti possono lavorare",
-                    description: ({ machine }: { machine: string }) => `Gli agenti che girano su ${machine} seguono la regola del tuo account, a meno che tu non scelga qui. Ciò che fai tu non è mai limitato.`,
+                    description: ({ machine }: { machine: string }) => `Gli agenti e la CLI Happier su ${machine} seguono la regola del tuo account, a meno che tu non scelga qui. Dall’app Happier non sei mai limitato.`,
                     rowTitle: "I suoi agenti possono usare",
                     options: {
                         default: "Predefinito",

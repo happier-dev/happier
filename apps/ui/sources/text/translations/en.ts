@@ -15256,7 +15256,7 @@ const enSettingsActions = {
       title: "Agents can use",
       subtitle: "Which of your machines agents may start or drive work on.",
       sectionTitle: "Where agents can start work",
-      sectionDescription: "Agents can start and drive work on your other machines. Choose where. What you do yourself is never limited, and a machine can set its own rule on its Security tab.",
+      sectionDescription: "Agents can start and drive work on your other machines. Choose where. The Happier CLI on a machine follows the same rule; from the Happier app you’re never limited. A machine can set its own rule on its Security tab.",
       options: {
         any: "Any machine",
         ownMachine: "Same machine",
@@ -15272,7 +15272,7 @@ const enSettingsActions = {
       noMachinesToAdd: "Every machine is already on the list.",
       machine: {
         title: "Where its agents can start work",
-        description: ({ machine }: { machine: string }) => `Agents running on ${machine} follow your account rule unless you choose here. What you do yourself is never limited.`,
+        description: ({ machine }: { machine: string }) => `Agents and the Happier CLI on ${machine} follow your account rule unless you choose here. From the Happier app you’re never limited.`,
         rowTitle: "Agents here can use",
         options: {
           default: "Default",
