@@ -5,6 +5,7 @@ import type {
   BrowserDaemonViewV1,
   BrowserSemanticAdapterKindV1,
 } from '@happier-dev/protocol';
+import { BrowserDaemonViewV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { SocketRpcSessionBrowserAuthorizationContext } from '@happier-dev/protocol/socketRpc';
@@ -38,19 +39,10 @@ export function browserCommandScope(context?: Pick<RpcActionExecutorContext,
     } } : {}) };
 }
 
-export type BrowserDaemonControlAdapterKind = Extract<
-  BrowserSemanticAdapterKindV1,
-  'chromiumSidecar' | 'streamedBrowserSurface' | 'userBrowserExtension'
->;
-
-const BROWSER_DAEMON_CONTROL_ADAPTER_KINDS = new Set<string>([
-  'chromiumSidecar',
-  'streamedBrowserSurface',
-  'userBrowserExtension',
-]);
+export type BrowserDaemonControlAdapterKind = BrowserDaemonViewV1['adapterKind'];
 
 export function isBrowserDaemonControlAdapterKind(input: unknown): input is BrowserDaemonControlAdapterKind {
-  return typeof input === 'string' && BROWSER_DAEMON_CONTROL_ADAPTER_KINDS.has(input);
+  return BrowserDaemonViewV1Schema.shape.adapterKind.safeParse(input).success;
 }
 
 export type BrowserDaemonControlViewIdentity = Readonly<{
