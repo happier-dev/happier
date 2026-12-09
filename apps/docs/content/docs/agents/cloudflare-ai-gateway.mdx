@@ -81,12 +81,21 @@ Unified Billing. Account Chat does not inherit the native endpoints' stored-BYOK
 contract. The default prepaid-billing restriction stays on until you explicitly
 review a different policy; a vendor refusal never triggers a billing fallback.
 
+## Connect Kilo through OpenRouter
+
+1. In **Settings → Providers**, choose **Cloudflare AI Gateway (OpenRouter)** and add a connection.
+2. Set its Chat endpoint to `https://gateway.ai.cloudflare.com/v1/ACCOUNT_ID/GATEWAY_ID/openrouter`.
+3. Bind your OpenRouter API key as the connection key and your Cloudflare AI Gateway Run token in the separate **Cloudflare AI Gateway Run token** Saved Secret slot.
+4. Add the exact OpenRouter model ID manually. Keep the `author/` prefix and the `:free` suffix when present. Enable **Show in model picker** and confirm the experimental pairing.
+
+The Cloudflare token authenticates the gateway and the OpenRouter key authenticates the upstream request. [Cloudflare’s OpenRouter endpoint](https://developers.cloudflare.com/ai-gateway/usage/providers/openrouter/)
+
 ## Request policy and other protocols
 
 Addresses stay within their selected endpoint family. Changing an address cannot
 switch its authentication method or model spelling. Development source declares
 Messages for Claude Code, Responses for Codex and account Chat characterized
-with OpenCode. All retain manual model entry and experimental capability
+with OpenCode, plus native OpenRouter Chat for Kilo. All retain manual model entry and experimental capability
 consent. OpenCode's Responses driver
 cannot preserve gateway-only authentication and is incompatible with that
 endpoint. Copilot cannot preserve the required custom request policy; its

@@ -511,6 +511,16 @@ headers, and Gemini's protocol requirement remains. Copilot's current native con
 the required custom routing/privacy/billing headers; its Responses candidate
 is not offered.
 
+The same plugin also contributes **Cloudflare AI Gateway (OpenRouter)**. Its
+native Chat endpoint uses `https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/openrouter`
+and preserves OpenRouter model IDs such as `author/model:free`. It binds the
+OpenRouter key to `Authorization: Bearer …` and the Cloudflare Run token, in
+the separate `gatewayToken` Saved Secret slot, to `cf-aig-authorization: Bearer …`.
+This separate connection type preserves the one-endpoint-per-protocol contract
+and keeps its two credential destinations distinct from Account Chat. The
+catalog is manual. Kilo's binding supports both credentials and retains the
+selected model ID. Live vendor acceptance remains unverified.
+
 The request defaults are `cf-aig-collect-log:false`, `cf-aig-skip-cache:true` and
 `cf-aig-no-wholesale:true`. These are deliberate public policy, never secret
 transport. They suppress stored logs, bypass response caching and retain the

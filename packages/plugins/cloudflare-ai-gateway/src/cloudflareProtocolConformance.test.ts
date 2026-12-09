@@ -16,6 +16,8 @@ import { PLUGIN_MANIFEST as COPILOT_MANIFEST } from '../../copilot/src/manifest.
 import { PLUGIN_MANIFEST as FX_MANIFEST } from '../../fx/src/manifest.js';
 import { PLUGIN_MANIFEST as GEMINI_MANIFEST } from '../../gemini/src/manifest.js';
 import { CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION as declaration } from './provider/contribution.js';
+import { PLUGIN_MANIFEST as CLOUDFLARE_MANIFEST } from './manifest.js';
+import { KILO_PROVIDER_BINDING_ADAPTER_V1 as kiloAdapter } from '../../kilo/src/agent/providerBinding/adapter.js';
 
 const agentTargetKey = 'agent:happier.agent.codex/codex';
 const agent = CODEX_MANIFEST.contributes.agents[0]!.providerRequirements!;
@@ -24,6 +26,49 @@ const model = { id: 'gpt-5.1', name: 'Manual native OpenAI model' };
 const baseUrl = 'https://gateway.ai.cloudflare.com/v1/account/gateway/openai';
 const policies = { 'cf-aig-collect-log': 'false', 'cf-aig-no-wholesale': 'true', 'cf-aig-skip-cache': 'true' };
 const source = () => ProviderContributionV1Schema.parse(declaration);
+
+it('binds two independent keys for Cloudflare’s native OpenRouter Chat route', async () => {
+  const provider = CLOUDFLARE_MANIFEST.contributes.providers.find(row => row.id === 'cloudflare-ai-gateway-openrouter');
+  expect(provider, 'Cloudflare must offer its provider-native OpenRouter route').toBeDefined();
+  if (!provider?.credential) throw new Error('Missing OpenRouter gateway credential declaration');
+  const endpoint = provider.endpointTemplates[0]!;
+  const baseUrl = 'https://gateway.ai.cloudflare.com/v1/account/gateway/openrouter';
+  const selectedModel = { id: 'vendor/model:free', name: 'Free model' };
+  const contributionKey = `${CLOUDFLARE_MANIFEST.id}/${provider.id}`;
+  const routeConnection = ProviderConnectionV1Schema.parse({ ...connection(),
+    source: { kind: 'contribution', contributionKey }, endpointOverrides: [{ endpointTemplateId: endpoint.id, baseUrl }] });
+  const effective = resolveEffectiveProviderEndpointV1({ connection: routeConnection, template: endpoint });
+  expect(effective).toMatchObject({ baseUrl, ready: true, publicHeaders: policies });
+  const wrongOrigin = { ...routeConnection, endpointOverrides: [{ endpointTemplateId: endpoint.id, baseUrl: 'https://openrouter.ai/api/v1' }] };
+  expect(() => resolveEffectiveProviderEndpointV1({ connection: wrongOrigin, template: endpoint })).toThrow(TypeError);
+
+  const target = 'agent:happier.agent.kilo/kilo';
+  const agent = KILO_MANIFEST.contributes.agents[0]!.providerRequirements!;
+  const compatibility = resolveProviderBindingCompatibilityWithFingerprintV1({ agentTargetKey: target,
+    agent, adapterVersion: kiloAdapter.adapterVersion, endpoints: provider.endpointTemplates,
+    credential: provider.credential, model: selectedModel });
+  expect(compatibility.result).toMatchObject({ status: 'experimental', selectedProtocol: 'openai-chat' });
+  const transport = selectProviderRuntimeCredentialTransportV1({ agent, protocol: endpoint.protocol, transports: provider.credential.transports });
+  expect(transport).toMatchObject({ destination: { name: 'Authorization', format: 'bearer' },
+    additionalCredentials: [{ slotId: 'gatewayToken', destination: { name: 'cf-aig-authorization', format: 'bearer' } }] });
+  if (!transport || !effective.baseUrl) throw new Error('Missing routed OpenRouter binding');
+  const prepared = kiloAdapter.prepare({ v: 1, connectionId: routeConnection.id, agentTargetKey: target });
+  const output = await kiloAdapter.materialize({ v: 1, prepared,
+    binding: { v: 1, agentTargetKey: target, contributionKey, selection: { connectionId: routeConnection.id, model: selectedModel },
+      endpoint: { endpointTemplateId: endpoint.id, protocol: endpoint.protocol, normalizedUrl: effective.baseUrl,
+        publicHeaders: effective.publicHeaders }, compatibilityFingerprint: compatibility.compatibilityFingerprint,
+      runtimeCredentialTransport: transport },
+    credential: { kind: 'apiKey', transport, value: 'fixture-openrouter-key',
+      additionalCredentials: [{ slotId: 'gatewayToken', value: 'fixture-cloudflare-key' }] } });
+  if (output.kind !== 'spawnEnv') throw new Error('Expected Kilo environment');
+  const env = Object.fromEntries(output.env.map(row => [row.name, row.value]));
+  const config = env.KILO_CONFIG_CONTENT!;
+  expect(config).not.toContain('fixture-');
+  const expanded = JSON.parse(config.replace(/\{env:([^}]+)\}/gu, (_, name: string) => env[name] ?? ''));
+  expect(expanded).toMatchObject({ model: `${prepared.adapterBindingKey}/${selectedModel.id}`,
+    provider: { [prepared.adapterBindingKey!]: { options: { baseURL: baseUrl, apiKey: 'fixture-openrouter-key',
+      headers: { ...policies, 'cf-aig-authorization': 'Bearer fixture-cloudflare-key' } } } } });
+});
 const connection = () => ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_cloudflare_conformance',
   source: { kind: 'contribution', contributionKey }, role: 'default', displayName: 'Cloudflare AI Gateway', displayNameMode: 'automatic',
   revision: 1, createdAt: 1, updatedAt: 1,

@@ -104,3 +104,50 @@ export const CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION = {
   },
   catalog: { source: 'manual', manualModelPolicy: 'allowed' },
 } satisfies ProviderContribution;
+
+// Cloudflare's Account Chat and native OpenRouter Chat have different endpoint
+// and credential contracts. Provider contributions admit one endpoint per protocol.
+export const CLOUDFLARE_AI_GATEWAY_OPENROUTER_PROVIDER_CONTRIBUTION = {
+  v: 1,
+  id: 'cloudflare-ai-gateway-openrouter',
+  name: 'Cloudflare AI Gateway (OpenRouter)',
+  websiteUrl: 'https://developers.cloudflare.com/ai-gateway/usage/providers/openrouter/',
+  kind: 'aggregator',
+  endpointTemplates: [{
+    id: 'cloudflare-openrouter-chat',
+    protocol: 'openai-chat',
+    requiresEndpointOverride: true,
+    addressConstraint: {
+      origin: 'https://gateway.ai.cloudflare.com',
+      pathSegments: ['v1', null, null, 'openrouter'],
+    },
+    modelIdPattern: '^[^/\\s]+/[^\\s]+$',
+    publicHeaders,
+    publicHeaderHints,
+    capabilities: {
+      streaming: 'supported',
+      toolRoundTrips: 'unknown',
+      statefulResponses: 'unsupported',
+      reasoningControls: 'unknown',
+    },
+  }],
+  credential: {
+    kind: 'apiKey',
+    slotId: 'apiKey',
+    required: true,
+    keyUrl: 'https://openrouter.ai/keys',
+    authorityDescription: 'Supply an OpenRouter API key and a Cloudflare AI Gateway Run token. The Run token can use every gateway in its Cloudflare account.',
+    transports: [{
+      id: 'cloudflare-openrouter-bearer',
+      protocols: ['openai-chat'],
+      uses: ['probe', 'runtime'],
+      destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' },
+      additionalCredentials: [{
+        slotId: 'gatewayToken',
+        label: 'Cloudflare AI Gateway Run token',
+        destination: { kind: 'httpHeader', name: 'cf-aig-authorization', format: 'bearer' },
+      }],
+    }],
+  },
+  catalog: { source: 'manual', manualModelPolicy: 'allowed' },
+} satisfies ProviderContribution;

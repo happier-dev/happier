@@ -130,7 +130,7 @@ describe('registered Kilo Provider binding', () => {
       expect(JSON.parse(env.KILO_CONFIG_CONTENT!)).toMatchObject({
         provider: { [input.prepared.adapterBindingKey!]: { options: {
           headers: {
-            'cf-aig-authorization': '{env:HAPPIER_KILO_PROVIDER_API_KEY}',
+            'cf-aig-authorization': 'Bearer {env:HAPPIER_KILO_PROVIDER_API_KEY}',
             'x-api-key': '{env:HAPPIER_KILO_PROVIDER_ANTHROPIC_API_KEY}',
           },
         } } },
