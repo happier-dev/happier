@@ -233,7 +233,9 @@ export function createFolderArrivalEventSourceAdapter(
                 }
             })();
         }, state.settleMs);
-        timer.unref?.();
+        // Node timers can be unref'd; the browser build types setTimeout as a number.
+        const handle: unknown = timer;
+        if (typeof handle === 'object' && handle !== null && 'unref' in handle && typeof handle.unref === 'function') handle.unref();
         state.settleTimers.set(filename, timer);
     }
 
