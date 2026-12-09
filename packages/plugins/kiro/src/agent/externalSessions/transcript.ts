@@ -3,8 +3,8 @@ import { join } from 'node:path';
 import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
 import {
   createExternalSessionUnsupportedTranscriptItem,
-  readJsonlFileBackwardPage,
   readJsonlFileForwardLines,
+  scanJsonlTranscriptWindow,
   type JsonlSourceDiagnostic,
 } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { isRecord, parseTimestampMs } from '@happier-dev/plugin-sdk';
@@ -203,8 +203,6 @@ export async function readKiroBackwardWindow(params: Readonly<{
   const { filePath, id, fallbackTime, maxItems, maxSerializedBytes, signal } = params;
   const diagnostics: JsonlSourceDiagnostic[] = [];
   let partial = false;
-  let end = params.endOffsetBytes;
-  let reachedStart = end <= 0;
 
   const collectedLines: Array<{ value: unknown; startOffsetBytes: number; endOffsetBytes: number; limitRows?: number }> = [];
   if (params.itemOffsetInLine > 0) {
@@ -228,37 +226,16 @@ export async function readKiroBackwardWindow(params: Readonly<{
   }
 
   let estimatedRows = params.itemOffsetInLine;
-  let readChunkBytes = Math.min(Math.max(64 * 1024, maxSerializedBytes), 512 * 1024);
-
-  while (end > 0 && estimatedRows < maxItems + 8) {
-    signal.throwIfAborted();
-    const page = await readJsonlFileBackwardPage({
-      filePath,
-      endOffsetBytes: end,
-      maxBytes: readChunkBytes,
-      maxItems: Math.max(maxItems * 2, 32),
-      includeMalformedRecords: true,
-      signal,
-    });
-    if (page.diagnostics?.length) {
-      partial = true;
-      diagnostics.push(...page.diagnostics);
-    }
-    if (page.items.length > 0) {
-      // page.items are oldest-first; prepend them before earlier collected (newer) lines
-      const batch = page.items.map(item => ({
-        value: item.value,
-        startOffsetBytes: item.startOffsetBytes,
-        endOffsetBytes: item.endOffsetBytes,
-      }));
-      collectedLines.unshift(...batch);
-      estimatedRows += batch.length;
-    }
-    reachedStart = page.reachedStart;
-    if (page.nextEndOffsetBytes >= end || reachedStart) break;
-    end = page.nextEndOffsetBytes;
-    readChunkBytes = Math.min(readChunkBytes * 2, 1024 * 1024);
-  }
+  const scan = await scanJsonlTranscriptWindow({
+    direction: 'older', filePath, endOffsetBytes: params.endOffsetBytes, maxItems, maxSerializedBytes, signal,
+    needsMore: () => estimatedRows < maxItems + 8,
+    onPage(lines) {
+      collectedLines.unshift(...lines);
+      estimatedRows += lines.length;
+    },
+  });
+  const reachedStart = scan.reachedBoundary;
+  diagnostics.push(...scan.diagnostics);
 
   // Decode all collected lines in chronological order to resolve intra-window tools
   const tools = new Map<string, string>();
@@ -285,9 +262,9 @@ export async function readKiroBackwardWindow(params: Readonly<{
 
   return {
     rows,
-    partial,
+    partial: partial || diagnostics.length > 0,
     reachedStart,
-    ...(diagnostics.length > 0 ? { diagnostics } : {}),
+    ...(diagnostics.length ? { diagnostics } : {}),
   };
 }
 
@@ -312,61 +289,36 @@ export async function readKiroForwardWindow(params: Readonly<{
   const { filePath, id, fallbackTime, fileSize, maxItems, maxSerializedBytes, signal } = params;
   const tools = new Map<string, string>();
   const rows: KiroVisibleRow[] = [];
-  const diagnostics: JsonlSourceDiagnostic[] = [];
   let partial = false;
-  let offset = params.startOffsetBytes;
-  let reachedEnd = offset >= fileSize;
   let isFirstLine = true;
-  let chunkBudget = Math.min(Math.max(64 * 1024, maxSerializedBytes * 2), 512 * 1024);
-
-  while (offset < fileSize && (rows.length < maxItems + 1 || params.requireCompleteDiagnostics)) {
-    signal.throwIfAborted();
-    const remaining = fileSize - offset;
-    const readBytes = params.requireCompleteDiagnostics ? remaining : Math.min(remaining, chunkBudget);
-    let missingToolUse = false;
-    const scan = await readJsonlFileForwardLines({
-      filePath,
-      offsetBytes: offset,
-      maxBytes: Math.max(1, readBytes),
-      maxItems: params.requireCompleteDiagnostics ? Math.max(1, remaining) : Math.max(maxItems * 2, 32),
-      maxOversizeLineBytes: Math.max(1, remaining),
-      signal,
-      onDiagnostic(d) { partial = true; diagnostics.push(d); },
-      onLine(line) {
-        if (missingToolUse) return;
-        signal.throwIfAborted();
-        const decoded = decodeKiroRecordLine(
-          id,
-          line.value,
-          line.startOffsetBytes,
-          line.endOffsetBytes,
-          fallbackTime,
-          tools,
-          params.startOffsetBytes > 0,
-        );
-        if (decoded.missingToolUse && params.startOffsetBytes > 0) {
-          missingToolUse = true;
-          return;
-        }
-        if (decoded.partial) partial = true;
-        const startIdx = isFirstLine ? params.skipItemsInFirstLine : 0;
-        isFirstLine = false;
-        for (let i = startIdx; i < decoded.rows.length; i++) rows.push(decoded.rows[i]!);
-      },
-    });
-    if (missingToolUse) return null;
-    if (scan.truncated) partial = true;
-    reachedEnd = scan.reachedEnd;
-    if (scan.nextOffsetBytes <= offset || reachedEnd) break;
-    offset = scan.nextOffsetBytes;
-    chunkBudget = Math.min(chunkBudget * 2, 1024 * 1024);
-  }
+  let missingToolUse = false;
+  const scan = await scanJsonlTranscriptWindow({
+    direction: 'newer', filePath, startOffsetBytes: params.startOffsetBytes, fileSize, maxItems,
+    maxSerializedBytes: maxSerializedBytes * 2, requireCompleteDiagnostics: params.requireCompleteDiagnostics, signal,
+    needsMore: () => !missingToolUse && (rows.length < maxItems + 1 || params.requireCompleteDiagnostics === true),
+    onLine(line) {
+      if (missingToolUse) return;
+      signal.throwIfAborted();
+      const decoded = decodeKiroRecordLine(
+        id, line.value, line.startOffsetBytes, line.endOffsetBytes, fallbackTime, tools, params.startOffsetBytes > 0,
+      );
+      if (decoded.missingToolUse && params.startOffsetBytes > 0) {
+        missingToolUse = true;
+        return;
+      }
+      partial ||= decoded.partial;
+      const startIdx = isFirstLine ? params.skipItemsInFirstLine : 0;
+      isFirstLine = false;
+      for (let i = startIdx; i < decoded.rows.length; i++) rows.push(decoded.rows[i]!);
+    },
+  });
+  if (missingToolUse) return null;
 
   return {
     rows,
-    partial,
-    reachedEnd,
-    ...(diagnostics.length > 0 ? { diagnostics } : {}),
+    partial: partial || scan.truncated || scan.diagnostics.length > 0,
+    reachedEnd: scan.reachedBoundary,
+    ...(scan.diagnostics.length ? { diagnostics: scan.diagnostics } : {}),
   };
 }
 

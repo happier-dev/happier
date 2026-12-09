@@ -3,8 +3,8 @@ import { stat } from 'node:fs/promises';
 import { parseTimestampMs } from '@happier-dev/plugin-sdk';
 import {
   createExternalSessionUnsupportedTranscriptItem,
-  readJsonlFileBackwardPage,
   readJsonlFileForwardLines,
+  scanJsonlTranscriptWindow,
   type JsonlSourceDiagnostic,
 } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
@@ -96,45 +96,27 @@ export async function readGrokBackwardPage(params: Readonly<{
 }>> {
   const { filePath, maxItems, maxSerializedBytes, signal } = params;
   const rowsReversed: GrokTranscriptRow[] = [];
-  const diagnostics: JsonlSourceDiagnostic[] = [];
   let partial = false;
-  let end = params.endOffsetBytes;
-  let reachedStart = end <= 0;
-  let chunkBytes = Math.min(Math.max(64 * 1024, maxSerializedBytes), 512 * 1024);
-
-  while (end > 0 && rowsReversed.length < maxItems + 1) {
-    signal.throwIfAborted();
-    const page = await readJsonlFileBackwardPage({
-      filePath,
-      endOffsetBytes: end,
-      maxBytes: chunkBytes,
-      maxItems: Math.max(maxItems * 2, 32),
-      includeMalformedRecords: true,
-      signal,
-    });
-    if (page.diagnostics?.length) {
-      partial = true;
-      diagnostics.push(...page.diagnostics);
-    }
-    for (let i = page.items.length - 1; i >= 0; i--) {
-      const line = page.items[i]!;
-      const row = decodeGrokRecord(line.value, line.startOffsetBytes, line.endOffsetBytes);
-      if (row) {
-        partial ||= row.partial === true;
-        rowsReversed.push(row);
+  const scan = await scanJsonlTranscriptWindow({
+    direction: 'older', filePath, endOffsetBytes: params.endOffsetBytes, maxItems, maxSerializedBytes, signal,
+    needsMore: () => rowsReversed.length < maxItems + 1,
+    onPage(lines) {
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const line = lines[i]!;
+        const row = decodeGrokRecord(line.value, line.startOffsetBytes, line.endOffsetBytes);
+        if (row) {
+          partial ||= row.partial === true;
+          rowsReversed.push(row);
+        }
       }
-    }
-    reachedStart = page.reachedStart;
-    if (page.nextEndOffsetBytes >= end || reachedStart) break;
-    end = page.nextEndOffsetBytes;
-    chunkBytes = Math.min(chunkBytes * 2, 1024 * 1024);
-  }
+    },
+  });
   rowsReversed.reverse();
   return {
     rows: rowsReversed,
-    partial,
-    reachedStart,
-    ...(diagnostics.length > 0 ? { diagnostics } : {}),
+    partial: partial || scan.diagnostics.length > 0,
+    reachedStart: scan.reachedBoundary,
+    ...(scan.diagnostics.length ? { diagnostics: scan.diagnostics } : {}),
   };
 }
 
@@ -154,43 +136,24 @@ export async function readGrokForwardPage(params: Readonly<{
 }>> {
   const { filePath, fileSize, maxItems, maxSerializedBytes, signal } = params;
   const rows: GrokTranscriptRow[] = [];
-  const diagnostics: JsonlSourceDiagnostic[] = [];
   let partial = false;
-  let offset = params.startOffsetBytes;
-  let reachedEnd = offset >= fileSize;
-  let chunkBytes = Math.min(Math.max(64 * 1024, maxSerializedBytes), 512 * 1024);
-
-  while (offset < fileSize && rows.length < maxItems + 1) {
-    signal.throwIfAborted();
-    const remaining = fileSize - offset;
-    const scan = await readJsonlFileForwardLines({
-      filePath,
-      offsetBytes: offset,
-      maxBytes: Math.max(1, Math.min(remaining, chunkBytes)),
-      maxItems: Math.max(maxItems * 2, 32),
-      maxOversizeLineBytes: Math.max(1, remaining),
-      signal,
-      onDiagnostic(d) { partial = true; diagnostics.push(d); },
-      onLine(line) {
-        signal.throwIfAborted();
-        const row = decodeGrokRecord(line.value, line.startOffsetBytes, line.endOffsetBytes);
-        if (row) {
-          partial ||= row.partial === true;
-          rows.push(row);
-        }
-      },
-    });
-    if (scan.truncated) partial = true;
-    reachedEnd = scan.reachedEnd;
-    if (scan.nextOffsetBytes <= offset || reachedEnd) break;
-    offset = scan.nextOffsetBytes;
-    chunkBytes = Math.min(chunkBytes * 2, 1024 * 1024);
-  }
+  const scan = await scanJsonlTranscriptWindow({
+    direction: 'newer', filePath, startOffsetBytes: params.startOffsetBytes, fileSize, maxItems, maxSerializedBytes, signal,
+    needsMore: () => rows.length < maxItems + 1,
+    onLine(line) {
+      signal.throwIfAborted();
+      const row = decodeGrokRecord(line.value, line.startOffsetBytes, line.endOffsetBytes);
+      if (row) {
+        partial ||= row.partial === true;
+        rows.push(row);
+      }
+    },
+  });
   return {
     rows,
-    partial,
-    reachedEnd,
-    ...(diagnostics.length > 0 ? { diagnostics } : {}),
+    partial: partial || scan.truncated || scan.diagnostics.length > 0,
+    reachedEnd: scan.reachedBoundary,
+    ...(scan.diagnostics.length ? { diagnostics: scan.diagnostics } : {}),
   };
 }
 

@@ -4135,6 +4135,7 @@
 | `./sessions/file-stores` | `resolveSessionFileStoreDirsSync` | value | daemon |
 | `./sessions/file-stores` | `resolveSessionFileStoreLaunchEnvironment` | value | daemon |
 | `./sessions/file-stores` | `scanJsonlSessionFile` | value | daemon |
+| `./sessions/file-stores` | `scanJsonlTranscriptWindow` | value | daemon |
 | `./sessions/file-stores` | `searchExternalSessionContent` | value | daemon |
 | `./sessions/file-stores` | `sessionFileNameMatchesSessionId` | value | daemon |
 | `./sessions/file-stores` | `verifyFileAppendWitness` | value | daemon |

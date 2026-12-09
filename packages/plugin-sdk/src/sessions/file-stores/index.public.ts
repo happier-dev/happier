@@ -39,3 +39,4 @@ export { resolveSessionFileStoreLaunchEnvironment } from '../fileStores/sessionD
 export { readJsonlSessionLastActivityMs } from '../fileStores/boundedJsonlScanner.js';
 export { scanJsonlSessionFile } from '../fileStores/boundedJsonlScanner.js';
 export { sessionFileNameMatchesSessionId } from '../fileStores/sessionFileNameCodec.js';
+export { scanJsonlTranscriptWindow } from '../fileStores/transcriptWindow.js';
