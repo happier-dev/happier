@@ -22,9 +22,13 @@ import { isMachineAdministrationCandidateSelectable } from './targetSelection';
 /** Target-only surfaces read labels and eligibility, rather than Machine content revisions. */
 export const readMachineAdministrationTargetFacts: MachineInventoryFactsSelector = (machine, scope, nowMs) => {
     const availability = resolveFleetMachineAvailability(scope, machine, nowMs);
+    const runtime = machine.managedInputRuntime;
+    const sessionWake = runtime?.newSessionWake;
     return [machine.id, machine.kind, machine.metadata === null, machine.metadata?.displayName, machine.metadata?.host,
         machine.metadata?.platform, machine.isShared, machine.availability?.kind,
         machine.availability?.kind === 'locked' ? machine.availability.reason : null,
+        runtime?.state, runtime?.wakeState, runtime?.asleepWake, sessionWake?.kind,
+        sessionWake?.kind === 'unavailable' ? sessionWake.reason : null,
         readMachineInventoryRowReadiness(machine), availability, machine.replacedByMachineId,
         availability === 'online' ? null : machine.updatedAt];
 };

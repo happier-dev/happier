@@ -12,6 +12,11 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
+vi.mock('@legendapp/list/react-native', async () => {
+  const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+  return createLegendListModuleMock({ renderItems: true, memoizeItems: true });
+});
+
 installSettingsViewCommonModuleMocks({ storage: 'real', modal: () => vi.importActual('@/modal') });
 vi.mock('@/components/ui/popover', async (importOriginal) =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
@@ -110,7 +115,10 @@ it('opens the folded controller picker through the current UI Action and edits t
     expect(open, 'the folded Machine row publishes its opener').toBeDefined();
     expect(screen.findHostByTestId('managed-draft.controller.picker-list')).toBeNull();
     expect(await invoke(open!.id)).toMatchObject({ ok: true });
-    await waitForHomeGovernance(() => expect(screen.findHostByTestId('managed-draft.controller.picker-option:controller-b')).not.toBeNull());
+    await waitForHomeGovernance(async () => {
+        await act(async () => {});
+        expect(screen.findHostByTestId('managed-draft.controller.picker-option:controller-b'), screen.getTextContent()).not.toBeNull();
+    });
     const choose = (await commands()).find(row => row.description?.startsWith('machine.administration.controller.option:')
         && row.description.endsWith('controller-b'));
     expect(choose, 'the second Machine in the opened picker publishes its row command').toBeDefined();

@@ -15,6 +15,7 @@ import { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ManagedMachineActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { readMachineProvisionerSessionPlacementV1, MachineProvisionersListResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 
@@ -39,6 +40,11 @@ vi.mock('@/utils/system/runtimeFetch', async (importActual) => {
 });
 // Navigation is the app shell's boundary: the picker's ways out are observed as the routes they open.
 const routerPush = vi.hoisted(() => vi.fn());
+vi.mock('@legendapp/list/react-native', async () => {
+  const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+  return createLegendListModuleMock({ renderItems: true, memoizeItems: true });
+});
+
 installApprovalCommonModuleMocks({
   text: async () => vi.importActual<typeof import('@/text')>('@/text'),
   router: async () => {
@@ -97,6 +103,14 @@ async function answerControllerAction(serverId: string, path: string, answer: Re
       return response.success && !response.data.execution.ok ? response.data.execution : null;
     },
   });
+}
+
+// The daemon boundary answers the protocol's singular or batched check, keeping each provider's typed result.
+async function checkExecution(input: unknown, read: (contribution: { pluginId: string; localId: string }) => unknown | Promise<unknown>) {
+  const request = ManagedMachineActionInputSchemasV1['machines.provisioners.check'].parse(input);
+  return 'contributions' in request
+    ? { ok: true, result: { checks: await Promise.all(request.contributions.map(read)) } }
+    : read(request.contribution);
 }
 
 // The bundled machine plugins the Account catalog reads. The Account reader loads the bundled set once per
@@ -214,8 +228,9 @@ describe('provisioner picker demand', () => {
       await act(async () => reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }));
       await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/actions/machines.provisioners.list'),
         screen.getTextContent()).toHaveLength(1));
-      await waitForHomeGovernance(() => expect(screen.findByTestId('add-project:remote:workspace:outside-id'),
-        screen.getTextContent()).not.toBeNull());
+      await waitForHomeGovernance(() => expect(screen.root.findAll(node => typeof node.type === 'string'
+        && node.props.testID?.startsWith('add-project:remote:workspace:')
+        && node.props.testID.endsWith('\u0000outside-id')), screen.getTextContent()).toHaveLength(1));
       expect(harness.requestsFor('/v1/actions/machines.provisioners.options')).toHaveLength(1);
       expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(0);
     } finally { await screen.unmount(); }
@@ -256,8 +271,14 @@ describe('provisioner picker demand', () => {
     const { machine } = await answerExternalActionAccountForHome(harness, serverId, {
       ...controller, actionId: 'machines.provisioners.list', tokenEpoch: 0, requesterInvocation: 'optional', execute: () => list,
     });
+    const optionContributions: unknown[] = [];
     await answerExternalActionAccountForHome(harness, serverId, {
       ...controller, actionId: 'machines.provisioners.options', tokenEpoch: 0, requesterInvocation: 'optional', execute: input => {
+        optionContributions.push(input.contribution);
+        if (input.contribution.pluginId === CONTRIBUTION.pluginId) {
+          expect(input).toMatchObject({ homeId, controller, contribution: CONTRIBUTION, selectors: { attachExisting: true } });
+          return { base: { launch: {} }, dimensions: { size: [], location: [], network: [], duration: [], image: [] } };
+        }
         expect(input).toEqual({ homeId, controller, contribution: REMOTE_HOST_SSH_PROVISIONER, selectors: { remoteHostId: host.id } });
         return ssh.options({ remoteHostId: host.id });
       },
@@ -341,9 +362,9 @@ describe('provisioner picker demand', () => {
       await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(host.name));
       expect(screen.getTextContent()).toContain('Coder account');
       expect(harness.requestsFor(REMOTE_HOST_ROWS_ROUTE_V1)).toHaveLength(1);
-      expect(harness.requestsFor('/v1/actions/machines.provisioners.options')).toHaveLength(0);
+      expect(optionContributions).toEqual([CONTRIBUTION]);
       expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(0);
-      const hostOption = screen.find(node => typeof node.type === 'string' && node.props.testID?.startsWith('add-project:remote:workspace:')
+      const hostOption = screen.find(node => typeof node.type === 'string' && node.props.testID?.startsWith('add-project:remote:host:')
         && typeof node.props.onPress === 'function');
       await screen.pressByTestIdAsync(hostOption.props.testID);
       await waitForHomeGovernance(() => expect(Modal.show, JSON.stringify(attached.mock.calls)).toHaveBeenCalledWith(expect.objectContaining({
@@ -380,7 +401,7 @@ describe('provisioner picker demand', () => {
       expect(trustAnswers).toEqual([{ id: 'tool.systemTasks', method: 'respond',
         params: { taskId: 'trust-task', expectedPromptKind: 'ssh.trustHost', answer: { trusted: true } } }]);
       expect(onAdd).toHaveBeenCalledWith(expect.objectContaining({ name: host.name, controllerMachineId: controller.machineId }));
-      expect(harness.requestsFor('/v1/actions/machines.provisioners.options')).toHaveLength(1);
+      expect(optionContributions).toEqual([CONTRIBUTION, REMOTE_HOST_SSH_PROVISIONER]);
       expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(1);
     } finally { terminalDelivery.resolve(); await screen.unmount(); }
   }));
@@ -560,9 +581,10 @@ describe('provisioner picker demand', () => {
     const checked: string[] = [];
     await answerControllerAction(serverId, '/v1/actions/machines.provisioners.check', { select: value => {
       const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
-      const input = request.input as { contribution: { localId: string } };
-      checked.push(input.contribution.localId);
-      return { body: { v: 1, actionId: 'machines.provisioners.check', requestId: request.requestId, execution: { ok: true, result: { available: false, code: 'setup_required' } } } };
+      return checkExecution(request.input, contribution => {
+        checked.push(contribution.localId);
+        return { ok: true, result: { available: false, code: 'setup_required' } };
+      }).then(execution => ({ body: { v: 1, actionId: 'machines.provisioners.check', requestId: request.requestId, execution } }));
     } });
     const screen = await renderPicker(<MachineProvisionerPicker serverId={serverId}
       {...{ controller, sessionPlacement: 'controller-local' as const }} onSelectProvisioner={() => {}} />);
@@ -587,6 +609,7 @@ describe('provisioner picker demand', () => {
     vi.stubEnv('EXPO_PUBLIC_SYSTEM_TASKS_RUNNER_MODE', 'native');
     onTestFinished(() => { vi.unstubAllEnvs(); });
     const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
+    const { lima, e2b } = await installBundledMachinePlugins();
     // Before an authenticated catalog can create the shared Action executor, the real
     // authoring scope and signed-out Add leave this computer's native runner cold.
     const coldPreset = await renderPicker(<MachineProvisionerPicker serverId="signed-out-native-home" presetOnly />);
@@ -595,7 +618,6 @@ describe('provisioner picker demand', () => {
     const coldAcquisition = await renderPicker(<MachineProvisionerPicker serverId="signed-out-native-home" />);
     try { expect(sshAvailability).not.toHaveBeenCalled(); }
     finally { await coldAcquisition.unmount(); }
-    const { lima, e2b } = await installBundledMachinePlugins();
     const serverId = await harness.addHome({ name: 'Preset authoring', serverUrl: 'https://preset-authoring.example.test',
       serverIdentityId: 'srv_preset_authoring', accountId: 'owner', currentAccount: true });
     const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
@@ -635,6 +657,10 @@ describe('provisioner picker demand', () => {
       provisioner={buildQualifiedPluginContributionKey({ pluginId: lima.id, localId: lima.contributes.machineProvisioners[0]!.id })} presetOnly />);
     try { expect(sshAvailability).not.toHaveBeenCalled(); }
     finally { await editor.unmount(); }
+    // An authenticated acquisition still demands this computer's real runner.
+    const acquisition = await renderPicker(<MachineProvisionerPicker serverId={serverId} />);
+    try { expect(sshAvailability).toHaveBeenCalledOnce(); }
+    finally { await acquisition.unmount(); }
   });
 
   it.each([
@@ -669,8 +695,9 @@ describe('provisioner picker demand', () => {
         return reply('machines.provisioners.list', request.requestId, result); },
     });
     await answerControllerAction(serverId, '/v1/actions/machines.provisioners.check', {
-      select: value => { const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
-        return reply('machines.provisioners.check', request.requestId, { available: true }); },
+      select: async value => { const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
+        return { body: { v: 1, actionId: 'machines.provisioners.check', requestId: request.requestId,
+          execution: await checkExecution(request.input, () => ({ ok: true, result: { available: true } })) } }; },
     });
     runtimeHost.current = 'browser';
     onTestFinished(() => { runtimeHost.current = null; });
@@ -995,8 +1022,10 @@ describe('provisioner picker demand', () => {
     await waitForHomeGovernance(() => expect(harness.requestsFor(listPath)).toHaveLength(1));
     const orderedOptions = () => screen.root.findAll(node => typeof node.type === 'string'
       && /^absent\.scope\.picker-option:/.test(String(node.props.testID ?? ''))).map(node => node.props.testID);
-    const initialOrder = orderedOptions();
-    expect(initialOrder).toEqual(['absent.scope.picker-option:live', 'absent.scope.picker-option:ghost']);
+    await waitForHomeGovernance(async () => {
+      await act(async () => {});
+      expect(orderedOptions()).toEqual(['absent.scope.picker-option:live', 'absent.scope.picker-option:ghost']);
+    });
     await act(async () => firstRead.resolve());
     await waitForHomeGovernance(() => expect(screen.findHostByTestId('absent.scope.picker-option:ghost')).toBeNull());
     expect(orderedOptions()).toEqual(['absent.scope.picker-option:live']);
@@ -1057,7 +1086,7 @@ describe('provisioner picker demand', () => {
     const hook = await renderHook(() => {
       renders += 1;
       return { managed: useManagedControllerScope({ serverId, testIDPrefix: 'activity.scope' }),
-        administration: useMachineAdministrationTargetSelection('agents', { allowSoleCandidate: false }) };
+        administration: useMachineAdministrationTargetSelection('agents', { allowSoleCandidate: false, rows: 'choices' }) };
     });
     expect(hook.getCurrent().managed.controller?.machineId).toBe('controller-000');
     const originalRows = hook.getCurrent().managed.selection!.pickerRows;
@@ -1106,7 +1135,9 @@ describe('provisioner picker demand', () => {
       ...['a', 'z'].map(id => createControllerMachineFixture({ id, installationId: `${id}-installation`, activeAt: Date.now() })),
       createControllerMachineFixture({ id: 'b', installationId: 'b-installation', active: false, activeAt: 100 }),
       createControllerMachineFixture({ id: 'd', installationId: 'd-installation', active: false, activeAt: 200 }),
-      createControllerMachineFixture({ id: 'sleeping', installationId: 'sleeping-installation', active: false, activeAt: 50 }),
+      createControllerMachineFixture({ id: 'sleeping', installationId: 'sleeping-installation', active: false, activeAt: 50,
+        managedMachineRef: { homeId: 'srv_build', managedId: asleep.id },
+        managedInputRuntime: { nativeReady: false, wakeState: 'asleep', state: 'asleep' } }),
     ];
     await publishMachineInventoryForTest({ serverId: 'srv_build', accountId: 'owner' }, machines);
     function ControllerPicker() { return useManagedControllerScope({ serverId, testIDPrefix: 'presence.scope' }).chip; }
@@ -1115,29 +1146,42 @@ describe('provisioner picker demand', () => {
     await act(async () => reportPopoverContentLayout(screen.tree, { width: 400, height: 500 }));
     const orderedOptions = () => screen.root.findAll(node => typeof node.type === 'string'
       && /^presence\.scope\.picker-option:/.test(String(node.props.testID ?? ''))).map(node => node.props.testID);
-    expect(orderedOptions()).toEqual(['a', 'z'].map(id => `presence.scope.picker-option:${id}`));
+    // The shared roster puts its state word beside the title, outside the row's subtitle label.
+    const optionText = (id: string) => screen.findHostByTestId(`presence.scope.picker-option:${id}`)
+      ?.findAll(node => typeof node.type === 'string').flatMap(node => node.children)
+      .filter(child => typeof child === 'string').join(' ');
+    await waitForHomeGovernance(async () => {
+      await act(async () => {});
+      expect(orderedOptions()).toEqual(['a', 'z', 'sleeping'].map(id => `presence.scope.picker-option:${id}`));
+    });
     await screen.pressByTestIdAsync('presence.scope.picker-list:machine-root:option:offline:all');
     await waitForHomeGovernance(() => {
-      const sleeping = screen.findHostByTestId('presence.scope.picker-option:sleeping');
-      expect(sleeping?.props.accessibilityLabel ?? sleeping?.props['aria-label']).toContain(t('managedPower.asleep'));
+      expect(optionText('sleeping')).toContain(t('managedPower.asleep'));
     });
     expect(orderedOptions()).toEqual(['a', 'z', 'sleeping', 'd', 'b'].map(id => `presence.scope.picker-option:${id}`));
     const firstPublishedMachine = storage.getState().machineListByServerId.srv_build?.find(machine => machine.id === machines[0]!.id);
     if (!firstPublishedMachine) throw new Error('Expected the first published controller');
     await act(async () => publishMachineActivityForTest([firstPublishedMachine], { active: false, activeAt: 0 }));
     expect(orderedOptions()).toEqual(['z', 'sleeping', 'd', 'b', 'a'].map(id => `presence.scope.picker-option:${id}`));
-    const row = screen.findHostByTestId('presence.scope.picker-option:a');
-    expect(row?.props.accessibilityLabel ?? row?.props['aria-label']).toContain(t('settingsOverview.machineOffline', { lastSeen: formatLastSeen(0) }));
+    expect(optionText('a')).toContain(t('machineDetailPage.offline'));
+    expect(optionText('a')).toContain(formatLastSeen(0, false));
+    expect(screen.findHostByTestId('presence.scope.picker-readiness:a')?.props['data-state']).toBe('offline');
     managedMachines = [{ ...asleep, wakeOnAcceptedMessage: false }];
     await act(async () => publishHomeAccountChange(serverId));
     await waitForHomeGovernance(() => {
       expect(orderedOptions()).toEqual(['z', 'sleeping', 'd', 'b', 'a'].map(id => `presence.scope.picker-option:${id}`));
-      const sleeping = screen.findHostByTestId('presence.scope.picker-option:sleeping');
-      expect(sleeping?.props.accessibilityLabel ?? sleeping?.props['aria-label']).toContain(t('managedPower.asleep'));
+      expect(optionText('sleeping')).toContain(t('managedPower.asleep'));
     });
     managedMachines = [{ ...asleep, wakeOnAcceptedMessage: false,
       observation: { observedAt: 11, availability: 'present', power: 'running', storage: 'retained' } }];
-    await act(async () => publishHomeAccountChange(serverId));
+    await act(async () => {
+      // The Home publishes native lifecycle on the enrolled Machine independently of the protected resource receipt.
+      const sleeping = storage.getState().machineListByServerId.srv_build?.find(machine => machine.id === 'sleeping');
+      if (!sleeping) throw new Error('Expected the enrolled sleeping Machine');
+      storage.getState().applyMachines([{ ...sleeping, managedInputRuntime: { nativeReady: true, wakeState: null, state: null } }],
+        false, { sourceServerId: 'srv_build', sourceAccountId: 'owner' });
+      publishHomeAccountChange(serverId);
+    });
     await waitForHomeGovernance(() => expect(orderedOptions()).toEqual(
       ['z', 'd', 'b', 'sleeping', 'a'].map(id => `presence.scope.picker-option:${id}`),
     ));
@@ -1324,7 +1368,7 @@ describe('provisioner picker demand', () => {
       <NewMachinePresetRoute />
     </DestinationInstanceHost>);
     expect(screen.root.findAll(node => node.props.accessibilityRole === 'header')
-      .some(node => node.props.children === t('machinePresets.newPreset'))).toBe(true);
+      .some(node => node.children.join('') === t('machinePresets.newPreset'))).toBe(true);
     expect(screen.findByTestId(`managed-picker.home:${homeId}`)).not.toBeNull();
   });
   it('names each Home through the Home label owner, never by its address', async () => {
@@ -1619,14 +1663,16 @@ describe('provisioner picker demand', () => {
     await answerControllerAction(serverId, '/v1/actions/machines.provisioners.check', {
       select: async (value) => {
         const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
-        const localId = (request.input as { contribution: { localId: string } }).contribution.localId;
-        const read = (reads.check.get(localId) ?? 0) + 1;
-        reads.check.set(localId, read);
-        if (hold.check?.(read, localId)) await gate;
-        return reply('machines.provisioners.check', request.requestId, localId === 'alpha'
-          ? { ok: true, result: { available: false, code: 'license_required', status: { key: 'alpha.license', fallback: 'License required' } } }
-          : localId === 'beta' ? { ok: false, errorCode: 'controller_unavailable', error: 'controller_unavailable' }
-          : { ok: true, result: { available: true } });
+        const execution = await checkExecution(request.input, async ({ localId }) => {
+          const read = (reads.check.get(localId) ?? 0) + 1;
+          reads.check.set(localId, read);
+          if (hold.check?.(read, localId)) await gate;
+          return localId === 'alpha'
+            ? { ok: true, result: { available: false, code: 'license_required', status: { key: 'alpha.license', fallback: 'License required' } } }
+            : localId === 'beta' ? { ok: false, errorCode: 'controller_unavailable', error: 'controller_unavailable' }
+            : { ok: true, result: { available: true } };
+        });
+        return reply('machines.provisioners.check', request.requestId, execution);
       },
     });
     await publishNoAccountProvisioners(serverId);
@@ -2045,11 +2091,11 @@ describe('provisioner picker demand', () => {
         execution: listUnavailable ? { ok: false, errorCode: code, error: code }
           : { ok: true, result: { controller, provisioners } } }) };
     } });
-    await answerControllerAction(serverId, '/v1/actions/machines.provisioners.check', { select: value => {
+    await answerControllerAction(serverId, '/v1/actions/machines.provisioners.check', { select: async value => {
       const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
       return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'machines.provisioners.check', requestId: request.requestId,
         execution: checkUnavailable ? { ok: false, errorCode: code, error: code }
-          : { ok: true, result: { available: true } } }) };
+          : await checkExecution(request.input, () => ({ ok: true, result: { available: true } })) }) };
     } });
     const { readTransientAvailabilityFailure } = await import('@/utils/errors/transientAvailability');
     const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
@@ -2077,25 +2123,26 @@ describe('provisioner picker demand', () => {
       expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ provisioner: 'custom.compute/alpha', controller: preferred }));
       // One initial catalog read and one per explicit Retry; recovery does not start a background retry loop.
       expect(harness.requestsFor('/v1/actions/machines.provisioners.list')).toHaveLength(3);
-      expect(harness.requestsFor('/v1/actions/machines.provisioners.check')).toHaveLength(4);
+      expect(harness.requestsFor('/v1/actions/machines.provisioners.check')).toHaveLength(2);
     } finally { await screen.unmount(); }
   });
 
-  it('keeps the answered checks on screen while the catalog is re-read', async () => {
+  it('keeps the other answered checks on screen while a failed kind is rechecked', async () => {
     const { serverId, reads, release } = await arrangeCatalog({ check: (read) => read > 1 });
     const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
     const screen = await renderPicker(<MachineProvisionerPicker serverId={serverId} onSelectProvisioner={vi.fn()} />);
     // Nested layout nodes repeat the same card objects; one entry per card.
     const cards = () => [...new Map(screen.tree.findAll(node => Array.isArray(node.props.cards))
-      .flatMap(node => node.props.cards as { title: string; hint?: string; status: { label: string } }[]).map(card => [card.title, card])).values()];
+      .flatMap(node => node.props.cards as { title: string; hint?: string; status: { label: string }; action: { kind: string; disabled?: boolean } }[]).map(card => [card.title, card])).values()];
     try {
       await waitForHomeGovernance(() => {
-        expect(screen.findByTestId('managed-picker.unavailable')).not.toBeNull();
+        expect(screen.findByTestId('managed-picker.unavailable')).toBeNull();
         expect(cards().find(card => card.title === 'Alpha')?.hint).toBe('License required');
+        expect(cards().find(card => card.title === 'Beta')?.action).toMatchObject({ kind: 'retry' });
       });
-      await act(async () => screen.pressByTestId('managed-picker.unavailable-action'));
-      await waitForHomeGovernance(() => expect(reads.check.get('alpha')).toBe(2));
-      // The re-check is still pending: both cards keep what the last answer said.
+      await act(async () => screen.pressByTestId('managed-picker.provisioners.local.custom.compute/beta.action'));
+      await waitForHomeGovernance(() => expect(reads.check.get('beta')).toBe(2));
+      // The failed kind's re-check is pending; the other kind keeps its answer.
       expect(cards().map(card => card.title)).toEqual(['Alpha', 'Beta']);
       expect(cards().find(card => card.title === 'Alpha')?.hint).toBe('License required');
     } finally {
@@ -2103,22 +2150,30 @@ describe('provisioner picker demand', () => {
     }
     await screen.unmount();
   });
-  it('shows each check as it answers, so one slow provisioner leaves the others readable', async () => {
-    const { serverId, release } = await arrangeCatalog({ check: (_read, localId) => localId === 'beta' });
+  it('keeps controller checks pending until their batch answers, then presents each provider result', async () => {
+    const { serverId, reads, release } = await arrangeCatalog({ check: (_read, localId) => localId === 'beta' });
     const { t } = await import('@/text');
     const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
     const screen = await renderPicker(<MachineProvisionerPicker serverId={serverId} onSelectProvisioner={vi.fn()} />);
     const cards = () => [...new Map(screen.tree.findAll(node => Array.isArray(node.props.cards))
-      .flatMap(node => node.props.cards as { title: string; hint?: string; status: { label: string } }[]).map(card => [card.title, card])).values()];
+      .flatMap(node => node.props.cards as { title: string; hint?: string; status: { label: string }; action: { kind: string; disabled?: boolean } }[]).map(card => [card.title, card])).values()];
     try {
-      await waitForHomeGovernance(() => expect(cards().find(card => card.title === 'Alpha')?.hint).toBe('License required'));
-      // Beta's read is still pending: it says so itself and nothing else is blamed.
-      expect(cards().find(card => card.title === 'Beta')?.status.label).toBe(t('managedMachines.add.status.checking'));
+      await waitForHomeGovernance(() => expect(reads.check.get('beta')).toBe(1));
+      // One controller request carries both providers; its incomplete result is not a failure.
+      expect(cards().map(card => card.status.label)).toEqual([
+        t('managedMachines.add.status.checking'), t('managedMachines.add.status.checking'),
+      ]);
       expect(screen.findByTestId('managed-picker.unavailable')).toBeNull();
+      await act(async () => release());
+      await waitForHomeGovernance(() => {
+        expect(cards().find(card => card.title === 'Alpha')?.hint).toBe('License required');
+        expect(screen.findByTestId('managed-picker.unavailable')).toBeNull();
+        expect(cards().find(card => card.title === 'Beta')?.action).toMatchObject({ kind: 'retry' });
+      });
     } finally {
       release();
+      await screen.unmount();
     }
-    await screen.unmount();
   });
   it('says each card’s state in one word and moves the provider’s own status into its hint (lab m-add)', async () => {
     const { serverId } = await arrangeCatalog({});
@@ -2140,10 +2195,11 @@ describe('provisioner picker demand', () => {
     function FixedPicker() {
       return <MachineProvisionerPicker serverId={serverId} onSelectProvisioner={onSelect} />;
     }
-    await answerControllerAction(serverId, '/v1/actions/machines.provisioners.check', { select: value => {
+    await answerControllerAction(serverId, '/v1/actions/machines.provisioners.check', { select: async value => {
       const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
-      return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'machines.provisioners.check', requestId: request.requestId, execution: { ok: true,
-        result: { available: false, code: 'license_required', status: { key: 'alpha.license', fallback: 'License required' } } } }) };
+      return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'machines.provisioners.check', requestId: request.requestId,
+        execution: await checkExecution(request.input, () => ({ ok: true,
+          result: { available: false, code: 'license_required', status: { key: 'alpha.license', fallback: 'License required' } } })) }) };
     } });
     const screen = await renderPicker(<FixedPicker />);
     const cards = () => screen.tree.findAll(node => Array.isArray(node.props.cards))
@@ -2676,12 +2732,13 @@ describe('Add a sandbox sheet (the catalog as Kind → Set up → Preset)', () =
     } });
     await answerControllerAction(serverId, '/v1/actions/machines.provisioners.check', { select: value => {
       const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
-      const kind = (request.input as { contribution: { localId: string } }).contribution.localId;
-      // Lima has its own install step; the macOS VM has none here, so nothing on this Machine can set it up.
-      const result = kind === 'ready' ? { available: true } : { available: false,
-        prerequisites: [{ requirement: { kind: 'systemTool', id: kind }, status: 'unavailable',
-          ...(kind === 'missing' ? { repairAction: { action: { pluginId: 'sbx.kinds', localId: 'install' }, input: {} } } : {}) }] };
-      return { body: { v: 1, actionId: 'machines.provisioners.check', requestId: request.requestId, execution: { ok: true, result } } };
+      return checkExecution(request.input, ({ localId: kind }) => {
+        // Lima has its own install step; the macOS VM has none here, so nothing on this Machine can set it up.
+        const result = kind === 'ready' ? { available: true } : { available: false,
+          prerequisites: [{ requirement: { kind: 'systemTool', id: kind }, status: 'unavailable',
+            ...(kind === 'missing' ? { repairAction: { action: { pluginId: 'sbx.kinds', localId: 'install' }, input: {} } } : {}) }] };
+        return { ok: true, result };
+      }).then(execution => ({ body: { v: 1, actionId: 'machines.provisioners.check', requestId: request.requestId, execution } }));
     } });
     // The modal host's chrome is a boundary: the sheet hands it the footer, which this host draws beneath. Like
     // CustomModal, the host keeps the sheet's element stable, so drawing a new footer never re-renders the sheet.

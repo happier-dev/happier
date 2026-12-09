@@ -115,10 +115,10 @@ export function useManagedControllerScope(
   const listStatus = useMachineListStatusForServer(activeServerId);
   const activeAccountScope = useActiveServerAccountScope();
   const { binding } = useServerCredentialAccountScopeBinding(activeServerId);
-  const thisMachineId = useThisComputerMachineId(undefined, active && input.observeThisComputer !== false);
   const preferences = useSetting('machineAdministrationTargetsLocalV1');
   const settingsScope = useAccountSettingsScope();
   const observationScope = active && binding?.isCurrent() ? binding.scope : null;
+  const thisMachineId = useThisComputerMachineId(undefined, observationScope !== null && input.observeThisComputer !== false);
   const lastPickedTarget = useMachineAdministrationTargetObservation(observationScope, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.managedMachines);
   // An explicit named default and a last visit are distinct intents and owners.
   const defaultTarget = active && areAccountSettingsScopesEqual(settingsScope, observationScope)
