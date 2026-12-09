@@ -188,11 +188,12 @@ describe('ActivitySpinner (web)', () => {
         expect(flattenStyle(ring.spinner.props.style).animationName).toBeUndefined();
     });
 
-    it('replaces the travelling light with a slow breath of the still H under reduced motion', async () => {
+    it('holds a still, fully drawn H without animation under reduced motion', async () => {
         reducedMotionState.current = true;
-        const { strip } = await renderSpinner({ size: 12 });
+        const { spinner, strip } = await renderSpinner({ size: 12 });
 
-        expect(flattenStyle(strip?.props.style).animationName).toBe('happierActivitySpinnerBreath');
+        expect(flattenStyle(spinner.props.style).animationName).toBeUndefined();
+        expect(flattenStyle(strip?.props.style).animationName).toBeUndefined();
         expect(frameSheetFor(strip)).toContain('fill-opacity="0.85"');
     });
 

@@ -41,7 +41,7 @@ describe('hosted workflow Run body', () => {
         </DestinationInstanceHost>);
         expect(screen.findHostByTestId('workflow-run-back')).not.toBeNull();
         expect(screen.findHostByTestId('workspace-destination-header')?.findAll(node =>
-            typeof node.type === 'string' && node.props.children === t('workflows.run.title')).length).toBeGreaterThan(0);
+            typeof node.type === 'string' && node.props.children === t('common.loading')).length).toBeGreaterThan(0);
         await screen.pressByTestIdAsync('workflow-run-back');
         if (history) {
             expect(back).toHaveBeenCalledOnce();

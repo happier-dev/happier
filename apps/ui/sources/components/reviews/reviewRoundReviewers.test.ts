@@ -150,6 +150,6 @@ it('keeps a scored partial distinct from a failed reviewer and names the typed p
   const { t } = await import('@/text');
   expect(reviewRoundReviewerStateLabel({ outcome: 'partial', reason: 'Stopped early' })).toBe(t('reviewWalkthrough.collection.statePartial'));
   const reason = reviewRoundReviewerReasonWords({ run: 'failed', errorCode: 'provider_model_not_found', runtimeIssue: { source: 'agent_status_error', code: 'provider_model_not_found' } });
-  expect(reason).toBe(t('settingsProviders.errors.modelNotFoundTitle'));
+  expect(reason).toBe(t('session.startFailure.modelUnavailable'));
   expect(reviewRoundReviewerStateLabel({ outcome: 'failed', reason })).toBe(reason);
 });

@@ -1,7 +1,9 @@
 import * as React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import { renderScreen } from '@/dev/testkit';
+import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { storage } from '@/sync/domains/state/storageStore';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
@@ -11,6 +13,7 @@ import { resetPromptLibraryCatalogEngineForTests } from '@/sync/engine/settings/
 import { applyProfileCatalogSnapshot, beginProfileCatalogLoad, resetProfileCatalogSnapshotsForTests } from '@/sync/store/settings/profileCatalogSnapshot';
 import { resetProfileCatalogEngineForTests } from '@/sync/engine/settings/profileCatalogEngine';
 import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
+import { PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { buildLaunchProfileArtifactHeaderV1, LaunchProfileArtifactV1Schema } from '@happier-dev/protocol/launchProfiles/launchProfileArtifactV1';
 import type { ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { t } from '@/text';
@@ -31,9 +34,29 @@ vi.mock('react-native-unistyles', async () => {
 });
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
 
-const scope = { serverId: 'stack-readiness-home', accountId: 'stack-readiness-account' };
+let scope = { serverId: 'stack-readiness-home', accountId: 'stack-readiness-account' };
+
+async function prepareProfileReadinessHome() {
+    const fixture = await createPlainArtifactHomeFixture('https://stack-readiness.invalid', {
+        accountId: scope.accountId,
+        currentAccount: true,
+        // Hold the real HTTP read: signed-out or unknown Homes are settled refusals, not unread catalogs.
+        handleRequest: async (path, init) => path === PROFILE_ROWS_ROUTE_V1
+            ? createDeferred<Response>(init?.signal).promise : null,
+    });
+    scope = { serverId: fixture.home.id, accountId: scope.accountId };
+    storage.setState({ settings: settingsDefaults, settingsVersion: 7, isDataReady: true, artifactsLoaded: true });
+    onTestFinished(async () => {
+        await standardCleanup();
+        resetProfileCatalogEngineForTests();
+        resetProfileCatalogSnapshotsForTests();
+        await fixture.dispose();
+    });
+}
+
 describe('Prompt stack authoritative readiness', () => {
     beforeEach(() => {
+        scope = { serverId: 'stack-readiness-home', accountId: 'stack-readiness-account' };
         resetPromptLibraryCatalogEngineForTests();
         resetPromptLibraryCatalogSnapshotsForTests();
         resetProfileCatalogEngineForTests();
@@ -44,6 +67,7 @@ describe('Prompt stack authoritative readiness', () => {
     });
 
     it('distinguishes an unknown or missing Profile from a loaded empty Profile stack', async () => {
+        await prepareProfileReadinessHome();
         const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
             <PromptStackEditorScreen surface="profile" profileId="profile-1" title="Profile Context" />
         </InjectedAuthProvider>);
@@ -108,6 +132,7 @@ describe('Prompt stack authoritative readiness', () => {
     });
 
     it('keeps a reachable shared Profile in the index without claiming its unread private Context has zero items', async () => {
+        await prepareProfileReadinessHome();
         const profile = AIBackendProfileSchema.parse({ id: 'granted-profile', name: 'Shared Profile', environmentVariables: [], createdAt: 1, updatedAt: 1 });
         const content = LaunchProfileArtifactV1Schema.parse({ kind: 'launch-profile.v1', profile, secretBindings: {} });
         const resource = { artifactId: 'shared-profile-artifact', header: buildLaunchProfileArtifactHeaderV1(content),
@@ -134,6 +159,7 @@ describe('Prompt stack authoritative readiness', () => {
     });
 
     it('does not turn an unread Profile index into an empty one and retains known-empty inventory while refreshing', async () => {
+        await prepareProfileReadinessHome();
         const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
             <PromptProfileStacksScreen />
         </InjectedAuthProvider>);

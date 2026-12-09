@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import renderer, { act } from 'react-test-renderer';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
 import type { StorageState } from '@/sync/store/types';
 import {
@@ -689,13 +690,13 @@ describe('ActivityBadgeRuntime', () => {
             isDataReady: true,
             activeServerId: 'server-1',
             sessionsById: {
-                'session-normalized': {
+                'session-normalized': createSessionFixture({
                     id: 'session-normalized',
                     seq: 4,
                     latestReadyEventSeq: 4,
                     lastViewedSessionSeq: 1,
                     metadata: { path: '', host: '' },
-                },
+                }),
             },
             sessionListRowsByServerId: {
                 'server-1': { 'session-normalized': {
@@ -812,14 +813,14 @@ describe('ActivityBadgeRuntime', () => {
 
     it('does not reapply native badge channels when activity source identity changes without badge state changes', async () => {
         activityAttentionSourceValue = createActivityAttentionSource([
-            {
+            createSessionFixture({
                 id: 'session-1',
                 seq: 4,
                 latestReadyEventSeq: 4,
                 lastViewedSessionSeq: 1,
                 updatedAt: 10,
                 metadata: null,
-            },
+            }),
         ]);
 
         const { ActivityBadgeRuntime } = await import('./ActivityBadgeRuntime');
@@ -834,14 +835,14 @@ describe('ActivityBadgeRuntime', () => {
         });
 
         activityAttentionSourceValue = createActivityAttentionSource([
-            {
+            createSessionFixture({
                 id: 'session-1',
                 seq: 4,
                 latestReadyEventSeq: 4,
                 lastViewedSessionSeq: 1,
                 updatedAt: 11,
                 metadata: null,
-            },
+            }),
         ]);
 
         await screen.update(<ActivityBadgeRuntime />);
@@ -857,13 +858,13 @@ describe('ActivityBadgeRuntime', () => {
             isDataReady: true,
             activeServerId: 'server-1',
             sessionsById: {
-                'session-normalized': {
+                'session-normalized': createSessionFixture({
                     id: 'session-normalized',
                     seq: 4,
                     latestReadyEventSeq: 4,
                     lastViewedSessionSeq: 1,
                     metadata: { path: '', host: '' },
-                },
+                }),
             },
             sessionListRowsByServerId: {
                 'server-1': { 'session-normalized': {
@@ -967,13 +968,13 @@ describe('ActivityBadgeRuntime', () => {
         activityAttentionSourceValue = {
             ...createActivityAttentionSource([]),
             sessionsById: {
-                'session-normalized': {
+                'session-normalized': createSessionFixture({
                     id: 'session-normalized',
                     seq: 4,
                     latestReadyEventSeq: 4,
                     lastViewedSessionSeq: 1,
                     metadata: { path: '', host: '' },
-                },
+                }),
             },
             sessionListRowsByServerId: {
                 'server-1': { 'session-normalized': {
