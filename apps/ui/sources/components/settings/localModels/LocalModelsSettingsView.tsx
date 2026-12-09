@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { formatHappierDataBytes, HappierProgress } from '@happier-dev/plugin-ui/presentation';
 import type { ModelPackTask } from '@happier-dev/protocol/modelPacks/manifest';
 
+import { useCurrentRouteParamsSelector } from '@/components/appShell/workspace/currentRouteLocation';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -27,6 +28,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 
 import { buildLocalModelRows, type LocalModelRow } from './buildLocalModelRows';
+import { useDeviceLocalModelCatalogState } from './useDeviceLocalModelCatalogState';
 
 const TASK_ICON: Readonly<Record<ModelPackTask, 'image' | 'microphone' | 'speaker-high' | 'magnifying-glass'>> = {
     'background-removal': 'image',
@@ -34,6 +36,11 @@ const TASK_ICON: Readonly<Record<ModelPackTask, 'image' | 'microphone' | 'speake
     'text-to-speech': 'speaker-high',
     'feature-extraction': 'magnifying-glass',
 };
+
+const SPEECH_TASKS: ReadonlySet<ModelPackTask> = new Set([
+    'automatic-speech-recognition',
+    'text-to-speech',
+]);
 
 function taskLabel(task: ModelPackTask): string {
     switch (task) {
@@ -56,48 +63,94 @@ function presentReadFailure(errorCode: DaemonVoiceModelCatalogErrorCode): Readon
     }
 }
 
+function readSingleParam(value: unknown): string | null {
+    if (typeof value === 'string') return value.trim() || null;
+    if (Array.isArray(value) && typeof value[0] === 'string') return value[0].trim() || null;
+    return null;
+}
+
 /**
- * Settings → Local models: every model pack on one Machine, installed then available. The Machine is this
- * page's own choice; Voice keeps its execution Machine. Reads, progress, consent, removal confirmation and
- * mutation admission all belong to the shared model-pack catalog owner; this view only lays them out.
+ * Settings → Local models: every model pack on one Machine or natively on This device, installed then available.
+ * The target is this page's own choice; Voice keeps its execution Machine. Reads, progress, consent, removal
+ * confirmation and mutation admission all belong to the shared model-pack catalog owners; this view only lays them out.
  */
 export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsView() {
     const selection = useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels, {
         explicitSelection: 'lastKnown',
     });
+    const routeFilter = useCurrentRouteParamsSelector((params) => readSingleParam(params?.filter));
+    const routeTarget = useCurrentRouteParamsSelector((params) => readSingleParam(params?.target));
+    const [filterCleared, setFilterCleared] = React.useState(false);
     const [chipOpen, setChipOpen] = React.useState(false);
+    const [targetScope, setTargetScope] = React.useState<'machine' | 'device'>(routeTarget === 'device' ? 'device' : 'machine');
     const presented = useLayoutPresentationActive();
+
+    const speechOnly = routeFilter === 'speech' && !filterCleared;
     const target = selection.state.kind === 'online' || selection.state.kind === 'offline' ? selection.state : null;
     const online = target?.kind === 'online';
-    const catalog = useDaemonVoiceModelCatalogState({
-        // An away Machine is not asked; its last-known rows stay from the shared observation.
-        enabled: presented && online,
+
+    const deviceCatalog = useDeviceLocalModelCatalogState({
+        enabled: presented && targetScope === 'device',
+    });
+    const usingDevice = deviceCatalog.supported && targetScope === 'device';
+
+    const daemonCatalog = useDaemonVoiceModelCatalogState({
+        // An away Machine or active This-device view does not query the daemon.
+        enabled: presented && !usingDevice && online,
         refreshKey: target?.target.machineId ?? '',
         mutationOwner: 'target',
     });
-    const hasTarget = target !== null;
-    const groups = React.useMemo(() => buildLocalModelRows({
-        statuses: hasTarget ? catalog.state.statuses : [],
-        statusUnavailable: !online || catalog.state.errorCode !== null,
-        actionError: catalog.state.actionError,
-    }), [catalog.state.actionError, catalog.state.errorCode, catalog.state.statuses, hasTarget, online]);
-    const readFailure = online ? presentReadFailure(catalog.state.errorCode) : null;
+
+    const activeCatalog = usingDevice ? deviceCatalog : daemonCatalog;
+    const hasTarget = usingDevice || target !== null;
+    const targetOnline = usingDevice || online;
+
+    const groups = React.useMemo(() => {
+        const built = buildLocalModelRows({
+            statuses: hasTarget ? activeCatalog.state.statuses : [],
+            statusUnavailable: !targetOnline || activeCatalog.state.errorCode !== null,
+            actionError: activeCatalog.state.actionError,
+        });
+        if (!speechOnly) return built;
+        const installed = built.installed.filter((item) => SPEECH_TASKS.has(item.task));
+        const available = built.available.filter((item) => SPEECH_TASKS.has(item.task));
+        const installedBytes = installed.reduce((sum, item) => sum + (item.sizeBytes ?? 0), 0);
+        return { ...built, installed, available, installedBytes };
+    }, [activeCatalog.state.actionError, activeCatalog.state.errorCode, activeCatalog.state.statuses, hasTarget, speechOnly, targetOnline]);
+
+    const readFailure = targetOnline ? presentReadFailure(activeCatalog.state.errorCode) : null;
     const { width, height } = useWindowDimensions();
     const compact = resolveViewportClass({ width, height }) === 'compact';
 
-    const machineChip = (
-        <MachineAdministrationTargetSelector
-            selection={selection}
-            testIDPrefix="local-models-target"
-            presentation="chip"
-            selectionPolicy="lastKnown"
-            chipOpen={chipOpen}
-            onChipOpenChange={setChipOpen}
-        />
-    );
-    const header = <SettingsPageHeader description={t('localModels.pagePurpose')} actions={machineChip} actionsPlacement="page" />;
+    const handleChipOpenChange = React.useCallback((open: boolean) => {
+        setChipOpen(open);
+        if (open) setTargetScope('machine');
+    }, []);
 
-    if (!target) {
+    const headerActions = (
+        <View style={styles.headerActions}>
+            {deviceCatalog.supported ? (
+                <RoundButton
+                    testID="local-models-target-device"
+                    size="small"
+                    display={usingDevice ? 'default' : 'secondary'}
+                    title={t('localModels.thisDevice')}
+                    onPress={() => setTargetScope((prev) => prev === 'device' ? 'machine' : 'device')}
+                />
+            ) : null}
+            <MachineAdministrationTargetSelector
+                selection={selection}
+                testIDPrefix="local-models-target"
+                presentation="chip"
+                selectionPolicy="lastKnown"
+                chipOpen={chipOpen}
+                onChipOpenChange={handleChipOpenChange}
+            />
+        </View>
+    );
+    const header = <SettingsPageHeader description={t('localModels.pagePurpose')} actions={headerActions} actionsPlacement="page" />;
+
+    if (!hasTarget) {
         return (
             <ItemList>
                 {header}
@@ -108,30 +161,58 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
                         title={t('localModels.chooseMachine')}
                         onPress={() => setChipOpen(true)}
                     />
+                    {deviceCatalog.supported ? (
+                        <Item
+                            testID="local-models-use-device"
+                            icon={<Icon name="device-mobile" />}
+                            title={t('localModels.useThisDevice')}
+                            onPress={() => setTargetScope('device')}
+                        />
+                    ) : null}
                 </ItemGroup>
             </ItemList>
         );
     }
 
-    const actionsDisabled = !groups.operable || catalog.state.actionPackId !== null;
+    const actionsDisabled = !groups.operable || activeCatalog.state.actionPackId !== null;
     const renderRow = (model: LocalModelRow) => (
         <LocalModelItem
             key={model.row.packId}
             model={model}
             compact={compact}
             operable={groups.operable}
-            actionInFlight={catalog.state.actionPackId === model.row.packId}
+            actionInFlight={activeCatalog.state.actionPackId === model.row.packId}
             actionsDisabled={actionsDisabled}
-            onInstall={catalog.install}
-            onRemove={catalog.remove}
-            onCancel={catalog.cancel}
+            onInstall={activeCatalog.install}
+            onRemove={activeCatalog.remove}
+            onCancel={activeCatalog.cancel}
         />
     );
 
     return (
         <ItemList>
             {header}
-            {!online ? (
+            {speechOnly ? (
+                <ItemGroup>
+                    <Item
+                        testID="local-models-speech-filter"
+                        icon={<Icon name="microphone" />}
+                        title={t('localModels.filterSpeechBanner')}
+                        rightElement={(
+                            <RoundButton
+                                testID="local-models-show-all"
+                                size="small"
+                                display="secondary"
+                                title={t('localModels.showAllModels')}
+                                onPress={() => setFilterCleared(true)}
+                            />
+                        )}
+                        rightElementOutsidePressable
+                        showChevron={false}
+                    />
+                </ItemGroup>
+            ) : null}
+            {!usingDevice && !online ? (
                 <ItemGroup>
                     <Item
                         testID="local-models-offline"
@@ -151,6 +232,14 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
                         rightElementOutsidePressable
                         showChevron={false}
                     />
+                    {deviceCatalog.supported ? (
+                        <Item
+                            testID="local-models-use-device"
+                            icon={<Icon name="device-mobile" />}
+                            title={t('localModels.useThisDevice')}
+                            onPress={() => setTargetScope('device')}
+                        />
+                    ) : null}
                 </ItemGroup>
             ) : null}
             {readFailure ? (
@@ -166,7 +255,7 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
                                 size="small"
                                 display="secondary"
                                 title={t('common.retry')}
-                                onPress={() => fireAndForget(catalog.refresh(), { tag: 'LocalModels.retry' })}
+                                onPress={() => fireAndForget(activeCatalog.refresh(), { tag: 'LocalModels.retry' })}
                             />
                         ) : undefined}
                         rightElementOutsidePressable
@@ -181,9 +270,9 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
                 {groups.installed.length ? groups.installed.map(renderRow) : (
                     <Item
                         testID="local-models-installed-empty"
-                        title={catalog.state.loading ? t('common.loading') : t('localModels.installedEmptyTitle')}
-                        subtitle={catalog.state.loading ? undefined : t('localModels.installedEmptyBody')}
-                        loading={catalog.state.loading}
+                        title={activeCatalog.state.loading ? t('common.loading') : t('localModels.installedEmptyTitle')}
+                        subtitle={activeCatalog.state.loading ? undefined : usingDevice ? t('localModels.deviceInstalledEmptyBody') : t('localModels.installedEmptyBody')}
+                        loading={activeCatalog.state.loading}
                         showChevron={false}
                     />
                 )}
@@ -291,6 +380,7 @@ function LocalModelItem(props: Readonly<{
 }
 
 const styles = StyleSheet.create((theme) => ({
+    headerActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     progress: { gap: theme.space.s4, paddingTop: theme.space.s4 },
     progressText: { ...Typography.variant('meta'), ...Typography.tabular(), color: theme.colors.text.secondary },
     size: Typography.tabular(),

@@ -1,0 +1,125 @@
+import { describe, expect, it } from 'vitest';
+
+import { createStoreData } from './storeData.js';
+
+const CATALOG_URL = 'https://community.happier.dev/v1/community-index/catalog.json';
+
+describe('Store listing navigation', () => {
+  it('revalidates each Community visit and retains static catalog reads', async () => {
+    const calls = [];
+    const listing = 'https://community.happier.dev/v1/community-index/listings/starlight';
+    let status = 'live';
+    const store = createStoreData(async (url, init) => {
+      calls.push({ url, cache: init?.cache });
+      if (url === CATALOG_URL) return Response.json({ v: 1, kind: 'happier-catalog', items: [] });
+      if (url !== listing) return Response.json({ kinds: {}, sources: {}, items: [], total: 0 });
+      if (status === 'restricted') return Response.json({ status, reason: 'Under review' }, { status: 403 });
+      if (status === 'not_found') return Response.json({ status }, { status: 404 });
+      return Response.json({
+        status: 'live',
+        summary: { sourceId: 'builtin:happier-community', kind: 'theme', itemId: 'starlight', title: 'Starlight', version: '2' },
+        markdownDescription: 'A dark theme', galleryKeys: [], cover: null, creatorAccountId: null,
+        versions: [{ version: '2', changelog: null, createdAt: 1 }],
+      });
+    });
+    await store.index();
+    await expect(store.detail('item-community-starlight')).resolves.toMatchObject({ title: 'Starlight', version: '2' });
+    status = 'restricted';
+    await expect(store.detail('item-community-starlight')).resolves.toMatchObject({ status: 'restricted', reason: 'Under review' });
+    status = 'not_found';
+    await expect(store.detail('item-community-starlight')).resolves.toEqual({ status: 'not_found' });
+    await store.index();
+    expect(calls).toEqual([
+      { url: '/r11/data/store/index.json', cache: undefined },
+      { url: CATALOG_URL, cache: 'no-cache' },
+      { url: listing, cache: 'no-cache' },
+      { url: listing, cache: 'no-cache' },
+      { url: listing, cache: 'no-cache' },
+    ]);
+  });
+
+  it('merges live Community catalog summaries into index and search, with clean offline fallback', async () => {
+    const liveSummary = {
+      sourceId: 'builtin:happier-community',
+      kind: 'workflow',
+      itemId: 'fresh-release-flow',
+      title: 'Fresh Release Flow',
+      description: 'Published after site build',
+      version: '1.0.0',
+      updatedAt: Date.UTC(2026, 11, 9),
+    };
+    const store = createStoreData(async (url) => {
+      if (url === '/r11/data/store/index.json') {
+        return Response.json({
+          total: 1,
+          pageSize: 40,
+          kinds: { workflow: { count: 1, pages: 1, sources: [] } },
+          sources: {},
+          items: [{ slug: 'item-workflow-0123456789abcdef0123', kind: 'workflow', itemId: 'static-flow', title: 'Static Flow' }],
+        });
+      }
+      if (url === CATALOG_URL) {
+        return Response.json({ v: 1, kind: 'happier-catalog', items: [{ summary: liveSummary }] });
+      }
+      if (url === '/r11/data/store/search/workflow.json') {
+        return Response.json({ items: [{ slug: 'item-workflow-0123456789abcdef0123', kind: 'workflow', itemId: 'static-flow', title: 'Static Flow' }] });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const index = await store.index();
+    expect(index.items.map(i => i.slug)).toContain('item-community-fresh-release-flow');
+    expect(index.kinds.workflow.count).toBe(2);
+    expect(index.total).toBe(2);
+    expect(index.sources['builtin:happier-community']).toMatchObject({ title: 'Happier Community' });
+
+    const search = await store.search('workflow');
+    expect(search.items.map(i => i.slug)).toContain('item-community-fresh-release-flow');
+
+    // Offline / unreachable Community API falls back cleanly to static index
+    const offlineStore = createStoreData(async (url) => {
+      if (url === CATALOG_URL) throw new Error('network down');
+      return Response.json({ total: 1, kinds: {}, sources: {}, items: [{ slug: 'item-app-0123456789abcdef0123', kind: 'app', title: 'Static App' }] });
+    });
+    const offlineIndex = await offlineStore.index();
+    expect(offlineIndex.items).toHaveLength(1);
+    expect(offlineIndex.items[0].title).toBe('Static App');
+  });
+
+  it('fetches exact live Community version payload and surfaces restricted refusals', async () => {
+    const versionUrl = 'https://community.happier.dev/v1/community-index/listings/fresh-flow/versions/2';
+    let restricted = false;
+    const store = createStoreData(async (url) => {
+      if (url === versionUrl) {
+        if (restricted) return Response.json({ status: 'restricted', reason: 'Removed by moderation' }, { status: 403 });
+        return Response.json({
+          summary: { sourceId: 'builtin:happier-community', kind: 'workflow', itemId: 'fresh-flow', title: 'Fresh Flow', version: '2' },
+          payload: {
+            kind: 'workflow',
+            version: '2',
+            definition: {
+              version: 1,
+              inputs: [],
+              defaults: {},
+              blocks: [{
+                kind: 'wait',
+                id: 'ship',
+                name: 'Approve release',
+                document: { text: 'Ship?', references: [], attachments: [] },
+              }],
+            },
+          },
+          fetchedAt: 1,
+        });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const loaded = await store.payload('item-community-fresh-flow', '2');
+    expect(loaded).toMatchObject({ payload: { kind: 'workflow', version: '2' } });
+
+    restricted = true;
+    const refused = await store.payload('item-community-fresh-flow', '2');
+    expect(refused).toEqual({ status: 'restricted', reason: 'Removed by moderation' });
+  });
+});

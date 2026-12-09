@@ -7,6 +7,7 @@ import { attachDots } from '../engines/dotfield.js';
 import { SCENES } from '../engines/art.js';
 import { STORE_KINDS, storeKindAnchor } from '../storeKinds';
 import { createStoreData } from '../storeData.js';
+import { renderSafeMarkdown } from '../storeMarkdown.js';
 import { ALPHA_MODE } from '../engines/alpha-shim.js';
 
 
@@ -499,7 +500,13 @@ document.addEventListener('click', (e) => {
   else if (t.matches('[data-kind]')) setKind(t.dataset.kind, { scroll: t.classList.contains('sec__all') || t.classList.contains('linkbtn') });
   else if (t.matches('[data-clear]')) { setQuery(''); input.focus(); }
   else if (t.matches('[data-add-slug]')) {
-    storeData.detail(t.dataset.addSlug).then(item => { if (item) openAdd(item, t); }).catch(() => {});
+    const slug = t.dataset.addSlug;
+    const hash = location.hash;
+    storeData.detail(slug).then(item => {
+      if (!item || location.hash !== hash) return;
+      if (item.status) showListingRefusal(item, slug, hash.startsWith('#page-'));
+      else openAdd(item, t);
+    }).catch(() => {});
   }
   else if (t.matches('[data-close]')) closeSheetViaHistory();
   else if (t.matches('[data-add-close]')) closeAdd();
@@ -527,6 +534,27 @@ const sheetBody = $('[data-sheet-body]');
 const crumb = $('[data-crumb]');
 const sheetSteps = $('[data-sheet-steps]');
 let sheetArt = null;
+let previewDispose = null;
+const clearCommunityPreview = () => { previewDispose?.(); previewDispose = null; };
+function mountLiveCommunityPreview(container, it, page) {
+  clearCommunityPreview();
+  if (!container || !it?.slug?.startsWith('item-community-') || (it.kind !== 'workflow' && it.kind !== 'designTemplate')) return;
+  let cancelled = false;
+  let innerDispose = null;
+  previewDispose = () => { cancelled = true; innerDispose?.(); innerDispose = null; };
+  import('../storeCommunityPreview.js').then(({ mountCommunityPayloadPreview }) => {
+    if (cancelled) return;
+    return mountCommunityPayloadPreview({
+      container,
+      item: it,
+      readPayload: (slug, version, signal) => storeData.payload(slug, version, signal),
+      onRefusal: (refusal) => { if (!cancelled) showListingRefusal(refusal, it.slug, page); },
+    }).then((dispose) => {
+      if (cancelled) dispose?.();
+      else innerDispose = dispose;
+    });
+  }).catch(() => {});
+}
 const sheetOpen = () => sheet.hasAttribute('data-open');
 // Locking scroll removes a classic scrollbar; its gutter stays so the page doesn't jump sideways.
 function lockScroll(on) {
@@ -582,10 +610,13 @@ function listingBody(it, { related = '#page-', lede = null } = {}) {
   // A fact appears once: what the lede already said is not repeated under About.
   const strip = (t, said) => (said && t && t.trim().startsWith(said.trim()) ? t.trim().slice(said.trim().length).trim() : (t || '').trim());
   const desc = strip(it.description, lede), more = it.about ? strip(strip(it.about, it.description), lede) : '';
-  const about = [desc, more].filter(Boolean);
+  const isCommunity = typeof it.slug === 'string' && it.slug.startsWith('item-community-');
+  const aboutHtml = isCommunity
+    ? [desc ? `<p>${esc(desc)}</p>` : '', more ? renderSafeMarkdown(more) : ''].filter(Boolean).join('')
+    : [desc, more].filter(Boolean).map((p) => `<p>${esc(p)}</p>`).join('');
   return `<div class="lp__body">
       <div class="lp__main-col">
-        ${about.length ? `<section><h2>About</h2>${about.map((p) => `<p>${esc(p)}</p>`).join('')}</section>` : ''}
+        ${aboutHtml ? `<section><h2>About</h2>${aboutHtml}</section>` : ''}
         ${it.covers?.length ? `<section><h2>What it covers</h2><ul class="ls__tags">${it.covers.map((c) => `<li>${esc(c)}</li>`).join('')}</ul></section>` : ''}
         ${runs}
         <section><h2>What it does</h2><ul class="checks">${doesList(it).map((l) => `<li>${ICON.done}<span>${l}</span></li>`).join('')}</ul></section>
@@ -680,6 +711,7 @@ function closeSheet() {
   if (!sheetOpen()) return;
   sheet.removeAttribute('data-open'); scrim.removeAttribute('data-open');
   sheetArt?.destroy(); sheetArt = null;
+  clearCommunityPreview();
   lockScroll(false);
   setBackgroundInert(false);
   const back = returnFocus && document.contains(returnFocus) ? returnFocus : null;
@@ -695,28 +727,56 @@ sheetBody?.addEventListener('click', (e) => {
 });
 scrim?.addEventListener('click', closeSheetViaHistory);
 
+function showListingRefusal(refusal, slug, page) {
+  const title = refusal.status === 'restricted' ? 'This listing is restricted' : 'Listing not found';
+  const description = refusal.status === 'restricted' ? refusal.reason : 'This listing is no longer available.';
+  if (page) {
+    closeSheet();
+    showPage({ title, slug }, `<div class="empty"><h1 id="lp-title" tabindex="-1">${title}</h1>
+      <p>${esc(description)}</p><a class="btn btn--ghost" href="#store">Back to Store</a></div>`);
+  } else {
+    showStore();
+    sheetSteps.replaceChildren();
+    openSheet(`<div class="empty"><h2 id="sheet-title" tabindex="-1">${title}</h2><p>${esc(description)}</p></div>`, 'Happier Community');
+  }
+}
+
+let detailNavigation;
 async function route() {
   if (!DATA) return;
+  detailNavigation?.abort();
   const hash = location.hash;
   const h = hash.slice(1);
   const kind = KINDS.find((item) => storeKindAnchor(item.id) === h);
   if (kind) { closeSheet(); showStore(); setKind(kind.id, { scroll: true }); return; }
   const page = h.startsWith('page-');
   if (page || h.startsWith('item-')) {
-    const it = await storeData.detail(page ? 'item-' + h.slice(5) : h).catch(() => null);
-    if (location.hash !== hash) return;
+    const slug = page ? 'item-' + h.slice(5) : h;
+    const navigation = new AbortController();
+    detailNavigation = navigation;
+    const it = await storeData.detail(slug, navigation.signal).catch(() => null);
+    if (navigation.signal.aborted || location.hash !== hash) return;
+    if (it?.status) { showListingRefusal(it, slug, page); return; }
     if (!it || !KIND[it.kind]) { closeSheet(); showStore(); return; }
     BY_SLUG.set(it.slug, it);
-    if (page) { closeSheet(); showPage(it); return; }
+    if (page) {
+      closeSheet();
+      showPage(it, pageHTML(it));
+      mountLiveCommunityPreview(pageEl.querySelector('[data-stage]'), it, true);
+      return;
+    }
     showStore(); openSheet(itemHTML(it), KIND[it.kind].label, '#' + pageId(it));
+    mountLiveCommunityPreview(sheetBody.querySelector('[data-sheet-stage]'), it, false);
   } else if (h.startsWith('job-')) {
     const j = DATA.jobs.find((x) => 'job-' + x.id === h);
     showStore(); if (j) openSheet(jobHTML(j), 'Browse by job'); else closeSheet();
   } else { closeSheet(); showStore(); }
 }
 addEventListener('hashchange', (e) => {
+  const to = new URL(e.newURL).hash;
+  if (to !== location.hash) return;
   const from = new URL(e.oldURL).hash;
-  if (!/^#(item|job)-/.test(from) && /^#(item|job)-/.test(location.hash)) pushedFromPage = true;
+  if (!/^#(item|job)-/.test(from) && /^#(item|job)-/.test(to)) pushedFromPage = true;
   route();
 });
 
@@ -745,17 +805,18 @@ function showStore() {
   const swap = () => { storeEl.removeAttribute('data-mode'); pageEl.hidden = true; pageEl.innerHTML = ''; document.title = baseTitle; scrollTo(0, storeScroll); stageArt?.destroy(); stageArt = null; quietField(); };
   return transition(swap);
 }
-function showPage(it) {
+function showPage({ title, slug }, html) {
   if (mode === 'store') storeScroll = scrollY;
   mode = 'page';
   const swap = () => {
     storeEl.setAttribute('data-mode', 'page');
     pageEl.hidden = false;
-    pageEl.innerHTML = pageHTML(it);
-    document.title = `${it.title} · Happier Store`;
+    pageEl.innerHTML = html;
+    document.title = `${title} · Happier Store`;
     scrollTo(0, 0);
     stageArt?.destroy();
-    stageArt = attachDots(pageEl.querySelector('[data-stage]'), { scene: 'listing', seed: seedOf(it.slug), theme: theme(), pitch: 5 });
+    const stage = pageEl.querySelector('[data-stage]');
+    stageArt = stage ? attachDots(stage, { scene: 'listing', seed: seedOf(slug), theme: theme(), pitch: 5 }) : null;
     quietField();
     pageEl.querySelector('#lp-title')?.focus({ preventScroll: true });
   };

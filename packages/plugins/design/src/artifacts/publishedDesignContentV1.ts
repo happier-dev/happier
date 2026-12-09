@@ -10,6 +10,9 @@ import { DesignSystemV1Schema, type DesignSystemV1 } from './designSystemV1.js';
 import { DesignPreviewV1Schema, type DesignWorkV1 } from './designWorkV1.js';
 import { freezeDesignPreview } from './freezeDesignPreview.js';
 import { openDesignSystemSnapshot } from './projectDesignPrompt.js';
+import { compileDesignRenderDocument } from '../render/compileDesignRenderDocument.js';
+import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
+import { frameIdsUnder } from '../ui/editor/designWorkProjection.js';
 
 export { DesignPreviewV1Schema } from './designWorkV1.js';
 
@@ -103,4 +106,25 @@ export function freezePublishedDesignArtifactV1(
     }
     const { system, media } = openDesignSystemSnapshot(artifact.body, bytes);
     return freezePublishedDesignSystemV1(system, media);
+}
+
+/** Compile a frozen `design_preview.v1` Artifact to an inert self-contained HTML document for native hosts. */
+export function compilePublishedDesignPreviewHtmlV1(
+    artifact: Readonly<{ header: Readonly<Record<string, unknown>>; body: unknown }>,
+    bytes?: Uint8Array,
+): string | null {
+    const { work, media } = decodeDesignWorkContent(artifact, bytes, { admit: 'work-or-preview' });
+    const firstFrameId = work.roots.flatMap(id => frameIdsUnder(work, id))[0];
+    if (!firstFrameId) return null;
+    const frame = work.frames[firstFrameId];
+    if (!frame) return null;
+    const scene = resolveDesignRenderScene(work, { frameId: frame.frameId, frameRevision: frame.frameRevision });
+    if (!scene.ok) return null;
+    return compileDesignRenderDocument({
+        frame: scene.frame,
+        viewport: scene.viewport,
+        tokens: scene.tokens ?? {},
+        assets: media?.assets,
+        fontFaces: media?.fontFaces,
+    });
 }

@@ -1,8 +1,36 @@
+import {
+  CommunityIndexListingV1Schema,
+  CommunityIndexNotFoundV1Schema,
+  CommunityIndexRestrictedV1Schema,
+  HAPPIER_COMMUNITY_CATALOG_URL,
+  HAPPIER_COMMUNITY_SOURCE_ID,
+  RegistryItemV1Schema,
+  communityIndexListingUrlV1,
+  communityIndexVersionUrlV1,
+  parseHappierCatalogV1,
+} from '@happier-dev/protocol/registries';
+
 const base = '/r11/data/store';
 const canonicalSlug = /^item-([a-zA-Z0-9-]+)-[a-f0-9]{20}$/;
+const communityPrefix = 'item-community-';
+
+function projectCommunitySummary(summary, extra = {}) {
+  const { kind, itemId } = summary;
+  return {
+    ...summary,
+    slug: `${communityPrefix}${itemId}`,
+    sourceId: HAPPIER_COMMUNITY_SOURCE_ID,
+    category: summary.appMetadata?.category ?? 'Community',
+    updatedAt: summary.updatedAt === undefined ? undefined : new Date(summary.updatedAt).toISOString().slice(0, 10),
+    ref: { type: 'registryItem', kind, sourceId: HAPPIER_COMMUNITY_SOURCE_ID, itemId },
+    ...extra,
+  };
+}
 
 export function createStoreData(fetchFile = fetch) {
   const files = new Map();
+  let communityCatalogPromise = null;
+
   function read(path) {
     if (!files.has(path)) {
       files.set(path, fetchFile(`${base}/${path}.json`).then(response => {
@@ -16,13 +44,109 @@ export function createStoreData(fetchFile = fetch) {
     return files.get(path);
   }
 
+  function readCommunityCatalog(signal) {
+    if (!communityCatalogPromise) {
+      communityCatalogPromise = Promise.resolve()
+        .then(() => fetchFile(HAPPIER_COMMUNITY_CATALOG_URL, { cache: 'no-cache', credentials: 'omit', signal }))
+        .then(async response => {
+          if (!response.ok) return [];
+          const parsed = parseHappierCatalogV1(await response.json());
+          return parsed.items.map(({ summary }) => projectCommunitySummary(summary));
+        })
+        .catch(() => []);
+    }
+    return communityCatalogPromise;
+  }
+
+  async function readCommunityListing(slug, signal) {
+    const itemId = slug.slice(communityPrefix.length);
+    const url = communityIndexListingUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, itemId);
+    const response = await fetchFile(url, { cache: 'no-cache', credentials: 'omit', signal });
+    const body = await response.json();
+    if (response.status === 403) return CommunityIndexRestrictedV1Schema.parse(body);
+    if (response.status === 404) return CommunityIndexNotFoundV1Schema.parse(body);
+    if (!response.ok) throw new Error(`Community listing ${response.status}`);
+
+    const { summary, markdownDescription } = CommunityIndexListingV1Schema.parse(body);
+    if (summary.sourceId !== HAPPIER_COMMUNITY_SOURCE_ID || summary.itemId !== itemId) {
+      throw new Error('Community listing identity does not match the request');
+    }
+    return projectCommunitySummary(summary, { about: markdownDescription });
+  }
+
+  async function readCommunityPayload(slug, version, signal) {
+    if (!slug.startsWith(communityPrefix)) return null;
+    const itemId = slug.slice(communityPrefix.length);
+    const url = communityIndexVersionUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, itemId, version);
+    const response = await fetchFile(url, { cache: 'no-cache', credentials: 'omit', signal });
+    const body = await response.json();
+    if (response.status === 403) return CommunityIndexRestrictedV1Schema.parse(body);
+    if (response.status === 404) return CommunityIndexNotFoundV1Schema.parse(body);
+    if (!response.ok) throw new Error(`Community version ${response.status}`);
+    return RegistryItemV1Schema.parse(body);
+  }
+
+  let mergedIndexPromise = null;
+
   return {
-    index: () => read('index'),
+    index(signal) {
+      if (!mergedIndexPromise) {
+        mergedIndexPromise = Promise.all([read('index'), readCommunityCatalog(signal)]).then(([staticIndex, liveItems]) => {
+          if (!liveItems.length) return staticIndex;
+          const existingItems = Array.isArray(staticIndex.items) ? staticIndex.items : [];
+          const existingSlugs = new Set(existingItems.map(item => item.slug));
+          const added = liveItems.filter(item => !existingSlugs.has(item.slug));
+          if (!added.length) return staticIndex;
+
+          const kinds = { ...(staticIndex.kinds || {}) };
+          const communityKinds = {};
+          for (const item of added) {
+            const current = kinds[item.kind] || { count: 0, pages: 0, sources: [] };
+            kinds[item.kind] = { ...current, count: (current.count ?? 0) + 1 };
+            communityKinds[item.kind] = { count: (communityKinds[item.kind]?.count ?? 0) + 1 };
+          }
+          const sources = { ...(staticIndex.sources || {}) };
+          if (!sources[HAPPIER_COMMUNITY_SOURCE_ID]) {
+            sources[HAPPIER_COMMUNITY_SOURCE_ID] = {
+              id: HAPPIER_COMMUNITY_SOURCE_ID,
+              title: 'Happier Community',
+              format: 'happier-catalog',
+              url: HAPPIER_COMMUNITY_CATALOG_URL,
+              kinds: communityKinds,
+            };
+          }
+          return {
+            ...staticIndex,
+            total: (staticIndex.total ?? existingItems.length) + added.length,
+            kinds,
+            sources,
+            items: [...added, ...existingItems],
+          };
+        }).catch(error => {
+          mergedIndexPromise = null;
+          throw error;
+        });
+      }
+      return mergedIndexPromise;
+    },
     shelf: () => read('shelf'),
     page: (kind, page) => read(`pages/${encodeURIComponent(kind)}/${page}`),
-    search: kind => read(`search/${encodeURIComponent(kind)}`),
-    async detail(slug) {
+    async search(kind, signal) {
+      const [staticSearch, liveItems] = await Promise.all([
+        read(`search/${encodeURIComponent(kind)}`).catch(() => ({ items: [] })),
+        readCommunityCatalog(signal),
+      ]);
+      const matchingLive = liveItems.filter(item => item.kind === kind);
+      if (!matchingLive.length) return staticSearch;
+      const staticItems = Array.isArray(staticSearch.items) ? staticSearch.items : [];
+      const seen = new Set(staticItems.map(item => item.slug));
+      const added = matchingLive.filter(item => !seen.has(item.slug));
+      return { ...staticSearch, items: [...added, ...staticItems] };
+    },
+    payload: (slug, version, signal) => readCommunityPayload(slug, version, signal),
+    async detail(slug, signal) {
       if (!/^item-[a-zA-Z0-9-]+$/.test(slug)) return null;
+      if (slug.startsWith(communityPrefix)) return readCommunityListing(slug, signal);
       let kind = canonicalSlug.exec(slug)?.[1];
       if (!kind) {
         slug = (await read('legacy'))[slug];
