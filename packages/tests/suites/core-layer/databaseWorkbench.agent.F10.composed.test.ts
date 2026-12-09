@@ -272,6 +272,12 @@ describe.sequential('F10 real agent database access', () => {
     expect(await fixture.postgres.sql('dbw_selected', 'SELECT note FROM dbw_f10_approval WHERE id = 1')).toBe('approved');
     console.info('F10-known-good-worktree-agent-Apply-without-Ask passed', fixture.runtime);
 
+    const stoppedTarget = { ...target, source: { kind: 'service' as const, serviceId: 'stopped-dev-server', variable: 'DATABASE_URL' } };
+    const stopped = await settleDatabaseAction(fixture, await agent.execute(DATABASE_EDITS_APPLY_ACTION_ID_V1,
+      { ...input, target: stoppedTarget }));
+    expect(stopped).toMatchObject({ ok: false, errorCode: 'database_service_stopped', error: expect.stringContaining('Start it') });
+    expect(await approvals()).toHaveLength(0);
+
     await fixture.postgres.sql('dbw_selected', "UPDATE dbw_f10_approval SET note = 'before' WHERE id = 1");
     expect(await fixture.executeDatabase(DATABASE_ACCESS_SET_ACTION_ID_V1, { target, agentAccess: 'readWriteAsk' }))
       .toMatchObject({ ok: true, result: { ok: true, agentAccess: 'readWriteAsk' } });

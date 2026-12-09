@@ -5218,7 +5218,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 caller: Object.freeze({ kind: 'plugin' as const, pluginId: action.pluginId, occurrenceId, sourceCustody,
                     contribution: Object.freeze({ id: action.localId, qualifiedId: DATABASE_ACCESS_READ_ACTION_ID_V1 }) }),
                 approvalContext: context, signal: context.signal ?? new AbortController().signal });
-            if (result.status !== 'executed') return { ok: false, errorCode: result.code, error: result.code };
+            if (result.status !== 'executed') return { ok: false, errorCode: result.code, error: result.message };
             const read = DatabaseAccessReadResultV1Schema.safeParse(result.value);
             return read.success && read.data.setBy === 'machine' ? read.data.agentAccess : undefined;
         };
