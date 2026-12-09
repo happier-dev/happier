@@ -1598,6 +1598,13 @@ above the floor, then runs the host tool-cache reclaimer. The host's systemd use
 timer runs the entry from its checkout or Mutagen mirror with its own worker cache
 path. It records both owners' results in the service log. The user manager needs
 lingering enabled to run after logout.
+On the Linux controller checkout, the same maintenance entry also retires
+disposable lane evidence older than seven days under `.project/tmp`,
+`.happier/design-lab`, and `.happier/qa`. It keeps live, active, and ambiguous
+lane material, tracked files, reports, small summaries, patches, archives of
+unlanded work, P03 ledger references, databases, and agent sessions and
+transcripts. Use `--evidence-only` for the controller inventory and add
+`--apply` to record which eligible paths it removes.
 In current 0.3 development, a cold or incomplete command replica also requires room
 for its measured missing source bytes before creating its root or starting synchronization.
 Before remote dependency bootstrap, a cold Yarn checkout uses a matching admitted

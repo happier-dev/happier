@@ -177,7 +177,7 @@ function laneReportVerdict(line) {
     .exec(line.replace(/^\uFEFF/u, '').replace(/^#+\s*/u, '').replace(/^status:?\s*/iu, ''))?.[1];
 }
 
-async function liveBoardArchives(board, cutoff) {
+export async function liveBoardArchives(board, cutoff) {
   const directory = path.join(path.dirname(board), 'board-archive');
   const prefix = `${path.basename(board, '.md')}-before-`;
   let files;
