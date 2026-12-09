@@ -4,7 +4,7 @@ import type {
   AgentExternalSessionsPageTranscriptRequest, AgentExternalSessionsReadAfterTranscriptRequest, AgentExternalSessionsResult,
   AgentExternalSessionsReadAfterTranscriptResult, AgentExternalSessionsTranscriptPage,
 } from '@happier-dev/plugin-sdk/sessions/external';
-import { hashOrderedChatRecordPrefix, isOrderedChatSnapshotTailCurrent, pageOrderedChatRecords, verifyOrderedChatRecordPrefix } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import { hashOrderedChatRecordPrefix, isOrderedChatSnapshotTailCurrent, pageOrderedChatRecords, readAfterOrderedChatRecords, verifyOrderedChatRecordPrefix, type OrderedChatRecordSnapshot } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { canonicalizePath, isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import {
@@ -78,43 +78,33 @@ export const CURSOR_CLI_STORE_UNSUPPORTED = Object.freeze({
   ok: false as const, code: 'format_unsupported' as const, retryable: false, message: 'cursor_cli_store_format_unsupported',
 });
 
-export async function pageCursorCliStoreTranscript(
+async function withCursorCliChatSnapshot<T>(
   homeDir: string,
-  request: AgentExternalSessionsPageTranscriptRequest,
-  resolvedStore?: CursorCliStoreConversation,
-): Promise<AgentExternalSessionsResult<AgentExternalSessionsTranscriptPage>> {
-  const previous = request.cursor ? decode(request.cursor) : null;
-  if (request.cursor && (!previous || previous.homeDir !== homeDir || previous.id !== request.remoteSessionId)) return { ok: false, code: 'invalid_request' };
-  const store = resolvedStore
-    ?? (previous ? await resolveCursorCliStoreFromCursor(homeDir, previous, request.signal) : await findCursorCliStore(homeDir, request.remoteSessionId, request.signal));
-  if (!store) return { ok: false, code: 'candidate_not_found' };
+  store: CursorCliStoreConversation,
+  previous: StoreCursor | null,
+  signature: string,
+  read: (snapshot: OrderedChatRecordSnapshot) => T,
+) {
   try {
-    const signature = await readCursorCliStoreSignature(store);
     const canonicalStorePath = previous?.storePath === store.storePath ? store.storePath : await canonicalizePath(store.storePath);
-    return withReadOnlyCursorCliStoreIndex(store, (index) => {
+    return withReadOnlyCursorCliStoreIndex(store, index => {
       const { messageIds } = index;
-      const total = messageIds.length;
-      if (previous && !verifyOrderedChatRecordPrefix(messageIds, previous)) {
-        return { ok: false as const, code: 'source_invalid' as const };
-      }
-      const cursor = (position: number, atEnd: boolean) => encode({
-        v: 1,
-        kind: 'cursorCliStore',
-        homeDir,
-        id: store.id,
-        position,
-        prefix: hashOrderedChatRecordPrefix(messageIds, position),
-        signature,
-        atEnd,
-        storePath: canonicalStorePath,
-        origin: store.origin,
-        metadataPath: store.metadataPath,
-      });
-      return pageOrderedChatRecords({
-        request,
-        total,
-        position: previous?.position,
-        cursor,
+      if (previous && !verifyOrderedChatRecordPrefix(messageIds, previous)) return { ok: false, code: 'source_invalid' } as const;
+      return read({
+        total: messageIds.length,
+        cursor: (position, atEnd) => encode({
+          v: 1,
+          kind: 'cursorCliStore',
+          homeDir,
+          id: store.id,
+          position,
+          prefix: hashOrderedChatRecordPrefix(messageIds, position),
+          signature,
+          atEnd,
+          storePath: canonicalStorePath,
+          origin: store.origin,
+          metadataPath: store.metadataPath,
+        }),
         readMessage(i) {
           const id = messageIds[i]!;
           return decodeCursorCliMessage(index.readMessage(id), `cursor:cli:${i}:${id.slice(0, 16)}`, index.head.createdAtMs);
@@ -128,6 +118,21 @@ export async function pageCursorCliStoreTranscript(
   }
 }
 
+export async function pageCursorCliStoreTranscript(
+  homeDir: string,
+  request: AgentExternalSessionsPageTranscriptRequest,
+  resolvedStore?: CursorCliStoreConversation,
+): Promise<AgentExternalSessionsResult<AgentExternalSessionsTranscriptPage>> {
+  const previous = request.cursor ? decode(request.cursor) : null;
+  if (request.cursor && (!previous || previous.homeDir !== homeDir || previous.id !== request.remoteSessionId)) return { ok: false, code: 'invalid_request' };
+  const store = resolvedStore
+    ?? (previous ? await resolveCursorCliStoreFromCursor(homeDir, previous, request.signal) : await findCursorCliStore(homeDir, request.remoteSessionId, request.signal));
+  if (!store) return { ok: false, code: 'candidate_not_found' };
+  const signature = await readCursorCliStoreSignature(store);
+  return withCursorCliChatSnapshot(homeDir, store, previous, signature, snapshot =>
+    pageOrderedChatRecords({ ...snapshot, request, position: previous?.position }));
+}
+
 export async function readAfterCursorCliStoreTranscript(
   homeDir: string,
   request: AgentExternalSessionsReadAfterTranscriptRequest,
@@ -139,12 +144,7 @@ export async function readAfterCursorCliStoreTranscript(
   if (!store) return done({ outcome: 'source_unavailable' as const });
   const signature = await readCursorCliStoreSignature(store);
   if (isOrderedChatSnapshotTailCurrent(previous.signature, signature, previous.atEnd)) return done({ outcome: 'already_current' as const });
-  // The page re-verifies the delivered prefix; a changed prefix is a replacement.
-  const page = await pageCursorCliStoreTranscript(homeDir, { ...request, direction: 'newer' } as AgentExternalSessionsPageTranscriptRequest, store);
-  if (!page.ok) return page.code === 'source_invalid' ? done({ outcome: 'source_replaced' as const }) : page;
-  if (!page.value.items.length && decode(page.value.tailCursor)?.position === previous.position) {
-    return done({ outcome: 'already_current' as const });
-  }
-  return done({ outcome: 'advanced' as const, items: page.value.items, nextCursor: page.value.nextCursor ?? page.value.tailCursor!,
-    boundary: store.id, hasMore: page.value.hasMore ?? false, diagnostics: page.value.diagnostics });
+  const result = await withCursorCliChatSnapshot(homeDir, store, previous, signature, snapshot =>
+    readAfterOrderedChatRecords({ ...snapshot, request, position: previous.position, boundary: store.id }));
+  return !result.ok && result.code === 'source_invalid' ? done({ outcome: 'source_replaced' as const }) : result;
 }

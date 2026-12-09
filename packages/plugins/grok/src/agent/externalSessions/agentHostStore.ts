@@ -7,6 +7,8 @@ import {
   OrderedChatBlobFormatError,
   isOrderedChatSnapshotTailCurrent,
   pageOrderedChatRecords,
+  readAfterOrderedChatRecords,
+  type OrderedChatRecordSnapshot,
   projectOrderedChatBlobMessage,
   verifyOrderedChatRecordPrefix,
   type OrderedChatBlobMessage,
@@ -163,32 +165,26 @@ export function readGrokHostCursor(value: Record<string, unknown>): HostCursor {
     position: value.position, prefix: value.prefix, atEnd: value.atEnd };
 }
 
-function pageHostSnapshot(
+function withGrokHostChatSnapshot<T>(
   root: string,
   session: GrokHostSession,
   summary: HostSummary,
   database: Awaited<ReturnType<typeof resolveDatabase>>,
-  request: Pick<AgentExternalSessionsPageTranscriptRequest, 'maxItems' | 'signal' | 'maxSerializedBytes' | 'direction'>,
   prior: HostCursor | null,
+  read: (snapshot: OrderedChatRecordSnapshot) => T,
 ) {
   return withGrokHostIndex(session, summary, (ids, readMessage) => {
     if (prior && !verifyOrderedChatRecordPrefix(ids, prior)) {
       return null;
     }
-    const result = pageOrderedChatRecords({
-      request,
+    return read({
       total: ids.length,
-      position: prior?.position,
       cursor: (position, atEnd) => encode({
         v: 3, root, id: session.id, identity: database.identity, rootBlobId: summary.rootBlobId,
         position, prefix: hashOrderedChatRecordPrefix(ids, position), atEnd,
       } satisfies HostCursor),
       readMessage,
       overflowMessage: 'Grok transcript record exceeds the caller result budget.',
-    });
-    return result.then(page => {
-      if (!page.ok) throw new GrokSourceError(page.code);
-      return page.value;
     });
   }, database);
 }
@@ -198,9 +194,11 @@ export async function pageGrokHostTranscript(
 ) {
   const [summary, database] = await Promise.all([readGrokHostSummary(session), resolveDatabase(session)]);
   if (prior && prior.identity !== database.identity) throw new GrokSourceError('source_invalid');
-  const page = await pageHostSnapshot(root, session, summary, database, request, prior);
+  const page = await withGrokHostChatSnapshot(root, session, summary, database, prior, snapshot =>
+    pageOrderedChatRecords({ ...snapshot, request, position: prior?.position }));
   if (!page) throw new GrokSourceError('source_invalid');
-  return page;
+  if (!page.ok) throw new GrokSourceError(page.code);
+  return page.value;
 }
 
 export async function readAfterGrokHostTranscript(
@@ -214,17 +212,15 @@ export async function readAfterGrokHostTranscript(
     // A native root addresses an immutable list, even after a title-only edit.
     if (isOrderedChatSnapshotTailCurrent(prior.rootBlobId, summary.rootBlobId, prior.atEnd)) return { outcome: 'already_current' };
 
-    const page = await pageHostSnapshot(root, session, summary, database, { ...request, direction: 'newer' }, prior);
-    if (!page) return { outcome: 'gap_or_cursor_expired' };
-    if (page.diagnostics?.length) return { outcome: 'read_failed', diagnostics: page.diagnostics };
-    if (!page.items.length && !page.hasMore && prior.rootBlobId === summary.rootBlobId) return { outcome: 'already_current' };
-    return {
-      outcome: 'advanced',
-      items: page.items,
-      nextCursor: page.nextCursor ?? page.tailCursor!,
-      boundary: database.identity,
-      hasMore: page.hasMore ?? false,
-    };
+    const delta = await withGrokHostChatSnapshot(root, session, summary, database, prior, snapshot =>
+      readAfterOrderedChatRecords({ ...snapshot, request, position: prior.position, boundary: database.identity,
+        renewTail: prior.rootBlobId !== summary.rootBlobId }));
+    if (!delta) return { outcome: 'gap_or_cursor_expired' };
+    if (!delta.ok) throw new GrokSourceError(delta.code);
+    if (delta.value.outcome === 'advanced' && delta.value.diagnostics?.length) {
+      return { outcome: 'read_failed', diagnostics: delta.value.diagnostics };
+    }
+    return delta.value;
   } catch (error) {
     if (isMissingGrokStore(error)) return { outcome: 'source_unavailable' };
     throw error;

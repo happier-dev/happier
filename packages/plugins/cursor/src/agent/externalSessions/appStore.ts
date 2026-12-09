@@ -12,7 +12,7 @@ import {
   createAgentExternalSessionsProducerOverflowFailure,
   createExternalSessionCandidateArrayByteCounter,
 } from '@happier-dev/plugin-sdk/sessions/external';
-import { createExternalSessionUnsupportedTranscriptItem, hashOrderedChatRecordPrefix, isOrderedChatSnapshotTailCurrent, pageOrderedChatRecords, verifyOrderedChatRecordPrefix } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import { createExternalSessionUnsupportedTranscriptItem, hashOrderedChatRecordPrefix, isOrderedChatSnapshotTailCurrent, pageOrderedChatRecords, readAfterOrderedChatRecords, verifyOrderedChatRecordPrefix, type OrderedChatRecordSnapshot } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { decodeCursorCliMessage, readCursorSqliteStoreSignature, type CursorConversationSource } from './cliStore.js';
 
@@ -304,28 +304,27 @@ export async function resolveCursorAppLinkIdentity(store: CursorAppStore, id: st
   return { ok: true as const, value: { source: store.source, remoteSessionId: id, linkData: { cursorSource: CURSOR_APP_SOURCE } } };
 }
 
-export async function pageCursorAppTranscript(store: CursorAppStore, request: AgentExternalSessionsPageTranscriptRequest): Promise<AgentExternalSessionsResult<AgentExternalSessionsTranscriptPage>> {
-  const previous = request.cursor ? decodeStoreCursor(request.cursor) : null;
-  if (request.cursor && (!previous || previous.dataDir !== store.dataDir || previous.id !== request.remoteSessionId)) return { ok: false, code: 'invalid_request' };
-  if (!await storeExists(store)) return { ok: false, code: 'candidate_not_found' };
+function withCursorAppChatSnapshot<T>(
+  store: CursorAppStore,
+  remoteSessionId: string,
+  previous: StoreCursor | null,
+  signature: string,
+  read: (snapshot: OrderedChatRecordSnapshot) => T,
+) {
   try {
-    const signature = await readCursorSqliteStoreSignature(store.dbPath);
-    return withStore(store, (db) => {
-      const conversation = readConversation(db, request.remoteSessionId);
+    return withStore(store, db => {
+      const conversation = readConversation(db, remoteSessionId);
       if (!conversation) return { ok: false, code: 'candidate_not_found' } as const;
       const { bubbleIds, settled: total } = conversation;
       if (previous && !verifyOrderedChatRecordPrefix(bubbleIds, previous, total)) return { ok: false, code: 'source_invalid' } as const;
       const bubble = db.prepare(BUBBLE_FIELDS);
-      const cursor = (position: number, atEnd: boolean) => encodeJson({ v: 1, kind: 'cursorAppStore', dataDir: store.dataDir, id: request.remoteSessionId,
-        position, prefix: hashOrderedChatRecordPrefix(bubbleIds, position), signature, atEnd } satisfies StoreCursor);
-      return pageOrderedChatRecords({
-        request,
+      return read({
         total,
-        position: previous?.position,
-        cursor,
+        cursor: (position, atEnd) => encodeJson({ v: 1, kind: 'cursorAppStore', dataDir: store.dataDir, id: remoteSessionId,
+          position, prefix: hashOrderedChatRecordPrefix(bubbleIds, position), signature, atEnd } satisfies StoreCursor),
         readMessage(index) {
           const id = bubbleIds[index]!;
-          return decodeBubble(bubble.get(`bubbleId:${request.remoteSessionId}:${id}`), id, conversation.createdAtMs);
+          return decodeBubble(bubble.get(`bubbleId:${remoteSessionId}:${id}`), id, conversation.createdAtMs);
         },
         overflowMessage: 'Cursor app transcript record exceeds the caller result budget.',
       });
@@ -336,6 +335,15 @@ export async function pageCursorAppTranscript(store: CursorAppStore, request: Ag
   }
 }
 
+export async function pageCursorAppTranscript(store: CursorAppStore, request: AgentExternalSessionsPageTranscriptRequest): Promise<AgentExternalSessionsResult<AgentExternalSessionsTranscriptPage>> {
+  const previous = request.cursor ? decodeStoreCursor(request.cursor) : null;
+  if (request.cursor && (!previous || previous.dataDir !== store.dataDir || previous.id !== request.remoteSessionId)) return { ok: false, code: 'invalid_request' };
+  if (!await storeExists(store)) return { ok: false, code: 'candidate_not_found' };
+  const signature = await readCursorSqliteStoreSignature(store.dbPath);
+  return withCursorAppChatSnapshot(store, request.remoteSessionId, previous, signature, snapshot =>
+    pageOrderedChatRecords({ ...snapshot, request, position: previous?.position }));
+}
+
 export async function readAfterCursorAppTranscript(
   store: CursorAppStore,
   request: AgentExternalSessionsReadAfterTranscriptRequest,
@@ -344,17 +352,13 @@ export async function readAfterCursorAppTranscript(
   const previous = decodeStoreCursor(request.cursor);
   if (!previous || previous.dataDir !== store.dataDir || previous.id !== request.remoteSessionId) return done({ outcome: 'gap_or_cursor_expired' as const });
   if (!await storeExists(store)) return done({ outcome: 'source_unavailable' as const });
-  if (isOrderedChatSnapshotTailCurrent(previous.signature, await readCursorSqliteStoreSignature(store.dbPath), previous.atEnd)) return done({ outcome: 'already_current' as const });
-  const page = await pageCursorAppTranscript(store, { ...request, direction: 'newer' } as AgentExternalSessionsPageTranscriptRequest);
-  if (!page.ok) return page.code === 'source_invalid' ? done({ outcome: 'source_replaced' as const })
-    : page.code === 'candidate_not_found' ? done({ outcome: 'source_unavailable' as const }) : page;
-  if (!page.value.items.length && decodeStoreCursor(page.value.tailCursor)?.position === previous.position) {
-    // Other app state changed; this conversation did not. Nothing is published:
-    // the cursor keeps its signature, so the next write re-reads this one row.
-    return done({ outcome: 'already_current' as const });
-  }
-  return done({ outcome: 'advanced' as const, items: page.value.items, nextCursor: page.value.nextCursor ?? page.value.tailCursor!,
-    boundary: request.remoteSessionId, hasMore: page.value.hasMore ?? false, diagnostics: page.value.diagnostics });
+  const signature = await readCursorSqliteStoreSignature(store.dbPath);
+  if (isOrderedChatSnapshotTailCurrent(previous.signature, signature, previous.atEnd)) return done({ outcome: 'already_current' as const });
+  const result = await withCursorAppChatSnapshot(store, request.remoteSessionId, previous, signature, snapshot =>
+    readAfterOrderedChatRecords({ ...snapshot, request, position: previous.position, boundary: request.remoteSessionId }));
+  if (!result.ok && result.code === 'source_invalid') return done({ outcome: 'source_replaced' as const });
+  if (!result.ok && result.code === 'candidate_not_found') return done({ outcome: 'source_unavailable' as const });
+  return result;
 }
 
 export function describeCursorAppAccountingSource(store: CursorAppStore) {

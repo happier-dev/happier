@@ -112,6 +112,24 @@ describe('Cursor CLI store.db conversations', () => {
     } finally { store.db.close(); }
   });
 
+  it('fits the delivered delta at its exact byte budget', async () => {
+    const directory = await home();
+    const store = await writeCursorCliStore(join(directory.homeDir, 'acp-sessions', 'bounded'), { id: 'bounded', keepOpen: true });
+    try {
+      const request = { ...directory.base, remoteSessionId: 'bounded', maxItems: 1 };
+      const before = value(await contribution.pageTranscript({ ...request, direction: 'older' }));
+      store.setMessages([...cursorCliSampleMessages(),
+        { role: 'user', content: 'bounded request' }, { role: 'assistant', content: 'bounded reply' }]);
+      const input = { ...request, cursor: before.tailCursor! };
+      const first = await contribution.readAfterTranscript(input);
+      expect(first).toMatchObject({ ok: true, value: { outcome: 'advanced', hasMore: true, items: [{ messageRole: 'user' }] } });
+      const maxSerializedBytes = Buffer.byteLength(JSON.stringify(first), 'utf8');
+      expect(await contribution.readAfterTranscript({ ...input, maxSerializedBytes })).toEqual(first);
+      expect(await contribution.readAfterTranscript({ ...input, maxSerializedBytes: maxSerializedBytes - 1 }))
+        .toMatchObject({ ok: false, code: 'agent_error', retryable: false });
+    } finally { store.db.close(); }
+  });
+
   it('watches each store database and its WAL for follow', async () => {
     const h = await home();
     const store = await writeCursorCliStore(join(h.homeDir, 'acp-sessions', 'acp-1'), { id: 'acp-1' });

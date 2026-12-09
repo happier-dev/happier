@@ -4131,6 +4131,7 @@
 | `./sessions/file-stores` | `MAX_SOURCE_DIAGNOSTIC_POSITIONS` | value | daemon |
 | `./sessions/file-stores` | `OrderedChatBlobFormatError` | value | daemon |
 | `./sessions/file-stores` | `OrderedChatBlobMessage` | type | daemon |
+| `./sessions/file-stores` | `OrderedChatRecordSnapshot` | type | daemon |
 | `./sessions/file-stores` | `PiV3SessionTreeEntry` | type | daemon |
 | `./sessions/file-stores` | `PiV3SessionTreeFold` | type | daemon |
 | `./sessions/file-stores` | `SessionFileStoreDirSource` | type | daemon |
@@ -4168,6 +4169,7 @@
 | `./sessions/file-stores` | `prefilterExternalSessionContentPaths` | value | daemon |
 | `./sessions/file-stores` | `projectOrderedChatBlobMessage` | value | daemon |
 | `./sessions/file-stores` | `projectPiV3SessionEntry` | value | daemon |
+| `./sessions/file-stores` | `readAfterOrderedChatRecords` | value | daemon |
 | `./sessions/file-stores` | `readAgentAccountingJsonlSource` | value | daemon |
 | `./sessions/file-stores` | `readFileHandleRange` | value | daemon |
 | `./sessions/file-stores` | `readJsonlAfterCursor` | value | daemon |

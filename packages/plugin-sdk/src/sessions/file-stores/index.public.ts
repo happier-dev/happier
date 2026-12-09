@@ -59,6 +59,8 @@ export {
   OrderedChatBlobFormatError,
   pageOrderedChatRecords,
   projectOrderedChatBlobMessage,
+  readAfterOrderedChatRecords,
   verifyOrderedChatRecordPrefix,
   type OrderedChatBlobMessage,
+  type OrderedChatRecordSnapshot,
 } from '../fileStores/orderedChatBlobs.js';

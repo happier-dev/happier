@@ -5,6 +5,8 @@ import {
   createAgentExternalSessionsProducerOverflowFailure,
   type AgentExternalSessionTranscriptItem,
   type AgentExternalSessionsPageTranscriptRequest,
+  type AgentExternalSessionsReadAfterTranscriptRequest,
+  type AgentExternalSessionsReadAfterTranscriptResult,
   type AgentExternalSessionsResult,
   type AgentExternalSessionsTranscriptPage,
 } from '../../externalSessions.js';
@@ -121,32 +123,77 @@ export function projectOrderedChatBlobMessage(agentId: string, value: unknown, i
   return { items, textParts, partial };
 }
 
-/** Pages whole native messages without cutting a multi-part message across cursors. */
-export function pageOrderedChatRecords(input: Readonly<{
-  request: Pick<AgentExternalSessionsPageTranscriptRequest, 'direction' | 'maxItems' | 'maxSerializedBytes' | 'signal'>;
+/** A settled native chat snapshot whose records can be projected on demand. */
+export type OrderedChatRecordSnapshot = Readonly<{
   total: number;
-  position?: number;
   cursor: (position: number, atEnd: boolean) => string;
   readMessage: (index: number) => Pick<OrderedChatBlobMessage, 'items' | 'partial'>;
   overflowMessage: string;
+}>;
+
+type OrderedChatRecordWindow = OrderedChatRecordSnapshot & Readonly<{
+  request: Pick<AgentExternalSessionsPageTranscriptRequest, 'maxItems' | 'maxSerializedBytes' | 'signal'>;
+  position?: number;
+}>;
+
+type BuildOrderedChatRecordWindow<T> = (input: Readonly<{
+  items: readonly AgentExternalSessionTranscriptItem[];
+  cursor: () => string;
+  hasMore: boolean;
+  diagnostics?: AgentExternalSessionsTranscriptPage['diagnostics'];
+}>) => T;
+
+function orderedWindowDiagnostics(count: number): AgentExternalSessionsTranscriptPage['diagnostics'] {
+  return count ? [{ code: 'unsupported_native_record', severity: 'required', count, positions: [] }] : undefined;
+}
+
+/** Pages whole native messages without cutting a multi-part message across cursors. */
+export function pageOrderedChatRecords(input: OrderedChatRecordWindow & Readonly<{
+  request: Pick<AgentExternalSessionsPageTranscriptRequest, 'direction' | 'maxItems' | 'maxSerializedBytes' | 'signal'>;
 }>): Promise<AgentExternalSessionsResult<AgentExternalSessionsTranscriptPage>> {
-  const { request, total, position, cursor, readMessage, overflowMessage } = input;
-  const encodeCursor = (position: number) => cursor(position, position === total);
-  const tailCursor = encodeCursor(total);
-  const older = request.direction !== 'newer';
+  const tailCursor = input.cursor(input.total, true);
+  return readOrderedChatRecordWindow(input, input.request.direction !== 'newer', ({ items, cursor, hasMore, diagnostics }) => ({
+    items,
+    nextCursor: hasMore ? cursor() : null,
+    tailCursor,
+    hasMore,
+    ...(diagnostics ? { diagnostics } : {}),
+  }));
+}
+
+/** Reads the bounded forward range following a vendor-verified cursor. */
+export function readAfterOrderedChatRecords(input: OrderedChatRecordWindow & Readonly<{
+  request: Pick<AgentExternalSessionsReadAfterTranscriptRequest, 'maxItems' | 'maxSerializedBytes' | 'signal'>;
+  position: number;
+  boundary: string;
+  /** The source's native root changed without appending and must replace its prior cursor. */
+  renewTail?: boolean;
+}>): Promise<AgentExternalSessionsResult<AgentExternalSessionsReadAfterTranscriptResult>> {
+  if (input.position === input.total && !input.renewTail) return Promise.resolve({ ok: true, value: { outcome: 'already_current' } });
+  return readOrderedChatRecordWindow(input, false, ({ items, cursor, hasMore, diagnostics }) => ({
+    outcome: 'advanced' as const,
+    items,
+    nextCursor: cursor(),
+    boundary: input.boundary,
+    hasMore,
+    ...(diagnostics ? { diagnostics } : {}),
+  }));
+}
+
+async function readOrderedChatRecordWindow<T>(
+  input: OrderedChatRecordWindow,
+  older: boolean,
+  build: BuildOrderedChatRecordWindow<T>,
+): Promise<AgentExternalSessionsResult<T>> {
+  const { request, total, position, readMessage, overflowMessage } = input;
+  const encode = (offset: number) => input.cursor(offset, offset === total);
   const maxMessages = Math.max(1, request.maxItems);
   const rangeEnd = older ? position ?? total : Math.min(total, (position ?? 0) + maxMessages);
   const rangeStart = older ? Math.max(0, rangeEnd - maxMessages) : position ?? 0;
-  const sampleNextCursor = encodeCursor(older ? rangeStart : rangeEnd);
   const envelopeBytes = Buffer.byteLength(JSON.stringify({
     ok: true as const,
-    value: {
-      items: [],
-      nextCursor: sampleNextCursor,
-      tailCursor,
-      hasMore: true,
-      diagnostics: [{ code: 'unsupported_native_record', severity: 'required' as const, count: total, positions: [] }],
-    },
+    value: build({ items: [], cursor: () => encode(older ? rangeStart : rangeEnd),
+      hasMore: true, diagnostics: orderedWindowDiagnostics(total) }),
   }), 'utf8');
 
   const selected: Array<ReturnType<typeof readMessage>> = [];
@@ -160,49 +207,28 @@ export function pageOrderedChatRecords(input: Readonly<{
     let sliceBytes = 0;
     for (const item of decoded.items) sliceBytes += Buffer.byteLength(JSON.stringify(item), 'utf8');
     const commaBytes = decoded.items.length === 0 ? 0 : (totalItemCount > 0 ? decoded.items.length : decoded.items.length - 1);
-    if (selected.length > 0 && envelopeBytes + itemsBytes + commaBytes + sliceBytes > request.maxSerializedBytes) {
-      break;
-    }
+    if (selected.length > 0 && envelopeBytes + itemsBytes + commaBytes + sliceBytes > request.maxSerializedBytes) break;
     selected.push(decoded);
     itemsBytes += commaBytes + sliceBytes;
     totalItemCount += decoded.items.length;
   }
 
-  const buildPage = (count: number): AgentExternalSessionsTranscriptPage => {
-    const start = older ? rangeEnd - count : rangeStart;
-    const end = older ? rangeEnd : rangeStart + count;
-    const items: AgentExternalSessionTranscriptItem[] = [];
-    let partial = 0;
-    if (older) {
-      for (let i = count - 1; i >= 0; i -= 1) {
-        const slice = selected[i]!;
-        items.push(...slice.items);
-        if (slice.partial) partial += 1;
-      }
-    } else {
-      for (let i = 0; i < count; i += 1) {
-        const slice = selected[i]!;
-        items.push(...slice.items);
-        if (slice.partial) partial += 1;
-      }
-    }
-    const hasMore = older ? start > 0 : end < total;
-    return {
-      items,
-      nextCursor: hasMore ? encodeCursor(older ? start : end) : null,
-      tailCursor,
-      hasMore,
-      ...(partial ? { diagnostics: [{ code: 'unsupported_native_record', severity: 'required' as const, count: partial, positions: [] }] } : {}),
-    };
-  };
-
   // Selection is in boundary-first order. The shared fitter removes the
   // farthest group and preserves each native message's complete projection.
-  return fitAgentExternalSessionsTranscriptPage({
+  const value = await fitAgentExternalSessionsTranscriptPage({
     start: 0,
     end: selected.length,
     direction: 'newer',
     maxSerializedBytes: request.maxSerializedBytes,
-    build: (_start, end) => buildPage(end),
-  }).then(value => value ? { ok: true, value } : createAgentExternalSessionsProducerOverflowFailure(overflowMessage));
+    build(_start, count) {
+      const cursorPosition = older ? rangeEnd - count : rangeStart + count;
+      const records = selected.slice(0, count);
+      if (older) records.reverse();
+      const items = records.flatMap(record => record.items);
+      const diagnostics = orderedWindowDiagnostics(records.filter(record => record.partial).length);
+      return build({ items, cursor: () => encode(cursorPosition),
+        hasMore: older ? cursorPosition > 0 : cursorPosition < total, diagnostics });
+    },
+  });
+  return value ? { ok: true, value } : createAgentExternalSessionsProducerOverflowFailure(overflowMessage);
 }
