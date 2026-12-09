@@ -12032,6 +12032,13 @@ rebuild the child and its transcript reference. Summary queries and mutation
 receipts keep their existing shapes. Recovery requests with `contentFor`
 require matching daemon and Home builds.
 
+Current native child writes use a custody envelope format marker outside the
+stored payload. Happier preserves the bound native identity through partial or
+status-only updates. The original observation still identifies its immutable
+receipt. A legacy unmarked envelope remains readable as plugin custody, and a
+fresh native observation can establish the child identity. The marked format
+requires matching daemon and Home builds.
+
 In unreleased 0.3, the Database Workbench Brief Action accepts an optional
 `baseline` on its contributed finding input. It carries the selected
 observation's window, coverage, count and timing. The Workbench still reads the

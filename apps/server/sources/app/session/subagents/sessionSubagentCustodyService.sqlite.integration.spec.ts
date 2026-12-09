@@ -6,6 +6,7 @@ import {
     createSessionSubagentSourceCustodyStorageIdentityV1,
     type SessionSubagentCustodyScopeV1,
 } from '@happier-dev/protocol';
+import { SESSION_SUBAGENT_CUSTODY_NATIVE_CHILD_FORMAT_V1 } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
@@ -103,15 +104,26 @@ describe('durable subagent custody on SQLite', () => {
     }
 
     it('returns only the selected opaque record to its custody owner while the list stays summary-only', async () => {
-        const { account, session } = await seed();
+        const { account, session } = await seed('plain');
         const { account: outsider } = await seed();
         const scope = custodyScope();
-        const selected = request(session.id, { scope });
-        const sibling = request(session.id, { scope });
+        const observation = { nativeChild: { vendorSessionId: 'native-child' }, detail: null };
+        const selected = request(session.id, {
+            scope,
+            content: {
+                t: 'plain', format: SESSION_SUBAGENT_CUSTODY_NATIVE_CHILD_FORMAT_V1,
+                v: { observation, nativeChild: { vendorSessionId: 'native-child', sidechainId: 'native-transcript' } },
+            },
+            contentFingerprint: createSessionSubagentCustodyPlainContentFingerprintV1(observation),
+        });
+        const sibling = request(session.id, { scope, content: { t: 'plain', v: null } });
         for (const mutation of [selected, sibling]) {
             await expect(mutateSessionSubagentCustody({ actorUserId: account.id, authentication, sessionId: session.id, request: mutation }))
                 .resolves.toMatchObject({ ok: true });
         }
+        await expect(mutateSessionSubagentCustody({ actorUserId: account.id, authentication, sessionId: session.id,
+            request: { ...selected, content: { t: 'plain', v: observation } },
+        })).resolves.toMatchObject({ ok: true, replayed: true });
         const path = `/v2/sessions/${session.id}/subagents/custody`;
         const query = new URLSearchParams({
             pluginId: scope.pluginId, contributionId: scope.contributionId,

@@ -9,7 +9,12 @@ import type { SessionAccessAuthentication } from "@/app/session/access/sessionAc
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import { isPrismaErrorCode } from '@/storage/prisma';
-import { SessionSubagentCustodyContentRecordV1Schema, type SessionSubagentCustodyContentRecordV1 } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
+import {
+    SESSION_SUBAGENT_CUSTODY_NATIVE_CHILD_FORMAT_V1,
+    SessionSubagentCustodyContentRecordV1Schema,
+    SessionSubagentCustodyNativeProjectionV1Schema,
+    type SessionSubagentCustodyContentRecordV1,
+} from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 
 const RECEIPT_PRUNE_BATCH_SIZE = 256;
 
@@ -131,7 +136,12 @@ function storagePolicyRejection(params: Readonly<{
 
 function hasValidContentFingerprint(request: SessionSubagentCustodyMutationRequestV1): boolean {
     if (request.content.t === 'encrypted') return request.contentFingerprint.startsWith('hmac-sha256:');
-    return request.contentFingerprint === createSessionSubagentCustodyPlainContentFingerprintV1(request.content.v);
+    const payload = request.content.v;
+    if (request.content.format === SESSION_SUBAGENT_CUSTODY_NATIVE_CHILD_FORMAT_V1) {
+        const parsed = SessionSubagentCustodyNativeProjectionV1Schema.safeParse(payload);
+        return parsed.success && request.contentFingerprint === createSessionSubagentCustodyPlainContentFingerprintV1(parsed.data.observation);
+    }
+    return request.contentFingerprint === createSessionSubagentCustodyPlainContentFingerprintV1(payload);
 }
 
 function hasValidCustodyKey(params: Readonly<{

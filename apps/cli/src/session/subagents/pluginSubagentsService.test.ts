@@ -45,7 +45,7 @@ function createDurableCustody(): PluginSubagentDurableCustody {
         status: input.status,
         revision: String(Number(existing?.revision ?? 0) + 1),
         updatedAtMs: Date.now(),
-        retainedDetail: input.detail,
+        nativeChild: input.nativeChild,
       });
       records.set(recordKey, summary);
       operations.set(key, { fingerprint, summary });

@@ -2,7 +2,13 @@ import { createHash, createHmac } from 'node:crypto';
 import { createSessionSubagentCustodyKeyV1, createSessionSubagentCustodyPlainContentFingerprintV1, serializeSessionSubagentCustodyEncryptedFingerprintInputV1, SessionSubagentCustodyMutationRequestV1Schema } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 import { SessionIndexedIdentifierMaxLengthV1 } from '@happier-dev/protocol/sessions/idsV1';
 import type { SessionSubagentCustodyContentFingerprintV1, SessionSubagentCustodyContentV1, SessionSubagentCustodyRecordV1 } from '@happier-dev/protocol';
-import { SessionSubagentCustodyContentV1Schema } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
+import {
+  SESSION_SUBAGENT_CUSTODY_NATIVE_CHILD_FORMAT_V1,
+  SessionSubagentCustodyContentV1Schema,
+  SessionSubagentCustodyNativeProjectionV1Schema,
+  type SessionSubagentCustodyContentRecordV1,
+  type SessionSubagentCustodyNativeChildV1,
+} from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 
@@ -67,7 +73,12 @@ function boundedGroupId(value: string | undefined): string | null {
   return probe.success && !value.startsWith(prefix) ? value : `${prefix}${digest(value)}`;
 }
 
-function project(record: SessionSubagentCustodyRecordV1, parentSessionId: string, retainedDetail?: unknown): PluginSubagentDurableSummary {
+function project(
+  record: SessionSubagentCustodyRecordV1,
+  parentSessionId: string,
+  nativeChild?: SessionSubagentCustodyNativeChildV1,
+  replayed?: boolean,
+): PluginSubagentDurableSummary {
   return Object.freeze({
     id: record.subagentId,
     parentSessionId,
@@ -75,7 +86,8 @@ function project(record: SessionSubagentCustodyRecordV1, parentSessionId: string
     status: record.status === 'pending' ? 'starting' : record.status,
     revision: String(record.revision),
     updatedAtMs: record.updatedAt,
-    ...(retainedDetail === undefined ? {} : { retainedDetail }),
+    ...(nativeChild === undefined ? {} : { nativeChild }),
+    ...(replayed ? { replayed } : {}),
   });
 }
 
@@ -122,10 +134,12 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
   const key = createSessionSubagentCustodyKeyV1({ ...scope, sessionId: params.identity.parentSessionId });
   let capability: 'unknown' | 'available' = 'unknown';
   let capabilityPromise: Promise<void> | null = null;
-  const knownRevisions = new Map<string, number>();
-  const rememberRevision = (record: SessionSubagentCustodyRecordV1): void => {
-    if ((knownRevisions.get(record.subagentId) ?? -1) < record.revision) {
-      knownRevisions.set(record.subagentId, record.revision);
+  type KnownRecord = Readonly<{ revision: number; nativeChild?: SessionSubagentCustodyNativeChildV1 | null }>;
+  const knownRecords = new Map<string, KnownRecord>();
+  const remember = (record: SessionSubagentCustodyRecordV1, nativeChild?: SessionSubagentCustodyNativeChildV1 | null): void => {
+    const previous = knownRecords.get(record.subagentId);
+    if (!previous || previous.revision < record.revision || (previous.revision === record.revision && nativeChild !== undefined)) {
+      knownRecords.set(record.subagentId, { revision: record.revision, nativeChild });
     }
   };
 
@@ -196,21 +210,25 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
     return { mode, ctx };
   };
 
-  const buildContent = async (
-    credentials: StoredCredentials,
+  const buildContent = (
+    crypto: SessionStoredContentCryptoContext,
     detail: JsonValue | undefined,
-    signal?: AbortSignal,
-  ): Promise<Readonly<{
+    nativeChild: SessionSubagentCustodyNativeChildV1 | null | undefined,
+  ): Readonly<{
     content: SessionSubagentCustodyContentV1;
     contentFingerprint: SessionSubagentCustodyContentFingerprintV1;
-  }>> => {
-    const payload = detail ?? null;
-    const crypto = await readCryptoContext(credentials, signal);
-    const content = SessionSubagentCustodyContentV1Schema.parse(sealSessionStoredContent({ ...crypto, payload }));
+  }> => {
+    const observation = detail ?? null;
+    const payload = nativeChild ? { observation, nativeChild } : observation;
+    const sealed = sealSessionStoredContent({ ...crypto, payload });
+    const content = SessionSubagentCustodyContentV1Schema.parse(nativeChild
+      ? { ...sealed, format: SESSION_SUBAGENT_CUSTODY_NATIVE_CHILD_FORMAT_V1 }
+      : sealed);
+    // The fingerprint represents the submitted observation, even after CAS merges earlier lineage.
     if (crypto.mode === 'plain') {
       return {
         content,
-        contentFingerprint: createSessionSubagentCustodyPlainContentFingerprintV1(payload),
+        contentFingerprint: createSessionSubagentCustodyPlainContentFingerprintV1(observation),
       };
     }
     return {
@@ -219,10 +237,27 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
         key: crypto.ctx.encryptionKey,
         sessionId: params.identity.parentSessionId,
         custodyKey: key,
-        detail: payload,
+        detail: observation,
       }),
     };
   };
+
+  const readNativeChild = async (
+    retained: SessionSubagentCustodyContentRecordV1,
+    readCrypto: () => Promise<SessionStoredContentCryptoContext>,
+  ): Promise<SessionSubagentCustodyNativeChildV1 | null> => {
+    if (retained.content.format !== SESSION_SUBAGENT_CUSTODY_NATIVE_CHILD_FORMAT_V1) return null;
+    const { format: _format, ...content } = retained.content;
+    const payload = openSessionStoredContent({ ...await readCrypto(), content });
+    const parsed = SessionSubagentCustodyNativeProjectionV1Schema.safeParse(payload);
+    if (!parsed.success) throw new SessionSubagentCustodyHttpError('plugin_subagent_server_response_invalid');
+    return parsed.data.nativeChild;
+  };
+
+  const readSelected = (credentials: StoredCredentials, subagentId: string, signal?: AbortSignal) => readSessionSubagentCustodyContent({
+    token: credentials.token, sessionId: params.identity.parentSessionId,
+    scope, custodyKey: key, subagentId, signal,
+  });
 
   return Object.freeze({
     normalizeGroupId(groupId) {
@@ -245,25 +280,21 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
           signal: options.signal,
         });
         const summaries: PluginSubagentDurableSummary[] = [];
-        let crypto: Awaited<ReturnType<typeof readCryptoContext>> | undefined;
+        let crypto: SessionStoredContentCryptoContext | undefined;
         for (const record of records) {
-          rememberRevision(record);
+          remember(record);
           if (!options.reconstruct || Number(options.reconstruct.get(record.subagentId) ?? -1) >= record.revision) {
             summaries.push(project(record, params.identity.parentSessionId));
             continue;
           }
-          const retained = await readSessionSubagentCustodyContent({
-            token: credentials.token, sessionId: params.identity.parentSessionId,
-            scope, custodyKey: key, subagentId: record.subagentId, signal: options.signal,
-          });
+          const retained = await readSelected(credentials, record.subagentId, options.signal);
           if (!retained) continue;
           if (retained.revision < record.revision) {
             throw new SessionSubagentCustodyHttpError('plugin_subagent_server_response_invalid');
           }
-          crypto ??= await readCryptoContext(credentials, options.signal);
-          const detail = openSessionStoredContent({ ...crypto, content: retained.content });
-          rememberRevision(retained);
-          summaries.push(project(retained, params.identity.parentSessionId, detail));
+          const nativeChild = await readNativeChild(retained, async () => crypto ??= await readCryptoContext(credentials, options.signal));
+          remember(retained, nativeChild);
+          summaries.push(project(retained, params.identity.parentSessionId, nativeChild ?? undefined));
         }
         return Object.freeze(summaries);
       } catch (error) {
@@ -274,11 +305,22 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
       const credentials = await readCurrentCredentials(input.signal);
       await ensureCapability(credentials, input.signal);
       try {
-        const { content, contentFingerprint } = await buildContent(credentials, input.detail, input.signal);
+        const crypto = await readCryptoContext(credentials, input.signal);
         if (input.signal?.aborted) throw aborted();
         const normalizedGroupId = boundedGroupId(input.groupId);
-        let expectedRevision: number | null = knownRevisions.get(input.subagentId) ?? null;
+        const refresh = async (): Promise<KnownRecord | undefined> => {
+          const retained = await readSelected(credentials, input.subagentId, input.signal);
+          if (!retained) return undefined;
+          const nativeChild = await readNativeChild(retained, async () => crypto);
+          remember(retained, nativeChild);
+          return { revision: retained.revision, nativeChild };
+        };
+        let previous = knownRecords.get(input.subagentId);
+        if (previous && previous.nativeChild === undefined) previous = await refresh();
         for (let attempt = 0; attempt < 2; attempt += 1) {
+          const expectedRevision = previous?.revision ?? null;
+          const nativeChild = input.nativeChild ? { ...previous?.nativeChild, ...input.nativeChild } : previous?.nativeChild;
+          const { content, contentFingerprint } = buildContent(crypto, input.detail, nativeChild);
           try {
             const result = await mutateSessionSubagentCustody({
               token: credentials.token,
@@ -304,26 +346,16 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
             ) {
               throw new SessionSubagentCustodyHttpError('plugin_subagent_server_response_invalid');
             }
-            rememberRevision(result.record);
-            return project(result.record, params.identity.parentSessionId, input.detail);
+            if (result.replayed) return project(result.record, params.identity.parentSessionId, undefined, true);
+            remember(result.record, nativeChild ?? null);
+            return project(result.record, params.identity.parentSessionId, nativeChild ?? undefined);
           } catch (error) {
             if (
               attempt !== 0
               || !(error instanceof SessionSubagentCustodyHttpError)
               || error.code !== 'plugin_subagent_revision_conflict'
             ) throw error;
-            const records = await listSessionSubagentCustody({
-              token: credentials.token,
-              sessionId: params.identity.parentSessionId,
-              scope,
-              custodyKey: key,
-              signal: input.signal,
-            });
-            knownRevisions.clear();
-            for (const record of records) {
-              knownRevisions.set(record.subagentId, record.revision);
-            }
-            expectedRevision = knownRevisions.get(input.subagentId) ?? null;
+            previous = await refresh();
           }
         }
         throw new SessionSubagentCustodyHttpError('plugin_subagent_revision_conflict');
@@ -341,7 +373,7 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
           sourceCustody: scope.sourceCustody,
           signal: options.signal,
         });
-        knownRevisions.clear();
+        knownRecords.clear();
       } catch (error) {
         fail(error);
       }

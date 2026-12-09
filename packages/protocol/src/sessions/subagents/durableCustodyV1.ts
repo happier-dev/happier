@@ -1,5 +1,6 @@
 import { readPaddedBase64DecodedLength } from '../../crypto/base64.js';
 import { maxCodeUnits } from '../../strings/maxCodeUnits.js';
+import { NonBlankOpaqueIdentifierSchema } from '../../strings/opaqueIdentifier.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { sha256 } from '@noble/hashes/sha2';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
@@ -33,12 +34,30 @@ const SessionSubagentCustodyContentFingerprintV1Schema = lazyZodSchema(() => z.u
 ]));
 export type SessionSubagentCustodyContentFingerprintV1 = z.infer<typeof SessionSubagentCustodyContentFingerprintV1Schema>;
 
+export const SESSION_SUBAGENT_CUSTODY_NATIVE_CHILD_FORMAT_V1 = 'native-child-v1' as const;
+export const SessionSubagentCustodyNativeChildV1Schema = lazyZodSchema(() => z.strictObject({
+  vendorSessionId: z.optional(NonBlankOpaqueIdentifierSchema),
+  sidechainId: z.optional(NonBlankOpaqueIdentifierSchema),
+  agentKind: z.optional(NonBlankOpaqueIdentifierSchema),
+  label: z.optional(z.string()),
+}));
+export type SessionSubagentCustodyNativeChildV1 = z.infer<typeof SessionSubagentCustodyNativeChildV1Schema>;
+
+export const SessionSubagentCustodyNativeProjectionV1Schema = lazyZodSchema(() => z.strictObject({
+  observation: AgentRuntimeJsonValueV1Schema,
+  nativeChild: SessionSubagentCustodyNativeChildV1Schema,
+}));
+
 const SessionSubagentCustodyContentEnvelopeSchema = lazyZodSchema(() => z.discriminatedUnion('t', [
   z.strictObject({
     t: z.literal('encrypted'),
     c: z.string().check(z.minLength(1), maxCodeUnits(MAX_SESSION_SUBAGENT_CUSTODY_ENCRYPTED_CONTENT_CODE_UNITS), z.refine((value) => readPaddedBase64DecodedLength(value) !== null)),
+    format: z.optional(z.literal(SESSION_SUBAGENT_CUSTODY_NATIVE_CHILD_FORMAT_V1)),
   }),
-  z.strictObject({ t: z.literal('plain'), v: AgentRuntimeJsonValueV1Schema }),
+  z.strictObject({
+    t: z.literal('plain'), v: AgentRuntimeJsonValueV1Schema,
+    format: z.optional(z.literal(SESSION_SUBAGENT_CUSTODY_NATIVE_CHILD_FORMAT_V1)),
+  }),
 ]));
 export const SessionSubagentCustodyContentV1Schema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform((value) => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;

@@ -54,7 +54,9 @@ beforeEach(() => {
 
 describe('server-backed plugin subagent custody', () => {
   it.each(['plain', 'e2ee'] as const)('restores a native child and its transcript from %s custody in a fresh host', async (mode) => {
-    let retained: { record: { subagentId: string; groupId: string | null; status: string; revision: number; updatedAt: number }; content: unknown } | undefined;
+    type Record = { subagentId: string; groupId: string | null; status: string; revision: number; updatedAt: number };
+    let retained: { record: Record; content: unknown } | undefined;
+    const receipts = new Map<string, { fingerprint: string; record: Record }>();
     const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       const path = String(url);
       if (path.endsWith('/capability')) return { status: 200, data: capability } as never;
@@ -68,20 +70,33 @@ describe('server-backed plugin subagent custody', () => {
     });
     vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
       const input = SessionSubagentCustodyMutationRequestV1Schema.parse(body);
+      const receipt = receipts.get(input.operationId);
+      if (receipt) {
+        return receipt.fingerprint === input.contentFingerprint
+          ? { status: 200, data: { record: receipt.record, replayed: true } } as never
+          : { status: 409, data: { error: 'idempotency-conflict' } } as never;
+      }
+      if (input.expectedRevision !== (retained?.record.revision ?? null)) {
+        return { status: 409, data: { error: 'cas-conflict' } } as never;
+      }
       const record = {
         subagentId: input.subagentId, groupId: input.groupId, status: input.status,
         revision: (retained?.record.revision ?? -1) + 1, updatedAt: 300,
       };
       retained = { record, content: input.content };
+      receipts.set(input.operationId, { record, fingerprint: input.contentFingerprint });
       return { status: 200, data: { record, replayed: false } } as never;
     });
     const nativeChild = { vendorSessionId: 'native-child', sidechainId: 'child-log', label: 'Review' };
     const previous = service();
-    const child = await previous.service.observe({ observationId: 'child', status: 'running', nativeChild });
-    await previous.service.observe({ observationId: 'child', status: 'completed', nativeChild: { ...nativeChild, label: 'Reviewed' } });
+    const started = { observationId: 'child', status: 'running' as const, nativeChild };
+    const child = await previous.service.observe(started);
+    await previous.service.observe({ observationId: 'child', status: 'running', nativeChild: { label: 'Reviewed' } });
+    await service().service.observe({ observationId: 'child', status: 'completed' });
     if (mode === 'e2ee') expect(JSON.stringify(retained?.content)).not.toContain('native-child');
 
     const restored = service();
+    await expect(restored.service.observe(started)).resolves.toEqual(child);
     await expect(restored.service.get(child.id)).resolves.toMatchObject({ status: 'completed' });
     await expect(restored.store.get({ id: child.id, parentSessionId: identity.parentSessionId })).resolves.toMatchObject({
       origin: 'agent', kind: 'native', label: 'Reviewed',
@@ -89,7 +104,29 @@ describe('server-backed plugin subagent custody', () => {
       transcript: { parentSessionId: identity.parentSessionId, sidechainId: 'child-log' },
     });
     await restored.service.list();
-    expect(get.mock.calls.filter(([, request]) => request?.params?.contentFor)).toHaveLength(1);
+    expect(get.mock.calls.filter(([, request]) => request?.params?.contentFor)).toHaveLength(2);
+  });
+
+  it('does not infer native lineage from an unmarked legacy custody envelope', async () => {
+    const record = {
+      subagentId: `plugin-subagent-v1:sha256:${'a'.repeat(64)}`,
+      groupId: null, status: 'running', revision: 1, updatedAt: 200,
+    };
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      const path = String(url);
+      if (path.endsWith('/capability')) return { status: 200, data: capability } as never;
+      if (path.endsWith('/subagents/custody')) return { status: 200, data: { records: [config?.params?.contentFor
+        ? { ...record, content: { t: 'plain', v: { nativeChild: { vendorSessionId: 'data-only', sidechainId: 'custom-detail' }, detail: null } } }
+        : record] } } as never;
+      return { status: 200, data: { session: rawSession('plain') } } as never;
+    });
+
+    const restored = service();
+    await restored.service.list();
+    const child = await restored.store.get({ id: record.subagentId, parentSessionId: identity.parentSessionId });
+    expect(child).toMatchObject({ kind: 'custom', origin: 'plugin' });
+    expect(child?.vendorRef).toBeUndefined();
+    expect(child?.transcript).toBeUndefined();
   });
 
   it('re-resolves credentials for every operation and fails closed after local revocation', async () => {
