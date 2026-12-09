@@ -737,6 +737,7 @@ describe('Environment Telemetry tabs', () => {
                 database: {
                   statementKind: 'select',
                   maskedSql: 'select id , total from invoices where account_id = ? : : integer',
+                  maskedParameters: { 'db.query.parameter.1': '[redacted]' },
                 },
               },
             },
@@ -746,7 +747,12 @@ describe('Environment Telemetry tabs', () => {
           return {
             ok: true,
             source,
-            detail: { sql: 'update invoices set status = ? where id = ?' },
+            detail: {
+              sql: 'update invoices set status = ? where id = ?',
+              parameters: { 1: '[redacted]' },
+              error: { code: '23505' },
+              transactionOutcome: 'rollback',
+            },
           };
         }
       }
@@ -773,6 +779,7 @@ describe('Environment Telemetry tabs', () => {
       ]);
       expect(screen.findByTestId('project-deployments.telemetry.query')).not.toBeNull();
       expect(screen.getTextContent()).toContain('select id, total from invoices where account_id = ?::integer');
+      expect(screen.getTextContent()).toContain('{"db.query.parameter.1":"[redacted]"}');
 
       // Wide split keeps the list visible beside the selected query and reads the next selected row once.
       await reportCollectionLayout(screen, 'telemetry.capture.queries', { width: 900, height: 800 });
@@ -785,6 +792,9 @@ describe('Environment Telemetry tabs', () => {
         expect.objectContaining({ actionId: DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, input: { source, id: 'query-2' } }),
       ]);
       expect(screen.getTextContent()).toContain('update invoices set status = ? where id = ?');
+      expect(screen.getTextContent()).toContain('{"1":"[redacted]"}');
+      expect(screen.getTextContent()).toContain('{"code":"23505"}');
+      expect(screen.getTextContent()).toContain('rollback');
     } finally {
       await screen.unmount();
     }

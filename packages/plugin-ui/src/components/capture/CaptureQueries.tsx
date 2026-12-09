@@ -276,11 +276,15 @@ export function CaptureQueryDetail({ detail }: Readonly<{
   const unavailable = text('happier.plugin-ui.capture.notCaptured', 'Not captured');
   const display = (value: unknown) => value == null ? unavailable
     : typeof value === 'string' ? value : JSON.stringify(value);
+  const span = detail?.span;
+  const database = span && typeof span === 'object' && !Array.isArray(span) ? span.database : null;
+  const otlp = database && typeof database === 'object' && !Array.isArray(database) ? database : null;
+  const sql = detail?.sql || otlp?.maskedSql;
   return <Stack gap="medium">
-    <Text variant="code" value={typeof detail?.sql === 'string' ? displayDatabaseStatementShape(detail.sql) : unavailable} />
+    <Text variant="code" value={typeof sql === 'string' ? displayDatabaseStatementShape(sql) : unavailable} />
     <Stack gap="small">
       <Text variant="label" value={text('happier.plugin-ui.capture.maskedParameters', 'Masked parameters')} />
-      <Text variant="code" value={display(detail?.parameters)} />
+      <Text variant="code" value={display(detail?.parameters ?? otlp?.maskedParameters)} />
     </Stack>
     <Stack gap="small">
       <Text variant="label" value={text('happier.plugin-ui.capture.queryError', 'Error')} />

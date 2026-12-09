@@ -24,7 +24,7 @@ import {
   type CaptureEndpointAction,
   type CaptureListDetail,
 } from '@happier-dev/plugins-telemetry/capture-views';
-import { displayDatabaseStatementShape, formatHappierDuration } from '@happier-dev/plugin-ui/components';
+import { CaptureQueryDetail, formatHappierDuration } from '@happier-dev/plugin-ui/components';
 import { HappierColumnEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import type { PluginUiResourceError, PluginUiResourceProjection } from '@happier-dev/plugin-ui/hostApi';
 import { useMachineServiceResource } from '@/components/machines/resources/useMachineServiceResource';
@@ -986,20 +986,8 @@ export function TelemetryRequestDetail(props: Readonly<{
 
 type QueryRead =
   | Readonly<{ kind: 'loading' }>
-  | Readonly<{ kind: 'ready'; sql: string | null }>
+  | Readonly<{ kind: 'ready'; detail: Awaited<ReturnType<TelemetryCaptureReads['query']>>['detail'] }>
   | Readonly<{ kind: 'unavailable'; code: string; reason?: string; failure?: ReturnType<typeof telemetryCaptureFailure> }>;
-
-function projectCapturedQuerySql(
-  detail: Awaited<ReturnType<TelemetryCaptureReads['query']>>['detail'],
-): string | null {
-  if (detail === null || typeof detail !== 'object' || Array.isArray(detail)) return null;
-  if (typeof detail.sql === 'string' && detail.sql.length > 0) return detail.sql;
-  const span = detail.span;
-  if (span === null || typeof span !== 'object' || Array.isArray(span)) return null;
-  const database = span.database;
-  if (database === null || typeof database !== 'object' || Array.isArray(database)) return null;
-  return typeof database.maskedSql === 'string' && database.maskedSql.length > 0 ? database.maskedSql : null;
-}
 
 /** One captured statement's detail inside `CaptureQueries`'s detail slot (P6 F14d). */
 function TelemetryQueryDetail(props: Readonly<{
@@ -1016,7 +1004,7 @@ function TelemetryQueryDetail(props: Readonly<{
     setRead({ kind: 'loading' });
     reads.query(query.id, controller.signal).then(
       result => {
-        if (!controller.signal.aborted) setRead({ kind: 'ready', sql: projectCapturedQuerySql(result.detail) });
+        if (!controller.signal.aborted) setRead({ kind: 'ready', detail: result.detail });
       },
       (error: unknown) => {
         if (controller.signal.aborted) return;
@@ -1046,14 +1034,8 @@ function TelemetryQueryDetail(props: Readonly<{
             testID: 'project-deployments.telemetry.query.retry',
           }}
         />
-      ) : read.sql !== null ? (
-        <Text variant="body" style={styles.querySql} selectable testID="project-deployments.telemetry.query.sql">
-          {displayDatabaseStatementShape(read.sql)}
-        </Text>
       ) : (
-        <Text variant="meta" style={styles.facts} testID="project-deployments.telemetry.query.empty">
-          {query.shape ? displayDatabaseStatementShape(query.shape) : t('deploymentTelemetry.unavailable.title')}
-        </Text>
+        <CaptureQueryDetail detail={read.detail} />
       )}
     </View>
   );
@@ -1075,6 +1057,5 @@ const styles = StyleSheet.create((theme) => ({
   titleLine: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s12, rowGap: theme.space.s8 },
   // The request's identity in identifier type and the theme's ink, legible on either sheet.
   requestTitle: { ...Typography.mono(), color: theme.colors.text.primary },
-  querySql: { ...Typography.mono(), color: theme.colors.text.primary },
   identity: { gap: theme.space.s4, flexGrow: 1, flexShrink: 1, flexBasis: 240 },
 }));
