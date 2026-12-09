@@ -47,9 +47,7 @@ export async function checkProductionRunnerBrokerReadiness(input: Readonly<{
   if (input.projection.readiness.kind !== 'available') {
     return {
       status: input.projection.readiness.kind === 'broker_unavailable' ? 'unavailable' : 'denied',
-      reason: input.projection.readiness.kind === 'source_unavailable'
-        ? input.projection.readiness.reason ?? input.projection.readiness.kind
-        : input.projection.readiness.kind,
+      reason: ('reason' in input.projection.readiness ? input.projection.readiness.reason : undefined) ?? input.projection.readiness.kind,
     };
   }
   const providerProjection = input.projection.provider;
@@ -126,7 +124,7 @@ export async function checkProductionRunnerBrokerReadiness(input: Readonly<{
     const failureCause = readActionOutputDiagnostic(readiness)?.failureCause;
     return {
       status: readiness.kind === 'broker_unavailable' ? 'unavailable' : 'denied',
-      reason: readiness.kind === 'source_unavailable' ? readiness.reason ?? readiness.kind : readiness.kind,
+      reason: ('reason' in readiness ? readiness.reason : undefined) ?? readiness.kind,
       ...(failureCause ? { failureCause } : {}),
     };
   }

@@ -353,12 +353,12 @@ export type RunnerManagedServicesCustodyOwnerV1 =
 export const RUNNER_MANAGED_SERVICES_CUSTODY_RPC_METHOD =
     SESSION_RPC_METHODS.SESSION_MANAGED_SERVICES_CUSTODY_V1;
 
-const BoundedProcessStringSchema = lazyZodSchema(() => z.string().check(z.maxLength(65_536), z.refine((value) => !value.includes('\0'))));
+const ProcessStringSchema = lazyZodSchema(() => z.string().check(z.refine((value) => !value.includes('\0'))));
 const BoundedStringRecordSchema = lazyZodSchema(() => z.record(
     z.string().check(z.minLength(1), z.maxLength(256)),
-    BoundedProcessStringSchema,
+    ProcessStringSchema,
 ).check(z.refine((value) => Object.keys(value).length <= 256)));
-const BoundedStringArraySchema = lazyZodSchema(() => z.array(BoundedProcessStringSchema).check(z.maxLength(512)));
+const BoundedStringArraySchema = lazyZodSchema(() => z.array(ProcessStringSchema).check(z.maxLength(512)));
 const PositiveTimeoutSchema = lazyZodSchema(() => z.number().check(z.int(), z.minimum(1), z.maximum(2_147_483_647)));
 const HostManagedServiceLocalIdSchema = lazyZodSchema(() => asHostProtocolZod(
     ManagedServiceLocalIdSchema,
@@ -394,16 +394,16 @@ const CustodyIdentitySchema = lazyZodSchema(() => z.strictObject({
 const PluginPathSchema = lazyZodSchema(() => z.discriminatedUnion('root', [
     z.strictObject({
         root: z.literal('pluginData'),
-        relativePath: BoundedProcessStringSchema,
+        relativePath: ProcessStringSchema,
     }),
     z.strictObject({
         root: z.literal('workspace'),
-        relativePath: BoundedProcessStringSchema,
+        relativePath: ProcessStringSchema,
     }),
     z.strictObject({
         root: z.literal('project'),
         projectId: CustodyIdentityPartSchema,
-        relativePath: BoundedProcessStringSchema,
+        relativePath: ProcessStringSchema,
     }),
 ]));
 
@@ -521,7 +521,7 @@ const ManagedServiceSpecWireSchema = lazyZodSchema(() => z.union([
                         }),
                     ]),
                     inject: z.optional(z.strictObject({
-                        argument: z.optional(BoundedProcessStringSchema),
+                        argument: z.optional(ProcessStringSchema),
                         portEnvironmentKey: z.optional(z.string().check(z.minLength(1), z.maxLength(256))),
                         baseUrlEnvironmentKey: z.optional(z.string().check(z.minLength(1), z.maxLength(256))),
                     })),

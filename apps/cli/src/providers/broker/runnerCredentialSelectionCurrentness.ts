@@ -68,5 +68,8 @@ export async function resolveRunnerCredentialSelectionCurrentness(
   if (eligibility.data.reason === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired) {
     return carryActionFailureDiagnostic({ kind: 'source_unavailable' as const, reason: eligibility.data.reason }, rawEligibility);
   }
+  if (eligibility.data.reason === 'model_unavailable') {
+    return carryActionFailureDiagnostic({ kind: 'broker_unavailable' as const, reason: eligibility.data.reason }, rawEligibility);
+  }
   return carryActionFailureDiagnostic({ kind: eligibility.data.reason === 'application_unavailable' ? 'update_required' as const : 'source_unavailable' as const }, rawEligibility);
 }

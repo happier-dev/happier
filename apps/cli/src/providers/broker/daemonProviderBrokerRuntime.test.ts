@@ -529,7 +529,7 @@ describe('resolveRunnerCredentialSelectionCurrentness', () => {
       signal: new AbortController().signal,
       readResource: async () => resource({ brokerPlacement: { kind: 'machine_pool', poolId: 'pool-1' } }),
       resolveEligibility,
-    })).resolves.toEqual({ kind: 'source_unavailable' });
+    })).resolves.toEqual({ kind: 'broker_unavailable', reason: 'model_unavailable' });
 
     expect(resolveEligibility).toHaveBeenCalledOnce();
     expect(resolveEligibility).toHaveBeenCalledWith(

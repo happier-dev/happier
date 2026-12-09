@@ -290,6 +290,19 @@ describe('runner managed-services Provider custody', () => {
         });
     });
 
+    it('passes a long launch environment value through managed-service custody', () => {
+        const env = { CONFIG: 'x'.repeat(96_000) };
+        const spec = encodeRunnerManagedServiceSpecWireV1({
+            id: 'worker',
+            mode: { kind: 'spawn', endpoint: { kind: 'none' },
+                launch: { executable: { kind: 'systemTool', id: 'gateway' }, env } },
+        });
+        const request = { v: 1, kind: 'supervise', scope: providerScope('session-worker-wire', 'provider-p'), spec };
+        expect(RunnerManagedServicesCustodyRequestV1Schema.parse(request)).toMatchObject({
+            spec: { mode: { launch: { env } } },
+        });
+    });
+
     it.each([4, 16])('admits %i MiB canonical stdin through the custody producer', mib => {
         const spec = encodeRunnerManagedServiceSpecWireV1({
             id: 'worker', mode: { kind: 'spawn', endpoint: { kind: 'none' },

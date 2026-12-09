@@ -370,8 +370,8 @@ describe('production Runner broker readiness', () => {
         groupGrants: [], memberGrants: [], readiness: { kind: 'available' }, recoveryAction: null,
         brokerPresentation: { selectedTarget: null, eligibleTargets: [], selectedPool: null, eligiblePools: [] }, createdAt: '', updatedAt: '',
       });
-      const currentness = () => resolveRunnerCredentialSelectionCurrentness({
-        registeredMachineId: 'broker-machine', selection, modelId: row.descriptor.id, signal: new AbortController().signal,
+      const currentness = (modelId = row.descriptor.id) => resolveRunnerCredentialSelectionCurrentness({
+        registeredMachineId: 'broker-machine', selection, modelId, signal: new AbortController().signal,
         readResource: async () => resource,
         resolveEligibility: services.resolveTeamCredentialBrokerEligibility,
       });
@@ -397,6 +397,9 @@ describe('production Runner broker readiness', () => {
       const readiness = await checkProductionRunnerBrokerReadiness(checkInput);
       expect(readiness.status, readiness.status === 'ready' ? 'ready' : readiness.reason).toBe('ready');
       expect(readiness).toMatchObject({ status: 'ready', readiness: { payload: { installation: { agentRuntimeId: 'codex', executablePath: '/managed/codex' } } } });
+      expect(await checkProductionRunnerBrokerReadiness({ ...checkInput,
+        transportCheck: async () => await currentness('removed-model'),
+      })).toMatchObject({ status: 'unavailable', reason: 'model_unavailable' });
       // The persisted observation adapter performs a genuine failing OS read.
       // Every source catalog/eligibility/currentness owner above it stays real.
       failCatalogRead = true;
@@ -406,7 +409,7 @@ describe('production Runner broker readiness', () => {
             launchManifestCommitment: request.launchManifestCommitment, resourceId: request.resourceId,
             agentTargetKey: request.agentTargetKey, protocol: request.protocol, modelId: request.modelId,
             initiator: request.initiator, target: request.target }, credentialSelectionBinding: selection, readiness: { kind: 'available' } }),
-        checkLocalCurrentness: currentness,
+        checkLocalCurrentness: ({ modelId }) => currentness(modelId),
       });
       try {
         const localPort = await readinessBroker.ensureListening();
