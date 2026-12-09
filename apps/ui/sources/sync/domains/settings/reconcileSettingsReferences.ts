@@ -2,6 +2,7 @@ import { areAccountSettingsJsonValuesEqual } from './accountSettingsStructuralEq
 import { projectRuntimeAccountSettings, type Settings } from './settings';
 import { reconcileActionsSettingsV1References } from '@happier-dev/protocol/actions/actionSettings';
 import { retainDeep } from '../state/structuralSharing';
+import { markChangedStorageKeys } from '../state/storageSubscriptions';
 
 /**
  * Returns a settings projection whose content is exactly `next`, but which reuses `previous`
@@ -22,26 +23,39 @@ export function reconcileSettingsReferences(previous: Settings | null | undefine
     const previousRecord = previous as unknown as Record<string, unknown>;
     const nextRecord = next as unknown as Record<string, unknown>;
     const nextKeys = Object.keys(nextRecord);
+    const previousKeys = Object.keys(previousRecord);
 
-    let changed = Object.keys(previousRecord).length !== nextKeys.length;
+    const changedKeys: string[] = [];
     const reconciled: Record<string, unknown> = {};
 
-    for (const key of nextKeys) {
+    for (let i = 0; i < nextKeys.length; i += 1) {
+        const key = nextKeys[i]!;
         const nextValue = key === 'actionsSettingsV1'
             ? reconcileActionsSettingsV1References(previous.actionsSettingsV1, next.actionsSettingsV1)
             : nextRecord[key];
+        const hasPrev = Object.prototype.hasOwnProperty.call(previousRecord, key);
         if (
-            Object.prototype.hasOwnProperty.call(previousRecord, key)
-            && areAccountSettingsJsonValuesEqual(previousRecord[key], nextValue)
+            hasPrev
+            && (Object.is(previousRecord[key], nextValue) || areAccountSettingsJsonValuesEqual(previousRecord[key], nextValue))
         ) {
             reconciled[key] = previousRecord[key];
             continue;
         }
         reconciled[key] = retainDeep(previousRecord[key], nextValue);
-        changed = true;
+        changedKeys.push(key);
     }
 
-    return changed
-        ? projectRuntimeAccountSettings(reconciled) as Settings
-        : previous;
+    if (previousKeys.length !== nextKeys.length || changedKeys.length > 0) {
+        for (let i = 0; i < previousKeys.length; i += 1) {
+            const prevKey = previousKeys[i]!;
+            if (!Object.prototype.hasOwnProperty.call(nextRecord, prevKey)) {
+                changedKeys.push(prevKey);
+            }
+        }
+    }
+
+    if (changedKeys.length === 0) return previous;
+
+    const projected = projectRuntimeAccountSettings(reconciled) as Settings;
+    return markChangedStorageKeys(projected, previous, changedKeys);
 }

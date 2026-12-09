@@ -18,6 +18,41 @@ export type ScopedStorage = Omit<StoreApi<StorageState>, 'subscribe'> & {
     subscribe(listener: (state: StorageState, previous: StorageState) => void, scope?: StorageSubscriptionScope): () => void;
 };
 
+function areScopeEntriesEqual(
+    left: true | readonly PropertyKey[] | undefined,
+    right: true | readonly PropertyKey[] | undefined,
+): boolean {
+    if (left === right) return true;
+    if (!Array.isArray(left) || !Array.isArray(right)) return false;
+    if (left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+        if (left[i] !== right[i]) return false;
+    }
+    return true;
+}
+
+function areStorageScopesEqual(
+    left: StorageSubscriptionScope | undefined,
+    right: StorageSubscriptionScope | undefined,
+): boolean {
+    if (left === right) return true;
+    if (!left || !right) return false;
+    let leftCount = 0;
+    for (const key in left) {
+        if (!Object.hasOwn(left, key)) continue;
+        const leftEntry = left[key as keyof StorageState];
+        if (leftEntry === undefined) continue;
+        leftCount += 1;
+        if (!areScopeEntriesEqual(leftEntry, right[key as keyof StorageState])) return false;
+    }
+    let rightCount = 0;
+    for (const key in right) {
+        if (!Object.hasOwn(right, key)) continue;
+        if (right[key as keyof StorageState] !== undefined) rightCount += 1;
+    }
+    return leftCount === rightCount;
+}
+
 /** Keep Zustand's state/setter and make its existing subscribe path route by consumed keys. */
 export function scopeStorageSubscriptions(store: StoreApi<StorageState>): ScopedStorage {
     store.subscribe((state, previous) => {
@@ -138,8 +173,15 @@ export function scopeStorageSubscriptions(store: StoreApi<StorageState>): Scoped
                 },
             };
         }, []);
+        // Stabilize structurally equal scope literals so inline scopes keep both the steady-state
+        // path-tracking fast path and `read` callback identity across parent re-renders.
+        const stableScopeRef = React.useRef<StorageSubscriptionScope | undefined>(scope);
+        if (!areStorageScopesEqual(stableScopeRef.current, scope)) {
+            stableScopeRef.current = scope;
+        }
+        const stableScope = stableScopeRef.current;
         // The source owns the subscription lifetime; each render supplies its current closure and scope.
-        const read = React.useCallback((state: StorageState) => source.select(state, select, scope), [source, select, scope]);
+        const read = React.useCallback((state: StorageState) => source.select(state, select, stableScope), [source, select, stableScope]);
         return useStoreWithEqualityFn(source, read, equal);
     }
     return Object.assign(useStorage, store, { subscribe, getState: () => readStorageState(store.getState()) });

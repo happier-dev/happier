@@ -1,4 +1,5 @@
 import { hmac_sha512 } from "./hmac_sha512";
+import { encodeUTF8 } from "./text";
 
 export type KeyTreeState = {
     key: Uint8Array,
@@ -6,7 +7,7 @@ export type KeyTreeState = {
 };
 
 export async function deriveSecretKeyTreeRoot(seed: Uint8Array, usage: string): Promise<KeyTreeState> {
-    const I = await hmac_sha512(new TextEncoder().encode(usage + ' Master Seed'), seed);
+    const I = await hmac_sha512(encodeUTF8(usage + ' Master Seed'), seed);
     return {
         key: I.slice(0, 32),
         chainCode: I.slice(32)
@@ -15,8 +16,11 @@ export async function deriveSecretKeyTreeRoot(seed: Uint8Array, usage: string): 
 
 export async function deriveSecretKeyTreeChild(chainCode: Uint8Array, index: string): Promise<KeyTreeState> {
 
-    // Prepare data
-    const data = new Uint8Array([0x0, ...new TextEncoder().encode(index)]); // prepend 0x00 for separator
+    // Prepare data: prepend 0x00 separator directly into a single Uint8Array without intermediate JS array spread.
+    const encoded = encodeUTF8(index);
+    const data = new Uint8Array(1 + encoded.byteLength);
+    data[0] = 0x0;
+    data.set(encoded, 1);
 
     // Derive key
     const I = await hmac_sha512(chainCode, data);
@@ -33,11 +37,8 @@ export async function deriveSecretKeyTreeChild(chainCode: Uint8Array, index: str
 
 export async function deriveKey(master: Uint8Array, usage: string, path: string[]): Promise<Uint8Array> {
     let state = await deriveSecretKeyTreeRoot(master, usage);
-    let remaining = [...path];
-    while (remaining.length > 0) {
-        let index = remaining[0];
-        remaining = remaining.slice(1);
-        state = await deriveSecretKeyTreeChild(state.chainCode, index);
+    for (let i = 0; i < path.length; i += 1) {
+        state = await deriveSecretKeyTreeChild(state.chainCode, path[i]!);
     }
     return state.key;
 }

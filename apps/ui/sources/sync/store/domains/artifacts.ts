@@ -14,6 +14,9 @@ import { readApprovalArtifactHeaderSessionIds, readDiscussionRequesterApprovalFa
   readWorkflowPublicationApprovalRunId } from '../../domains/artifacts/approvalArtifactAdmission';
 import { projectArtifactInventoryIndex, selectArtifactInventoryRows, type ArtifactInventoryIndex } from './artifactInventoryIndex';
 import { projectWidgetAreaLayoutPublications, type WidgetAreaLayoutPublications } from './widgetAreaLayoutPublications';
+import { markChangedStorageKeys } from '../../domains/state/storageSubscriptions';
+
+const APPROVAL_ARTIFACT_KIND_SET: ReadonlySet<string> = new Set(Object.values(APPROVAL_ARTIFACT_KINDS_V1));
 
 type ApprovalArtifactGroups = Record<string, Record<string, DecryptedArtifact>>;
 
@@ -27,6 +30,7 @@ function patchApprovalArtifactGroups(
   artifact: DecryptedArtifact | null,
   projection: 'session' | 'discussion' | 'workflow',
   removedGroups: Set<string>,
+  changedGroupKeys: Set<string>,
 ): ApprovalArtifactGroups {
   for (const key of new Set([...previousKeys, ...nextKeys])) {
     const current = groups[key];
@@ -47,6 +51,7 @@ function patchApprovalArtifactGroups(
       removedGroups.add(key);
     }
     groups[key] = rows;
+    changedGroupKeys.add(key);
   }
   return groups;
 }
@@ -157,8 +162,8 @@ function browserUnready(artifact: DecryptedArtifact | undefined): boolean {
 }
 
 function approvalArtifactCandidate(artifact: DecryptedArtifact | undefined): DecryptedArtifact | null {
-  return artifact && !artifact.draft
-    && Object.values(APPROVAL_ARTIFACT_KINDS_V1).some(kind => kind === artifact.header?.kind) ? artifact : null;
+  const kind = artifact?.header?.kind;
+  return artifact && !artifact.draft && typeof kind === 'string' && APPROVAL_ARTIFACT_KIND_SET.has(kind) ? artifact : null;
 }
 
 /** Publish narrow inventory inputs at the same ingress as the admitted Artifact rows. */
@@ -170,6 +175,7 @@ function projectArtifactInventory(state: ArtifactsDomain, artifacts: Record<stri
   let workflowApprovals = state.artifactWorkflowPublicationArtifactsByRunId;
   let unclassifiedWorkflowApprovals = state.artifactUnclassifiedWorkflowPublicationArtifacts;
   const removedWorkflowGroups = new Set<string>();
+  const changedWorkflowGroups = new Set<string>();
   let inbox = state.artifactInboxEntries;
   const inboxOrderChanges: InboxArtifactOrderChange[] = [];
   let openApprovals = state.artifactOpenApprovalEntries;
@@ -183,6 +189,18 @@ function projectArtifactInventory(state: ArtifactsDomain, artifacts: Record<stri
   let discussionApprovals = state.artifactApprovalArtifactsByDiscussionId;
   const removedSessionGroups = new Set<string>();
   const removedDiscussionGroups = new Set<string>();
+  const changedSessionGroups = new Set<string>();
+  const changedDiscussionGroups = new Set<string>();
+  const changedRevisions: string[] = [];
+  const changedUnclassifiedWorkflow: string[] = [];
+  const changedInbox: string[] = [];
+  const changedOpenApprovals: string[] = [];
+  const changedListedApprovals: string[] = [];
+  const changedDiscussionAttention: string[] = [];
+  const changedIncompleteInbox: string[] = [];
+  const changedBrowser: string[] = [];
+  const changedPrompts: string[] = [];
+  const changedThemes: string[] = [];
   for (const id of changedIds) {
     const artifact = artifacts[id];
     const hasContent = Boolean(artifact && !artifact.draft && (artifact.body !== undefined || artifact.provenance !== undefined));
@@ -195,47 +213,54 @@ function projectArtifactInventory(state: ArtifactsDomain, artifacts: Record<stri
     if (approval || beforeApproval) {
       sessionApprovals = patchApprovalArtifactGroups(sessionApprovals, state.artifactApprovalArtifactsBySessionId, id,
         beforeApproval ? readApprovalArtifactHeaderSessionIds(beforeApproval) : [],
-        approval ? readApprovalArtifactHeaderSessionIds(approval) : [], approval, 'session', removedSessionGroups);
+        approval ? readApprovalArtifactHeaderSessionIds(approval) : [], approval, 'session', removedSessionGroups, changedSessionGroups);
       const beforeDiscussion = beforeApproval ? readDiscussionRequesterApprovalFact(beforeApproval)?.discussion.discussionId : undefined;
       const discussion = approval ? readDiscussionRequesterApprovalFact(approval)?.discussion.discussionId : undefined;
       discussionApprovals = patchApprovalArtifactGroups(discussionApprovals, state.artifactApprovalArtifactsByDiscussionId, id,
-        beforeDiscussion ? [beforeDiscussion] : [], discussion ? [discussion] : [], approval, 'discussion', removedDiscussionGroups);
+        beforeDiscussion ? [beforeDiscussion] : [], discussion ? [discussion] : [], approval, 'discussion', removedDiscussionGroups, changedDiscussionGroups);
     }
     const inboxEntry = artifact ? readInboxArtifactEntry(artifact) : null;
     const openApproval = inboxEntry?.openApproval ?? null;
     if (openApproval || openApprovals[id]) {
       if (openApprovals === state.artifactOpenApprovalEntries) openApprovals = { ...openApprovals };
       if (openApproval) openApprovals[id] = openApproval; else delete openApprovals[id];
+      changedOpenApprovals.push(id);
     }
     const listed = inboxEntry?.listedApproval ?? null;
     if (listed || listedApprovals[id]) {
       if (listedApprovals === state.artifactListedOpenApprovals) listedApprovals = { ...listedApprovals };
       if (listed) listedApprovals[id] = listed; else delete listedApprovals[id];
+      changedListedApprovals.push(id);
     }
     const attention = listed?.discussionAttention ? listed : null;
     if (attention || discussionAttention[id]) {
       if (discussionAttention === state.artifactDiscussionAttentionEntries) discussionAttention = { ...discussionAttention };
       if (attention) discussionAttention[id] = attention; else delete discussionAttention[id];
+      changedDiscussionAttention.push(id);
     }
     const incomplete = inboxEntry && !inboxEntry.complete ? artifact : null;
     if (incomplete || incompleteInbox[id]) {
       if (incompleteInbox === state.artifactIncompleteInboxArtifacts) incompleteInbox = { ...incompleteInbox };
       if (incomplete) incompleteInbox[id] = incomplete; else delete incompleteInbox[id];
+      changedIncompleteInbox.push(id);
     }
     if (inboxEntry || inbox[id]) {
       if (inbox === state.artifactInboxEntries) inbox = { ...inbox };
       inboxOrderChanges.push({ previous: state.artifactInboxEntries[id], next: inboxEntry ?? undefined });
       if (inboxEntry) inbox[id] = inboxEntry; else delete inbox[id];
+      changedInbox.push(id);
     }
     const browserRow = artifact && doesArtifactInventoryViewMatchRow('browserListed', artifact) ? artifact : null;
     if (browserRow || browser[id]) {
       if (browser === state.artifactBrowserArtifacts) browser = { ...browser };
       if (browserRow) browser[id] = browserRow; else delete browser[id];
+      changedBrowser.push(id);
     }
     const promptRow = artifact && doesArtifactInventoryViewMatchRow('promptLibrary', artifact) ? artifact : null;
     if (promptRow || prompts[id]) {
       if (prompts === state.artifactPromptLibraryArtifacts) prompts = { ...prompts };
       if (promptRow) prompts[id] = promptRow; else delete prompts[id];
+      changedPrompts.push(id);
     }
     const themeHeader = artifact?.rawHeader ?? artifact?.header;
     const themeRow = artifact?.isDecrypted && !artifact.draft && themeHeader?.kind === THEME_ARTIFACT_KIND ? artifact : null;
@@ -250,12 +275,13 @@ function projectArtifactInventory(state: ArtifactsDomain, artifacts: Record<stri
         bodyVersion: themeRow.bodyVersion, seq: themeRow.seq, createdAt: themeRow.createdAt, updatedAt: themeRow.updatedAt,
         sourceServerId: themeRow.sourceServerId, ownerAccountId: themeRow.ownerAccountId, access: themeRow.access };
       else delete themes[id];
+      changedThemes.push(id);
     }
     const beforeRunId = readWorkflowPublicationApprovalRunId(state.artifacts[id]);
     const runId = readWorkflowPublicationApprovalRunId(artifact);
     workflowApprovals = patchApprovalArtifactGroups(workflowApprovals, state.artifactWorkflowPublicationArtifactsByRunId, id,
       typeof beforeRunId === 'string' ? [beforeRunId] : [], typeof runId === 'string' ? [runId] : [],
-      artifact ?? null, 'workflow', removedWorkflowGroups);
+      artifact ?? null, 'workflow', removedWorkflowGroups, changedWorkflowGroups);
     const unclassified = runId === undefined ? artifact : undefined;
     if (unclassifiedWorkflowApprovals[id] !== unclassified) {
       if (unclassifiedWorkflowApprovals === state.artifactUnclassifiedWorkflowPublicationArtifacts) {
@@ -263,11 +289,13 @@ function projectArtifactInventory(state: ArtifactsDomain, artifacts: Record<stri
       }
       if (unclassified) unclassifiedWorkflowApprovals[id] = unclassified;
       else delete unclassifiedWorkflowApprovals[id];
+      changedUnclassifiedWorkflow.push(id);
     }
     const revision = skillRevision(artifacts[id]);
     if (revision !== revisions[id]) {
       if (revisions === state.artifactSkillRevisions) revisions = { ...revisions };
       if (revision === undefined) delete revisions[id]; else revisions[id] = revision;
+      changedRevisions.push(id);
     }
     unreadyCount += Number(inventoryUnready(artifacts[id])) - Number(inventoryUnready(state.artifacts[id]));
     if (browserLoaded && browserUnready(artifacts[id])) browserLoaded = false;
@@ -278,6 +306,19 @@ function projectArtifactInventory(state: ArtifactsDomain, artifacts: Record<stri
     [workflowApprovals, removedWorkflowGroups]] as const) {
     for (const key of removedGroups) if (Object.keys(groups[key]!).length === 0) delete groups[key];
   }
+  if (revisions !== state.artifactSkillRevisions) markChangedStorageKeys(revisions, state.artifactSkillRevisions, changedRevisions);
+  if (sessionApprovals !== state.artifactApprovalArtifactsBySessionId) markChangedStorageKeys(sessionApprovals, state.artifactApprovalArtifactsBySessionId, changedSessionGroups);
+  if (discussionApprovals !== state.artifactApprovalArtifactsByDiscussionId) markChangedStorageKeys(discussionApprovals, state.artifactApprovalArtifactsByDiscussionId, changedDiscussionGroups);
+  if (workflowApprovals !== state.artifactWorkflowPublicationArtifactsByRunId) markChangedStorageKeys(workflowApprovals, state.artifactWorkflowPublicationArtifactsByRunId, changedWorkflowGroups);
+  if (unclassifiedWorkflowApprovals !== state.artifactUnclassifiedWorkflowPublicationArtifacts) markChangedStorageKeys(unclassifiedWorkflowApprovals, state.artifactUnclassifiedWorkflowPublicationArtifacts, changedUnclassifiedWorkflow);
+  if (inbox !== state.artifactInboxEntries) markChangedStorageKeys(inbox, state.artifactInboxEntries, changedInbox);
+  if (openApprovals !== state.artifactOpenApprovalEntries) markChangedStorageKeys(openApprovals, state.artifactOpenApprovalEntries, changedOpenApprovals);
+  if (listedApprovals !== state.artifactListedOpenApprovals) markChangedStorageKeys(listedApprovals, state.artifactListedOpenApprovals, changedListedApprovals);
+  if (discussionAttention !== state.artifactDiscussionAttentionEntries) markChangedStorageKeys(discussionAttention, state.artifactDiscussionAttentionEntries, changedDiscussionAttention);
+  if (incompleteInbox !== state.artifactIncompleteInboxArtifacts) markChangedStorageKeys(incompleteInbox, state.artifactIncompleteInboxArtifacts, changedIncompleteInbox);
+  if (browser !== state.artifactBrowserArtifacts) markChangedStorageKeys(browser, state.artifactBrowserArtifacts, changedBrowser);
+  if (prompts !== state.artifactPromptLibraryArtifacts) markChangedStorageKeys(prompts, state.artifactPromptLibraryArtifacts, changedPrompts);
+  if (themes !== state.artifactThemeLibraryArtifacts) markChangedStorageKeys(themes, state.artifactThemeLibraryArtifacts, changedThemes);
   return { artifactSkillRevisions: revisions, artifactInventoryUnreadyCount: unreadyCount, artifactBrowserLoaded: browserLoaded,
     artifactRetainedContentIds: retainedContentIds ?? state.artifactRetainedContentIds,
     artifactInventoryIndex: projectArtifactInventoryIndex(state.artifactInventoryIndex, state.artifacts, artifacts, changedIds),
@@ -447,6 +488,9 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
         if (reconciled === state.artifacts && loaded === state.artifactsLoaded && browserLoaded === state.artifactBrowserLoaded
           && inboxLoaded === state.artifactInboxLoaded && inboxPartial === state.artifactInboxPartial && classifiedKinds === previousKinds
           && partialKinds === previousPartial) return state;
+        if (reconciled !== state.artifacts) {
+          markChangedStorageKeys(reconciled, state.artifacts, changedIds);
+        }
         return {
           ...state,
           artifacts: reconciled,
@@ -464,6 +508,7 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
       set((state) => {
         const updated = reconcileArtifacts(state.artifacts, [artifact]);
         if (updated.artifacts === state.artifacts) return state;
+        markChangedStorageKeys(updated.artifacts, state.artifacts, updated.changedIds);
         return {
           ...state,
           artifacts: updated.artifacts,
@@ -475,6 +520,7 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
       set((state) => {
         const updated = reconcileArtifacts(state.artifacts, [artifact]);
         if (updated.artifacts === state.artifacts) return state;
+        markChangedStorageKeys(updated.artifacts, state.artifacts, updated.changedIds);
         return {
           ...state,
           artifacts: updated.artifacts,
@@ -487,6 +533,7 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
         const evicted = ids.filter(id => state.artifactRetainedContentIds.has(id));
         if (evicted.length === 0) return state;
         const artifacts = { ...state.artifacts };
+        const actuallyEvicted: string[] = [];
         for (const id of evicted) {
           const artifact = artifacts[id];
           if (!artifact) continue;
@@ -498,8 +545,11 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
               : approval.disposition === 'not_presented' ? approval.reason : undefined;
           }
           artifacts[id] = { ...artifact, body: undefined, provenance: undefined, evictedOpenApprovalAdmission };
+          actuallyEvicted.push(id);
         }
-        return { ...state, artifacts, ...projectArtifactInventory(state, artifacts, evicted) };
+        if (actuallyEvicted.length === 0) return state;
+        markChangedStorageKeys(artifacts, state.artifacts, actuallyEvicted);
+        return { ...state, artifacts, ...projectArtifactInventory(state, artifacts, actuallyEvicted) };
       }),
 
     deleteArtifact: (artifactId, reason = 'deleted') => {
@@ -510,6 +560,7 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
       if (reason === 'deleted') settleMountedWidgetAreaLayoutDeletion(artifactId);
       set((state) => {
         const { [artifactId]: _, ...remainingArtifacts } = state.artifacts;
+        markChangedStorageKeys(remainingArtifacts, state.artifacts, [artifactId]);
 
         return {
           ...state,

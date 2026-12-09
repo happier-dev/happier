@@ -2,6 +2,7 @@ import sodium from '@/encryption/libsodium.lib';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { deriveBoxPublicKeyFromSeed, openBoxBundle, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { stringifySerializedJsonValue } from '@happier-dev/protocol/crypto/serializedJsonValue';
+import { encodeUTF8 } from './text';
 
 export function getPublicKeyForBox(secretKey: Uint8Array): Uint8Array {
     return deriveBoxPublicKeyFromSeed(secretKey);
@@ -23,7 +24,7 @@ export function decryptBox(encryptedBundle: Uint8Array, recipientSecretKey: Uint
 }
 
 export function encryptSecretBox(data: unknown, secret: Uint8Array): Uint8Array {
-    return encryptSecretBoxBytes(new TextEncoder().encode(stringifySerializedJsonValue(data)), secret);
+    return encryptSecretBoxBytes(encodeUTF8(stringifySerializedJsonValue(data)), secret);
 }
 
 export function encryptSecretBoxBytes(data: Uint8Array, secret: Uint8Array): Uint8Array {
@@ -40,8 +41,8 @@ export function encryptSecretBoxBytes(data: Uint8Array, secret: Uint8Array): Uin
 }
 
 export function decryptSecretBoxBytes(data: Uint8Array, secret: Uint8Array, onAuthenticationFailure?: () => void): Uint8Array | null {
-    const nonce = data.slice(0, sodium.crypto_secretbox_NONCEBYTES);
-    const encrypted = data.slice(sodium.crypto_secretbox_NONCEBYTES);
+    const nonce = data.subarray(0, sodium.crypto_secretbox_NONCEBYTES);
+    const encrypted = data.subarray(sodium.crypto_secretbox_NONCEBYTES);
 
     let decrypted: Uint8Array | null;
     try {

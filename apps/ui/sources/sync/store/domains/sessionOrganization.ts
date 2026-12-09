@@ -31,6 +31,7 @@ import type {
 
 import type { StoreGet, StoreSet } from './_shared';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { markChangedStorageKeys } from '@/sync/domains/state/storageSubscriptions';
 
 export type SessionFolderAssignment = Readonly<{
     sessionId: string;
@@ -202,6 +203,27 @@ function entriesEqual<T>(a: readonly T[] | undefined, b: readonly T[]): boolean 
     return a.every((entry, index) => sameStrictJsonValue(entry, b[index]));
 }
 
+function finalizeReplacedRecord<T>(
+    current: Record<string, T>,
+    next: Record<string, T>,
+): Record<string, T> {
+    const changedKeys: string[] = [];
+    for (const key in next) {
+        if (!hasOwn(next as Record<string, unknown>, key)) continue;
+        if (!hasOwn(current as Record<string, unknown>, key) || current[key] !== next[key]) {
+            changedKeys.push(key);
+        }
+    }
+    for (const key in current) {
+        if (!hasOwn(current as Record<string, unknown>, key)) continue;
+        if (!hasOwn(next as Record<string, unknown>, key)) {
+            changedKeys.push(key);
+        }
+    }
+    if (changedKeys.length === 0) return current;
+    return markChangedStorageKeys(next, current, changedKeys);
+}
+
 function replaceLabelsForServer(
     current: Record<string, UiSessionOrganizationLabel>,
     serverId: string,
@@ -217,11 +239,7 @@ function replaceLabelsForServer(
         const key = buildSessionOrganizationLabelKey({ serverId, labelKind: label.labelKind, scopeKey: label.scopeKey });
         next[key] = sameStrictJsonValue(current[key], label) ? current[key]! : label;
     }
-    if (Object.keys(next).length !== Object.keys(current).length) return next;
-    for (const [key, value] of Object.entries(next)) {
-        if (current[key] !== value) return next;
-    }
-    return current;
+    return finalizeReplacedRecord(current, next);
 }
 
 function replaceEntityRecord<T>(
@@ -238,11 +256,7 @@ function replaceEntityRecord<T>(
         const key = buildSessionOrganizationServerKey(serverId, id);
         next[key] = sameStrictJsonValue(current[key], value) ? current[key]! : value;
     }
-    if (Object.keys(next).length !== Object.keys(current).length) return next;
-    for (const [key, value] of Object.entries(next)) {
-        if (current[key] !== value) return next;
-    }
-    return current;
+    return finalizeReplacedRecord(current, next);
 }
 
 function replaceSessionRecord<T>(
@@ -261,11 +275,7 @@ function replaceSessionRecord<T>(
         const key = buildSessionOrganizationSessionKey(serverId, sessionId);
         next[key] = sameStrictJsonValue(current[key], value) ? current[key]! : value;
     }
-    if (Object.keys(next).length !== Object.keys(current).length) return next;
-    for (const [key, value] of Object.entries(next)) {
-        if (current[key] !== value) return next;
-    }
-    return current;
+    return finalizeReplacedRecord(current, next);
 }
 
 function normalizeRequestedRecordIds(ids: readonly string[] | undefined): Set<string> {
@@ -298,11 +308,7 @@ function replaceRequestedServerRecord<T>(
         next[key] = sameStrictJsonValue(current[key], value) ? current[key]! : value;
     }
 
-    if (Object.keys(next).length !== Object.keys(current).length) return next;
-    for (const [key, value] of Object.entries(next)) {
-        if (current[key] !== value) return next;
-    }
-    return current;
+    return finalizeReplacedRecord(current, next);
 }
 
 function mergeRecordEntries<T>(
@@ -310,25 +316,27 @@ function mergeRecordEntries<T>(
     entries: Iterable<readonly [string, T]>,
 ): Record<string, T> {
     let next: Record<string, T> | null = null;
+    const changedKeys: string[] = [];
     for (const [key, value] of entries) {
         if (sameStrictJsonValue(current[key], value)) continue;
         next ??= { ...current };
         next[key] = value;
+        changedKeys.push(key);
     }
-    return next ?? current;
+    return next ? markChangedStorageKeys(next, current, changedKeys) : current;
 }
 
 function removeServerRecordEntries<T>(current: Record<string, T>, serverId: string): Record<string, T> {
-    let changed = false;
+    const removedKeys: string[] = [];
     const next: Record<string, T> = {};
     for (const [key, value] of Object.entries(current)) {
         if (sessionOrganizationTupleKeyBelongsToServer(key, serverId)) {
-            changed = true;
+            removedKeys.push(key);
             continue;
         }
         next[key] = value;
     }
-    return changed ? next : current;
+    return removedKeys.length > 0 ? markChangedStorageKeys(next, current, removedKeys) : current;
 }
 
 function removeSessionRecordEntries<T>(
@@ -336,16 +344,16 @@ function removeSessionRecordEntries<T>(
     serverId: string,
     readSessionId: (value: T) => string,
 ): Record<string, T> {
-    let changed = false;
+    const removedKeys: string[] = [];
     const next: Record<string, T> = {};
     for (const [key, value] of Object.entries(current)) {
         if (key === buildSessionOrganizationSessionKey(serverId, readSessionId(value))) {
-            changed = true;
+            removedKeys.push(key);
             continue;
         }
         next[key] = value;
     }
-    return changed ? next : current;
+    return removedKeys.length > 0 ? markChangedStorageKeys(next, current, removedKeys) : current;
 }
 
 function removeEntityRecordEntries<T>(
@@ -353,26 +361,28 @@ function removeEntityRecordEntries<T>(
     serverId: string,
     readId: (value: T) => string,
 ): Record<string, T> {
-    let changed = false;
+    const removedKeys: string[] = [];
     const next: Record<string, T> = {};
     for (const [key, value] of Object.entries(current)) {
         if (key === buildSessionOrganizationServerKey(serverId, readId(value))) {
-            changed = true;
+            removedKeys.push(key);
             continue;
         }
         next[key] = value;
     }
-    return changed ? next : current;
+    return removedKeys.length > 0 ? markChangedStorageKeys(next, current, removedKeys) : current;
 }
 
 function removeRecordKeys<T>(current: Record<string, T>, keys: readonly string[]): Record<string, T> {
     let next: Record<string, T> | null = null;
+    const removedKeys: string[] = [];
     for (const key of keys) {
         if (!hasOwn(current, key)) continue;
         next ??= { ...current };
         delete next[key];
+        removedKeys.push(key);
     }
-    return next ?? current;
+    return next ? markChangedStorageKeys(next, current, removedKeys) : current;
 }
 
 function setRecordValue<T>(current: Record<string, T>, key: string, value: T | undefined): Record<string, T> {
@@ -380,10 +390,10 @@ function setRecordValue<T>(current: Record<string, T>, key: string, value: T | u
         if (!hasOwn(current, key)) return current;
         const next = { ...current };
         delete next[key];
-        return next;
+        return markChangedStorageKeys(next, current, [key]);
     }
     if (sameStrictJsonValue(current[key], value)) return current;
-    return { ...current, [key]: value };
+    return markChangedStorageKeys({ ...current, [key]: value }, current, [key]);
 }
 
 function replaceRequestedAssignments(
@@ -417,7 +427,6 @@ function replaceRequestedAssignments(
     for (const assignment of assignments) {
         entries.set(buildSessionOrganizationSessionKey(serverId, assignment.sessionId), assignment);
     }
-    let next = mergeRecordEntries(current, entries.entries());
     const requestedFolders = new Set(
         (requestedFolderIds ?? [])
             .map((folderId) => String(folderId ?? '').trim())
@@ -425,17 +434,16 @@ function replaceRequestedAssignments(
     );
     if (requestedFolders.size > 0) {
         const returnedKeys = new Set(assignments.map((assignment) => buildSessionOrganizationSessionKey(serverId, assignment.sessionId)));
-        const staleClears: Array<readonly [string, SessionOrganizationFolderAssignmentEntry]> = [];
-        for (const [key, assignment] of Object.entries(next)) {
+        for (const [key, assignment] of Object.entries(current)) {
             if (key !== buildSessionOrganizationSessionKey(serverId, assignment.sessionId)
                 || !assignment.folderId
                 || !requestedFolders.has(assignment.folderId)
-                || returnedKeys.has(key)) continue;
-            staleClears.push([key, { sessionId: assignment.sessionId, folderId: null }] as const);
+                || returnedKeys.has(key)
+                || entries.has(key)) continue;
+            entries.set(key, { sessionId: assignment.sessionId, folderId: null });
         }
-        next = mergeRecordEntries(next, staleClears);
     }
-    return next;
+    return mergeRecordEntries(current, entries.entries());
 }
 
 function replaceRequestedTagAssignments(
@@ -461,7 +469,6 @@ function replaceRequestedTagAssignments(
     for (const assignment of assignments) {
         entries.set(buildSessionOrganizationSessionKey(serverId, assignment.sessionId), assignment);
     }
-    let next = mergeRecordEntries(current, entries.entries());
     const requestedTags = new Set(
         (requestedTagIds ?? [])
             .map((tagId) => String(tagId ?? '').trim())
@@ -469,17 +476,17 @@ function replaceRequestedTagAssignments(
     );
     if (requestedTags.size > 0) {
         const returnedKeys = new Set(assignments.map((assignment) => buildSessionOrganizationSessionKey(serverId, assignment.sessionId)));
-        const staleUpdates: Array<readonly [string, SessionOrganizationTagAssignmentEntry]> = [];
-        for (const [key, assignment] of Object.entries(next)) {
-            if (key !== buildSessionOrganizationSessionKey(serverId, assignment.sessionId) || returnedKeys.has(key)) continue;
+        for (const [key, assignment] of Object.entries(current)) {
+            if (key !== buildSessionOrganizationSessionKey(serverId, assignment.sessionId)
+                || returnedKeys.has(key)
+                || entries.has(key)) continue;
             const filtered = assignment.tagIds.filter((tagId) => !requestedTags.has(tagId));
             if (filtered.length !== assignment.tagIds.length) {
-                staleUpdates.push([key, { sessionId: assignment.sessionId, tagIds: filtered }] as const);
+                entries.set(key, { sessionId: assignment.sessionId, tagIds: filtered });
             }
         }
-        next = mergeRecordEntries(next, staleUpdates);
     }
-    return next;
+    return mergeRecordEntries(current, entries.entries());
 }
 
 function replaceOrderEntries(
@@ -496,15 +503,18 @@ function replaceOrderEntries(
         grouped.set(key, group);
     }
     if (options?.orderScopes && options.orderScopes.length > 0) {
-        let next = current;
+        let next: Record<string, readonly SessionOrganizationOrderEntry[]> | null = null;
+        const changedKeys: string[] = [];
         for (const scope of options.orderScopes) {
             const key = buildSessionOrganizationOrderScopeKey({ serverId, scopeKind: scope.scopeKind, scopeKey: scope.scopeKey });
             const value = grouped.get(key) ?? [];
-            if (!entriesEqual(next[key], value)) {
-                next = { ...next, [key]: value };
+            if (!entriesEqual((next ?? current)[key], value)) {
+                next ??= { ...current };
+                next[key] = value;
+                changedKeys.push(key);
             }
         }
-        return next;
+        return next ? markChangedStorageKeys(next, current, changedKeys) : current;
     }
     const next: Record<string, readonly SessionOrganizationOrderEntry[]> = {};
     for (const [key, value] of Object.entries(current)) {
@@ -515,11 +525,7 @@ function replaceOrderEntries(
     for (const [key, value] of grouped.entries()) {
         next[key] = entriesEqual(current[key], value) ? current[key]! : value;
     }
-    if (Object.keys(next).length !== Object.keys(current).length) return next;
-    for (const [key, value] of Object.entries(next)) {
-        if (!entriesEqual(current[key], value)) return next;
-    }
-    return current;
+    return finalizeReplacedRecord(current, next);
 }
 
 function createOptimisticRecord(params: Readonly<{
@@ -567,15 +573,26 @@ function applyRecordDelta<T>(
     after: Record<string, T> | undefined,
 ): Record<string, T> {
     if (!before || !after) return current;
-    let next = current;
+    let next: Record<string, T> | null = null;
+    const changedKeys: string[] = [];
     const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
     for (const key of keys) {
         const hasAfter = hasOwn(after as Record<string, unknown>, key);
         const afterValue = after[key];
         if (hasAfter && sameStrictJsonValue(before[key], afterValue)) continue;
-        next = setRecordValue(next, key, hasAfter ? afterValue : undefined);
+        const target = next ?? current;
+        if (!hasAfter) {
+            if (!hasOwn(target as Record<string, unknown>, key)) continue;
+            next ??= { ...current };
+            delete next[key];
+            changedKeys.push(key);
+        } else if (!sameStrictJsonValue(target[key], afterValue)) {
+            next ??= { ...current };
+            next[key] = afterValue;
+            changedKeys.push(key);
+        }
     }
-    return next;
+    return next ? markChangedStorageKeys(next, current, changedKeys) : current;
 }
 
 /**
@@ -589,17 +606,28 @@ function undoRecordDelta<T>(
     after: Record<string, T> | undefined,
 ): Record<string, T> {
     if (!before || !after) return current;
-    let next = current;
+    let next: Record<string, T> | null = null;
+    const changedKeys: string[] = [];
     const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
     for (const key of keys) {
         const hasAfter = hasOwn(after as Record<string, unknown>, key);
         const ownedValue = hasAfter ? after[key] : undefined;
-        if (!sameStrictJsonValue(next[key], ownedValue)) continue;
+        const target = next ?? current;
+        if (!sameStrictJsonValue(target[key], ownedValue)) continue;
         const hasBefore = hasOwn(before as Record<string, unknown>, key);
         if (hasBefore && sameStrictJsonValue(before[key], ownedValue)) continue;
-        next = setRecordValue(next, key, hasBefore ? before[key] : undefined);
+        if (!hasBefore) {
+            if (!hasOwn(target as Record<string, unknown>, key)) continue;
+            next ??= { ...current };
+            delete next[key];
+            changedKeys.push(key);
+        } else if (!sameStrictJsonValue(target[key], before[key])) {
+            next ??= { ...current };
+            next[key] = before[key];
+            changedKeys.push(key);
+        }
     }
-    return next;
+    return next ? markChangedStorageKeys(next, current, changedKeys) : current;
 }
 
 function rebaseRemainingOptimisticRecords<S extends SessionOrganizationDomain>(
@@ -739,9 +767,13 @@ export function createSessionOrganizationDomain<S extends SessionOrganizationDom
                 const current = state.organizationWorkflowFolderAssignmentsByServerId[serverId];
                 if (current === undefined) return state;
                 const next = setRecordValue(current, entityId, folderId ?? undefined);
-                return next === current ? state : { organizationWorkflowFolderAssignmentsByServerId: {
-                    ...state.organizationWorkflowFolderAssignmentsByServerId, [serverId]: next,
-                } } as Partial<S>;
+                return next === current ? state : {
+                    organizationWorkflowFolderAssignmentsByServerId: markChangedStorageKeys(
+                        { ...state.organizationWorkflowFolderAssignmentsByServerId, [serverId]: next },
+                        state.organizationWorkflowFolderAssignmentsByServerId,
+                        [serverId],
+                    ),
+                } as Partial<S>;
             });
         },
         sessionOrganizationTagsByTagKey: {},

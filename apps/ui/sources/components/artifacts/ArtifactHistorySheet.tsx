@@ -153,8 +153,16 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
     const router = useRouter();
     // The sync store is active-Home-only. Its same-id row is useful only while it belongs to this
     // captured Account; direct Discussion entry may never have put this Doc in that store at all.
-    const activeArtifact = useStorage(state => areServerAccountScopesEqual(state.profileScope, scope)
-        ? state.artifacts[props.artifactId] ?? null : undefined);
+    const activeArtifactScope = React.useMemo(
+        () => ({ profileScope: true as const, artifacts: [props.artifactId] }),
+        [props.artifactId],
+    );
+    const selectActiveArtifact = React.useCallback(
+        (state: ReturnType<ReturnType<typeof getStorage>['getState']>) => areServerAccountScopesEqual(state.profileScope, scope)
+            ? state.artifacts[props.artifactId] ?? null : undefined,
+        [props.artifactId, scope],
+    );
+    const activeArtifact = useStorage(selectActiveArtifact, activeArtifactScope);
     // Absence is a deletion only after this captured Account's row has been observed. A direct
     // Discussion read need not populate the active-Home store, and another Home says nothing here.
     const documentPresent = React.useRef<boolean | null>(null);

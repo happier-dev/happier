@@ -11,15 +11,26 @@ import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/pr
 import type { ProfileCatalogSnapshot } from './settings/profileCatalogSnapshot';
 
 const PROFILE_SELECTION_SETTINGS = ['favoriteProfiles', 'profileEnabledById'] as const;
+const SETTINGS_SCOPE_SUBSCRIPTION = Object.freeze({ settingsScope: true as const });
+const EMPTY_SCOPE_SUBSCRIPTION = Object.freeze({});
+const ARTIFACTS_SCOPE_SUBSCRIPTION = Object.freeze({ artifacts: true as const });
+const PROFILE_EVIDENCE_SCOPE = Object.freeze({
+    settings: PROFILE_SELECTION_SETTINGS,
+    settingsScope: true as const,
+    authoringMemory: Object.freeze(['lastUsedProfile'] as const),
+});
 
 /** Profile consumers subscribe only to the existing Artifact store's profile documents. */
 export function useLaunchProfileArtifacts() {
     return useStorage(useShallow((state) => Object.fromEntries(Object.entries(state.artifacts)
-        .filter(([, artifact]) => artifact.header?.kind === 'launch-profile.v1'))));
+        .filter(([, artifact]) => artifact.header?.kind === 'launch-profile.v1'))), ARTIFACTS_SCOPE_SUBSCRIPTION);
 }
 
 export function useAiLaunchProfiles(enabled = true) {
-    const scope = useStorage(useShallow((state) => enabled ? state.settingsScope : null));
+    const scope = useStorage(
+        useShallow((state) => enabled ? state.settingsScope : null),
+        enabled ? SETTINGS_SCOPE_SUBSCRIPTION : EMPTY_SCOPE_SUBSCRIPTION,
+    );
     return useHomeAiLaunchProfiles(scope);
 }
 
@@ -33,7 +44,10 @@ export function useAiLaunchProfilesForLegacyUi(enabled = true) {
  * that offers "no profiles" must tell an empty answer from a read still on its way (a cold open).
  */
 export function useAiLaunchProfilesWithReadState(enabled = true) {
-    const scope = useStorage(useShallow((state) => enabled ? state.settingsScope : null));
+    const scope = useStorage(
+        useShallow((state) => enabled ? state.settingsScope : null),
+        enabled ? SETTINGS_SCOPE_SUBSCRIPTION : EMPTY_SCOPE_SUBSCRIPTION,
+    );
     const catalog = useHomeAiLaunchProfileCatalog(scope);
     const profiles = React.useMemo(() => catalog.profiles.map(projectAiLaunchProfileForLegacyUi), [catalog.profiles]);
     return { profiles, loading: catalog.status === 'loading' && profiles.length === 0, unavailableReason: catalog.unavailableReason };
@@ -72,7 +86,7 @@ export function useHomeAiLaunchProfileCatalog(
     const evidenceScope = selectedProfileId ? scope : null;
     const liveEvidence = useStorage(useShallow(state => evidenceScope && areAccountSettingsScopesEqual(state.settingsScope, evidenceScope)
         ? [state.settings.favoriteProfiles, state.settings.profileEnabledById, state.authoringMemory.lastUsedProfile] as const : null),
-        { settings: PROFILE_SELECTION_SETTINGS, settingsScope: true, authoringMemory: ['lastUsedProfile'] });
+        evidenceScope ? PROFILE_EVIDENCE_SCOPE : EMPTY_SCOPE_SUBSCRIPTION);
     const persistedEvidence = usePersistedAccountSettingsValues(liveEvidence === null ? evidenceScope : null, PROFILE_SELECTION_SETTINGS);
     const projection = React.useMemo(() => readUiProfileCatalogSnapshot({ catalog: { status: 'loading' },
         data: rows, artifactsById: artifactsById ?? new Map(), source, legacyProfiles }),

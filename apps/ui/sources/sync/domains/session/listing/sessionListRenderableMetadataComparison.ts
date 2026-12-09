@@ -23,6 +23,7 @@ import { readSessionUsageLimitRecoveryFromMetadata } from '@happier-dev/protocol
 import { SessionTurnProgressV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/turnProgress';
 import { readSessionWorkspaceLocationFromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import { isVoiceConversationCustodySessionMetadata } from '@happier-dev/protocol/voice/sessionBinding';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 export type SessionListRenderableExternalSessionIdentity = Readonly<{
     v: 1;
@@ -208,7 +209,7 @@ function readExternalAgentObservationRenderableMetadata(
         externalAgentObservationV1: candidate,
     }).value;
     if (!next) return null;
-    return previous && JSON.stringify(previous) === JSON.stringify(next)
+    return previous && sameStrictJsonValue(previous, next, { omitUndefinedObjectMembers: true })
         ? previous
         : next;
 }
@@ -245,7 +246,7 @@ function isSessionListRenderableMetadataComparisonSnapshotEqual(
         && previous.lifecycleState === snapshot.lifecycleState
         && areAuthoredStatusValuesEqual(previous.work, snapshot.work)
         && areSessionListTurnProgressValuesEqual(previous.sessionTurnProgressV1, snapshot.sessionTurnProgressV1)
-        && JSON.stringify(previous.sessionUsageLimitRecoveryV1 ?? null) === JSON.stringify(snapshot.sessionUsageLimitRecoveryV1 ?? null)
+        && sameStrictJsonValue(previous.sessionUsageLimitRecoveryV1 ?? null, snapshot.sessionUsageLimitRecoveryV1 ?? null, { omitUndefinedObjectMembers: true })
         && previous.name === snapshot.name
         && (previous.projectId ?? null) === (snapshot.projectId ?? null)
         && (previous.workspaceId ?? null) === (snapshot.workspaceId ?? null)
@@ -264,7 +265,7 @@ function isSessionListRenderableMetadataComparisonSnapshotEqual(
         && (previous.sessionDirectoryV1 ?? null) === (snapshot.sessionDirectoryV1 ?? null)
         && previous.externalSessionV1 === nextExternalSessionV1
         && previous.externalAgentObservationV1 === nextExternalAgentObservationV1
-        && JSON.stringify(previous.externalSessionAttentionV1 ?? null) === JSON.stringify(snapshot.externalSessionAttentionV1 ?? null)
+        && sameStrictJsonValue(previous.externalSessionAttentionV1 ?? null, snapshot.externalSessionAttentionV1 ?? null, { omitUndefinedObjectMembers: true })
         && previous.readStateV1 === nextReadStateV1
         && previous.terminalControlServiceabilityV1 === snapshot.terminalControlServiceabilityV1;
 }
@@ -284,7 +285,7 @@ export function normalizeSessionListRenderableMetadataComparison(
 ): SessionListRenderableMetadataComparison {
     const parsedAttention = readExternalSessionAttention(snapshot);
     const attention = parsedAttention ? buildExternalSessionAttentionV1(parsedAttention) : null;
-    const nextAttention = JSON.stringify(previous?.externalSessionAttentionV1 ?? null) === JSON.stringify(attention)
+    const nextAttention = sameStrictJsonValue(previous?.externalSessionAttentionV1 ?? null, attention, { omitUndefinedObjectMembers: true })
         ? previous?.externalSessionAttentionV1 ?? null : attention;
     const normalizedSnapshot = {
         ...snapshot,
@@ -482,7 +483,7 @@ export function areSessionListRenderableMetadataComparisonsEqual(
         && previous.lifecycleState === next.lifecycleState
         && areAuthoredStatusValuesEqual(previous.work, next.work)
         && areSessionListTurnProgressValuesEqual(previous.sessionTurnProgressV1, next.sessionTurnProgressV1)
-        && JSON.stringify(previous.sessionUsageLimitRecoveryV1 ?? null) === JSON.stringify(next.sessionUsageLimitRecoveryV1 ?? null)
+        && sameStrictJsonValue(previous.sessionUsageLimitRecoveryV1 ?? null, next.sessionUsageLimitRecoveryV1 ?? null, { omitUndefinedObjectMembers: true })
         && previous.name === next.name
         && (previous.projectId ?? null) === (next.projectId ?? null)
         && (previous.workspaceId ?? null) === (next.workspaceId ?? null)
@@ -503,10 +504,16 @@ export function areSessionListRenderableMetadataComparisonsEqual(
             previous.externalSessionV1,
             next.externalSessionV1,
         )
-        && JSON.stringify(previous.externalAgentObservationV1 ?? null)
-            === JSON.stringify(next.externalAgentObservationV1 ?? null)
-        && JSON.stringify(previous.externalSessionAttentionV1 ?? null)
-            === JSON.stringify(next.externalSessionAttentionV1 ?? null)
+        && sameStrictJsonValue(
+            previous.externalAgentObservationV1 ?? null,
+            next.externalAgentObservationV1 ?? null,
+            { omitUndefinedObjectMembers: true },
+        )
+        && sameStrictJsonValue(
+            previous.externalSessionAttentionV1 ?? null,
+            next.externalSessionAttentionV1 ?? null,
+            { omitUndefinedObjectMembers: true },
+        )
         && (previous.readStateV1?.v ?? null) === (next.readStateV1?.v ?? null)
         && (previous.readStateV1?.sessionSeq ?? null) === (next.readStateV1?.sessionSeq ?? null)
         && (previous.readStateV1?.pendingActivityAt ?? null) === (next.readStateV1?.pendingActivityAt ?? null)

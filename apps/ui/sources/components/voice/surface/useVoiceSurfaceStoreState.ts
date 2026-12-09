@@ -9,6 +9,8 @@ type VoiceSurfacePrivacySettings = Readonly<{
     shareSessionSummary: boolean;
 }>;
 
+const EMPTY_SESSIONS_SCOPE = Object.freeze({ sessions: Object.freeze([] as readonly string[]) });
+
 export function useVoiceSurfaceStoreState(params: Readonly<{
     activeControlSessionId: string | null;
     providerId: string;
@@ -28,8 +30,16 @@ export function useVoiceSurfaceStoreState(params: Readonly<{
         (state: ReturnType<typeof storage.getState>) => (surfaceSessionId ? state.sessions[surfaceSessionId] ?? null : null),
         [surfaceSessionId],
     );
-    const activeControlSession = useStorage(selectActiveControlSession, { sessions: activeControlSessionId ? [activeControlSessionId] : [] });
-    const currentSession = useStorage(selectCurrentSession, { sessions: surfaceSessionId ? [surfaceSessionId] : [] });
+    const activeControlScope = React.useMemo(
+        () => (activeControlSessionId ? { sessions: [activeControlSessionId] } : EMPTY_SESSIONS_SCOPE),
+        [activeControlSessionId],
+    );
+    const currentSessionScope = React.useMemo(
+        () => (surfaceSessionId ? { sessions: [surfaceSessionId] } : EMPTY_SESSIONS_SCOPE),
+        [surfaceSessionId],
+    );
+    const activeControlSession = useStorage(selectActiveControlSession, activeControlScope);
+    const currentSession = useStorage(selectCurrentSession, currentSessionScope);
     const {
         openConversationSessionId,
         fallbackOpenConversationControlSessionId,

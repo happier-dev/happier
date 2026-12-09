@@ -147,7 +147,7 @@ function areMachineDisplayValuesEqual(
         && (previous.metadata?.homeDir ?? null) === (next.metadata?.homeDir ?? null)
         && (previous.metadata?.platform ?? null) === (next.metadata?.platform ?? null)
         && (previous.metadata?.arch ?? null) === (next.metadata?.arch ?? null)
-        && JSON.stringify(previous.metadata?.agentInventory ?? null) === JSON.stringify(next.metadata?.agentInventory ?? null);
+        && areSnapshotProjectionsEquivalent(previous.metadata?.agentInventory ?? null, next.metadata?.agentInventory ?? null);
 }
 
 export function getMachineDisplaySubtitle(machine: MachineDisplayRenderable | undefined, machineId: string): string {

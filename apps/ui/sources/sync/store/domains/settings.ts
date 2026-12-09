@@ -36,22 +36,41 @@ import type { SettingsAnalyticsSource } from '@/track/settingsAnalytics/types';
 import { areTranslationsReadyForSettings, getPreferredLanguage, preloadTranslationsForSettings, setPreferredLanguageFromSettings } from '@/text/i18n';
 import { loadHomeViewState } from '@/sync/domains/server/serverProfiles';
 import { normalizeServerSelectionGroupsForSettings } from '@/sync/domains/server/selection/serverSelectionSettingsAdapter';
+import { markChangedStorageKeys } from '@/sync/domains/state/storageSubscriptions';
 
 import type { StoreGet, StoreSet } from './_shared';
 import { projectSavedSecretReferenceSettings } from './settingsSavedSecretReferences';
 import { readOrdinarySessionListRowsForServer } from './sessionListIndexFinalization';
 
 function reconcileLocalSettingsReferences(previous: LocalSettings, next: LocalSettings): LocalSettings {
-    const reconciled = { ...next };
+    if (previous === next) return previous;
     const previousRecord = previous as Record<string, unknown>;
-    const reconciledRecord = reconciled as Record<string, unknown>;
-    for (const key of Object.keys(next)) {
-        if (Object.prototype.hasOwnProperty.call(previousRecord, key)
-            && areAccountSettingsJsonValuesEqual(previousRecord[key], reconciledRecord[key])) {
+    const nextRecord = next as Record<string, unknown>;
+    const nextKeys = Object.keys(nextRecord);
+    const previousKeys = Object.keys(previousRecord);
+    const changedKeys: string[] = [];
+    const reconciledRecord: Record<string, unknown> = {};
+    for (let i = 0; i < nextKeys.length; i += 1) {
+        const key = nextKeys[i]!;
+        const hasPrev = Object.prototype.hasOwnProperty.call(previousRecord, key);
+        const nextVal = nextRecord[key];
+        if (hasPrev && (Object.is(previousRecord[key], nextVal) || areAccountSettingsJsonValuesEqual(previousRecord[key], nextVal))) {
             reconciledRecord[key] = previousRecord[key];
+        } else {
+            reconciledRecord[key] = nextVal;
+            changedKeys.push(key);
         }
     }
-    return reconciled;
+    if (previousKeys.length !== nextKeys.length || changedKeys.length > 0) {
+        for (let i = 0; i < previousKeys.length; i += 1) {
+            const prevKey = previousKeys[i]!;
+            if (!Object.prototype.hasOwnProperty.call(nextRecord, prevKey)) {
+                changedKeys.push(prevKey);
+            }
+        }
+    }
+    if (changedKeys.length === 0) return previous;
+    return markChangedStorageKeys(reconciledRecord as LocalSettings, previous, changedKeys);
 }
 
 function safeSetPreferredLanguageFromSettings(preferredLanguage: unknown): void {
@@ -295,15 +314,16 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
         applySettingsLocal: (delta) =>
             set((state) => {
                 const newSettings = applySettings(state.settings, delta);
-                if (areAccountSettingsJsonValuesEqual(newSettings, state.settings)) {
+                const reconciledSettings = reconcileSettingsReferences(state.settings, newSettings);
+                if (reconciledSettings === state.settings) {
                     return state;
                 }
                 if (state.settingsScope) {
-                    saveAccountSettings(state.settingsScope, newSettings, state.settingsVersion ?? 0);
+                    saveAccountSettings(state.settingsScope, reconciledSettings, state.settingsVersion ?? 0);
                 } else {
-                    saveSettings(newSettings, state.settingsVersion ?? 0);
+                    saveSettings(reconciledSettings, state.settingsVersion ?? 0);
                 }
-                return projectSettings(state, newSettings, state.settingsVersion, state.settingsScope);
+                return projectSettings(state, reconciledSettings, state.settingsVersion, state.settingsScope);
             }),
         applySettings: (nextSettings, nextVersion, remoteAlertPolicyStatus) =>
             set((state) => {
@@ -367,10 +387,10 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
                         source: options?.source,
                     });
                 }
-                if (areAccountSettingsJsonValuesEqual(incomingLocalSettings, previousLocalSettings)) {
+                const updatedLocalSettings = reconcileLocalSettingsReferences(previousLocalSettings, incomingLocalSettings);
+                if (updatedLocalSettings === previousLocalSettings) {
                     return state;
                 }
-                const updatedLocalSettings = reconcileLocalSettingsReferences(previousLocalSettings, incomingLocalSettings);
                 return {
                     ...state,
                     localSettings: updatedLocalSettings,

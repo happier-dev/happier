@@ -57,9 +57,11 @@ export function markChangedStorageKeys<T extends object>(
     return next;
 }
 
+const EMPTY_PATH: readonly PropertyKey[] = Object.freeze([]);
+
 /** Diff only demanded keys; replacement snapshots and ordinary domain writes use exactly this path. */
 export function publishStoragePaths(prefix: readonly PropertyKey[], next: unknown, previous: unknown, event: Notification,
-    equal: (path: readonly PropertyKey[], next: unknown, previous: unknown) => boolean = (_path, a, b) => Object.is(a, b)): void {
+    equal?: (path: readonly PropertyKey[], next: unknown, previous: unknown) => boolean): void {
     let branch: Node | undefined = root;
     for (const key of prefix) branch = branch?.children.get(key);
     if (!branch) return;
@@ -67,7 +69,7 @@ export function publishStoragePaths(prefix: readonly PropertyKey[], next: unknow
     const property = (value: unknown, key: PropertyKey): unknown => value !== null && typeof value === 'object'
         ? Reflect.get(value, key) : undefined;
     const visit = (current: Node, path: readonly PropertyKey[], after: unknown, before: unknown) => {
-        if (equal(path, after, before)) return;
+        if (equal ? equal(path, after, before) : Object.is(after, before)) return;
         for (const subscription of current.subscriptions) ready.add(subscription);
         if (current.children.size === 0) return;
         const hint = after !== null && typeof after === 'object' ? changedKeysByObject.get(after) : undefined;
@@ -75,18 +77,29 @@ export function publishStoragePaths(prefix: readonly PropertyKey[], next: unknow
             if (hint.keys.size <= current.children.size) {
                 for (const key of hint.keys) {
                     const child = current.children.get(key);
-                    if (child) visit(child, [...path, key], property(after, key), property(before, key));
+                    if (child) visit(child, equal ? [...path, key] : EMPTY_PATH, property(after, key), property(before, key));
                 }
             } else {
                 for (const [key, child] of current.children) {
-                    if (hint.keys.has(key)) visit(child, [...path, key], property(after, key), property(before, key));
+                    if (hint.keys.has(key)) visit(child, equal ? [...path, key] : EMPTY_PATH, property(after, key), property(before, key));
                 }
             }
             return;
         }
-        for (const [key, child] of current.children) visit(child, [...path, key], property(after, key), property(before, key));
+        for (const [key, child] of current.children) visit(child, equal ? [...path, key] : EMPTY_PATH, property(after, key), property(before, key));
     };
-    visit(branch, prefix, next, previous);
+    visit(branch, equal ? prefix : EMPTY_PATH, next, previous);
+    if (ready.size === 0) return;
+    if (ready.size === 1) {
+        const subscription = ready.values().next().value!;
+        if (!subscription.active) return;
+        try {
+            subscription.listener(event);
+        } catch (error) {
+            console.error('[storage] Subscriber failed', error);
+        }
+        return;
+    }
     // Keep the existing subscribe contract's registration order across changed keys.
     for (const subscription of [...ready].sort((left, right) => left.order - right.order)) {
         if (!subscription.active) continue;

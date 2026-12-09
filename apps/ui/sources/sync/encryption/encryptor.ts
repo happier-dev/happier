@@ -91,6 +91,7 @@ export type AES256EncryptionOptions = Partial<AesStringCryptoAdapter> & Readonly
 }>;
 
 export const DEFAULT_AES_BATCH_CONCURRENCY_LIMIT = 4;
+const EMPTY_AES_GCM_AAD = new Uint8Array(0);
 const DEFAULT_AES_BASE64_DECRYPT_WORKER_THRESHOLD_BYTES = 256 * 1024;
 const STATIC_EXPO_PUBLIC_HAPPIER_CRYPTO_JSON_DECRYPT_WORKER_THRESHOLD_BYTES =
     process.env.EXPO_PUBLIC_HAPPIER_CRYPTO_JSON_DECRYPT_WORKER_THRESHOLD_BYTES;
@@ -343,7 +344,7 @@ export class AES256Encryption implements Encryptor, Decryptor {
     /** Raw payloads use the same V0 frame, without the JSON/string adapter. */
     async encryptBytes(plaintext: Uint8Array): Promise<Uint8Array> {
         const nonce = getRandomBytes(SESSION_DATA_KEY_NONCE_BYTES);
-        const ciphertext = await sealAes256GcmBytes({ key: this.secretKey, nonce, aad: new Uint8Array(), plaintext });
+        const ciphertext = await sealAes256GcmBytes({ key: this.secretKey, nonce, aad: EMPTY_AES_GCM_AAD, plaintext });
         const payload = new Uint8Array(nonce.length + ciphertext.length);
         payload.set(nonce);
         payload.set(ciphertext, nonce.length);
@@ -353,7 +354,7 @@ export class AES256Encryption implements Encryptor, Decryptor {
     async decryptBytes(bundle: Uint8Array): Promise<Uint8Array> {
         const parts = readSessionDataKeyBundleV0(bundle);
         if (parts.status !== 'ready') throw new Error('Unsupported Artifact binary encryption frame');
-        return openAes256GcmBytes({ key: this.secretKey, nonce: parts.nonce, aad: new Uint8Array(),
+        return openAes256GcmBytes({ key: this.secretKey, nonce: parts.nonce, aad: EMPTY_AES_GCM_AAD,
             ciphertext: parts.payload.subarray(SESSION_DATA_KEY_NONCE_BYTES) });
     }
 
@@ -389,11 +390,17 @@ export class AES256Encryption implements Encryptor, Decryptor {
                     const key = await this.getWebEncryptKey();
                     return await mapWithConcurrency(data, this.batchConcurrencyLimit, async (item) => {
                         const plaintext = encodeUTF8(serializeSessionDataKeyValue(item));
-                        const iv = new Uint8Array(getRandomBytes(SESSION_DATA_KEY_NONCE_BYTES));
+                        const rawIv = getRandomBytes(SESSION_DATA_KEY_NONCE_BYTES);
+                        const iv = rawIv.buffer instanceof ArrayBuffer && rawIv.byteOffset === 0 && rawIv.byteLength === rawIv.buffer.byteLength
+                            ? rawIv as Uint8Array<ArrayBuffer>
+                            : new Uint8Array(rawIv);
+                        const plaintextInput = plaintext.buffer instanceof ArrayBuffer && plaintext.byteOffset === 0 && plaintext.byteLength === plaintext.buffer.byteLength
+                            ? plaintext as Uint8Array<ArrayBuffer>
+                            : new Uint8Array(plaintext);
                         const ciphertext = await globalThis.crypto.subtle.encrypt(
                             { name: 'AES-GCM', iv },
                             key,
-                            new Uint8Array(plaintext),
+                            plaintextInput,
                         );
                         const ciphertextBytes = new Uint8Array(ciphertext);
                         const payload = new Uint8Array(iv.length + ciphertextBytes.length);
@@ -470,9 +477,12 @@ export class AES256Encryption implements Encryptor, Decryptor {
 
     private async decryptBase64Reference(data: readonly string[], options: DecryptOptions = {}): Promise<(any | null)[]> {
         const thresholdBytes = readAesBase64DecryptWorkerThresholdBytes();
+        const isLargeByIndex = thresholdBytes <= 0
+            ? null
+            : data.map((value) => hasBase64PayloadAtLeastBytes(value, thresholdBytes));
         const hasLargePayload = thresholdBytes <= 0
             ? data.length > 0
-            : data.some((value) => hasBase64PayloadAtLeastBytes(value, thresholdBytes));
+            : isLargeByIndex!.some(Boolean);
         const decryptOne = async (item: string, index: number): Promise<any | null> => {
             try {
                 return await this.decryptSingleBundle(decodeBase64(item, 'base64'), index, options);
@@ -485,9 +495,10 @@ export class AES256Encryption implements Encryptor, Decryptor {
             return await mapWithConcurrency(data, this.batchConcurrencyLimit, decryptOne);
         }
         const results: (any | null)[] = [];
-        for (const item of data) {
-            results.push(await decryptOne(item, results.length));
-            if (hasBase64PayloadAtLeastBytes(item, thresholdBytes)) {
+        for (let index = 0; index < data.length; index += 1) {
+            const item = data[index]!;
+            results.push(await decryptOne(item, index));
+            if (isLargeByIndex === null || isLargeByIndex[index]) {
                 await yieldToEventLoop();
             }
         }

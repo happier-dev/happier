@@ -12,6 +12,12 @@ import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/execut
 import { normalizeAgentCatalogId } from '@/agents/backendCatalog/agentCatalogProjection';
 import { useAgentCatalogIdentities } from '@/agents/registry/useSessionAgentCatalogIdentity';
 
+const BULK_MACHINE_LABELS_SCOPE = Object.freeze({
+  machines: true as const,
+  machineListByServerId: true as const,
+  profileScope: true as const,
+});
+
 /**
  * The display name of each frozen target, for the To list. One narrow selector over the target ids only, so a
  * streaming target never renders the composer (P03 ruling 18:22Z: no whole Session subscriptions).
@@ -32,10 +38,11 @@ export function useBulkSessionTargetNames(
       return previous;
     };
   }, [store, targets]);
-  return useStorage(selector, {
+  const scope = React.useMemo(() => ({
     sessions: targets.map((target) => target.sessionId),
     sessionListRowsByServerId: [...new Set(targets.map((target) => target.serverId))],
-  });
+  }), [targets]);
+  return useStorage(selector, scope);
 }
 
 /**
@@ -55,7 +62,7 @@ export function useBulkSessionMachineLabels(
       return previous;
     };
   }, [store, machines]);
-  return useStorage(selector, { machines: true, machineListByServerId: true, profileScope: true });
+  return useStorage(selector, BULK_MACHINE_LABELS_SCOPE);
 }
 
 /** The id the Machine-scoped Agent catalog knows a target's Agent by (bundled, installed or contributed). */
