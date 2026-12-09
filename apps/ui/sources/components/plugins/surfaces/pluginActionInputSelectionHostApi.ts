@@ -203,18 +203,23 @@ export function createPluginActionInputSelector(input: PluginActionInputSelectio
                         return selected.kind === 'unavailable'
                             ? errorPayload('unavailable', selected.reason) : readBoundedSelectionResult(selected);
                     }
-                    if ('candidates' in parsed.data) {
-                        if (!input.host.accountLifetime) return errorPayload('unavailable', 'host_unavailable');
-                        if (parsed.data.candidates.length === 0) return errorPayload('unavailable', 'saved_project_required');
+                    if ('projectQuery' in parsed.data) {
+                        const lifetime = input.host.accountLifetime;
+                        if (!lifetime) return errorPayload('unavailable', 'host_unavailable');
                         const { presentNewSessionPlacementSelection } = await import(
                             '@/components/sessions/new/presentNewSessionPlacementSelection'
                         );
-                        const presentation = presentNewSessionPlacementSelection(parsed.data.candidates, input.anchor);
+                        let empty = false;
+                        const query = parsed.data.projectQuery;
+                        const presentation = presentNewSessionPlacementSelection({ query, scope: lifetime.scope,
+                            ...(query.kind === 'saved' ? { onEmpty: () => { empty = true; } } : {}),
+                        }, input.anchor);
                         const cancel = () => presentation.close();
                         signal?.addEventListener('abort', cancel, { once: true });
                         if (signal?.aborted) cancel();
                         try {
                             const candidate = await presentation.result;
+                            if (empty) return errorPayload('unavailable', 'saved_projects_empty');
                             return candidate === null ? { kind: 'cancelled' }
                                 : readBoundedSelectionResult({ kind: 'sessionPlacement', candidate });
                         } finally {

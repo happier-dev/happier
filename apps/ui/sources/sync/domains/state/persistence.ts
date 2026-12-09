@@ -184,6 +184,8 @@ export interface NewSessionDraft {
     initialSessionFacts?: SessionIdentityAdditions;
     sessionPlacement?: SessionAuthoringValueV1['sessionPlacement'];
     memoryEnabled?: boolean;
+    /** One-Session "run directly this time" override; device-local (see newSessionDraftLocalState). */
+    isolationOverride?: 'directly';
     promptStack?: SessionPromptStackV1;
     instructionsDraft?: SessionInstructionsAuthoringDraft | null;
     /** Original admitted return destination, independent of editable execution placement. */

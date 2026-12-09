@@ -1,16 +1,21 @@
-import type { PluginUiSessionPlacementCandidateV1 } from '@happier-dev/protocol/plugins/ui';
+import type { PluginUiSessionPlacementCandidateV1, PluginUiSessionPlacementProjectQueryV1 } from '@happier-dev/protocol/plugins/ui';
 import { SelectionList, SELECTION_LIST_MODAL_MAX_HEIGHT, resolveSelectionListModalHeightBehavior } from '@/components/ui/selectionList';
 import type { PopoverAnchor } from '@/components/ui/popover';
 import { Modal } from '@/modal';
 import { createDeferredOnce } from '@/modal/async/createDeferredOnce';
 import { createAnchoredPickerChrome } from '@/modal/components/card/anchoredSheetChrome';
 import { t } from '@/text';
-import { createNewSessionPlacementSelectionStep } from './newSessionPlacementSelectionStep';
+import { createNewSessionPlacementSelectionStep, createSavedProjectPlacementSection } from './newSessionPlacementSelectionStep';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readSessionPlacementCandidateRows } from './useSessionPlacementCandidateRows';
 
 /** No-invoke presentation of New Session's existing saved-project picker. */
 export function presentNewSessionPlacementSelection(
-    candidates: readonly PluginUiSessionPlacementCandidateV1[],
+    source: readonly PluginUiSessionPlacementCandidateV1[] | Readonly<{
+        query: PluginUiSessionPlacementProjectQueryV1;
+        scope: ServerAccountScope;
+        onEmpty?: () => void;
+    }>,
     anchor?: PopoverAnchor,
 ) {
     const deferred = createDeferredOnce<PluginUiSessionPlacementCandidateV1 | null>();
@@ -26,8 +31,14 @@ export function presentNewSessionPlacementSelection(
     modalId = Modal.show({
         component: SelectionList,
         props: {
-            // The picker lives for seconds, so what the Machines say as it opens is enough.
-            rootStep: createNewSessionPlacementSelectionStep({ rows: readSessionPlacementCandidateRows(candidates), onSelect: settle }),
+            rootStep: 'query' in source ? {
+                id: 'new-session-saved-project-placement',
+                title: t('newSession.selectWorkingDirectoryTitle'),
+                inputPlaceholder: t('common.search'),
+                sections: [createSavedProjectPlacementSection({ ...source, onSelect: settle,
+                    ...(source.onEmpty === undefined ? {} : { onEmpty: () => { source.onEmpty?.(); close(); } }),
+                })],
+            } : createNewSessionPlacementSelectionStep({ rows: readSessionPlacementCandidateRows(source), onSelect: settle }),
             onSelect: () => {},
             onRequestClose: close,
             selectedOptionId: null,

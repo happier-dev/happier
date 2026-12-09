@@ -28,7 +28,7 @@ import {
   type ManagedMachineSelectionOffer,
   type ManagedMachineUse,
 } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
-import { createNewSessionPlacementCandidatesSection } from '@/components/sessions/new/newSessionPlacementSelectionStep';
+import { createNewSessionPlacementCandidatesSection, createSavedProjectPlacementSection } from '@/components/sessions/new/newSessionPlacementSelectionStep';
 import type { SessionPlacementCandidateRow } from '@/components/sessions/new/serverStartDraftCandidateSelection';
 import { useNewSessionPlacementSessions } from '@/components/sessions/new/hooks/screenModel/useNewSessionPlacementSessions';
 import {
@@ -39,7 +39,8 @@ import { announceAccessibilityMessage } from '@/components/ui/accessibility/anno
 import { SELECTION_LIST_LARGE_POPOVER_SIZE } from '@/components/ui/selectionList/_constants';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
-import type { PluginUiSessionPlacementCandidateV1 } from '@happier-dev/protocol/plugins/ui';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { PluginUiSessionPlacementCandidateV1, PluginUiSessionPlacementProjectQueryV1 } from '@happier-dev/protocol/plugins/ui';
 import type { SessionAuthoringExecutionTargetV2 } from '@happier-dev/protocol/sessions/authoring/fieldCatalog';
 import type { RunnerArtifactTarget } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
 import type { ManagedSessionPlacementV1 } from '@happier-dev/protocol/teams/managedDefaults';
@@ -581,9 +582,9 @@ export type SessionPathChoiceParams = Readonly<{
   onSelectNoFolder?: () => void;
   /** A seeded draft's unresolved saved projects: the folder picker lists them first. */
   placementCandidates?: Readonly<{
-    rows: readonly SessionPlacementCandidateRow[];
     onSelect: (candidate: PluginUiSessionPlacementCandidateV1) => void;
-  }>;
+  }> & (Readonly<{ rows: readonly SessionPlacementCandidateRow[] }>
+    | Readonly<{ query: PluginUiSessionPlacementProjectQueryV1; scope: ServerAccountScope }>);
   recentPaths?: ReadonlyArray<string>;
   readRecentPaths?: () => ReadonlyArray<string>;
   usePathPickerSearch?: boolean;
@@ -599,70 +600,67 @@ export function useSessionPathChoicePopover(
 ): AgentInputContentPopoverConfig {
   return React.useMemo<AgentInputContentPopoverConfig>(
     () => ({
-      renderContent: ({ maxHeight, requestClose }) => params.cloudCode ? (
-        <CloudCodeSelectionContent {...params.cloudCode} maxHeight={maxHeight} onRequestClose={requestClose} />
-      ) : (
-        <NewSessionPopoverPathSelectionContent
-          machineHomeDir={params.machineHomeDir || params.selectedMachine?.metadata?.homeDir || '/home'}
-          selectedPath={params.selectedPath}
-          initialSuggestionMode="history"
-          onChangeSelectedPath={params.setSelectedPath}
-          onChangeDraftSelectedPath={params.setDraftSelectedPath}
-          // Keep the path popover mounted under the tree-browser modal so
-          // dismissing the browser returns to the same picker state.
-          submitBehavior="confirm"
-          commitDraftOnBlur={true}
-          onSubmitSelectedPath={(nextPath) => {
-            params.setSelectedPath(nextPath);
-            announceAccessibilityMessage(
-              t('newSession.folder.a11y.set', { path: nextPath }),
-            );
-            requestClose();
-          }}
-          recentPaths={params.recentPaths ?? NO_STRINGS}
-          readRecentPaths={params.readRecentPaths}
-          usePickerSearch={params.usePathPickerSearch === true}
-          searchQuery={params.pathPickerSearchQuery ?? ''}
-          onChangeSearchQuery={
-            params.setPathPickerSearchQuery ?? IGNORE_SEARCH_QUERY
-          }
-          favoriteDirectories={params.favoriteDirectories}
-          onChangeFavoriteDirectories={params.setFavoriteDirectories}
-          focusInputOnSelect={false}
-          leadingSections={
-            params.placementCandidates &&
-            params.placementCandidates.rows.length > 0
-              ? [
-                  createNewSessionPlacementCandidatesSection({
-                    rows: params.placementCandidates.rows,
-                    title: t('newSession.pathPicker.suggestedTitle'),
-                    onSelect: (candidate) => {
-                      params.placementCandidates?.onSelect(candidate);
+      renderContent: ({ maxHeight, requestClose }) => {
+        if (params.cloudCode) return <CloudCodeSelectionContent {...params.cloudCode} maxHeight={maxHeight} onRequestClose={requestClose} />;
+        const source = params.placementCandidates;
+        const onSelect = (candidate: PluginUiSessionPlacementCandidateV1) => {
+          source?.onSelect(candidate);
+          requestClose();
+        };
+        const title = t('newSession.pathPicker.suggestedTitle');
+        return (
+          <NewSessionPopoverPathSelectionContent
+            machineHomeDir={params.machineHomeDir || params.selectedMachine?.metadata?.homeDir || '/home'}
+            selectedPath={params.selectedPath}
+            initialSuggestionMode="history"
+            onChangeSelectedPath={params.setSelectedPath}
+            onChangeDraftSelectedPath={params.setDraftSelectedPath}
+            // Keep the path popover mounted under the tree-browser modal so
+            // dismissing the browser returns to the same picker state.
+            submitBehavior="confirm"
+            commitDraftOnBlur={true}
+            onSubmitSelectedPath={(nextPath) => {
+              params.setSelectedPath(nextPath);
+              announceAccessibilityMessage(
+                t('newSession.folder.a11y.set', { path: nextPath }),
+              );
+              requestClose();
+            }}
+            recentPaths={params.recentPaths ?? NO_STRINGS}
+            readRecentPaths={params.readRecentPaths}
+            usePickerSearch={params.usePathPickerSearch === true}
+            searchQuery={params.pathPickerSearchQuery ?? ''}
+            onChangeSearchQuery={
+              params.setPathPickerSearchQuery ?? IGNORE_SEARCH_QUERY
+            }
+            favoriteDirectories={params.favoriteDirectories}
+            onChangeFavoriteDirectories={params.setFavoriteDirectories}
+            focusInputOnSelect={false}
+            leadingSections={
+              source === undefined ? undefined : ['query' in source
+                ? createSavedProjectPlacementSection({ ...source, title, onSelect })
+                : createNewSessionPlacementCandidatesSection({ rows: source.rows, title, onSelect })]
+            }
+            noFolderOption={
+              params.onSelectNoFolder
+                ? {
+                    selected: params.noFolderSelected === true,
+                    onSelect: () => {
+                      params.onSelectNoFolder?.();
                       requestClose();
                     },
-                  }),
-                ]
-              : undefined
-          }
-          noFolderOption={
-            params.onSelectNoFolder
-              ? {
-                  selected: params.noFolderSelected === true,
-                  onSelect: () => {
-                    params.onSelectNoFolder?.();
-                    requestClose();
-                  },
-                }
-              : undefined
-          }
-          machineBrowse={{
-            enabled: true,
-            machineId: params.selectedMachine?.id ?? null,
-            serverId: params.targetServerId ?? null,
-          }}
-          maxHeight={maxHeight}
-        />
-      ),
+                  }
+                : undefined
+            }
+            machineBrowse={{
+              enabled: true,
+              machineId: params.selectedMachine?.id ?? null,
+              serverId: params.targetServerId ?? null,
+            }}
+            maxHeight={maxHeight}
+          />
+        );
+      },
       ...LARGE_PICKER_LAYOUT,
       scrollEnabled: false,
       edgeFades: undefined,

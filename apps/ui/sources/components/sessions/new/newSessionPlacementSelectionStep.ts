@@ -1,5 +1,8 @@
-import type { PluginUiSessionPlacementCandidateV1 } from '@happier-dev/protocol/plugins/ui';
+import type { PluginUiSessionPlacementCandidateV1, PluginUiSessionPlacementProjectQueryV1 } from '@happier-dev/protocol/plugins/ui';
 import type { SelectionListSectionDescriptor, SelectionListStep } from '@/components/ui/selectionList';
+import { SELECTION_LIST_VIRTUALIZATION_THRESHOLD } from '@/components/ui/selectionList/_constants';
+import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import type { SessionPlacementCandidateRow } from './serverStartDraftCandidateSelection';
 
@@ -11,7 +14,7 @@ type PlacementSelectionParams = Readonly<{
 /** The saved-project choices, as one section: the picker below and the folder chip's picker both list them. */
 export function createNewSessionPlacementCandidatesSection(
     params: PlacementSelectionParams & Readonly<{ title?: string }>,
-): SelectionListSectionDescriptor {
+): Extract<SelectionListSectionDescriptor, { kind: 'static' }> {
     return {
         kind: 'static',
         id: 'new-session-seeded-placement-candidates',
@@ -33,5 +36,77 @@ export function createNewSessionPlacementSelectionStep(params: PlacementSelectio
         id: 'new-session-seeded-placement-root',
         title: t('newSession.selectWorkingDirectoryTitle'),
         sections: [createNewSessionPlacementCandidatesSection(params)],
+    };
+}
+
+/** Shared by the standalone picker and the New Session folder popover. */
+export function createSavedProjectPlacementSection(params: Readonly<{
+    query: PluginUiSessionPlacementProjectQueryV1;
+    scope: ServerAccountScope;
+    onSelect: PlacementSelectionParams['onSelect'];
+    onEmpty?: () => void;
+    title?: string;
+}>, pageRequest?: Readonly<{ offset: number; search: string }>): SelectionListSectionDescriptor {
+    const offset = pageRequest?.offset ?? 0;
+    return {
+        kind: 'dynamic',
+        id: `new-session-saved-projects:${offset}`,
+        resolverKey: JSON.stringify([params.scope, params.query, pageRequest?.search]),
+        title: params.title,
+        debounceMs: 0,
+        retryLabel: t('common.retry'),
+        async resolve(input, signal) {
+            const search = pageRequest?.search ?? input;
+            const [
+                { getStorage },
+                { readCurrentProjectAccountRows },
+                { listProjectPlacementPage },
+                { readSessionPlacementCandidateRows },
+            ] = await Promise.all([
+                import('@/sync/domains/state/storageStore'),
+                import('@/sync/domains/workspaces/projectAccountRows'),
+                import('@/sync/ops/actions/listProjects'),
+                import('./useSessionPlacementCandidateRows'),
+            ]);
+            if (signal.aborted) return { options: [] };
+            const storage = getStorage();
+            const held = readCurrentProjectAccountRows(storage.getState());
+            const rows = held?.status === 'ready' && areServerAccountScopesEqual(held.scope, params.scope)
+                ? held : await (await getSyncSingleton().projectAccountRowsOwnerFor(params.scope))?.read(signal);
+            if (signal.aborted) return { options: [] };
+            if (!rows || !areServerAccountScopesEqual(rows.scope, params.scope)
+                || !areServerAccountScopesEqual(storage.getState().profileScope, params.scope)) {
+                throw new Error('Project Account is unavailable');
+            }
+            const page = listProjectPlacementPage({
+                serverId: params.scope.serverId,
+                offset,
+                limit: SELECTION_LIST_VIRTUALIZATION_THRESHOLD,
+                search,
+                ...(params.query.kind === 'repository' ? { repository: params.query.repository } : {}),
+            }, rows);
+            const candidates = page.items.flatMap((item): PluginUiSessionPlacementCandidateV1[] => item.machineId === undefined ? [] : [{
+                projectKey: item.projectKey, serverId: item.serverId, machineId: item.machineId, rootPath: item.rootPath,
+                ...(item.label === undefined ? {} : { label: item.label }), reachable: item.reachable === true, worktrees: item.worktrees,
+            }]);
+            const options = createNewSessionPlacementCandidatesSection({
+                rows: readSessionPlacementCandidateRows(candidates), onSelect: params.onSelect,
+            });
+            const next = page.nextOffset;
+            if (offset === 0 && !search.trim() && next === undefined && !page.truncated && options.options.length === 0) {
+                params.onEmpty?.();
+            }
+            return { options: next === undefined ? options.options : [...options.options, {
+                id: `new-session-saved-projects-more:${next}`,
+                label: t('common.more'),
+                searchText: search,
+                openStep: {
+                    id: `new-session-saved-projects:${next}`,
+                    title: params.title ?? t('newSession.selectWorkingDirectoryTitle'),
+                    disableInputFilter: true,
+                    sections: [createSavedProjectPlacementSection(params, { offset: next, search })],
+                },
+            }] };
+        },
     };
 }

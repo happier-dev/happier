@@ -784,6 +784,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
     React.useEffect(() => {
         setSeededPlacementCandidates(initialSeededPlacementCandidates);
     }, [initialSeededPlacementCandidates]);
+    const [placementProjectQuery, setPlacementProjectQuery] = React.useState(persistedDraft?.placementProjectQuery);
+    React.useEffect(() => {
+        setPlacementProjectQuery(persistedDraft?.placementProjectQuery);
+    }, [persistedDraft?.placementProjectQuery]);
     const [launchUserAttemptId, setLaunchUserAttemptId] = React.useState<string | null>(() => (
         typeof persistedDraft?.launchUserAttemptId === 'string' ? persistedDraft.launchUserAttemptId : null
     ));
@@ -3317,6 +3321,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         backendNewSessionOptionStateByTargetKey,
         composerAttachments: newSessionComposerDocument.attachments,
         placementCandidates: seededPlacementCandidates,
+        placementProjectQuery,
         draftScope,
         draftId,
         launchUserAttemptId,
@@ -3332,6 +3337,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             return;
         }
         setSeededPlacementCandidates([]);
+        setPlacementProjectQuery(null);
         // The unresolved choices belong to this draft. Clear them durably so
         // a remount or route detour cannot resurrect a choice already made.
         persistDraftIfEnabled({
@@ -3347,13 +3353,15 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 },
             },
             placementCandidates: [],
+            placementProjectQuery: null,
         });
     }, [buildCurrentPersistedDraft, persistDraftIfEnabled, router]);
     const seededPlacementRows = useSessionPlacementCandidateRows(seededPlacementCandidates);
     // The folder chip's own picker lists the seeded saved projects first: one where-it-runs control.
-    const seededPlacementChoices = React.useMemo(() => (
-        seededPlacementRows.length > 0 ? { rows: seededPlacementRows, onSelect: selectSeededPlacement } : undefined
-    ), [seededPlacementRows, selectSeededPlacement]);
+    const seededPlacementChoices = React.useMemo(() => {
+        if (placementProjectQuery && draftScope) return { query: placementProjectQuery, scope: draftScope, onSelect: selectSeededPlacement };
+        return seededPlacementRows.length > 0 ? { rows: seededPlacementRows, onSelect: selectSeededPlacement } : undefined;
+    }, [draftScope, placementProjectQuery, seededPlacementRows, selectSeededPlacement]);
     const effectiveCurrentAuthoringDraft = currentAuthoringDraft;
     const temporaryComputerLaunchBlock = React.useMemo(() => {
         // Same "is the Agent side even present" owner the picker uses; only the

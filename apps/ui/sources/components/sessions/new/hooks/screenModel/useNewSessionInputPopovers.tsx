@@ -27,11 +27,9 @@ import {
 import type { RemoteWorkspaceWherePopoverProps } from '@/components/sessions/new/placement/remoteWorkspacePlacementPresentation';
 import { useSessionMachineChoicePopover, useSessionPathChoicePopover, type SessionMachineChoiceParams } from '@/components/sessions/new/placement/sessionPlacementPopovers';
 import { type ManagedMachineSelectionDraft, type ManagedMachineSelectionOffer, type ManagedMachineUse } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
-import type { SessionPlacementCandidateRow } from '@/components/sessions/new/serverStartDraftCandidateSelection';
-import type { PluginUiSessionPlacementCandidateV1 } from '@happier-dev/protocol/plugins/ui';
-import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import type { NewSessionMachinePickerInventory } from './useNewSessionMachinePickerInventory';
 import type { MachineIsolationWorkKind } from '@/components/machines/security/isolation/machineIsolationChoices';
+import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 
 type ExternalSessionBrowseLockContext = Parameters<typeof resolveExternalSessionBrowseLockedSource>[0];
 
@@ -47,10 +45,7 @@ export function useNewSessionInputPopovers(params: Readonly<{
     /** Chooses no folder; absent where no-folder is not offered (Temporary computer). */
     onSelectNoFolder?: () => void;
     /** A seeded draft's unresolved saved projects: the folder picker lists them first. */
-    placementCandidates?: Readonly<{
-        rows: readonly SessionPlacementCandidateRow[];
-        onSelect: (candidate: PluginUiSessionPlacementCandidateV1) => void;
-    }>;
+    placementCandidates?: Parameters<typeof useSessionPathChoicePopover>[0]['placementCandidates'];
     recentPaths: ReadonlyArray<string>;
     readRecentPaths?: () => ReadonlyArray<string>;
     usePathPickerSearch: boolean;

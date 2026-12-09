@@ -199,7 +199,7 @@ export function seedAndOpenNewSession(params: Readonly<{
             ...(seed.checkoutIntent === undefined ? {} : { checkoutIntent: seed.checkoutIntent }),
             ...(seed.placement === undefined ? {} : { placement: seed.placement }),
             ...(seed.directoryIntent === undefined ? {} : { directoryIntent: seed.directoryIntent }),
-            ...(seed.candidates === undefined ? {} : { candidates: seed.candidates }),
+            ...(seed.projectQuery === undefined ? {} : { projectQuery: seed.projectQuery }),
             ...(seed.origin === undefined ? {} : { origin: seed.origin }),
             // The public seed retains author-shaped attachment requests in the
             // draft's local supplement. The Composer owner admits them later;

@@ -5,7 +5,7 @@ import type { HappierSceneId } from '@happier-dev/plugin-ui/presentation';
 import type {
     PluginUiNewSessionPlacementV1,
     PluginUiSessionCheckoutIntentV1,
-    PluginUiSessionPlacementCandidateV1,
+    PluginUiSessionPlacementProjectQueryV1,
     PluginUiNewSessionSeedOriginV1,
 } from '@happier-dev/protocol/plugins/ui';
 
@@ -109,7 +109,7 @@ export type NewSessionDraftSeedV1 = Readonly<{
     placement?: NewSessionDraftPlacementSeedV1;
     directoryIntent?: SessionDirectoryIntentV1;
     /** Unresolved placement choices remain owned by this draft until selected. */
-    candidates?: readonly PluginUiSessionPlacementCandidateV1[];
+    projectQuery?: PluginUiSessionPlacementProjectQueryV1;
     attachments?: readonly NewSessionDraftAttachmentSeedV1[];
 }>;
 
@@ -152,7 +152,7 @@ export function newSessionDraftSeedDeclaresChangeV1(seed: NewSessionDraftSeedV1)
         || seed.directoryIntent !== undefined
         // Candidate placement is a real user-visible request even though it
         // cannot become a persisted selection until the reader picks one.
-        || (seed.candidates?.length ?? 0) > 0
+        || seed.projectQuery !== undefined
         // Attaching a selection and nothing else is a whole intent: "open New
         // Session with these entries on it" carries no prompt of its own, and
         // reading it as an empty seed would refuse the destination outright.
@@ -237,9 +237,9 @@ export function applyNewSessionDraftSeedV1(input: Readonly<{
         ...(directory === undefined ? {} : { selectedPath: directory }),
         ...(input.seed.directoryIntent?.kind === 'managed' ? { directoryKind: 'managed' as const }
             : directory === undefined ? {} : { directoryKind: undefined }),
-        ...(input.seed.candidates === undefined
+        ...(input.seed.projectQuery === undefined
             ? {}
-            : { placementCandidates: input.seed.candidates }),
+            : { placementProjectQuery: input.seed.projectQuery, placementCandidates: [] }),
         // A seeded New Session is a Session. An Automation draft left in the
         // scope would otherwise swallow the seed into an Automation definition.
         entryIntent: 'session',

@@ -5,7 +5,6 @@ import type { NewSessionDraft } from '@/sync/domains/state/persistence';
 import {
     applyNewSessionDraftSeedV1,
     seedNewSessionDraftV1,
-    type NewSessionDraftSeedV1,
 } from './newSessionDraftSeed';
 
 function existingDraft(overrides: Partial<NewSessionDraft> = {}): NewSessionDraft {
@@ -139,23 +138,15 @@ describe('applyNewSessionDraftSeedV1', () => {
         });
     });
 
-    it('keeps unresolved placement choices on the same draft owner', () => {
-        const candidates: NonNullable<NewSessionDraftSeedV1['candidates']> = [{
-            projectKey: { id: 'project-b' },
-            serverId: 'server-b',
-            machineId: 'machine-b',
-            rootPath: '/repo-b',
-            reachable: true,
-            worktrees: [],
-        }];
-
+    it('keeps the saved project query on the seeded draft', () => {
+        const projectQuery = { kind: 'saved' } as const;
         const seeded = applyNewSessionDraftSeedV1({
-            seed: { candidates },
+            seed: { projectQuery },
             existingDraft: null,
             updatedAt: 5,
         });
 
-        expect(seeded.placementCandidates).toEqual(candidates);
+        expect(seeded.placementProjectQuery).toEqual(projectQuery);
     });
 });
 
