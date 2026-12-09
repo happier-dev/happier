@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { ClientActionRpcFailureCodeV1Schema, ActionFailureCauseV1Schema, projectActionFailureCauseV1, readActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ExternalActionPreOpenFailureCodeSchema, type ExternalActionPreOpenFailureCode } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc/errors';
 import type { MachineAdmission, MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 
@@ -77,21 +78,7 @@ export { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 };
  * semantics; this boundary only proves that a response belongs to the
  * requested relay.
  */
-export type ExternalActionPlacementErrorCode =
-    | ReturnType<typeof ClientActionRpcFailureCodeV1Schema.parse>
-    | "credential_scope_denied"
-    | "source_access_denied"
-    | "source_changed"
-    | "target_required"
-    | "target_not_local"
-    | "target_unavailable"
-    | "preset_limit_reached"
-    | "action_not_admitted"
-    | "database_transaction_conflict_exhausted"
-    | "database_transaction_timeout"
-    | "database_connection_unavailable"
-    | "encrypted_action_unsupported"
-    | "session_input_target_update_required";
+export type ExternalActionPlacementErrorCode = ExternalActionPreOpenFailureCode;
 
 export type ExternalActionDaemonDispatchResult =
     | ParsedExternalActionDaemonDispatchResult
@@ -219,11 +206,9 @@ interface DispatchPhaseFailure {
     readonly phase: DispatchPhase;
     readonly errorClass: 'TypeError' | 'RangeError' | 'SyntaxError' | 'Error' | 'UnknownError';
     readonly message: 'Unexpected phase failure (details redacted)';
-    readonly authorizationRefusalCode: Extract<ApiTokenOperationError['code'], 'credential_scope_denied' | 'source_access_denied' | 'source_changed'> | null;
+    readonly authorizationRefusalCode: ExternalActionPlacementErrorCode | null;
     readonly grantReason: ApiTokenGrantDenialReasonV1 | null;
     readonly databaseErrorCode: ReturnType<typeof readDatabaseErrorCode>;
-    /** The mint's own typed refusal that its placement target is gone (retryable), kept over the generic code. */
-    readonly targetUnavailable: boolean;
     readonly failureCause?: ActionFailureCauseV1;
 }
 
@@ -268,30 +253,28 @@ function recordDispatchPhaseFailure(
     let authorizationRefusalCode: DispatchPhaseFailure['authorizationRefusalCode'] = null;
     let grantReason: ApiTokenGrantDenialReasonV1 | null = null;
     let databaseErrorCode: DispatchPhaseFailure['databaseErrorCode'] = null;
-    let targetUnavailable = false;
     try {
         errorClass = error instanceof TypeError ? 'TypeError'
             : error instanceof RangeError ? 'RangeError'
                 : error instanceof SyntaxError ? 'SyntaxError'
                     : error instanceof Error ? 'Error' : 'UnknownError';
-        if (error instanceof ApiTokenOperationError && (error.code === 'credential_scope_denied'
-            || error.code === 'source_access_denied' || error.code === 'source_changed')) {
-            authorizationRefusalCode = error.code;
+        if (error instanceof ApiTokenOperationError) {
+            const parsed = ExternalActionPreOpenFailureCodeSchema.safeParse(error.code);
+            if (parsed.success) authorizationRefusalCode = parsed.data;
             grantReason = error.grantReason ?? null;
         }
-        targetUnavailable = error instanceof ApiTokenOperationError && error.code === 'target_unavailable';
         databaseErrorCode = readDatabaseErrorCode(error);
     } catch {
         // A thrown Proxy or accessor is untrusted too; retain only the phase.
     }
+    const cause = phase === 'execution_authorization' ? projectActionFailureCauseV1(error, phase) : undefined;
     const failure: DispatchPhaseFailure = {
         kind: 'failed', phase, errorClass,
         message: 'Unexpected phase failure (details redacted)',
         authorizationRefusalCode,
         grantReason,
         databaseErrorCode,
-        targetUnavailable,
-        ...(phase === 'execution_authorization' ? { failureCause: projectActionFailureCauseV1(error, phase) } : {}),
+        ...(cause === undefined ? {} : { failureCause: { ...cause, errorCode: cause.errorCode ?? authorizationRefusalCode } }),
     };
     return failure;
 }
@@ -310,7 +293,7 @@ async function runDispatchPhase<T>(
 }
 
 function projectDispatchPhaseFailureCode(failure: DispatchPhaseFailure): ExternalActionPlacementErrorCode {
-    return failure.authorizationRefusalCode ?? failure.databaseErrorCode ?? (failure.phase === 'execution_authorization' && !failure.targetUnavailable
+    return failure.authorizationRefusalCode ?? failure.databaseErrorCode ?? (failure.phase === 'execution_authorization'
         ? 'action_not_admitted' : 'target_unavailable');
 }
 

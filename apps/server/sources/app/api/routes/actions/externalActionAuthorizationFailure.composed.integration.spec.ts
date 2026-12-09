@@ -71,7 +71,7 @@ it.each([
     } finally { await instance.close(); }
 });
 
-it('retains an execution authorization exception as an unadmitted failure without inventing machine unavailability', async () => {
+it('distinguishes a typed execution authorization refusal from an unexpected exception', async () => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: account.id,
         metadata: encodePlainMachineStoredContent({ host: 'guest', platform: 'linux', happyCliVersion: 'test',
@@ -90,24 +90,41 @@ it('retains an execution authorization exception as an unadmitted failure withou
         forwardRpc: async () => { forwarded = true; return { ok: false, error: 'RPC_METHOD_NOT_AVAILABLE' }; } }) });
     // Genuine persistence boundary: the default Home mint reads Machine custody here.
     // Admission uses its real transaction delegate; no authorization logic is replaced.
+    let custodyDisappeared = false;
     const findMachine = db.machine.findUnique.bind(db.machine);
     const custodyRead = vi.spyOn(db.machine, 'findUnique').mockImplementation(args => {
-        if (args.select?.accountId && args.select.installationId && Object.keys(args.select).length === 2) {
+        if (!custodyDisappeared && args.select?.accountId && args.select.installationId && Object.keys(args.select).length === 2) {
             throw new Error('PRIVATE_MINT_CAUSE');
         }
         return findMachine(args);
     });
+    const findAccount = db.account.findUnique.bind(db.account);
+    const accountRead = vi.spyOn(db.account, 'findUnique').mockImplementation(args => {
+        if (custodyDisappeared && args.select?.encryptionMode && Object.keys(args.select).length === 1) {
+            return findAccount({ ...args, where: { id: 'expired-authorization-account' } });
+        }
+        return findAccount(args);
+    });
     try {
-        const response = await instance.inject({ method: 'POST', url: '/v1/actions/machines.services.list',
+        const request = { method: 'POST' as const, url: '/v1/actions/machines.services.list',
             headers: { authorization: `Bearer ${token}` }, payload: { v: 1,
-                target: { kind: 'machine', machineId: machine.id }, input: { serverId: homeId, machineId: machine.id } } });
-        expect(response.statusCode, response.body).toBe(200);
-        expect(ExternalActionResponseEnvelopeV1Schema.parse(response.json()).execution).toMatchObject({
+                target: { kind: 'machine', machineId: machine.id }, input: { serverId: homeId, machineId: machine.id } } };
+        const unexpected = await instance.inject(request);
+        expect(unexpected.statusCode, unexpected.body).toBe(200);
+        expect(ExternalActionResponseEnvelopeV1Schema.parse(unexpected.json()).execution).toMatchObject({
             ok: false, errorCode: 'action_not_admitted', failureCause: {
                 phase: 'execution_authorization', errorClass: 'Error', errorCode: null, httpStatus: null,
             },
         });
-        expect(response.body).not.toMatch(/PRIVATE_MINT_CAUSE|machine_offline|reconnect_machine|target_unavailable/);
+        expect(unexpected.body).not.toMatch(/PRIVATE_MINT_CAUSE|machine_offline|reconnect_machine|target_unavailable/);
+        custodyDisappeared = true;
+        const refused = await instance.inject(request);
+        expect(refused.statusCode, refused.body).toBe(200);
+        expect(ExternalActionResponseEnvelopeV1Schema.parse(refused.json()).execution).toMatchObject({
+            ok: false, errorCode: 'invalid_token', failureCause: {
+                phase: 'execution_authorization', errorClass: 'Error', errorCode: 'invalid_token', httpStatus: null,
+            },
+        });
         expect(forwarded).toBe(false);
-    } finally { custodyRead.mockRestore(); await instance.close(); }
+    } finally { accountRead.mockRestore(); custodyRead.mockRestore(); await instance.close(); }
 });
