@@ -23,6 +23,8 @@ import { plugin as seo } from '../../../../../packages/plugins/seo/src/manifest'
 import { SEO_ACTION_IDS as ids } from '../../../../../packages/plugins/seo/src/seoActionIds';
 import { seoDatabase } from '../../../../../packages/plugins/seo/src/database';
 import { gscAccount, GSC_API_ORIGIN, GSC_SERVICE, GSC_TOKEN_ORIGIN } from '../../../../../packages/plugins/seo/src/gscAccount';
+import { DATAFORSEO_ACTION_IDS } from '../../../../../packages/plugins/seo-dataforseo/src/dataForSeoActionIds';
+import { DATAFORSEO_ACCOUNT, DATAFORSEO_ORIGIN, DATAFORSEO_PURPOSE } from '../../../../../packages/plugins/seo-dataforseo/src/provider';
 import { plugin as dataForSeo } from '../../../../../packages/plugins/seo-dataforseo/src/manifest';
 import { createCaptureSqliteFixture } from '../../../../../packages/plugins/telemetry/src/testing/sqlite';
 
@@ -42,7 +44,7 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
     const requests: Array<{ url: string; authorization?: string }> = [];
     // Long metadata makes the SQLite byte ceiling bind well before the row ceiling.
     const extra = Array.from({ length: 28 }, (_, index) => `/guide-${String(index).padStart(2, '0')}`);
-    const sitemap = ['/', '/blocked', ...extra];
+    const sitemap = ['/', '/blocked', '/missing', ...extra];
     const web = createServer((request, response) => {
         const url = request.url!;
         requests.push({ url, authorization: request.headers.authorization });
@@ -71,10 +73,13 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
         }
         if (url !== '/') {
             const text = `${url} ${'content '.repeat(130)}`;
+            const headline = `Guide ${url.slice('/guide-'.length)}`;
+            const article = JSON.stringify({ '@type': 'Article', headline,
+                author: { '@type': 'Person', name: 'Guide writer' }, datePublished: '2026-12-01' });
             return response.end(`<title>${text}</title><meta name="description" content="${text}">
                 <meta property="og:title" content="Guide"><meta property="og:description" content="Read the guide">
-                <meta property="og:image" content="/card.png"><h1>Guide</h1>
-                <script type="application/ld+json">{"@type":"Article"}</script>`);
+                <meta property="og:image" content="/card.png"><h1>${headline}</h1>
+                <script type="application/ld+json">${article}</script>`);
         }
         response.write(`<!doctype html><html><head><title>Growth</title><meta name="description" content="Growth guides">
             <meta property="og:title" content="Growth"><meta property="og:description" content="Growth guides">
@@ -141,20 +146,15 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
     const logs: unknown[][] = [];
     const record = (...entries: unknown[]) => { logs.push(entries); };
     const logger = { debug: record, info: record, warn: record, error: record, diagnostic: record };
-    const account = { service: { pluginId: dataForSeo.manifest.id, localId: 'dataforseo' }, accountId: 'research' };
+    const account = { service: { pluginId: dataForSeo.manifest.id, localId: DATAFORSEO_ACCOUNT }, accountId: 'research' };
     const request = vi.fn<NonNullable<PluginTestServicesFixture['http']>['request']>(
         async input => {
             expect(new Headers(input.headers).get('authorization')).toBe(basic);
-            const overview = input.url.endsWith('/keyword_overview/live');
-            expect(input.url).toBe(`https://api.dataforseo.com/v3/dataforseo_labs/google/${overview ? 'keyword_overview' : 'ranked_keywords'}/live`);
-            expect(JSON.parse(Buffer.from(input.body!).toString())).toEqual(overview
-                ? [{ keywords: ['growth'], location_code: 2840, language_code: 'en' }]
-                : [{ target: 'fathom.example', item_types: ['organic'] }]);
-            const items = overview ? [{ keyword: 'growth', keyword_info: { search_volume: 40 }, keyword_properties: { keyword_difficulty: 9 } }]
-                : ['/', '/guide-00'].map(path => ({
-                keyword_data: { keyword: 'growth', location_code: 2840, language_code: 'en', keyword_info: { search_volume: 40 } },
-                ranked_serp_element: { serp_item: { type: 'organic', url: origin + path } },
-            }));
+            expect(input.url).toBe(`${DATAFORSEO_ORIGIN}/v3/dataforseo_labs/google/keyword_overview/live`);
+            expect(JSON.parse(Buffer.from(input.body!).toString())).toEqual([
+                { keywords: ['growth'], location_code: 2840, language_code: 'en' },
+            ]);
+            const items = [{ keyword: 'growth', keyword_info: { search_volume: 40 }, keyword_properties: { keyword_difficulty: 9 } }];
             return { status: 200, finalUrl: input.url, headers: {},
                 body: Buffer.from(JSON.stringify({ status_code: 20000, tasks: [{ status_code: 20000, result: [{ items }] }] })) };
         });
@@ -184,14 +184,15 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
     }, createPluginInvocationServiceBinding(occurrenceId, 'seo-fixture-binding'));
     const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
         publicKeyEncoding: { type: 'spki', format: 'pem' } });
-    let providerBound = true;
+    const serviceAccountMode = gscAccount.declaration.authentication.modes.find(mode => mode.kind === 'manual');
+    if (!serviceAccountMode) throw new Error('Search Console no longer declares a service account mode');
     const contributor = await createPluginTestkit({ manifest: dataForSeo.manifest, module: dataForSeo, services: {
         connectedAccounts: { ...unavailable.connectedAccounts,
-            async getBinding(purpose) {
-                expect(purpose).toBe('dataforseo-audit');
-                return providerBound ? { purpose, service: account.service, account, target: { kind: 'account', displayName: 'Research' } } : null;
+            async materialize(purpose, _input, options) {
+                expect(purpose).toBe(DATAFORSEO_PURPOSE);
+                expect(options?.expectedAccount).toEqual(account);
+                return { kind: 'httpHeaders', headers: { authorization: basic } };
             },
-            async materialize() { return { kind: 'httpHeaders', headers: { authorization: basic } }; },
         },
         http: { ...unavailable.http, request }, logger,
     } });
@@ -201,10 +202,16 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
         resolveCurrentPluginMaterializationRef,
         services: { logger, storage: { ...storage, account: accountStorage, daemon: { ...storage.daemon, async database() { return boundedDb; } } },
             http: gscHttp,
+            // This local site has no placement record on its Home yet.
+            growthPlacement: { async read() { return null; } } as PluginTestServicesFixture['growthPlacement'],
             connectedAccounts: { ...unavailable.connectedAccounts, async materialize(_purpose, input, options) {
                 return gscAccount.runtime.materialize!(input, {
                     signal: options?.signal ?? new AbortController().signal, services: { http: gscHttp },
-                    credentials: { async get(key: string) { return key === 'client_email' ? 'seo@example.test' : privateKey; } },
+                    configuration: { target: { modeId: serviceAccountMode.id } },
+                    credentials: { async get(key: string) {
+                        if (key === 'client_email') return 'seo@example.test';
+                        return key === 'private_key' ? privateKey : null;
+                    } },
                 } as Parameters<NonNullable<typeof gscAccount.runtime.materialize>>[1], options);
             } },
         },
@@ -270,28 +277,29 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
         { code: 'missing_og_card', severity: 'Info', urls: [origin + '/'] },
         { code: 'retired_schema', severity: 'Info', urls: [origin + '/'] },
         { code: 'page_inconclusive', severity: 'Info', urls: [origin + '/blocked'] },
+        { code: 'http_error', severity: 'Critical', urls: [origin + '/missing'] },
+        { code: 'sitemap_mismatch', severity: 'Warning', urls: [origin + '/missing'] },
         { code: 'ai_search_bot_blocked', severity: 'Warning', urls: [origin + '/'] },
         { code: 'broken_llms_link', severity: 'Warning', urls: [origin + '/missing'] },
     ]);
-    expect(audit).toMatchObject({ extensions: [
-        { code: 'dataforseo_keyword_cannibalization', severity: 'Warning', urls: [origin + '/', origin + '/guide-00'], source: dataForSeo.manifest.id },
-    ] });
+    expect(audit).toMatchObject({ extensions: [] });
     expect(audit).toMatchObject({ robots: { bots: expect.arrayContaining([
         { agent: 'GPTBot', purpose: 'training', allowed: false },
-        { agent: 'OAI-SearchBot', purpose: 'search', allowed: false },
+        { agent: 'OAI-SearchBot', purpose: 'ai_search', allowed: false },
         { agent: 'ClaudeBot', purpose: 'training', allowed: false },
     ]) } });
     expect(sqlite.queryRows.length - auditStart).toBeGreaterThan(2);
-    expect(request).toHaveBeenCalledTimes(1);
-    providerBound = false;
     await expect(host.invokeAction(ids.keywordMetric, { keyword: 'growth' }, auditPlacement)).resolves.toEqual({ metric: null });
-    expect(request).toHaveBeenCalledTimes(1);
-    providerBound = true;
-    await expect(host.invokeAction(ids.keywordMetric, { keyword: 'growth' }, auditPlacement)).resolves.toEqual({ metric: { volume: 40, difficulty: 9 } });
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).not.toHaveBeenCalled();
+    await expect(contributor.invokeAction(DATAFORSEO_ACTION_IDS.keywordMetrics, {
+        credentialRef: account, keywords: ['growth'], locationCode: 2840, languageCode: 'en',
+    }, placement)).resolves.toMatchObject({ keywords: [{ keyword: 'growth', searchVolume: 40, difficulty: 9 }] });
+    expect(request).toHaveBeenCalledOnce();
     expect(connect).toHaveBeenCalled();
 
-    await action(ids.gscSync, { siteId, connectedAccount: { service: { pluginId: seo.manifest.id, localId: GSC_SERVICE }, accountId: 'search' } });
+    await expect(action(ids.gscSync, {
+        siteId, connectedAccount: { service: { pluginId: seo.manifest.id, localId: GSC_SERVICE }, accountId: 'search' },
+    })).resolves.toMatchObject({ dailyRows: 0, queries: 0, pages: 0 });
     expect(gscRequests[0]).toBe(GSC_TOKEN_ORIGIN);
     expect(new Set(gscRequests)).toEqual(new Set([GSC_TOKEN_ORIGIN, GSC_API_ORIGIN]));
     const network = seo.manifest.hostAccess?.required.find(access => access.id === 'gsc-api');
