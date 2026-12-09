@@ -58,7 +58,7 @@ function fieldsForSchema(schema: z.ZodMiniType, nested: readonly ActionInputFiel
 }
 
 const BROWSER_LOCATION_LABELS = {
-  managed: 'Browser on the Machine', embedded: 'Happier',
+  managed: 'Browser on the Machine', embedded: 'Happier', userBrowser: 'Your browser',
 } satisfies Record<Exclude<z.infer<typeof BrowserOpenViewCommandV1Schema>['engineOverride'], undefined>, string>;
 
 const BROWSER_PAGE_TYPE_LABELS = {
