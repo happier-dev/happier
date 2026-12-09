@@ -114,7 +114,7 @@ export async function callWorkflowAction<TResult>(params: Readonly<{
         throw new WorkflowActionError({
             message: result.error || params.fallbackMessage || 'Workflow request failed',
             rawCode: result.errorCode || null,
-            actionFailure: { ...result, ...(requestId === undefined ? {} : { requestId }) },
+            actionFailure: (() => { const { requestId: _rawRequestId, ...rest } = result; return { ...rest, ...(requestId === undefined ? {} : { requestId }) }; })(),
             ...(failure.success ? { failure: failure.data } : {}),
             ...(result.details === undefined ? {} : { rawDetails: result.details }),
         });
