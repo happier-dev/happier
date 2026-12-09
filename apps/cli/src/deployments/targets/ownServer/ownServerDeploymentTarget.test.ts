@@ -3471,7 +3471,7 @@ describe('own-server target at the Action host boundary', () => {
                                     blockId: row.blockId, lifecycle: row.lifecycle, reason: row.reason,
                                     failureCause: row.failureCause,
                                 })) };
-                                expect(drilled, JSON.stringify(diagnostics)).toMatchObject({ state: 'succeeded' });
+                                expect(drilled, JSON.stringify(diagnostics)).toMatchObject({ state: unavailableSnapshot ? 'failed' : 'succeeded' });
                                 for (const blockId of unavailableSnapshot ? ['cleanupServices', 'stopService']
                                     : ['verify', 'prepareRestore', 'confirmRestore', 'stopService']) {
                                     expect(store.list().find(row => row.blockId === blockId), JSON.stringify(diagnostics))
