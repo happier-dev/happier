@@ -393,10 +393,52 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
   const hostNode = React.useRef<unknown>(null);
   const rootZoneNode = React.useRef<unknown>(null);
   const rowNodes = React.useRef(new Map<string, unknown>());
+  const cachedGeometryRef = React.useRef<Readonly<{
+    tree: typeof tree;
+    rows: TreeRow[];
+    dropZones: TreeContainerDropZone[];
+  }> | null>(null);
+  const invalidateGeometryCache = React.useCallback(() => {
+    cachedGeometryRef.current = null;
+  }, []);
   const registerRow = React.useCallback((key: string, node: unknown) => {
     if (node) rowNodes.current.set(key, node);
     else rowNodes.current.delete(key);
+    cachedGeometryRef.current = null;
   }, []);
+  const readCachedGeometry = () => {
+    if (cachedGeometryRef.current && cachedGeometryRef.current.tree === tree) {
+      return cachedGeometryRef.current;
+    }
+    const rows: TreeRow[] = [];
+    for (const node of tree) {
+      const bounds = readWindowBounds(rowNodes.current.get(node.key));
+      if (!bounds) continue;
+      rows.push({
+        id: node.key,
+        parentId: node.parentKey,
+        containerId: node.parentKey ?? ROOT_ZONE_ID,
+        depth: node.depth,
+        kind: node.kind === 'branch' ? 'container' : 'leaf',
+        bounds,
+      });
+    }
+    const rootBounds = readWindowBounds(rootZoneNode.current);
+    const dropZones: TreeContainerDropZone[] = rootBounds
+      ? [
+          {
+            containerId: ROOT_ZONE_ID,
+            rootId: ROOT_ZONE_ID,
+            parentId: null,
+            depth: 0,
+            bounds: rootBounds,
+            role: 'root-after-last',
+          },
+        ]
+      : [];
+    cachedGeometryRef.current = { tree, rows, dropZones };
+    return cachedGeometryRef.current;
+  };
   const targetId = `artifact-folder-tree:${React.useId()}`;
   const { runtime } = useArtifactBrowserDropTarget({
     id: targetId,
@@ -404,37 +446,11 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
     isCurrent: () => scope !== null,
     getCatalog: () => ({ folders, revision: catalog.revision, canWrite }),
     getBounds: () => readWindowBounds(hostNode.current),
-    getRows: () =>
-      tree.flatMap((node): TreeRow[] => {
-        const bounds = readWindowBounds(rowNodes.current.get(node.key));
-        return bounds
-          ? [
-              {
-                id: node.key,
-                parentId: node.parentKey,
-                containerId: node.parentKey ?? ROOT_ZONE_ID,
-                depth: node.depth,
-                kind: node.kind === 'branch' ? 'container' : 'leaf',
-                bounds,
-              },
-            ]
-          : [];
-      }),
-    getDropZones: (): TreeContainerDropZone[] => {
-      const bounds = readWindowBounds(rootZoneNode.current);
-      return bounds
-        ? [
-            {
-              containerId: ROOT_ZONE_ID,
-              rootId: ROOT_ZONE_ID,
-              parentId: null,
-              depth: 0,
-              bounds,
-              role: 'root-after-last',
-            },
-          ]
-        : [];
+    measureBounds: async () => {
+      cachedGeometryRef.current = null;
     },
+    getRows: () => readCachedGeometry().rows,
+    getDropZones: () => readCachedGeometry().dropZones,
     describeFolder: (folder) =>
       folder?.name ?? t('artifacts.browser.folders.topLevel'),
     // One line on the carried card: "Move to Reviews" (lab `c-art TD`).
@@ -482,6 +498,37 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
       { tag: 'ArtifactFolderTree.moveIntoNewFolder' },
     );
   }, [canWrite, folders, pendingMove, runtime, scopeKey, targetId]);
+  React.useEffect(() => {
+    let wasCarrying = runtime.getSnapshot().phase === 'carrying';
+    let detachWindow: (() => void) | null = null;
+    const syncWindowListeners = (carrying: boolean) => {
+      if (carrying && !detachWindow && typeof window !== 'undefined') {
+        window.addEventListener('scroll', invalidateGeometryCache, true);
+        window.addEventListener('resize', invalidateGeometryCache);
+        detachWindow = () => {
+          window.removeEventListener('scroll', invalidateGeometryCache, true);
+          window.removeEventListener('resize', invalidateGeometryCache);
+          detachWindow = null;
+        };
+      } else if (!carrying && detachWindow) {
+        detachWindow();
+      }
+    };
+    syncWindowListeners(wasCarrying);
+    const unsub = runtime.subscribe(() => {
+      const carrying = runtime.getSnapshot().phase === 'carrying';
+      if (carrying !== wasCarrying) {
+        wasCarrying = carrying;
+        invalidateGeometryCache();
+        syncWindowListeners(carrying);
+      }
+    });
+    return () => {
+      unsub();
+      detachWindow?.();
+      invalidateGeometryCache();
+    };
+  }, [invalidateGeometryCache, runtime]);
   const dropDom = useEntityDropDomBinding(scope ? runtime : undefined);
   const hostRef = React.useCallback(
     (node: unknown) => {

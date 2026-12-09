@@ -5,17 +5,26 @@ import type { TreeContentBounds, TreeViewportMetrics } from '../geometry/treeCon
 
 /** Narrow RN, DOM and ScrollView hosts at the single platform measurement boundary. */
 export function toTreeDropMeasurableRef(node: unknown): TreeDropMeasurableRef | null {
-    const visited = new Set<object>();
-    let nativeRef: TreeDropMeasurableRef | null = null;
-    while (node && typeof node === 'object' && !visited.has(node)) {
-        visited.add(node);
-        const host = node as TreeDropMeasurableRef & { getNativeScrollRef?: () => unknown; getBoundingClientRect?: () => WindowBounds };
+    if (!node || typeof node !== 'object') return null;
+    const direct = node as TreeDropMeasurableRef & { getNativeScrollRef?: () => unknown; getBoundingClientRect?: () => WindowBounds };
+    // Fast path for direct DOM nodes and already-narrowed refs: avoids allocating a Set on every pointer frame.
+    if (typeof direct.getBoundingClientRect === 'function') return { getBoundingClientRectFn: () => direct.getBoundingClientRect!() };
+    if (typeof direct.getBoundingClientRectFn === 'function') return direct;
+    let nativeRef: TreeDropMeasurableRef | null = typeof direct.measureInWindow === 'function'
+        ? { measureInWindow: callback => direct.measureInWindow!(callback) }
+        : null;
+    let cursor: unknown = typeof direct.getNativeScrollRef === 'function' ? direct.getNativeScrollRef() : null;
+    if (!cursor || cursor === node) return nativeRef;
+    const visited = new Set<object>([node]);
+    while (cursor && typeof cursor === 'object' && !visited.has(cursor)) {
+        visited.add(cursor);
+        const host = cursor as TreeDropMeasurableRef & { getNativeScrollRef?: () => unknown; getBoundingClientRect?: () => WindowBounds };
         // RN Web decorates the DOM scroll node with getNativeScrollRef returning itself.
         // Measure that node before unwrapping; a cycle must not discard usable geometry.
         if (typeof host.getBoundingClientRect === 'function') return { getBoundingClientRectFn: () => host.getBoundingClientRect!() };
         if (typeof host.getBoundingClientRectFn === 'function') return host;
         if (typeof host.measureInWindow === 'function') nativeRef = { measureInWindow: callback => host.measureInWindow!(callback) };
-        node = typeof host.getNativeScrollRef === 'function' ? host.getNativeScrollRef() : null;
+        cursor = typeof host.getNativeScrollRef === 'function' ? host.getNativeScrollRef() : null;
     }
     return nativeRef;
 }
@@ -67,9 +76,18 @@ export function measureTreeContentBounds(node: unknown, readViewport: () => Tree
 
 /** Runtime hit-testing shares the DOM clock with scrolling; native callers use the async boundary. */
 export function readWindowBounds(node: unknown): WindowBounds | null {
-    const ref = toTreeDropMeasurableRef(node);
-    if (!ref?.getBoundingClientRectFn) return null;
-    const rect = ref.getBoundingClientRectFn();
+    if (!node || typeof node !== 'object') return null;
+    const direct = node as TreeDropMeasurableRef & { getBoundingClientRect?: () => WindowBounds };
+    let rect: Readonly<{ x: number; y: number; width: number; height: number }> | null = null;
+    if (typeof direct.getBoundingClientRect === 'function') {
+        rect = direct.getBoundingClientRect();
+    } else if (typeof direct.getBoundingClientRectFn === 'function') {
+        rect = direct.getBoundingClientRectFn();
+    } else {
+        const ref = toTreeDropMeasurableRef(node);
+        if (!ref?.getBoundingClientRectFn) return null;
+        rect = ref.getBoundingClientRectFn();
+    }
     const bounds = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
     return isFiniteRect(bounds) ? bounds : null;
 }

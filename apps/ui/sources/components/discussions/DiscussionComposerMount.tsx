@@ -18,6 +18,7 @@ import {
     type ComposerPresentationDocumentMutation,
 } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { useComposerPresentationInputEffects } from '@/components/sessions/presentation/useComposerPresentationInputEffects';
+import { useAppShellPluginUiProjectionReader } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { randomUUID } from '@/platform/randomUUID';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { parseComposerStructuredInputMentionsForText } from '@/sync/domains/input/draftValues/sessionDraftValueTypes';
@@ -40,6 +41,7 @@ export function DiscussionComposerMount(props: Readonly<{
     children(binding: InputBinding, onFocusChange: (focused: boolean) => void): React.ReactElement;
 }>): React.ReactElement {
     const dockBlocksComposerFocus = useNewSessionDockBlocksComposerFocus();
+    const readPluginUiProjection = useAppShellPluginUiProjectionReader();
     const mounted = React.useRef(false);
     const focused = React.useRef(false);
     const focusRequest = React.useRef<(() => void) | null>(null);
@@ -89,6 +91,13 @@ export function DiscussionComposerMount(props: Readonly<{
     };
     const target = useStableComposerPresentationTarget(props.composer, {
         readScope: () => props.scope, isCurrent: current, readSnapshot,
+        readAttachmentComposition: () => {
+            if (!current()) return null;
+            const view = readPluginUiProjection();
+            const entries = areServerAccountScopesEqual(view.accountLifetime?.scope, props.scope)
+                ? view.pluginUiProjection?.composerAttachmentsById : undefined;
+            return entries ? { composerAttachmentsById: entries } : null;
+        },
         readRevision: () => props.readDocument().revision,
         createAttachmentInstanceId: randomUUID,
         replace: (text, expectedRevision) => {

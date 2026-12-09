@@ -32,38 +32,82 @@ import type {
  * `treeDropRegistryTypes.ts`; import it from there or from the package barrel.
  */
 
+function sameBounds(
+    left: TreeContentRow['bounds'],
+    right: TreeContentRow['bounds'],
+): boolean {
+    return left.x === right.x && left.y === right.y && left.width === right.width && left.height === right.height;
+}
+
+function sameRow(left: TreeContentRow, right: TreeContentRow): boolean {
+    return left.id === right.id
+        && left.parentId === right.parentId
+        && left.containerId === right.containerId
+        && left.depth === right.depth
+        && left.kind === right.kind
+        && sameBounds(left.bounds, right.bounds);
+}
+
+function sameDropZone(left: TreeContentDropZone, right: TreeContentDropZone): boolean {
+    return left.containerId === right.containerId
+        && left.rootId === right.rootId
+        && left.parentId === right.parentId
+        && left.depth === right.depth
+        && left.role === right.role
+        && left.targetId === right.targetId
+        && sameBounds(left.bounds, right.bounds);
+}
+
 /**
- * Composite drop-zone key. A JSON tuple is collision-proof regardless of role /
- * container-id / target-id content, so prefix-like ids (`folder:a` vs
- * `folder:a:child`) never alias to the same drop-zone slot. Sibling boundary
- * zones can repeat the same role inside one container, so `targetId` is part of
- * the key when present.
+ * Composite drop-zone key using NUL separators so prefix-like ids (`folder:a` vs
+ * `folder:a:child`) never alias to the same drop-zone slot without JSON.stringify allocations.
  */
 function dropZoneKey(dropZone: Pick<TreeContentDropZone, 'containerId' | 'role' | 'targetId'>): string {
-    return JSON.stringify([dropZone.role, dropZone.containerId, dropZone.targetId ?? null]);
+    return `${dropZone.role}\u0000${dropZone.containerId}\u0000${dropZone.targetId ?? ''}`;
 }
+
+const EMPTY_GEOMETRY: TreeDropContentGeometry = Object.freeze({ rows: Object.freeze([]), dropZones: Object.freeze([]) });
 
 export function useTreeDropRegistry(onGeometryChange?: () => void): TreeDropGeometryRegistry {
     const rowsRef = React.useRef(new Map<string, TreeContentRow>());
     const dropZonesRef = React.useRef(new Map<string, TreeContentDropZone>());
+    const cachedGeometryRef = React.useRef<TreeDropContentGeometry | null>(EMPTY_GEOMETRY);
     const onGeometryChangeRef = React.useRef(onGeometryChange);
     onGeometryChangeRef.current = onGeometryChange;
 
+    const getContentGeometry = React.useCallback((): TreeDropContentGeometry => {
+        if (cachedGeometryRef.current === null) {
+            cachedGeometryRef.current = rowsRef.current.size === 0 && dropZonesRef.current.size === 0
+                ? EMPTY_GEOMETRY
+                : {
+                    rows: Array.from(rowsRef.current.values()),
+                    dropZones: Array.from(dropZonesRef.current.values()),
+                };
+        }
+        return cachedGeometryRef.current;
+    }, []);
+
     const registerRow = React.useCallback((row: TreeContentRow) => {
         const previous = rowsRef.current.get(row.id);
-        if (previous && JSON.stringify(previous) === JSON.stringify(row)) return;
+        if (previous && sameRow(previous, row)) return;
         rowsRef.current.set(row.id, row);
+        cachedGeometryRef.current = null;
         onGeometryChangeRef.current?.();
     }, []);
 
     const unregisterRow = React.useCallback((rowId: string) => {
-        if (rowsRef.current.delete(rowId)) onGeometryChangeRef.current?.();
+        if (rowsRef.current.delete(rowId)) {
+            cachedGeometryRef.current = null;
+            onGeometryChangeRef.current?.();
+        }
     }, []);
 
     const registerDropZone = React.useCallback((dropZone: TreeContentDropZone) => {
-        const previous = dropZonesRef.current.get(dropZoneKey(dropZone));
-        if (previous && JSON.stringify(previous) === JSON.stringify(dropZone)) return;
-        dropZonesRef.current.set(dropZoneKey(dropZone), dropZone);
+        const key = dropZoneKey(dropZone);
+        const previous = dropZonesRef.current.get(key);
+        if (previous && sameDropZone(previous, dropZone)) return;
+        dropZonesRef.current.set(key, dropZone);
+        cachedGeometryRef.current = null;
         onGeometryChangeRef.current?.();
     }, []);
 
@@ -83,18 +127,16 @@ export function useTreeDropRegistry(onGeometryChange?: () => void): TreeDropGeom
                 changed = true;
             }
         }
-        if (changed) onGeometryChangeRef.current?.();
+        if (changed) {
+            cachedGeometryRef.current = null;
+            onGeometryChangeRef.current?.();
+        }
     }, []);
 
     const queryRowAtContentPointer = React.useCallback((pointer: TreeContentPointer): string | null => {
-        const row = hitTestRowAtPointer(Array.from(rowsRef.current.values()), pointer);
+        const row = hitTestRowAtPointer(getContentGeometry().rows, pointer);
         return row ? row.id : null;
-    }, []);
-
-    const getContentGeometry = React.useCallback((): TreeDropContentGeometry => ({
-        rows: Array.from(rowsRef.current.values()),
-        dropZones: Array.from(dropZonesRef.current.values()),
-    }), []);
+    }, [getContentGeometry]);
 
     return React.useMemo(() => ({
         registerRow,

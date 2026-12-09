@@ -34,6 +34,8 @@ export type ComposerEntityDropContext = Readonly<{
     platform?: PluginContributionClientPlatform;
     dragSourceReader?: PluginUiClientExecutableRegistrationReader;
     dragSources?: PluginUiProjectionModel['dragSourcesById'];
+    /** Account-scoped currency check when composerAttachments resolve without a daemon referenceHost (e.g. Discussions). */
+    isDragSourcesCurrent?: () => boolean;
     resolveDestinationFile?: (href: string) => Extract<EntityDragItemV1, { kind: 'repository-file' }> | null;
     preview: EntityDropPreviewV1;
     at?: Parameters<typeof planComposerReferenceInsertion>[0]['at'];
@@ -59,10 +61,12 @@ export function resolveComposerEntityDrop(item: EntityDragItemV1, context: Compo
     if (!snapshot.state.editable || snapshot.state.inputLock?.mode === 'editAndSubmit') return refuse('notEditable');
     if (item.kind === 'plugin') {
         const host = context.referenceHost;
-        if (!host || host.serverId !== context.scope.serverId || !host.isCurrent()) return refuse('referenceUnavailable');
+        const hostCurrent = Boolean(host && host.serverId === context.scope.serverId && host.isCurrent());
+        const accountSourcesCurrent = Boolean(context.dragSources && context.isDragSourcesCurrent?.());
+        if (!hostCurrent && !accountSourcesCurrent) return refuse('referenceUnavailable');
         const platform = context.platform ?? resolvePluginUiClientExecutablePlatform();
-        const sources = context.dragSources ?? host.pluginUiProjection.dragSourcesById;
-        const source = sources[buildQualifiedPluginContributionKey(item.contribution)];
+        const sources = context.dragSources ?? host?.pluginUiProjection.dragSourcesById;
+        const source = sources?.[buildQualifiedPluginContributionKey(item.contribution)];
         const localId = source?.definition.composerAttachment;
         if (source && localId) {
             if (!snapshot.capabilities.attachments) return refuse('referenceUnavailable');
@@ -80,14 +84,16 @@ export function resolveComposerEntityDrop(item: EntityDragItemV1, context: Compo
                     : at.kind === 'activeWord' ? at.range
                     : snapshot.selection ?? { start: snapshot.text.length, end: snapshot.text.length };
                 const operation = ComposerOperationV1Schema.safeParse({ kind: 'attachment.add', attachmentLocalId: localId, value, mentionAt });
+                const stillCurrent = hostCurrent ? host!.isCurrent() : context.isDragSourcesCurrent?.() === true;
                 if (!operation.success || operation.data.kind !== 'attachment.add' || !attachment.valueValidator?.(operation.data.value.value)
-                    || !host.isCurrent() || resolvePluginUiClientDragSourceRegistration(registrationInput)?.registration !== registration.registration) return refuse('referenceUnavailable');
+                    || !stillCurrent || resolvePluginUiClientDragSourceRegistration(registrationInput)?.registration !== registration.registration) return refuse('referenceUnavailable');
                 return { status: 'allowed', effect: { actionId: 'composer.transaction.apply', input: {
                     scope: context.scope, ref: context.ref, attachmentContributor: identity,
                     transaction: { expectedRevision: snapshot.revision, operations: [operation.data] },
                 }, preview: context.preview } };
             } catch { return refuse('referenceUnavailable'); }
         }
+        if (!hostCurrent) return refuse('referenceUnavailable');
     }
     if (!snapshot.capabilities.references) return refuse('referenceUnavailable');
     if (item.kind === 'destination') {

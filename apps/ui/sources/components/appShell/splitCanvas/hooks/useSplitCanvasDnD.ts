@@ -47,6 +47,21 @@ export function useSplitCanvasDnD(input: Readonly<{
     const hosts = React.useRef(new Map<string, LeafHost>());
     const nativeBounds = React.useRef(new Map<string, WindowRect>());
     const retirements = React.useRef(new Map<string, () => void>());
+    type LeafPassCache = {
+        bounds: WindowBounds | null;
+        pointer: WindowPointer | null;
+        placementResult: Readonly<{ placement: SplitCanvasDropTarget['placement']; declined: SplitCanvasDirection | undefined }> | null;
+    };
+    const passCache = React.useRef(new Map<string, LeafPassCache>());
+    const clearScheduled = React.useRef(false);
+    const scheduleClearPassCache = React.useCallback(() => {
+        if (clearScheduled.current) return;
+        clearScheduled.current = true;
+        queueMicrotask(() => {
+            clearScheduled.current = false;
+            passCache.current.clear();
+        });
+    }, []);
     const binding = input.entityDrop;
 
     const readBounds = React.useCallback((leafId: string): WindowBounds | null => {
@@ -68,9 +83,35 @@ export function useSplitCanvasDnD(input: Readonly<{
         return { placement: 'center' as const, declined: geometric };
     }, []);
 
+    const readPassBounds = React.useCallback((leafId: string, placement: SplitCanvasDropTarget['placement']): WindowBounds | null => {
+        // 'center' is always registered first in SPLIT_CANVAS_DROP_PLACEMENTS, so each synchronous
+        // hit-test pass refreshes geometry once on 'center' and shares it with the 4 edge targets.
+        let entry = passCache.current.get(leafId);
+        if (placement === 'center' || !entry) {
+            entry = { bounds: readBounds(leafId), pointer: null, placementResult: null };
+            passCache.current.set(leafId, entry);
+            scheduleClearPassCache();
+        }
+        return entry.bounds;
+    }, [readBounds, scheduleClearPassCache]);
+
+    const readPassPlacement = React.useCallback((leafId: string, pointer: WindowPointer, bounds: WindowBounds) => {
+        const entry = passCache.current.get(leafId);
+        if (entry && entry.pointer === pointer && entry.placementResult !== null) {
+            return entry.placementResult;
+        }
+        const result = readPlacement(leafId, pointer, bounds);
+        if (entry) {
+            entry.pointer = pointer;
+            entry.placementResult = result;
+        }
+        return result;
+    }, [readPlacement]);
+
     const register = React.useCallback((leafId: string) => {
         retirements.current.get(leafId)?.();
         retirements.current.delete(leafId);
+        passCache.current.delete(leafId);
         const owner = latest.current.entityDrop;
         if (!owner || !hosts.current.has(leafId)) return;
         const { runtime, id, scope } = owner;
@@ -86,8 +127,8 @@ export function useSplitCanvasDnD(input: Readonly<{
                 id: splitCanvasEntityTargetId(id, leafId, placement), scope,
                 get acceptedKinds() { return latest.current.entityDrop?.acceptedKinds ?? []; },
                 isCurrent,
-                getBounds: () => readBounds(leafId),
-                containsPointer: (pointer, bounds) => readPlacement(leafId, pointer, bounds).placement === placement,
+                getBounds: () => readPassBounds(leafId, placement),
+                containsPointer: (pointer, bounds) => readPassPlacement(leafId, pointer, bounds).placement === placement,
                 listDestinations: () => {
                     const label = latest.current.entityDrop?.label?.(target);
                     return label ? [{ destination: target, label }] : [];
@@ -95,7 +136,7 @@ export function useSplitCanvasDnD(input: Readonly<{
                 resolve: context => {
                     const measurement = placement === 'center' ? null : latest.current.readSplitMeasurement(leafId, placement);
                     const declinedSplit = placement === 'center' && context.pointer && context.hitBounds
-                        ? readPlacement(leafId, context.pointer, context.hitBounds).declined : undefined;
+                        ? readPassPlacement(leafId, context.pointer, context.hitBounds).declined : undefined;
                     return latest.current.entityDrop!.resolve({
                         item: context.item, target, input: context.input, ...(measurement ?? {}),
                         ...(declinedSplit ? { declinedSplit } : {}),
@@ -106,13 +147,14 @@ export function useSplitCanvasDnD(input: Readonly<{
         });
         retirements.current.set(leafId, () => { for (const dispose of retire) dispose(); });
         runtime.refresh();
-    }, [readBounds, readPlacement]);
+    }, [readPassBounds, readPassPlacement]);
 
     React.useEffect(() => {
         for (const leafId of hosts.current.keys()) register(leafId);
         return () => {
             for (const dispose of retirements.current.values()) dispose();
             retirements.current.clear();
+            passCache.current.clear();
         };
     }, [binding?.runtime, binding?.id, binding?.scope.serverId, binding?.scope.accountId, register]);
 
@@ -152,10 +194,12 @@ export function useSplitCanvasDnD(input: Readonly<{
         }
     }, [measureNative, register]);
     const onLeafLayout = React.useCallback((leafId: string, _event: LayoutEvent) => {
+        passCache.current.delete(leafId);
         measureNative(leafId);
         latest.current.entityDrop?.runtime.refresh();
     }, [measureNative]);
     const onHostLayout = React.useCallback((_event: LayoutEvent) => {
+        passCache.current.clear();
         for (const leafId of hosts.current.keys()) measureNative(leafId);
         latest.current.entityDrop?.runtime.refresh();
     }, [measureNative]);

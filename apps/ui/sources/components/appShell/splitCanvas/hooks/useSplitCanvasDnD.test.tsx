@@ -99,7 +99,8 @@ describe('useSplitCanvasDnD shared entity admission', () => {
             });
         });
         const carry = runtime.begin('session');
-        const placementReadsPerPass = leafIds.length * 5;
+        // Each leaf reads its DOM bounds once per hit-test pass and shares it across all 5 placements.
+        const placementReadsPerPass = leafIds.length;
         boundsReads = 0;
         act(() => carry?.move({ x: 290, y: 300 }));
         expect(runtime.getSnapshot()).toMatchObject({ targetId: hook.getCurrent().targetId('leaf', 'center'),

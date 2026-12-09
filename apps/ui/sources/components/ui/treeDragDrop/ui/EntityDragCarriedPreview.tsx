@@ -71,7 +71,13 @@ const MemoCarriedCardContent = React.memo(CarriedCardContent);
 
 function CarriedCardPosition(props: EntityDragCarriedPreviewProps): React.ReactElement | null {
     const { runtime } = props;
-    const snapshot = useEntityDragDropSnapshot(runtime);
+    // Narrow semantic subscriptions: hovering across rows within the same target never re-renders the
+    // positioning shell or resets its Reanimated values (only MemoCarriedCardContent updates).
+    const targetId = React.useSyncExternalStore(runtime.subscribe, () => runtime.getSnapshot().targetId, () => null);
+    const returningSnapshot = React.useSyncExternalStore(runtime.subscribe, () => {
+        const current = runtime.getSnapshot();
+        return current.phase === 'settled' && current.outcome?.status === 'refused' ? current : null;
+    }, () => null);
     const reducedMotion = useReducedMotionPreference();
     const viewport = useWindowDimensions();
     const [size, setSize] = React.useState<Readonly<{ width: number; height: number }>>({ width: 0, height: 0 });
@@ -91,7 +97,6 @@ function CarriedCardPosition(props: EntityDragCarriedPreviewProps): React.ReactE
     const placeX = useSharedValue(0);
     const placeY = useSharedValue(0);
     const baseLeft = touch ? TOUCH_CARD_INSET_PX : 0;
-    const targetId = snapshot.targetId;
     React.useLayoutEffect(() => {
         const place = () => {
             const point = runtime.getPointer();
@@ -112,12 +117,12 @@ function CarriedCardPosition(props: EntityDragCarriedPreviewProps): React.ReactE
     const returnX = useSharedValue(0);
     const returnY = useSharedValue(0);
     const opacity = useSharedValue(1);
-    const returning = snapshot.phase === 'settled' && snapshot.outcome?.status === 'refused' && hasPointer;
+    const returning = returningSnapshot !== null && hasPointer;
     React.useEffect(() => {
         cancelAnimation(returnX);
         cancelAnimation(returnY);
         cancelAnimation(opacity);
-        if (!returning || !snapshot.sourceId) {
+        if (!returning || !returningSnapshot?.sourceId) {
             returnX.value = 0;
             returnY.value = 0;
             opacity.value = 1;
@@ -125,9 +130,9 @@ function CarriedCardPosition(props: EntityDragCarriedPreviewProps): React.ReactE
         }
         const finish = () => {
             // A new gesture can interrupt this return. Its carry must survive the old completion.
-            if (props.runtime.getSnapshot() === snapshot) props.runtime.cancel('feedback-finished');
+            if (props.runtime.getSnapshot() === returningSnapshot) props.runtime.cancel('feedback-finished');
         };
-        const bounds = props.runtime.getSourceBounds(snapshot.sourceId);
+        const bounds = props.runtime.getSourceBounds(returningSnapshot.sourceId);
         if (reducedMotion || !bounds) {
             opacity.value = withTiming(0, { duration: reanimatedMotionTokens.durationMs.fast }, (finished) => {
                 'worklet';
@@ -145,7 +150,7 @@ function CarriedCardPosition(props: EntityDragCarriedPreviewProps): React.ReactE
             cancelAnimation(returnY);
             cancelAnimation(opacity);
         };
-    }, [opacity, props.runtime, reducedMotion, returnX, returnY, returning, snapshot]);
+    }, [opacity, props.runtime, reducedMotion, returnX, returnY, returning, returningSnapshot]);
     const animatedStyle = useAnimatedStyle(() => ({
         transform: [{ translateX: placeX.value + returnX.value }, { translateY: placeY.value + returnY.value }],
         opacity: opacity.value,

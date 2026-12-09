@@ -71,11 +71,11 @@ const stylesheet = StyleSheet.create((theme) => ({
 
 const WEB_FROST = Platform.OS === 'web' ? ({ backdropFilter: 'blur(6px) saturate(1.1)' } as unknown as ViewStyle) : null;
 /**
- * Centre ⇄ edge glides on web instead of jumping (the zone keeps its element while the pointer moves
- * within one pane). Native and reduced motion switch instantly.
+ * Compositor-only transition on web so centre ⇄ edge changes never interpolate layout properties
+ * (`top`/`right`/`bottom`/`left`) under a frosted backdrop blur. Native and reduced motion switch instantly.
  */
 const WEB_ZONE_GLIDE = Platform.OS === 'web' ? ({
-    transitionProperty: 'top, right, bottom, left',
+    transitionProperty: 'opacity, transform',
     transitionDuration: `${HAPPIER_MOTION_V1.fastMs}ms`,
     transitionTimingFunction: HAPPIER_MOTION_V1.standardEasingCss,
 } as unknown as ViewStyle) : null;

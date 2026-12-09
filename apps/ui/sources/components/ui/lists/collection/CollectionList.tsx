@@ -862,7 +862,12 @@ const CollectionColumnRow = React.memo(function CollectionColumnRow(props: Colle
                 accessibilityChecked: selection.isSelectionMode ? selection.isSelected : undefined } : {})}
         />
     );
-    const rowNode = props.href && !props.multiSelection ? <WorkspaceDestinationRow href={props.href}>{actions => React.cloneElement(row, { onLongPress: actions.openMenu })}</WorkspaceDestinationRow> : row;
+    // Multi-selectable rows keep their own long-press handler and remain draggable while not in selection mode.
+    const rowNode = props.href
+        ? (props.multiSelection
+            ? <WorkspaceDestinationRow href={props.href} dragSource={!selection.isSelectionMode}>{row}</WorkspaceDestinationRow>
+            : <WorkspaceDestinationRow href={props.href}>{actions => React.cloneElement(row, { onLongPress: actions.openMenu })}</WorkspaceDestinationRow>)
+        : row;
     if (!webTreeItem) return rowNode;
     // The treeitem's own focus, not focus moving onto a control inside it (its disclosure, its menu).
     const ownFocus = (event?: { target?: unknown; currentTarget?: unknown }) => !event || event.target === event.currentTarget;

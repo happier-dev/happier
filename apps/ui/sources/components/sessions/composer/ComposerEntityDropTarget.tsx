@@ -27,6 +27,8 @@ import { parseSessionPaneUrlState } from '@/components/sessions/panes/url/sessio
 import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
+import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 
 /** Only this feedback leaf observes carry changes; typing and pointer frames stay separate. */
 const selectWorkspaceCatalog = (value: WorkspaceNavigationContextValue | null) => value?.catalog ?? null;
@@ -53,13 +55,23 @@ export function ComposerEntityDropTarget(props: Readonly<{
     const platform = resolvePluginUiClientExecutablePlatform();
     // Carry frames reuse the canonical normalized map; they do not normalize
     // every plugin family or recompile attachment schemas while hovering.
-    const dragSources = props.referenceHost?.pluginUiProjection.dragSourcesById ?? EMPTY_PLUGIN_UI_PROJECTION.dragSourcesById;
+    // Composers without a daemon referenceHost (such as Discussions) fall back to Account-scoped dragSources.
+    const accountDragSources = useAppShellPluginUiProjection(
+        view => areServerAccountScopesEqual(view.accountLifetime?.scope, props.scope)
+            ? view.pluginUiProjection?.dragSourcesById
+            : undefined,
+        !props.referenceHost && props.presented,
+    );
+    const dragSources = props.referenceHost?.pluginUiProjection.dragSourcesById
+        ?? accountDragSources
+        ?? EMPTY_PLUGIN_UI_PROJECTION.dragSourcesById;
     const dropPosition = React.useRef<Readonly<{ pointer: WindowPointer; offset: number }> | null>(null);
     const current = React.useRef(props);
     current.current = props;
     React.useEffect(() => {
         let frame: ReturnType<typeof requestAnimationFrame> | null = null;
         let pending: object | null = null;
+        let caretActive = false;
         const readPoint = () => {
             const snapshot = runtime.getSnapshot();
             if (snapshot.phase === 'carrying' && snapshot.targetId === props.id && snapshot.admission?.status === 'allowed') return runtime.getPointer();
@@ -74,7 +86,10 @@ export function ComposerEntityDropTarget(props: Readonly<{
             if (!readPoint()) {
                 if (frame !== null) cancelAnimationFrame(frame);
                 frame = null;
-                current.current.inputRef.current?.setDropCaret(null);
+                if (caretActive) {
+                    caretActive = false;
+                    current.current.inputRef.current?.setDropCaret(null);
+                }
                 return;
             }
             if (frame !== null) return;
@@ -86,8 +101,16 @@ export function ComposerEntityDropTarget(props: Readonly<{
                 const request = {};
                 pending = request;
                 void handle.offsetAtPoint(point).then(offset => {
-                    if (pending === request && current.current.inputRef.current === handle) handle.setDropCaret(offset);
-                }, () => { if (pending === request) handle.setDropCaret(null); });
+                    if (pending === request && current.current.inputRef.current === handle) {
+                        caretActive = offset !== null;
+                        handle.setDropCaret(offset);
+                    }
+                }, () => {
+                    if (pending === request && caretActive) {
+                        caretActive = false;
+                        handle.setDropCaret(null);
+                    }
+                });
             });
         };
         const dispose = [runtime.subscribe(update), runtime.subscribePointer(update), subscribeExternalFileDragPointer(update)];
@@ -96,22 +119,29 @@ export function ComposerEntityDropTarget(props: Readonly<{
             pending = null;
             if (frame !== null) cancelAnimationFrame(frame);
             dispose.forEach(unsubscribe => unsubscribe());
-            current.current.inputRef.current?.setDropCaret(null);
+            if (caretActive) {
+                caretActive = false;
+                current.current.inputRef.current?.setDropCaret(null);
+            }
         };
     }, [runtime, props.id, props.externalFilesActive, props.editable, props.presented]);
-    const acceptedKinds: EntityDragKindV1[] = ['workflow', 'work-board-widget', 'widget-area-instance'];
-    if (props.kinds.includes('session')) acceptedKinds.push('session');
-    if (props.kinds.includes('file')) acceptedKinds.push('repository-file', 'destination');
-    if (props.kinds.includes('composerReference')) {
-        for (const record of props.referenceHost?.projection.contributionIntrospection?.contributions ?? []) {
-            if (record.contribution.kind === 'localId' && record.contribution.family === 'dragSources') {
-                acceptedKinds.push(`plugin:${record.contribution.pluginId}/${record.contribution.localId}`);
+    const contributions = props.referenceHost?.projection.contributionIntrospection?.contributions;
+    const acceptedKinds = React.useMemo<readonly EntityDragKindV1[]>(() => {
+        const kinds = new Set<EntityDragKindV1>(['workflow', 'work-board-widget', 'widget-area-instance']);
+        if (props.kinds.includes('session')) kinds.add('session');
+        if (props.kinds.includes('file')) { kinds.add('repository-file'); kinds.add('destination'); }
+        if (props.kinds.includes('composerReference') && contributions) {
+            for (const record of contributions) {
+                if (record.contribution.kind === 'localId' && record.contribution.family === 'dragSources') {
+                    kinds.add(`plugin:${record.contribution.pluginId}/${record.contribution.localId}`);
+                }
             }
         }
-    }
-    for (const source of Object.values(dragSources)) {
-        if (source.definition.composerAttachment) acceptedKinds.push(`plugin:${source.pluginId}/${source.definition.id}`);
-    }
+        for (const source of Object.values(dragSources)) {
+            if (source.definition.composerAttachment) kinds.add(`plugin:${source.pluginId}/${source.definition.id}`);
+        }
+        return [...kinds];
+    }, [contributions, dragSources, props.kinds]);
     const isCurrent = () => {
         const current = getActiveServerAccountScope();
         return props.presented && current?.serverId === props.scope.serverId && current.accountId === props.scope.accountId;
@@ -146,6 +176,7 @@ export function ComposerEntityDropTarget(props: Readonly<{
                 referenceHost: props.referenceHost,
                 platform,
                 dragSources,
+                isDragSourcesCurrent: isCurrent,
                 attachmentComposition: readMountedComposerAttachmentComposition({ scope: props.scope, ref: props.refValue }),
                 resolveDestinationFile: href => {
                     if (!catalog) return null;

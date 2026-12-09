@@ -34,18 +34,31 @@ export function hitTestRowAtPointer<Row extends BoundedRow>(
     pointer: Point,
     deprioritizedRowId?: string,
 ): Row | null {
-    const matches = rows.filter((row) => containsPointer(row.bounds, pointer));
-    matches.sort((left, right) => {
-        if (right.depth !== left.depth) return right.depth - left.depth;
+    let best: Row | null = null;
+    let bestDepth = -Infinity;
+    let bestDeprioritized = 1;
+    let bestArea = Infinity;
+    for (let index = 0; index < rows.length; index++) {
+        const row = rows[index]!;
+        if (!containsPointer(row.bounds, pointer)) continue;
+        const depth = row.depth;
+        const deprioritized = deprioritizedRowId ? (row.id === deprioritizedRowId ? 1 : 0) : 0;
+        const area = row.bounds.width * row.bounds.height;
         // A lifted source's retained slot must not mask a stationary sibling
         // that moved into it after layout. Keep ancestor/depth precedence.
-        if (deprioritizedRowId) {
-            const sourcePriority = Number(left.id === deprioritizedRowId) - Number(right.id === deprioritizedRowId);
-            if (sourcePriority !== 0) return sourcePriority;
+        if (
+            best === null
+            || depth > bestDepth
+            || (depth === bestDepth && (
+                deprioritized < bestDeprioritized
+                || (deprioritized === bestDeprioritized && area < bestArea)
+            ))
+        ) {
+            best = row;
+            bestDepth = depth;
+            bestDeprioritized = deprioritized;
+            bestArea = area;
         }
-        const leftArea = left.bounds.width * left.bounds.height;
-        const rightArea = right.bounds.width * right.bounds.height;
-        return leftArea - rightArea;
-    });
-    return matches[0] ?? null;
+    }
+    return best;
 }

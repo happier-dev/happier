@@ -220,31 +220,64 @@ function WorkspaceCanvas(props: Readonly<{
             presentedOrder.current, sessionLayerKeepCount.current ?? 0);
         return unmounted.size === 0 ? members : members.filter(member => !unmounted.has(member.id));
     }, [presentation, presentedActiveTabs, props.catalog, props.presentation, workspace]);
-    return <SplitCanvasHost
-        entityDrop={scope && !workspace.inputPending ? {
+    const dropLatestRef = React.useRef({ workspace, visibleGroups, catalog: props.catalog, workspaceRefs, scope });
+    dropLatestRef.current = { workspace, visibleGroups, catalog: props.catalog, workspaceRefs, scope };
+    const entityDrop = React.useMemo(() => {
+        if (!scope || workspace.inputPending) return undefined;
+        return {
             runtime, id: 'workspace', scope, acceptedKinds: WORKSPACE_ENTITY_KINDS,
-            isCurrent: () => workspace.active && !workspace.phone,
-            label: target => {
-                const group = visibleGroups[target.leafId];
+            isCurrent: () => dropLatestRef.current.workspace.active && !dropLatestRef.current.workspace.phone,
+            label: (target: Parameters<typeof resolveWorkspaceEntityDrop>[0]['target']) => {
+                const latest = dropLatestRef.current;
+                const group = latest.visibleGroups[target.leafId];
                 return describePaneDropDestination(target.placement,
-                    group ? readWorkspaceTabTitle(workspace.state, props.catalog, group.activeTabId, workspace.readDestinationTitles?.()) : null);
+                    group ? readWorkspaceTabTitle(latest.workspace.state, latest.catalog, group.activeTabId, latest.workspace.readDestinationTitles?.()) : null);
             },
-            resolve: ({ declinedSplit, ...input }) => presentPaneDropAdmission(
-                resolveWorkspaceEntityDrop({ ...input, workspace, scope, catalog: props.catalog, workspaceRefs }),
-                createWorkspaceDropScene(workspace.state, props.catalog, { paneId: input.target.leafId, declinedSplit: Boolean(declinedSplit), destinationTitles: workspace.readDestinationTitles?.() })),
-            execute: effect => executeWorkspaceEntityDrop(effect, scope),
-        } : undefined}
+            resolve: ({ declinedSplit, ...input }: {
+                item: Parameters<typeof resolveWorkspaceEntityDrop>[0]['item'];
+                target: Parameters<typeof resolveWorkspaceEntityDrop>[0]['target'];
+                input: import('@/components/ui/treeDragDrop').EntityDragInput;
+                availableSizePx?: number;
+                minimumExistingSizePx?: number;
+                declinedSplit?: SplitCanvasDirection;
+            }) => {
+                const latest = dropLatestRef.current;
+                return presentPaneDropAdmission(
+                    resolveWorkspaceEntityDrop({ ...input, workspace: latest.workspace, scope, catalog: latest.catalog, workspaceRefs: latest.workspaceRefs }),
+                    createWorkspaceDropScene(latest.workspace.state, latest.catalog, {
+                        paneId: input.target.leafId,
+                        declinedSplit: Boolean(declinedSplit),
+                        destinationTitles: latest.workspace.readDestinationTitles?.(),
+                    }),
+                );
+            },
+            execute: (effect: Parameters<typeof executeWorkspaceEntityDrop>[0]) => executeWorkspaceEntityDrop(effect, scope),
+        };
+    }, [runtime, scope, workspace.inputPending]);
+    const canvasState = React.useMemo(() => ({
+        root: workspace.state.root,
+        focusedLeafId: workspace.state.focusedGroupId,
+        maximizedLeafId: workspace.phone ? workspace.state.focusedGroupId : workspace.state.maximizedGroupId,
+    }), [workspace.phone, workspace.state.focusedGroupId, workspace.state.maximizedGroupId, workspace.state.root]);
+    const handleRequestSplitLeaf = React.useCallback((input: Readonly<{
+        leafId: string;
+        direction: SplitCanvasDirection;
+        availableSizePx?: number;
+        minimumExistingSizePx?: number;
+    }>) => {
+        const latest = dropLatestRef.current;
+        const group = latest.visibleGroups[input.leafId];
+        if (group?.activeTabId) splitTab(latest.workspace, { ...input, groupId: group.id, tabId: group.activeTabId });
+    }, []);
+    return <SplitCanvasHost
+        entityDrop={entityDrop}
         controlsRef={workspace.canvasControlsRef}
-        state={{ root: workspace.state.root, focusedLeafId: workspace.state.focusedGroupId,
-            maximizedLeafId: workspace.phone ? workspace.state.focusedGroupId : workspace.state.maximizedGroupId }}
+        state={canvasState}
         dispatch={dispatchCanvas}
         renderLeafHeader={renderLeafHeader}
         retainedLeafContents={retainedLeafContents}
         getLeafMinimumSizePx={leafMinimum}
-        onRequestSplitLeaf={(input) => {
-            const group = visibleGroups[input.leafId];
-            if (group?.activeTabId) splitTab(workspace, { ...input, groupId: group.id, tabId: group.activeTabId });
-        }}
+        onRequestSplitLeaf={handleRequestSplitLeaf}
         keyboardEnabled={workspace.active && !workspace.inputPending && !workspace.overlayActive}
         chrome="flat"
         gutterSizePx={8}

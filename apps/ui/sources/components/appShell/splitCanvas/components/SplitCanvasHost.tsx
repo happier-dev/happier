@@ -3,7 +3,6 @@ import { View, type LayoutChangeEvent } from 'react-native';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useEntityDropDomBinding } from '@/components/ui/treeDragDrop/useEntityDragDomBinding';
-import { useEntityDropTargetState } from '@/components/ui/treeDragDrop';
 import { SplitCanvasDivider, SPLIT_CANVAS_DIVIDER_SIZE_PX } from './SplitCanvasDivider';
 import { SplitCanvasDropOverlay } from './SplitCanvasDropOverlay';
 import { SplitCanvasLeafFrame } from './SplitCanvasLeafFrame';
@@ -206,16 +205,28 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
         resizeHandlers.current.set(splitId, resize);
         return () => { if (resizeHandlers.current.get(splitId) === resize) resizeHandlers.current.delete(splitId); };
     }, []);
+    const normalLeafRectsById = React.useMemo(() => {
+        if (!props.state.root || !hostSize) return null;
+        const rects = collectSplitCanvasLeafRects(props.state.root, { x: 0, y: 0, ...hostSize }, {
+            dividerSizePx,
+            resolveRatio: (node, nodeSize) => resolveSplitRatio(node.ratio, splitNodeSizing(node, nodeSize, props.getLeafMinimumSizePx, dividerSizePx)),
+        });
+        return new Map(rects.map((rect) => [rect.leafId, rect]));
+    }, [dividerSizePx, hostSize, props.getLeafMinimumSizePx, props.state.root]);
     const readSplitMeasurement = React.useCallback((leafId: string, direction: SplitCanvasDirection) => {
         if (!props.getLeafMinimumSizePx) return null;
         let size: MinimumSize | undefined = leafSizesRef.current.get(leafId);
-        const hostSize = hostSizeRef.current;
-        if (hostSize) {
+        const liveHostSize = hostSizeRef.current;
+        if (liveHostSize) {
             // Admission uses the current normal tree, including immediately after maximize or a split.
-            size = collectSplitCanvasLeafRects(props.state.root, { x: 0, y: 0, ...hostSize }, {
-                dividerSizePx,
-                resolveRatio: (node, nodeSize) => resolveSplitRatio(node.ratio, splitNodeSizing(node, nodeSize, props.getLeafMinimumSizePx, dividerSizePx)),
-            }).find((rect) => rect.leafId === leafId);
+            if (normalLeafRectsById && hostSize && liveHostSize.width === hostSize.width && liveHostSize.height === hostSize.height) {
+                size = normalLeafRectsById.get(leafId);
+            } else {
+                size = collectSplitCanvasLeafRects(props.state.root, { x: 0, y: 0, ...liveHostSize }, {
+                    dividerSizePx,
+                    resolveRatio: (node, nodeSize) => resolveSplitRatio(node.ratio, splitNodeSizing(node, nodeSize, props.getLeafMinimumSizePx, dividerSizePx)),
+                }).find((rect) => rect.leafId === leafId);
+            }
         } else if (props.state.maximizedLeafId) {
             return null;
         }
@@ -229,7 +240,7 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
         if (!Number.isFinite(availableSizePx) || availableSizePx <= 0
             || !Number.isFinite(minimumExistingSizePx) || minimumExistingSizePx < 0) return null;
         return { availableSizePx, minimumExistingSizePx };
-    }, [dividerSizePx, props.getLeafMinimumSizePx, props.state.maximizedLeafId, props.state.root]);
+    }, [dividerSizePx, hostSize, normalLeafRectsById, props.getLeafMinimumSizePx, props.state.maximizedLeafId, props.state.root]);
     React.useLayoutEffect(() => {
         if (!props.controlsRef) return;
         const controls: SplitCanvasHostControls = {
@@ -378,15 +389,20 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
         dividerSizePx,
     ]);
 
+    const leafRects = React.useMemo(() => {
+        if (!props.state.root) return [];
+        return collectSplitCanvasLeafRects(props.state.root, { x: 0, y: 0, width: hostSize?.width ?? 0, height: hostSize?.height ?? 0 }, {
+            dividerSizePx,
+            resolveRatio: (node, size) => resolveSplitRatio(liveRatios[node.id] ?? node.ratio, splitNodeSizing(node, size, props.getLeafMinimumSizePx, dividerSizePx)),
+        });
+    }, [dividerSizePx, hostSize?.height, hostSize?.width, liveRatios, props.getLeafMinimumSizePx, props.state.root]);
+    const leafRectsById = React.useMemo(() => new Map(leafRects.map((rect) => [rect.leafId, rect])), [leafRects]);
+
     if (!props.state.root) return null;
     if (props.retainedLeafContents && presentedMembers.current.size > 0) {
         const listed = new Set(props.retainedLeafContents.map(member => member.id));
         for (const id of presentedMembers.current) if (!listed.has(id)) presentedMembers.current.delete(id);
     }
-    const leafRects = collectSplitCanvasLeafRects(props.state.root, { x: 0, y: 0, width: hostSize?.width ?? 0, height: hostSize?.height ?? 0 }, {
-        dividerSizePx,
-        resolveRatio: (node, size) => resolveSplitRatio(liveRatios[node.id] ?? node.ratio, splitNodeSizing(node, size, props.getLeafMinimumSizePx, dividerSizePx)),
-    });
 
     return (
         <SplitCanvasInputModalityProvider enabled={keyboardEnabled}><View
@@ -409,7 +425,7 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
                     </View>;
                 })}
                 {props.retainedLeafContents?.map(member => {
-                    const rect = leafRects.find(candidate => candidate.leafId === member.leafId);
+                    const rect = leafRectsById.get(member.leafId);
                     if (!rect) return null;
                     const maximized = props.state.maximizedLeafId === member.leafId;
                     const edges = leafEdges.get(member.leafId);
@@ -585,26 +601,44 @@ function SplitCanvasLeafRendererInner<TLeafPayload>(props: Readonly<{
 }
 
 /** One pane's zone: the admitted place under the carry, if any. Refused places light nothing. */
-function SplitCanvasEntityDropFeedback(props: Readonly<{
+const SplitCanvasEntityDropFeedback = React.memo(function SplitCanvasEntityDropFeedback(props: Readonly<{
     entityDrop: SplitCanvasEntityDrop;
     leafId: string;
     isSplitOffered: (leafId: string, direction: SplitCanvasDirection) => boolean;
 }>) {
     const { runtime, id } = props.entityDrop;
-    const center = useEntityDropTargetState(runtime, splitCanvasEntityTargetId(id, props.leafId, 'center'));
-    const left = useEntityDropTargetState(runtime, splitCanvasEntityTargetId(id, props.leafId, 'left'));
-    const right = useEntityDropTargetState(runtime, splitCanvasEntityTargetId(id, props.leafId, 'right'));
-    const up = useEntityDropTargetState(runtime, splitCanvasEntityTargetId(id, props.leafId, 'up'));
-    const down = useEntityDropTargetState(runtime, splitCanvasEntityTargetId(id, props.leafId, 'down'));
-    const admitted = (state: typeof center) => state?.admission?.status === 'allowed'
-        && (state.phase === 'carrying' || state.phase === 'pending');
-    const placement = admitted(center) ? 'center' : admitted(left) ? 'left' : admitted(right) ? 'right'
-        : admitted(up) ? 'up' : admitted(down) ? 'down' : null;
-    // Read when the verdict changes, not per pointer frame.
-    const edgeMarks = placement === 'center'
-        ? SPLIT_CANVAS_EDGE_DIRECTIONS.filter(direction => props.isSplitOffered(props.leafId, direction)) : undefined;
-    return <SplitCanvasDropOverlay target={placement ? { leafId: props.leafId, placement } : null} edgeMarks={edgeMarks} />;
-}
+    const targetIds = React.useMemo(() => ({
+        center: splitCanvasEntityTargetId(id, props.leafId, 'center'),
+        left: splitCanvasEntityTargetId(id, props.leafId, 'left'),
+        right: splitCanvasEntityTargetId(id, props.leafId, 'right'),
+        up: splitCanvasEntityTargetId(id, props.leafId, 'up'),
+        down: splitCanvasEntityTargetId(id, props.leafId, 'down'),
+    }), [id, props.leafId]);
+    // Single primitive subscription per pane (5x fewer runtime listeners than 5 per-zone hooks).
+    const readPlacement = React.useCallback((): SplitCanvasDropTarget['placement'] | null => {
+        const snapshot = runtime.getSnapshot();
+        if (snapshot.admission?.status !== 'allowed' || (snapshot.phase !== 'carrying' && snapshot.phase !== 'pending')) return null;
+        const targetId = snapshot.targetId;
+        if (targetId === targetIds.center) return 'center';
+        if (targetId === targetIds.left) return 'left';
+        if (targetId === targetIds.right) return 'right';
+        if (targetId === targetIds.up) return 'up';
+        if (targetId === targetIds.down) return 'down';
+        return null;
+    }, [runtime, targetIds]);
+    const placement = React.useSyncExternalStore(runtime.subscribe, readPlacement, () => null);
+    const target = React.useMemo(
+        () => (placement ? { leafId: props.leafId, placement } : null),
+        [placement, props.leafId],
+    );
+    // Read when the verdict enters center, not per pointer frame.
+    const edgeMarks = React.useMemo(() => (
+        placement === 'center'
+            ? SPLIT_CANVAS_EDGE_DIRECTIONS.filter(direction => props.isSplitOffered(props.leafId, direction))
+            : undefined
+    ), [placement, props.isSplitOffered, props.leafId]);
+    return <SplitCanvasDropOverlay target={target} edgeMarks={edgeMarks} />;
+});
 const SPLIT_CANVAS_EDGE_DIRECTIONS: readonly SplitCanvasDirection[] = ['left', 'right', 'up', 'down'];
 
 const SplitCanvasLeafRenderer = React.memo(

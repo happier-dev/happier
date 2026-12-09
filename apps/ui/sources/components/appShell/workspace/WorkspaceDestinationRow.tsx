@@ -46,26 +46,68 @@ export function WorkspaceDestinationRow(props: WorkspaceDestinationRowProps) {
     return <WorkspaceDestinationRowDestination {...props} />;
 }
 
+function WorkspaceDestinationRowMenu(props: Readonly<{
+    anchor: PopoverAnchor;
+    onClose: () => void;
+    actions: ReturnType<typeof useWorkspaceOpenActions>;
+    item: EntityDragItemV1 | null;
+    describe: () => string;
+}>) {
+    const mention = useEntityComposerMention();
+    const items = React.useMemo(() => [
+        ...props.actions.items,
+        ...(props.item ? [{
+            id: 'entity.mentionInComposer',
+            title: t('entityDragDrop.composer.mentionInComposer'),
+            icon: <Icon name="at" size={ICON_SIZE.sm} />,
+        }] : []),
+    ], [props.actions.items, props.item]);
+    return (
+        <DropdownMenu
+            open
+            onOpenChange={(open) => { if (!open) props.onClose(); }}
+            popoverAnchor={props.anchor}
+            items={items}
+            onSelect={(id) => {
+                if (id === 'entity.mentionInComposer') {
+                    if (props.item) void mention(props.item, props.describe());
+                } else {
+                    props.actions.select(id);
+                }
+                props.onClose();
+            }}
+            placement="bottom"
+            variant="slim"
+            matchTriggerWidth={false}
+            popoverPortalWebTarget="body"
+            trigger={() => null}
+        />
+    );
+}
+
 function WorkspaceDestinationRowDestination(props: WorkspaceDestinationRowProps) {
     const actions = useWorkspaceOpenActions(props.href, props.onOpened, props.openOptions);
     const workspace = useWorkspaceRouterFacts();
     const scope = useActiveServerAccountScope();
     const runtime = useEntityDragDropRuntime();
-    const mention = useEntityComposerMention();
     const sourceId = React.useId();
     const [anchor, setAnchor] = React.useState<PopoverAnchor | null>(null);
-    const latest = React.useRef({ actions, props, workspace, scope });
-    latest.current = { actions, props, workspace, scope };
+    const hasOpenActions = actions.items.length > 0;
+    const resolvedItem = React.useMemo<EntityDragItemV1 | null>(() => {
+        if (!scope || (!props.entityItem && (!props.href || !hasOpenActions))) return null;
+        return resolveWorkspaceDestinationEntityItem({
+            href: props.href,
+            scope,
+            catalog: workspace?.catalog,
+            entityItem: props.entityItem,
+        });
+    }, [hasOpenActions, props.entityItem, props.href, scope, workspace?.catalog]);
+    const latest = React.useRef({ actions, props, workspace, scope, resolvedItem });
+    latest.current = { actions, props, workspace, scope, resolvedItem };
     const detach = React.useRef<(() => void) | null>(null);
     const host = React.useRef<HTMLElement | null>(null);
     const anchorRef = React.useRef<View | HTMLElement | null>(null);
-    const getItem = (): EntityDragItemV1 | null => {
-        const current = latest.current;
-        const href = current.props.href;
-        if (!current.scope || (!current.props.entityItem && (!href || current.actions.items.length === 0))) return null;
-        return resolveWorkspaceDestinationEntityItem({ href, scope: current.scope,
-            catalog: current.workspace?.catalog, entityItem: current.props.entityItem });
-    };
+    const getItem = (): EntityDragItemV1 | null => latest.current.resolvedItem;
     const currentGetItem = React.useRef(getItem);
     currentGetItem.current = getItem;
     // The carried card names the destination the way its tab will (DnD lab E1/C2).
@@ -76,6 +118,8 @@ function WorkspaceDestinationRowDestination(props: WorkspaceDestinationRowProps)
     };
     const currentDescribe = React.useRef(describe);
     currentDescribe.current = describe;
+    const closeMenu = React.useCallback(() => setAnchor(null), []);
+    const readDescribeTitle = React.useCallback(() => currentDescribe.current() ?? '', []);
     const openMenu = React.useCallback(() => {
         if (latest.current.props.existingMenu) { latest.current.props.onOpenExistingMenu?.(); return; }
         if (!latest.current.actions.items.length && !currentGetItem.current()) return;
@@ -94,8 +138,8 @@ function WorkspaceDestinationRowDestination(props: WorkspaceDestinationRowProps)
                 && latest.current.scope.accountId === scope.accountId && currentGetItem.current() !== null,
         });
     }, [runtime, sourceId, scope?.serverId, scope?.accountId, dragSource]);
-    const sourceRef = useEntityDragDomBinding({ runtime, sourceId, enabled: dragSource && getItem() !== null,
-        describe: () => currentDescribe.current() ?? '',
+    const sourceRef = useEntityDragDomBinding({ runtime, sourceId, enabled: dragSource && resolvedItem !== null,
+        describe: readDescribeTitle,
         canStart: (event, element) => !isSecondaryEntityRowControl(event, element) });
     React.useEffect(() => () => detach.current?.(), []);
     const attach = React.useCallback((node: unknown) => {
@@ -150,24 +194,14 @@ function WorkspaceDestinationRowDestination(props: WorkspaceDestinationRowProps)
     }, [openMenu, sourceRef]);
     return <View ref={attach} style={props.style} {...{ dataSet: props.dataSet }}>
         {typeof props.children === 'function' ? props.children({ ...actions, openMenu }) : props.children}
-        {!props.existingMenu && anchor !== null ? <DropdownMenu
-            open={anchor !== null}
-            onOpenChange={(open) => { if (!open) setAnchor(null); }}
-            popoverAnchor={anchor ?? undefined}
-            items={[...actions.items, ...(getItem() ? [{ id: 'entity.mentionInComposer', title: t('entityDragDrop.composer.mentionInComposer'),
-                icon: <Icon name="at" size={ICON_SIZE.sm} /> }] : [])]}
-            onSelect={(id) => {
-                if (id === 'entity.mentionInComposer') {
-                    const item = currentGetItem.current();
-                    if (item) void mention(item, currentDescribe.current() ?? '');
-                } else actions.select(id);
-                setAnchor(null);
-            }}
-            placement="bottom"
-            variant="slim"
-            matchTriggerWidth={false}
-            popoverPortalWebTarget="body"
-            trigger={() => null}
-        /> : null}
+        {!props.existingMenu && anchor !== null ? (
+            <WorkspaceDestinationRowMenu
+                anchor={anchor}
+                onClose={closeMenu}
+                actions={actions}
+                item={resolvedItem}
+                describe={readDescribeTitle}
+            />
+        ) : null}
     </View>;
 }
