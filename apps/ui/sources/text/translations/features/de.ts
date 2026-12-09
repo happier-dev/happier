@@ -14705,6 +14705,8 @@ const de: ReviewWalkthroughTranslations = {
         showAll: ({ count }) => `Alle ${count} anzeigen`,
         caughtUp: "Keine Entscheidung von dir nötig",
         columnEmpty: "Hier erscheinen Reviews, die du startest, und die, die Automationen starten.",
+        add: "Review hinzufügen",
+        importSavedReview: "Gespeichertes Review importieren",
         noneOpenTitle: "Kein Review geöffnet",
         noneOpenDescription: "Wähle eines aus der Liste oder starte ein Review.",
         noProject: "Ohne Projekt",

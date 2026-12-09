@@ -8,11 +8,13 @@ import type { ReviewListItemV1, ReviewListResponseV1 } from '@happier-dev/protoc
 import { useIsFocused, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 import { artifactViewRoute } from '@/components/artifacts/artifactBrowserModel';
-import { IconButton } from '@/components/ui/buttons/IconButton';
+import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { CollectionAddMenu } from '@/components/ui/lists/collection/CollectionAddMenu';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { detachedReviewStartSeed } from '@/components/sessions/runs/launcher/prepareExecutionRunLauncherDraft';
 import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/useOpenExecutionRunLauncherDraft';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
+import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { CollectionSearchToggle } from '@/components/ui/lists/collection/CollectionList';
@@ -43,6 +45,7 @@ import {
 } from './list/useReviewsCollectionView';
 import { reviewRowFact, ReviewRowFactText } from './list/reviewRowFact';
 import { ReviewsEmptyInvitation } from './habit/ReviewsEmptyInvitation';
+import { openSavedReviewImport } from './list/openSavedReviewImport';
 
 const keyOf = (item: ReviewListItemV1) => item.reviewId;
 const passThrough = (children: React.ReactNode) => children;
@@ -85,6 +88,12 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
     const openRunDraft = useOpenExecutionRunLauncherDraft();
     const startReview = React.useCallback(() => { if (scope) void openRunDraft(detachedReviewStartSeed(scope)); }, [openRunDraft, scope]);
     usePublishPageCreateAction(scope && !overview ? { label: t('reviewWalkthrough.detail.startReview'), testID: 'reviews:start', onPress: startReview } : null);
+    // A saved native review joins the collection through its catalog Action's own form; an admitted import opens it.
+    const importReview = React.useCallback(() => {
+        if (scope) void openSavedReviewImport({ serverId: scope.serverId, onImported: id => router.push(artifactViewRoute(id) as never) });
+    }, [router, scope]);
+    const add = React.useMemo((): ReviewsAdd | undefined => scope ? { start: startReview, importSaved: importReview } : undefined,
+        [importReview, scope, startReview]);
     // A narrow row (the column, a phone) has one line under its name: the fact leads it, and the subject and state
     // say what it is only when nothing needs the person (lab list-home column and 390).
     const phone = useViewportClass() === 'compact';
@@ -206,7 +215,7 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
         relevantServerIds={relevantServerIds}>{null}</HomeReachabilityGate>;
     const startWithReviews = scope && list.items?.length ? startReview : undefined;
     if (surface !== 'home') return <CoreCollectionScope>
-        {surface === 'column' ? <ReviewsControls view={view} layout="column" startReview={startWithReviews} /> : null}
+        {surface === 'column' ? <ReviewsControls view={view} layout="column" add={add} /> : null}
         {homeNotice}{list.items?.length ? failure : null}{collection}
     </CoreCollectionScope>;
     // The latest of the column's current rows: a Review its view or search leaves out never stays open here.
@@ -215,7 +224,7 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
     // Until the first answer, the page beside the loading column stays empty rather than drawing a header it then drops.
     if (besideColumn && list.items === null && list.error === null) return <View style={styles.grow} />;
     return <ReviewsCollectionPage view={view} failure={failure} homeNotice={homeNotice} controls={!besideColumn}
-        startReview={besideColumn ? undefined : startWithReviews}>
+        startReview={besideColumn ? undefined : startWithReviews} add={besideColumn ? undefined : add}>
         {besideColumn ? <ReviewsNoneOpen hasReviews={list.items === null ? null : list.items.length > 0}
             startReview={scope ? startReview : undefined} /> : collection}
     </ReviewsCollectionPage>;
@@ -246,17 +255,23 @@ function ReviewsLatestOpen({ reviewId }: Readonly<{ reviewId: string }>): React.
  * The page when it is the list (a phone, or a collapsed column): its title and purpose on a wide page, then the list's
  * controls. Beside the column the controls stand at the column's head instead, so the page shows only its state.
  */
-function ReviewsCollectionPage({ view, failure, homeNotice, children, startReview, controls }: Readonly<{
+function ReviewsCollectionPage({ view, failure, homeNotice, children, startReview, add, controls }: Readonly<{
     view: ReviewsCollectionView; failure: React.ReactNode; homeNotice: React.ReactNode; children: React.ReactNode;
-    startReview?: () => void; controls: boolean;
+    startReview?: () => void; add?: ReviewsAdd; controls: boolean;
 }>): React.ReactElement {
     const phone = useViewportClass() === 'compact';
+    // Wide, Start a review is the named primary and the rarer import waits in the page's ⋯.
+    const importSaved = add?.importSaved;
+    const menuActions = React.useMemo((): readonly PageHeaderMenuAction[] | null => importSaved ? [{ id: 'import',
+        title: t('reviewWalkthrough.collection.importSavedReview'), testID: 'reviews:import', onSelect: importSaved }] : null,
+    [importSaved]);
     return <ItemList pageColumn="wide"><CoreCollectionScope renderPageScroller={passThrough}>
         <PageContentColumn>
             {phone ? null : <PageHeader title={t('homeSettings.groups.reviews')} description={t('reviewWalkthrough.collection.description')}
                 primaryAction={startReview ? { title: t('reviewWalkthrough.detail.startReview'),
-                    onPress: startReview, testID: 'reviews:start', shortcutCommandId: 'session.new' } : undefined} />}
-            {controls ? <ReviewsControls view={view} layout={phone ? 'narrow' : 'wide'} startReview={phone ? startReview : undefined} /> : null}
+                    onPress: startReview, testID: 'reviews:start', shortcutCommandId: 'session.new' } : undefined}
+                menu={menuActions ? <PageHeaderMenu testID="reviews:more" actions={menuActions} /> : undefined} />}
+            {controls ? <ReviewsControls view={view} layout={phone ? 'narrow' : 'wide'} add={phone ? add : undefined} /> : null}
             {homeNotice}
             {view.list.items?.length ? failure : null}
             {children}
@@ -264,18 +279,26 @@ function ReviewsCollectionPage({ view, failure, homeNotice, children, startRevie
     </CoreCollectionScope></ItemList>;
 }
 
+/** The collection's ways to add a Review: start one, or import a saved native result. */
+type ReviewsAdd = Readonly<{ start: () => void; importSaved: () => void }>;
+
 /**
  * The list's one set of controls; its draft narrows the page and the column alike. Wide, they make one line under the
  * page's title. Narrow (lab list-home-390, and the Reviews column at the head of its rows): the saved view leads, with
- * the filter, search and Start a review beside it and the spaces on their own line, all on the list's text edge.
+ * the filter, search and the "+" beside it and the spaces on their own line, all on the list's text edge. With two ways
+ * to add, the "+" opens their menu rather than guessing (Start a review, Import saved review).
  */
-function ReviewsControls({ view, layout, startReview }: Readonly<{
-    view: ReviewsCollectionView; layout: 'wide' | 'narrow' | 'column'; startReview?: () => void;
+function ReviewsControls({ view, layout, add }: Readonly<{
+    view: ReviewsCollectionView; layout: 'wide' | 'narrow' | 'column'; add?: ReviewsAdd;
 }>): React.ReactElement {
     const narrow = layout !== 'wide';
     // On a phone the saved view is the page's title; in the column it heads the rows under the shell's own title.
     const header = useReviewsSpaceHeader(view, 'reviews-space', layout === 'narrow' ? 'page' : 'section');
     const [searchOpen, setSearchOpen] = React.useState(false);
+    const addItems = React.useMemo((): readonly DropdownMenuItem[] => [
+        { id: 'start', testID: 'reviews:start', title: t('reviewWalkthrough.detail.startReview') },
+        { id: 'import', testID: 'reviews:import', title: t('reviewWalkthrough.collection.importSavedReview') },
+    ], []);
     const searching = searchOpen || view.searchQuery.length > 0;
     const closeSearch = React.useCallback(() => { setSearchOpen(false); view.setSearchQuery(''); }, [view]);
     const searchToggle = <CollectionSearchToggle testID="reviews:search-toggle" accessibilityLabel={t('reviewWalkthrough.collection.search')}
@@ -286,8 +309,9 @@ function ReviewsControls({ view, layout, startReview }: Readonly<{
             {narrow ? <View style={styles.grow} /> : <View style={styles.strip}>{header.strip}</View>}
             {header.filterButton}
             {searchToggle}
-            {narrow && startReview ? <IconButton testID="reviews:start" shortcutCommandId="session.new" iconName="plus" variant="plain"
-                accessibilityLabel={t('reviewWalkthrough.detail.startReview')} onPress={startReview} /> : null}
+            {narrow && add ? <CollectionAddMenu testID="reviews:add-menu" triggerTestID="reviews:add" label={t('reviewWalkthrough.collection.add')}
+                items={addItems} showCategoryTitles={false}
+                onSelect={id => (id === 'import' ? add.importSaved : add.start)()} /> : null}
         </View>
         {narrow ? <View style={styles.stripLine}>{header.strip}</View> : null}
         {searching ? <View style={styles.searchLine}>

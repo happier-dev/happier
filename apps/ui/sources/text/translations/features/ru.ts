@@ -14744,6 +14744,8 @@ const ru: ReviewWalkthroughTranslations = {
         showAll: ({ count }) => `Показать все (${count})`,
         caughtUp: "Ваше решение не требуется",
         columnEmpty: "Здесь появляются проверки, которые запускаете вы и автоматизации.",
+        add: "Добавить проверку",
+        importSavedReview: "Импортировать сохранённую проверку",
         noneOpenTitle: "Ревью не открыто",
         noneOpenDescription: "Выберите ревью в списке или начните новое.",
         noProject: "Без проекта",

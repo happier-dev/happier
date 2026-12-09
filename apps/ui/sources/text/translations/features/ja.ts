@@ -14654,6 +14654,8 @@ const ja: ReviewWalkthroughTranslations = {
         showAll: ({ count }) => `すべて表示（${count}）`,
         caughtUp: "判断が必要なものはありません",
         columnEmpty: "あなたが開始したレビューと、オートメーションが開始したレビューがここに表示されます。",
+        add: "レビューを追加",
+        importSavedReview: "保存したレビューをインポート",
         noneOpenTitle: "開いているレビューはありません",
         noneOpenDescription: "一覧から選ぶか、レビューを開始しましょう。",
         noProject: "プロジェクトなし",

@@ -14614,6 +14614,8 @@ const zhHant: ReviewWalkthroughTranslations = {
         showAll: ({ count }) => `顯示全部 ${count} 個`,
         caughtUp: "暫無需要你決定的事項",
         columnEmpty: "你發起的審閱，以及自動化發起的審閱，會顯示在這裡。",
+        add: "新增審閱",
+        importSavedReview: "匯入已儲存的審閱",
         noneOpenTitle: "未開啟審查",
         noneOpenDescription: "從清單中選擇一個，或開始審查。",
         noProject: "無專案",

@@ -123,6 +123,9 @@ export type ReviewWalkthroughTranslations = {
         showAll: (params: Count) => string;
         caughtUp: string;
         columnEmpty: string;
+        /** The collection's "+": its ways to add a Review. */
+        add: string;
+        importSavedReview: string;
         noneOpenTitle: string;
         noneOpenDescription: string;
         noProject: string;
@@ -427,6 +430,8 @@ export const en: ReviewWalkthroughTranslations = {
         showAll: ({ count }) => `Show all ${count}`,
         caughtUp: 'Nothing needs your decision',
         columnEmpty: "Reviews you start, and the ones automations start, show here.",
+        add: 'Add a review',
+        importSavedReview: 'Import saved review',
         noneOpenTitle: 'No review open',
         noneOpenDescription: 'Choose one from the list, or start a review.',
         noProject: 'Without a project',

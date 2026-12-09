@@ -14709,6 +14709,8 @@ const it: ReviewWalkthroughTranslations = {
         showAll: ({ count }) => `Mostra tutte (${count})`,
         caughtUp: "Nessuna decisione da prendere",
         columnEmpty: "Qui compaiono le revisioni che avvii e quelle avviate dalle automazioni.",
+        add: "Aggiungi una revisione",
+        importSavedReview: "Importa revisione salvata",
         noneOpenTitle: "Nessuna revisione aperta",
         noneOpenDescription: "Scegline una dall'elenco o avvia una revisione.",
         noProject: "Senza progetto",

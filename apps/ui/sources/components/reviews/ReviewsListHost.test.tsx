@@ -9,7 +9,7 @@ import '@/sync/ops/actions/defaultActionExecutor';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHarness';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -39,6 +39,10 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ResourceSpaceMembershipMutationV1Schema } from '@happier-dev/protocol/collections/spaces/resourceSpaceMembershipV1';
 import { ReviewListRequestV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import type { ActionInputForm } from '@/components/plugins/actions/actionInputForm';
 
 const routerPush = vi.hoisted(() => vi.fn());
 const membershipAlert = vi.hoisted(() => vi.fn());
@@ -288,7 +292,7 @@ describe('/reviews live host', () => {
             await waitForHomeGovernance(() => expect(screen.findByTestId('review-detail:share')).not.toBeNull());
             expect(screen.findByTestId('review-detail:edit-reviewers')).not.toBeNull();
             await screen.pressByTestIdAsync('review-detail:more.trigger');
-            expect(inRegion('test:shell-column', 'reviews:start')).toBe(true);
+            expect(inRegion('test:shell-column', 'reviews:add')).toBe(true);
             expect(routerPush).not.toHaveBeenCalled();
             // The column marks the Review open beside it with the Collection's selection (DESIGN.md: selection persists).
             const selectedRows = () => region('test:shell-column').findAll(node => typeof node.type === 'string'
@@ -730,6 +734,73 @@ describe('/reviews live host', () => {
             expect(sheet.component.name).toBe('ReviewExecutionRunLaunchSelectionModal');
             expect(sheet.props).toMatchObject({ sessionId: null, serverId, draft: expect.objectContaining({ target: { kind: 'detached' } }) });
             expect(opened).toEqual([]);
+        } finally {
+            await screen.unmount();
+            await connection.dispose();
+            storage.setState({ profileScope: previousScope });
+            publishAppliedActiveServerSnapshot(previousApplied, previousAvailable);
+        }
+    });
+
+    it.each([
+        { layout: 'phone', width: 390, trigger: 'reviews:add' },
+        { layout: 'wide', width: 1024, trigger: 'reviews:more.trigger' },
+    ])('imports a saved review on the $layout page through the shared review.import form and its chosen Machine', async ({ width, trigger }) => {
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 900, scale: 1, fontScale: 1 });
+        const serverId = await homes.addHome({ serverUrl: 'https://reviews-import.example', name: 'Reviews', accountId: 'alice',
+            serverIdentityId: 'srv_reviews_import', currentAccount: true });
+        await setActiveServerId(serverId, { scope: 'device' });
+        const previousScope = storage.getState().profileScope;
+        const previousApplied = getAppliedActiveServerSnapshot();
+        const previousAvailable = isAppliedActiveServerRuntimeAvailable();
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
+        storage.setState({ profileScope: { serverId, accountId: 'alice' } });
+        homes.answer(serverId, 'POST /v1/reviews/list', { select: () => ({ body: { items: [], cursor: null } }) });
+        const connection = await restoreServerAccountForTest({ serverUrl: 'https://reviews-import.example', accountId: 'alice',
+            credentials: { token: createAccountTokenForTests('alice', { currentAccount: true }) }, request: homes.request });
+        await sync.awaitBootstrapForegroundAcquisition();
+        const received: unknown[] = [];
+        let answer: unknown = null;
+        await answerExternalActionAccountForHome(homes, serverId, { machineId: 'machine-1', installationId: 'machine-1-installation', actionId: 'review.import', tokenEpoch: 0,
+            execute: input => { received.push(input); return answer; },
+            failure: result => ActionExecuteFailureSchema.safeParse(result).data ?? null });
+        const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active presentationActive><WorkspaceRouteBody /></PluginSurfaceFocusEligibilityProvider>);
+        const openForm = async () => {
+            modalShow.mockClear();
+            await waitForHomeGovernance(() => expect(screen.findByTestId(trigger)).not.toBeNull());
+            await screen.pressByTestIdAsync(trigger);
+            await waitForHomeGovernance(() => expect(screen.findByTestId('reviews:import')).not.toBeNull());
+            await screen.pressByTestIdAsync('reviews:import');
+            await waitForHomeGovernance(() => expect(modalShow).toHaveBeenCalledTimes(1));
+            const props = modalShow.mock.calls[0]![0].props as { form: ActionInputForm; actionId: string; pickerContext: { serverId?: string } };
+            expect(props.actionId).toBe('review.import');
+            // The form's pickers read this Home's Machines.
+            expect(props.pickerContext.serverId).toBeTruthy();
+            return { form: props.form, homeId: props.pickerContext.serverId! };
+        };
+        try {
+            // The Action's own fields, with its shared Machine picker and the document kept secret.
+            const { form, homeId } = await openForm();
+            const draft = { machine: { serverId: homeId, machineId: 'machine-1' }, engineId: 'deepsec', document: '{"findings":[]}' };
+            expect(form.getFields().map(field => [field.path, field.widget])).toEqual(expect.arrayContaining([
+                ['machine', 'select'], ['engineId', 'text'], ['document', 'secret'],
+            ]));
+            // A typed refusal stays in the form, unchanged.
+            answer = { ok: false, errorCode: 'review_import_unsupported', error: 'review_import_unsupported' };
+            form.replaceInput(draft);
+            const refused = await form.submit();
+            expect(refused).toMatchObject({ kind: 'settled', outcome: { ok: false, code: 'review_import_unsupported' } });
+            expect(routerPush).not.toHaveBeenCalled();
+            // Success opens the imported Review.
+            answer = { intent: 'review', sessionId: null, reviewRound: { reviewId: 'imported-review', roundOrdinal: 1 },
+                results: [{ key: reviewReviewerIdForSelectionV1(0), ok: true,
+                    result: { runId: 'import-run', callId: 'call_import-run', sidechainId: 'side_import-run' } }] };
+            // The form does not keep the secret document after a submit; the person supplies it again.
+            form.replaceInput(draft);
+            expect(await form.submit()).toMatchObject({ kind: 'settled', outcome: { ok: true } });
+            expect(received).toEqual([expect.objectContaining({ engineId: 'deepsec', document: draft.document,
+                machine: expect.objectContaining({ machineId: 'machine-1' }) }), expect.anything()]);
+            await waitForHomeGovernance(() => expect(routerPush).toHaveBeenCalledWith(artifactViewRoute('imported-review')));
         } finally {
             await screen.unmount();
             await connection.dispose();
