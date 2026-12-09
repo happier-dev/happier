@@ -22,11 +22,16 @@ function createAddressAdmission(source: ActivityAttentionSource) {
             || !snapshot.rules.some(candidate => candidate.receiver.kind === 'account' && candidate.definition.enabled)) return [];
         return [[serverId, new Set(ids)] as const];
     }));
+    const ordinaryRuleFallbackByServerId = new Map<string, boolean>();
     const ordinaryAdmitted = (address: SessionAddress) => {
         if (!authoritative.has(address.serverId) || personal.get(address.serverId)?.has(address.sessionId)) return true;
+        const cached = ordinaryRuleFallbackByServerId.get(address.serverId);
+        if (cached !== undefined) return cached;
         const rules = readActivityPersonalRuleSnapshot(ruleSource, address.serverId);
-        return rules?.status === 'ready' && (rules.rules.some(rule => rule.receiver.kind === 'account' && rule.definition.enabled)
+        const admitted = rules?.status === 'ready' && (rules.rules.some(rule => rule.receiver.kind === 'account' && rule.definition.enabled)
             || Object.values(rules.defaultPreferences ?? {}).some(Boolean));
+        ordinaryRuleFallbackByServerId.set(address.serverId, admitted);
+        return admitted;
     };
     return { personal, rule, ordinaryAdmitted };
 }
@@ -135,9 +140,17 @@ const ACTIVITY_SOURCE_ROW_FIELDS: ReadonlySet<keyof ActivityAttentionSource> = n
 ]);
 
 function isSameActivitySourcePolicy(previous: ActivityAttentionSource, next: ActivityAttentionSource): boolean {
-    const keys = new Set([...Object.keys(previous), ...Object.keys(next)]) as Set<keyof ActivityAttentionSource>;
-    for (const key of keys) {
-        if (!ACTIVITY_SOURCE_ROW_FIELDS.has(key) && key !== 'sessionMessagesById' && !Object.is(previous[key], next[key])) return false;
+    for (const key in previous) {
+        if (!Object.prototype.hasOwnProperty.call(previous, key)) continue;
+        const typedKey = key as keyof ActivityAttentionSource;
+        if (!ACTIVITY_SOURCE_ROW_FIELDS.has(typedKey) && typedKey !== 'sessionMessagesById'
+            && !Object.is(previous[typedKey], next[typedKey])) return false;
+    }
+    for (const key in next) {
+        if (!Object.prototype.hasOwnProperty.call(next, key) || Object.prototype.hasOwnProperty.call(previous, key)) continue;
+        const typedKey = key as keyof ActivityAttentionSource;
+        if (!ACTIVITY_SOURCE_ROW_FIELDS.has(typedKey) && typedKey !== 'sessionMessagesById'
+            && !Object.is(previous[typedKey], next[typedKey])) return false;
     }
     return true;
 }
@@ -202,8 +215,21 @@ export function createActivitySourceAddressTable<T>(params: Readonly<{
                 // A pointer scan is linear in loaded transcripts; only changed entries are classified.
                 const before = previousSource?.sessionMessagesById;
                 const after = source.sessionMessagesById;
-                for (const id of new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})])) {
-                    if (before?.[id] !== after?.[id]) changedMessageIds.push(id);
+                if (before) {
+                    for (const id in before) {
+                        if (Object.prototype.hasOwnProperty.call(before, id) && before[id] !== after?.[id]) {
+                            changedMessageIds.push(id);
+                        }
+                    }
+                }
+                if (after) {
+                    for (const id in after) {
+                        if (Object.prototype.hasOwnProperty.call(after, id)
+                            && !(before && Object.prototype.hasOwnProperty.call(before, id))
+                            && before?.[id] !== after[id]) {
+                            changedMessageIds.push(id);
+                        }
+                    }
                 }
             }
             previousSource = source;

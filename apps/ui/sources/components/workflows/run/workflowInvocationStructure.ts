@@ -418,26 +418,52 @@ function childContextFromProgress(
  * loop the read definition cannot explain — an observed or partially readable
  * definition — where an opened row's own frame is the single remaining fact.
  */
+const EMPTY_OCCURRENCE: readonly WorkflowOccurrenceCoordinate[] = Object.freeze([]);
+
+function areInvocationScopesEqual(left: Scope, right: Scope): boolean {
+    if (left === right) return true;
+    if (left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+        const a = left[i]!;
+        const b = right[i]!;
+        if (a.kind !== b.kind || a.blockId !== b.blockId) return false;
+        if (a.kind === 'branch' && b.kind === 'branch') {
+            if (a.branchId !== b.branchId) return false;
+        } else if (a.kind === 'iteration' && b.kind === 'iteration') {
+            if (a.index !== b.index) return false;
+        }
+    }
+    return true;
+}
+
 function describeOccurrence(
     scope: Scope,
     loopsById: ReadonlyMap<string, LoopBlock>,
     frameHint?: WorkflowProgressEnvelopeV1['frame'],
     itemLabels?: ReadonlyMap<string, string>,
 ): readonly WorkflowOccurrenceCoordinate[] {
+    if (scope.length === 0) return EMPTY_OCCURRENCE;
+    const hasItemLabels = itemLabels !== undefined && itemLabels.size > 0;
     const workflowPath: string[] = [];
-    return scope.map((entry, position) => {
+    const result: WorkflowOccurrenceCoordinate[] = new Array(scope.length);
+    for (let position = 0; position < scope.length; position += 1) {
+        const entry = scope[position]!;
         if (entry.kind === 'workflow') workflowPath.push(entry.blockId);
-        if (entry.kind === 'branch' || entry.kind === 'workflow') return entry;
+        if (entry.kind === 'branch' || entry.kind === 'workflow') {
+            result[position] = entry;
+            continue;
+        }
         const loop = loopsById.get(resolveWorkflowFlowScopedNodeId(entry.blockId, workflowPath));
         const isItem = loop !== undefined
             ? loop.repetition.kind === 'items'
             : frameHint?.ownerBlockId === entry.blockId && frameHint.source.kind === 'item';
-        const displayLabel = isItem ? itemLabels?.get(JSON.stringify(scope.slice(0, position + 1))) : undefined;
-        return isItem
+        const displayLabel = isItem && hasItemLabels ? itemLabels.get(JSON.stringify(scope.slice(0, position + 1))) : undefined;
+        result[position] = isItem
             ? { kind: 'item' as const, blockId: entry.blockId, index: entry.index,
                 ...(displayLabel === undefined ? {} : { displayLabel }) }
             : { kind: 'iteration' as const, blockId: entry.blockId, index: entry.index };
-    });
+    }
+    return result;
 }
 
 export type WorkflowInvocationStructureInputs = Readonly<{
@@ -541,46 +567,59 @@ export function createWorkflowInvocationStructureProjector(context: Omit<Workflo
         const blockKind = resolved.blockKind ?? block?.kind;
         // A replacement can reuse the same scope. Its leaf may name only its own
         // loaded item-frame ancestry, never an older frame with matching coordinates.
-        const itemLabels = new Map<string, string>();
-        const seen = new Set<string>();
-        let ancestorId: string | null = invocationId;
-        while (ancestorId !== null && !seen.has(ancestorId)) {
-            seen.add(ancestorId);
-            const label = itemLabelsById.get(ancestorId);
-            if (label && !itemLabels.has(label.scopeKey)) itemLabels.set(label.scopeKey, label.label);
-            ancestorId = invocationById.get(ancestorId)?.parentRecordId ?? null;
+        let itemLabels: Map<string, string> | undefined;
+        if (itemLabelsById.size > 0 && resolved.scope.length > 0) {
+            const seen = new Set<string>();
+            let ancestorId: string | null = invocationId;
+            while (ancestorId !== null && !seen.has(ancestorId)) {
+                seen.add(ancestorId);
+                const label = itemLabelsById.get(ancestorId);
+                if (label) {
+                    itemLabels ??= new Map<string, string>();
+                    if (!itemLabels.has(label.scopeKey)) itemLabels.set(label.scopeKey, label.label);
+                }
+                ancestorId = invocationById.get(ancestorId)?.parentRecordId ?? null;
+            }
         }
         let occurrence = describeOccurrence(resolved.scope, loopsById, frameHint, itemLabels);
-        let itemValue: JsonValue | undefined;
         let acceptedItemLabel: string | undefined;
-        let localInputs = params.inputs;
-        const workflowPath: string[] = [];
-        occurrence = occurrence.map(coordinate => {
-            if (coordinate.kind === 'workflow') {
-                workflowPath.push(coordinate.blockId);
-                // A called workflow owns its inputs. Never resolve a child against its parent's names.
-                localInputs = undefined;
-                itemValue = undefined;
-                acceptedItemLabel = undefined;
-                return coordinate;
+        if (occurrence.length > 0) {
+            let hasItem = false;
+            for (let i = 0; i < occurrence.length; i += 1) {
+                if (occurrence[i]!.kind === 'item') { hasItem = true; break; }
             }
-            if (coordinate.kind !== 'item') return coordinate;
-            const loop = loopsById.get(resolveWorkflowFlowScopedNodeId(coordinate.blockId, workflowPath));
-            itemValue = readWorkflowLoopOccurrenceItem({ loop, index: coordinate.index, inputs: localInputs, outerItem: itemValue });
-            const participant = normalizeExecutableParticipantSelectionV1(itemValue);
-            const name = participant?.kind === 'session'
-                ? params.serverId && areServerProfileIdentifiersEquivalent(participant.session.serverId, params.serverId)
-                    ? params.sessionDisplayLabelsById?.get(participant.session.sessionId) : undefined
-                : projectWorkflowLoopItemDisplayLabelV1(participant?.kind === 'model' ? participant.launch.title : itemValue);
-            acceptedItemLabel = name;
-            return name === undefined || coordinate.displayLabel !== undefined ? coordinate : { ...coordinate, displayLabel: name };
-        });
+            if (hasItem) {
+                let itemValue: JsonValue | undefined;
+                let localInputs = params.inputs;
+                const workflowPath: string[] = [];
+                occurrence = occurrence.map(coordinate => {
+                    if (coordinate.kind === 'workflow') {
+                        workflowPath.push(coordinate.blockId);
+                        // A called workflow owns its inputs. Never resolve a child against its parent's names.
+                        localInputs = undefined;
+                        itemValue = undefined;
+                        acceptedItemLabel = undefined;
+                        return coordinate;
+                    }
+                    if (coordinate.kind !== 'item') return coordinate;
+                    const loop = loopsById.get(resolveWorkflowFlowScopedNodeId(coordinate.blockId, workflowPath));
+                    itemValue = readWorkflowLoopOccurrenceItem({ loop, index: coordinate.index, inputs: localInputs, outerItem: itemValue });
+                    const participant = normalizeExecutableParticipantSelectionV1(itemValue);
+                    const name = participant?.kind === 'session'
+                        ? params.serverId && areServerProfileIdentifiersEquivalent(participant.session.serverId, params.serverId)
+                            ? params.sessionDisplayLabelsById?.get(participant.session.sessionId) : undefined
+                        : projectWorkflowLoopItemDisplayLabelV1(participant?.kind === 'model' ? participant.launch.title : itemValue);
+                    acceptedItemLabel = name;
+                    return name === undefined || coordinate.displayLabel !== undefined ? coordinate : { ...coordinate, displayLabel: name };
+                });
+            }
+        }
         const nodeId = resolved.blockId === null ? null : scopedBlockId(resolved.blockId, resolved.scope);
-        if (!resolved.isFrame && nodeId !== null && itemParticipantNodes.has(nodeId)) {
+        if (!resolved.isFrame && nodeId !== null && itemParticipantNodes.has(nodeId) && occurrence.length > 0) {
             const progress = currentProgressById.get(invocationId);
             const execution = progress?.execution;
             const label = progress?.invocationPath.blockId === resolved.blockId
-                && JSON.stringify(progress.invocationPath.scope) === JSON.stringify(resolved.scope)
+                && areInvocationScopesEqual(progress.invocationPath.scope, resolved.scope)
                 && (execution?.kind === 'session' || execution?.kind === 'session_ready')
                 ? params.sessionDisplayLabelsById?.get(execution.sessionId) : undefined;
             // The innermost item owns the participant. Keep a recorded human
@@ -588,23 +627,30 @@ export function createWorkflowInvocationStructureProjector(context: Omit<Workflo
             // accidentally recorded only the participant's wire kind.
             let itemPosition = occurrence.length - 1;
             while (itemPosition >= 0 && occurrence[itemPosition]?.kind !== 'item') itemPosition -= 1;
-            occurrence = occurrence.map((coordinate, position) => {
-                if (position !== itemPosition || coordinate.kind !== 'item') return coordinate;
-                const recorded = coordinate.displayLabel;
-                const displayLabel = acceptedItemLabel ?? label ?? (recorded === 'session' || recorded === 'model' || recorded === 'bot' ? undefined : recorded);
-                return { kind: 'item', blockId: coordinate.blockId, index: coordinate.index,
-                    ...(displayLabel === undefined ? {} : { displayLabel }) };
-            });
+            if (itemPosition >= 0) {
+                occurrence = occurrence.map((coordinate, position) => {
+                    if (position !== itemPosition || coordinate.kind !== 'item') return coordinate;
+                    const recorded = coordinate.displayLabel;
+                    const displayLabel = acceptedItemLabel ?? label ?? (recorded === 'session' || recorded === 'model' || recorded === 'bot' ? undefined : recorded);
+                    return { kind: 'item', blockId: coordinate.blockId, index: coordinate.index,
+                        ...(displayLabel === undefined ? {} : { displayLabel }) };
+                });
+            }
         }
-        if (params.resolveAgentLabel) {
+        if (params.resolveAgentLabel && occurrence.length > 0) {
             const resolveAgentLabel = params.resolveAgentLabel;
-            occurrence = occurrence.map(coordinate => {
-                if (coordinate.kind !== 'item' || coordinate.displayLabel === undefined) return coordinate;
+            let mutated: WorkflowOccurrenceCoordinate[] | null = null;
+            for (let i = 0; i < occurrence.length; i += 1) {
+                const coordinate = occurrence[i]!;
+                if (coordinate.kind !== 'item' || coordinate.displayLabel === undefined) continue;
                 const target = BackendTargetKeyV2Schema.safeParse(coordinate.displayLabel);
-                if (!target.success) return coordinate;
+                if (!target.success) continue;
                 const displayLabel = resolveAgentLabel(target.data);
-                return displayLabel === null ? coordinate : { ...coordinate, displayLabel };
-            });
+                if (displayLabel === null) continue;
+                mutated ??= [...occurrence];
+                mutated[i] = { ...coordinate, displayLabel };
+            }
+            if (mutated) occurrence = mutated;
         }
         entries.set(invocationId, {
             invocationId,
@@ -664,8 +710,8 @@ export function createWorkflowInvocationStructureProjector(context: Omit<Workflo
 
     // Breadth-first over loaded ancestry only: a row whose parent page is not
     // loaded stays absent rather than being attached to a plausible neighbour.
-    while (queue.length > 0) {
-        const current = queue.shift()!;
+    for (let head = 0; head < queue.length; head += 1) {
+        const current = queue[head]!;
         const children = childrenByParent.get(current.invocationId);
         if (children === undefined || current.children === null) continue;
         for (const child of children) {
@@ -749,22 +795,34 @@ export function compareWorkflowOccurrences(
 }
 
 /** Which loop items an occurrence sits in, outermost first; loops are keyed by their Flow node. */
+const EMPTY_REPETITIONS: readonly WorkflowFlowRunStateRepetition[] = Object.freeze([]);
+
 function projectWorkflowFlowRepetitions(
     occurrence: readonly WorkflowOccurrenceCoordinate[],
-    projection: WorkflowFlowProjection | undefined,
 ): readonly WorkflowFlowRunStateRepetition[] {
-    const repetitions: WorkflowFlowRunStateRepetition[] = [];
-    const workflowPath: string[] = [];
-    for (const coordinate of occurrence) {
-        if (coordinate.kind === 'workflow') workflowPath.push(coordinate.blockId);
+    if (occurrence.length === 0) return EMPTY_REPETITIONS;
+    let repetitions: WorkflowFlowRunStateRepetition[] | null = null;
+    let workflowPath: string[] | null = null;
+    for (let i = 0; i < occurrence.length; i += 1) {
+        const coordinate = occurrence[i]!;
+        if (coordinate.kind === 'workflow') {
+            workflowPath ??= [];
+            workflowPath.push(coordinate.blockId);
+            continue;
+        }
         if (coordinate.kind !== 'item' && coordinate.kind !== 'iteration') continue;
+        const number = String(coordinate.index + 1);
+        const label = coordinate.kind === 'item'
+            ? (coordinate.displayLabel ?? t('workflows.run.occurrenceItem', { number }))
+            : t('workflows.run.occurrenceRound', { number });
+        repetitions ??= [];
         repetitions.push({
-            loopNodeId: resolveWorkflowFlowScopedNodeId(coordinate.blockId, workflowPath),
+            loopNodeId: workflowPath ? resolveWorkflowFlowScopedNodeId(coordinate.blockId, workflowPath) : coordinate.blockId,
             index: coordinate.index,
-            label: formatWorkflowOccurrenceLabel([coordinate], projection ?? null, 'repetition') ?? String(coordinate.index + 1),
+            label,
         });
     }
-    return repetitions;
+    return repetitions ?? EMPTY_REPETITIONS;
 }
 
 /**
@@ -785,20 +843,28 @@ export function projectWorkflowFlowRunStates(params: Readonly<{
 }>): ReadonlyMap<string, readonly WorkflowFlowNodeRunState[]> {
     const states: WorkflowFlowNodeRunState[] = [];
     // A For-each's items read in their own order (DESIGN-15 R2/R6), not the order they were dispatched in.
-    const ordered = [...params.invocations].sort((left, right) => compareWorkflowOccurrences(
-        params.structure.get(left.id)?.occurrence ?? [], params.structure.get(right.id)?.occurrence ?? []));
-    for (const invocation of ordered) {
+    // Pre-resolve structure entries once so sorting performs O(N) Map lookups instead of O(N log N).
+    const ordered: Array<{ invocation: WorkflowRunInvocationIndexV1; entry: WorkflowInvocationStructureEntry; nodeId: string }> = [];
+    for (let i = 0; i < params.invocations.length; i += 1) {
+        const invocation = params.invocations[i]!;
         const entry = params.structure.get(invocation.id);
         if (entry === undefined || entry.nodeId === null || entry.isFrame) continue;
+        ordered.push({ invocation, entry, nodeId: entry.nodeId });
+    }
+    if (ordered.length > 1) {
+        ordered.sort((left, right) => compareWorkflowOccurrences(left.entry.occurrence, right.entry.occurrence));
+    }
+    for (let i = 0; i < ordered.length; i += 1) {
+        const { invocation, entry, nodeId } = ordered[i]!;
         const occurrenceLabel = params.formatOccurrence?.(entry.occurrence);
-        const repetitions = projectWorkflowFlowRepetitions(entry.occurrence, params.projection);
+        const repetitions = projectWorkflowFlowRepetitions(entry.occurrence);
         const opened = params.progressByInvocationId?.get(invocation.id);
         const progress = opened?.attempt === invocation.attempt ? opened : undefined;
-        const repetition = params.projection?.nodesById.get(entry.nodeId)?.repetition;
+        const repetition = params.projection?.nodesById.get(nodeId)?.repetition;
         const maxConcurrent = repetition?.kind === 'items'
             ? repetition.itemExecution === 'sequential' ? 1 : repetition.maxConcurrent : undefined;
         states.push({
-            nodeId: entry.nodeId,
+            nodeId,
             invocationId: invocation.id,
             lifecycle: invocation.lifecycle,
             ...(entry.blockId == null || !params.reviewerStatuses?.has(entry.blockId) ? {} : { statusPresentation: params.reviewerStatuses.get(entry.blockId) }),

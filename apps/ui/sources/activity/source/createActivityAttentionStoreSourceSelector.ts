@@ -92,30 +92,148 @@ function buildWorkspaceDisplaySettingsSignature(state: StorageState, includeFoll
     ]);
 }
 
+function encodeStableSignatureValue(value: unknown): string {
+    if (value === null) return 'n;';
+    if (value === undefined) return 'u;';
+    const kind = typeof value;
+    if (kind === 'boolean') return value ? 'b1;' : 'b0;';
+    if (kind === 'number') return `d${value};`;
+    if (kind === 'string') return `s${(value as string).length}:${value};`;
+    if (Array.isArray(value)) {
+        let out = `[${value.length}:`;
+        for (let i = 0; i < value.length; i += 1) out += encodeStableSignatureValue(value[i]);
+        return `${out}]`;
+    }
+    if (kind === 'object') {
+        let out = '{';
+        const record = value as Record<string, unknown>;
+        for (const key in record) {
+            if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+            const entry = record[key];
+            if (entry === undefined || typeof entry === 'function') continue;
+            out += `${key.length}:${key}=${encodeStableSignatureValue(entry)}`;
+        }
+        return `${out}}`;
+    }
+    return 'u;';
+}
+
 function readFollowRuleFactsSignature(row: Session | SessionListRenderableSession, serverId: string): string {
-    return JSON.stringify([
-        buildSessionListRowFilterFacts(row, serverId, { nowMs: 0, includeStatus: false }),
-        row.ownerAccountId, row.origin, row.viewer?.follow, row.viewer?.relevance, row.viewer?.readState,
-    ]);
+    return encodeStableSignatureValue(buildSessionListRowFilterFacts(row, serverId, { nowMs: 0, includeStatus: false }))
+        + encodeStableSignatureValue(row.ownerAccountId)
+        + encodeStableSignatureValue(row.origin)
+        + encodeStableSignatureValue(row.viewer?.follow)
+        + encodeStableSignatureValue(row.viewer?.relevance)
+        + encodeStableSignatureValue(row.viewer?.readState);
 }
 
 function buildFollowRuleOrganizationSignature(state: StorageState, personalMembershipByServerId: Readonly<Record<string, readonly string[]>>,
     ruleMembershipByServerId: Readonly<Record<string, readonly string[]>>): string {
-    const keys = new Set<string>();
-    forEachRecordValue(state.sessions, session => {
-        if (session.serverId) keys.add(buildSessionOrganizationSessionKey(session.serverId, session.id));
-    });
-    for (const entry of listSessionListLookupServerSessions(state)) {
-        keys.add(buildSessionOrganizationSessionKey(entry.serverId, entry.session.id));
+    const tagAssignments = state.sessionOrganizationTagAssignmentsBySessionKey;
+    const folderAssignments = state.sessionOrganizationFolderAssignmentsBySessionKey;
+    let assignedKeys: Set<string> | null = null;
+    let assignedSessionIds: Set<string> | null = null;
+    let hasUnknownSessionId = false;
+    for (const key in tagAssignments) {
+        if (!Object.prototype.hasOwnProperty.call(tagAssignments, key)) continue;
+        const entry = tagAssignments[key];
+        if (entry === undefined) continue;
+        assignedKeys ??= new Set<string>();
+        assignedKeys.add(key);
+        if (typeof entry.sessionId === 'string') {
+            assignedSessionIds ??= new Set<string>();
+            assignedSessionIds.add(entry.sessionId);
+        } else {
+            hasUnknownSessionId = true;
+        }
     }
-    for (const membership of [personalMembershipByServerId, ruleMembershipByServerId])
-        for (const [serverId, ids] of Object.entries(membership))
-            for (const id of ids) keys.add(buildSessionOrganizationSessionKey(serverId, id));
-    return JSON.stringify([...keys].sort().map(key => {
-        const folder = state.sessionOrganizationFolderAssignmentsBySessionKey[key];
-        return [key, state.sessionOrganizationTagAssignmentsBySessionKey[key]?.tagIds ?? null,
-            folder === undefined ? [] : [folder.folderId]];
-    }));
+    for (const key in folderAssignments) {
+        if (!Object.prototype.hasOwnProperty.call(folderAssignments, key)) continue;
+        const entry = folderAssignments[key];
+        if (entry === undefined) continue;
+        assignedKeys ??= new Set<string>();
+        assignedKeys.add(key);
+        if (typeof entry.sessionId === 'string') {
+            assignedSessionIds ??= new Set<string>();
+            assignedSessionIds.add(entry.sessionId);
+        } else {
+            hasUnknownSessionId = true;
+        }
+    }
+    if (assignedKeys === null) return '';
+
+    // Only sessions that actually have tag or folder assignments can affect organization facts;
+    // filter to live session keys while pre-filtering by assignedSessionIds to avoid O(N) JSON keys.
+    const liveAssigned = new Set<string>();
+    const totalAssigned = assignedKeys.size;
+    const testCandidate = (serverId: string, sessionId: string): boolean => {
+        if (!hasUnknownSessionId && assignedSessionIds && !assignedSessionIds.has(sessionId)) return false;
+        const key = buildSessionOrganizationSessionKey(serverId, sessionId);
+        if (assignedKeys!.has(key)) {
+            liveAssigned.add(key);
+            return liveAssigned.size === totalAssigned;
+        }
+        return false;
+    };
+
+    if (!hasUnknownSessionId && assignedSessionIds) {
+        for (const sessionId of assignedSessionIds) {
+            const session = state.sessions[sessionId];
+            if (session?.serverId && testCandidate(session.serverId, session.id)) break;
+        }
+    } else {
+        for (const id in state.sessions) {
+            if (!Object.prototype.hasOwnProperty.call(state.sessions, id)) continue;
+            const session = state.sessions[id];
+            if (session?.serverId && testCandidate(session.serverId, session.id)) break;
+        }
+    }
+    if (liveAssigned.size < totalAssigned) {
+        for (const entry of listSessionListLookupServerSessions(state)) {
+            if (testCandidate(entry.serverId, entry.session.id)) break;
+        }
+    }
+    if (liveAssigned.size < totalAssigned) {
+        outer: for (const membership of [personalMembershipByServerId, ruleMembershipByServerId]) {
+            for (const serverId in membership) {
+                if (!Object.prototype.hasOwnProperty.call(membership, serverId)) continue;
+                const ids = membership[serverId];
+                if (!ids) continue;
+                for (let i = 0; i < ids.length; i += 1) {
+                    if (testCandidate(serverId, ids[i]!)) break outer;
+                }
+            }
+        }
+    }
+    if (liveAssigned.size === 0) return '';
+
+    const sortedKeys = liveAssigned.size === 1 ? [...liveAssigned] : [...liveAssigned].sort();
+    const parts: string[] = [];
+    for (let i = 0; i < sortedKeys.length; i += 1) {
+        const key = sortedKeys[i]!;
+        const tags = tagAssignments[key]?.tagIds;
+        const folder = folderAssignments[key];
+        parts.push(String(key.length), ':', key, '|');
+        if (tags !== undefined) {
+            parts.push('T', String(tags.length), ':');
+            for (let j = 0; j < tags.length; j += 1) {
+                const tag = tags[j]!;
+                parts.push(String(tag.length), ':', tag);
+            }
+        } else {
+            parts.push('t');
+        }
+        parts.push('|');
+        if (folder === undefined) {
+            parts.push('u');
+        } else if (folder.folderId === null) {
+            parts.push('n');
+        } else {
+            parts.push('f', String(folder.folderId.length), ':', folder.folderId);
+        }
+        parts.push(';');
+    }
+    return parts.join('');
 }
 
 function readRuntimeIssueSignature(issue: SessionRuntimeIssueV1 | null | undefined): string {
@@ -233,7 +351,7 @@ function buildSessionActivitySignature(session: Session): string {
         session.id,
         readSessionContentAvailability(session),
         readSessionViewerAttentionSignature(session),
-        JSON.stringify(session.access?.audienceContext ?? null),
+        session.access?.audienceContext == null ? '' : JSON.stringify(session.access.audienceContext),
         session.access?.capabilities.submitAgentInput === true ? 1 : 0,
         session.access?.capabilities.approveRuntimePermissions === true ? 1 : 0,
         session.serverId ?? '',
@@ -270,7 +388,7 @@ function buildHiddenRenderableSignature(renderable: SessionListRenderableSession
         renderable.id,
         readSessionContentAvailability(renderable),
         readSessionViewerAttentionSignature(renderable),
-        JSON.stringify(renderable.access?.audienceContext ?? null),
+        renderable.access?.audienceContext == null ? '' : JSON.stringify(renderable.access.audienceContext),
         renderable.metadataUnavailable === true ? 1 : 0,
         isUserFacingSession(renderable) ? 1 : 0,
     ]);
@@ -289,7 +407,7 @@ function buildRenderableActivitySignature(renderable: SessionListRenderableSessi
         readSessionContentAvailability(renderable),
         readSessionViewerAttentionSignature(renderable),
         readSessionManagerSessionIdV1(renderable) ?? '',
-        JSON.stringify(renderable.access?.audienceContext ?? null),
+        renderable.access?.audienceContext == null ? '' : JSON.stringify(renderable.access.audienceContext),
         renderable.access?.capabilities.submitAgentInput === true ? 1 : 0,
         renderable.access?.capabilities.approveRuntimePermissions === true ? 1 : 0,
         readNumber(renderable.seq) ?? '',

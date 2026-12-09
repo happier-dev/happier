@@ -10,6 +10,7 @@ import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { resolveAppLocalDateTimePicker } from '@/components/ui/dateTime/LocalDateTimeEditor';
+import { getCachedDateTimeFormat } from '@/components/workflows/presentation/workflowDateFormatCache';
 import { t, usePreferredLanguage } from '@/text';
 
 type Window = AttentionQuietHoursInput['windows'][number];
@@ -104,8 +105,11 @@ function QuietHoursDaysField(props: Readonly<{
     const [open, setOpen] = React.useState(false);
     const language = usePreferredLanguage();
     const labels = React.useMemo(() => {
-        const formatter = new Intl.DateTimeFormat(language, { weekday: 'long' });
-        return WEEKDAYS.map((day, index) => ({ day, title: formatter.format(new Date(2024, 0, 1 + index, 12)) }));
+        const formatter = getCachedDateTimeFormat(language, { weekday: 'long' });
+        return WEEKDAYS.map((day, index) => {
+            const date = new Date(2024, 0, 1 + index, 12);
+            return { day, title: formatter ? formatter.format(date) : date.toDateString().slice(0, 3) };
+        });
     }, [language]);
     const days = props.window.days ?? [];
     const summary = days.length === 0 ? t('settingsNotifications.quietHours.everyDay')

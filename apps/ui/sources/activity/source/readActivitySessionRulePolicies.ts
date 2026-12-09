@@ -14,9 +14,82 @@ import type { SessionPersonalRuleMatch } from '@/sync/domains/session/readState/
 
 const NO_RULE_POLICIES: readonly FollowPolicyV1[] = Object.freeze([]);
 const NO_RULE_MATCHES: readonly SessionPersonalRuleMatch[] = Object.freeze([]);
+
+type ReadyPersonalRuleSnapshot = Extract<
+    NonNullable<NonNullable<ActivityAttentionSource['personalFollowRulesByServerId']>[string]>,
+    { status: 'ready' }
+>;
+
+type PreparedPersonalRuleSnapshot = Readonly<{
+    enabledAccountRules: ReadyPersonalRuleSnapshot['rules'];
+    includeStatus: boolean;
+    includeAgent: boolean;
+    includeSource: boolean;
+    hasActiveDefaultPreferences: boolean;
+}>;
+
+const preparedSnapshotCache = new WeakMap<ReadyPersonalRuleSnapshot, PreparedPersonalRuleSnapshot>();
+
+function ruleNeedsStatus(rule: ReadyPersonalRuleSnapshot['rules'][number]): boolean {
+    const statuses = rule.definition.filter.statuses;
+    return Boolean(statuses && (statuses.include.length > 0 || statuses.exclude.length > 0));
+}
+
+function ruleNeedsAgent(rule: ReadyPersonalRuleSnapshot['rules'][number]): boolean {
+    const agents = rule.definition.filter.agents;
+    return Boolean(agents && agents.include.length + agents.exclude.length > 0);
+}
+
+function ruleNeedsSource(rule: ReadyPersonalRuleSnapshot['rules'][number]): boolean {
+    return rule.definition.filter.source !== 'all';
+}
+
+function preparePersonalRuleSnapshot(snapshot: ReadyPersonalRuleSnapshot): PreparedPersonalRuleSnapshot {
+    const cached = preparedSnapshotCache.get(snapshot);
+    if (cached) return cached;
+    const enabledAccountRules = snapshot.rules.filter(rule => rule.receiver.kind === 'account' && rule.definition.enabled);
+    let includeStatus = false;
+    let includeAgent = false;
+    let includeSource = false;
+    for (let i = 0; i < enabledAccountRules.length; i += 1) {
+        const rule = enabledAccountRules[i]!;
+        if (!includeStatus && ruleNeedsStatus(rule)) includeStatus = true;
+        if (!includeAgent && ruleNeedsAgent(rule)) includeAgent = true;
+        if (!includeSource && ruleNeedsSource(rule)) includeSource = true;
+        if (includeStatus && includeAgent && includeSource) break;
+    }
+    let hasActiveDefaultPreferences = false;
+    const defaultPreferences = snapshot.defaultPreferences;
+    if (defaultPreferences) {
+        for (const key in defaultPreferences) {
+            if (Object.prototype.hasOwnProperty.call(defaultPreferences, key)
+                && Boolean((defaultPreferences as Record<string, unknown>)[key])) {
+                hasActiveDefaultPreferences = true;
+                break;
+            }
+        }
+    }
+    const prepared: PreparedPersonalRuleSnapshot = {
+        enabledAccountRules,
+        includeStatus,
+        includeAgent,
+        includeSource,
+        hasActiveDefaultPreferences,
+    };
+    preparedSnapshotCache.set(snapshot, prepared);
+    return prepared;
+}
+
 export function readActivityPersonalRuleSnapshot(source: Pick<ActivityAttentionSource, 'personalFollowRulesByServerId'>, serverId: string) {
-    return source.personalFollowRulesByServerId?.[serverId]
-        ?? Object.entries(source.personalFollowRulesByServerId ?? {}).find(([candidate]) => areServerProfileIdentifiersEquivalent(candidate, serverId))?.[1];
+    const map = source.personalFollowRulesByServerId;
+    if (!map) return undefined;
+    if (Object.prototype.hasOwnProperty.call(map, serverId)) return map[serverId];
+    for (const candidate in map) {
+        if (Object.prototype.hasOwnProperty.call(map, candidate) && areServerProfileIdentifiersEquivalent(candidate, serverId)) {
+            return map[candidate];
+        }
+    }
+    return undefined;
 }
 
 /** Presentation only: no enrollment, viewer mutation, event dispatch or second filter semantics. */
@@ -31,11 +104,31 @@ export function readActivitySessionRuleMatches(source: ActivityAttentionSource, 
     if (follow?.follows === false && follow.notificationLevel === 'none') return NO_RULE_MATCHES;
     const snapshot = readActivityPersonalRuleSnapshot(source, address.serverId);
     if (snapshot?.status !== 'ready') return NO_RULE_MATCHES;
-    const defaults = snapshot.defaultPreferences ? normalizeSessionFollowDefaultRulesV1({ serverId: address.serverId,
-        preferences: snapshot.defaultPreferences, relationships: follow?.defaultRelationships ?? {},
-        hasPersistentFollow: follow == null ? undefined : follow.notificationLevel !== null }).rules : [];
-    const rules = [...snapshot.rules.filter(rule => rule.receiver.kind === 'account' && rule.definition.enabled), ...defaults];
-    if (rules.length === 0) return NO_RULE_MATCHES;
+    const prepared = preparePersonalRuleSnapshot(snapshot);
+    const defaults = prepared.hasActiveDefaultPreferences && snapshot.defaultPreferences
+        ? normalizeSessionFollowDefaultRulesV1({ serverId: address.serverId,
+            preferences: snapshot.defaultPreferences, relationships: follow?.defaultRelationships ?? {},
+            hasPersistentFollow: follow == null ? undefined : follow.notificationLevel !== null }).rules
+        : null;
+    if (prepared.enabledAccountRules.length === 0 && (!defaults || defaults.length === 0)) return NO_RULE_MATCHES;
+
+    const rules = defaults && defaults.length > 0
+        ? [...prepared.enabledAccountRules, ...defaults]
+        : prepared.enabledAccountRules;
+    let includeStatus = prepared.includeStatus;
+    let includeAgent = prepared.includeAgent;
+    let includeSource = prepared.includeSource;
+    if (defaults && defaults.length > 0 && (!includeStatus || !includeAgent || !includeSource)) {
+        for (let i = 0; i < defaults.length; i += 1) {
+            const rule = defaults[i]!;
+            if (!includeStatus && Boolean(rule.definition.filter.statuses?.include.length || rule.definition.filter.statuses?.exclude.length)) includeStatus = true;
+            if (!includeAgent && Boolean(rule.definition.filter.agents
+                && rule.definition.filter.agents.include.length + rule.definition.filter.agents.exclude.length)) includeAgent = true;
+            if (!includeSource && rule.definition.filter.source !== 'all') includeSource = true;
+            if (includeStatus && includeAgent && includeSource) break;
+        }
+    }
+
     const organizationKey = buildSessionOrganizationSessionKey(address.serverId, session.id);
     const folderAssignment = source.followRuleFolderAssignmentsBySessionKey?.[organizationKey];
     const facts = buildSessionListRowFilterFacts(session, address.serverId, {
@@ -43,14 +136,20 @@ export function readActivitySessionRuleMatches(source: ActivityAttentionSource, 
         tagIds: source.followRuleTagAssignmentsBySessionKey?.[organizationKey]?.tagIds,
         section: folderAssignment === undefined ? undefined : folderAssignment.folderId === null
             ? null : { serverId: address.serverId, sectionId: folderAssignment.folderId },
-        includeStatus: rules.some(rule => Boolean(rule.definition.filter.statuses?.include.length || rule.definition.filter.statuses?.exclude.length)),
-        includeAgent: rules.some(rule => Boolean(rule.definition.filter.agents
-            && rule.definition.filter.agents.include.length + rule.definition.filter.agents.exclude.length)),
-        includeSource: rules.some(rule => rule.definition.filter.source !== 'all'),
+        includeStatus,
+        includeAgent,
+        includeSource,
     });
-    return rules.filter(rule => matchSessionListFilterV1(rule.definition.filter, facts, 'daemonRule') === 'match')
-        .map(rule => ({ policy: rule.definition.policy, ...('ruleId' in rule
-            ? { rule: { ruleId: rule.ruleId, ruleVersion: rule.version } } : {}) }));
+    const matches: SessionPersonalRuleMatch[] = [];
+    for (let i = 0; i < rules.length; i += 1) {
+        const rule = rules[i]!;
+        if (matchSessionListFilterV1(rule.definition.filter, facts, 'daemonRule') !== 'match') continue;
+        matches.push({
+            policy: rule.definition.policy,
+            ...('ruleId' in rule ? { rule: { ruleId: rule.ruleId, ruleVersion: rule.version } } : {}),
+        });
+    }
+    return matches.length > 0 ? matches : NO_RULE_MATCHES;
 }
 
 export function readActivitySessionRulePolicies(source: ActivityAttentionSource, address: SessionAddress, session: SessionPresentationRecord, nowMs: number): readonly FollowPolicyV1[] {

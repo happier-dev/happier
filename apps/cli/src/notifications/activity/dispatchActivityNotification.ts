@@ -499,26 +499,28 @@ async function dispatchActivityNotification(params: Readonly<{
   const pluginNotifications = serviceHealth && params.serviceHealthCommit?.alerts === undefined ? null : params.pluginNotifications === undefined
     ? createHostPluginNotificationChannels()
     : params.pluginNotifications;
-  let preparedEventContent: ActivityNotificationEvent | null | undefined;
-  const readEventContent = async () => {
-    if (preparedEventContent === undefined) {
-      preparedEventContent = params.prepareEventContent ? await params.prepareEventContent() : params.event;
-    }
-    return preparedEventContent;
+  let preparedEventContentPromise: Promise<ActivityNotificationEvent | null> | undefined;
+  const readEventContent = (): Promise<ActivityNotificationEvent | null> => {
+    preparedEventContentPromise ??= params.prepareEventContent
+      ? params.prepareEventContent()
+      : Promise.resolve(params.event);
+    return preparedEventContentPromise;
   };
 
   // Admit the entire selected signing set before any outward delivery. A
   // missing credential must not produce a partially delivered occurrence.
-  const savedSecretMaterializer = await runtime.acquireSigningMaterializer(channels.flatMap(channel =>
-    channel.kind === 'webhook' && selects(channel.id) && isTopicEnabled(channel, params.event)
-      && channelDecision('webhook').delivery !== 'suppress' && channel.signingSecretRef
-      ? [channel.signingSecretRef] : []), params.signal);
+  const webhookChannelsForSigning: Extract<(typeof channels)[number], { kind: 'webhook' }>[] = [];
   for (const channel of channels) {
     if (channel.kind !== 'webhook' || !selects(channel.id) || !isTopicEnabled(channel, params.event)) continue;
-    const decision = channelDecision('webhook');
-    if (decision.delivery !== 'suppress') {
-      await resolveWebhookNotificationSigningSecret({ channel, savedSecretMaterializer });
-    }
+    if (channelDecision('webhook').delivery !== 'suppress') webhookChannelsForSigning.push(channel);
+  }
+  const savedSecretMaterializer = await runtime.acquireSigningMaterializer(
+    webhookChannelsForSigning.flatMap(channel => channel.signingSecretRef ? [channel.signingSecretRef] : []),
+    params.signal,
+  );
+  if (webhookChannelsForSigning.length > 0) {
+    await Promise.all(webhookChannelsForSigning.map(channel =>
+      resolveWebhookNotificationSigningSecret({ channel, savedSecretMaterializer })));
   }
   await assertCurrent();
 
@@ -565,6 +567,7 @@ async function dispatchActivityNotification(params: Readonly<{
   }
 
   const expoDecision = channelDecision('expo_push');
+  const eligibleExpoPushChannels: Extract<(typeof channels)[number], { kind: 'expo_push' }>[] = [];
   for (const channel of channels) {
     if (channel.kind !== 'expo_push' || !selects(channel.id) || !isTopicEnabled(channel, params.event)
       || admission.homeOwnsPush) continue;
@@ -573,12 +576,83 @@ async function dispatchActivityNotification(params: Readonly<{
       continue;
     }
     if (params.expoPushSender) {
-      const event = await readEventContent();
-      if (event === null) return;
+      eligibleExpoPushChannels.push(channel);
+    } else {
+      outcome.attemptedChannels += 1;
+      recordChannel(channel.id, 'expo_push', { errorCode: 'sender_unavailable', retryable: false });
+    }
+  }
+
+  const liveActivityDecision = channelDecision('live_activity');
+  const liveActivityRequest = !selectedChannelIds && params.liveActivityRemoteSender
+    ? buildLiveActivityRemoteUpdateRequest({
+        event: params.event,
+        decision: liveActivityDecision,
+        serverId: params.liveActivityRemoteSender.serverId,
+        nowMs,
+        settledFinished: params.settledFinished,
+      })
+    : null;
+
+  if (clearingLiveActivity) {
+    if (liveActivityRequest && params.liveActivityRemoteSender) {
+      await assertCurrent();
+      outcome.attemptedChannels += 1;
+      preparationSignal = undefined;
+      try {
+        await sendLiveActivityRemoteUpdate({
+          request: liveActivityRequest,
+          sender: params.liveActivityRemoteSender,
+          encryptedContentOnly: policy.privacy.encryptedContentOnly === true,
+        });
+        outcome.deliveredChannels += 1;
+        recordChannel('live_activity', 'live_activity');
+      } catch (error) {
+        recordChannel('live_activity', 'live_activity', notificationFailureCause(error));
+        logger.debug('[activityNotifications] Failed to dispatch Live Activity remote update', serializeAxiosErrorForLog(error));
+      }
+    }
+    return;
+  }
+
+  const eligibleWebhookChannels: Array<{
+    channel: Extract<(typeof channels)[number], { kind: 'webhook' }>;
+    decision: ReturnType<typeof channelDecision>;
+  }> = [];
+  for (const channel of channels) {
+    if (channel.kind !== 'webhook') continue;
+    if (!selects(channel.id)) continue;
+    if (!isTopicEnabled(channel, params.event)) continue;
+    const decision = channelDecision('webhook');
+    if (decision.delivery === 'suppress') {
+      params.onChannelSuppressed?.(channel.id, decision.reason);
+      continue;
+    }
+    eligibleWebhookChannels.push({ channel, decision });
+  }
+
+  // If caller-supplied event preparation suppresses delivery, stop before starting any outward channel.
+  if (params.prepareEventContent && (eligibleExpoPushChannels.length > 0 || eligibleWebhookChannels.length > 0)) {
+    const prepared = await readEventContent();
+    if (prepared === null) return;
+  }
+
+  let expoPushError: unknown;
+  let webhookCatalogUnavailableError: NotificationChannelCatalogUnavailableError | null = null;
+  let pluginError: unknown;
+
+  const runExpoPush = async (): Promise<void> => {
+    if (eligibleExpoPushChannels.length === 0 || !params.expoPushSender) return;
+    const event = await readEventContent();
+    if (event === null) return;
+    const expoPushSender = params.expoPushSender;
+    // Keep per-channel currentness re-check between acknowledged push channels.
+    for (const channel of eligibleExpoPushChannels) {
       outcome.attemptedChannels += 1;
       try { await assertCurrent(); } catch (error) {
         recordChannel(channel.id, 'expo_push', notificationFailureCause(error));
-        throw error;
+        expoPushError = error;
+        return;
       }
       const completeChannel = (accepted: boolean) => {
         if (accepted) outcome.deliveredChannels += 1;
@@ -594,7 +668,7 @@ async function dispatchActivityNotification(params: Readonly<{
         const accepted = await sendExpoPushActivityNotificationAsync({
           channel,
           event,
-          sender: params.expoPushSender,
+          sender: expoPushSender,
           deliveryOptions: {
             ...resolveExpoPushDeliveryOptions(expoDecision),
             onPushSettlementPending(settlement) {
@@ -613,23 +687,11 @@ async function dispatchActivityNotification(params: Readonly<{
       } catch (error) {
         failChannel(error);
       }
-    } else {
-      outcome.attemptedChannels += 1;
-      recordChannel(channel.id, 'expo_push', { errorCode: 'sender_unavailable', retryable: false });
     }
-  }
+  };
 
-  const liveActivityDecision = channelDecision('live_activity');
-  const liveActivityRequest = !selectedChannelIds && params.liveActivityRemoteSender
-    ? buildLiveActivityRemoteUpdateRequest({
-        event: params.event,
-        decision: liveActivityDecision,
-        serverId: params.liveActivityRemoteSender.serverId,
-        nowMs,
-        settledFinished: params.settledFinished,
-      })
-    : null;
-  if (liveActivityRequest && params.liveActivityRemoteSender) {
+  const runLiveActivity = async (): Promise<void> => {
+    if (!liveActivityRequest || !params.liveActivityRemoteSender) return;
     await assertCurrent();
     outcome.attemptedChannels += 1;
     preparationSignal = undefined;
@@ -645,64 +707,58 @@ async function dispatchActivityNotification(params: Readonly<{
       recordChannel('live_activity', 'live_activity', notificationFailureCause(error));
       logger.debug('[activityNotifications] Failed to dispatch Live Activity remote update', serializeAxiosErrorForLog(error));
     }
-  }
+  };
 
-  if (clearingLiveActivity) return;
-
-  const eligibleWebhookChannels: Array<{
-    channel: Extract<(typeof channels)[number], { kind: 'webhook' }>;
-    decision: ReturnType<typeof channelDecision>;
-  }> = [];
-  for (const channel of channels) {
-    if (channel.kind !== 'webhook') continue;
-    if (!selects(channel.id)) continue;
-    if (!isTopicEnabled(channel, params.event)) continue;
-    const decision = channelDecision('webhook');
-    if (decision.delivery === 'suppress') {
-      params.onChannelSuppressed?.(channel.id, decision.reason);
-      continue;
-    }
-    eligibleWebhookChannels.push({ channel, decision });
-  }
-  if (eligibleWebhookChannels.length > 0) {
+  const runWebhooks = async (): Promise<void> => {
+    if (eligibleWebhookChannels.length === 0) return;
     const event = await readEventContent();
     if (event === null) return;
     // Prepared content keeps the occurrence's topic; plugin-native events never reach webhooks.
-    if (event.topic !== 'plugin_notification') {
-      await assertCurrent();
-      preparationSignal = undefined;
-      let catalogUnavailableError: NotificationChannelCatalogUnavailableError | null = null;
-      await Promise.all(eligibleWebhookChannels.map(async ({ channel, decision }) => {
-        outcome.attemptedChannels += 1;
-        try {
-          await sendWebhookActivityNotificationAsync({
-            channel,
-            previewBehavior: decision.previewBehavior,
-            event,
-            savedSecretMaterializer,
-            assertCurrent,
-            nowMs: params.nowMs,
-            ...(params.webhookNetwork ? { network: params.webhookNetwork } : {}),
-          });
-          outcome.deliveredChannels += 1;
-          recordChannel(channel.id, 'webhook');
-        } catch (error) {
-          recordChannel(channel.id, 'webhook', notificationFailureCause(error));
-          if (error instanceof NotificationChannelCatalogUnavailableError) {
-            catalogUnavailableError ??= error;
-            return;
-          }
-          logger.debug('[activityNotifications] Failed to dispatch outbound notification', serializeAxiosErrorForLog(error));
+    if (event.topic === 'plugin_notification') return;
+    await assertCurrent();
+    preparationSignal = undefined;
+    await Promise.all(eligibleWebhookChannels.map(async ({ channel, decision }) => {
+      outcome.attemptedChannels += 1;
+      try {
+        await sendWebhookActivityNotificationAsync({
+          channel,
+          previewBehavior: decision.previewBehavior,
+          event,
+          savedSecretMaterializer,
+          assertCurrent,
+          nowMs: params.nowMs,
+          ...(params.webhookNetwork ? { network: params.webhookNetwork } : {}),
+        });
+        outcome.deliveredChannels += 1;
+        recordChannel(channel.id, 'webhook');
+      } catch (error) {
+        recordChannel(channel.id, 'webhook', notificationFailureCause(error));
+        if (error instanceof NotificationChannelCatalogUnavailableError) {
+          webhookCatalogUnavailableError ??= error;
+          return;
         }
-      }));
-      if (catalogUnavailableError) throw catalogUnavailableError;
-    }
-  }
+        logger.debug('[activityNotifications] Failed to dispatch outbound notification', serializeAxiosErrorForLog(error));
+      }
+    }));
+  };
 
-  if (pluginNotifications) {
+  const runPluginChannels = async (): Promise<void> => {
+    if (!pluginNotifications) return;
     const pluginChannels = await pluginNotifications.availableHostChannels();
     preparationSignal?.throwIfAborted();
     await assertCurrent();
+    let destinationsByChannelId: Map<string, unknown[]> | undefined;
+    if (channelDestinations !== undefined) {
+      destinationsByChannelId = new Map<string, unknown[]>();
+      for (const selected of channelDestinations) {
+        let bucket = destinationsByChannelId.get(selected.channelId);
+        if (!bucket) {
+          bucket = [];
+          destinationsByChannelId.set(selected.channelId, bucket);
+        }
+        bucket.push(selected.destination);
+      }
+    }
     const eligiblePluginDeliveries: Array<{
       channel: (typeof pluginChannels)[number];
       decision: ReturnType<typeof channelDecision>;
@@ -715,8 +771,9 @@ async function dispatchActivityNotification(params: Readonly<{
         params.onChannelSuppressed?.(channel.value, decision.reason);
         continue;
       }
-      const destinations = channelDestinations === undefined ? [undefined]
-        : channelDestinations.filter(selected => selected.channelId === channel.value).map(selected => selected.destination);
+      const destinations = destinationsByChannelId === undefined
+        ? [undefined]
+        : (destinationsByChannelId.get(channel.value) ?? []);
       // A destination-backed channel cannot deliver until a destination is selected.
       const eligibleDestinations = channel.destinationSetup ? destinations.filter(destination => destination != null) : destinations;
       if (eligibleDestinations.length === 0) params.onChannelSuppressed?.(channel.value, 'destination_required');
@@ -724,46 +781,71 @@ async function dispatchActivityNotification(params: Readonly<{
         eligiblePluginDeliveries.push({ channel, decision, destination });
       }
     }
-    if (eligiblePluginDeliveries.length > 0) {
-      const event = await readEventContent();
-      if (event === null) return;
-      preparationSignal = undefined;
-      let catalogUnavailableError: NotificationChannelCatalogUnavailableError | null = null;
-      let attachmentUnsupportedError: unknown;
-      await Promise.all(eligiblePluginDeliveries.map(async ({ channel, decision, destination }) => {
-        outcome.attemptedChannels += 1;
-        try {
-          const content = buildActivityNotificationContent(event, {
-            readyIncludeMessageText: decision.previewBehavior === 'include_preview',
-            requestIncludeMessageText: decision.previewBehavior === 'include_preview',
-            previewBehavior: decision.previewBehavior,
-            nowMs,
-          });
-          const accepted = await pluginNotifications.sendHostNotification({
-            channelId: channel.value, title: content.title, body: content.body, data: content.data,
-            ...(content.html === undefined ? {} : { html: content.html }),
-            ...(content.attachments === undefined ? {} : { attachments: content.attachments }),
-            destination: destination as Parameters<typeof pluginNotifications.sendHostNotification>[0]['destination'],
-            beforeSend: assertCurrent,
-          });
-          if (accepted) outcome.deliveredChannels += 1;
-          recordChannel(channel.value, channel.kind, accepted ? undefined : { errorCode: 'not_accepted', retryable: false });
-        } catch (error) {
-          recordChannel(channel.value, channel.kind, notificationFailureCause(error));
-          if (error instanceof NotificationChannelCatalogUnavailableError) {
-            catalogUnavailableError ??= error;
-            return;
-          }
-          if (isPluginError(error) && readActionErrorCodeV1(error) === 'notification_attachments_unsupported') {
-            attachmentUnsupportedError ??= error;
-            return;
-          }
-          logger.debug('[activityNotifications] Failed to dispatch plugin notification', serializeAxiosErrorForLog(error));
+    if (eligiblePluginDeliveries.length === 0) return;
+    const event = await readEventContent();
+    if (event === null) return;
+    preparationSignal = undefined;
+    const contentByPreviewBehavior = new Map<
+      AttentionDeliveryDecision['previewBehavior'],
+      ReturnType<typeof buildActivityNotificationContent>
+    >();
+    const readPluginContent = (previewBehavior: AttentionDeliveryDecision['previewBehavior']) => {
+      let built = contentByPreviewBehavior.get(previewBehavior);
+      if (!built) {
+        built = buildActivityNotificationContent(event, {
+          readyIncludeMessageText: previewBehavior === 'include_preview',
+          requestIncludeMessageText: previewBehavior === 'include_preview',
+          previewBehavior,
+          nowMs,
+        });
+        contentByPreviewBehavior.set(previewBehavior, built);
+      }
+      return built;
+    };
+    let catalogUnavailableError: NotificationChannelCatalogUnavailableError | null = null;
+    let attachmentUnsupportedError: unknown;
+    await Promise.all(eligiblePluginDeliveries.map(async ({ channel, decision, destination }) => {
+      outcome.attemptedChannels += 1;
+      try {
+        const content = readPluginContent(decision.previewBehavior);
+        const accepted = await pluginNotifications.sendHostNotification({
+          channelId: channel.value, title: content.title, body: content.body, data: content.data,
+          ...(content.html === undefined ? {} : { html: content.html }),
+          ...(content.attachments === undefined ? {} : { attachments: content.attachments }),
+          destination: destination as Parameters<typeof pluginNotifications.sendHostNotification>[0]['destination'],
+          beforeSend: assertCurrent,
+        });
+        if (accepted) outcome.deliveredChannels += 1;
+        recordChannel(channel.value, channel.kind, accepted ? undefined : { errorCode: 'not_accepted', retryable: false });
+      } catch (error) {
+        recordChannel(channel.value, channel.kind, notificationFailureCause(error));
+        if (error instanceof NotificationChannelCatalogUnavailableError) {
+          catalogUnavailableError ??= error;
+          return;
         }
-      }));
-      if (catalogUnavailableError) throw catalogUnavailableError;
-      if (attachmentUnsupportedError) throw attachmentUnsupportedError;
-    }
+        if (isPluginError(error) && readActionErrorCodeV1(error) === 'notification_attachments_unsupported') {
+          attachmentUnsupportedError ??= error;
+          return;
+        }
+        logger.debug('[activityNotifications] Failed to dispatch plugin notification', serializeAxiosErrorForLog(error));
+      }
+    }));
+    if (catalogUnavailableError) { pluginError = catalogUnavailableError; return; }
+    if (attachmentUnsupportedError) { pluginError = attachmentUnsupportedError; }
+  };
+
+  // Overlap independent channel families (push, live activity, webhooks, plugin channels).
+  const settledFamilies = await Promise.allSettled([
+    runExpoPush(),
+    runLiveActivity(),
+    runWebhooks(),
+    runPluginChannels(),
+  ]);
+  if (expoPushError !== undefined) throw expoPushError;
+  if (webhookCatalogUnavailableError !== null) throw webhookCatalogUnavailableError;
+  if (pluginError !== undefined) throw pluginError;
+  for (const settled of settledFamilies) {
+    if (settled.status === 'rejected') throw settled.reason;
   }
 
   outcome.markDelivered = () => recordDeliveredNotificationForDedupe({ event: params.event, accountId, nowMs, dedupeWindowMs });

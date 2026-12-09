@@ -182,7 +182,12 @@ export function createActivityStoreSigner(options: ActivityStoreSignerOptions) {
     const isTranscriptMember = (state: StorageState, sessionId: string) => {
         if (state.sessions[sessionId] !== undefined) return true;
         for (const serverId of ordinary.servers()) if (ordinary.has(serverId, sessionId)) return true;
-        return fixedTranscriptSets.some(sets => [...sets.values()].some(ids => ids.has(sessionId)));
+        for (let i = 0; i < fixedTranscriptSets.length; i += 1) {
+            for (const ids of fixedTranscriptSets[i]!.values()) {
+                if (ids.has(sessionId)) return true;
+            }
+        }
+        return false;
     };
     const writeSession = (state: StorageState, id: string, session: Session) =>
         sessionTable.write(id, session, () => options.signSession(session, state));
@@ -242,11 +247,24 @@ export function createActivityStoreSigner(options: ActivityStoreSignerOptions) {
 
     function signRowsOf(state: StorageState, sessionIds: ReadonlySet<string>): boolean {
         let moved = false;
-        const servers = fixedRowServerIds.length === 0
-            ? ordinary.servers()
-            : new Set([...ordinary.servers(), ...fixedRowServerIds]);
+        if (fixedRowServerIds.length === 0) {
+            for (const sessionId of sessionIds) {
+                for (const serverId of ordinary.servers()) {
+                    const key = sessionAddressKey({ serverId, sessionId });
+                    if (isRowMember(serverId, sessionId) ? writeRow(state, serverId, sessionId, key) : rowTable.delete(key)) moved = true;
+                }
+            }
+            return moved;
+        }
+        const serverList: string[] = [];
+        for (const serverId of ordinary.servers()) serverList.push(serverId);
+        for (let i = 0; i < fixedRowServerIds.length; i += 1) {
+            const serverId = fixedRowServerIds[i]!;
+            if (!serverList.includes(serverId)) serverList.push(serverId);
+        }
         for (const sessionId of sessionIds) {
-            for (const serverId of servers) {
+            for (let i = 0; i < serverList.length; i += 1) {
+                const serverId = serverList[i]!;
                 const key = sessionAddressKey({ serverId, sessionId });
                 if (isRowMember(serverId, sessionId) ? writeRow(state, serverId, sessionId, key) : rowTable.delete(key)) moved = true;
             }

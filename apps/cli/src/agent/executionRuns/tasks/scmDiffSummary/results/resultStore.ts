@@ -411,20 +411,41 @@ export function createScmDiffSummaryResultStore(options: Readonly<{ directory: s
     async list(options) {
       const entries = await withSelection(inventory, options?.signal);
       const query = options?.query;
-      const admitted: Selection[] = [];
+      const resolvedQueryCwd = query ? resolve(query.cwd) : undefined;
+      const matched: Selection[] = [];
       for (const entry of entries) {
         const item = entry.item;
-        if (query && (item.cwd !== resolve(query.cwd)
+        if (query && (item.cwd !== resolvedQueryCwd
           || (query.sessionId !== undefined && item.sessionId !== (query.sessionId ?? undefined)))) continue;
         if (query?.comparisons && !query.comparisons.some(demand => (!demand.comparisonId || item.comparisonId === demand.comparisonId)
           && scmComparisonSourceMatches(demand.source, item.source, entry.basis)
           && demand.outputs.some(kind => entry.outputs.some(output => output.kind === kind)))) continue;
         if (options?.generation && (entry.generationKey !== options.generation.key
           || options.generation.outputs.some(kind => !entry.outputs.some(output => output.kind === kind)))) continue;
-        if (options?.admitScope && !await options.admitScope({ cwd: item.cwd,
-          ...(item.sessionId ? { sessionId: item.sessionId } : {}),
-          ...(typeof item.source.sessionId === 'string' ? { sourceSessionId: item.source.sessionId } : {}) })) continue;
-        admitted.push(entry);
+        matched.push(entry);
+      }
+      let admitted: Selection[];
+      if (options?.admitScope && matched.length > 0) {
+        const admitScope = options.admitScope;
+        const scopeDecisions = new Map<string, Promise<boolean>>();
+        const checkScope = (item: Selection['item']): Promise<boolean> => {
+          const sourceSessionId = typeof item.source.sessionId === 'string' ? item.source.sessionId : undefined;
+          const scopeKey = `${item.cwd.length}:${item.cwd}|${item.sessionId === undefined ? 'u' : `s:${item.sessionId.length}:${item.sessionId}`}|${sourceSessionId === undefined ? 'u' : `s:${sourceSessionId.length}:${sourceSessionId}`}`;
+          let decision = scopeDecisions.get(scopeKey);
+          if (!decision) {
+            decision = Promise.resolve(admitScope({
+              cwd: item.cwd,
+              ...(item.sessionId ? { sessionId: item.sessionId } : {}),
+              ...(sourceSessionId ? { sourceSessionId } : {}),
+            }));
+            scopeDecisions.set(scopeKey, decision);
+          }
+          return decision;
+        };
+        const flags = await Promise.all(matched.map(entry => checkScope(entry.item)));
+        admitted = matched.filter((_, index) => flags[index]);
+      } else {
+        admitted = matched;
       }
       admitted.sort((left, right) => right.item.updatedAtMs - left.item.updatedAtMs || left.item.resultId.localeCompare(right.item.resultId));
       let selected = admitted;
