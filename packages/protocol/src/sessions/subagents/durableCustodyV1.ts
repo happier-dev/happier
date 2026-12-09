@@ -190,6 +190,7 @@ export const SessionSubagentCustodyListQueryV1Schema = lazyZodSchema(() => z.str
     try { return JSON.parse(value) as unknown; } catch { return null; }
   }), PluginSourceCustodyV1Schema),
   custodyKey: CustodyKeySchema,
+  contentFor: z.optional(PublicSubagentIdSchema),
 }));
 export type SessionSubagentCustodyListQueryV1 = z.infer<typeof SessionSubagentCustodyListQueryV1Schema>;
 
@@ -197,6 +198,15 @@ export const SessionSubagentCustodyPageV1Schema = lazyZodSchema(() => z.strictOb
   records: z.array(SessionSubagentCustodyRecordV1Schema).check(z.maxLength(MAX_SESSION_SUBAGENT_CUSTODY_RECORDS)),
 }));
 export type SessionSubagentCustodyPageV1 = z.infer<typeof SessionSubagentCustodyPageV1Schema>;
+
+export const SessionSubagentCustodyContentRecordV1Schema = lazyZodSchema(() => z.extend(SessionSubagentCustodyRecordV1Schema, {
+  content: SessionSubagentCustodyContentV1Schema,
+}));
+export type SessionSubagentCustodyContentRecordV1 = z.infer<typeof SessionSubagentCustodyContentRecordV1Schema>;
+
+export const SessionSubagentCustodyContentPageV1Schema = lazyZodSchema(() => z.strictObject({
+  records: z.array(SessionSubagentCustodyContentRecordV1Schema).check(z.maxLength(1)),
+}));
 
 export const SessionSubagentCustodyRetirementRequestV1Schema = lazyZodSchema(() => z.strictObject({
   pluginId: asProtocolZod(PluginIdSchema),

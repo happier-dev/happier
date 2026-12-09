@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { SessionSubagentCustodyMutationRequestV1Schema } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 
 import { createHostSubagentStore } from './hostSubagentStore';
 import { createPluginSubagentsService, type PluginSubagentHostIdentity } from './pluginSubagentsService';
@@ -52,6 +53,45 @@ beforeEach(() => {
 });
 
 describe('server-backed plugin subagent custody', () => {
+  it.each(['plain', 'e2ee'] as const)('restores a native child and its transcript from %s custody in a fresh host', async (mode) => {
+    let retained: { record: { subagentId: string; groupId: string | null; status: string; revision: number; updatedAt: number }; content: unknown } | undefined;
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      const path = String(url);
+      if (path.endsWith('/capability')) return { status: 200, data: capability } as never;
+      if (path.endsWith('/subagents/custody')) {
+        const selected = config?.params?.contentFor;
+        return { status: 200, data: selected
+          ? { records: retained && retained.record.subagentId === selected ? [{ ...retained.record, content: retained.content }] : [] }
+          : { records: retained ? [retained.record] : [] } } as never;
+      }
+      return { status: 200, data: { session: rawSession(mode) } } as never;
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
+      const input = SessionSubagentCustodyMutationRequestV1Schema.parse(body);
+      const record = {
+        subagentId: input.subagentId, groupId: input.groupId, status: input.status,
+        revision: (retained?.record.revision ?? -1) + 1, updatedAt: 300,
+      };
+      retained = { record, content: input.content };
+      return { status: 200, data: { record, replayed: false } } as never;
+    });
+    const nativeChild = { vendorSessionId: 'native-child', sidechainId: 'child-log', label: 'Review' };
+    const previous = service();
+    const child = await previous.service.observe({ observationId: 'child', status: 'running', nativeChild });
+    await previous.service.observe({ observationId: 'child', status: 'completed', nativeChild: { ...nativeChild, label: 'Reviewed' } });
+    if (mode === 'e2ee') expect(JSON.stringify(retained?.content)).not.toContain('native-child');
+
+    const restored = service();
+    await expect(restored.service.get(child.id)).resolves.toMatchObject({ status: 'completed' });
+    await expect(restored.store.get({ id: child.id, parentSessionId: identity.parentSessionId })).resolves.toMatchObject({
+      origin: 'agent', kind: 'native', label: 'Reviewed',
+      vendorRef: { agentSessionId: 'native-child' },
+      transcript: { parentSessionId: identity.parentSessionId, sidechainId: 'child-log' },
+    });
+    await restored.service.list();
+    expect(get.mock.calls.filter(([, request]) => request?.params?.contentFor)).toHaveLength(1);
+  });
+
   it('re-resolves credentials for every operation and fails closed after local revocation', async () => {
     let currentCredentials: typeof credentials | null = credentials;
     vi.spyOn(axios, 'get').mockImplementation(async (url) => String(url).endsWith('/capability')
@@ -132,10 +172,12 @@ describe('server-backed plugin subagent custody', () => {
       subagentId: `plugin-subagent-v1:sha256:${'a'.repeat(64)}`,
       groupId: 'workers', status: 'running', revision: 2, updatedAt: 200,
     } as const;
-    vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       const href = String(url);
       if (href.endsWith('/capability')) return { status: 200, data: capability } as never;
-      if (href.includes('/subagents/custody')) return { status: 200, data: { records: [record] } } as never;
+      if (href.includes('/subagents/custody')) return { status: 200, data: { records: [config?.params?.contentFor
+        ? { ...record, content: { t: 'plain', v: { progress: 'working' } } }
+        : record] } } as never;
       return { status: 200, data: { session: rawSession('plain') } } as never;
     });
     const recreated = service();
@@ -538,7 +580,7 @@ describe('server-backed plugin subagent custody', () => {
 
   it('does not publish success after caller abort and replays the durable result after recreation', async () => {
     const controller = new AbortController();
-    vi.spyOn(axios, 'get').mockImplementation(async (url) => String(url).endsWith('/capability')
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => String(url).endsWith('/capability')
       ? { status: 200, data: capability } as never
       : String(url).includes('/subagents/custody')
         ? {
@@ -550,6 +592,7 @@ describe('server-backed plugin subagent custody', () => {
                 status: 'running',
                 revision: 0,
                 updatedAt: 500,
+                ...(config?.params?.contentFor ? { content: { t: 'plain', v: null } } : {}),
               }],
             },
           } as never

@@ -102,6 +102,41 @@ describe('durable subagent custody on SQLite', () => {
         };
     }
 
+    it('returns only the selected opaque record to its custody owner while the list stays summary-only', async () => {
+        const { account, session } = await seed();
+        const { account: outsider } = await seed();
+        const scope = custodyScope();
+        const selected = request(session.id, { scope });
+        const sibling = request(session.id, { scope });
+        for (const mutation of [selected, sibling]) {
+            await expect(mutateSessionSubagentCustody({ actorUserId: account.id, authentication, sessionId: session.id, request: mutation }))
+                .resolves.toMatchObject({ ok: true });
+        }
+        const path = `/v2/sessions/${session.id}/subagents/custody`;
+        const query = new URLSearchParams({
+            pluginId: scope.pluginId, contributionId: scope.contributionId,
+            sourceCustody: JSON.stringify(scope.sourceCustody), custodyKey: selected.custodyKey,
+        });
+        const register: Parameters<typeof withAuthenticatedTestApp>[0] = (app) => registerSessionSubagentCustodyRoutes(app as unknown as Fastify);
+        await withAuthenticatedTestApp(register, async (app) => {
+            const headers = { 'x-test-user-id': account.id };
+            const list = await app.inject({ method: 'GET', url: `${path}?${query}`, headers });
+            expect(list.statusCode).toBe(200);
+            const { records } = list.json();
+            expect(records).toHaveLength(2);
+            for (const record of records) expect(record).not.toHaveProperty('content');
+
+            const url = `${path}?${query}&contentFor=${selected.subagentId}`;
+            const detail = await app.inject({ method: 'GET', url, headers });
+            expect(detail.statusCode).toBe(200);
+            expect(detail.json()).toMatchObject({ records: [{ subagentId: selected.subagentId, content: selected.content }] });
+            expect(detail.json().records).toHaveLength(1);
+            const refused = await app.inject({ method: 'GET', url, headers: { 'x-test-user-id': outsider.id } });
+            expect(refused.statusCode).toBe(404);
+            expect(refused.json()).not.toHaveProperty('records');
+        });
+    });
+
     it('atomically persists one record and one replay receipt, preserves group identity, and cascades both', async () => {
         const { account, session } = await seed();
         const mutation = request(session.id, { groupId: `group-${randomUUID()}` });

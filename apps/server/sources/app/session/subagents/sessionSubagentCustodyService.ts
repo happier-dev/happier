@@ -9,6 +9,7 @@ import type { SessionAccessAuthentication } from "@/app/session/access/sessionAc
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import { isPrismaErrorCode } from '@/storage/prisma';
+import { SessionSubagentCustodyContentRecordV1Schema, type SessionSubagentCustodyContentRecordV1 } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 
 const RECEIPT_PRUNE_BATCH_SIZE = 256;
 
@@ -51,7 +52,7 @@ const RECEIPT_SELECT = {
 } as const;
 
 export type ListSessionSubagentCustodyResult =
-    | { ok: true; records: SessionSubagentCustodyRecordV1[] }
+    | { ok: true; records: SessionSubagentCustodyRecordV1[] | SessionSubagentCustodyContentRecordV1[] }
     | { ok: false; error: 'invalid-params' | 'session-not-found' | 'source-retired' | 'internal' };
 
 export type RetireSessionSubagentCustodySourceResult =
@@ -353,8 +354,9 @@ export async function listSessionSubagentCustody(params: Readonly<{
     const parsed = SessionSubagentCustodyListQueryV1Schema.safeParse(params.query);
     if (!params.actorUserId || !params.sessionId || !parsed.success) return { ok: false, error: 'invalid-params' };
     if (!hasValidCustodyKey({ sessionId: params.sessionId, request: parsed.data })) return { ok: false, error: 'invalid-params' };
+    const { contentFor } = parsed.data;
     try {
-        const rows = await captureReadSnapshot<CustodyPublicRow[] | null | 'retired'>(async (tx) => {
+        const rows = await captureReadSnapshot<(CustodyPublicRow & { content?: unknown })[] | null | 'retired'>(async (tx) => {
             if (!(await assertSessionCapabilityInTx({ tx, accountId: params.actorUserId, sessionId: params.sessionId, capability: 'readTranscript', authentication: params.authentication })).ok) return null;
             const sourceIdentity = createSessionSubagentSourceCustodyStorageIdentityV1(parsed.data.sourceCustody);
             const retiredSource = await tx.sessionSubagentCustodyRetiredSource.findUnique({
@@ -369,16 +371,24 @@ export async function listSessionSubagentCustody(params: Readonly<{
                 select: { id: true },
             });
             if (retiredSource) return 'retired' as const;
+            const where = {
+                accountId: params.actorUserId,
+                sessionId: params.sessionId,
+                custodyKey: parsed.data.custodyKey,
+                pluginId: parsed.data.pluginId,
+                contributionId: parsed.data.contributionId,
+                sourceCustodyKind: sourceIdentity.kind,
+                sourceCustodyId: sourceIdentity.id,
+            };
+            if (contentFor !== undefined) {
+                return tx.sessionSubagentCustody.findMany({
+                    where: { ...where, subagentKey: identityDigest(contentFor), subagentId: contentFor },
+                    select: { ...CUSTODY_PUBLIC_SELECT, content: true },
+                    take: 1,
+                });
+            }
             return tx.sessionSubagentCustody.findMany({
-                where: {
-                    accountId: params.actorUserId,
-                    sessionId: params.sessionId,
-                    custodyKey: parsed.data.custodyKey,
-                    pluginId: parsed.data.pluginId,
-                    contributionId: parsed.data.contributionId,
-                    sourceCustodyKind: sourceIdentity.kind,
-                    sourceCustodyId: sourceIdentity.id,
-                },
+                where,
                 select: CUSTODY_PUBLIC_SELECT,
                 orderBy: [{ subagentKey: 'asc' }],
                 take: MAX_SESSION_SUBAGENT_CUSTODY_RECORDS,
@@ -386,6 +396,15 @@ export async function listSessionSubagentCustody(params: Readonly<{
         });
         if (!rows) return { ok: false, error: 'session-not-found' };
         if (rows === 'retired') return { ok: false, error: 'source-retired' };
+        if (contentFor !== undefined) {
+            const row = rows[0];
+            if (!row) return { ok: true, records: [] };
+            const record = SessionSubagentCustodyContentRecordV1Schema.safeParse({
+                ...row,
+                updatedAt: row.updatedAt.getTime(),
+            });
+            return record.success ? { ok: true, records: [record.data] } : { ok: false, error: 'internal' };
+        }
         const records = rows.map(toPublicRecord);
         if (records.some((record) => record === null)) return { ok: false, error: 'internal' };
         return {

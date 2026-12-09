@@ -9,6 +9,7 @@ import {
 import { readCurrentSessionAccessForOperation } from "@/app/session/access/sessionAccess";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import type { Fastify } from '../../types';
+import { SessionSubagentCustodyContentPageV1Schema } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 
 const ParamsSchema = z.strictObject({ sessionId: z.string().check(z.trim(), z.minLength(1)) });
 const ErrorSchema = z.strictObject({ error: z.string(), code: z.optional(z.string()) });
@@ -52,7 +53,7 @@ export function registerSessionSubagentCustodyRoutes(app: Fastify) {
         schema: {
             params: ParamsSchema,
             querystring: SessionSubagentCustodyListQueryV1Schema,
-            response: { 200: SessionSubagentCustodyPageV1Schema, 400: ErrorSchema, 404: ErrorSchema, 409: ErrorSchema, 500: ErrorSchema },
+            response: { 200: z.union([SessionSubagentCustodyPageV1Schema, SessionSubagentCustodyContentPageV1Schema]), 400: ErrorSchema, 404: ErrorSchema, 409: ErrorSchema, 500: ErrorSchema },
         },
     }, async (request, reply) => {
         const parsed = SessionSubagentCustodyListQueryV1Schema.safeParse(request.query);

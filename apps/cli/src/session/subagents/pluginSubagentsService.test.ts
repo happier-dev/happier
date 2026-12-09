@@ -45,6 +45,7 @@ function createDurableCustody(): PluginSubagentDurableCustody {
         status: input.status,
         revision: String(Number(existing?.revision ?? 0) + 1),
         updatedAtMs: Date.now(),
+        retainedDetail: input.detail,
       });
       records.set(recordKey, summary);
       operations.set(key, { fingerprint, summary });
@@ -98,6 +99,22 @@ describe('createPluginSubagentsService', () => {
       origin: 'agent', kind: 'native', status: 'completed',
       vendorRef: { agentSessionId: 'native-child' },
       transcript: { parentSessionId: identity.parentSessionId, sidechainId: 'child-log' },
+    });
+  });
+
+  it('keeps provider detail that resembles a native observation in custom custody', async () => {
+    const custody = createDurableCustody();
+    const store = createHostSubagentStore();
+    const initial = createPluginSubagentsService({ store, identity, isCurrent: () => true, durableCustody: custody });
+    const summary = await initial.observe({
+      observationId: 'custom-task', status: 'running',
+      detail: { nativeChild: { vendorSessionId: 'data-only' }, detail: null },
+    });
+    const fresh = createHostSubagentStore();
+    const restored = createPluginSubagentsService({ store: fresh, identity, isCurrent: () => true, durableCustody: custody });
+    await expect(restored.get(summary.id)).resolves.toEqual(summary);
+    await expect(fresh.get({ id: summary.id, parentSessionId: identity.parentSessionId })).resolves.toMatchObject({
+      kind: 'custom', origin: 'plugin',
     });
   });
 

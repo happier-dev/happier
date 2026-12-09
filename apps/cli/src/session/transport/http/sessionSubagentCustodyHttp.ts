@@ -6,6 +6,7 @@ import type { SessionSubagentCustodyMutationRequestV1, SessionSubagentCustodyRec
 
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { SessionSubagentCustodyContentPageV1Schema, type SessionSubagentCustodyContentRecordV1 } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 
 export class SessionSubagentCustodyHttpError extends Error {
   constructor(readonly code: string) {
@@ -59,20 +60,39 @@ export async function probeSessionSubagentCustody(params: Readonly<{
   parse(SessionSubagentCustodyCapabilityV1Schema, response.data);
 }
 
-export async function listSessionSubagentCustody(params: Readonly<{
+type SessionSubagentCustodyRead = Readonly<{
   token: string;
   sessionId: string;
   scope: SessionSubagentCustodyScopeV1;
   custodyKey: string;
   signal?: AbortSignal;
-}>): Promise<readonly SessionSubagentCustodyRecordV1[]> {
+}>;
+
+async function readSessionSubagentCustody(params: SessionSubagentCustodyRead, contentFor?: string): Promise<unknown> {
   const path = route(params.sessionId);
   const response = await axios.get(`${resolveServerHttpBaseUrl()}${path}`, {
     ...config(params.token, params.signal),
-    params: { ...params.scope, sourceCustody: JSON.stringify(params.scope.sourceCustody), custodyKey: params.custodyKey },
+    params: {
+      ...params.scope, sourceCustody: JSON.stringify(params.scope.sourceCustody), custodyKey: params.custodyKey,
+      ...(contentFor === undefined ? {} : { contentFor }),
+    },
   });
   if (response.status !== 200) throwForStatus(response.status, response.data);
-  return parse(SessionSubagentCustodyPageV1Schema, response.data).records;
+  return response.data;
+}
+
+export async function listSessionSubagentCustody(params: SessionSubagentCustodyRead): Promise<readonly SessionSubagentCustodyRecordV1[]> {
+  return parse(SessionSubagentCustodyPageV1Schema, await readSessionSubagentCustody(params)).records;
+}
+
+export async function readSessionSubagentCustodyContent(
+  params: SessionSubagentCustodyRead & Readonly<{ subagentId: string }>,
+): Promise<SessionSubagentCustodyContentRecordV1 | null> {
+  const { records } = parse(SessionSubagentCustodyContentPageV1Schema, await readSessionSubagentCustody(params, params.subagentId));
+  const record = records[0];
+  if (!record) return null;
+  if (record.subagentId !== params.subagentId) throw new SessionSubagentCustodyHttpError('plugin_subagent_server_response_invalid');
+  return record;
 }
 
 export async function mutateSessionSubagentCustody(params: Readonly<{

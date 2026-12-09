@@ -12015,6 +12015,14 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the private Session subagent custody list accepts a
+`contentFor` selector for one exact child. The selected response includes the
+stored Plain or encrypted envelope under the usual Account and Session
+admission. The daemon opens that envelope in the established Session mode to
+rebuild the child and its transcript reference. Summary queries and mutation
+receipts keep their existing shapes. Recovery requests with `contentFor`
+require matching daemon and Home builds.
+
 In unreleased 0.3, the Database Workbench Brief Action accepts an optional
 `baseline` on its contributed finding input. It carries the selected
 observation's window, coverage, count and timing. The Workbench still reads the

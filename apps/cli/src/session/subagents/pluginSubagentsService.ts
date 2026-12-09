@@ -112,7 +112,8 @@ function normalizeObservation(input: unknown): SubagentObservation {
     || typeof value.status !== 'string' || !subagentStatuses.has(value.status as SubagentSummary['status'])
     || (value.groupId !== undefined && typeof value.groupId !== 'string')
   ) fail('plugin_subagent_input_invalid');
-  const nativeChild = value.nativeChild === undefined ? undefined : normalizeNativeChild(value.nativeChild);
+  const nativeChild = value.nativeChild === undefined ? undefined : readNativeChild(value.nativeChild);
+  if (nativeChild === null) fail('plugin_subagent_input_invalid');
   const detail = value.detail === undefined
     ? undefined
     : AgentRuntimeJsonValueV1Schema.safeParse(value.detail);
@@ -126,23 +127,31 @@ function normalizeObservation(input: unknown): SubagentObservation {
   });
 }
 
-function normalizeNativeChild(input: unknown): NativeChildObservation {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) fail('plugin_subagent_input_invalid');
+function readNativeChild(input: unknown): NativeChildObservation | null {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
   const fields = input as Record<string, unknown>;
   if (Object.keys(fields).some(key => !['vendorSessionId', 'agentKind', 'sidechainId', 'label'].includes(key))) {
-    fail('plugin_subagent_input_invalid');
+    return null;
   }
   const { vendorSessionId, sidechainId, agentKind, label } = fields;
   if ((vendorSessionId !== undefined && !readNonBlankOpaqueIdentifier(vendorSessionId))
     || (sidechainId !== undefined && !readNonBlankOpaqueIdentifier(sidechainId))
     || (agentKind !== undefined && !readNonBlankOpaqueIdentifier(agentKind))
-    || (label !== undefined && typeof label !== 'string')) fail('plugin_subagent_input_invalid');
+    || (label !== undefined && typeof label !== 'string')) return null;
   return {
     ...(typeof vendorSessionId === 'string' ? { vendorSessionId } : {}),
     ...(typeof sidechainId === 'string' ? { sidechainId } : {}),
     ...(typeof agentKind === 'string' ? { agentKind } : {}),
     ...(typeof label === 'string' ? { label } : {}),
   };
+}
+
+function readRetainedChild(detail: unknown): NativeChildObservation | null {
+  // The host wrote this envelope for native observations before it could read it back.
+  if (!detail || typeof detail !== 'object' || Object.keys(detail).length !== 2 || !('detail' in detail) || !('nativeChild' in detail)) {
+    return null;
+  }
+  return readNativeChild(detail.nativeChild);
 }
 
 function boundedLimit(value: number | undefined, fallback: number): number {
@@ -242,20 +251,16 @@ export function createPluginSubagentsService(params: Readonly<{
   const mirrorSummary = async (
     summary: PluginSubagentDurableSummary,
     observationId: string,
-    observation?: SubagentObservation,
-    preloaded?: Readonly<{ byId: ReadonlyMap<string, SubagentRefV1>; complete: boolean }>,
+    existing: SubagentRefV1 | null,
+    existingMetadata: PluginServiceMetadata | null,
   ): Promise<SubagentSummary> => {
     // Receipts replay immutable operation results. Their revision is not the current projection.
-    const existing = preloaded
-      ? preloaded.byId.get(summary.id) ?? (preloaded.complete ? null : await params.store.get({ id: summary.id, parentSessionId: summary.parentSessionId }))
-      : await params.store.get({ id: summary.id, parentSessionId: summary.parentSessionId });
-    const existingMetadata = existing ? readMetadata(existing) : null;
     if (existingMetadata && Number(existingMetadata.revision) >= Number(summary.revision)) {
-      const { revision: _revision, ...receipt } = summary;
+      const { revision: _revision, retainedDetail: _retainedDetail, ...receipt } = summary;
       return Object.freeze(receipt);
     }
-    const nativeChild = observation?.nativeChild;
-    const native = nativeChild !== undefined || existing?.kind === 'native';
+    const nativeChild = readRetainedChild(summary.retainedDetail);
+    const native = nativeChild !== null || existing?.kind === 'native';
     const agentId = params.identity.contributionId;
     const agentKind = nativeChild?.agentKind ?? existing?.agentRef?.agentKind;
     const vendorRef = nativeChild?.vendorSessionId
@@ -295,18 +300,24 @@ export function createPluginSubagentsService(params: Readonly<{
   };
   const reconcile = async (signal?: AbortSignal): Promise<void> => {
     if (!params.durableCustody) return;
-    const summaries = await params.durableCustody.list({ scope: ownIdentityKey, signal });
+    const existingRefs = await params.store.list({ parentSessionId: params.identity.parentSessionId, limit: 256 });
+    const reconstruct = new Map<string, string>();
+    for (const ref of existingRefs) {
+      const metadata = readMetadata(ref);
+      if (metadata) reconstruct.set(ref.id, metadata.revision);
+    }
+    const summaries = await params.durableCustody.list({ scope: ownIdentityKey, reconstruct, signal });
     if (signal?.aborted) fail('plugin_operation_aborted');
     assertCurrent();
     if (summaries.length === 0) return;
     await withWriteLock(state, async () => {
-      const existingRefs = await params.store.list({ parentSessionId: params.identity.parentSessionId, limit: 256 });
-      const preloaded = {
-        byId: new Map(existingRefs.map((ref) => [ref.id, ref] as const)),
-        complete: existingRefs.length < 256,
-      };
+      if (signal?.aborted) fail('plugin_operation_aborted');
+      assertCurrent();
       for (const summary of summaries) {
-        await mirrorSummary(summary, summary.id, undefined, preloaded);
+        if (Number(reconstruct.get(summary.id) ?? -1) >= Number(summary.revision)) continue;
+        // A live observation may have settled while custody was being opened.
+        const existing = await params.store.get({ id: summary.id, parentSessionId: summary.parentSessionId });
+        await mirrorSummary(summary, summary.id, existing, existing ? readMetadata(existing) : null);
       }
     });
     assertCurrent();
@@ -379,9 +390,10 @@ export function createPluginSubagentsService(params: Readonly<{
         const normalizedGroupId = observation.groupId === undefined
           ? undefined
           : params.durableCustody!.normalizeGroupId(observation.groupId);
+        const existing = await params.store.get({ id, parentSessionId: params.identity.parentSessionId });
         const detail = observation.nativeChild
           ? { nativeChild: observation.nativeChild, detail: observation.detail ?? null }
-          : observation.detail;
+          : readRetainedChild(observation.detail) ? { pluginDetail: observation.detail ?? null } : observation.detail;
         const summary = await params.durableCustody!.mutate({
           scope,
           operationId: observationOperationId({
@@ -399,7 +411,7 @@ export function createPluginSubagentsService(params: Readonly<{
         });
         if (options.signal?.aborted) fail('plugin_operation_aborted');
         assertCurrent();
-        const mirrored = await mirrorSummary(summary, observation.observationId, observation);
+        const mirrored = await mirrorSummary(summary, observation.observationId, existing, existing ? readMetadata(existing) : null);
         if (options.signal?.aborted) fail('plugin_operation_aborted');
         assertCurrent();
         return mirrored;
@@ -452,7 +464,7 @@ export function createPluginSubagentsService(params: Readonly<{
 export type PluginSubagentDurableCustody = Readonly<{
   availability(): Readonly<{ status: 'available' } | { status: 'unavailable'; code: string }>;
   normalizeGroupId(groupId: string): string;
-  list(options: Readonly<{ scope: string; signal?: AbortSignal }>): Promise<readonly PluginSubagentDurableSummary[]>;
+  list(options: Readonly<{ scope: string; reconstruct?: ReadonlyMap<string, string>; signal?: AbortSignal }>): Promise<readonly PluginSubagentDurableSummary[]>;
   mutate(input: Readonly<{
     scope: string;
     operationId: string;
@@ -465,4 +477,4 @@ export type PluginSubagentDurableCustody = Readonly<{
   retire(options?: Readonly<{ signal?: AbortSignal }>): Promise<void>;
 }>;
 
-export type PluginSubagentDurableSummary = Readonly<SubagentSummary & { revision: string }>;
+export type PluginSubagentDurableSummary = Readonly<SubagentSummary & { revision: string; retainedDetail?: unknown }>;

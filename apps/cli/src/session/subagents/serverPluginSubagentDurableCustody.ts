@@ -12,7 +12,10 @@ import { SessionDetailInvalidResponseError } from '@/session/transport/http/sess
 import {
   resolveSessionEncryptionContextFromCredentials,
   resolveSessionStoredContentEncryptionMode,
+  openSessionStoredContent,
   sealSessionStoredContent,
+  SessionStoredContentError,
+  type SessionStoredContentCryptoContext,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import type {
   PluginSubagentDurableCustody,
@@ -23,6 +26,7 @@ import {
   listSessionSubagentCustody,
   mutateSessionSubagentCustody,
   probeSessionSubagentCustody,
+  readSessionSubagentCustodyContent,
   retireSessionSubagentCustodySource,
   SessionSubagentCustodyHttpError,
 } from '@/session/transport/http/sessionSubagentCustodyHttp';
@@ -63,7 +67,7 @@ function boundedGroupId(value: string | undefined): string | null {
   return probe.success && !value.startsWith(prefix) ? value : `${prefix}${digest(value)}`;
 }
 
-function project(record: SessionSubagentCustodyRecordV1, parentSessionId: string): PluginSubagentDurableSummary {
+function project(record: SessionSubagentCustodyRecordV1, parentSessionId: string, retainedDetail?: unknown): PluginSubagentDurableSummary {
   return Object.freeze({
     id: record.subagentId,
     parentSessionId,
@@ -71,13 +75,14 @@ function project(record: SessionSubagentCustodyRecordV1, parentSessionId: string
     status: record.status === 'pending' ? 'starting' : record.status,
     revision: String(record.revision),
     updatedAtMs: record.updatedAt,
+    ...(retainedDetail === undefined ? {} : { retainedDetail }),
   });
 }
 
 function fail(error: unknown): never {
   const code = error instanceof SessionSubagentCustodyHttpError
     ? error.code
-    : 'plugin_subagent_durable_custody_unavailable';
+    : error instanceof SessionStoredContentError ? error.code : 'plugin_subagent_durable_custody_unavailable';
   throw new PluginError({ code, message: code });
 }
 
@@ -118,6 +123,11 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
   let capability: 'unknown' | 'available' = 'unknown';
   let capabilityPromise: Promise<void> | null = null;
   const knownRevisions = new Map<string, number>();
+  const rememberRevision = (record: SessionSubagentCustodyRecordV1): void => {
+    if ((knownRevisions.get(record.subagentId) ?? -1) < record.revision) {
+      knownRevisions.set(record.subagentId, record.revision);
+    }
+  };
 
   const readCurrentCredentials = async (signal?: AbortSignal): Promise<StoredCredentials> => {
     if (signal?.aborted) throw aborted();
@@ -157,15 +167,10 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
     }
   };
 
-  const buildContent = async (
+  const readCryptoContext = async (
     credentials: StoredCredentials,
-    detail: JsonValue | undefined,
     signal?: AbortSignal,
-  ): Promise<Readonly<{
-    content: SessionSubagentCustodyContentV1;
-    contentFingerprint: SessionSubagentCustodyContentFingerprintV1;
-  }>> => {
-    const payload = detail ?? null;
+  ): Promise<SessionStoredContentCryptoContext> => {
     let rawSession: Awaited<ReturnType<typeof fetchSessionById>>;
     try {
       rawSession = await awaitWithAbort(fetchSessionById({
@@ -185,24 +190,33 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
       throw new SessionSubagentCustodyHttpError('plugin_subagent_server_response_invalid');
     }
     const mode = resolveSessionStoredContentEncryptionMode(rawSession);
-    if (mode === 'plain') {
+    if (mode === 'plain') return { mode, ctx: null };
+    const ctx = resolveSessionEncryptionContextFromCredentials(credentials, rawSession);
+    if (!ctx) throw new SessionSubagentCustodyHttpError('encryption_material_unavailable');
+    return { mode, ctx };
+  };
+
+  const buildContent = async (
+    credentials: StoredCredentials,
+    detail: JsonValue | undefined,
+    signal?: AbortSignal,
+  ): Promise<Readonly<{
+    content: SessionSubagentCustodyContentV1;
+    contentFingerprint: SessionSubagentCustodyContentFingerprintV1;
+  }>> => {
+    const payload = detail ?? null;
+    const crypto = await readCryptoContext(credentials, signal);
+    const content = SessionSubagentCustodyContentV1Schema.parse(sealSessionStoredContent({ ...crypto, payload }));
+    if (crypto.mode === 'plain') {
       return {
-        content: SessionSubagentCustodyContentV1Schema.parse(
-          sealSessionStoredContent({ mode: 'plain', ctx: null, payload }),
-        ),
+        content,
         contentFingerprint: createSessionSubagentCustodyPlainContentFingerprintV1(payload),
       };
     }
-    const ctx = resolveSessionEncryptionContextFromCredentials(credentials, rawSession);
-    if (!ctx) {
-      throw new SessionSubagentCustodyHttpError('encryption_material_unavailable');
-    }
     return {
-      content: SessionSubagentCustodyContentV1Schema.parse(
-        sealSessionStoredContent({ mode, ctx, payload }),
-      ),
+      content,
       contentFingerprint: encryptedContentFingerprint({
-        key: ctx.encryptionKey,
+        key: crypto.ctx.encryptionKey,
         sessionId: params.identity.parentSessionId,
         custodyKey: key,
         detail: payload,
@@ -230,11 +244,28 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
           custodyKey: key,
           signal: options.signal,
         });
-        knownRevisions.clear();
+        const summaries: PluginSubagentDurableSummary[] = [];
+        let crypto: Awaited<ReturnType<typeof readCryptoContext>> | undefined;
         for (const record of records) {
-          knownRevisions.set(record.subagentId, record.revision);
+          rememberRevision(record);
+          if (!options.reconstruct || Number(options.reconstruct.get(record.subagentId) ?? -1) >= record.revision) {
+            summaries.push(project(record, params.identity.parentSessionId));
+            continue;
+          }
+          const retained = await readSessionSubagentCustodyContent({
+            token: credentials.token, sessionId: params.identity.parentSessionId,
+            scope, custodyKey: key, subagentId: record.subagentId, signal: options.signal,
+          });
+          if (!retained) continue;
+          if (retained.revision < record.revision) {
+            throw new SessionSubagentCustodyHttpError('plugin_subagent_server_response_invalid');
+          }
+          crypto ??= await readCryptoContext(credentials, options.signal);
+          const detail = openSessionStoredContent({ ...crypto, content: retained.content });
+          rememberRevision(retained);
+          summaries.push(project(retained, params.identity.parentSessionId, detail));
         }
-        return Object.freeze(records.map((record) => project(record, params.identity.parentSessionId)));
+        return Object.freeze(summaries);
       } catch (error) {
         fail(error);
       }
@@ -273,11 +304,8 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
             ) {
               throw new SessionSubagentCustodyHttpError('plugin_subagent_server_response_invalid');
             }
-            const previousRevision = knownRevisions.get(result.record.subagentId);
-            if (previousRevision === undefined || result.record.revision > previousRevision) {
-              knownRevisions.set(result.record.subagentId, result.record.revision);
-            }
-            return project(result.record, params.identity.parentSessionId);
+            rememberRevision(result.record);
+            return project(result.record, params.identity.parentSessionId, input.detail);
           } catch (error) {
             if (
               attempt !== 0
