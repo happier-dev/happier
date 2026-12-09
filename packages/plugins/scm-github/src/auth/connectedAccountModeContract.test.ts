@@ -182,7 +182,8 @@ describe('GitHub Connected Account mode contract', () => {
     const headers: Readonly<Record<string, string>> = kind === 'primary'
       ? { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1120' }
       : { 'retry-after': '120' };
-    const request = vi.fn(async () => ({ status: 403, headers, body: encodeJson({ message: 'API rate limit exceeded' }) }));
+    const message = kind === 'primary' ? 'API rate limit exceeded' : 'You have exceeded a secondary rate limit.';
+    const request = vi.fn(async () => ({ status: 403, headers, body: encodeJson({ message }) }));
     // HTTP and credential storage are external boundaries; internal rate ownership stays real.
     const context = { account, signal: new AbortController().signal, credentials: { get: async (key: string) => key === 'token' ? 'fixture-rate-token' : null },
       services: { http: { request } } } as unknown as Parameters<typeof githubConnectedAccountRuntime.status>[0];
