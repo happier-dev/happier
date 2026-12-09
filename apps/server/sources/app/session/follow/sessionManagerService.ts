@@ -5,7 +5,7 @@ import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { SessionManagerSetResultV1, SessionManagerOptionsV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { FollowPolicyV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
-import { resolveEffectiveSessionAccess, resolveEffectiveSessionAccessForSessionsInTx, type EffectiveSessionAccess } from '@/app/session/access/sessionAccess';
+import { resolveEffectiveSessionAccessForSessionsInTx, type EffectiveSessionAccess } from '@/app/session/access/sessionAccess';
 import { evaluateCurrentSessionContextPairInTx, mayInjectSessionContextInTx, mayInjectSessionContextForDestinationsInTx } from '@/app/session/access/sessionContextInjection';
 import { acquireSessionManagerHomeFenceInTx } from './sessionManagerFence';
 import { publishPendingManagerNoticesInTx } from './sessionManagerNotice';
@@ -74,9 +74,10 @@ async function readManagerAdmissionInTx(tx: Tx, input: Omit<SessionManagerSetInp
     if (account?.status !== 'active') return forbidden('read');
     const endpointIds = [...new Set([input.sessionId, ...(input.managerSessionId ? [input.managerSessionId]
         : existingManagerSessionId ? [existingManagerSessionId] : [])])];
-    const access = await Promise.all(endpointIds.map((sessionId) => resolveEffectiveSessionAccess(tx, {
-        accountId: input.accountId, sessionId, authentication: input.authentication,
-    })));
+    const accessBySessionId = await resolveEffectiveSessionAccessForSessionsInTx(tx, {
+        accountId: input.accountId, sessionIds: endpointIds, authentication: input.authentication,
+    });
+    const access = endpointIds.map((sessionId) => accessBySessionId.get(sessionId));
     const endpoints = evaluateManagerEndpointAdmission(true, access, input.sessionId, input.managerSessionId);
     if (!endpoints.ok) return endpoints;
     if (input.managerSessionId !== null) {
@@ -87,32 +88,6 @@ async function readManagerAdmissionInTx(tx: Tx, input: Omit<SessionManagerSetInp
         if (!pair.ok) return forbidden('pairwise');
     }
     return { ok: true };
-}
-
-/** Same endpoint and pairwise decisions as final mutation, with page-oriented loading. */
-async function readManagerCandidateAdmissionsInTx(tx: Tx, input: Readonly<{
-    accountId: string; sessionId: string; candidateSessionIds: readonly string[]; authentication: SessionAccessAuthentication;
-}>): Promise<ReadonlyMap<string, ManagerAdmission>> {
-    const admissions = new Map<string, ManagerAdmission>();
-    const candidateIds = [...new Set(input.candidateSessionIds)];
-    if (candidateIds.length === 0) return admissions;
-    const account = await tx.account.findUnique({ where: { id: input.accountId }, select: { status: true } });
-    if (account?.status !== 'active') return new Map(candidateIds.map(id => [id, forbidden('read')]));
-    const access = await resolveEffectiveSessionAccessForSessionsInTx(tx, {
-        ...input, sessionIds: [input.sessionId, ...candidateIds],
-    });
-    const pairCandidates: string[] = [];
-    for (const id of candidateIds) {
-        const admission = evaluateManagerEndpointAdmission(true, [access.get(input.sessionId), access.get(id)], input.sessionId, id);
-        admissions.set(id, admission);
-        if (admission.ok) pairCandidates.push(id);
-    }
-    const pairs = await mayInjectSessionContextForDestinationsInTx(tx, {
-        configuringAccountId: input.accountId, sourceSessionId: input.sessionId,
-        destinationSessionIds: pairCandidates, authentication: input.authentication,
-    });
-    for (const id of pairCandidates) if (!pairs.get(id)?.ok) admissions.set(id, forbidden('pairwise'));
-    return admissions;
 }
 
 async function managerWouldCycleInTx(tx: Tx, sessionId: string, managerSessionId: string): Promise<boolean> {
@@ -150,16 +125,46 @@ export async function getSessionManagerOptions(input: Readonly<{
     accountId: string; sessionId: string; candidateSessionIds: readonly string[]; authentication: SessionAccessAuthentication;
 }>): Promise<SessionManagerOptionsV1> {
     return captureReadSnapshot<SessionManagerOptionsV1>(async (tx) => {
-        const sourceAccess = await resolveEffectiveSessionAccess(tx, input);
-        const existing = sourceAccess?.capabilities.readTranscript === true
-            ? await readSessionManagerInTx(tx, input.sessionId) : null;
-        const lead = existing ? await resolveEffectiveSessionAccess(tx, { ...input, sessionId: existing.destinationSessionId }) : null;
+        const candidateIds = [...new Set(input.candidateSessionIds)];
+        const account = await tx.account.findUnique({ where: { id: input.accountId }, select: { status: true } });
+        const existing = await readSessionManagerInTx(tx, input.sessionId);
+        const accountActive = account?.status === 'active';
+        const accessSessionIds = [...new Set([
+            input.sessionId,
+            ...(existing ? [existing.destinationSessionId] : []),
+            ...candidateIds,
+        ])];
+        const access = accountActive
+            ? await resolveEffectiveSessionAccessForSessionsInTx(tx, {
+                accountId: input.accountId,
+                sessionIds: accessSessionIds,
+                authentication: input.authentication,
+            })
+            : new Map<string, EffectiveSessionAccess>();
+        const sourceAccess = access.get(input.sessionId);
+        const lead = existing && sourceAccess?.capabilities.readTranscript === true
+            ? access.get(existing.destinationSessionId) : null;
         const currentManagerSessionId = existing && lead?.capabilities.readTranscript === true ? existing.destinationSessionId : null;
-        const admissions = await readManagerCandidateAdmissionsInTx(tx, input);
-        const cycles = await readManagerCyclesInTx(tx, input.sessionId,
-            [...admissions].filter(([, admission]) => admission.ok).map(([id]) => id));
+        const admissions = new Map<string, ManagerAdmission>();
+        const pairCandidates: string[] = [];
+        for (const id of candidateIds) {
+            const admission = evaluateManagerEndpointAdmission(accountActive, [sourceAccess, access.get(id)], input.sessionId, id);
+            admissions.set(id, admission);
+            if (admission.ok) pairCandidates.push(id);
+        }
+        if (pairCandidates.length > 0) {
+            const pairs = await mayInjectSessionContextForDestinationsInTx(tx, {
+                configuringAccountId: input.accountId, sourceSessionId: input.sessionId,
+                destinationSessionIds: pairCandidates, authentication: input.authentication,
+            });
+            for (const id of pairCandidates) if (!pairs.get(id)?.ok) admissions.set(id, forbidden('pairwise'));
+        }
+        const okCandidateIds = [...admissions].filter(([, admission]) => admission.ok).map(([id]) => id);
+        const cycles = okCandidateIds.length > 0
+            ? await readManagerCyclesInTx(tx, input.sessionId, okCandidateIds)
+            : new Set<string>();
         const candidates: SessionManagerOptionsV1['candidates'] = [];
-        for (const sessionId of [...new Set(input.candidateSessionIds)]) {
+        for (const sessionId of candidateIds) {
             const admission = admissions.get(sessionId)!;
             if (!admission.ok) {
                 candidates.push({ sessionId, allowed: false,
@@ -234,18 +239,31 @@ export async function attachCreatedSessionManagerInTx(tx: Tx, input: Omit<Sessio
 export async function removeUnsafeSessionManagerEdgesForAccessChangeInTx(tx: Tx, input: Readonly<{ sessionId: string }>): Promise<number> {
     const edges = await tx.sessionFollowEdge.findMany({ where: { relation: 'manager', OR: [{ sourceSessionId: input.sessionId }, { destinationSessionId: input.sessionId }] },
         select: { sourceSessionId: true, destinationSessionId: true } });
-    let removed = 0;
-    const detachedChildren: string[] = [];
-    const affected = new Set<string>();
+    const unsafeEdges: Array<Readonly<{ sourceSessionId: string; destinationSessionId: string }>> = [];
     for (const edge of edges.filter(hasSessionFollowSessionSource)) {
         if ((await evaluateCurrentSessionContextPairInTx(tx, edge)).ok) continue;
-        const deleted = await tx.sessionFollowEdge.deleteMany({ where: { ...edge, relation: 'manager' } });
+        unsafeEdges.push({ sourceSessionId: edge.sourceSessionId, destinationSessionId: edge.destinationSessionId });
+    }
+    if (unsafeEdges.length === 0) return 0;
+    let removed = 0;
+    for (const chunk of portableQueryChunks({ values: unsafeEdges, bindingsPerValue: 2, fixedBindings: 1 })) {
+        const deleted = await tx.sessionFollowEdge.deleteMany({
+            where: {
+                relation: 'manager',
+                OR: chunk.map(edge => ({
+                    sourceSessionId: edge.sourceSessionId,
+                    destinationSessionId: edge.destinationSessionId,
+                })),
+            },
+        });
         removed += deleted.count;
-        if (deleted.count > 0) {
-            detachedChildren.push(edge.sourceSessionId);
-            affected.add(edge.sourceSessionId);
-            affected.add(edge.destinationSessionId);
-        }
+    }
+    if (removed === 0) return 0;
+    const detachedChildren = unsafeEdges.map(edge => edge.sourceSessionId);
+    const affected = new Set<string>();
+    for (const edge of unsafeEdges) {
+        affected.add(edge.sourceSessionId);
+        affected.add(edge.destinationSessionId);
     }
     await publishPendingManagerNoticesInTx(tx, detachedChildren);
     await invalidateSessionRelationProjectionsInTx(tx, affected);

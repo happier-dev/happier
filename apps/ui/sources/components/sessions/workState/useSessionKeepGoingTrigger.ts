@@ -58,10 +58,21 @@ export function useSessionKeepGoingTrigger(params: Readonly<{
     const sessionId = params.target?.sessionId ?? null;
     const machineId = params.target?.machineId ?? null;
     const accountLifetime = useActiveServerAccountScopeLifetime();
-    const selector = React.useMemo(() => createWorkflowTriggerSetSelector(`session:${sessionId}`), [sessionId]);
-    const sets = useStorage(params.enabled ? selector : selectNoSets);
+    const triggerQueryKey = `session:${sessionId}`;
+    const selector = React.useMemo(() => createWorkflowTriggerSetSelector(triggerQueryKey), [triggerQueryKey]);
+    const triggerSetScope = React.useMemo(
+        () => (params.enabled && sessionId
+            ? { workflowTriggerSetIdsByQuery: [triggerQueryKey, 'account_all'], workflowTriggerSetsById: true as const }
+            : {}),
+        [params.enabled, sessionId, triggerQueryKey],
+    );
+    const sets = useStorage(params.enabled ? selector : selectNoSets, triggerSetScope);
     const changeSelector = React.useMemo(() => createWorkflowTriggerChangeSelector(sessionId), [sessionId]);
-    const changeSignal = useStorage(params.enabled ? changeSelector : selectNoChanges);
+    const changeScope = React.useMemo(
+        () => (params.enabled ? { workflowTriggerChanges: true as const } : {}),
+        [params.enabled],
+    );
+    const changeSignal = useStorage(params.enabled ? changeSelector : selectNoChanges, changeScope);
     const attachment = React.useMemo(() => readKeepGoingAttachment(sets, sessionId), [sets, sessionId]);
     const readAttachment = React.useCallback(() => readKeepGoingAttachment(selector(getStorage().getState()), sessionId), [selector, sessionId]);
     const [phase, setPhase] = React.useState<SessionKeepGoingTrigger['phase']>('idle');

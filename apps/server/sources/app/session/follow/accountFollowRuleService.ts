@@ -78,6 +78,7 @@ async function admitAccount(tx: Tx, input: ProjectionScope): Promise<SessionFoll
 
 type JoinedAccountFollowRuleRow = Readonly<{
     status: string;
+    changesFloor: number | bigint | null;
     encryptionMode: string;
     publicKey: string | null;
     contentPublicKey: Uint8Array | null;
@@ -117,6 +118,7 @@ async function tryReadJoinedAccountFollowRuleProjectionRowsInTx(
     const rawRows = await tx.$queryRaw<JoinedAccountFollowRuleRow[]>(prisma.sql`
         SELECT
             CAST(a.${identifier('status')} AS ${prisma.raw(dialect === 'mysql' ? 'CHAR' : 'TEXT')}) AS ${identifier('status')},
+            a.${identifier('changesFloor')},
             a.${identifier('encryptionMode')},
             a.${identifier('publicKey')},
             a.${identifier('contentPublicKey')},
@@ -179,6 +181,7 @@ async function tryReadJoinedAccountFollowRuleProjectionRowsInTx(
             nextCursor: null,
             complete: true,
             diagnostics: [],
+            changesFloor: Number(first.changesFloor ?? 0),
         },
     };
 }
@@ -188,7 +191,12 @@ export async function readAccountFollowRuleReceiverCountsInTx(tx: Tx, input: Pro
     return projectAccountFollowRuleReceiverCounts(await readAccountFollowRuleProjectionRowsInTx(tx, input));
 }
 
-export type AccountFollowRuleProjectionRows = Awaited<ReturnType<typeof listAccountFollowRuleRowsInTx>> | null;
+type AccountFollowRuleListedRows = Extract<Awaited<ReturnType<typeof listAccountFollowRuleRowsInTx>>, { status: 'listed' }> & Readonly<{
+    changesFloor?: number;
+}>;
+export type AccountFollowRuleProjectionRows = Exclude<Awaited<ReturnType<typeof listAccountFollowRuleRowsInTx>>, { status: 'listed' }>
+    | AccountFollowRuleListedRows
+    | null;
 
 /** One private census for a containing read that needs both receiver counts and inception facts. */
 export async function readAccountFollowRuleProjectionRowsInTx(tx: Tx, input: ProjectionScope): Promise<AccountFollowRuleProjectionRows> {
@@ -235,8 +243,14 @@ function projectRule(ruleId: string, row: SessionFollowRuleStoredRowV1): Session
 type RuleSourceInception = SessionFollowRuleV1['inception'];
 
 /** Both receiver kinds discover Session changes from the same retained Account frontier. */
-async function readRuleSourceChangeWindowInTx(tx: Tx, accountId: string, rules: readonly { inception?: RuleSourceInception }[]) {
-    const { changesFloor } = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: { changesFloor: true } });
+async function readRuleSourceChangeWindowInTx(
+    tx: Tx,
+    accountId: string,
+    rules: readonly { inception?: RuleSourceInception }[],
+    knownChangesFloor?: number,
+) {
+    const changesFloor = knownChangesFloor
+        ?? (await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: { changesFloor: true } })).changesFloor;
     const inceptions = rules.flatMap(rule => rule.inception ? [rule.inception] : []);
     const cursors = inceptions.flatMap(inception => inception.accountChangeCursor === undefined ? [] : [inception.accountChangeCursor]);
     const dates = inceptions.filter(inception => inception.accountChangeCursor === undefined).map(inception => inception.createdAt);
@@ -263,7 +277,7 @@ export async function resolveAccountFollowCandidateWhereInTx(tx: Tx, accountId: 
         return content.t === 'plain' && !content.v.enabled ? [] : [row.envelope];
     });
     if (!rules.length) return { id: { in: [] } };
-    const window = await readRuleSourceChangeWindowInTx(tx, accountId, rules);
+    const window = await readRuleSourceChangeWindowInTx(tx, accountId, rules, listed.changesFloor);
     if (!window.covered) return undefined;
     return { OR: [
         { accountChanges: { some: window.where } },
@@ -286,13 +300,18 @@ export async function resolveAccountFollowCandidateWhereInTx(tx: Tx, accountId: 
  * frontier, never a Session census or a rule membership writer. Original rows
  * supply the creation cutoff; accepted progress remains the only cursor writer.
  */
-async function readRuleSourceRangesInTx(tx: Tx, input: Scope & Readonly<{ destinationSessionId: string; sourceSessionId?: string }>, rules: readonly SessionFollowRuleV1[])
+async function readRuleSourceRangesInTx(
+    tx: Tx,
+    input: Scope & Readonly<{ destinationSessionId: string; sourceSessionId?: string }>,
+    rules: readonly SessionFollowRuleV1[],
+    knownChangesFloor?: number,
+)
     : Promise<NonNullable<ListSessionFollowRulesResponseV1['sourceRanges']>> {
     const relevant = rules.filter(rule => rule.receiver.kind === 'session' && rule.receiver.sessionId === input.destinationSessionId);
     if (!relevant.length) return { status: 'available', sources: [] };
     const destination = await tx.session.findUnique({ where: { id: input.destinationSessionId }, select: { accountId: true, archivedAt: true } });
     if (destination?.accountId !== input.accountId || destination.archivedAt !== null) return { status: 'unavailable', sources: [] };
-    const window = await readRuleSourceChangeWindowInTx(tx, input.accountId, relevant);
+    const window = await readRuleSourceChangeWindowInTx(tx, input.accountId, relevant, knownChangesFloor);
     let available = window.covered;
     const candidates = new Map<string, Set<SessionFollowRuleV1>>();
     const add = (sourceSessionId: string, rule: SessionFollowRuleV1) => {
@@ -392,9 +411,21 @@ async function readRuleSourceRangesInTx(tx: Tx, input: Scope & Readonly<{ destin
 /** Full own-Account census, including Session receivers; unreadable content never becomes an empty rule set. */
 export async function listAccountFollowRules(input: Scope & Readonly<{ destinationSessionId?: string; sourceSessionId?: string }>): Promise<RuleResult<ListSessionFollowRulesResponseV1>> {
     return captureReadSnapshot(async tx => {
-        const denied = await admitAccount(tx, input);
-        if (denied) return { ok: false as const, error: denied };
-        const rows = await listAccountFollowRuleRowsInTx(tx, input);
+        if (input.authentication.sessionRuntimePrincipal
+            || input.authentication.apiTokenGrant && isApiTokenGrantRestrictedV1(input.authentication.apiTokenGrant)) {
+            return { ok: false as const, error: 'credential_scope_denied' as const };
+        }
+        const joined = await tryReadJoinedAccountFollowRuleProjectionRowsInTx(tx, input);
+        let rows: AccountFollowRuleProjectionRows;
+        if (joined.handled) {
+            if (joined.value === null) return { ok: false as const, error: 'account_inactive' as const };
+            rows = joined.value;
+        } else {
+            const denied = await admitAccount(tx, input);
+            if (denied) return { ok: false as const, error: denied };
+            rows = await listAccountFollowRuleRowsInTx(tx, input);
+        }
+        if (rows === null) return { ok: false as const, error: 'account_inactive' as const };
         if (rows.status !== 'listed') return failure(rows);
         const rules: SessionFollowRuleV1[] = [];
         for (const row of rows.rows) {
@@ -404,7 +435,7 @@ export async function listAccountFollowRules(input: Scope & Readonly<{ destinati
             rules.push(projectRule(ruleId, row.envelope));
         }
         const sourceRanges = input.destinationSessionId ? await readRuleSourceRangesInTx(tx, { ...input,
-            destinationSessionId: input.destinationSessionId }, rules) : undefined;
+            destinationSessionId: input.destinationSessionId }, rules, rows.changesFloor) : undefined;
         return { ok: true as const, value: { rules, encryptionMode: rows.mode, ...(sourceRanges ? { sourceRanges } : {}) } };
     });
 }

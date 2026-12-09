@@ -17,6 +17,7 @@ import {
 
 import type { ActivityAttentionSource } from './activityAttentionSourceTypes';
 import { createActivityAttentionStoreSourceSelector, readActivityAttentionStoreSource } from './createActivityAttentionStoreSourceSelector';
+import { observeActivityStore, readActivityStoreChangeScope, type ActivityStoreObservation } from './activityStoreSignatures';
 import { useActivityPersonalSessionMembership, type ActivityPersonalSessionMembership } from './activityPersonalSessionMembership';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -205,20 +206,87 @@ export function useActivitySourceDetail(audienceAddresses: readonly SessionAddre
     }), [audience.presentationsBySessionKey, audience.scopes, serverProfilesById]);
 }
 
-/** The audience addresses of the store's Sessions and memberships, re-read only when one of them moved. */
+/** The audience addresses of the store's Sessions and memberships, re-read incrementally on row updates. */
 function createActivityAudienceAddressesKeySelector(membership: ActivityPersonalSessionMembership) {
-    let previous: Pick<StorageState, 'sessions' | 'ordinarySessionListMembershipByServerId'> | undefined;
-    let key = '[]';
-    return (state: StorageState): string => {
-        if (previous?.sessions === state.sessions
-            && previous.ordinarySessionListMembershipByServerId === state.ordinarySessionListMembershipByServerId) return key;
-        previous = { sessions: state.sessions, ordinarySessionListMembershipByServerId: state.ordinarySessionListMembershipByServerId };
-        key = JSON.stringify(collectActivityAudienceAddresses({
-            sessionsById: state.sessions,
-            ordinarySessionListMembershipByServerId: state.ordinarySessionListMembershipByServerId,
-            personalSessionListMembershipByServerId: membership.membershipByServerId,
-            ruleSessionMembershipByServerId: membership.ruleSessionMembershipByServerId,
+    const collectMembershipAddresses = (byServerId: Readonly<Record<string, readonly string[] | undefined>> | undefined): SessionAddress[] =>
+        Object.entries(byServerId ?? {}).flatMap(([serverId, ids]) => (ids ?? []).flatMap((id) => {
+            const address = normalizeSessionAddress(serverId, id);
+            return address ? [address] : [];
         }));
+    const staticMembershipAddresses: readonly SessionAddress[] = [
+        ...collectMembershipAddresses(membership.membershipByServerId),
+        ...collectMembershipAddresses(membership.ruleSessionMembershipByServerId),
+    ];
+    let observation: ActivityStoreObservation | null = null;
+    let previousSessions: StorageState['sessions'] | undefined;
+    let previousOrdinary: StorageState['ordinarySessionListMembershipByServerId'] | undefined;
+    const sessionAddressById = new Map<string, SessionAddress>();
+    let ordinaryAddresses: SessionAddress[] = [];
+    let key = '[]';
+
+    return (state: StorageState): string => {
+        const delta = state.sessionListRenderableDelta;
+        const sessionsChanged = previousSessions !== state.sessions;
+        const ordinaryChanged = previousOrdinary !== state.ordinarySessionListMembershipByServerId;
+        if (!sessionsChanged && !ordinaryChanged) {
+            // Keep the change-scope revision aligned across row-only updates so the next
+            // `sessions` update can still take the O(changed) incremental fast path.
+            observation = observeActivityStore(state, delta);
+            return key;
+        }
+        const scope = readActivityStoreChangeScope(observation, state, delta);
+        observation = observeActivityStore(state, delta);
+        previousSessions = state.sessions;
+        previousOrdinary = state.ordinarySessionListMembershipByServerId;
+
+        let addressSetChanged = false;
+        if (sessionsChanged) {
+            if (scope.complete) {
+                const nextAddresses = new Map<string, SessionAddress>();
+                for (const session of Object.values(state.sessions)) {
+                    const address = normalizeSessionAddress(session.serverId, session.id);
+                    if (address) nextAddresses.set(session.id, address);
+                }
+                if (nextAddresses.size !== sessionAddressById.size) {
+                    addressSetChanged = true;
+                } else {
+                    for (const [id, nextAddress] of nextAddresses) {
+                        const prev = sessionAddressById.get(id);
+                        if (!prev || prev.serverId !== nextAddress.serverId || prev.sessionId !== nextAddress.sessionId) {
+                            addressSetChanged = true;
+                            break;
+                        }
+                    }
+                }
+                if (addressSetChanged) {
+                    sessionAddressById.clear();
+                    for (const [id, address] of nextAddresses) sessionAddressById.set(id, address);
+                }
+            } else {
+                for (const id of scope.sessionIds) {
+                    const session = state.sessions[id];
+                    const nextAddress = session ? normalizeSessionAddress(session.serverId, session.id) : null;
+                    const prev = sessionAddressById.get(id);
+                    if (prev === undefined && nextAddress === null) continue;
+                    if (prev && nextAddress && prev.serverId === nextAddress.serverId && prev.sessionId === nextAddress.sessionId) {
+                        continue;
+                    }
+                    addressSetChanged = true;
+                    if (nextAddress) sessionAddressById.set(id, nextAddress);
+                    else sessionAddressById.delete(id);
+                }
+            }
+        }
+        if (ordinaryChanged) {
+            ordinaryAddresses = collectMembershipAddresses(state.ordinarySessionListMembershipByServerId);
+            addressSetChanged = true;
+        }
+        if (!addressSetChanged) return key;
+        key = JSON.stringify([
+            ...sessionAddressById.values(),
+            ...ordinaryAddresses,
+            ...staticMembershipAddresses,
+        ]);
         return key;
     };
 }

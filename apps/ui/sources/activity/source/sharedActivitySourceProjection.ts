@@ -69,15 +69,78 @@ function audienceScopesKey(scopes: ReadonlyMap<string, ServerAccountScope>): str
     return JSON.stringify([...scopes].map(([home, scope]) => [home, scope.serverId, scope.accountId]).sort());
 }
 
+type SharedProjectionStateIdentity = Readonly<{
+    isDataReady: StorageState['isDataReady'];
+    sessions: StorageState['sessions'];
+    sessionListRowsByServerId: StorageState['sessionListRowsByServerId'];
+    ordinarySessionListMembershipByServerId: StorageState['ordinarySessionListMembershipByServerId'];
+    sessionListIndexByServerId: StorageState['sessionListIndexByServerId'];
+    concurrentSessionListCacheByServerId: StorageState['concurrentSessionListCacheByServerId'];
+    sessionListRenderableDelta: StorageState['sessionListRenderableDelta'];
+    projectAccountRows: StorageState['projectAccountRows'];
+    profileScope: StorageState['profileScope'];
+    sessionMessages?: StorageState['sessionMessages'];
+    sessionOrganizationTagAssignmentsBySessionKey?: StorageState['sessionOrganizationTagAssignmentsBySessionKey'];
+    sessionOrganizationFolderAssignmentsBySessionKey?: StorageState['sessionOrganizationFolderAssignmentsBySessionKey'];
+}>;
+
+function readSharedProjectionStateIdentity(
+    state: StorageState,
+    includeSessionMessages: boolean,
+    includeFollowRuleFacts: boolean,
+): SharedProjectionStateIdentity {
+    return {
+        isDataReady: state.isDataReady,
+        sessions: state.sessions,
+        sessionListRowsByServerId: state.sessionListRowsByServerId,
+        ordinarySessionListMembershipByServerId: state.ordinarySessionListMembershipByServerId,
+        sessionListIndexByServerId: state.sessionListIndexByServerId,
+        concurrentSessionListCacheByServerId: state.concurrentSessionListCacheByServerId,
+        sessionListRenderableDelta: state.sessionListRenderableDelta,
+        projectAccountRows: state.projectAccountRows,
+        profileScope: state.profileScope,
+        ...(includeSessionMessages ? { sessionMessages: state.sessionMessages } : {}),
+        ...(includeFollowRuleFacts ? {
+            sessionOrganizationTagAssignmentsBySessionKey: state.sessionOrganizationTagAssignmentsBySessionKey,
+            sessionOrganizationFolderAssignmentsBySessionKey: state.sessionOrganizationFolderAssignmentsBySessionKey,
+        } : {}),
+    };
+}
+
+function isSameSharedProjectionStateIdentity(
+    previous: SharedProjectionStateIdentity,
+    next: SharedProjectionStateIdentity,
+    includeSessionMessages: boolean,
+    includeFollowRuleFacts: boolean,
+): boolean {
+    return previous.isDataReady === next.isDataReady
+        && previous.sessions === next.sessions
+        && previous.sessionListRowsByServerId === next.sessionListRowsByServerId
+        && previous.ordinarySessionListMembershipByServerId === next.ordinarySessionListMembershipByServerId
+        && previous.sessionListIndexByServerId === next.sessionListIndexByServerId
+        && previous.concurrentSessionListCacheByServerId === next.concurrentSessionListCacheByServerId
+        && previous.sessionListRenderableDelta === next.sessionListRenderableDelta
+        && previous.projectAccountRows === next.projectAccountRows
+        && previous.profileScope === next.profileScope
+        && (!includeSessionMessages || previous.sessionMessages === next.sessionMessages)
+        && (!includeFollowRuleFacts || (
+            previous.sessionOrganizationTagAssignmentsBySessionKey === next.sessionOrganizationTagAssignmentsBySessionKey
+            && previous.sessionOrganizationFolderAssignmentsBySessionKey === next.sessionOrganizationFolderAssignmentsBySessionKey
+        ));
+}
+
 function createSharedProjection<T extends Projected>(inputs: Inputs, createProjector: ActivitySourceProjectorFactory<T>,
     retain: (previous: T | undefined, next: T) => T, changeDetection: ActivitySourceChangeDetection): SharedProjection<T> {
+    const includeSessionMessages = inputs.detail !== null;
+    const includeFollowRuleFacts = Object.values(inputs.membership.followRulesByServerId ?? {}).some(snapshot =>
+        snapshot.status === 'ready' && snapshot.rules.some(rule => rule.receiver.kind === 'account' && rule.definition.enabled));
     const selectSource = createActivityAttentionSourceSelector({
-        personalMembership: inputs.membership, activeServer: inputs.activeServer, includeSessionMessages: inputs.detail !== null,
+        personalMembership: inputs.membership, activeServer: inputs.activeServer, includeSessionMessages,
         changeDetection,
     });
     const sourceDetail = inputs.detail ?? { audienceScopes: inputs.audienceScopes };
     let projector = createProjector();
-    let previousState: StorageState | undefined;
+    let previousStateIdentity: SharedProjectionStateIdentity | undefined;
     let previousSelected: ActivityAttentionSource | undefined;
     let source: MountedActivityAttentionSource | undefined;
     let published: T | undefined;
@@ -88,8 +151,16 @@ function createSharedProjection<T extends Projected>(inputs: Inputs, createProje
             const nowMs = Date.now();
             // A store arrival may get a turn before an already-due boundary timer.
             if (published?.nextAttentionBoundaryMs != null && published.nextAttentionBoundaryMs <= nowMs) expired = true;
-            if (published && !expired && previousState === state) return published;
-            previousState = state;
+            // Compare raw store slice references instead of `previousState === state`: `useStorage`
+            // wraps each consumer read in a fresh root Proxy, so identity comparison on `state`
+            // missed across mounted consumers while reading the slice fields here keeps every
+            // consumer's Proxy key tracking intact.
+            const stateIdentity = readSharedProjectionStateIdentity(state, includeSessionMessages, includeFollowRuleFacts);
+            if (published && !expired && previousStateIdentity
+                && isSameSharedProjectionStateIdentity(previousStateIdentity, stateIdentity, includeSessionMessages, includeFollowRuleFacts)) {
+                return published;
+            }
+            previousStateIdentity = stateIdentity;
             const selected = selectSource(state);
             if (expired) {
                 expired = false;

@@ -81,12 +81,16 @@ export function SessionAttentionReminderRuntime(): React.ReactElement | null {
     const serverIds = React.useMemo(() => listSessionAttentionReminderHomeIds(serverProfiles, activeServerId),
         [activeServerId, serverProfiles]);
     const organizationByServerId = useSessionOrganizationProjections(serverIds);
+    const secondaryConnectedScope = React.useMemo(
+        () => ({ concurrentSessionListCacheByServerId: serverIds }),
+        [serverIds],
+    );
     const secondaryConnectedByServerId = useStorage(useShallow(React.useCallback((state) => (
         Object.fromEntries(serverIds.map((serverId) => [
             serverId,
             state.concurrentSessionListCacheByServerId?.[serverId]?.listObservation?.phase === 'ready',
         ]))
-    ), [serverIds])));
+    ), [serverIds])), secondaryConnectedScope);
 
     const connectedByServerId = React.useMemo(() => ({
         ...secondaryConnectedByServerId,

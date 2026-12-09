@@ -25,24 +25,34 @@ export function createCliAwarenessActionDeps(
       if (!params.credentials) return { disposition: 'permission_denied' };
       if (!params.serverId || !isSameActionHomeId(input.target.serverId)) return { disposition: 'permission_denied' };
       const sessionId = input.target.sessionId;
-      const { openSessionEventSource } = await import("@/session/transport/socket/sessionSocketAgentState");
+      const [{ openSessionEventSource }, turnsHttp] = await Promise.all([
+        import("@/session/transport/socket/sessionSocketAgentState"),
+        input.condition.kind === 'turn_terminal' ? import("@/session/transport/http/sessionsHttp") : Promise.resolve(null),
+      ]);
       return waitForSessionAwarenessV1({
         condition: input.condition, deadlineMs: options.deadlineMs,
         ...(options.signal ? { signal: options.signal } : {}),
         ...(options.onSnapshot ? { onSnapshot: options.onSnapshot } : {}),
         read: async () => {
+          const turnsPromise = input.condition.kind === 'turn_terminal' && turnsHttp
+            ? turnsHttp.fetchSessionTurnsProjection({ token: params.token, sessionId,
+                ...(options.signal ? { signal: options.signal } : {}),
+                resolveAuthorizationHeaders: (request) => resolveServerRequestHeaders(context, 'session.activity.get', request),
+              }).then(
+                (value) => ({ ok: true as const, value }),
+                (error: unknown) => ({ ok: false as const, error }),
+              )
+            : null;
           const raw = await readAwareness();
           const parsed = SessionAwarenessProjectionV1Schema.safeParse(raw);
           if (!parsed.success) {
             if (raw && typeof raw === 'object' && 'ok' in raw && raw.ok === false) throw raw;
             throw new Error('session_awareness_wait_result_invalid');
           }
-          if (input.condition.kind !== 'turn_terminal') return { awareness: parsed.data };
-          const { fetchSessionTurnsProjection } = await import("@/session/transport/http/sessionsHttp");
-          const turns = await fetchSessionTurnsProjection({ token: params.token, sessionId,
-            ...(options.signal ? { signal: options.signal } : {}),
-            resolveAuthorizationHeaders: (request) => resolveServerRequestHeaders(context, 'session.activity.get', request),
-          });
+          if (input.condition.kind !== 'turn_terminal' || !turnsPromise) return { awareness: parsed.data };
+          const turnsResult = await turnsPromise;
+          if (!turnsResult.ok) throw turnsResult.error;
+          const turns = turnsResult.value;
           if (!turns) return null;
           const turn = turns.turns.find((entry) => input.condition.kind === 'turn_terminal' && entry.turnId === input.condition.turnId);
           return { awareness: parsed.data, ...(turn ? { turn } : {}) };
@@ -72,9 +82,12 @@ export function createCliAwarenessActionDeps(
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       }
       signal?.throwIfAborted();
-      const serverFeaturesSnapshot = await readServerFeaturesSnapshot();
+      const [serverFeaturesSnapshot, { fetchSessionByIdCompat }, { buildCliSessionAwarenessInputV1 }] = await Promise.all([
+        readServerFeaturesSnapshot(),
+        import("@/session/transport/http/sessionsHttp"),
+        import("@/cli/output/session/sessionAwareness"),
+      ]);
       signal?.throwIfAborted();
-      const [{ fetchSessionByIdCompat }, { buildCliSessionAwarenessInputV1 }] = await Promise.all([import("@/session/transport/http/sessionsHttp"), import("@/cli/output/session/sessionAwareness")]);
       const session = await fetchSessionByIdCompat({
         reason: 'session-action',
         token: params.credentials.token,

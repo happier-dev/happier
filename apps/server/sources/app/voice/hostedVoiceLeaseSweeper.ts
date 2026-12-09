@@ -8,9 +8,34 @@ import { inHostedVoiceWrite } from "./inHostedVoiceWrite";
 
 /** Bounded sweep batch size so stale/expired lease storms never hold Serializable locks across unbounded sets. */
 export const HOSTED_VOICE_LEASE_SWEEP_BATCH_SIZE = 100;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
-/** Recover lost callback/crashed bridge claims; settlement stays with the completion owner. */
-export async function sweepHostedVoiceLeases(now = new Date()): Promise<boolean> {
+function computeLeaseNextDeadlineMs(
+    lease: Readonly<{
+        expiresAt?: Date | null;
+        claimedAt?: Date | null;
+        lastHeartbeatAt?: Date | null;
+        endedAt?: Date | null;
+    }>,
+    fallbackMs: number,
+): number {
+    let deadlineMs = lease.expiresAt instanceof Date ? lease.expiresAt.getTime() : Number.POSITIVE_INFINITY;
+    if (lease.endedAt instanceof Date) {
+        deadlineMs = Math.min(deadlineMs, lease.endedAt.getTime() + voiceReconnectWindowMs);
+    } else if (lease.claimedAt instanceof Date) {
+        const heartbeatAt = lease.lastHeartbeatAt instanceof Date ? lease.lastHeartbeatAt : lease.claimedAt;
+        deadlineMs = Math.min(deadlineMs, heartbeatAt.getTime() + voiceHeartbeatGraceMs);
+    }
+    return Number.isFinite(deadlineMs) ? deadlineMs : fallbackMs;
+}
+
+export type HostedVoiceLeaseSweepResult = Readonly<{
+    hasRemaining: boolean;
+    nextSweepAt: Date | null;
+}>;
+
+/** Recover lost callback/crashed bridge claims and return the exact earliest remaining deadline. */
+export async function sweepHostedVoiceLeasesWithNextDeadline(now = new Date()): Promise<HostedVoiceLeaseSweepResult> {
     const unsettled = { providerId: hostedRealtimeBridgeProviderId, conversation: null };
     const claimed = { claimedAt: { not: null }, providerConversationId: { not: null } };
     // Read stale candidates outside the Serializable write lock so steady-state sweeps
@@ -43,63 +68,132 @@ export async function sweepHostedVoiceLeases(now = new Date()): Promise<boolean>
         take: HOSTED_VOICE_LEASE_SWEEP_BATCH_SIZE,
         select: { id: true, accountId: true, providerConversationId: true },
     });
+    let hadSettlementRefusal = false;
     for (const lease of ready) {
         if (!lease.providerConversationId) continue;
         const result = await completeVoiceSession({ userId: lease.accountId, leaseId: lease.id,
             providerConversationId: lease.providerConversationId });
         if (!result.ok) {
+            hadSettlementRefusal = true;
             log({ module: "voice", level: "warn", reason: result.reason }, "Voice lease sweep settlement refused");
         }
     }
+    const retryAtMs = now.getTime() + voiceHeartbeatIntervalMs;
     if (stale.length === HOSTED_VOICE_LEASE_SWEEP_BATCH_SIZE || ready.length === HOSTED_VOICE_LEASE_SWEEP_BATCH_SIZE) {
-        return true;
+        return {
+            hasRemaining: true,
+            nextSweepAt: new Date(hadSettlementRefusal ? retryAtMs : now.getTime()),
+        };
     }
-    // Unclaimed reservations can still be claimed before expiry; only a claim needs settlement.
-    const remaining = await db.voiceSessionLease.findFirst({
+    // Unclaimed reservations can still be claimed before expiry (and /claim calls wake());
+    // arm directly for the exact earliest deadline across remaining leases instead of polling every 15s.
+    const earliestByExpiry = await db.voiceSessionLease.findFirst({
         where: { ...unsettled, OR: [claimed, { expiresAt: { gt: now } }] },
-        select: { id: true },
+        orderBy: [{ expiresAt: "asc" }, { id: "asc" }],
+        select: { id: true, expiresAt: true, claimedAt: true, lastHeartbeatAt: true, endedAt: true },
     });
-    return remaining !== null;
+    if (earliestByExpiry === null) {
+        return { hasRemaining: false, nextSweepAt: null };
+    }
+    let nextDeadlineMs = computeLeaseNextDeadlineMs(earliestByExpiry, retryAtMs);
+    const [earliestEnded, earliestHeartbeated, earliestClaimedOnly] = await Promise.all([
+        db.voiceSessionLease.findFirst({
+            where: { ...unsettled, ...claimed, endedAt: { not: null } },
+            orderBy: [{ endedAt: "asc" }, { id: "asc" }],
+            select: { endedAt: true, expiresAt: true },
+        }),
+        db.voiceSessionLease.findFirst({
+            where: { ...unsettled, ...claimed, endedAt: null, lastHeartbeatAt: { not: null } },
+            orderBy: [{ lastHeartbeatAt: "asc" }, { id: "asc" }],
+            select: { lastHeartbeatAt: true, claimedAt: true, expiresAt: true },
+        }),
+        db.voiceSessionLease.findFirst({
+            where: { ...unsettled, ...claimed, endedAt: null, lastHeartbeatAt: null },
+            orderBy: [{ claimedAt: "asc" }, { id: "asc" }],
+            select: { claimedAt: true, expiresAt: true },
+        }),
+    ]);
+    for (const candidate of [earliestEnded, earliestHeartbeated, earliestClaimedOnly]) {
+        if (candidate) {
+            nextDeadlineMs = Math.min(nextDeadlineMs, computeLeaseNextDeadlineMs(candidate, retryAtMs));
+        }
+    }
+    if (hadSettlementRefusal && nextDeadlineMs <= now.getTime()) {
+        nextDeadlineMs = retryAtMs;
+    }
+    return { hasRemaining: true, nextSweepAt: new Date(nextDeadlineMs) };
 }
 
-/** Recover missed bridge callbacks on the heartbeat cadence, independently of private ingress. */
+/** Recover lost callback/crashed bridge claims; settlement stays with the completion owner. */
+export async function sweepHostedVoiceLeases(now = new Date()): Promise<boolean> {
+    return (await sweepHostedVoiceLeasesWithNextDeadline(now)).hasRemaining;
+}
+
+/** Recover missed bridge callbacks at each lease's exact earliest deadline, independently of private ingress. */
 export function startHostedVoiceLeaseSweeper(): { wake: () => void; stop: () => Promise<void> } {
     let active: Promise<void> | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let scheduledAtMs = Number.POSITIVE_INFINITY;
     let stopped = false;
     let wakeRequested = false;
 
-    const schedule = () => {
-        if (stopped || timer || active) return;
+    const clearTimer = () => {
+        if (timer !== undefined) {
+            clearTimeout(timer);
+            timer = undefined;
+        }
+        scheduledAtMs = Number.POSITIVE_INFINITY;
+    };
+    const scheduleAt = (targetAtMs: number) => {
+        if (stopped || active) return;
+        const nowMs = Date.now();
+        const boundedTargetAtMs = Number.isFinite(targetAtMs) ? targetAtMs : nowMs + voiceHeartbeatIntervalMs;
+        if (timer !== undefined && scheduledAtMs <= boundedTargetAtMs) return;
+        clearTimer();
+        const delayMs = Math.max(0, Math.min(MAX_TIMEOUT_MS, Math.trunc(boundedTargetAtMs - nowMs)));
+        scheduledAtMs = nowMs + delayMs;
         timer = setTimeout(() => {
             timer = undefined;
+            scheduledAtMs = Number.POSITIVE_INFINITY;
             run();
-        }, voiceHeartbeatIntervalMs);
+        }, delayMs);
         timer.unref?.();
     };
     const run = () => {
+        if (stopped || active) return;
+        clearTimer();
         wakeRequested = false;
-        active = sweepHostedVoiceLeases()
-            .then(hasWork => { wakeRequested ||= hasWork; })
+        let nextSweepAtMs: number | null = null;
+        active = sweepHostedVoiceLeasesWithNextDeadline()
+            .then(result => {
+                nextSweepAtMs = result.nextSweepAt ? result.nextSweepAt.getTime() : null;
+            })
             .catch(() => {
-                wakeRequested = true;
+                nextSweepAtMs = Date.now() + voiceHeartbeatIntervalMs;
                 log({ module: "voice", level: "warn" }, "Voice lease sweep failed; the next heartbeat sweep will retry");
             })
             .finally(() => {
                 active = null;
-                if (wakeRequested) schedule();
+                if (stopped) return;
+                if (wakeRequested) {
+                    scheduleAt(Date.now());
+                } else if (nextSweepAtMs !== null) {
+                    scheduleAt(nextSweepAtMs);
+                }
             });
     };
     run();
     return {
         wake() {
-            // A commit can land after the active sweep has read its last lease.
+            if (stopped) return;
+            // A commit can land after the active sweep has read its last lease,
+            // or introduce a deadline earlier than the currently armed timer.
             wakeRequested = true;
-            schedule();
+            if (!active) scheduleAt(Date.now());
         },
         async stop() {
             stopped = true;
-            clearTimeout(timer);
+            clearTimer();
             await active;
         },
     };

@@ -260,11 +260,13 @@ export async function listActivityNotificationChannels(params: Readonly<{
     // is registered. Disabled channels/events remain unavailable in the catalog.
     return decision.delivery !== 'suppress' || decision.reason === 'quiet_hours';
   };
-  const pushConfigured = channels.some(channel => channel.kind === 'expo_push' && channel.enabled)
-    && configuredForNotifyMe('expo_push') && params.pushTokenReader
-    ? (await params.pushTokenReader.fetchPushTokens()).length > 0 : false;
-  await assertCurrent();
-  const pluginChannels = await pluginNotifications?.availableHostChannels() ?? [];
+  const shouldCheckPushTokens = channels.some(channel => channel.kind === 'expo_push' && channel.enabled)
+    && configuredForNotifyMe('expo_push') && Boolean(params.pushTokenReader);
+  const [pushTokens, pluginChannels] = await Promise.all([
+    shouldCheckPushTokens ? params.pushTokenReader!.fetchPushTokens() : Promise.resolve<readonly unknown[]>([]),
+    pluginNotifications?.availableHostChannels() ?? Promise.resolve([]),
+  ]);
+  const pushConfigured = pushTokens.length > 0;
   await assertCurrent();
   return [
     ...channels.map((channel) => ({ value: channel.id, label: channel.kind === 'expo_push' ? 'Push notifications' : channel.id,
@@ -469,10 +471,18 @@ async function dispatchActivityNotification(params: Readonly<{
     return;
   }
   const policyNow = new Date(nowMs);
-  const channelDecision = (channel: PluginNotificationChannelKindV1) => resolveChannelDecision({
-    policy, channel, event: params.event, now: policyNow,
-    follow: params.event.topic === 'follow_update' ? admission.follow : params.follow ?? admission.follow,
-  });
+  const followForDecision = params.event.topic === 'follow_update' ? admission.follow : params.follow ?? admission.follow;
+  const cachedChannelDecisions = new Map<PluginNotificationChannelKindV1, AttentionDeliveryDecision>();
+  const channelDecision = (channel: PluginNotificationChannelKindV1) => {
+    const cached = cachedChannelDecisions.get(channel);
+    if (cached) return cached;
+    const resolved = resolveChannelDecision({
+      policy, channel, event: params.event, now: policyNow,
+      follow: followForDecision,
+    });
+    cachedChannelDecisions.set(channel, resolved);
+    return resolved;
+  };
   const recordChannel = (channelId: string, kind: NotificationChannelOutcome['kind'], cause?: NotificationChannelOutcome['cause']) => {
     outcome.channels.push({ channelId, kind, status: cause ? 'failed' : 'delivered', ...(cause ? { cause } : {}) });
   };
