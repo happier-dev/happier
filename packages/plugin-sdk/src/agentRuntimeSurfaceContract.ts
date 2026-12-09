@@ -56,6 +56,7 @@ import type {
   AgentSessionStartupInstructionsV1,
   TranscriptRawAgentEventV1,
 } from '@happier-dev/protocol';
+import type { SessionRollbackMode } from '@happier-dev/protocol/sessions/rollback';
 import type { SessionRuntimeAuthRefreshResultV1 } from '@happier-dev/agents';
 import type { PluginAgentAcpTransport } from '@happier-dev/protocol';
 import type {
@@ -962,15 +963,24 @@ type _SessionAuthResultMustUseCanonicalRuntimeContract = AssertTrue<
   Equal<AgentSessionAuthRefreshResult, SessionRuntimeAuthRefreshResultV1>
 >;
 
+// The host resolves the requested effects before the runtime translates the mode for the vendor.
 type _RollbackRequestMustBeHostResolved = AssertTrue<
   Equal<
     keyof AgentSessionConversationRollbackRequest,
     | 'operationId'
     | 'target'
+    | 'mode'
     | 'affectedTurns'
     | 'providerSessionId'
     | 'runtimeIncarnationId'
     | 'managedServerInstanceId'
+  >
+>;
+
+type _RollbackModeMustUseTheOptionalProtocolContract = AssertTrue<
+  Equal<
+    Pick<AgentSessionConversationRollbackRequest, 'mode'>,
+    Readonly<{ mode?: SessionRollbackMode }>
   >
 >;
 
