@@ -25400,6 +25400,22 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `limit` (text): Max results
 - `machineId` (text): Machine id
 
+## `sessions.subagents.control`
+
+**Control a session subagent** — Stop or steer an active native child using its tool id from the parent Session. Available commands depend on the Agent.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `rpc`, `api`.
+
+### Input guidance
+
+- `toolId` (text, required): Tool id
+- `command` (json, required): Command
+- `sessionId` (select, required): Session id
+
 ## `sessions.subagents.get`
 
 **Get session subagent** — Read one Session child using the operand returned by list, even when the child has no Session id. Use the returned sidechain id and cursor to read earlier messages through the Session transcript Action.
