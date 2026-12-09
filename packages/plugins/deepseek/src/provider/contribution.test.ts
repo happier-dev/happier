@@ -82,6 +82,8 @@ describe('DEEPSEEK_PROVIDER_CONTRIBUTION', () => {
         { id: 'deepseek-fim', protocol: 'openai-completions', baseUrl: 'https://api.deepseek.com/beta' },
         { id: 'deepseek-anthropic', protocol: 'anthropic', baseUrl: 'https://api.deepseek.com/anthropic' },
         { id: 'deepseek-openai-chat', protocol: 'openai-chat', baseUrl: 'https://api.deepseek.com/v1' },
+        { id: 'deepseek-openai-responses', protocol: 'openai-responses', baseUrl: 'https://api.deepseek.com',
+          capabilities: { streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'unsupported', reasoningControls: 'supported' } },
       ],
       credential: {
         kind: 'apiKey',
@@ -95,7 +97,7 @@ describe('DEEPSEEK_PROVIDER_CONTRIBUTION', () => {
           },
           {
             id: 'deepseek-openai-bearer',
-            protocols: ['openai-chat', 'openai-completions'],
+            protocols: ['openai-chat', 'openai-completions', 'openai-responses'],
             uses: ['probe', 'runtime'],
             destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' },
           },

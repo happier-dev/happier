@@ -33,6 +33,17 @@ export const DEEPSEEK_PROVIDER_CONTRIBUTION = {
         reasoningControls: 'unknown',
       },
     },
+    {
+      id: 'deepseek-openai-responses',
+      protocol: 'openai-responses',
+      baseUrl: 'https://api.deepseek.com',
+      capabilities: {
+        streaming: 'supported',
+        toolRoundTrips: 'supported',
+        statefulResponses: 'unsupported',
+        reasoningControls: 'supported',
+      },
+    },
   ],
   credential: {
     kind: 'apiKey',
@@ -48,7 +59,7 @@ export const DEEPSEEK_PROVIDER_CONTRIBUTION = {
       },
       {
         id: 'deepseek-openai-bearer',
-        protocols: ['openai-chat', 'openai-completions'],
+        protocols: ['openai-chat', 'openai-completions', 'openai-responses'],
         uses: ['probe', 'runtime'],
         destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' },
       },
