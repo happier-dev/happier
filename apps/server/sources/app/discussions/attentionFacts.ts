@@ -432,16 +432,29 @@ async function loadDiscussionAttentionRowsForAccountsInTx(tx: Tx, params: Readon
         discussionIds: discussions.map(row => row.id), accountIds, authentication: params.authentication,
     });
 
-    const cursorRows = await tx.discussionReadState.findMany({
-        where: {
-            accountId: { in: [...accountIds] },
-            discussionId: { in: discussions.map(row => row.id) },
-        },
-        select: { accountId: true, discussionId: true, lastReadSeq: true },
-    });
+    const readableAccounts: string[] = [];
+    const readableDiscussionIds = new Set<string>();
+    for (const accountId of accountIds) {
+        const readable = readableByAccount.get(accountId);
+        if (!readable || readable.size === 0) continue;
+        readableAccounts.push(accountId);
+        for (const discussionId of readable) readableDiscussionIds.add(discussionId);
+    }
 
-    const counts = await countUnreadSummariesForAccountsInTx(tx, cursorRows.filter(row =>
-        readableByAccount.get(row.accountId)?.has(row.discussionId)));
+    const cursorRows = readableDiscussionIds.size === 0
+        ? []
+        : await tx.discussionReadState.findMany({
+            where: {
+                accountId: { in: readableAccounts },
+                discussionId: { in: [...readableDiscussionIds] },
+            },
+            select: { accountId: true, discussionId: true, lastReadSeq: true },
+        });
+
+    const counts = cursorRows.length === 0
+        ? new Map<string, ReadonlyMap<string, { unreadCount: number; unreadMentionCount: number }>>()
+        : await countUnreadSummariesForAccountsInTx(tx, cursorRows.filter(row =>
+            readableByAccount.get(row.accountId)?.has(row.discussionId)));
     for (const accountId of accountIds) {
         result.set(accountId, projectDiscussionAttentionForAccount({
             discussions, counts: counts.get(accountId), readable: readableByAccount.get(accountId) ?? new Set<string>(),

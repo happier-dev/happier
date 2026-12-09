@@ -47,17 +47,19 @@ export async function setDiscussionReadCursor(input: Readonly<{
         if (!discussion) return discussionFailure('discussion_not_found');
         if (!Number.isSafeInteger(input.lastReadSeq) || input.lastReadSeq < 0 || input.lastReadSeq > discussion.messageSeq) return discussionFailure('discussion_read_cursor_invalid');
         const where = { discussionId_accountId: { discussionId: discussion.id, accountId: input.actorAccountId } };
+        if (input.lastReadSeq > 0) {
+            const updated = await tx.discussionReadState.updateMany({
+                where: { discussionId: discussion.id, accountId: input.actorAccountId, lastReadSeq: { lt: input.lastReadSeq } },
+                data: { lastReadSeq: input.lastReadSeq },
+            });
+            if (updated.count > 0) {
+                await markDiscussionPrivateReaderChangedInTx({ tx, discussionId: discussion.id, accountId: input.actorAccountId });
+                scheduleDiscussionReaderBadgeRefreshInTx({ tx, accountId: input.actorAccountId });
+                return discussionSuccess({ discussionId: discussion.id, lastReadSeq: input.lastReadSeq, didChange: true });
+            }
+        }
         const existing = await tx.discussionReadState.findUnique({ where, select: { lastReadSeq: true } });
         if (!existing) return discussionFailure(DISCUSSION_NOT_TRACKED_CODE_V1);
-        const next = Math.max(existing.lastReadSeq, input.lastReadSeq);
-        if (next === existing.lastReadSeq) return discussionSuccess({ discussionId: discussion.id, lastReadSeq: next, didChange: false });
-        const updated = await tx.discussionReadState.updateMany({ where: { discussionId: discussion.id, accountId: input.actorAccountId, lastReadSeq: { lt: next } }, data: { lastReadSeq: next } });
-        if (updated.count === 0) {
-            const fresh = await tx.discussionReadState.findUnique({ where, select: { lastReadSeq: true } });
-            return discussionSuccess({ discussionId: discussion.id, lastReadSeq: fresh?.lastReadSeq ?? existing.lastReadSeq, didChange: false });
-        }
-        await markDiscussionPrivateReaderChangedInTx({ tx, discussionId: discussion.id, accountId: input.actorAccountId });
-        scheduleDiscussionReaderBadgeRefreshInTx({ tx, accountId: input.actorAccountId });
-        return discussionSuccess({ discussionId: discussion.id, lastReadSeq: next, didChange: true });
+        return discussionSuccess({ discussionId: discussion.id, lastReadSeq: existing.lastReadSeq, didChange: false });
     });
 }

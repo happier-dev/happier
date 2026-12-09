@@ -99,16 +99,19 @@ export async function resolveShareAccountSubjectsInTx(
   const accountsById = new Map(
     accounts.map((account) => [account.id, account]),
   );
+  const activeCandidateIds = accounts
+    .filter((account) => account.status === AccountStatus.active)
+    .map((account) => account.id);
   const eligibleIds =
     params.removingExistingGrant ||
     params.hasExistingGrant ||
-    candidateIds.length === 0
-      ? new Set(candidateIds)
+    activeCandidateIds.length === 0
+      ? new Set(activeCandidateIds)
       : new Set(
           (
             await Promise.all(
               portableQueryChunks({
-                values: candidateIds,
+                values: activeCandidateIds,
                 bindingsPerValue: 1,
                 fixedBindings: 10,
               }).map((ids) =>
