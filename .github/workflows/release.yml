@@ -160,7 +160,8 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.channel != 'dev' }}
     name: Admit release inputs, exact source and actor
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Native admission installs each exact source snapshot independently. Use the
+    # containing hosted-job budget rather than a shorter competing phase cutoff.
     permissions:
       contents: read
       actions: read
@@ -235,6 +236,20 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/pipeline/release-validation/resolve-profile.mjs "$VALIDATION_PROFILE"
+      - name: Enable pinned Yarn for native source comparison
+        if: ${{ steps.profile.outputs.profile == 'hotfix' }}
+        uses: ./.github/actions/enable-corepack-yarn
+      - name: Locate native comparison downloads
+        if: ${{ steps.profile.outputs.profile == 'hotfix' }}
+        id: downloads
+        run: echo "path=$(yarn cache dir)" >> "$GITHUB_OUTPUT"
+      - name: Restore native comparison dependency downloads
+        if: ${{ steps.profile.outputs.profile == 'hotfix' }}
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ steps.downloads.outputs.path }}
+          key: yarn-downloads-v1-${{ runner.os }}-${{ hashFiles('yarn.lock', '.yarnrc*') }}
+          restore-keys: yarn-downloads-v1-${{ runner.os }}-
       - name: Validate release dispatch
         id: dispatch
         env:

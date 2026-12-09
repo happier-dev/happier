@@ -25,6 +25,10 @@ release operation when there are none. No maintainer-tool change is required.
 
 ## Release-only source checks
 
+Known hotfix availability glitch: a hung admission snapshot install holds the
+release concurrency group until cancelled (or the hosted job deadline expires).
+Cancel the hung workflow run and redispatch the release to recover.
+
 The `hotfix` profile uses this same planner and hosted release workflow for a
 stable release. Prepare it through `hmaint` with `--release-profile hotfix`
 and `--hotfix-base-ref <last-stable-component-tag>`. The target analyzer checks
@@ -44,10 +48,16 @@ repeating fixes already present. Prepared intent is replayed unchanged; if hoste
 analysis requires more artifacts, `HOTFIX_SCOPE_CHANGED` requires preparation
 again.
 
+Hotfix push-CI lane selection diffs against the canonical latest stable release
+source, preserving all unreleased hotfix work even after fixes merge into dev.
+
 Hotfix source admission requires successful canonical CI for the exact source
-SHA and applicable source policy; it refuses missing evidence instead of
-rerunning source suites. Artifact signature/hash checks and selected distributed
-binary smoke checks still run. Native store and APK work starts after source
+SHA and applicable source policy. Every `hotfix/**` push produces stable
+production release-contracts proof; admission refuses missing contracts rather
+than rerunning them. Other push lanes follow the affected-path classifier.
+Required MySQL, platform-service, and trust-root suites run once in source
+validation when that exact CI run has no matching proof. Artifact signature/hash
+checks and selected distributed binary smoke checks still run. Native store and APK work starts after source
 admission and candidate preparation alongside web/OTA publication, and final
 release status waits for each requested artifact.
 
