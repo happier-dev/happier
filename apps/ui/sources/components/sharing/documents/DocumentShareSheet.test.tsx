@@ -36,6 +36,7 @@ import { normalizePluginUiProjection } from '@/sync/domains/plugins/ui/projectio
 import { NO_TEAM_CAPABILITIES_V1, resolveTeamAdmissionProjectionV1, TeamsPageV1Schema } from '@happier-dev/protocol/teams';
 import { resetScopedHomeActionExecutorsForTests } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { t } from '@/text';
+import { MEMORY_DOC_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/prompts/library/memoryDocV1';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -1420,7 +1421,8 @@ describe('DocumentShareSheet', () => {
         await React.act(async () => primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features: disabled } }));
         await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-publish-to-store')).toBeNull());
         await React.act(async () => primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features } }));
-        await screen.update(<DocumentShareSheet artifactId={LINKED_WORKFLOW_ID} kind="prompt_doc.v2" />);
+        // Prompts are Store-publishable since 20c5107235b; a memory document is not.
+        await screen.update(<DocumentShareSheet artifactId={LINKED_WORKFLOW_ID} kind={MEMORY_DOC_ARTIFACT_KIND_V1} />);
         await flushHookEffects();
         expect(screen.findByTestId('document-share-publish-to-store')).toBeNull();
     });
