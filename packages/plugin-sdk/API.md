@@ -1545,6 +1545,7 @@
 | `./agents/runtime` | `parseMcpToolWireNameV1` | value | daemon |
 | `./agents/runtime` | `parsePermissionIntentAlias` | value | daemon |
 | `./agents/runtime` | `parseSessionPermissionToolIdentifier` | value | daemon |
+| `./agents/runtime` | `projectAgentSessionRollbackReceipt` | value | any |
 | `./agents/runtime` | `publishAgentSessionInputCustody` | value | daemon |
 | `./agents/runtime` | `readAgentInputImageReferences` | value | any |
 | `./agents/runtime` | `readAgentStartupFailureCode` | value | daemon |
