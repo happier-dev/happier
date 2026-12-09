@@ -49,6 +49,7 @@ export const CLAUDE_NON_TRANSCRIPT_RECORD_TYPES = new Set<string>([
     'api-request-shape',
     'api-request-blob',
     'api-request',
+    'api-request-route',
     'control_request',
     'control_response',
     'event',
