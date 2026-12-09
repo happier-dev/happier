@@ -1549,9 +1549,17 @@ describe('Custom ACP fresh daemon launch composition', () => {
       encryptionMode: 'plain', metadataLayoutVersion: 1, machineId: owningMachineId, share: null,
       ...(managerResume ? { manager: { sessionId: outcome === 'manager-not-parent-resume' ? 'another-manager' : managerId } } : {}),
       metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, agentState: fields.agentState };
-    const metadataWrites = vi.spyOn(axios, 'patch').mockImplementation(async (_url, body) => {
+    const metadataWrites = vi.spyOn(axios, 'patch').mockImplementation(async (_url, body, config) => {
       const patch = SessionMetadataTuplePatchV1Schema.parse(body);
       if (patch.mode !== 'owner') throw new Error('Expected the owner tuple from Stop/Resume');
+      // Home (isInstalledSessionLifecycleHttpPurpose) lets a Session-origin session.open root
+      // write only its caller's own Session, so it refuses the managed child's hold clear
+      // (#1060 QA10 row 3: 401 verification_purpose).
+      const effect = new axios.AxiosHeaders(config?.headers as never).get(EXTERNAL_ACTION_EFFECT_ACTION_HEADER);
+      if (managerResume && effect === 'session.open') {
+        throw new axios.AxiosError('verification_purpose', 'ERR_BAD_REQUEST', undefined, undefined,
+          { ...homeResponse({ error: 'action_forbidden', requiredFact: 'verification_purpose' }), status: 401 });
+      }
       if (outcome === 'delayed-local-stop-resume' && patch.ownerMetadata.t === 'plain'
         && patch.ownerMetadata.v.runtime?.sessionExplicitStopV1) {
         stopWriteStarted.resolve();

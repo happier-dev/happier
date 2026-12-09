@@ -86,11 +86,15 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
     const detail = readRecord(result.errorDetail);
     const missingDirectory = status === 'failed' && code === 'resume_failed'
       && detail.kind === 'launch_error' && detail.code === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING;
+    // The refusing owner's typed cause and its rule (a Machine reach refusal) name the reason.
+    const cause = readString(readRecord(result.failureCause).errorCode);
+    const rule = readString(readRecord(readRecord(result.details).rule).kind);
+    const causeText = cause && cause !== code ? `: ${cause}${rule ? `, rule ${rule}` : ''}` : '';
     return {
       errorCode: code,
       errorMessage: missingDirectory
         ? `Message accepted. The Session folder is missing (${detail.code}). Use Re-queue to restore the retained message from Not sent.`
-        : `${UNDELIVERED_SEND_MESSAGES[status]} (${code}).`,
+        : `${UNDELIVERED_SEND_MESSAGES[status]} (${code}${causeText}).`,
       details: { status, ...(localId ? { localId } : {}),
         ...(result.admissionResult !== undefined ? { admissionResult: result.admissionResult } : {}),
         // The refusing owner's typed cause and its details (a Machine reach rule) pass through.

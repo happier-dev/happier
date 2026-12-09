@@ -568,6 +568,16 @@ describe('happier session send truthfulness over the canonical admission status'
       expect(output.json()).toMatchObject({ ok: false, error: { code: 'session_input_unauthorized',
         details: { status: 'rejected', failureCause, rule: { kind: 'own_machine' } } } });
     } finally { output.restore(); }
+    // #1060 QA10 8a: the human line names the same typed cause and rule.
+    execute.mockResolvedValueOnce({ ok: true, result: { status: 'rejected', code: 'session_input_unauthorized',
+      failureCause, details: { rule: { kind: 'own_machine' } } } });
+    const text = captureConsoleText();
+    try {
+      await handleSessionCommand(['send', 'sess-1', 'Hello'], credentials);
+    } finally { text.restore(); }
+    expect(text.text()).toContain('machine_reach_denied');
+    expect(text.text()).toContain('own_machine');
+    process.exitCode = undefined;
   });
 
   it('retains the typed withdrawal when an accepted input fails its turn', async () => {

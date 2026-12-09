@@ -4920,9 +4920,12 @@ export async function startDaemonSessionControlRuntime(
         if (!fresh) return false;
         return isDeepStrictEqual(readSessionExplicitStopV1FromMetadata(fresh), observedStop);
       };
+      // The hold clear spends the requester custody that admitted this launch, as its own
+      // Account. The session.open root is purpose-bound at Home to the caller's own Session,
+      // so it must not sign the managed child's owner metadata write (#1060 QA10 row 3).
       managerResume = { recheck, clear: async () => await runWithServerHttpBaseUrl(requester.serverHttpBaseUrl,
         async () => await clearSessionExplicitStopIntentAfterResume({ credentials: requester.credentials,
-          sessionId: existingSessionId, metadata, resolveAuthorizationHeaders, currentness: { verifyCurrent: authorityCurrent,
+          sessionId: existingSessionId, metadata, currentness: { verifyCurrent: authorityCurrent,
             ...(managerContext.signal ? { signal: managerContext.signal } : {}) } })) };
     }
     // Public spawn is a newly admitted launch request, including online-only
