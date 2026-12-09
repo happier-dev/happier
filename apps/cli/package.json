@@ -411,7 +411,7 @@
     "fastify-type-provider-zod": "^7.0.0",
     "ffmpeg-static": "5.2.0",
     "http-proxy": "^1.18.1",
-    "https-proxy-agent": "^7.0.6",
+    "https-proxy-agent": "9.1.0",
     "ignore": "^7.0.5",
     "ink": "^6.5.1",
     "jiti": "^2.6.1",

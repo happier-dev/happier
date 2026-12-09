@@ -836,8 +836,8 @@ importers:
         specifier: ^1.18.1
         version: 1.18.1(debug@4.4.3(supports-color@8.1.1))
       https-proxy-agent:
-        specifier: ^7.0.6
-        version: 7.0.6(supports-color@8.1.1)
+        specifier: 9.1.0
+        version: 9.1.0(supports-color@8.1.1)
       ignore:
         specifier: ^7.0.5
         version: 7.0.5
