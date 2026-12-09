@@ -1349,9 +1349,9 @@ selects the representation: plain Accounts keep explicit `{ t: 'plain', v }`
 envelopes without creating or requiring any Account key. Before the Account
 write switch, E2EE writers use the Account content private key with the existing
 AES-GCM V0 frame. After the switch, they seal current Account KV with the admitted
-content root. The CLI admits rotated terminal custody only when its content root
-matches the Home's current rotated Account fingerprint. This terminal can open
-and replace current KV rows using their observed versions.
+content root. The app and CLI admit rotated custody only when its content root
+matches the Home's current rotated Account fingerprint. Current-only custody can
+open and replace current KV rows using their observed versions.
 
 Recovery-secret readers accept both released raw secretbox rows and data-key
 rows. Data-key-only readers accept data-key rows and fail closed on historical

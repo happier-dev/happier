@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
-import { encodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
+import { decodeBase64StoredJsonContentEnvelope, encodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
 import { createAccountKvJsonTransport } from './accountKvJsonTransport';
 import { Encryption } from '@/sync/encryption/encryption';
+import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { encodeBase64 } from '@/encryption/base64';
+import { ACCOUNT_SCOPED_BLOB_V2_PREFIX, ACCOUNT_SCOPED_RAW_KV_KIND_BYTE, readAccountScopedCiphertextKindByte } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { legacyAccountKvVectors } from '../../../../../../packages/protocol/src/crypto/fixtures/accountKvLegacyV0';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
@@ -17,6 +21,7 @@ import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol
 import {
     createAccountScopedCryptoMaterialSnapshotV1} from '@happier-dev/protocol/crypto/accountScopedCipher';
 import {
+    computeAccountEncryptionMigrateKeyFingerprintV1,
     convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 
@@ -165,6 +170,70 @@ describe('Account KV JSON transport', () => {
         await expect(transport.compareAndSet({ tabs: ['local', 'é🚀'], future: [null, false, 0, ''] }, 4)).resolves.toEqual({ success: true, version: 5 });
         const body = JSON.parse(String(request.mock.calls.at(-1)?.[1]?.body));
         await expect(account.encryption.decryptRaw(body.mutations[0].value)).resolves.toEqual({ tabs: ['local', 'é🚀'], future: [null, false, 0, ''] });
+    });
+
+    it('updates a predecessor row using the newly admitted Account write policy', async () => {
+        const account = await encryptedAccount();
+        const boundary = await observedKvBoundary(account.credentials, account.currentness);
+        try {
+            const previous = { tabs: ['released'] };
+            const next = { tabs: ['current'] };
+            await boundary.seed(key, await account.encryption.encryptRaw(previous));
+            const transport = createAccountKvJsonTransport({
+                key, credentials: account.credentials, request: boundary.request,
+                encryption: account.encryption, shouldContinue: () => true,
+            });
+            await expect(transport.read()).resolves.toEqual({ value: previous, version: 0 });
+
+            boundary.commitModeWithoutPush({ ...account.currentness, accountScopedWriteV2At: 5 });
+            await expect(transport.compareAndSet(next, 0)).resolves.toEqual({ success: true, version: 1 });
+            const updated = boundary.kv.read(key);
+            expect(updated?.version).toBe(1);
+            const content = decodeBase64StoredJsonContentEnvelope(updated?.value ?? '');
+            expect(content).toEqual({ t: 'encrypted', c: expect.stringMatching(new RegExp(`^${ACCOUNT_SCOPED_BLOB_V2_PREFIX}`)) });
+            if (content?.t !== 'encrypted') throw new Error('Expected an encrypted Account KV row');
+            expect(readAccountScopedCiphertextKindByte(content.c, 'canonical')).toBe(ACCOUNT_SCOPED_RAW_KV_KIND_BYTE);
+            await expect(transport.read()).resolves.toEqual({ value: next, version: 1 });
+        } finally { await boundary.close(); }
+    });
+
+    it('opens and replaces current KV with rotated custody that holds no predecessor key', async () => {
+        const previousAccount = await encryptedAccount();
+        const secret = new Uint8Array(32).fill(17);
+        const locator = new Uint8Array(32).fill(29);
+        const seed = deriveAccountXWingSeedV1(deriveAccountContentRootV2(secret));
+        const recipient = await createXWingDraft11Recipient(seed);
+        seed.fill(0);
+        recipient.secretKey.fill(0);
+        const signingKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(locator);
+        const rotatedContentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey);
+        const rotatedCredentials = {
+            token: credentials.token,
+            secret: encodeBase64(secret, 'base64url'),
+            recoveryLocator: encodeBase64(locator, 'base64url'),
+        };
+        const fact = { ...previousAccount.currentness, signingKeyFingerprint, rotatedContentKeyFingerprint, accountScopedWriteV2At: 12 };
+        const encryption = await createEncryptionFromAuthCredentials(rotatedCredentials, {
+            signingKeyFingerprint, contentKeyFingerprint: rotatedContentKeyFingerprint,
+            readHistory: { readContent: async () => { throw new Error('Current KV requires no predecessor custody'); } },
+        });
+        const boundary = await observedKvBoundary(rotatedCredentials, fact);
+        try {
+            const transport = createAccountKvJsonTransport({
+                key, credentials: rotatedCredentials, request: boundary.request, encryption, shouldContinue: () => true,
+            });
+            await expect(transport.compareAndSet({ tabs: ['current'] }, -1)).resolves.toEqual({ success: true, version: 0 });
+            await expect(transport.read()).resolves.toEqual({ value: { tabs: ['current'] }, version: 0 });
+
+            boundary.commitModeWithoutPush({ ...fact, rotatedContentKeyFingerprint: signingKeyFingerprint });
+            await expect(transport.compareAndSet({ tabs: ['foreign'] }, 0)).rejects.toMatchObject({
+                reason: 'encryption-material-unavailable',
+            });
+            expect(boundary.kv.read(key)?.version).toBe(0);
+        } finally {
+            encryption.retireAccountMaterial();
+            await boundary.close();
+        }
     });
 
     it('opens a pinned predecessor row without fetching fresh write authority or mutating storage', async () => {

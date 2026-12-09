@@ -3,10 +3,8 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { kvBulkGet, kvGet, kvList, kvMutate, type KvItem } from '@/sync/api/account/apiKv';
 import type { ServerFetch } from '@/sync/http/client';
 import { resolveTodoAccountStorageContext } from './todoOps';
-import { encodeTodoStoredContent } from './todoStoredContent';
-import { isRawAccountStorageEncryption } from '@/sync/encryption/accountStorageContext';
-import { openUiAccountKvJsonRow } from '@/sync/ops/account/accountKvJsonTransport';
-import { parseTodoStoredContent } from './todoStoredContent';
+import { openUiAccountKvJsonRow, sealUiAccountKvJsonValue } from '@/sync/ops/account/accountKvJsonTransport';
+import { parseTodoStoredContent, toTodoStoredContentUnavailableError } from './todoStoredContent';
 
 /** Reuses Todo's released envelope and authoritative Account-mode admission. */
 export function createTodoAccountKvTransport(args: Readonly<{
@@ -58,10 +56,14 @@ export function createTodoAccountKvTransport(args: Readonly<{
     },
     mutate: async mutations => {
       const admitted = await context('fresh-authority');
-      const encoded = await Promise.all(mutations.map(async row => ({ key: row.key, version: row.version,
-        value: await encodeTodoStoredContent({ key: row.key, mode: admitted.mode, value: row.value,
-          encryption: isRawAccountStorageEncryption(admitted.encryption) ? admitted.encryption : null }),
-      })));
+      const encoded = await Promise.all(mutations.map(async row => {
+        try {
+          const value = parseTodoStoredContent(row.key, row.value).value;
+          return { key: row.key, version: row.version, value: await sealUiAccountKvJsonValue(args.credentials, admitted, value) };
+        } catch (error) {
+          throw toTodoStoredContentUnavailableError(row.key, error);
+        }
+      }));
       args.requireCurrent();
       const result = await kvMutate(args.credentials, encoded, { request: args.request, retry: 'none' });
       if (result.success) return result;

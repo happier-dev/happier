@@ -1,7 +1,8 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { kvGet, kvMutate, type KvItem } from '@/sync/api/account/apiKv';
 import { encodeAccountStoredJsonContent } from '@/sync/encryption/accountStoredJsonContent';
-import { AccountKvReadUnavailableError, openAccountKvJsonRow } from '@happier-dev/protocol/crypto/accountKvCipher';
+import { AccountKvCipherError, AccountKvReadUnavailableError, openAccountKvJsonRow } from '@happier-dev/protocol/crypto/accountKvCipher';
+import { usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createUiAccountKvCipher } from '@/sync/encryption/accountKvCipher';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { isRawAccountStorageEncryption, resolveAccountStorageContext, type AccountStorageContext } from '@/sync/encryption/accountStorageContext';
@@ -32,12 +33,34 @@ export async function openUiAccountKvJsonRow(params: Readonly<{
     row: Readonly<{ value: string | null; version: number }>;
     requireCurrent: () => void;
 }>): Promise<AccountKvJsonSnapshot> {
-    const mode = params.context.mode;
-    const material = mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(params.credentials);
+    const cipher = createUiAccountKvCipherForStorageContext(params.credentials, params.context);
     return await openAccountKvJsonRow({
         row: params.row,
-        cipher: createUiAccountKvCipher(mode, material),
+        cipher,
         requireCurrent: params.requireCurrent,
+    });
+}
+
+export function createUiAccountKvCipherForStorageContext(
+    credentials: AuthCredentials,
+    context: AccountStorageContext,
+) {
+    if (context.mode === 'plain') return createUiAccountKvCipher('plain', null);
+    const material = context.rotatedAccountMaterial ?? resolveAccountScopedCryptoMaterialFromCredentials(credentials, true);
+    return createUiAccountKvCipher('e2ee', material, context);
+}
+
+export async function sealUiAccountKvJsonValue(credentials: AuthCredentials, context: AccountStorageContext, value: unknown) {
+    if (usesAccountScopedV2Writes(context)) {
+        const cipher = createUiAccountKvCipherForStorageContext(credentials, context);
+        return await cipher.seal(value);
+    }
+    if (context.rotatedAccountMaterial) {
+        throw new AccountKvCipherError('account_stored_json_encryption_material_unavailable');
+    }
+    return await encodeAccountStoredJsonContent({
+        mode: context.mode, value,
+        encryption: isRawAccountStorageEncryption(context.encryption) ? context.encryption : null,
     });
 }
 
@@ -67,6 +90,7 @@ export function createAccountKvJsonTransport(params: Readonly<{
         async read() {
             checkCurrent();
             const context = await whileCurrent(() => resolveAccountStorageContext(params.credentials, { request: params.request, usage: 'identity',
+                acceptsRotatedContentRoot: true,
                 ...(params.readIdentity ? { readIdentity: params.readIdentity } : {}),
                 ...(params.encryption !== undefined ? { encryption: params.encryption } : {}) }));
             checkCurrent();
@@ -86,13 +110,10 @@ export function createAccountKvJsonTransport(params: Readonly<{
         async compareAndSet(value, version) {
             checkCurrent();
             const context = await whileCurrent(() => resolveAccountStorageContext(params.credentials, { ...requestOptions, usage: 'fresh-authority',
+                acceptsRotatedContentRoot: true,
                 ...(params.encryption !== undefined ? { encryption: params.encryption } : {}) }));
             checkCurrent();
-            const encoded = await whileCurrent(() => encodeAccountStoredJsonContent({
-                mode: context.mode,
-                value,
-                encryption: isRawAccountStorageEncryption(context.encryption) ? context.encryption : null,
-            }));
+            const encoded = await whileCurrent(() => sealUiAccountKvJsonValue(params.credentials, context, value));
             checkCurrent();
             // Currentness was checked immediately before issuance. Preserve an
             // acknowledged write's receipt even if its captured scope then retires.

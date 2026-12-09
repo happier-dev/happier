@@ -1,13 +1,17 @@
 import { createAccountKvCipher } from '@happier-dev/protocol/crypto/accountKvCipher';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedContentCryptoMaterial, AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { parseSessionDataKeyValue, serializeSessionDataKeyValue } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { AES256Encryption } from './encryptor';
 
 /** Native/web AES implementation; Protocol owns the Account-KV selection rule. */
-export function createUiAccountKvCipher(mode: 'plain' | 'e2ee', material: AccountScopedCryptoMaterial | null) {
-    return createAccountKvCipher({ mode, material, randomBytes: getRandomBytes, dataKeyCipher: key => {
+export function createUiAccountKvCipher(
+    mode: 'plain' | 'e2ee',
+    material: AccountScopedContentCryptoMaterial | null,
+    writePolicy?: AccountScopedWritePolicy,
+) {
+    return createAccountKvCipher({ mode, material, ...writePolicy, randomBytes: getRandomBytes, dataKeyCipher: key => {
         const aes = new AES256Encryption(key);
         return {
             seal: async value => encodeBase64(await aes.encryptBytes(new TextEncoder().encode(serializeSessionDataKeyValue(value))), 'base64'),

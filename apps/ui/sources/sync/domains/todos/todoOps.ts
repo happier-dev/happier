@@ -63,11 +63,13 @@ export async function resolveTodoAccountStorageContext(
     options: Readonly<{
         encryption?: TodoAccountStorageContext['encryption'];
         request?: ServerFetch;
+        serverId?: string;
+        signal?: AbortSignal;
         usage: AccountEncryptionReadUsage;
     }>,
 ): Promise<TodoAccountStorageContext> {
     try {
-        return await resolveAccountStorageContext(credentials, options);
+        return await resolveAccountStorageContext(credentials, { ...options, acceptsRotatedContentRoot: true });
     } catch (error) {
         throw new TodoStoredContentUnavailableError(
             TODO_INDEX_KEY,

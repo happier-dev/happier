@@ -7,7 +7,7 @@ import type { ServerFetch } from '@/sync/http/client';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedContentCryptoMaterial, AccountScopedCryptoMaterial, AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
 import {
     AccountStorageCurrentnessUnavailableError,
@@ -23,6 +23,7 @@ export {
 
 export type RawAccountStorageDecryption = Readonly<{
     decryptRaw: (value: string) => Promise<unknown>;
+    borrowAdmittedRotatedContentRoot?: (fingerprint: string) => Promise<Uint8Array | undefined>;
 }>;
 export type RawAccountStorageEncryption = RawAccountStorageDecryption & Readonly<{
     encryptRaw: (value: unknown) => Promise<string>;
@@ -30,7 +31,8 @@ export type RawAccountStorageEncryption = RawAccountStorageDecryption & Readonly
 export type AccountStorageContext = Readonly<{
     mode: 'plain' | 'e2ee';
     encryption: RawAccountStorageDecryption | null;
-}>;
+    rotatedAccountMaterial?: AccountScopedContentCryptoMaterial;
+}> & AccountScopedWritePolicy;
 
 type AccountStorageReadOptions = Readonly<{
     encryption?: AccountStorageContext['encryption'];
@@ -70,6 +72,8 @@ export async function resolveAccountStorageContext(
         usage: AccountEncryptionReadUsage;
         /** A containing finite read may supply its canonical Account identity. Writes still admit fresh authority. */
         readIdentity?: () => Promise<AccountEncryptionIdentity>;
+        /** The caller's codec supports current Account content roots without predecessor custody. */
+        acceptsRotatedContentRoot?: true;
     }>,
 ): Promise<AccountStorageContext> {
     const sync = options.encryption === undefined ? getSyncSingleton() : null;
@@ -84,7 +88,7 @@ export async function resolveAccountStorageContext(
             usage: options.usage,
         });
         if (currentness.mode === 'plain') return { mode: 'plain', encryption: null };
-        if (!encryption || !currentness.contentKeyFingerprint) {
+        if (!encryption) {
             throw new AccountStorageCurrentnessUnavailableError(
                 new Error('Account content-key material is unavailable'), 'encryption-material-unavailable',
             );
@@ -96,8 +100,23 @@ export async function resolveAccountStorageContext(
             );
         }
         const cacheServerId = options.serverId ?? options.readTransport?.serverId ?? (sync ? getActiveServerSnapshot().serverId : undefined);
+        const writePolicy = currentness.accountScopedWriteV2At === undefined
+            ? {} : { accountScopedWriteV2At: currentness.accountScopedWriteV2At };
+        const rotatedFingerprint = currentness.rotatedContentKeyFingerprint;
+        if (options.acceptsRotatedContentRoot && rotatedFingerprint) {
+            const contentRoot = await encryption.borrowAdmittedRotatedContentRoot?.(rotatedFingerprint);
+            if (!contentRoot) {
+                throw new AccountStorageCurrentnessUnavailableError(
+                    new Error('Current Account content root is unavailable'), 'encryption-material-unavailable',
+                );
+            }
+            const predecessor = resolveCurrentAccountScopedCryptoMaterialSnapshot({ credentials, accountCurrentness: currentness,
+                serverId: cacheServerId })?.material;
+            return { mode: 'e2ee', encryption, ...writePolicy,
+                rotatedAccountMaterial: predecessor ? { ...predecessor, contentRoot } : { type: 'contentRoot', contentRoot } };
+        }
         requireAccountStorageMaterial(credentials, currentness, cacheServerId ?? undefined);
-        return { mode: 'e2ee', encryption };
+        return { mode: 'e2ee', encryption, ...writePolicy };
     } catch (error) {
         throw toAccountStorageCurrentnessError(error);
     }

@@ -1,13 +1,12 @@
 import { createTaskResourceClientV1, TaskResourceClientErrorV1, type TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import { usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createUiTaskResourceCrypto, type TaskResourceEncryption } from '@/sync/encryption/taskResourceCrypto';
 import { createServerFetchForActiveServer, type ServerFetch } from '@/sync/http/client';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { resolveTodoAccountStorageContext } from './todoOps';
-import { createUiAccountKvCipher } from '@/sync/encryption/accountKvCipher';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
-import { openUiAccountKvJsonRow } from '@/sync/ops/account/accountKvJsonTransport';
+import { createUiAccountKvCipherForStorageContext, openUiAccountKvJsonRow } from '@/sync/ops/account/accountKvJsonTransport';
 
 export function createUiTaskResourceOptions(args: Readonly<{
   credentials: AuthCredentials; accountId: string; serverId: string; request: ServerFetch; requireCurrent: () => void; signal?: AbortSignal;
@@ -19,7 +18,12 @@ export function createUiTaskResourceOptions(args: Readonly<{
   let identityAdmission: ReturnType<typeof resolveTodoAccountStorageContext> | undefined;
   const accountCipher = async (usage: 'identity' | 'fresh-authority') => {
     args.requireCurrent();
-    const readContext = () => resolveTodoAccountStorageContext(args.credentials, { request: args.request, usage });
+    const readContext = async () => {
+      const encryption = await args.resolveEncryption?.();
+      args.requireCurrent();
+      return await resolveTodoAccountStorageContext(args.credentials, { request: args.request, usage,
+        serverId: args.serverId, signal: args.signal, ...(args.resolveEncryption ? { encryption: encryption ?? null } : {}) });
+    };
     const context = await (usage === 'identity' ? identityAdmission ??= readContext() : readContext());
     args.requireCurrent();
     if (context.mode !== 'e2ee') throw new TaskResourceClientErrorV1('task_encryption_mode_mismatch');
@@ -31,8 +35,21 @@ export function createUiTaskResourceOptions(args: Readonly<{
     openAccountRow: async row => openUiAccountKvJsonRow({ credentials: args.credentials, row,
       context: await accountCipher('identity'), requireCurrent: args.requireCurrent }),
     crypto: { ...crypto,
-      openAccount: async ciphertext => { await accountCipher('identity'); return createUiAccountKvCipher('e2ee', resolveAccountScopedCryptoMaterialFromCredentials(args.credentials)).open(ciphertext); },
-      sealAccount: async value => { await accountCipher('fresh-authority'); return crypto.sealAccount(value); },
+      openAccount: async ciphertext => {
+        const cipher = createUiAccountKvCipherForStorageContext(args.credentials, await accountCipher('identity'));
+        args.requireCurrent();
+        return await cipher.open(ciphertext);
+      },
+      sealAccount: async value => {
+        const context = await accountCipher('fresh-authority');
+        if (!usesAccountScopedV2Writes(context)) {
+          if (context.rotatedAccountMaterial) throw new TaskResourceClientErrorV1('resource_encryption_material_unavailable');
+          return await crypto.sealAccount(value);
+        }
+        const cipher = createUiAccountKvCipherForStorageContext(args.credentials, context);
+        args.requireCurrent();
+        return await cipher.sealEncrypted(value);
+      },
     },
     request: async ({ method, path, body }) => {
       args.requireCurrent();
