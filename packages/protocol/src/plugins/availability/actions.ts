@@ -357,7 +357,7 @@ export const PluginAvailabilityArtifactCreateEnvelopeV1Schema = lazyZodSchema(()
   header: Base64BytesSchema,
   body: Base64BytesSchema,
   dataEncryptionKey: Base64BytesSchema,
-  expectedOwnerContentPublicKeyFingerprint: z.optional(asProtocolZod(ContentPublicKeyFingerprintSchema)),
+  expectedOwnerContentPublicKeyFingerprint: z.optional(ContentPublicKeyFingerprintSchema),
 }));
 export type PluginAvailabilityArtifactCreateEnvelopeV1 = z.infer<typeof PluginAvailabilityArtifactCreateEnvelopeV1Schema>;
 
