@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { deriveSessionCreationTagV1, SessionCreationCorrespondenceV1Schema, SessionTurnProviderCheckpointV1Schema, type RuntimeDescriptorV1 } from '@happier-dev/protocol';
 import { projectCurrentAgentSessionView } from '@happier-dev/agents';
+import { buildInactiveSessionResumeSpawnOptions } from '@/daemon/sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
 import { resolveForkInheritedOverridesFromMetadata } from '@/session/fork/resolveForkInheritedOverridesFromMetadata';
 
 const mocks = vi.hoisted(() => ({
@@ -75,38 +76,58 @@ describe('attemptNativeForkOpen', () => {
         expect(spawnSession.mock.calls[0]?.[0]).toMatchObject({ approvalProfileId: 'builtin:apply-safe' });
     });
 
-    it('gives a managed native fork its own creation identity while retaining launch profile references', async () => {
+    it.each(['managed', 'path'] as const)('retains the native fork launch profile through cold resume from a %s directory', async (kind) => {
         const sourceTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'managed-parent' });
         const profileId = 'retained-launch-profile';
         const secretReferenceOverlay = { v: 1 as const, bindings: { OPENROUTER_API_KEY: { ref: 'saved-secret-1' } } };
+        const directory = kind === 'managed' ? '/source-managed-allocation' : '/source';
         const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag: sourceTag, recipe: {
-            execution: { machineId: 'a', directory: { kind: 'managed' } }, organization: { folderId: null, tagIds: [] },
+            execution: { machineId: 'a', directory: kind === 'managed' ? { kind } : { kind, path: directory } },
+            organization: { folderId: null, tagIds: [] },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.grok', localId: 'grok' } },
             modelSelection: null, profileId, secretReferenceOverlay, requestedPermissionMode: null, agentModeId: null,
             configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
             terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null,
         } });
-        const metadata = { ...parentMetadata, sessionDirectoryV1: { v: 1, kind: 'managed' }, sessionCreationCorrespondenceV1: correspondence };
+        const metadata = { ...parentMetadata, sessionDirectoryV1: { v: 1, kind }, sessionCreationCorrespondenceV1: correspondence };
         const spawnSession = vi.fn<ForkSpawnSession>(async () => ({ type: 'error', errorCode: 'INVALID_REQUEST', errorMessage: 'Boundary rejection' }));
         await attemptNativeForkOpen({
             credentials, parentSessionId: 'host-parent',
             parentMetadata: metadata,
-            directory: '/source-managed-allocation', forkPoint: { type: 'latest' },
+            directory, forkPoint: { type: 'latest' },
             effectiveCutoffSeqInclusive: 9, spawnNonce: 'fork:managed-native',
             forkBackendResolution,
             inheritedForkOverrides: resolveForkInheritedOverridesFromMetadata(metadata, forkBackendResolution.backendTargetV2),
             spawnSession, stopSession: vi.fn(),
         });
         const request = spawnSession.mock.calls[0]?.[0];
-        expect(request).toMatchObject({
-            directoryKind: 'managed', sessionCreationTag: expect.stringMatching(/^create:v1:/),
-            managedDirectorySeed: { sourceSessionId: 'host-parent', sourcePath: '/source-managed-allocation', sourceSessionCreationTag: sourceTag },
+        expect(request).toMatchObject({ profileId, secretReferenceOverlay });
+        if (kind === 'managed') {
+            expect(request).toMatchObject({
+                directoryKind: 'managed',
+                managedDirectorySeed: { sourceSessionId: 'host-parent', sourcePath: directory, sourceSessionCreationTag: sourceTag },
+            });
+            expect(request?.directory).not.toBe(directory);
+        } else {
+            expect(request?.directory).toBe(directory);
+            expect(request).not.toHaveProperty('managedDirectorySeed');
+        }
+        const childPath = request?.directory;
+        const childRuntimeDescriptor = { ...parentRuntimeDescriptor, agent: { providerSessionId: 'provider-child' } };
+        const childMetadata = projectCurrentAgentSessionView({
+            machineId: 'a', path: childPath, profileId, sessionDirectoryV1: { v: 1, kind },
+            ...(request?.sessionCreationCorrespondence ? { sessionCreationCorrespondenceV1: request.sessionCreationCorrespondence } : {}),
+        }, {
+            agentId: 'grok', runtimeDescriptor: childRuntimeDescriptor,
+            nativeResumeIdentity: { v: 1, vendorResumeId: 'provider-child' },
         });
-        expect(request?.directory).not.toBe('/source-managed-allocation');
-        expect(request).toMatchObject({
-            profileId, secretReferenceOverlay,
-            sessionCreationCorrespondence: { recipe: { profileId, secretReferenceOverlay } },
+        expect(buildInactiveSessionResumeSpawnOptions({
+            sessionId: 'host-child', rawSession: { machineId: 'a', path: childPath }, metadata: childMetadata,
+        })).toMatchObject({
+            existingSessionId: 'host-child', directory: childPath, profileId, secretReferenceOverlay,
+            sessionCreationTag: expect.stringMatching(/^create:v1:/),
         });
+        expect(request?.sessionCreationTag).not.toBe(sourceTag);
     });
 
     it.each([

@@ -24,7 +24,7 @@ import type {
     ForkSpawnSession,
 } from './forkLifecycleTypes';
 import type { SessionLifecycleMachineDeps } from '../sessionLifecycleTypes';
-import { prepareManagedForkDirectory } from './prepareManagedForkDirectory';
+import { prepareForkSessionBirth } from './prepareForkSessionBirth';
 
 type ReplaySummaryRunner = NonNullable<Parameters<typeof resolveReplaySeedDraft>[0]['summaryRunner']>;
 
@@ -46,7 +46,7 @@ export async function createReplayForkSession(params: Readonly<{
     spawnSession: ForkSpawnSession;
     deps?: SessionLifecycleMachineDeps;
 }>): Promise<ForkLifecycleResult> {
-    const managedForkDirectory = prepareManagedForkDirectory(params);
+    const managedForkDirectory = prepareForkSessionBirth(params);
     const inPlaceForkDirectory = managedForkDirectory?.sessionCreationCorrespondence?.recipe.inPlaceWorkspace ? managedForkDirectory : null;
     const replayForkContinuation = !inPlaceForkDirectory && params.forkSurface?.resolveReplayChildLaunch
         ? await params.forkSurface.resolveReplayChildLaunch({

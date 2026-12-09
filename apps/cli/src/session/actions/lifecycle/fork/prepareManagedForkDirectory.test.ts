@@ -6,7 +6,7 @@ import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessio
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol';
 import { createProcessCustodyFixture } from '@/testkit/processCustodyFixture';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
-import { prepareManagedForkDirectory } from './prepareManagedForkDirectory';
+import { prepareForkSessionBirth } from './prepareForkSessionBirth';
 
 // Configuration and the file logger are OS boundaries; directory ownership stays real.
 vi.mock('@/configuration', () => ({
@@ -25,13 +25,13 @@ afterAll(async () => {
 const conflict =
   'Session creation correspondence conflicts with the existing Session';
 
-describe('prepareManagedForkDirectory', () => {
+describe('prepareForkSessionBirth', () => {
   it('gives a managed Fork child its own birth correspondence, which the daemon admits for the committed child', async () => {
     const parentTag = deriveSessionCreationTagV1({
       callerCreationNamespace: 'test',
       creationKey: 'managed-parent',
     });
-    const prepared = prepareManagedForkDirectory({
+    const prepared = prepareForkSessionBirth({
       parentSessionId: 'parent-session',
       parentMetadata: {
         machineId: 'machine-1',

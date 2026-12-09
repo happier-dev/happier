@@ -8,48 +8,51 @@ import type { SessionCreationTagV1 } from '@happier-dev/protocol';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 
-/** The child gets its own controller allocation and keeps an admitted in-place checkout. */
-export function prepareManagedForkDirectory(input: Readonly<{
+/** Give managed allocations and native children with a launch profile their own birth provenance. */
+export function prepareForkSessionBirth(input: Readonly<{
   parentSessionId: string;
   parentMetadata: Record<string, unknown>;
   directory: string;
   spawnNonce: string;
-}>, launchProfile?: Pick<SpawnSessionOptions, 'profileId' | 'secretReferenceOverlay'>): Readonly<{ directory: string; directoryKind: 'managed'; sessionCreationTag: SessionCreationTagV1 } & Pick<SpawnSessionOptions,
-  'sessionCreationCorrespondence' | 'managedTargetPlacement' | 'managedDirectorySeed'
+}>, nativeLaunch?: Readonly<{
+  directory: string;
+  profile: Pick<SpawnSessionOptions, 'profileId' | 'secretReferenceOverlay'> | undefined;
+}>): Readonly<{ directory: string; directoryKind: 'managed' | 'path'; sessionCreationTag: SessionCreationTagV1 } & Pick<
+  SpawnSessionOptions, 'sessionCreationCorrespondence' | 'managedTargetPlacement' | 'managedDirectorySeed'
 >> | null {
   const correspondence = readSessionCreationCorrespondence(input.parentMetadata);
   const parentRecipe = correspondence?.recipe;
   const inPlaceWorkspace = parentRecipe?.inPlaceWorkspace;
-  if (!inPlaceWorkspace && readSessionDirectoryKind(input.parentMetadata) !== 'managed') return null;
+  const managed = inPlaceWorkspace !== undefined || readSessionDirectoryKind(input.parentMetadata) === 'managed';
+  if (!managed && (!parentRecipe || !nativeLaunch?.profile)) return null;
+
   const sessionCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: `session.fork:${input.parentSessionId}`, creationKey: input.spawnNonce });
-  const prepared = createManagedSessionDirectories().prepareForCreation({ sessionCreationTag });
-  const base = { directory: prepared.directory, directoryKind: 'managed' as const, sessionCreationTag };
+  const directory = nativeLaunch?.directory ?? input.directory;
   const parentMachineId = typeof input.parentMetadata.machineId === 'string' && input.parentMetadata.machineId.trim()
     ? input.parentMetadata.machineId.trim() : parentRecipe?.execution.machineId;
   const machineId = inPlaceWorkspace?.controller.machineId ?? parentMachineId;
-  // Every managed child is born with its own correspondence: the daemon attaches a
-  // committed child's managed allocation only to the tag stored on that row.
   const sessionCreationCorrespondence = parentRecipe && machineId ? buildSessionCreationCorrespondence({
     identity: { sessionCreationTag },
     recipe: {
-      execution: { machineId, directory: { kind: 'managed' } },
+      execution: { machineId, directory: managed ? { kind: 'managed' } : { kind: 'path', path: directory } },
       organization: { folderId: null, tagIds: [] },
       agentTarget: parentRecipe.agentTarget,
-      ...launchProfile,
+      ...nativeLaunch?.profile,
       ...(inPlaceWorkspace ? { inPlaceWorkspace } : {}),
     },
   }) : undefined;
+  const birth = { sessionCreationTag, ...(sessionCreationCorrespondence ? { sessionCreationCorrespondence } : {}) };
+  if (!managed) return { ...birth, directory, directoryKind: 'path' };
+
+  const prepared = createManagedSessionDirectories().prepareForCreation({ sessionCreationTag });
+  const base = { ...birth, directory: prepared.directory, directoryKind: 'managed' as const };
   if (inPlaceWorkspace) {
-    return { ...base,
-      managedTargetPlacement: { managedId: inPlaceWorkspace.managedId, workspaceRoot: inPlaceWorkspace.rootPath },
-      ...(sessionCreationCorrespondence ? { sessionCreationCorrespondence } : {}),
-    };
+    return { ...base, managedTargetPlacement: { managedId: inPlaceWorkspace.managedId, workspaceRoot: inPlaceWorkspace.rootPath } };
   }
   const sourceSessionCreationTag = correspondence?.sessionCreationTag;
-  return { ...base,
-    ...(sessionCreationCorrespondence ? { sessionCreationCorrespondence } : {}),
+  return {
+    ...base,
     managedDirectorySeed: { sourceSessionId: input.parentSessionId, sourcePath: input.directory,
-      ...(sourceSessionCreationTag ? { sourceSessionCreationTag } : {}),
-    },
+      ...(sourceSessionCreationTag ? { sourceSessionCreationTag } : {}) },
   };
 }

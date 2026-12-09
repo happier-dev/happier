@@ -9,7 +9,7 @@ import { isAmbiguousSpawnSessionFailure } from '@/session/shared/spawnNonce';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { applyAgentAuthoredSessionStateUpdatesToMetadata } from '@/agent/runtime/state/agentAuthoredSessionStateUpdates';
-import { prepareManagedForkDirectory } from './prepareManagedForkDirectory';
+import { prepareForkSessionBirth } from './prepareForkSessionBirth';
 
 import { persistNativeForkChildLineage, recoverFailedNativeForkChild } from './finalizeNativeForkChild';
 import type {
@@ -102,9 +102,10 @@ export async function attemptProviderNativeFork(params: Readonly<{
             inherited: params.inheritedForkOverrides,
         }).inherited;
         const launchProfile = params.inheritedForkOverrides.nativeLaunchProfile;
+        const directory = nativeFork.launch.directory ?? params.directory;
 
         const result = await params.spawnSession({
-            directory: nativeFork.launch.directory ?? params.directory,
+            directory,
             backendTarget: params.forkBackendResolution.backendTargetV2,
             approvedNewDirectoryCreation: true,
             spawnNonce: params.spawnNonce,
@@ -113,7 +114,7 @@ export async function attemptProviderNativeFork(params: Readonly<{
             ...(nativeFork.launch.environmentVariables ? { environmentVariables: { ...nativeFork.launch.environmentVariables } } : {}),
             ...inheritedForkOverrides.spawn,
             ...launchProfile,
-            ...prepareManagedForkDirectory(params, launchProfile),
+            ...prepareForkSessionBirth(params, { directory, profile: launchProfile }),
         } satisfies SpawnSessionOptions);
 
         if (isAmbiguousSpawnSessionFailure(result)) {

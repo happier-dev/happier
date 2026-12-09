@@ -30,7 +30,7 @@ import type {
     ForkLifecycleResult,
 } from './forkLifecycleTypes';
 import type { SessionLifecycleMachineDeps } from '../sessionLifecycleTypes';
-import { prepareManagedForkDirectory } from './prepareManagedForkDirectory';
+import { prepareForkSessionBirth } from './prepareForkSessionBirth';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
 import { readTeamCredentialLaunchFailureCode } from '@/session/services/sessionTeamCredentialLaunchError';
@@ -149,8 +149,8 @@ export async function attemptNativeForkOpen(params: Readonly<{
     }
 
     const launchProfile = params.inheritedForkOverrides.nativeLaunchProfile;
-    const managedDirectory = prepareManagedForkDirectory(params, launchProfile);
-    const workspace = managedDirectory?.sessionCreationCorrespondence?.recipe.inPlaceWorkspace;
+    const birth = prepareForkSessionBirth(params, { directory: params.directory, profile: launchProfile });
+    const workspace = birth?.sessionCreationCorrespondence?.recipe.inPlaceWorkspace;
     const nativeForkSource: NativeForkSource = Object.freeze({
         sessionId: params.parentSessionId,
         providerSessionId,
@@ -171,7 +171,7 @@ export async function attemptNativeForkOpen(params: Readonly<{
         ...(runtimeDescriptorV1 ? { runtimeDescriptorV1 } : {}),
         ...inheritedForkOverrides.spawn,
         ...launchProfile,
-        ...managedDirectory,
+        ...birth,
     } satisfies SpawnSessionOptions);
 
     if (result.type === 'error') {
