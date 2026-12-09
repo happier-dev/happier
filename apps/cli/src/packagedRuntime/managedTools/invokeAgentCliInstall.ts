@@ -9,7 +9,7 @@ import {
   type InstallAgentCliResult,
   type AgentInstallProgressCallback,
 } from '@happier-dev/cli-common/agents';
-import { fetchGitHubLatestRelease, fetchGitHubReleaseByTag } from '@/capabilities/cliUpdate/githubReleaseLookup';
+import { fetchGitHubLatestReleaseForInstall, fetchGitHubReleaseByTag } from '@/capabilities/cliUpdate/githubReleaseLookup';
 
 type AgentCliInstallIntent = 'install' | 'update';
 
@@ -104,7 +104,7 @@ export async function invokeAgentCliInstall(params: Readonly<{
     sourcePolicy: params.sourcePolicy,
     ...(params.signal ? { signal: params.signal } : {}),
     ...(params.onProgress ? { onProgress: params.onProgress } : {}),
-    deps: { fetchGitHubLatestRelease, fetchGitHubReleaseByTag, ...params.installerDeps },
+    deps: { fetchGitHubLatestRelease: fetchGitHubLatestReleaseForInstall, fetchGitHubReleaseByTag, ...params.installerDeps },
   } as const;
   const result = params.runtimeSpec
     ? await (params.installAgentCliForRuntime ?? installAgentCliForRuntimeDefault)({

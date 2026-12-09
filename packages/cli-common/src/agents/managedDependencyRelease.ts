@@ -1,4 +1,7 @@
+import { readGitHubReleaseAssets } from '@happier-dev/release-runtime';
+
 import { resolvePypiWheelAssetHostCompatibility } from './pypiWheelAsset/platform.js';
+import { readRuntimeGitHubReleaseTag } from './releaseChannel.js';
 
 export type ManagedDependencyReleaseDeclaration = Readonly<{
   assetNamePrefix: string;
@@ -32,34 +35,23 @@ function parseVersionFromTag(tag: string | null | undefined): string | null {
   return /^v?(.+)$/.exec(value)?.[1] ?? null;
 }
 
-function normalizeReleaseAssets(raw: unknown): Array<Readonly<{ name: string; url: string; digest: string | null }>> {
-  if (!Array.isArray(raw)) return [];
-  const assets: Array<Readonly<{ name: string; url: string; digest: string | null }>> = [];
-  for (const entry of raw) {
-    if (!entry || typeof entry !== 'object') continue;
-    const rawEntry = entry as { name?: unknown; browser_download_url?: unknown; digest?: unknown };
-    const name = typeof rawEntry.name === 'string' ? rawEntry.name.trim() : '';
-    const url = typeof rawEntry.browser_download_url === 'string' ? rawEntry.browser_download_url.trim() : '';
-    const digest = typeof rawEntry.digest === 'string' ? rawEntry.digest.trim() : null;
-    if (name && url) assets.push({ name, url, digest });
-  }
-  return assets;
+function readAssetsForSelection(release: unknown): Array<Readonly<{ name: string; url: string; digest: string | null }>> {
+  return readGitHubReleaseAssets(release).map(asset => ({
+    name: asset.name,
+    url: asset.browser_download_url,
+    digest: typeof asset.digest === 'string' ? asset.digest.trim() : null,
+  }));
 }
 
 function selectGenericReleaseAsset(release: unknown): ManagedDependencyReleaseAsset {
-  const parsed = release && typeof release === 'object'
-    ? release as { tag_name?: unknown; assets?: unknown }
-    : {};
-  const tag = typeof parsed.tag_name === 'string' && parsed.tag_name.trim().length > 0
-    ? parsed.tag_name.trim()
-    : null;
+  const tag = readRuntimeGitHubReleaseTag(release);
   const version = parseVersionFromTag(tag);
   const platforms = releaseAssetPlatformAliases();
   const arches = releaseAssetArchAliases();
   const archiveExtensions = process.platform === 'linux'
     ? ['.tar.gz', '.tgz']
     : ['.zip', '.tar.gz', '.tgz'];
-  const assets = normalizeReleaseAssets(parsed.assets);
+  const assets = readAssetsForSelection(release);
   const selected = assets.find((asset) => {
     const lowerName = asset.name.toLowerCase();
     return platforms.some((platform) => lowerName.includes(platform.toLowerCase()))
@@ -90,11 +82,10 @@ export function selectManagedDependencyReleaseAsset(
     : `${process.platform}-${process.arch}`;
   const target = declaration.targetByPlatform[platformKey];
   if (!target) throw new Error(`Unsupported ${declaration.assetNamePrefix} platform: ${process.platform}/${process.arch}`);
-  const parsed = release && typeof release === 'object' ? release as { tag_name?: unknown; assets?: unknown } : {};
-  const tag = typeof parsed.tag_name === 'string' && parsed.tag_name.trim() ? parsed.tag_name.trim() : null;
+  const tag = readRuntimeGitHubReleaseTag(release);
   const version = tag ? /^v?(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?)$/.exec(tag)?.[1] ?? null : null;
   const extension = process.platform === 'win32' ? '.zip' : '.tar.gz';
-  const assets = normalizeReleaseAssets(parsed.assets);
+  const assets = readAssetsForSelection(release);
   const preferredName = version ? `${declaration.assetNamePrefix}-${version}-${target}${extension}` : null;
   const selected = (preferredName ? assets.find((asset) => asset.name === preferredName) : undefined)
     ?? assets.find((asset) => asset.name.includes(target) && asset.name.endsWith(extension));

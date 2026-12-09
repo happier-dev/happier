@@ -1,5 +1,5 @@
 import { accessSync, constants as fsConstants } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { configuration } from '../../configuration';
 import { resolveExistingManagedJavaScriptRuntimeCommand } from '@/packagedRuntime/js/managedJavaScriptRuntime';
@@ -54,22 +54,21 @@ export function resolveExistingManagedBinaryPath(descriptor: InstallableDependen
   return null;
 }
 
-function managedBinaryStatePath(descriptor: InstallableDependencyDescriptor, env?: NodeJS.ProcessEnv): string {
-  return join(managedBinaryInstallDir(descriptor, env), 'install-state.json');
-}
+const managedBinaryStateFilename = 'install-state.json';
 
-export async function writeManagedBinaryState(
-  descriptor: InstallableDependencyDescriptor,
+export async function stageManagedBinaryState(
+  candidateDir: string,
   state: ManagedBinaryState,
-  env?: NodeJS.ProcessEnv,
 ): Promise<void> {
-  await mkdir(managedBinaryInstallDir(descriptor, env), { recursive: true });
-  await writeFile(managedBinaryStatePath(descriptor, env), JSON.stringify(state, null, 2), 'utf8');
+  await writeFile(join(candidateDir, managedBinaryStateFilename), JSON.stringify(state, null, 2), 'utf8');
 }
 
-export async function readManagedBinaryState(descriptor: InstallableDependencyDescriptor, env?: NodeJS.ProcessEnv): Promise<ManagedBinaryState> {
+export async function readManagedBinaryState(installDir: string): Promise<ManagedBinaryState> {
   try {
-    const raw = await readFile(managedBinaryStatePath(descriptor, env), 'utf8');
+    const raw = await readFile(join(installDir, 'current', managedBinaryStateFilename), 'utf8').catch((error: unknown) => {
+      if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) throw error;
+      return readFile(join(installDir, managedBinaryStateFilename), 'utf8');
+    });
     const parsed: unknown = JSON.parse(raw);
     const state: Record<string, unknown> = parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : {};
     return {
@@ -124,7 +123,7 @@ export async function getManagedBinaryDepStatus(descriptor: InstallableDependenc
 }): Promise<ManagedBinaryDepData> {
   const cwd = sessionWorkingDirectory();
   const installDir = managedBinaryInstallDir(descriptor, opts?.env);
-  const state = await readManagedBinaryState(descriptor, opts?.env);
+  const state = await readManagedBinaryState(installDir);
   const binPath = resolveExistingManagedBinaryPath(descriptor, opts?.env, cwd);
   const latestVersionCheck = opts?.includeLatestVersion === true && (opts.onlyIfInstalled !== true || binPath !== null)
     ? await detectLatestVersionCheck(descriptor, opts?.env)

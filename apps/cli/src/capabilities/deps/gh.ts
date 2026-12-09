@@ -1,6 +1,3 @@
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
-
 import { GH_DEP_ID, GH_GITHUB_REPO, GH_RUNTIME_INSTALLABLE_POLICY } from '@happier-dev/protocol/installables/definitions/gh';
 import { INSTALLABLE_KEYS } from '@happier-dev/protocol/installables/keys';
 import { fetchGitHubLatestRelease } from '@/capabilities/cliUpdate/githubReleaseLookup';
@@ -14,6 +11,7 @@ import {
 import { configuration } from '@/configuration';
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { readRuntimeInstallableLastCheckAtMs } from '@/packagedRuntime/installables/updateState';
+import { readManagedBinaryState } from './managedBinary';
 
 export type { GhNativeTokenResult } from '@happier-dev/cli-common/agents';
 
@@ -71,21 +69,6 @@ export const ghInstallDir = (env?: NodeJS.ProcessEnv) => sharedGhInstallDir(
 export const ghBinPath = (env?: NodeJS.ProcessEnv) => sharedGhBinPath(
   env ?? { ...process.env, HAPPIER_HOME_DIR: configuration.happyHomeDir },
 );
-
-const ghStatePath = (env?: NodeJS.ProcessEnv) => join(ghInstallDir(env), 'install-state.json');
-
-async function readGhState(env?: NodeJS.ProcessEnv): Promise<GhState> {
-  try {
-    const raw = await readFile(ghStatePath(env), 'utf8');
-    const parsed = JSON.parse(raw);
-    return {
-      installedVersion: typeof parsed?.installedVersion === 'string' ? parsed.installedVersion : null,
-      lastInstallLogPath: typeof parsed?.lastInstallLogPath === 'string' ? parsed.lastInstallLogPath : null,
-    };
-  } catch {
-    return { installedVersion: null, lastInstallLogPath: null };
-  }
-}
 
 function parseVersionFromGhOutput(stdout: string): string | null {
   const match = /\bgh version\s+([0-9]+(?:\.[0-9]+){1,3}(?:[-+][A-Za-z0-9.-]+)?)/i.exec(stdout);
@@ -165,7 +148,7 @@ function createGhStatusDeps(env: NodeJS.ProcessEnv | undefined, depsOverrides: P
     resolveSystemGhBinPath: depsOverrides.resolveSystemGhBinPath ?? resolveSystemGhBinPath,
     resolveManagedGhBinPath: depsOverrides.resolveManagedGhBinPath ?? resolveManagedGhBinPath,
     runGhCommand: depsOverrides.runGhCommand ?? runGhCommand,
-    readState: depsOverrides.readState ?? readGhState,
+    readState: depsOverrides.readState ?? ((env) => readManagedBinaryState(ghInstallDir(env))),
     readLastBackgroundUpdateCheckAtMs:
       depsOverrides.readLastBackgroundUpdateCheckAtMs
       ?? (() => readRuntimeInstallableLastCheckAtMs(INSTALLABLE_KEYS.GH, env)),

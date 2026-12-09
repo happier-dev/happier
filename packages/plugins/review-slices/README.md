@@ -1,8 +1,8 @@
 # clawpatch
 
-This 0.3 development package declares the native executable through the host's
-managed JavaScript-package installer. The observed external contract is the
-published `clawpatch@0.8.4` npm package. Its execution-run Agent and review
+This 0.3 development package declares the `clawpatch` npm `latest` channel.
+The host's managed JavaScript-package installer resolves the release during
+installation or update and records the installed version. Its execution-run Agent and review
 profile consume the shared admitted repository scope, validated engine options
 and namespaced finding extensions through the public SDK.
 

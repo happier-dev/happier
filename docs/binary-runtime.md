@@ -578,7 +578,11 @@ dist-tag through managed pnpm, which records the exact selected version in the
 promoted workspace. The release-age exclusion applies to the named vendor
 package. For a GitHub release, the installer selects and verifies the current
 stable asset for the target OS and architecture and records its tag and digest
-alongside the executable. Update inventory shares that asset selection. A
+alongside the executable. Update inventory shares that asset selection. An
+explicit managed install or update refreshes the GitHub release lookup even
+when the update inventory already has a cached release. Plugin-managed release
+binaries promote their recorded version together with the executable, so the
+background updater can compare releases even when a binary lacks `--version`. A
 cross-platform acquisition reuses an existing staging directory when it already
 contains the selected release, or refreshes it at the next acquisition.
 

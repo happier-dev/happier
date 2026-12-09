@@ -52,6 +52,13 @@ export function fetchGitHubLatestRelease(
   return lookup({ ...params, tag: '' }, true);
 }
 
+/** An explicit install or update reads the currently published stable release. */
+export function fetchGitHubLatestReleaseForInstall(
+  params: Parameters<typeof requestLatestRelease>[0],
+): Promise<unknown> {
+  return fetchGitHubLatestRelease({ ...params, bypassCache: true });
+}
+
 /** Tag selection remains caller-owned; REST quota and in-flight reads are shared. */
 export function fetchGitHubReleaseByTag(
   params: Parameters<typeof requestReleaseByTag>[0] & LookupOptions,

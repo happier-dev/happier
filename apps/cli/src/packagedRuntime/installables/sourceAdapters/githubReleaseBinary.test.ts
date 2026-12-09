@@ -11,6 +11,7 @@ const { configurationState, concurrencyState } = vi.hoisted(() => ({
     pauseFirstPromotion: false,
     onPromotionPaused: null as (() => void) | null,
     promotionRelease: null as Promise<void> | null,
+    onPromotionCommitted: null as (() => Promise<void>) | null,
     stagedCandidateCount: 0,
     onSecondCandidateStaged: null as (() => void) | null,
   },
@@ -37,13 +38,17 @@ vi.mock('node:fs/promises', async (importOriginal) => {
         concurrencyState.onPromotionPaused?.();
         await concurrencyState.promotionRelease;
       }
-      return await actual.rename(from, to);
+      await actual.rename(from, to);
+      if (destinationParts.at(-1) === 'current') {
+        await concurrencyState.onPromotionCommitted?.();
+      }
     }),
   };
 });
 
 vi.mock('@/configuration', () => ({
   configuration: {
+    installablesRuntimeAutoUpdateCheckIntervalMs: 60_000,
     get happyHomeDir() {
       return configurationState.happyHomeDir;
     },
@@ -57,7 +62,8 @@ vi.mock('@/agent/catalog/registry', () => ({
   readCatalogEntriesSnapshot: () => ({}),
 }));
 
-vi.mock('@happier-dev/release-runtime/github', () => ({
+vi.mock('@happier-dev/release-runtime/github', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@happier-dev/release-runtime/github')>(),
   fetchGitHubLatestRelease: fetchReleaseMock,
 }));
 
@@ -89,6 +95,7 @@ afterEach(async () => {
   concurrencyState.pauseFirstPromotion = false;
   concurrencyState.onPromotionPaused = null;
   concurrencyState.promotionRelease = null;
+  concurrencyState.onPromotionCommitted = null;
   concurrencyState.stagedCandidateCount = 0;
   concurrencyState.onSecondCandidateStaged = null;
   vi.clearAllMocks();
@@ -98,6 +105,59 @@ afterEach(async () => {
 });
 
 describe('generic GitHub release binary managed source adapter', () => {
+  it('updates to the current vendor release within the inventory cache interval', async () => {
+    configurationState.happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-github-stable-upgrade-'));
+    tempDirs.add(configurationState.happyHomeDir);
+    const descriptor = InstallableDependencyDescriptorSchema.parse({
+      id: 'release-upgrade', key: 'release-upgrade', kind: 'dep', version: '1', capabilityId: 'dep.release-upgrade',
+      display: { name: 'Release Upgrade' }, description: 'Test release upgrade',
+      source: { kind: 'github_release_binary', repo: 'acme/release-upgrade', distTag: 'latest' },
+      binary: { commands: ['release-upgrade'], systemFirst: false, managedFallback: true },
+      defaultPolicy: { autoInstallWhenNeeded: false, autoUpdateMode: 'notify' },
+      consent: { install: 'required', update: 'required' },
+    });
+    const assetName = `release-upgrade-${process.platform}-${process.arch}.tar.gz`;
+    const commandFilename = process.platform === 'win32' ? 'release-upgrade.exe' : 'release-upgrade';
+    const stableRelease = (version: string) => ({
+      tag_name: `v${version}`,
+      assets: [{ name: assetName, browser_download_url: `https://example.invalid/${version}`, digest: `sha256:${'a'.repeat(64)}` }],
+    });
+    fetchReleaseMock.mockResolvedValue(stableRelease('1.2.3'));
+    downloadMock.mockImplementation(async ({ destinationPath, url }: { destinationPath: string; url: string }) => {
+      await writeFile(destinationPath, new URL(url).pathname.slice(1));
+    });
+    extractRootMock.mockImplementation(async ({ archivePath, extractDir }: { archivePath: string; extractDir: string }) => {
+      await mkdir(join(extractDir, 'bin'), { recursive: true });
+      await writeFile(join(extractDir, 'bin', commandFilename), await readFile(archivePath));
+      return extractDir;
+    });
+    const { getGitHubReleaseBinaryRuntimeInstallableAdapter } = await import('./githubReleaseBinary');
+    const adapter = await getGitHubReleaseBinaryRuntimeInstallableAdapter(descriptor);
+    if (!adapter) throw new Error('Expected the managed release adapter');
+    expect(await adapter.installOrUpgrade()).toMatchObject({ ok: true });
+    const { getManagedBinaryDepStatus } = await import('@/capabilities/deps/managedBinary');
+    let versionAtPromotion: string | null = null;
+    concurrencyState.onPromotionCommitted = async () => {
+      versionAtPromotion = (await getManagedBinaryDepStatus(descriptor)).installedVersion;
+    };
+    fetchReleaseMock.mockResolvedValue(stableRelease('1.2.4'));
+    expect(await adapter.installOrUpgrade()).toMatchObject({ ok: true });
+    await expect(readFile(join(configurationState.happyHomeDir, 'tools', descriptor.key, 'current', 'bin', commandFilename), 'utf8'))
+      .resolves.toBe('1.2.4');
+    expect(versionAtPromotion).toBe('1.2.4');
+
+    // The executable has no usable --version output. The updater already has
+    // the version of the promoted release.
+    fetchReleaseMock.mockResolvedValue(stableRelease('1.2.5'));
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_001);
+    try {
+      await adapter.runBackgroundAutoUpdateCheck();
+    } finally {
+      clock.mockRestore();
+    }
+    expect(await getManagedBinaryDepStatus(descriptor)).toMatchObject({ installed: true, installedVersion: '1.2.5' });
+  });
+
   it('selects the Codex ACP host adapter by its installable identity without consulting Agent catalog hooks', async () => {
     const { CODEX_ACP_INSTALLABLE_DESCRIPTOR } = await import(
       '@happier-dev/plugins-codex/agent/installables/codexAcp'

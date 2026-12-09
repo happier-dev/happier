@@ -18,7 +18,7 @@ import { extractReleasePayloadRootFromArchive } from '@happier-dev/cli-common/fi
 import { removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
 import { ExecFileTerminationError, resolveWindowsCommandOnPath } from '@happier-dev/cli-common/process';
 import { GitHubReleaseRateLimitError } from '@happier-dev/release-runtime/github';
-import { fetchGitHubLatestRelease } from '@/capabilities/cliUpdate/githubReleaseLookup';
+import { fetchGitHubLatestRelease, fetchGitHubLatestReleaseForInstall } from '@/capabilities/cliUpdate/githubReleaseLookup';
 import { ArchiveExtractionTimeoutError } from '@happier-dev/release-runtime/archiveExtraction';
 
 import { configuration } from '@/configuration';
@@ -27,7 +27,7 @@ import { createConfiguredBinaryRuntimeInstallableAdapter } from './configuredBin
 import {
   managedBinaryInstallDir as managedInstallDir,
   readManagedBinaryState as readManagedInstallState,
-  writeManagedBinaryState as writeManagedInstallState,
+  stageManagedBinaryState,
   resolveExistingManagedBinaryPath as resolveManagedBinPath,
 } from '@/capabilities/deps/managedBinary';
 import type { RuntimeInstallableAdapter, RuntimeInstallableInstallErrorCode, RuntimeInstallableInstallOptions, RuntimeInstallableInstallResult } from '../registry';
@@ -99,25 +99,34 @@ function isGitHubReleaseBinaryDescriptor(
   return descriptor.source.kind === 'github_release_binary';
 }
 
+function readStableRelease(
+  descriptor: GitHubReleaseBinaryInstallableDescriptor,
+  lookup: typeof fetchGitHubLatestRelease,
+  options: RuntimeInstallableInstallOptions = {},
+): Promise<unknown> {
+  return lookup({
+    signal: options.signal,
+    githubRepo: descriptor.source.repo,
+    userAgent: 'happier-cli',
+    githubToken: (options.env ?? process.env).GITHUB_TOKEN,
+    ...(githubFetchImpl ? { fetchImpl: githubFetchImpl } : {}),
+  });
+}
+
 async function installGitHubReleaseBinary(
   descriptor: GitHubReleaseBinaryInstallableDescriptor,
   policy: GitHubReleaseBinaryInstallPolicy,
   options: RuntimeInstallableInstallOptions = {},
+  selectedAsset?: ManagedDependencyReleaseAsset,
 ): Promise<RuntimeInstallableInstallResult> {
   const logPath = join(options.env ? join(resolveHappyHomeDirFromEnvironment(options.env), 'logs') : configuration.logsDir, `install-${descriptor.key}-${Date.now()}.log`);
   let errorCode: RuntimeInstallableInstallErrorCode | undefined = 'download-failed';
   try {
     options.signal?.throwIfAborted();
-    const release = await fetchGitHubLatestRelease({
-      signal: options.signal,
-      githubRepo: descriptor.source.repo,
-      userAgent: 'happier-cli',
-      githubToken: (options.env ?? process.env).GITHUB_TOKEN,
-      ...(githubFetchImpl ? { fetchImpl: githubFetchImpl } : {}),
-    });
+    const release = selectedAsset ? null : await readStableRelease(descriptor, fetchGitHubLatestReleaseForInstall, options);
     options.signal?.throwIfAborted();
     errorCode = undefined;
-    const asset = policy.selectReleaseAsset(release, currentReleaseRuntime());
+    const asset = selectedAsset ?? policy.selectReleaseAsset(release, currentReleaseRuntime());
     const installRoot = managedInstallDir(descriptor, options.env);
     const scratchDir = await createManagedToolScratchDir({
       installDir: installRoot,
@@ -180,6 +189,10 @@ async function installGitHubReleaseBinary(
           `# version: ${asset.version ?? 'unknown'}`,
         ],
       });
+      await stageManagedBinaryState(candidateDir, {
+        installedVersion: asset.version,
+        lastInstallLogPath: logPath,
+      });
       await promoteManagedCurrentInstall({
         signal: options.signal,
         installRoot,
@@ -188,10 +201,6 @@ async function installGitHubReleaseBinary(
       await rm(join(installRoot, 'node_modules'), { recursive: true, force: true });
       await rm(join(installRoot, 'package.json'), { force: true });
       await rm(join(installRoot, 'package-lock.json'), { force: true });
-      await writeManagedInstallState(descriptor, {
-        installedVersion: asset.version,
-        lastInstallLogPath: logPath,
-      }, options.env);
       return { ok: true, logPath };
     } finally {
       await removeHappierTempDirAsync(scratchDir);
@@ -205,7 +214,7 @@ async function installGitHubReleaseBinary(
     try {
       await writeInstallLog({ logPath, lines: [errorMessage] });
       await writeManagedInstallState(descriptor, {
-        installedVersion: (await readManagedInstallState(descriptor, options.env)).installedVersion,
+        installedVersion: (await readManagedInstallState(managedInstallDir(descriptor, options.env))).installedVersion,
         lastInstallLogPath: logPath,
       }, options.env);
     } catch {
@@ -286,17 +295,13 @@ function createGenericGitHubReleaseBinaryRuntimeInstallable(
     runBackgroundAutoUpdateCheck: async () => {
       const binPath = await resolveManagedBinPath(descriptor);
       if (!binPath) return;
-      const installedVersion = await readInstalledVersion(descriptor, binPath);
-      const release = await fetchGitHubLatestRelease({
-        githubRepo: descriptor.source.repo,
-        userAgent: 'happier-cli',
-        githubToken: process.env.GITHUB_TOKEN,
-        ...(githubFetchImpl ? { fetchImpl: githubFetchImpl } : {}),
-      });
-      const latestVersion = policy.selectReleaseAsset(release, currentReleaseRuntime()).version;
+      const state = await readManagedInstallState(managedInstallDir(descriptor));
+      const installedVersion = state.installedVersion ?? await readInstalledVersion(descriptor, binPath);
+      const release = await readStableRelease(descriptor, fetchGitHubLatestRelease);
+      const asset = policy.selectReleaseAsset(release, currentReleaseRuntime());
       await writeRuntimeInstallableLastCheckAtMs(descriptor.key, Date.now());
-      if (!installedVersion || !latestVersion || installedVersion === latestVersion) return;
-      await installGitHubReleaseBinary(descriptor, policy);
+      if (!installedVersion || !asset.version || installedVersion === asset.version) return;
+      await installGitHubReleaseBinary(descriptor, policy, {}, asset);
     },
   };
 }
