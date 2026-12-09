@@ -20,7 +20,7 @@ import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { sessionRoutes } from "./sessionRoutes";
 import { createAuthenticatedFakeSocket } from "../../testkit/socketHarness";
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
-import { createSessionInputAttentionObserver } from '../../../../../../cli/src/session/services/sessionInputAttention';
+import { createSessionInputAttentionObserver, type SessionInputAttention } from '../../../../../../cli/src/session/services/sessionInputAttention';
 import { deriveActivitySummaryFromAgentState } from '../../../../../../cli/src/api/session/deriveActivitySummaryFromAgentState';
 
 const PLAIN_OWNER_METADATA = { t: "plain", v: { v: 1 } } as const;
@@ -72,7 +72,7 @@ describe("session owner metadata migration route (SQLite integration)", () => {
             metadataLayoutVersion: 1, metadata: SHARED_METADATA,
             ownerMetadata: JSON.stringify(PLAIN_OWNER_METADATA),
         } });
-        const attention: boolean[] = [];
+        const attention: SessionInputAttention[] = [];
         const observer = createSessionInputAttentionObserver({ token: 'unused', sessionId: session.id,
             onAttentionRequired: async required => { attention.push(required); } });
         const updates: unknown[] = [];
@@ -114,7 +114,7 @@ describe("session owner metadata migration route (SQLite integration)", () => {
                 expect(updates.at(-1)).toMatchObject({ pendingPermissionRequestCount: pending ? 1 : 0,
                     pendingUserActionRequestCount: 0, pendingRequestObservedAt: pending ? 2 : null });
                 await observer.publish();
-                expect(attention).toEqual(pending ? [true] : [true, false]);
+                expect(attention).toEqual(pending ? ['permission'] : ['permission', null]);
                 expect((await patch()).statusCode).toBe(200);
                 expect(updates).toHaveLength(version + 1);
             }
@@ -127,11 +127,11 @@ describe("session owner metadata migration route (SQLite integration)", () => {
             encryptionMode: 'e2ee', metadataLayoutVersion: 1, metadata: 'shared-ciphertext',
             ownerMetadata: JSON.stringify(ENCRYPTED_OWNER_METADATA), metadataVersion: 0, agentStateVersion: 0 } });
         const target = { t: 'encrypted', c: 'oRoBAGMEBQYHCAkKCwwNDg8QERITFBUWFxh8aC0+8+YDECLScN6uQTItPyWVR7XbQA==' } as const;
-        const scan = vi.spyOn(String.prototype, 'charCodeAt');
+        const scan = vi.spyOn(RegExp.prototype, 'exec');
         let scansAtReceipt: number | undefined;
         await withAuthenticatedTestApp(app => {
             app.addHook('onSend', async () => {
-                scansAtReceipt = scan.mock.contexts.filter(value => value === target.c).length;
+                scansAtReceipt = scan.mock.calls.filter(([value]) => value === target.c).length;
             });
             sessionRoutes(app);
         }, async (app: FastifyInstance) => {
@@ -142,7 +142,7 @@ describe("session owner metadata migration route (SQLite integration)", () => {
                     sharedMetadata: { ciphertext: 'shared-ciphertext', expectedVersion: 0 },
                     agentState: { ciphertext: null, expectedVersion: 0 } } });
             expect(response.statusCode, response.body).toBe(200);
-            expect(scansAtReceipt).toBe(target.c.length - 2);
+            expect(scansAtReceipt).toBe(1);
             expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({ ownerMetadata: JSON.stringify(target) });
         });
     });
@@ -438,7 +438,7 @@ describe("session owner metadata migration route (SQLite integration)", () => {
         });
     });
 
-    it("normalizes the retained encrypted layout-one owner value and contracts it through the canonical tuple CAS", async () => {
+    it("refuses a bare layout-one owner ciphertext without rewriting the tuple", async () => {
         const owner = await db.account.create({
             data: {
                 ...createSignedAccountContentBinding(),
@@ -474,27 +474,19 @@ describe("session owner metadata migration route (SQLite integration)", () => {
                     headers,
                 });
                 expect(listed.statusCode, listed.body).toBe(200);
-                expect(listed.json().sessions).toEqual(
-                    expect.arrayContaining([
-                        expect.objectContaining({
-                            id: session.id,
-                            metadataLayoutVersion: 1,
-                        }),
-                    ]),
-                );
-                expect(listed.json().sessions.find((row: { id: string }) => row.id === session.id))
-                    .not.toHaveProperty("ownerMetadata");
+                const row = listed.json().sessions.find((candidate: { id: string }) => candidate.id === session.id);
+                expect(row).toMatchObject({ metadataLayoutVersion: 1 });
+                expect(row).not.toHaveProperty("ownerMetadata");
+                expect(row).not.toHaveProperty("metadata");
+                expect(row).not.toHaveProperty("agentState");
+
                 const detail = await app.inject({
                     method: "GET",
                     url: `/v2/sessions/${session.id}`,
                     headers,
                 });
-                expect(detail.statusCode, detail.body).toBe(200);
-                expect(detail.json().session).toMatchObject({
-                    id: session.id,
-                    metadataLayoutVersion: 1,
-                    ownerMetadata: ENCRYPTED_OWNER_METADATA,
-                });
+                expect(detail.statusCode, detail.body).toBe(409);
+                expect(detail.json()).toMatchObject({ code: "metadata_privacy_upgrade_required" });
 
                 const updated = await app.inject({
                     method: "PATCH",
@@ -519,7 +511,8 @@ describe("session owner metadata migration route (SQLite integration)", () => {
                         },
                     },
                 });
-                expect(updated.statusCode, updated.body).toBe(200);
+                expect(updated.statusCode, updated.body).toBe(409);
+                expect(updated.json()).toMatchObject({ code: "metadata_privacy_upgrade_required" });
             },
         );
 
@@ -531,13 +524,11 @@ describe("session owner metadata migration route (SQLite integration)", () => {
                 agentStateVersion: true,
             },
         })).resolves.toEqual({
-            metadataVersion: 5,
-            ownerMetadata:
-                JSON.stringify(ENCRYPTED_OWNER_METADATA),
+            metadataVersion: 4,
+            ownerMetadata: ENCRYPTED_OWNER_METADATA.c,
             agentStateVersion: 7,
         });
     });
-
 
     it("returns the typed privacy refusal when Account currentness no longer matches", async () => {
         const owner = await db.account.create({
