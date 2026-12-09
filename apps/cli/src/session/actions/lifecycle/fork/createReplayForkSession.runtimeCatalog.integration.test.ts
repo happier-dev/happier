@@ -300,10 +300,11 @@ describe('createReplayForkSession', () => {
     expect(spawnSession).not.toHaveBeenCalled();
   });
 
-  it('launches a replay fork in the same guest checkout and retains the address for the child', async () => {
+  it.each([undefined, 'controller'] as const)('retains the guest checkout at replay fork for Agent placement %s', async agent => {
     const inPlaceWorkspace = {
       v: 2, kind: 'managed', serverId: 'home', managedId: 'guest', workspaceId: 'workspace',
       controller: { machineId: 'controller', installationId: 'install' }, rootPath: '/guest/shared',
+      ...(agent ? { agent } : {}),
     } as const;
     const parentTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'test', creationKey: 'parent' });
     const spawnSession = vi.fn<ForkSpawnSession>().mockResolvedValue({ type: 'success', sessionId: 'child-session' });
@@ -323,7 +324,7 @@ describe('createReplayForkSession', () => {
           terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null, inPlaceWorkspace,
         } },
       },
-      directory: '/guest/shared',
+      directory: agent === 'controller' ? '/controller/parent-runtime' : '/guest/shared',
       effectiveCutoffSeqInclusive: 3,
       spawnNonce: 'fork-in-place',
       forkPointType: 'latest',

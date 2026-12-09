@@ -101,10 +101,14 @@ describe('attemptNativeForkOpen', () => {
         expect(request?.directory).not.toBe('/source-managed-allocation');
     });
 
-    it('passes the retained guest checkout to the native child launch without a controller copy', async () => {
+    it.each([
+        { agent: undefined, cwd: '/guest/repo' },
+        { agent: 'controller' as const, cwd: '/controller/runner' },
+    ])('passes the retained checkout and native parent cwd for Agent placement $agent', async ({ agent, cwd }) => {
         const sourceTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'parent-in-place' });
         const inPlaceWorkspace = { v: 2, kind: 'managed', serverId: 'home', managedId: 'guest', workspaceId: 'workspace',
-            controller: { machineId: 'a', installationId: 'install' }, rootPath: '/guest/repo' } as const;
+            controller: { machineId: 'a', installationId: 'install' }, rootPath: '/guest/repo',
+            ...(agent ? { agent } : {}) } as const;
         const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag: sourceTag, recipe: {
             execution: { machineId: 'a', directory: { kind: 'managed' } }, organization: { folderId: null, tagIds: [] },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.grok', localId: 'grok' } },
@@ -124,7 +128,7 @@ describe('attemptNativeForkOpen', () => {
         const request = spawnSession.mock.calls[0]?.[0];
         expect(request).toMatchObject({
             managedTargetPlacement: { managedId: 'guest', workspaceRoot: '/guest/repo' },
-            nativeForkSource: { cwd: '/guest/repo' },
+            nativeForkSource: { cwd },
             sessionCreationCorrespondence: { recipe: { inPlaceWorkspace } },
         });
         expect(request).not.toHaveProperty('managedDirectorySeed');

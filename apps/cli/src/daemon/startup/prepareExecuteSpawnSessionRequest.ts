@@ -69,6 +69,7 @@ export type PreparedExecuteSpawnSessionRequest = Readonly<{
     candidatePersistedSessionFile?: string | null;
     effectiveBackendTargetV2: BackendIdentitySuccess['effectiveBackendTargetV2'];
     sessionAttachPayload: BackendIdentitySuccess['sessionAttachPayload'];
+    retainedInPlaceWorkspace?: NonNullable<SpawnSessionOptions['sessionCreationCorrespondence']>['recipe']['inPlaceWorkspace'];
     readExistingSessionMetadata?: () => Readonly<Record<string, unknown>> | null;
     catalogAgentId: CatalogAgentId | null;
     sessionModeDescriptor?: import('@happier-dev/agents').AgentSessionModeDescriptor | null;
@@ -383,7 +384,7 @@ export async function prepareExecuteSpawnSessionRequest(
             resources?.status === 'ready' ? resources.policy.guard : undefined),
         directory,
         directoryKind: retainedWorkspace ? 'managed' : directoryKind,
-        ...(retainedWorkspace ? { managedTargetPlacement: {
+        ...(retainedWorkspace ? { retainedInPlaceWorkspace: retainedWorkspace, managedTargetPlacement: {
             managedId: retainedWorkspace.managedId, workspaceRoot: retainedWorkspace.rootPath,
         } } : {}),
         ...(sessionCreationTag ? { sessionCreationTag } : {}),

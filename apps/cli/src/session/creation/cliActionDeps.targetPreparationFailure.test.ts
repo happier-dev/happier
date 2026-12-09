@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse, deriveSessionCreationTagV1 } from '@happier-dev/protocol';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
@@ -8,9 +8,67 @@ import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/cre
 
 // HTTP is the system boundary; Machine RPC and creation projection stay real.
 const { httpGet, httpPost } = vi.hoisted(() => ({ httpGet: vi.fn(), httpPost: vi.fn() }));
-vi.mock('axios', () => ({ default: { defaults: {}, get: httpGet, post: httpPost } }));
+vi.mock('axios', () => ({ default: { defaults: {}, get: httpGet, post: httpPost,
+  interceptors: { request: { use: vi.fn() } },
+} }));
+
+afterEach(() => {
+  httpGet.mockReset();
+  httpPost.mockReset();
+});
 
 describe('session creation target preparation transport failures', () => {
+  it('keeps the approved controller location in the new Session recipe', async () => {
+    const serverId = 'srv_controller_target_home';
+    const controller = { machineId: 'controller', installationId: 'installation' };
+    const workspace = { v: 2 as const, kind: 'managed' as const, serverId, workspaceId: 'checkout',
+      managedId: 'guest', controller, rootPath: '/guest/repo' };
+    const { workspaceId: id, ...ref } = workspace;
+    const key = { kind: 'workspace-ref', serverId, id };
+    httpGet.mockReset().mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+      return { status: 404 };
+    });
+    httpPost.mockReset().mockImplementation(async (url: string, input: { key?: unknown }) => {
+      if (url.endsWith('/v2/sessions/lookup-by-tags')) return { status: 200, data: { sessions: [] } };
+      return { status: 200, data: input.key && JSON.stringify(input.key) === JSON.stringify(key)
+        ? { status: 'present', row: { key, revision: 1, content: { t: 'plain', v: { key, value: { ...ref, id, createdAtMs: 1 } } } } }
+        : input.key ? { status: 'absent' } : { status: 'ok', rows: [], nextCursor: null } };
+    });
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'controller-owner' })).toString('base64url')}.signature`;
+    const spawn = vi.fn(async (_options: import('@/rpc/handlers/spawnSessionOptionsContract').SpawnDaemonSessionRequest) => ({
+      type: 'error' as const, errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: 'Fixture launch refused',
+    }));
+    const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', serverId,
+      serverIdentityId: serverId, mode: 'plain', ctx: null, serverHttpBaseUrl: 'https://controller-target.test',
+      externalActionMachineInstallationId: controller.installationId,
+      actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
+      sessionSpawnDirectTargetTransport: { machineId: controller.machineId,
+        readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {} }),
+        prepare: async () => ({ ok: true, directory: '/controller/runtime', directoryKind: 'managed', directoryCreationRequired: false, checkout: null }),
+        spawnedSession: { spawn, resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) },
+      },
+    });
+    const creationKey = 'controller-placement';
+    const input = SessionSpawnNewInputV2Schema.parse({ creationKey, executionTarget: { serverId, machineId: controller.machineId },
+      directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      connectedServices: { v: 2, bindingsByServiceId: {} }, sessionPlacement: { kind: 'in_place', workspace, agent: 'controller' },
+    });
+    if (!input.creationKey) throw new Error('Missing fixture creation key');
+    const result = await deps.sessionSpawnNew!({ ...input, creationKey: input.creationKey, actionCaller: { kind: 'host' }, callerSurface: 'cli',
+      sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey }),
+      invokeAgentReadinessAction: async () => ({ ok: true, result: { items: [], unavailable: [
+        { agentId: 'codex', reason: 'probe_failed', errorCode: 'unknown-capability' },
+      ] } }),
+    });
+    expect(spawn.mock.calls[0]?.[0], JSON.stringify(result)).toMatchObject({
+      managedTargetPlacement: { managedId: 'guest', workspaceRoot: '/guest/repo' },
+      sessionCreationCorrespondence: expect.objectContaining({ recipe: expect.objectContaining({
+        inPlaceWorkspace: { ...workspace, agent: 'controller' },
+      }) }),
+    });
+  });
+
   it.each([
     {
       label: 'machine RPC timeout',
@@ -91,6 +149,7 @@ it('keeps a typed catalog cause when the selected Agent contribution is absent',
     serverId: 'missing-agent-home', serverIdentityId: 'missing-agent-home', serverHttpBaseUrl: 'https://missing-agent.test', mode: 'plain', ctx: null,
     actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
     sessionSpawnDirectTargetTransport: { machineId: 'missing-agent-machine',
+      readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {} }),
       prepare: async () => ({ ok: true, directory: '/tmp', directoryKind: 'path', directoryCreationRequired: false, checkout: null }),
       spawnedSession: { spawn: async () => { throw new Error('An absent Agent must not reach Session creation'); },
         resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) } },

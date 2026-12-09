@@ -898,7 +898,7 @@ describe('executeSpawnSessionRequest', () => {
     }
   });
 
-  it('opens the exact accepted guest checkout from the private Session runner directory', async () => {
+  it.each(['workspace', 'controller'] as const)('resumes the exact accepted guest checkout in %s mode', async agent => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-spawn-in-place-'));
     hoisted.activeServerDir = activeServerDir;
     try {
@@ -912,7 +912,7 @@ describe('executeSpawnSessionRequest', () => {
       const correspondence = buildSessionCreationCorrespondence({
         identity: { callerCreationNamespace: 'spawn-test', creationKey: 'in-place' },
         recipe: { execution: { machineId: workspace.controller.machineId, directory: { kind: 'managed' } },
-          organization: { folderId: null, tagIds: [] }, inPlaceWorkspace: workspace,
+          organization: { folderId: null, tagIds: [] }, inPlaceWorkspace: { ...workspace, agent },
           agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
       });
       const owner = createManagedSessionDirectories({ activeServerDir });
@@ -945,28 +945,38 @@ describe('executeSpawnSessionRequest', () => {
       const { routeSpawnModeAndWaitForWebhook } = await import('../spawn/routeSpawnModeAndWaitForWebhook');
       let runnerCwd: string | undefined;
       let runnerEnvironment: NodeJS.ProcessEnv = {};
-      vi.mocked(routeSpawnModeAndWaitForWebhook).mockImplementationOnce(async (input) => {
+      const startRunner = async (input: Parameters<typeof routeSpawnModeAndWaitForWebhook>[0]) => {
         runnerCwd = input.directory;
         runnerEnvironment = input.extraEnvForChildWithMessage;
         // Stop before starting an OS runner. The refused launch releases its relay.
-        return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, errorMessage: 'fixture runner boundary' };
-      });
+        return { type: 'error' as const, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, errorMessage: 'fixture runner boundary' };
+      };
+      vi.mocked(routeSpawnModeAndWaitForWebhook).mockImplementationOnce(startRunner);
       const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
       const params = createParams();
       const token = `header.${Buffer.from(JSON.stringify({ sub: 'host-account' })).toString('base64url')}.signature`;
+      const openTarget: NonNullable<Parameters<typeof executeSpawnSessionRequest>[0]['openManagedSessionTarget']> = async ({ lifetime }) => ({
+        id: 'managed:guest', lifetime, holderPath: '/guest/holder', helperPath: '/guest/helper',
+        socketDirectory: '/guest/run', home: '/home/coder',
+        platform: { os: 'linux', arch: 'x64', home: '/home/coder' },
+        exec: async () => ({ status: 0, stdout: '', stderr: '' }),
+        putFile: async () => { throw new Error('An in-place launch must not copy project files'); },
+        ensureWorkspaceRuntime: async () => ({ binaryPath: '/guest/happier' }),
+        openChannel: () => { throw new Error('The test stops at the runner boundary'); },
+      });
+      const openManagedSessionTarget = vi.fn(openTarget);
       const result = await executeSpawnSessionRequest({
         ...params, credentials: { ...params.credentials, token },
         options: { ...params.options, resume: undefined, existingSessionId: sessionId, directory: allocation.directory },
-        openManagedSessionTarget: async ({ lifetime }) => ({
-          id: 'managed:guest', lifetime, holderPath: '/guest/holder', helperPath: '/guest/helper',
-          socketDirectory: '/guest/run', home: '/home/coder',
-          platform: { os: 'linux', arch: 'x64', home: '/home/coder' },
-          exec: async () => ({ status: 0, stdout: '', stderr: '' }),
-          putFile: async () => { throw new Error('An in-place launch must not copy project files'); },
-          ensureWorkspaceRuntime: async () => ({ binaryPath: '/guest/happier' }),
-          openChannel: () => { throw new Error('The test stops at the runner boundary'); },
-        }),
+        organizationPolicy: { status: 'absent' },
+        openManagedSessionTarget,
       });
+      if (agent === 'controller') {
+        expect(result).toMatchObject({ type: 'error', errorDetail: { code: 'controller_workspace_agent_unavailable' } });
+        expect(openManagedSessionTarget).not.toHaveBeenCalled();
+        expect(routeSpawnModeAndWaitForWebhook).not.toHaveBeenCalled();
+        return;
+      }
       expect(result).toMatchObject({ type: 'error', errorMessage: 'fixture runner boundary' });
       expect(runnerCwd).toBe(allocation.directory);
       expect(runInHostedSessionScope({ environment: runnerEnvironment },

@@ -540,7 +540,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const { projectFiles: effectiveProjectFiles, projectFilesSource } = readSessionPlacementProjectFilesV1(
         sessionPlacement, birthContext?.projectFiles,
       );
-      const inPlaceWorkspace = sessionPlacement?.kind === 'in_place' ? sessionPlacement.workspace : undefined;
+      const inPlaceSelection = sessionPlacement?.kind === 'in_place' ? sessionPlacement : undefined;
+      const inPlaceWorkspace = inPlaceSelection?.workspace;
       const sessionCreationTag = birthContext?.sessionCreationTag ?? requestedSessionCreationTag;
       let initialSessionRolesV1 = birthContext?.initialSessionRolesV1 ?? requestedInitialSessionRolesV1;
       let configurationSnapshot = requestedConfigurationSnapshot;
@@ -1242,7 +1243,10 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             approvalProfileTeamOrGroupDerived: selectedApprovalProfileTeamOrGroupDerived ?? false } : {}),
           ...(promptStack !== undefined ? { promptStack } : {}),
           ...(managedCreation ? { managedCreation } : {}),
-          ...(inPlaceWorkspace ? { inPlaceWorkspace } : {}),
+          ...(inPlaceWorkspace ? { inPlaceWorkspace: {
+            ...inPlaceWorkspace,
+            ...(inPlaceSelection?.agent ? { agent: inPlaceSelection.agent } : {}),
+          } } : {}),
           ...(effectiveProjectFiles && isResolvedSessionProjectFilesV1(effectiveProjectFiles) ? { projectFiles: effectiveProjectFiles } : {}),
           ...(projectFilesSource ? { projectFilesSource } : {}),
           ...(discussionParticipant ? { discussionParticipant } : {}),

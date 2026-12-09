@@ -1246,10 +1246,18 @@ export async function executeSpawnSessionRequest(
             }
 
             recordPreparationPhase('session_commit');
+            const retainedRecipe = launchSessionAttachPayload?.snapshot?.ownerMetadata?.system
+                ?.sessionCreationCorrespondenceV1?.recipe;
+            const inPlaceWorkspace = retainedRecipe?.inPlaceWorkspace
+                ?? prepared.retainedInPlaceWorkspace
+                ?? launchOptions.sessionCreationCorrespondence?.recipe.inPlaceWorkspace;
             // The Home has exclusively associated a fresh shared target before guest preparation.
             // Start guest target placement concurrently with host requester custody & connected-services materialization.
             const sessionTargetPlacementPromise = optionsWithProviderIsolation.managedTargetPlacement
-                ? prepareSessionTargetPlacement({ request: optionsWithProviderIsolation.managedTargetPlacement,
+                ? prepareSessionTargetPlacement({ request: {
+                    ...optionsWithProviderIsolation.managedTargetPlacement,
+                    ...(inPlaceWorkspace?.agent ? { agent: inPlaceWorkspace.agent } : {}),
+                },
                     sessionKey: sessionTargetKey,
                     ...(launchExistingSessionId ? { committedSessionId: launchExistingSessionId } : {}),
                     requesterAccountId,
@@ -1398,10 +1406,6 @@ export async function executeSpawnSessionRequest(
             const managedPurposes = managedPurposeBindings.map(
                 (binding) => binding.purpose,
             );
-            const retainedRecipe = launchSessionAttachPayload?.snapshot?.ownerMetadata?.system
-                ?.sessionCreationCorrespondenceV1?.recipe;
-            const inPlaceWorkspace = retainedRecipe?.inPlaceWorkspace
-                ?? effectiveOptionsForSpawn.sessionCreationCorrespondence?.recipe.inPlaceWorkspace;
             const projectFiles = resolveProjectFilesForManagedLaunch({
                 inPlaceWorkspace,
                 placement: effectiveOptionsForSpawn.managedTargetPlacement?.projectFiles,

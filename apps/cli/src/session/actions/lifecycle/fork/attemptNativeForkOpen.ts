@@ -149,10 +149,11 @@ export async function attemptNativeForkOpen(params: Readonly<{
     }
 
     const managedDirectory = prepareManagedForkDirectory(params);
+    const workspace = managedDirectory?.sessionCreationCorrespondence?.recipe.inPlaceWorkspace;
     const nativeForkSource: NativeForkSource = Object.freeze({
         sessionId: params.parentSessionId,
         providerSessionId,
-        cwd: managedDirectory?.sessionCreationCorrespondence?.recipe.inPlaceWorkspace?.rootPath ?? params.directory,
+        cwd: workspace && workspace.agent !== 'controller' ? workspace.rootPath : params.directory,
         ...(target ? { target } : {}),
     });
     const inheritedForkOverrides = createConnectedServiceForkLaunchContext({
