@@ -42,11 +42,15 @@ const { resetTeamActionClientForTests } = await import('@/sync/ops/teams/teamAct
 const { TeamSeatsScreen } = await import('./TeamSeatsScreen');
 const { TeamUsageScreen } = await import('./TeamUsageScreen');
 const { TeamSeatReviewSheet } = await import('./TeamSeatReviewSheet');
+const { Modal } = await import('@/modal');
 
 const SEATS_PATH = '/v1/teams/billing/seats';
 const DECIDE_PATH = '/v1/teams/seats/requests/decide';
 const USAGE_PATH = '/v1/teams/usage';
 const ROSTER_PATH = '/v1/teams/members/list';
+const CANCEL_PATH = '/v1/teams/billing/cancel';
+const PORTAL_PATH = '/v1/teams/team-1/billing/portal';
+const billingActions = { portalAvailable: true, cancellationAvailable: true, cancellationPending: false, cancellationScheduled: false };
 
 const owner = teamMembershipFixture({ id: 'm-nora', accountId: 'account-nora', role: 'owner', account: accountDisplayProfileFixture('Nora') });
 const guest = teamMembershipFixture({
@@ -90,6 +94,7 @@ beforeEach(async () => {
   await harness.reset();
   await harness.selectHomes([]);
   Platform.OS = 'web';
+  vi.mocked(Modal.confirm).mockReset().mockResolvedValue(false);
 });
 afterEach(() => {
   Platform.OS = platformOS;
@@ -121,18 +126,22 @@ describe('Team › Seats', () => {
     ]));
     expect(screen.findByTestId('team-seats-sub')?.props.children).toContain('$144');
     expect(harness.requestsFor(SEATS_PATH)).toHaveLength(1);
+    expect(ids(screen)).not.toContain('team-billing-portal');
+    expect(ids(screen)).not.toContain('team-billing-cancel');
     await screen.unmount();
   });
 
   it('keeps the seats and decisions in a native app but names no price there', async () => {
     Platform.OS = 'ios';
     const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
-    harness.answer(serverId, SEATS_PATH, { body: seats() });
+    harness.answer(serverId, SEATS_PATH, { body: seats({ billingActions }) });
     const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
 
     await vi.waitFor(() => expect(ids(screen)).toContain('team-seats-review:seat-1'));
     expect(ids(screen)).toContain('team-seats-give:account-eva');
     expect(screen.findAllByTestId('team-seats-sub').map((node) => node.props.children)).toEqual([]);
+    expect(ids(screen)).not.toContain('team-billing-portal');
+    expect(ids(screen)).not.toContain('team-billing-cancel');
     await screen.unmount();
   });
 
@@ -168,6 +177,72 @@ describe('Team › Seats', () => {
     }
   });
 
+  it('opens the Team portal on the selected Home and carries its refusal without opening a link', async () => {
+    const serverId = await home({ viewRoster: true, manageOwners: true });
+    harness.answer(serverId, SEATS_PATH, { body: seats({ billingActions }) });
+    const url = 'https://billing.example/team';
+    harness.answer(serverId, `POST ${PORTAL_PATH}`, { body: { url } });
+    const open = vi.fn();
+    vi.stubGlobal('open', open);
+    try {
+      const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
+      await vi.waitFor(() => expect(ids(screen)).toContain('team-billing-portal'));
+      expect(harness.requestsFor(PORTAL_PATH)).toHaveLength(0);
+      await screen.pressByTestIdAsync('team-billing-portal');
+      await vi.waitFor(() => expect(open).toHaveBeenCalledWith(url, '_blank', 'noopener,noreferrer'));
+
+      harness.answer(serverId, `POST ${PORTAL_PATH}`, { status: 403, body: { error: 'team_forbidden' } });
+      await screen.pressByTestIdAsync('team-billing-portal');
+      await vi.waitFor(() => expect(JSON.stringify(screen.tree.toJSON())).toContain('teams.errors.forbidden'));
+
+      harness.answer(serverId, `POST ${PORTAL_PATH}`, { status: 404, body: { error: 'customer_not_found' } });
+      await screen.pressByTestIdAsync('team-billing-portal');
+      await vi.waitFor(() => expect(JSON.stringify(screen.tree.toJSON())).toContain('teams.billing.portalAccountMissing'));
+      expect(open).toHaveBeenCalledTimes(1);
+      await screen.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('confirms cancellation before dispatch and keeps paid benefits when renewal is turned off', async () => {
+    const serverId = await home({ viewRoster: true, manageOwners: true });
+    harness.answer(serverId, SEATS_PATH, { body: seats({ billingActions }) });
+    const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-billing-cancel'));
+    await screen.pressByTestIdAsync('team-billing-cancel');
+    expect(Modal.confirm).toHaveBeenCalledTimes(1);
+    expect(harness.requestsFor(CANCEL_PATH)).toHaveLength(0);
+
+    vi.mocked(Modal.confirm).mockResolvedValue(true);
+    harness.answer(serverId, CANCEL_PATH, { select: () => {
+      harness.answer(serverId, SEATS_PATH, {
+        body: seats({ billingActions: { ...billingActions, cancellationPending: true } }),
+      });
+      return { body: { status: 'pending' } };
+    } });
+    await screen.pressByTestIdAsync('team-billing-cancel');
+    await vi.waitFor(() => expect(JSON.stringify(screen.tree.toJSON())).toContain('teams.billing.cancellationPending'));
+
+    harness.answer(serverId, CANCEL_PATH, { select: () => {
+      harness.answer(serverId, SEATS_PATH, {
+        body: seats({ billingActions: { ...billingActions, cancellationAvailable: false, cancellationScheduled: true } }),
+      });
+      return { body: { status: 'scheduled' } };
+    } });
+    await screen.pressByTestIdAsync('team-billing-cancel');
+    await vi.waitFor(() => expect(ids(screen)).not.toContain('team-billing-cancel'));
+    expect(JSON.stringify(screen.tree.toJSON())).toContain('teams.billing.cancellationScheduled');
+    expect(ids(screen)).toContain('team-seats-guests');
+    expect(screen.findByTestId('team-seats-sub')?.props.children).not.toContain('$144');
+    expect(ids(screen)).toContain('team-billing-portal');
+    expect(harness.requestsFor(CANCEL_PATH).map((request) => request.input)).toEqual([
+      { v: 1, teamId: 'team-1' },
+      { v: 1, teamId: 'team-1' },
+    ]);
+    await screen.unmount();
+  });
+
   it('carries the Home refusal to a viewer it does not answer, with no seats invented', async () => {
     const serverId = await home({ viewRoster: true, manageMembers: true });
     harness.answer(serverId, SEATS_PATH, { status: 403, body: { error: 'team_forbidden' } });
@@ -175,6 +250,8 @@ describe('Team › Seats', () => {
 
     await vi.waitFor(() => expect(ids(screen)).toContain('team-seats-unavailable'));
     expect(ids(screen)).not.toContain('team-seats-blocks');
+    expect(ids(screen)).not.toContain('team-billing-portal');
+    expect(ids(screen)).not.toContain('team-billing-cancel');
     await screen.unmount();
   });
 });

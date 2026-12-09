@@ -27,6 +27,7 @@ import { TeamSeatsCheckout } from '../seats/TeamSeatsSection';
 import { teamRoleLabel } from '../teamLabels';
 import { teamReadFailureLabel } from '../teamMutationPresentation';
 import type { TeamSectionContext } from '../teamSectionContext';
+import { TeamBillingControls } from './TeamBillingControls';
 import {
   seatRequestRoleWords,
   seatRequestSubject,
@@ -100,6 +101,14 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext }>) {
     <>
       <SeatsSummary seats={value} context={context} />
       {value.checkoutAvailable ? <TeamSeatsCheckout context={context} /> : null}
+      {value.billingActions ? (
+        <TeamBillingControls
+          context={context}
+          actions={value.billingActions}
+          disabled={!context.canMutate || seats.loading}
+          reload={seats.reload}
+        />
+      ) : null}
       {value.pendingRequests.length > 0 ? (
         <ItemGroup
           testID="team-seats-requests"
@@ -344,22 +353,20 @@ function SeatsSummary(
             max: seats.freeSeats,
           })
         : t('teams.billing.seatsHeadlineDetail');
+  const nextBill = seats && price && !seats.billingActions?.cancellationScheduled
+    ? t('teams.billing.nextBill', {
+        amount: formatMinorAmount(price.amountMinor * seats.paidSeats, price.currency, locale),
+      })
+    : null;
   const sub =
     seats === null
       ? ''
       : teamFree
         ? t('teams.billing.freeSub', { max: seats.freeSeats })
         : price
-          ? `${t('teams.billing.pricePerSeat', { price: formatMinorAmount(price.amountMinor, price.currency, locale) })} · ${t(
-              'teams.billing.nextBill',
-              {
-                amount: formatMinorAmount(
-                  price.amountMinor * seats.paidSeats,
-                  price.currency,
-                  locale,
-                ),
-              },
-            )}`
+          ? [t('teams.billing.pricePerSeat', { price: formatMinorAmount(price.amountMinor, price.currency, locale) }), nextBill]
+              .filter(Boolean)
+              .join(' · ')
           : '';
   return (
     <ItemGroup testID="team-seats-summary">

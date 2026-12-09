@@ -1,9 +1,9 @@
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
-import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/teams';
+import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/teams';
 
-import { fetchAccountSupporter, patchSupporterProfile, PlanSurfaceRequestError, postSupporterAskClose, postSupporterLookup, postTeamBillingCheckout, putSupporterRing } from '@/sync/api/account/apiAccountPlan';
+import { fetchAccountSupporter, patchSupporterProfile, PlanSurfaceRequestError, postSupporterAskClose, postSupporterLookup, postTeamBillingCheckout, postTeamBillingPortal, putSupporterRing } from '@/sync/api/account/apiAccountPlan';
 import { fetchSessionRetentionSummary } from '@/sync/api/session/apiRetentionSummary';
 import { listLeavingSessions } from '@/sync/api/session/apiSessionLeaving';
 import { fetchSupportersWall } from '@/sync/api/supporters/fetchSupportersWall';
@@ -64,20 +64,28 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
         return active.isCurrent() ? getAccountPlanEntry().data : null;
     };
 
-    return {
-        ...publicAndDeviceActions,
-        [TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1]: ({ input, context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
-            if (!supportsHostedCheckout()) return refusal('checkout_unavailable');
+    const openTeamBillingLink = (
+        postLink: typeof postTeamBillingCheckout,
+        unavailable: string,
+        openFailed: string,
+    ): NonNullable<PlanActions[typeof TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1]> =>
+        ({ input, context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
+            if (!supportsHostedCheckout()) return refusal(unavailable);
             try {
-                const { url } = await postTeamBillingCheckout(input.teamId, signal, account.request);
+                const { url } = await postLink(input.teamId, signal, account.request);
                 account.assertCurrent();
-                if (signal?.aborted) return refusal('checkout_unavailable');
-                return await openExternalUrl(url) ? opened : refusal('checkout_open_failed');
+                if (signal?.aborted) return refusal(unavailable);
+                return await openExternalUrl(url) ? opened : refusal(openFailed);
             } catch (error) {
                 if (error instanceof PlanSurfaceRequestError && error.code) return refusal(error.code);
                 throw error;
             }
-        }),
+        });
+
+    return {
+        ...publicAndDeviceActions,
+        [TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1]: openTeamBillingLink(postTeamBillingCheckout, 'checkout_unavailable', 'checkout_open_failed'),
+        [TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1]: openTeamBillingLink(postTeamBillingPortal, 'portal_unavailable', 'portal_open_failed'),
         [BILLING_CHECKOUT_OPEN_ACTION_ID_V1]: async ({ input: { offerId, interval, amountMinor, storeProductId } }) => {
             const plan = await readFocusedPlan();
             const offers = plan?.offers;

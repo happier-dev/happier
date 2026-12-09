@@ -4,7 +4,7 @@ import {
     BackupVaultCheckoutEmailV1Schema,
     type AccountPlanResponseV1,
 } from '@happier-dev/protocol/plans/accountPlanV1';
-import { TEAM_BILLING_CHECKOUT_PATH, TeamBillingCheckoutV1Schema } from '@happier-dev/protocol/teams';
+import { TEAM_BILLING_CHECKOUT_PATH, TEAM_BILLING_PORTAL_PATH, TeamBillingCheckoutV1Schema } from '@happier-dev/protocol/teams';
 import {
     AccountSupporterResponseV1Schema,
     SupporterLookupResponseV1Schema,
@@ -108,11 +108,19 @@ export async function postBillingRefresh(): Promise<void> {
     if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
 }
 
-export async function postTeamBillingCheckout(teamId: string, signal: AbortSignal | undefined, request: ServerFetch) {
-    const path = TEAM_BILLING_CHECKOUT_PATH.replace(':teamId', encodeURIComponent(teamId));
+async function postTeamBillingLink(pathTemplate: string, teamId: string, signal: AbortSignal | undefined, request: ServerFetch) {
+    const path = pathTemplate.replace(':teamId', encodeURIComponent(teamId));
     const response = await request(path, { method: 'POST', signal });
     if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
     return TeamBillingCheckoutV1Schema.parse(await response.json());
+}
+
+export function postTeamBillingCheckout(teamId: string, signal: AbortSignal | undefined, request: ServerFetch) {
+    return postTeamBillingLink(TEAM_BILLING_CHECKOUT_PATH, teamId, signal, request);
+}
+
+export function postTeamBillingPortal(teamId: string, signal: AbortSignal | undefined, request: ServerFetch) {
+    return postTeamBillingLink(TEAM_BILLING_PORTAL_PATH, teamId, signal, request);
 }
 
 export async function fetchSupporterAsk(signal: AbortSignal, request: ServerFetch = serverFetch) {

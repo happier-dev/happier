@@ -74,7 +74,7 @@ export function teamReadFailureAction(
     };
 }
 
-type TeamMutationContext = 'authentication_policy' | 'policy' | 'details' | 'seat';
+type TeamMutationContext = 'authentication_policy' | 'policy' | 'details' | 'seat' | 'billing_portal';
 
 export function teamMutationFailureLabel(failure: HomeDomainFailure<string>, context?: TeamMutationContext): string | null {
     if (isActionApprovalDeclinedErrorCode(failure.code)) return null;
@@ -90,6 +90,8 @@ function teamRefusalLabel(failure: HomeDomainFailure<string>, context?: TeamMuta
     if (isTeamLegacyCredentialRefusalV1(failure.code, failure.details)) return t('teams.errors.signInOutdated');
     // Approving a seat opens no checkout: billing did not answer, so the seat stays as it was.
     if (context === 'seat' && failure.code === 'provider_unavailable') return t('teams.billing.failed');
+    if (context === 'billing_portal' && failure.code === 'provider_unavailable') return t('teams.billing.portalFailed');
+    if (context === 'billing_portal' && failure.code === 'customer_not_found') return t('teams.billing.portalAccountMissing');
     switch (failure.code) {
         case 'team_not_found': return t('teams.errors.notFound');
         case 'teams_unavailable': return t('teams.unavailable.disabled');
@@ -97,6 +99,8 @@ function teamRefusalLabel(failure: HomeDomainFailure<string>, context?: TeamMuta
         case 'team_archived': return t('teams.errors.archived');
         case 'team_member_limit_reached': return t('teams.seats.memberLimit');
         case 'team_seats_required': return t('teams.seats.freeLimit');
+        case 'portal_unavailable':
+        case 'portal_open_failed': return t('teams.billing.portalFailed');
         case 'checkout_unavailable':
         case 'checkout_open_failed':
         case 'provider_unavailable': return t('teams.seats.checkoutFailed');
