@@ -7,6 +7,7 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { createCliDeploymentActionDeps } from './createCliDeploymentActionDeps';
 import { projectDeploymentFailure } from './deploymentFailure';
 import { resolveDeploymentPreviewWorkflowSourceForHost } from './previewWorkflowSourceForHost';
+import { AutomationEventAdmitDefinitionSelectorV1Schema } from '@happier-dev/protocol/automations/automationEventV1';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -29,6 +30,9 @@ it('preserves the template read refusal through preview workflow preparation', a
         baseRepository: repository, headRepository: repository, author: { id: 'person', login: 'person', kind: 'human' },
         authorAssociation: 'unknown' },
       occurrenceKey: 'delivery', executor, credentials: { token: 'fixture', encryption: null },
+      sourceEnrollment: AutomationEventAdmitDefinitionSelectorV1Schema.parse({ automationId: 'automation-1',
+        triggerId: 'preview-trigger', triggerRevision: 1, sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631' }),
+      readCurrentPullRequest: async () => { throw new Error('Template read must settle before the current PR read'); },
       serverHttpBaseUrl: 'https://preview.test', contributes: createResolvedContributionRegistry({}) });
   } catch (error) { caught = error; }
   expect(axios.request).toHaveBeenCalledOnce();

@@ -31,7 +31,7 @@ import {
   type SignedProviderBrokerRouteGrantV1,
 } from '@happier-dev/protocol';
 import { createPeerMediationLoopbackApp } from '@/daemon/peer/mediation/loopback/server';
-import { createProviderBrokerRouteGrantSigningInputV2, GITHUB_BROKER_WATCHER_V1,
+import { createProviderBrokerRouteGrantSigningInputV2, GITHUB_BROKER_WATCHER_V1, type SignedProviderBrokerActionRouteGrantV3,
   type IrohProviderBrokerHandshake, type SignedProviderBrokerModelRouteGrantV1, type SignedProviderBrokerRouteGrantV2,
   type SignedProviderBrokerWatcherRouteGrantV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderConnectionIdSchema,
@@ -163,7 +163,7 @@ it.each([{ region: 'eu', admitted: true }, { region: 'other', admitted: false }]
     sourceOwner: createTeamCredentialBrokerSourceOwner({ machineId: 'broker-machine', custody: { retire: async () => true },
       selectConnectedServicesSourceMember: async () => null, openConnectedServicesSource: async () => null, openProviderConnectionSource: async () => null }),
     createRequestId: () => 'unused',
-    actionOperations: { admit: async () => ({ ok: true as const }), execute: async (request: { authority: typeof finiteAuthority; input: unknown; signal: AbortSignal }) => {
+    actionOperations: { admit: async () => ({ ok: true as const }), execute: async (request: { authority: SignedProviderBrokerActionRouteGrantV3; input: unknown; signal: AbortSignal }) => {
       request.signal.throwIfAborted();
       executed.push({ requester: request.authority.payload.initiator.accountId, input: request.input });
       return { ok: true as const, result: { options: ['small'] } };
@@ -1598,6 +1598,8 @@ it('serves only finite GitHub watcher reads through the signed machine/1 broker 
     assertTargetAccountMaterializable: async () => {},
   });
   const upstream: string[] = [];
+  const previewPullRequestPath = '/repos/acme/widgets/pulls/42';
+  let observedPullRequestId = 1278945;
   const graphQlBodies: unknown[] = [];
   let upstreamStarted!: () => void;
   const waitingForUpstream = new Promise<void>(resolve => { upstreamStarted = resolve; });
@@ -1635,6 +1637,10 @@ it('serves only finite GitHub watcher reads through the signed machine/1 broker 
               reject(signal.reason);
             }, { once: true }));
           }
+          if (request.url === `https://api.github.com${previewPullRequestPath}`) {
+            return { finalUrl: request.url, status: 200, headers: {},
+              body: new TextEncoder().encode(JSON.stringify({ id: observedPullRequestId, number: 42 })) };
+          }
           upstream.push(request.url);
           const conditional = headers.get('if-none-match') === '"timeline-version"';
           return { finalUrl: request.url, status: conditional ? 304 : 200,
@@ -1670,6 +1676,24 @@ it('serves only finite GitHub watcher reads through the signed machine/1 broker 
     expect(await rawRequestThroughApplicationTarget({ ...(await admit()), ...denied })).toMatch(/^HTTP\/1\.1 403/);
   }
   expect(upstream).toEqual(Array(2).fill('https://api.github.com/repos/acme/widgets/events?per_page=100'));
+  const previewGrant = signBrokerAuthority({ ...grant.payload, preview: {
+    pullRequestId: String(observedPullRequestId), pullRequestPath: previewPullRequestPath,
+  } });
+  const admitPreview = startBrokerAdmission(runtime, () => nowMs, { v: 1, kind: 'provider_broker', authority: previewGrant });
+  const previewHeaders = { authorization: `Bearer ${encodeProviderBrokerAuthorityV1(previewGrant)}` };
+  const previewPath = `/v1${previewPullRequestPath}`;
+  expect(await rawRequestThroughApplicationTarget({ ...(await admit()), method: 'GET', path: previewPath, headers }))
+    .toMatch(/^HTTP\/1\.1 403/);
+  expect(await rawRequestThroughApplicationTarget({ ...(await admitPreview()), method: 'GET', path, headers: previewHeaders }))
+    .toMatch(/^HTTP\/1\.1 403/);
+  expect(await rawRequestThroughApplicationTarget({ ...(await admitPreview()), method: 'GET', path, headers }))
+    .toMatch(/^HTTP\/1\.1 403/);
+  expect(await rawRequestThroughApplicationTarget({ ...(await admitPreview()), method: 'GET', path: previewPath, headers: previewHeaders }))
+    .toMatch(/^HTTP\/1\.1 200/);
+  observedPullRequestId += 1;
+  const substituted = await rawRequestThroughApplicationTarget({ ...(await admitPreview()), method: 'GET', path: previewPath, headers: previewHeaders });
+  expect(substituted).toMatch(/^HTTP\/1\.1 403/);
+  expect(substituted).not.toContain(String(observedPullRequestId));
   const renewed = signBrokerAuthority({ ...grant.payload, grantId: 'renewed-watcher-grant', issuedAt: 200, expiresAt: 300 });
   const forged = { ...renewed, signature: grant.signature };
   const otherActivation = signBrokerAuthority({ ...renewed.payload, activationBinding: 'a'.repeat(64) });

@@ -44,6 +44,7 @@ import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machin
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createDaemonDeploymentActionDeps } from '@/deployments/createDaemonDeploymentActionDeps';
 import { resolveDeploymentPreviewWorkflowSourceForHost } from '@/deployments/previewWorkflowSourceForHost';
+import { AutomationEventAdmitDefinitionSelectorV1Schema } from '@happier-dev/protocol/automations/automationEventV1';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createWorkflowRunActionOwner } from '@/session/actions/workflowRunActions';
@@ -274,9 +275,12 @@ describe('Workflow preview data creation capture composition', () => {
                 invokeContributedAction: createCommittedContributedActionInvoker({ acquireRuntimeRegistryLease: async () => {
                     const lease = mounted.controller.tryAcquireRuntimeRegistry(); if (!lease) throw new Error('Fixture registry unavailable'); return lease;
                 }, requestCurrentIntent: async ({ fingerprint }) => ({ status: 'approved', fingerprint }) }) });
+            const sourceEnrollment = AutomationEventAdmitDefinitionSelectorV1Schema.parse({ automationId: 'preview-automation',
+                triggerId: 'preview-trigger', triggerRevision: 1, sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631' });
             const composed = await resolveDeploymentPreviewWorkflowSourceForHost({
                 templateRef: { serverId: 'home', environmentId: template.id }, event,
                 occurrenceKey: 'pull-request-17-head-a', executor, credentials, serverHttpBaseUrl: origin,
+                sourceEnrollment, readCurrentPullRequest: async ({ event }) => event,
                 contributes: mounted.registry.contributes });
             if (composed.kind !== 'available') throw new Error(composed.reason);
             const workspace = { machineId, directory: '/repo', checkoutRootPath: '/repo' };
@@ -356,6 +360,7 @@ describe('Workflow preview data creation capture composition', () => {
             const closed = await resolveDeploymentPreviewWorkflowSourceForHost({
                 templateRef: { serverId: 'home', environmentId: template.id }, event: { ...event, action: 'closed' },
                 occurrenceKey: 'pull-request-17-closed', executor: closeExecutor, credentials, serverHttpBaseUrl: origin,
+                sourceEnrollment, readCurrentPullRequest: async ({ event }) => event,
                 contributes: mounted.registry.contributes });
             if (closed.kind !== 'available') throw new Error(closed.reason);
             const captureIndex = progress.findIndex(row => row.invocationPath.blockId === 'preview-data-0');

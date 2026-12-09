@@ -15,6 +15,7 @@ import {
 import type { ProviderBrokerMachineCarrierTunnel } from '@/daemon/peer/iroh/providerBrokerMachineCarrierTunnelOpen';
 import { providerBrokerRouteGrantExpectedBindingV1 } from '@/daemon/peer/mediation/verifyProviderBrokerRouteGrantV1';
 import type { PluginHttpRuntimeAdapter } from '@/plugins/runtime/fetch/service';
+import { readTrustedProviderBrokerApplicationFailure } from './providerBrokerApplicationFailure';
 
 type OpenedWatcherBroker = Extract<ProviderBrokerWatcherOpenResponseV1, { ok: true }>;
 type WatcherAdmission = Readonly<{ brokerOpen: OpenedWatcherBroker; authorization: string }>;
@@ -23,14 +24,14 @@ export type TeamCredentialWatcherTransport = Readonly<{
   openBroker(request: ProviderBrokerWatcherOpenRequestV1 | ProviderBrokerWatcherRefreshRequestV1, signal: AbortSignal): Promise<ProviderBrokerWatcherOpenResponseV1 | ProviderBrokerWatcherRefreshResponseV1>;
   openTunnel(request: Readonly<{
     brokerOpen: OpenedWatcherBroker;
-    refreshBrokerOpen(): Promise<OpenedWatcherBroker>;
+    refreshBrokerOpen?(): Promise<OpenedWatcherBroker>;
     signal: AbortSignal;
   }>): Promise<ProviderBrokerMachineCarrierTunnel>;
 }>;
 
 export type TeamCredentialWatcherRepository = Readonly<{ owner: string; name: string; repositoryId: string }>;
 
-/** The adopted source owns this read adapter until source retirement or reconnect. */
+/** An adopted source owns the adapter until retirement. Preview holds it for one current-PR read. */
 export function createTeamCredentialWatcherRead(input: TeamCredentialWatcherTransport & Readonly<{
   caller: ProviderBrokerWatcherOpenRequestV1['caller'];
   activation: ProviderBrokerWatcherRefreshRequestV1['activation'];
@@ -38,6 +39,7 @@ export function createTeamCredentialWatcherRead(input: TeamCredentialWatcherTran
   resourceId: string;
   purpose: QualifiedConnectedAccountPurposeV1;
   repository: TeamCredentialWatcherRepository;
+  preview?: ProviderBrokerWatcherOpenRequestV1['preview'];
   checks?: Readonly<{ eventLocalId: string; pullRequestNumber: number }>;
   fetchImpl?: typeof fetch;
 }>): Readonly<{ adapter: PluginHttpRuntimeAdapter; dispose(): Promise<void> }> {
@@ -54,7 +56,7 @@ export function createTeamCredentialWatcherRead(input: TeamCredentialWatcherTran
   const requestAuthority = async (previous?: OpenedWatcherBroker): Promise<WatcherAdmission> => {
     const request: ProviderBrokerWatcherOpenRequestV1 | ProviderBrokerWatcherRefreshRequestV1 = {
       v: 1, scope: 'automation_event_watcher', resourceId: input.resourceId, initiatorMachineId, caller: input.caller, activation: input.activation,
-      ...(previous ? { refreshAuthority: previous.authority } : {}),
+      ...(previous ? { refreshAuthority: previous.authority } : input.preview ? { preview: input.preview } : {}),
     };
     const result = await input.openBroker(request, lifetime.signal).catch(() => {
       lifetime.signal.throwIfAborted();
@@ -66,6 +68,8 @@ export function createTeamCredentialWatcherRead(input: TeamCredentialWatcherTran
     const { payload } = authority;
     if (!payload.activationBinding || payload.teamId !== input.teamId || payload.resourceId !== input.resourceId
         || payload.initiator.machineId !== initiatorMachineId || payload.consumer.occurrenceId !== input.caller.occurrenceId
+        || payload.preview?.pullRequestId !== input.preview?.pullRequestId
+        || payload.preview?.pullRequestPath !== input.preview?.pullRequestPath
         || !sameStrictJsonValue(payload.consumer.purpose, input.purpose)
         || (previous && !sameStrictJsonValue(providerBrokerRouteGrantExpectedBindingV1(authority),
           providerBrokerRouteGrantExpectedBindingV1(previous.authority)))) {
@@ -85,7 +89,7 @@ export function createTeamCredentialWatcherRead(input: TeamCredentialWatcherTran
     const pending = admitted;
     const current = await pending;
     lifetime.signal.throwIfAborted();
-    if (Date.now() + ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS < current.brokerOpen.authority.payload.expiresAt) return current;
+    if (input.preview || Date.now() + ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS < current.brokerOpen.authority.payload.expiresAt) return current;
     // Concurrent reads and new streams join the same lazy refresh. A failed
     // renewal retains only the original witness for the next authorized attempt.
     if (admitted === pending) {
@@ -102,9 +106,10 @@ export function createTeamCredentialWatcherRead(input: TeamCredentialWatcherTran
       const path = url.pathname.toLowerCase();
       const githubOrigin = url.origin === 'https://api.github.com' && !url.username && !url.password && !url.hash;
       const repositoryGet = githubOrigin && (request.method ?? 'GET') === 'GET' && request.body === undefined
-        && repositoryPaths.some(root => path === root || path.startsWith(`${root}/`));
+        && (input.preview ? path === input.preview.pullRequestPath && !url.search
+          : repositoryPaths.some(root => path === root || path.startsWith(`${root}/`)));
       let checksBody: Uint8Array | undefined;
-      if (githubOrigin && request.method === 'POST' && url.pathname === '/graphql' && !url.search && input.checks) {
+      if (!input.preview && githubOrigin && request.method === 'POST' && url.pathname === '/graphql' && !url.search && input.checks) {
         const { isGithubChecksEvent, readGithubWatcherChecksQuery } = await import('@happier-dev/plugins-scm-github/checks-watcher');
         const checks = readGithubWatcherChecksQuery(request.body);
         if (checks && isGithubChecksEvent(input.checks.eventLocalId)
@@ -123,18 +128,23 @@ export function createTeamCredentialWatcherRead(input: TeamCredentialWatcherTran
       }
       const { brokerOpen, authorization } = await raceWithAbort(readAuthority(), signal);
       signal.throwIfAborted();
-      opened ??= input.openTunnel({ brokerOpen, refreshBrokerOpen: async () => (await readAuthority()).brokerOpen,
+      opened ??= input.openTunnel({ brokerOpen,
+        ...(input.preview ? {} : { refreshBrokerOpen: async () => (await readAuthority()).brokerOpen }),
         signal: lifetime.signal }).catch(error => { opened = undefined; throw error; });
       const tunnel = await raceWithAbort(opened, signal);
       headers.set('authorization', authorization);
       headers.set(MACHINE_HTTP_LOCAL_CAPABILITY_HEADER, tunnel.localCapability);
       if (checksBody) headers.set('content-type', 'application/json');
       const response = await runtime.request({
-        url: `http://127.0.0.1:${tunnel.localPort}/v1${url.pathname}${url.search}`,
+        url: `http://127.0.0.1:${tunnel.localPort}/v1${input.preview?.pullRequestPath ?? `${url.pathname}${url.search}`}`,
         method: checksBody ? 'POST' : 'GET', redirect: 'error', headers: Object.fromEntries(headers),
         ...(checksBody ? { body: checksBody } : {}),
         ...(request.responseBody ? { responseBody: request.responseBody } : {}),
       }, { signal });
+      if (input.preview) {
+        const failure = readTrustedProviderBrokerApplicationFailure(response.status, response.headers);
+        if (failure) throw new PluginError({ code: failure.reasonCode, message: 'The Team watcher credential is unavailable' });
+      }
       return { ...response, finalUrl: request.url };
     },
     openWebSocket: runtime.openWebSocket,

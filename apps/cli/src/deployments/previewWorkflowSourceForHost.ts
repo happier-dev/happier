@@ -14,7 +14,7 @@ import type { ResolvedContributionRegistry } from '@/plugins/projection/registry
 import { openDeploymentReceiptForHost } from './readReceiptForHost';
 import { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { readDeploymentTargetV1 } from './targets/deploymentTargetCatalog';
-import { resolvePreviewWorkflowForHost, type PreviewLifecycleEventForHost, type PreviewTemplateRefForHost } from './previewWorkflowForHost';
+import { resolvePreviewWorkflowForHost, type PreviewTemplateRefForHost, type PreviewWorkflowForHostInput } from './previewWorkflowForHost';
 import { readPreviewCloseWorkflowForHost } from './previewCloseWorkflowForHost';
 import { readPreviewCopyReadinessForHost } from './previewCopyReadinessForHost';
 import { preparePreviewNativeDataPlacementsForHost } from './templates/previewCreate';
@@ -22,8 +22,8 @@ import { readPreviewDomainForHost } from './previewDomainForHost';
 import { readDeploymentDomainInventoryForHost } from './targets/ownServer/domainRouteSelection';
 
 /** Account reads use the same Action transport and Artifact codecs as native preparation. */
-export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Readonly<{
-    templateRef: PreviewTemplateRefForHost; event: PreviewLifecycleEventForHost; occurrenceKey: string;
+export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<PreviewWorkflowForHostInput,
+    'templateRef' | 'event' | 'occurrenceKey' | 'sourceEnrollment' | 'readCurrentPullRequest'> & Readonly<{
     executor: Pick<ReturnType<typeof createActionExecutor>, 'execute'>;
     credentials: StoredCredentials; serverHttpBaseUrl: string;
     contributes: ResolvedContributionRegistry; signal?: AbortSignal;
@@ -74,6 +74,7 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Reado
         return WorkflowInvocationListResultV1Schema.parse(result.result);
     };
     return resolvePreviewWorkflowForHost({ templateRef: input.templateRef, event: input.event, occurrenceKey: input.occurrenceKey,
+        sourceEnrollment: input.sourceEnrollment, readCurrentPullRequest: input.readCurrentPullRequest,
         readEnvironment: async reference => { selectedTemplate = await readEnvironment(reference); return selectedTemplate; },
         readTargetLink: async ({ targetLinkId }) => {
             const header = selectedTemplate?.targetLinks.find(link => link.id === targetLinkId);

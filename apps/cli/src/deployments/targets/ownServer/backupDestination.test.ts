@@ -273,6 +273,7 @@ it.each(['first-party', 'external'] as const)('prepares selected sources through
                     { reason: 'backup_required', invocation: targetActionInvocations, config: configuration.config,
                         descriptorMissing: true },
                     { reason: 'plugin_action_handler_missing', invocation: { ...missing,
+                        readCurrentGithubPreviewSource: targetActionInvocations.readCurrentGithubPreviewSource,
                         writeManagedGithubRepositoryHook: targetActionInvocations.writeManagedGithubRepositoryHook }, config: configuration.config },
                     { reason: 'plugin_action_input_schema_invalid', invocation: targetActionInvocations,
                         config: { ...configuration.config, bucket: '' } },

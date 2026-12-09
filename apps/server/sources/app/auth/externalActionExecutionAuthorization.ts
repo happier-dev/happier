@@ -119,7 +119,7 @@ import { isDeploymentActionIdV1,
 import { deploymentOperationForRootActionV1, deploymentChildEffectActionIdForRootV1, isDeploymentDomainChildActionIdV1, isDeploymentBackupActionIdV1 } from '@happier-dev/protocol';
 import { isDeploymentDomainDnsActionIdV1, isDeploymentEnvironmentMetadataReadActionIdV1, isDeploymentApprovalMetadataPreparationActionIdV1, isDeploymentObservationReadActionIdV1, isDeploymentDomainAddActionIdV1,
     isDeploymentDomainMetadataReadActionIdV1, isDeploymentReceiptReadActionIdV1, DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1, DEPLOYMENT_CANCEL_ACTION_ID_V1,
-    DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
+    DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
     isDeploymentMembershipActionIdV1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_REFERENCE_READ_CHILD_ROLE_V1,
     DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1, DEPLOYMENT_LOGS_READ_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1,
@@ -6134,6 +6134,8 @@ export async function verifyExternalActionMachinePublicationRequester(input: Rea
     requestId?: string;
     /** A purpose-specific publisher consumes only a signed effect it can serve. */
     allowsAdmittedAction?: (actionId: string) => boolean;
+    previewCreate?: Readonly<{ templateEnvironmentId: string; pullRequestId?: string }>;
+    onVerifiedRequesterAuthentication?: (authentication: import('@/app/session/access/sessionAccessAuthentication').SessionAccessAuthentication) => void;
     /** AM3: the Event source owner's proof that the caller's Event completes this admitted root Action. */
     completesAdmittedAction?: (actionId: string) => Promise<boolean>;
 }>): Promise<string | null> {
@@ -6145,17 +6147,32 @@ export async function verifyExternalActionMachinePublicationRequester(input: Rea
         || binding.machineId !== input.machineId || binding.installationId !== input.installationId
         || input.requestId !== undefined && binding.requestId !== input.requestId) return null;
     if (!await readAdmittedExternalActionMachineInTx(db, binding, input.machineId, input.installationId)) return null;
-    // Settlement of the admitted operation was authorized at its admission; every
-    // other purpose (reads, status, Machine updates) still needs the current role.
+    // Settlement and a finite read bound to the exact preview Create consume
+    // the admitted Machine role. Other publications still need the current role.
     // Contributed Actions routed via `action.invoke` settle under their signed
     // admitted effect identity, never the opaque wrapper `action.invoke`.
     const admittedEffectActionId = binding.actionId === ACTION_INVOKE_ACTION_ID_V1
         ? binding.contributedActionId ?? null : binding.actionId;
     if (input.allowsAdmittedAction && (admittedEffectActionId === null || !input.allowsAdmittedAction(admittedEffectActionId))) return null;
-    if (input.completesAdmittedAction && admittedEffectActionId !== null
+    if (input.previewCreate) {
+        const preparation = binding.deploymentPreparationAdmission;
+        const preview = preparation?.operation === 'create' ? preparation.preview : undefined;
+        if (binding.actionId !== DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1
+            || preview?.templateEnvironmentId !== input.previewCreate.templateEnvironmentId
+            || input.previewCreate.pullRequestId !== undefined && preview.pullRequestId !== input.previewCreate.pullRequestId) return null;
+    }
+    if (!input.previewCreate && input.completesAdmittedAction && admittedEffectActionId !== null
         && await input.completesAdmittedAction(admittedEffectActionId)) return binding.accountId;
-    return await resolveEffectiveMachineRoleInTx(db, { machineId: input.machineId, actorAccountId: binding.accountId })
-        ? binding.accountId : null;
+    if (!input.previewCreate
+        && !await resolveEffectiveMachineRoleInTx(db, { machineId: input.machineId, actorAccountId: binding.accountId })) return null;
+    if (input.onVerifiedRequesterAuthentication) {
+        const principal = projectAcceptedDeploymentPrincipal(binding);
+        if (!principal) return null;
+        input.onVerifiedRequesterAuthentication({ env: process.env, authority: principal.authority,
+            authenticationEvidence: principal.authenticationEvidence,
+            ...('authentication' in principal ? { tokenEpoch: principal.authentication.tokenEpoch } : { apiTokenGrant: principal.grant }) });
+    }
+    return binding.accountId;
 }
 
 type VerifiedWorkspaceSyncSource = VerifiedExternalActionExecutionRequest & Readonly<{

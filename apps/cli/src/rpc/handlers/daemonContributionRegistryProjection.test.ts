@@ -503,6 +503,10 @@ function unexpectedManagedGithubRepositoryHook(): TargetActionInvocationRuntime[
     return async () => { throw new Error('unexpected_managed_github_repository_hook'); };
 }
 
+const unexpectedCurrentGithubPreviewSource: TargetActionInvocationRuntime['readCurrentGithubPreviewSource'] = async () => {
+    throw new Error('unexpected_current_github_preview_source');
+};
+
 function createActionFormTargetInvocationRuntime(input: Readonly<{
     current?: boolean;
     isCurrent?: () => boolean;
@@ -532,6 +536,7 @@ function createActionFormTargetInvocationRuntime(input: Readonly<{
             status: 'executed',
             value: null,
         })),
+        readCurrentGithubPreviewSource: unexpectedCurrentGithubPreviewSource,
         writeManagedGithubRepositoryHook: unexpectedManagedGithubRepositoryHook(),
         refresh: vi.fn<TargetActionInvocationRuntime['refresh']>(),
         dispose: vi.fn<TargetActionInvocationRuntime['dispose']>(),
@@ -2064,6 +2069,7 @@ describe('daemon contribution registry projection rpc handler', () => {
             createServices: createUnavailablePluginServicesFactory(),
             readCurrentPluginOccurrenceId: () => occurrenceId,
             }),
+            readCurrentGithubPreviewSource: unexpectedCurrentGithubPreviewSource,
             writeManagedGithubRepositoryHook: unexpectedManagedGithubRepositoryHook(),
         };
         const runtimeRegistry = { ...createRuntimeRegistry(registry), generation: 7, targetActionInvocations };
@@ -2898,6 +2904,7 @@ describe('daemon contribution registry projection rpc handler', () => {
             createServices: createUnavailablePluginServicesFactory(),
             readCurrentPluginOccurrenceId: () => mountedOccurrenceId,
             }),
+            readCurrentGithubPreviewSource: unexpectedCurrentGithubPreviewSource,
             writeManagedGithubRepositoryHook: unexpectedManagedGithubRepositoryHook(),
         };
         const executableRegistry = { ...runtimeRegistry, targetActionInvocations };
@@ -3090,6 +3097,7 @@ describe('daemon contribution registry projection rpc handler', () => {
             createServices: createUnavailablePluginServicesFactory(),
             readCurrentPluginOccurrenceId: (pluginId) => pluginId === 'acme.target' ? targetOccurrenceId : null,
             }),
+            readCurrentGithubPreviewSource: unexpectedCurrentGithubPreviewSource,
             writeManagedGithubRepositoryHook: unexpectedManagedGithubRepositoryHook(),
         };
         const registry = createResolvedContributionRegistry({
@@ -6083,6 +6091,7 @@ describe('daemon contribution registry projection rpc handler', () => {
                 result: { status: 'executed', value: null },
             })),
             invoke: vi.fn(async () => ({ status: 'executed' as const, value: null })),
+            readCurrentGithubPreviewSource: unexpectedCurrentGithubPreviewSource,
             writeManagedGithubRepositoryHook: unexpectedManagedGithubRepositoryHook(),
             refresh: vi.fn(),
             dispose: vi.fn(),

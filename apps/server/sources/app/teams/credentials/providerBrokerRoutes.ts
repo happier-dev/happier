@@ -17,7 +17,7 @@ import type { Fastify } from '@/app/api/types';
 import { getMachineDaemonPresenceInventory } from '@/app/machines/machineDaemonPresence';
 import { resolvePeerMediationGrantSigningConfig } from '@/app/machines/peer/mediation/mintDirectRouteGrantV1';
 import { verifyProviderBrokerRouteGrantSignatureV1 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
-import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
+import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { inTx } from '@/storage/inTx';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createExecutionRunBrokerCurrentnessResolver } from './executionRunBrokerAuthorityResolver';
@@ -289,22 +289,33 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
             { ok: false, reasonCode: 'update_required', refusalReason: signing.reasonCode }));
         if ('scope' in openRequest) {
             reply.header('Cache-Control', 'no-store');
-            if (sessionRuntimePrincipal || request.externalActionExecutionAuthorized || openRequest.caller.requesterOperation) {
+            const preview = 'preview' in openRequest ? openRequest.preview : undefined;
+            const requesterOperation = openRequest.caller.requesterOperation;
+            if (sessionRuntimePrincipal || request.externalActionExecutionAuthorized || (requesterOperation && !preview)) {
                 return reply.send({ ok: false, reasonCode: 'resource_forbidden' });
             }
+            let requesterAuthentication: SessionAccessAuthentication | undefined;
             const publisher = await verifyPluginInstallationPublisherHeader({
                 accountId: request.userId, request, path: PROVIDER_BROKER_OPEN_HTTP_PATH_V1, required: true,
+                ...(preview && requesterOperation ? {
+                    requesterOperation,
+                    previewCreate: { templateEnvironmentId: preview.environmentId, pullRequestId: preview.pullRequestId },
+                    onVerifiedRequesterAuthentication: authentication => { requesterAuthentication = authentication; },
+                } : {}),
             }).catch(error => {
                 if (error instanceof PluginInstallationPublisherProofError) return null;
                 throw error;
             });
             if (!publisher || publisher.machineId !== openRequest.initiatorMachineId
-                || publisher.machineId !== openRequest.caller.materialization.machineId) {
+                || publisher.machineId !== openRequest.caller.materialization.machineId
+                || (requesterOperation && !requesterAuthentication)) {
                 return reply.send({ ok: false, reasonCode: 'resource_forbidden' });
             }
             const watcherAdmission = {
-                actorAccountId: request.userId,
-                authentication: readSessionAccessAuthenticationFromRequest(request),
+                actorAccountId: publisher.requesterOperation?.accountId ?? request.userId,
+                authentication: requesterAuthentication ?? readSessionAccessAuthenticationFromRequest(request),
+                admittedPreviewCreate: Boolean(preview && publisher.requesterOperation),
+                publisherAccountId: request.userId,
                 publisherInstallationId: publisher.installationId, serverIdentityId: await getOrCreateServerIdentityId(process.env),
                 nowMs: Date.now(), grantId: crypto.randomUUID(),
                 signingKey: { keyId: signing.keyId, secretKey: signing.secretKey }, signal: eligibilityAbort.signal,

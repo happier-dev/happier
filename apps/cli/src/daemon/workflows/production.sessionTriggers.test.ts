@@ -218,10 +218,11 @@ describe('scoped workflow claim admission', () => {
     const template = createDeploymentEnvironmentDetailV1();
     const repository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'acme/widgets' };
     template.content.definition = { kind: 'repository', ref: 'main' };
-    template.content.previewTemplate = { v: 1, enabled: true, forkPreviews: 'off', repository,
+    template.content.previewTemplate = { v: 1, enabled: true, forkPreviews: 'approveEachCommit', repository,
       runtimeTargetLinkId: template.environment.runtimeTargetLinkId!, domain: null, bindingBlueprints: [], data: [] };
     const event = ScmHostingPullRequestLifecycleV1Schema.parse({ id: '77', number: 17, action: 'opened',
-      headSha: 'a'.repeat(40), headRef: 'feature', baseRef: 'main', baseRepository: repository, headRepository: repository,
+      headSha: 'a'.repeat(40), headRef: 'feature', baseRef: 'main', baseRepository: repository,
+      headRepository: { ...repository, repository: 'contributor/widgets' },
       author: { id: '19', login: 'alice', kind: 'human' } });
     const triggerId = AutomationTriggerIdSchema.parse('preview-trigger');
     const base = { v: 1 as const, kind: 'pluginEvent' as const,
@@ -235,8 +236,9 @@ describe('scoped workflow claim admission', () => {
     const harness = admissionHarness(async input => {
       admittedSource = input.definition;
       return { ok: false, code: 'workspace_unavailable' };
-    }, ({ templateRef, event: lifecycle, runId }) => resolvePreviewWorkflowForHost({
-      templateRef, event: lifecycle, occurrenceKey: runId,
+    }, ({ templateRef, event: lifecycle, sourceEnrollment, runId }) => resolvePreviewWorkflowForHost({
+      templateRef, event: lifecycle, sourceEnrollment, occurrenceKey: runId,
+      readCurrentPullRequest: async ({ event }) => event,
       // Home persistence is replaced; source parsing, admission and composition stay real.
       readEnvironment: async () => ({ ...template, targetLinks: template.targetLinks.map(row => row.targetLink) }),
       readTargetLink: async () => { throw new Error('No data target selected'); },
@@ -252,7 +254,8 @@ describe('scoped workflow claim admission', () => {
       deploymentPreview: { serverId: template.environment.serverId, environmentId: template.environment.id } } }) };
     await harness.coordinate(pending);
     expect(admittedSource?.blocks[0]).toMatchObject({ kind: 'action', actionId: 'deployments.environments.create', input: {
-      preview: { kind: 'literal', value: { pullRequestId: event.id, headSha: event.headSha } },
+      preview: { kind: 'literal', value: { pullRequestId: event.id, headSha: event.headSha,
+        sourceEnrollment: { automationId: pending.automationId, triggerId, triggerRevision: 1, sourceSelectorId: base.sourceSelectorId } } },
     } });
     expect(harness.effects).toEqual([]);
   });

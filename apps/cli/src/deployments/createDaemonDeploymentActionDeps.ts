@@ -71,7 +71,9 @@ import {
 import { isActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DeploymentEnvironmentCreationReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { type HostReviewedChildrenPlanV1, readHostAdmittedReviewedChildV1, readHostAdmittedReviewedParentV1, readHostAdmittedReviewedRootV1, readHostReviewedChildOperationV1, retainHostReviewedChildAdmissionV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { admitForkPreviewDeploymentForHost, prepareForkPreviewCreateForHost } from './forkPreviewCreateForHost';
+import { admitForkPreviewDeploymentForHost, prepareForkPreviewCreateForHost, readForkPreviewSourceEnrollmentForHost,
+    type ForkCurrentPullRequestReader } from './forkPreviewCreateForHost';
+import { readCurrentGithubPreviewSourceForHost } from '@/plugins/runtime/automations/readCurrentGithubPreviewSource';
 import { readPreviewDomainForHost, preparePreviewDomainFactForHost } from './previewDomainForHost';
 import { createDeploymentCandidatePublicationV1, createDeploymentDomainContentArtifactIdV1, createDeploymentEnvironmentContentArtifactIdV1,
     isDeploymentDomainNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -1059,10 +1061,16 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         return { children,
             executeAdmittedAction: ({ context }) => executePreviewTemplateCreationForHost({ plan, prepared, context }, { ...host, storage }) };
     }
+    const readForkCurrentPullRequest: ForkCurrentPullRequestReader = ({ serverId, provenance, sourceEnrollment, context }) =>
+        readCurrentGithubPreviewSourceForHost({ credentials: host.installedCredentials ?? host.credentials,
+            serverHttpBaseUrl: host.serverHttpBaseUrl, templateRef: { serverId, environmentId: provenance.templateEnvironmentId },
+            enrollment: sourceEnrollment, pullRequest: { id: provenance.pullRequestId, number: provenance.pullRequestNumber },
+            context,
+            acquirePluginRuntimeRegistryLease: host.acquirePluginRuntimeRegistryLease });
     async function preparePreviewCreateContinuation(preview: import('./prepareEnvironmentCreateForHost').EnvironmentCreatePreviewResolution,
         prepared: import('@happier-dev/protocol').DeploymentEnvironmentCreateInputV1,
         content: import('@happier-dev/deployments/contracts/v1').DeploymentEnvironmentContentV1,
-        context: ActionExecutorContext): Promise<HostReviewedChildrenPreparationV1 | undefined> {
+        context: ActionExecutorContext, checkCurrentBeforeReview: boolean): Promise<HostReviewedChildrenPreparationV1 | undefined> {
         if (preview.fork) {
             const plan = preview.nativeTemplate ?? { name: content.name, definition: content.definition,
                 data: [], preparations: [], selections: [] };
@@ -1072,10 +1080,11 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     readMetadata: input => storage('deployments.domains.get', input, context),
                     open: artifactId => open(artifactId, context),
                 }) : undefined;
-            return prepareForkPreviewCreateForHost({ prepared, content, context, bindings: plan.explicitBindings,
+            return prepareForkPreviewCreateForHost({ prepared, content, context, checkCurrentBeforeReview, bindings: plan.explicitBindings,
                 ...(domain ? { domain: { ...domain, domainId: preview.domain!.domainId } } : {}) }, { storage,
                 readEnvironment: request => readDeploymentEnvironmentForHost(request, { readMetadata: readEnvironmentMetadata, open, assertCurrent }),
                 create: request => executePreviewTemplateCreationForHost({ ...request, plan }, { ...host, storage }),
+                readCurrentPullRequest: readForkCurrentPullRequest,
             });
         }
         return preview.nativeTemplate ? previewTemplateCreateContinuation(preview.nativeTemplate, prepared) : undefined;
@@ -1097,8 +1106,13 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 ? failure('approval_stale') : templates.prepareCreate(input, context, creationReview);
             const defaultsHost = atHome(() => creationDefaultsHost(context));
             const createHost = previewCreateHost(context);
-            const preview = await resolveEnvironmentCreatePreviewForHost({ input, context }, createHost);
-            if ('errorCode' in preview) return preview;
+            const admittedPreview = await resolveEnvironmentCreatePreviewForHost({ input, context }, createHost);
+            if ('errorCode' in admittedPreview) return admittedPreview;
+            const preview = admittedPreview.fork && admittedPreview.provenance && input.preview
+                ? { ...admittedPreview, sourceEnrollment: await readForkPreviewSourceEnrollmentForHost({
+                    serverId: input.serverId, provenance: admittedPreview.provenance, sourceEnrollment: input.preview.sourceEnrollment,
+                    sha: input.preview.headSha, context }, readForkCurrentPullRequest) }
+                : admittedPreview;
             const copy = await resolveEnvironmentCreateCopyForHost({ input: preview.input, context }, {
                 ...createHost, readMetadata: readEnvironmentMetadata,
                 async readDataProvisionDeclaration(source) {
@@ -1206,7 +1220,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             }
             const prepared = await plan.publish(context);
             if ('errorCode' in prepared) return prepared;
-            const hostReviewedChildren = await preparePreviewCreateContinuation(preview, prepared, plan.content, context);
+            const hostReviewedChildren = await preparePreviewCreateContinuation(preview, prepared, plan.content, context, false);
             const selected = hostReviewedChildren?.input === undefined ? prepared
                 : DeploymentEnvironmentCreateInputV1Schema.parse(hostReviewedChildren.input);
             return { input: selected, ...(hostReviewedChildren ? { hostReviewedChildren } : {}),
@@ -2210,7 +2224,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                                     headSha: previewDefinition.ref } });
                             const preview = await resolveEnvironmentCreatePreviewForHost({ input, context: request.context }, previewHost);
                             if ('errorCode' in preview) return preview;
-                            return await preparePreviewCreateContinuation(preview, prepared, opened.content, request.context) ?? null;
+                            return await preparePreviewCreateContinuation(preview, prepared, opened.content,
+                                request.context, !request.approvalReplay) ?? null;
                         }
                     } catch (error) { return failure(request.context.signal?.aborted ? 'cancelled' : errorCode(error), error); }
                 }

@@ -1,4 +1,5 @@
 import { DeploymentPreviewTemplateRefV1Schema } from '../deployments/deploymentEnvironmentRefV1.js';
+import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { PluginInstallationPublisherRequesterOperationV1Schema } from '../plugins/installations/manifests.js';
@@ -1602,16 +1603,20 @@ export const AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1 =
 export const AutomationEventStoredDefinitionsReadHttpRequestV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   caller: AutomationEventActionHttpCallerV1Schema,
-  input: AutomationEventSourcesListInputV1Schema.check(z.refine(
-    (input) => input.definition === undefined,
-    'Exact definition selection is local to the adopted host catalog',
-  )),
+  input: AutomationEventSourcesListInputV1Schema,
+  previewEnvironmentId: z.optional(DeploymentIdentifierV1Schema),
   // Host-only custody context for a currently claimed generic Webhook
   // invocation. This stays outside the plugin Action input and lets the
   // stored-definition owner reject a retargeted or expired delivery before it
   // discloses an endpoint-local source projection.
   webhookInvocationReference: zMini.optional(PluginWebhookInvocationReferenceV1Schema),
-}));
+}).check(z.refine(({ input, previewEnvironmentId, webhookInvocationReference }) =>
+  previewEnvironmentId === undefined ? input.definition === undefined : (
+    input.transport.kind === 'checkpointedPull' && input.pageSize === 1
+    && input.source === undefined && input.cursor === undefined && input.knownRevision === undefined
+    && input.catalogRefresh === undefined && input.checkpointRetirementCandidates === undefined
+    && webhookInvocationReference === undefined
+  ), 'Finite preview reads require a single checkpointed-pull enrollment')));
 export type AutomationEventStoredDefinitionsReadHttpRequestV1 = z.infer<
   typeof AutomationEventStoredDefinitionsReadHttpRequestV1Schema
 >;

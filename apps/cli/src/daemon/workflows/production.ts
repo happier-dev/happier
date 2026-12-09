@@ -13,7 +13,7 @@ import { WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1 } from '@happier-dev/protoc
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { getWorkflowActionOutputKindV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
-import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   ApprovalProfileIdV1Schema,
   resolveDefaultSessionApprovalProfileIdForSource,
@@ -24,6 +24,7 @@ import { AutomationStoredContentEnvelopeV1ReadSchema } from '@happier-dev/protoc
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationRunPluginEventTriggerEvidenceV1Schema, matchesCauseEvidence } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { AutomationEventAdmitDefinitionSelectorV1Schema, type AutomationEventAdmitDefinitionSelectorV1 } from '@happier-dev/protocol/automations/automationEventV1';
 import { readAdmittedEventTriageEntryV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { AutomationPluginEventOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { ScmHostingPullRequestLifecycleV1Schema, type ScmHostingPullRequestLifecycleV1 } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
@@ -2147,7 +2148,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   /** The preview owner derives this occurrence's Workflow from current private template intent. */
   resolveDeploymentPreviewWorkflow?: (input: Readonly<{
     templateRef: Readonly<{ serverId: string; environmentId: string }>;
-    event: ScmHostingPullRequestLifecycleV1; runId: string; signal?: AbortSignal;
+    event: ScmHostingPullRequestLifecycleV1; sourceEnrollment: AutomationEventAdmitDefinitionSelectorV1;
+    runId: string; signal?: AbortSignal;
   }>) => Promise<Readonly<{ kind: 'available'; definition: WorkflowDefinitionV1 }>
     | Readonly<{ kind: 'skipped' | 'refused'; reason: string }>>;
   onCommittedTransition?: (transition: Readonly<{ run: WorkflowRunSummaryV1; result: WorkflowCoordinatorResult }>) => Promise<void> | void;
@@ -2309,9 +2311,14 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           if (!params.resolveDeploymentPreviewWorkflow) return refuse('preview_source', 'source_unavailable');
           const payload = matchedOccurrence?.payload;
           const event = ScmHostingPullRequestLifecycleV1Schema.safeParse(isWorkflowJsonObject(payload) ? payload.pullRequest : undefined);
-          if (!event.success) return refuse('preview_source', 'invalid_input');
+          const cause = claim.automationCause;
+          if (!event.success || cause.kind !== 'trigger' || cause.triggerKind !== 'pluginEvent')
+            return refuse('preview_source', 'invalid_input');
+          const sourceEnrollment = AutomationEventAdmitDefinitionSelectorV1Schema.safeParse({ automationId: claim.automationId,
+            triggerId: cause.triggerId, triggerRevision: cause.triggerRevision, sourceSelectorId: cause.evidence.sourceSelectorId });
+          if (!sourceEnrollment.success) return refuse('preview_source', 'invalid_input');
           const preview = await params.resolveDeploymentPreviewWorkflow({
-            templateRef: storedDefinition.data.deploymentPreview, event: event.data,
+            templateRef: storedDefinition.data.deploymentPreview, event: event.data, sourceEnrollment: sourceEnrollment.data,
             runId: claim.runId, ...(claim.signal ? { signal: claim.signal } : {}),
           });
           if (preview.kind !== 'available') {
@@ -2327,6 +2334,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           });
         }
       } catch (error) {
+        claim.signal?.throwIfAborted();
+        const previewFailure = storedDefinition.data.deploymentPreview ? parseActionExecuteFailure(error) : null;
+        if (previewFailure) return refuse('preview_source', previewFailure.errorCode, undefined, previewFailure.details);
         return refuseSourceRead('source', error);
       }
       if (!source || claim.causeWorkDepth === undefined

@@ -621,6 +621,19 @@ describe("Automation Event stored-definition projection", () => {
         })).rejects.toMatchObject({ code: "caller_materialization_not_current" });
     });
 
+    it("reads only the exact enrolled trigger revision for a finite Source read", async () => {
+        await seed(2);
+        const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId(2) } });
+        const definition = { automationId: trigger.automationId, triggerId: trigger.id,
+            triggerRevision: trigger.revision, sourceSelectorId: trigger.sourceSelectorId };
+        const read = (triggerRevision: number) => readAutomationEventStoredDefinitionsV1({
+            accountId: ACCOUNT_ID, caller,
+            input: { transport: { kind: 'checkpointedPull' }, definition: { ...definition, triggerRevision } },
+        });
+        expect(await read(trigger.revision)).toMatchObject({ kind: 'page', definitions: [definition] });
+        expect(await read(trigger.revision + 1)).toMatchObject({ kind: 'page', definitions: [] });
+    });
+
     it("uses revision-bound keyset pages to disclose only the exact materialization's opaque stored envelopes", async () => {
         await seed(501);
 

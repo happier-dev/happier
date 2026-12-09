@@ -2,11 +2,13 @@ import type { PluginInvocationCaller } from '@happier-dev/plugin-sdk';
 import type { PluginMachineMaterializationRefV1, QualifiedConnectedAccountPurposeTeamResourceSelectionV1 } from '@happier-dev/protocol';
 import { AutomationEventAdmitDefinitionSelectorV1Schema, type AutomationEventAdmitDefinitionSelectorV1,
     type AutomationEventSourceDefinitionV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
+import type { AutomationEventActionHttpCallerV1 } from '@happier-dev/protocol/automations/automationEventV1';
+import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { ConnectedAccountActionFormTeamSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { arePluginMachineMaterializationRefsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
-import { GITHUB_BROKER_WATCHER_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { GITHUB_BROKER_WATCHER_V1, ProviderBrokerWatcherOpenRequestV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { z } from 'zod/mini';
 
 import {
@@ -61,6 +63,33 @@ export function createAutomationEventWatcherBroker(transport: TeamCredentialWatc
     }
 
     return Object.freeze({
+        bindPreviewSource({ caller, definition, previewEnvironmentId, pullRequest }: Readonly<{
+            caller: AutomationEventActionHttpCallerV1;
+            definition: AutomationEventSourceDefinitionV1;
+            previewEnvironmentId: string;
+            pullRequest: Readonly<{ id: string; number: number }>;
+        }>): WatcherRead | null {
+            const { service, backgroundServiceId, attemptActionId, purposeId } = GITHUB_BROKER_WATCHER_V1;
+            if (caller.pluginId !== service.pluginId || caller.contributionLocalId !== backgroundServiceId
+                || definition.eventRef.pluginId !== service.pluginId
+                || definition.eventRef.localId !== GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1) return null;
+            const config = watcherSourceConfigSchema.safeParse(definition.sourceConfig);
+            if (!config.success || config.data.credentialRef.selection.deliveryMode !== 'brokered') return null;
+            const { automationId, triggerId, triggerRevision, sourceSelectorId } = definition;
+            const { repository, credentialRef } = config.data;
+            const preview = ProviderBrokerWatcherOpenRequestV1Schema.shape.preview.safeParse({
+                environmentId: previewEnvironmentId,
+                pullRequestId: pullRequest.id,
+                pullRequestPath: `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/pulls/${pullRequest.number}`.toLowerCase(),
+            });
+            if (!preview.success || !preview.data) return null;
+            return createTeamCredentialWatcherRead({ ...transport, caller,
+                activation: { automationId, triggerId, triggerRevision, sourceSelectorId },
+                teamId: credentialRef.teamId, resourceId: credentialRef.selection.resourceId,
+                purpose: { consumer: { pluginId: service.pluginId, localId: attemptActionId }, purpose: purposeId },
+                repository, preview: preview.data,
+            });
+        },
         bind(request: AutomationEventWatcherBindingInput, occurrenceSignal: AbortSignal, resolveAdopted: Occurrence['resolveAdopted']): PluginHttpRuntimeAdapter | null {
             const { caller, selected } = request;
             const { service, backgroundServiceId } = GITHUB_BROKER_WATCHER_V1;

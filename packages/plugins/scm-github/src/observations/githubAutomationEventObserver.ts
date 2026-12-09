@@ -326,6 +326,25 @@ function parseObservedSource(
   });
 }
 
+/** Prepare a single PR read from the exact enrollment opened by the Source host. */
+export function prepareGithubPreviewSourceRead(definition: GithubAutomationEventSourceDefinitionV1) {
+  const source = parseObservedSource(definition);
+  if (!source?.previewTemplate) return null;
+  if (!source.credentialRef) throw new PluginError({ code: 'github_credential_unavailable' });
+  return {
+    credentialRef: source.credentialRef,
+    async read(context: Parameters<typeof createGithubWatcherApiClient>[0], pullRequest: Readonly<{ id: string; number: number }>) {
+      try {
+        const client = await createGithubWatcherApiClient(context, source.credentialRef);
+        return await createGithubOpenPreviewPullRequestReader(client, source.repository)(pullRequest.number, pullRequest.id);
+      } catch (error) {
+        if (error instanceof GithubCiReadError) throw new PluginError({ code: error.failure.code });
+        throw error;
+      }
+    },
+  };
+}
+
 async function pollRepositoryEvents(input: Readonly<{
   context: PluginInvocationContext;
   source: GithubAutomationObservedSourceV1;

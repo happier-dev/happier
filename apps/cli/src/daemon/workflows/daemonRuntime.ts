@@ -2,6 +2,7 @@ import { prepareWorkflowDataCreationResultCapture } from '@/deployments/targets/
 import { prepareWorkflowDeploymentResultCapture } from '@/deployments/targets/workflowDeploymentResult';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { resolveDeploymentPreviewWorkflowSourceForHost } from '@/deployments/previewWorkflowSourceForHost';
+import { readCurrentGithubPreviewSourceForHost } from '@/plugins/runtime/automations/readCurrentGithubPreviewSource';
 import type {
   AccountApiTokensListActionOutputV1,
   WorkflowAcceptedAuthorizationV1,
@@ -474,11 +475,16 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         resolveMaterializationHost,
         ...(openTarget ? { restoreManagedWorkspaceSource: (workspace, signal) =>
           ensureAcceptedManagedWorkspaceTarget({ workspace, requesterAccountId: params.accountId, openTarget, signal }) } : {}),
-        resolveDeploymentPreviewWorkflow: async ({ templateRef, event, runId, signal }) => {
+        resolveDeploymentPreviewWorkflow: async ({ templateRef, event, sourceEnrollment, runId, signal }) => {
           const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
           try {
-            return await resolveDeploymentPreviewWorkflowSourceForHost({ templateRef, event, occurrenceKey: runId,
-              executor: actionExecutor, credentials: params.credentials, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+            const serverHttpBaseUrl = resolveServerHttpBaseUrl();
+            return await resolveDeploymentPreviewWorkflowSourceForHost({ templateRef, event, sourceEnrollment, occurrenceKey: runId,
+              executor: actionExecutor, credentials: params.credentials, serverHttpBaseUrl,
+              readCurrentPullRequest: async request => (await readCurrentGithubPreviewSourceForHost({
+                credentials: params.credentials, serverHttpBaseUrl, templateRef: request.templateRef,
+                enrollment: request.sourceEnrollment, pullRequest: { id: request.event.id, number: request.event.number }, signal,
+              })).current,
               contributes: lease.registry.contributes, ...(signal ? { signal } : {}) });
           } finally { await lease.release(); }
         },

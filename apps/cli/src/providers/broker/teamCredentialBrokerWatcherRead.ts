@@ -3,7 +3,9 @@ import { isPluginHttpCredentialHeader } from '@happier-dev/cli-common/plugins/ht
 import type { DaemonConnectedAccountPurposeBindingRuntime } from '@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
 import { createGlobalFetchRuntime } from '@/plugins/runtime/fetch/globalFetchRuntime';
 import { createPluginHttpService, type PluginHttpRuntimeAdapter } from '@/plugins/runtime/fetch/service';
+import { z } from 'zod/mini';
 import type { startDaemonProviderBrokerRuntime } from './daemonProviderBrokerRuntime';
+import { isProviderBrokerApplicationControlHeader } from './providerBrokerApplicationFailure';
 
 const GITHUB_API_ORIGIN = 'https://api.github.com';
 const WATCHER_REQUEST_HEADERS = new Set(['accept', 'if-none-match', 'user-agent', 'x-github-api-version']);
@@ -11,6 +13,7 @@ const GITHUB_WATCHER_READ_PATH = /^\/repos\/[a-z\d][a-z\d-]*\/(?!\.{1,2}(?:\/|$)
 // GitHub may return this alternate collection URL in a pagination link. The
 // watcher validates the immutable repository ID before forwarding that page.
 const GITHUB_WATCHER_PAGE_PATH = /^\/repositories\/[1-9]\d*\/actions\/runs$/;
+const githubPullRequestIdentity = z.looseObject({ id: z.int().check(z.positive()) });
 
 type WatcherRead = NonNullable<Parameters<typeof startDaemonProviderBrokerRuntime>[0]['watcherReads']>;
 
@@ -23,9 +26,10 @@ export function createTeamCredentialBrokerWatcherRead(input: Readonly<{
   return async ({ authority, requestId, request }) => {
     // The sender owns exact repository admission under its decrypted Event
     // definition. The carrier can spend the grant only on these watcher reads.
-    const checksPost = request.method === 'POST' && request.pathAndQuery === '/v1/graphql';
+    const { preview } = authority.payload;
+    const checksPost = !preview && request.method === 'POST' && request.pathAndQuery === '/v1/graphql';
     const get = request.method === 'GET' && request.body === undefined && request.pathAndQuery.startsWith('/v1/');
-    if (!checksPost && !get) {
+    if ((!checksPost && !get) || (preview && request.pathAndQuery !== `/v1${preview.pullRequestPath}`)) {
       return { ok: false, reasonCode: 'route_not_allowed' };
     }
     const url = new URL(GITHUB_API_ORIGIN + request.pathAndQuery.slice('/v1'.length));
@@ -33,7 +37,7 @@ export function createTeamCredentialBrokerWatcherRead(input: Readonly<{
       ? (await import('@happier-dev/plugins-scm-github/checks-watcher')).readGithubWatcherChecksQuery(request.body)
       : null;
     if (checksPost ? checks === null
-      : !GITHUB_WATCHER_READ_PATH.test(url.pathname) && !GITHUB_WATCHER_PAGE_PATH.test(url.pathname)) {
+      : !preview && !GITHUB_WATCHER_READ_PATH.test(url.pathname) && !GITHUB_WATCHER_PAGE_PATH.test(url.pathname)) {
       return { ok: false, reasonCode: 'route_not_allowed' };
     }
     const { source, consumer } = authority.payload;
@@ -79,10 +83,24 @@ export function createTeamCredentialBrokerWatcherRead(input: Readonly<{
           ...(checks ? { 'content-type': 'application/json' } : {}), authorization },
         ...(checks ? { body: checks.body } : {}),
       }, { signal });
+      const ok = response.status >= 200 && response.status < 300;
+      if (preview && ok) {
+        // GitHub's URL number and immutable PR ID are different identifiers.
+        // Match the admitted ID before disclosing the response to the initiator.
+        let body: unknown;
+        try { body = JSON.parse(new TextDecoder().decode(response.body)); } catch {
+          return { ok: false, reasonCode: 'route_not_allowed' };
+        }
+        const identity = githubPullRequestIdentity.safeParse(body);
+        if (!identity.success || String(identity.data.id) !== preview.pullRequestId) {
+          return { ok: false, reasonCode: 'route_not_allowed' };
+        }
+      }
       const headers = Object.fromEntries(Object.entries(response.headers)
-        .filter(([name]) => !isPluginHttpCredentialHeader(name.toLowerCase()) && name.toLowerCase() !== 'set-cookie'));
+        .filter(([name]) => !isPluginHttpCredentialHeader(name.toLowerCase()) && name.toLowerCase() !== 'set-cookie'
+          && (!preview || !isProviderBrokerApplicationControlHeader(name))));
       return { ok: true, response: {
-        ok: response.status >= 200 && response.status < 300,
+        ok,
         status: response.status,
         statusText: '',
         headers,

@@ -33,6 +33,7 @@ import { preparePreviewCompanionTemplateCreationForHost, preparePreviewTemplateC
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createDeploymentPreparationContentArtifactIdV1, type DeploymentPreparationContentSlotV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { deploymentPreparationOperationForActionV1 } from '@happier-dev/protocol/deployments/deploymentPreparationAdmissionV1';
+import type { AutomationEventAdmitDefinitionSelectorV1 } from '@happier-dev/protocol/automations/automationEventV1';
 export { resolveEnvironmentCreateCopyForHost, type EnvironmentCreateCopyResolution,
     type EnvironmentCreateCopyHost } from './resolveEnvironmentCreateCopyForHost';
 
@@ -56,6 +57,7 @@ export type EnvironmentCreatePreviewResolution = Readonly<{
     input: DeploymentEnvironmentCreateIntentInputV1; provenance?: DeploymentPreviewProvenanceV1;
     templateEnvironmentName?: string;
     fork?: boolean;
+    sourceEnrollment?: AutomationEventAdmitDefinitionSelectorV1;
     domain?: NonNullable<import('@happier-dev/protocol/deployments/deploymentPreviewTemplateV1').DeploymentPreviewTemplateV1['domain']>;
     nativeTemplate?: PreviewTemplateCreationPlanForHost;
     dataTargetLinks?: readonly Readonly<{ targetLink: DeploymentTargetLinkHeaderV1; content: DeploymentTargetLinkProviderContentV1 }>[];
@@ -225,6 +227,7 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                     : copy?.content?.ownServer ?? createOwnServerEnvironmentConfigurationV1(),
                 ...(preview.nativeTemplate ? { template: preview.nativeTemplate.template } : {}),
                 ...(preview.provenance === undefined ? {} : { previewProvenance: preview.provenance,
+                    ...(preview.sourceEnrollment ? { previewSourceEnrollment: preview.sourceEnrollment } : {}),
                     ...(context.executionRunWorkflowRunId ? { previewCreationRunId: context.executionRunWorkflowRunId } : {}) }) });
             let definitionCommitment: string | undefined;
             if (input.copyFrom !== undefined || commitDefinitionForReview) {

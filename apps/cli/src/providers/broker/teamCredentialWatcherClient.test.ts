@@ -115,6 +115,28 @@ describe('Team credential watcher reads', () => {
     const graphQlRequest = fetchImpl.mock.calls.at(-1)?.[1];
     expect(graphQlRequest?.method).toBe('POST');
     await expect(new Response(graphQlRequest?.body).json()).resolves.toEqual(checks);
+
+    const previewPath = '/repos/acme/widget/pulls/12';
+    const preview = { environmentId: 'template', pullRequestId: '1278945', pullRequestPath: previewPath };
+    const previewBrokerOpen = { ...brokerOpen, authority: { ...brokerOpen.authority, payload: {
+      ...brokerOpen.authority.payload, preview: { pullRequestId: preview.pullRequestId, pullRequestPath: previewPath },
+    } } };
+    const previewOpen = vi.fn<TeamCredentialWatcherTransport['openBroker']>(async () => previewBrokerOpen);
+    const finite = createTeamCredentialWatcherRead({ ...watcher, openBroker: previewOpen, preview });
+    await expect(finite.adapter.request({ url: first, redirect: 'error' }, opts))
+      .rejects.toMatchObject({ code: 'broker_binding_changed' });
+    await expect(finite.adapter.request({ url: `https://api.github.com${previewPath}/files`, redirect: 'error' }, opts))
+      .rejects.toMatchObject({ code: 'broker_binding_changed' });
+    await expect(finite.adapter.request({ url: `https://api.github.com${previewPath}`, redirect: 'error' }, opts))
+      .resolves.toMatchObject({ status: 200 });
+    expect(previewOpen.mock.calls.map(([request]) => request)).toEqual([
+      { v: 1, scope: 'automation_event_watcher', resourceId: 'resource', initiatorMachineId: 'watcher',
+        caller: watcher.caller, activation, preview },
+    ]);
+    expect(openTunnel.mock.calls.at(-1)?.[0].refreshBrokerOpen).toBeUndefined();
+    expect(fetchImpl.mock.calls.at(-1)?.[0]).toBe(`http://127.0.0.1:1234/v1${previewPath}`);
+    await finite.dispose();
+
     const renewed = { ok: true, authority: { ...brokerOpen.authority, payload: { ...brokerOpen.authority.payload,
       grantId: 'renewed-grant', issuedAt: expiresAt, expiresAt: expiresAt + DIRECT_ROUTE_GRANT_TTL_MS.directTcpTunnel,
     } } } satisfies ProviderBrokerWatcherRefreshResponseV1;
@@ -132,17 +154,17 @@ describe('Team credential watcher reads', () => {
       expect(reads.map(result => result.status)).toEqual([200, 200]);
       expect(openBroker).toHaveBeenCalledTimes(2);
       expect(openBroker.mock.calls[1]?.[0]).toEqual({ ...openBroker.mock.calls[0]?.[0], refreshAuthority: brokerOpen.authority });
-      expect(openTunnel).toHaveBeenCalledOnce();
-      await expect(openTunnel.mock.calls[0]?.[0].refreshBrokerOpen()).resolves.toEqual({ ...renewed, target: brokerOpen.target });
+      expect(openTunnel).toHaveBeenCalledTimes(2);
+      await expect(openTunnel.mock.calls[0]?.[0].refreshBrokerOpen?.()).resolves.toEqual({ ...renewed, target: brokerOpen.target });
       expect(openBroker).toHaveBeenCalledTimes(2);
       clock.mockReturnValue(renewed.authority.payload.expiresAt - ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS);
       openBroker.mockResolvedValueOnce({ ok: false, reasonCode: 'resource_unavailable' });
       await expect(read.adapter.request({ url: first, redirect: 'error' }, opts)).rejects.toMatchObject({ code: 'resource_unavailable' });
-      expect(fetchImpl).toHaveBeenCalledTimes(5);
+      expect(fetchImpl).toHaveBeenCalledTimes(6);
       await read.dispose();
       await expect(read.adapter.request({ url: first, redirect: 'error' }, opts)).rejects.toMatchObject({ name: 'AbortError' });
       expect(openBroker).toHaveBeenCalledTimes(3);
-      expect(close).toHaveBeenCalledOnce();
+      expect(close).toHaveBeenCalledTimes(2);
     } finally {
       clock.mockRestore();
       await read.dispose();

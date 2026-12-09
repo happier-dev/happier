@@ -27,12 +27,24 @@ import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { AutomationEventAdmitDefinitionSelectorV1Schema, AutomationEventStoredDefinitionsReadHttpRequestV1Schema,
+    AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationEventV1';
+import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { GITHUB_BROKER_WATCHER_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
+import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
+import * as machineRegistration from '@/daemon/machineIdentity/machineRegistrationStore';
+import { DeploymentEnvironmentCreateIntentInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 
 afterEach(() => vi.restoreAllMocks());
 
+const sourceEnrollment = AutomationEventAdmitDefinitionSelectorV1Schema.parse({ automationId: 'automation-1',
+    triggerId: 'preview-trigger', triggerRevision: 7, sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631' });
+
 function fixture(scenario: Readonly<{ inventory: 'complete' | 'partial'; productionPage: number; existing?: boolean;
     sameRepository?: boolean; allowCreate?: boolean; privateForkSelections?: boolean; domain?: boolean; domainRefused?: boolean;
-    originHome?: string }>) {
+    originHome?: string; omitEnrollment?: boolean }>) {
     const repository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'owner/app' };
     const template = createDeploymentEnvironmentDetailV1();
     template.environment.serverId = 'srv_home';
@@ -70,6 +82,7 @@ function fixture(scenario: Readonly<{ inventory: 'complete' | 'partial'; product
             pullRequestId: '17' }, firstTargetLink: { contentArtifactId: 'fork-link', contentHeaderVersion: 1,
             contentBodyVersion: 1, machines: [{ machineId: 'host', installationId: 'installation-host' }] } });
     const forkContent = { ...template.content, previewTemplate: undefined, bindings: [],
+        ...(scenario.omitEnrollment ? {} : { previewSourceEnrollment: sourceEnrollment }),
         definition: { kind: 'repository', ref: 'a'.repeat(40), compose: { path: 'compose.yaml', profiles: [], services: [] } },
         previewProvenance: { v: 1, templateEnvironmentId: template.environment.id,
             runtimeTargetLinkId: template.environment.runtimeTargetLinkId, repository,
@@ -80,13 +93,43 @@ function fixture(scenario: Readonly<{ inventory: 'complete' | 'partial'; product
         previewTemplateEnvironmentId: template.environment.id, previewRepositoryId: 'repository',
         previewPullRequestId: '17', previewTargetLinkId: template.environment.runtimeTargetLinkId };
     const mutations: string[] = [];
+    let currentHead = 'a'.repeat(40);
+    const readCurrentPullRequest = async () => ({ enrollment: sourceEnrollment, current: {
+        id: forkContent.previewProvenance.pullRequestId, number: forkContent.previewProvenance.pullRequestNumber,
+        action: 'synchronize' as const, headSha: currentHead,
+        headRepository: forkContent.previewProvenance.headRepository, baseRepository: repository,
+        headRef: 'topic', baseRef: 'main', author: { ...forkContent.previewProvenance.author, kind: 'human' as const },
+    } });
+    const { pluginId } = GITHUB_BROKER_WATCHER_V1.service;
+    const occurrenceId = createPluginRuntimeOccurrenceId(pluginId);
+    const materialization = { pluginId, machineId: 'host', materializationId: 'github-materialization' };
+    const eventRef = { pluginId, localId: GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 };
+    const eventDeclarationRelease = { release: { pluginId, version: '1.0.0' },
+        archiveDigestSha256: `sha256:${'a'.repeat(64)}` };
+    const enrollmentReads: Array<typeof sourceEnrollment | undefined> = [];
+    // The test provider gives the plugin-bridge response. The installed host still opens the
+    // enrollment through its real Home transport and protected-content codec.
+    const pluginLease = {
+        source: 'active', durableRevision: 1, release: async () => {},
+        registry: {
+            contributes: { automationEligibleEvents: [] },
+            activateContributionsOnDemand: async () => {},
+            resolveCurrentPluginMaterializationRef: () => materialization,
+            readPluginOccurrenceId: () => occurrenceId, isPluginOccurrenceCurrent: () => true,
+            readPluginSourceCustody: () => ({ kind: 'managed', immutableGenerationId: 'github-generation', installSource: 'archive' }),
+            targetActionInvocations: { readCurrentGithubPreviewSource: async () => (await readCurrentPullRequest()).current },
+        },
+    } as PluginRuntimeRegistryLease;
     const native = vi.fn(async (_request: unknown, _snapshot: unknown) => { throw new Error('Native acquisition test boundary'); });
     const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new Error('Unapproved fork acquired provider'); });
     const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(79));
     vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
-    vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
+    const identity = { version: 1 as const,
         installationId: 'installation-host', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
-        privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+        privateKey: Buffer.from(keys.secretKey).toString('base64url') };
+    vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
+    vi.spyOn(installationStore, 'readOrCreateInstallationIdentity').mockResolvedValue(identity);
+    vi.spyOn(machineRegistration, 'readActiveMachineId').mockResolvedValue('host');
     const installation = { machineId: 'host', installationId: 'installation-host',
         publicKey: Buffer.from(keys.publicKey).toString('base64url') };
     const published = new Map<string, Record<string, unknown>>();
@@ -111,6 +154,21 @@ function fixture(scenario: Readonly<{ inventory: 'complete' | 'partial'; product
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
     });
     vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
+        if (url === `https://home.test${AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1}`) {
+            const request = AutomationEventStoredDefinitionsReadHttpRequestV1Schema.parse(body);
+            expect(request.previewEnvironmentId).toBe(template.environment.id);
+            enrollmentReads.push(request.input.definition);
+            if (request.input.definition !== undefined) expect(request.input.definition).toEqual(sourceEnrollment);
+            return { status: 200, data: { kind: 'page', revision: '1', eventDeclarationRelease, nextCursor: null,
+                definitions: [{ ...sourceEnrollment, eventRef, sourceContractVersion: 1, payloadSchema: { type: 'object' },
+                    deploymentPreview: { serverId: template.environment.serverId, environmentId: template.environment.id },
+                    observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: materialization },
+                    storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                        mode: 'plain', binding: { v: 1, ...sourceEnrollment, triggerKind: 'pluginEvent', eventRef },
+                        definition: { v: 1, sourceInstanceId: 'github:repository:41', sourceConfig: {},
+                            displayLabel: 'GitHub PR previews', filter: null, maximumObservationAgeMs: null },
+                    }) }] } };
+        }
         if (url !== 'https://home.test/v1/artifacts' || !body || typeof body !== 'object'
             || !('id' in body) || typeof body.id !== 'string') throw new Error('Unexpected Artifact publication');
         mutations.push('POST /v1/artifacts');
@@ -181,6 +239,7 @@ function fixture(scenario: Readonly<{ inventory: 'complete' | 'partial'; product
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
     const owner = createDaemonDeploymentActionDeps({ credentials: { token, encryption: null }, serverId: 'srv_home',
         serverHttpBaseUrl: 'https://home.test', machineId: 'host', runtime: { acquire: native, acquireCandidate: native },
+        acquirePluginRuntimeRegistryLease: async () => pluginLease,
         resolveRequesterIdentity: async () => ({ kind: 'owner_person', requester: { serverId: 'srv_home', accountId: 'owner',
             machineId: 'host', installationId: 'installation-host' } }) });
     // Approval persistence and HTTP/native/provider IO are the genuine boundaries.
@@ -220,8 +279,50 @@ function fixture(scenario: Readonly<{ inventory: 'complete' | 'partial'; product
         verifyMachineAdmissionCurrent: async () => true,
         actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
             'deployments.environments.create': ['cli'], 'deployments.deploy': ['cli'] } }) };
-    return { executor, owner, root, forkContent, context, approvals, stored, mutations, native, provider, forkEnvironment, template };
+    return { executor, owner, root, forkContent, context, approvals, stored, mutations, native, provider, forkEnvironment, template,
+        setCurrentHead: (head: string) => { currentHead = head; }, readCurrentPullRequest, enrollmentReads };
 }
+
+it('refuses a stale fork Create before review or any mutation', async () => {
+    const { executor, root, context, approvals, mutations, native, setCurrentHead } = fixture({ inventory: 'complete',
+        productionPage: 0, allowCreate: true });
+    setCurrentHead('b'.repeat(40));
+    const result = await executor.execute('deployments.environments.create', root, context);
+    expect(result).toMatchObject({ ok: false, errorCode: 'approval_stale' });
+    expect(approvals).toEqual([]);
+    expect(mutations).toEqual([]);
+    expect(native).not.toHaveBeenCalled();
+});
+
+it('refuses an approved fork Create when the retained head moves before execution', async () => {
+    const { executor, root, forkContent, context, stored, mutations, native, setCurrentHead, enrollmentReads } = fixture({ inventory: 'complete',
+        productionPage: 0, allowCreate: true });
+    const authored = DeploymentEnvironmentCreateIntentInputV1Schema.parse({ serverId: root.serverId,
+        projectSourceId: root.projectSourceId, requestKey: root.requestKey, mode: 'apply',
+        purpose: root.purpose, protection: root.protection, deployerMode: root.deployerMode,
+        preview: { ...root.preview, provenance: forkContent.previewProvenance, headSha: forkContent.definition.ref } });
+    const proposed = await executor.execute('deployments.environments.create', authored, context);
+    expect(proposed).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(enrollmentReads).toEqual([undefined]);
+    const published = [...mutations];
+    setCurrentHead('b'.repeat(40));
+    await executor.execute('approval.request.decide', { artifactId: 'fork-approval', decision: 'approve' },
+        { ...context, surface: 'ui' });
+    expect(stored.get('fork-approval')?.execution).toMatchObject({ ok: false, errorCode: 'approval_stale' });
+    expect(enrollmentReads).toEqual([undefined, sourceEnrollment]);
+    expect(mutations).toEqual(published);
+    expect(native).not.toHaveBeenCalled();
+});
+
+it('opens legacy protected preview content and refuses a prepared fork with no retained enrollment', async () => {
+    const { executor, root, context, approvals, mutations, enrollmentReads } = fixture({ inventory: 'complete',
+        productionPage: 0, omitEnrollment: true });
+    const result = await executor.execute('deployments.environments.create', root, context);
+    expect(result).toMatchObject({ ok: false, errorCode: 'source_unavailable' });
+    expect(approvals).toEqual([]);
+    expect(enrollmentReads).toEqual([]);
+    expect(mutations).toEqual([]);
+});
 
 it('refuses replay on a different Home while keeping the local routing profile distinct from Home identity', async () => {
     const { executor, root, context, native, mutations } = fixture({ inventory: 'complete',
@@ -235,11 +336,12 @@ it('refuses replay on a different Home while keeping the local routing profile d
 });
 
 it.each([false, true])('retains the real fork preparation person demand until its exact accepted replay (%s)', async accepted => {
-    const { owner, root, forkContent, context, mutations, native } = fixture({ inventory: 'complete', productionPage: 0 });
-    const prepared = await prepareForkPreviewCreateForHost({ prepared: root,
+    const { owner, root, forkContent, context, mutations, native, readCurrentPullRequest } = fixture({ inventory: 'complete', productionPage: 0 });
+    const prepared = await prepareForkPreviewCreateForHost({ prepared: root, checkCurrentBeforeReview: !accepted,
         content: DeploymentEnvironmentContentV1Schema.parse(forkContent), context }, {
         storage: owner.deploymentAction!,
         readEnvironment: async () => { throw new Error('Fresh preview must not read an existing child'); },
+        readCurrentPullRequest,
     });
     const retained = { prepared };
     const result = await prepareHostReviewedChildrenV1({ ...retained, actionId: 'deployments.environments.create',
@@ -273,8 +375,9 @@ it.each([
 });
 
 it('requires a new approval for a new fork head', async () => {
-    const { executor, root, context, approvals, mutations, native } = fixture({ inventory: 'complete', productionPage: 0 });
+    const { executor, root, context, approvals, mutations, native, setCurrentHead } = fixture({ inventory: 'complete', productionPage: 0 });
     const first = await executor.execute('deployments.environments.create', root, context);
+    setCurrentHead('b'.repeat(40));
     const second = await executor.execute('deployments.environments.create', { ...root,
         requestKey: 'fork-create-b', contentArtifactId: 'fork-content-next' }, context);
     expect(first).toMatchObject({ ok: true, result: { artifactId: 'fork-approval' } });
@@ -287,7 +390,7 @@ it('requires a new approval for a new fork head', async () => {
 });
 
 it('carries fork consent through the existing UI review and rejects that review for another head', async () => {
-    const { executor, root, context, approvals, mutations, native } = fixture({ inventory: 'complete',
+    const { executor, root, context, approvals, mutations, native, setCurrentHead } = fixture({ inventory: 'complete',
         productionPage: 0, allowCreate: true, privateForkSelections: true });
     const ui = { ...context, surface: 'ui' as const, interactivePresentation: 'unavailable' as const };
     const review = await executor.execute('deployments.environments.create', root, ui);
@@ -302,12 +405,14 @@ it('carries fork consent through the existing UI review and rejects that review 
         reviewDigest: review.details.reviewDigest, requestId: ui.actionRequestId!, accountId: 'owner', serverId: ui.serverIdentityId!,
         target: ui.externalActionTarget! };
     const changed = { ...root, requestKey: 'fork-create-b', contentArtifactId: 'fork-content-next' };
+    setCurrentHead('b'.repeat(40));
     const stale = await executor.execute('deployments.environments.create', changed, { ...ui,
         presentUserConfirmation: { ...confirmation,
             inputDigest: computeActionInputApprovalDigestV1('deployments.environments.create', changed) } });
     expect(stale, JSON.stringify(stale)).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
     expect(mutations).toEqual([]);
     expect(native).not.toHaveBeenCalled();
+    setCurrentHead('a'.repeat(40));
     const accepted = await executor.execute('deployments.environments.create', root, { ...ui, presentUserConfirmation: confirmation });
     expect(native, JSON.stringify(accepted)).toHaveBeenCalledTimes(1);
     expect(native.mock.calls[0]?.[1]).toMatchObject({ content: {
@@ -358,7 +463,7 @@ it.each([
     content.previewTemplate = { ...content.previewTemplate!, forkPreviews: 'off', bindingBlueprints: [] };
     const composed = await resolvePreviewWorkflowForHost({
         templateRef: { serverId: environment.serverId, environmentId: environment.id },
-        occurrenceKey: action,
+        occurrenceKey: action, sourceEnrollment, readCurrentPullRequest: async ({ event }) => event,
         event: { id: '17', number: 1, action, ...(title === undefined ? {} : { title }),
             headSha: (action === 'opened' ? 'a' : 'b').repeat(40), headRef: 'topic', baseRef: 'main',
             baseRepository: repository, headRepository: repository, author: { id: 'owner', login: 'owner', kind: 'human' } },
@@ -569,26 +674,26 @@ it('enforces fork PR currentness before review and before admitted Create/Deploy
     };
 
     // Preparation refuses when the exact PR reader reports closed or a moved head SHA.
-    await expect(prepareForkPreviewCreateForHost({ prepared: root, content: parsedContent, context }, {
+    await expect(prepareForkPreviewCreateForHost({ prepared: root, content: parsedContent, context, checkCurrentBeforeReview: true }, {
         storage: owner.deploymentAction!,
         readEnvironment: async () => { throw new Error('Unexpected existing environment read'); },
-        readCurrentPullRequest: async () => null,
+        readCurrentPullRequest: async () => ({ enrollment: sourceEnrollment, current: null }),
     })).rejects.toMatchObject({ code: 'approval_stale' });
 
-    await expect(prepareForkPreviewCreateForHost({ prepared: root, content: parsedContent, context }, {
+    await expect(prepareForkPreviewCreateForHost({ prepared: root, content: parsedContent, context, checkCurrentBeforeReview: true }, {
         storage: owner.deploymentAction!,
         readEnvironment: async () => { throw new Error('Unexpected existing environment read'); },
-        readCurrentPullRequest: async () => ({ ...openCurrent, headSha: 'e'.repeat(40) }),
+        readCurrentPullRequest: async () => ({ enrollment: sourceEnrollment, current: { ...openCurrent, headSha: 'e'.repeat(40) } }),
     })).rejects.toMatchObject({ code: 'approval_stale' });
 
     // Admitted execution re-checks PR currentness before Create/Deploy.
     let currentPr: typeof openCurrent | null = openCurrent;
     const invoked: unknown[] = [];
-    const prepared = await prepareForkPreviewCreateForHost({ prepared: root, content: parsedContent, context }, {
+    const prepared = await prepareForkPreviewCreateForHost({ prepared: root, content: parsedContent, context, checkCurrentBeforeReview: true }, {
         storage: owner.deploymentAction!,
         readEnvironment: async () => { throw new Error('Unexpected existing environment read'); },
         create: async () => ({ ok: true, result: { ok: true, environmentId: 'fork-child', revision: 1, runtimeTargetLinkId: 'runtime-1' } }),
-        readCurrentPullRequest: async () => currentPr,
+        readCurrentPullRequest: async () => ({ enrollment: sourceEnrollment, current: currentPr }),
     });
     const child = { action: 'deployments.deploy' as const, role: 'preview.deploy', input: normalizeStrictJsonValue({
         serverId: root.serverId, environmentId: 'fork-child', targetLinkId: 'runtime-1',

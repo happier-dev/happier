@@ -3,6 +3,7 @@ import {
     DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/deployment-protocol';
@@ -166,9 +167,14 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
         let operationContext = saved;
         const binding = authorization?.binding;
         const database = binding?.deploymentReadAdmission;
-        if (!operationContext && requester && retainCleanup && binding?.sessionActionSource
-            && binding.deploymentDatabaseAccess && database && 'databaseTarget' in database
-            && database.databaseTarget.kind === 'managed_deployment') {
+        const preparation = binding?.deploymentPreparationAdmission;
+        const admittedSessionPurpose = binding?.sessionActionSource && (
+            binding.deploymentDatabaseAccess && database && 'databaseTarget' in database
+                && database.databaseTarget.kind === 'managed_deployment'
+            || binding.actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1
+                && preparation?.operation === 'create' && preparation.preview !== undefined
+        );
+        if (!operationContext && requester && retainCleanup && admittedSessionPurpose && binding) {
             // The Session's signed transport has the same Account and Machine grant
             // used at person ingress. Capture its settings in this invocation.
             const snapshot = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => bootstrapAccountSettingsContext({

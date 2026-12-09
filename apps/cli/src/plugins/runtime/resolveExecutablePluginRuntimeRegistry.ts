@@ -5310,6 +5310,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             : {}),
         resolveAutomationEventHistoryGapSource,
         bindAutomationEventWatcherRead: automationAssembly.bindAutomationEventWatcherRead,
+        bindPreviewSourceRead: automationAssembly.bindPreviewSourceRead,
         resolveOptionalAccess,
     });
     const committedTargetActionInvocations = targetActionInvocations;

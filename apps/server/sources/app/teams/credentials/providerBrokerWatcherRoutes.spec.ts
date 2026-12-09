@@ -1,7 +1,13 @@
 import { expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
-import { AutomationSourceSelectorIdV1Schema, AutomationTriggerIdSchema, sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol';
+import { AutomationSourceSelectorIdV1Schema, AutomationTriggerIdSchema, sealAutomationTriggerDefinitionStoredEnvelopeV1,
+    ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER,
+    encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import { projectDeploymentPreparationAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
+import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import {
     GITHUB_BROKER_WATCHER_V1,
     PROVIDER_BROKER_OPEN_HTTP_PATH_V1,
@@ -13,7 +19,9 @@ import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v
 
 import { createServiceAccountTokenIdentityFields } from '@/app/api/routes/connect/qualifiedConnectedAccounts/identity';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { auth } from '@/app/auth/auth';
 import { disableAutomationInTx } from '@/app/automations/automationCrudService';
+import { removeMachineAccessGrantInTx, resolveMachineAdmission } from '@/app/machines/machineAccess';
 import { resolvePeerMediationGrantSigningConfig } from '@/app/machines/peer/mediation/mintDirectRouteGrantV1';
 import { signProviderBrokerRouteGrantV1, verifyProviderBrokerRouteGrantSignatureV1 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
 import { createReleaseLessDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
@@ -22,13 +30,14 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createEnvPatcher, peerMediationGrantSigningEnv } from '@/testkit/env';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createSignedPluginInstallationPublisherHeader, createTrustedMachineInstallation } from '@/testkit/pluginInstallationPublisherTestkit';
 
 import { PROVIDER_BROKER_ROUTE_GRANT_TTL_MS } from './providerBrokerAdmission';
 import { registerTeamCredentialProviderBrokerRoutes } from './providerBrokerRoutes';
 
-it('refreshes a recently expired watcher only while its Event trigger and Team entitlement are current', async () => {
-    const harness = await createLightSqliteHarness({ tempDirPrefix: 'watcher-broker-open-', initAuth: false });
+it('renews ordinary watchers and opens finite preview reads under the original requester’s current Source and Team entitlement', async () => {
+    const harness = await createLightSqliteHarness({ tempDirPrefix: 'watcher-broker-open-', initAuth: true, initEncrypt: true });
     const app = createAuthenticatedTestApp();
     const signingVars = { ...peerMediationGrantSigningEnv(), HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1' };
     const env = createEnvPatcher(Object.keys(signingVars));
@@ -140,6 +149,11 @@ it('refreshes a recently expired watcher only while its Event trigger and Team e
             headers: { 'x-test-user-id': requester.id, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: header },
             payload,
         });
+        const unboundPreview = await open({ ...body, activation, preview: {
+            environmentId: 'absent-preview-template', pullRequestId: '1278945', pullRequestPath: '/repos/acme/widget/pulls/12',
+        } });
+        expect({ status: unboundPreview.statusCode, body: unboundPreview.json() })
+            .toEqual({ status: 200, body: { ok: false, reasonCode: 'resource_forbidden' } });
         const response = await open({ ...body, activation });
         expect({ status: response.statusCode, body: response.json() }).toMatchObject({ status: 200, body: { ok: true } });
         const result = ProviderBrokerWatcherOpenResponseV1Schema.parse(response.json());
@@ -235,6 +249,115 @@ it('refreshes a recently expired watcher only while its Event trigger and Team e
         await db.pluginMachineMaterialization.update({ where: { machineId_materializationId: { machineId: initiatorMachineId, materializationId } },
             data: { enabled: true } });
         expect(verifies()).toBe(true);
+
+        // The installed publisher remains the carrier initiator while a different
+        // Account's signed Create consumes its own exact Source and Team grant.
+        const actor = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const member = await db.teamMembership.create({ data: { teamId: team.id, accountId: actor.id, role: 'member' } });
+        await db.machine.update({ where: { id: initiatorMachineId }, data: {
+            metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/watcher', happyHomeDir: '/home/watcher/.happier' }),
+            daemonState: encodePlainMachineStoredContent({ status: 'running' }),
+            dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+        } });
+        const machineGrant = await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: requester.id,
+            machineId: initiatorMachineId, principal: { kind: 'account', accountId: actor.id }, level: 'admin' }));
+        expect(machineGrant.kind).toBe('saved');
+        const machine = await resolveMachineAdmission({ actorAccountId: actor.id, machineId: initiatorMachineId, requiredRole: 'use' });
+        if (machine.kind !== 'admitted') throw new Error('Requester Machine was not admitted');
+        const project = await db.projectSource.create({ data: { createdByAccountId: actor.id, name: 'Preview repo', audience: [], attachments: [] } });
+        const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: actor.id,
+            header: Buffer.from(encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Preview template' }), 'base64'),
+            body: Buffer.from(encodePlainArtifactStoredContent({ body: '{}' }), 'base64'),
+            headerVersion: 1, bodyVersion: 1, dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64') } });
+        const content = { contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        const template = await db.deploymentEnvironment.create({ data: { projectSourceId: project.id,
+            createdByAccountId: actor.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', ...content } });
+        const runtime = await db.deploymentTargetLink.create({ data: { environmentId: template.id,
+            createdByAccountId: actor.id, role: 'runtime', state: 'configured', sourceKind: 'host', hostTargetId: 'own-server',
+            targetKind: 'ownServer', ...content } });
+        await db.deploymentEnvironment.update({ where: { id: template.id }, data: { runtimeTargetLinkId: runtime.id } });
+        const enabledSource = await db.automation.create({ data: { accountId: actor.id, name: 'Preview admission', templateCiphertext: '{}',
+            deploymentEnvironmentId: template.id, deploymentPreviewRole: 'preview_admission' } });
+        const selectedTriggerId = AutomationTriggerIdSchema.parse(crypto.randomUUID());
+        const selectedSource = await db.automationTrigger.create({ data: { id: selectedTriggerId,
+            automationId: enabledSource.id, kind: 'pluginEvent', eventPluginId: manifest.id, eventLocalId: GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1, sourceSelectorId,
+            sourceContractVersion: 1, observationTransport: 'checkpointedPull', watcherMachineId: initiatorMachineId,
+            watcherMachineInstallationId: installationId, watcherPluginId: manifest.id, watcherMaterializationId: materializationId,
+            definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+                binding: { v: 1, automationId: enabledSource.id, triggerId: selectedTriggerId, triggerRevision: 0,
+                    triggerKind: 'pluginEvent', eventRef: { pluginId: manifest.id, localId: GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 }, sourceSelectorId },
+                definition: { v: 1, sourceInstanceId: 'fixture-preview-source', sourceConfig: {}, displayLabel: 'Preview source',
+                    filter: null, maximumObservationAgeMs: null },
+            })),
+        } });
+        const preview = { environmentId: template.id, pullRequestId: '1278945', pullRequestPath: '/repos/acme/widget/pulls/12' };
+        const target = { kind: 'machine' as const, machineId: initiatorMachineId };
+        const requestId = crypto.randomUUID();
+        const input = { projectSourceId: project.id, requestKey: crypto.randomUUID(), protection: 'nonProduction', purpose: 'preview',
+            deployerMode: 'managers', preview: { templateEnvironmentId: template.id, expectedTemplateRevision: template.revision,
+                pullRequestId: preview.pullRequestId, runtimeTargetLinkId: runtime.id } };
+        const actionId = DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1;
+        const sourceInstallationId = crypto.randomUUID();
+        const sourceMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: actor.id, installationId: sourceInstallationId,
+            metadata: encodePlainMachineStoredContent({ host: 'agent', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/agent', happyHomeDir: '/home/agent/.happier' }),
+            daemonState: encodePlainMachineStoredContent({ status: 'running' }),
+            dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+            installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+        } });
+        const sourceMaterializationId = 'actor-watcher-materialization';
+        await db.accountPluginIntent.create({ data: { accountId: actor.id, pluginId: manifest.id,
+            enabled: true, desiredVersion: null, writableCollections: [], releaseLessDeclaration: declaration } });
+        await db.pluginMachineMaterialization.create({ data: {
+            accountId: actor.id, serverIdentityId: await getOrCreateServerIdentityId(process.env),
+            machineId: sourceMachine.id, materializationId: sourceMaterializationId, pluginId: manifest.id, version: manifest.version,
+            sourceClass: 'bundledFirstParty', portableRelease: false, uiArtifacts: [], enabled: true,
+            trustState: 'trusted', observedAt: new Date(),
+        } });
+        // A retained child can resume on the other Account's Machine while its
+        // exact enrollment still observes from the requester's original Machine.
+        await db.automationTrigger.update({ where: { id: selectedSource.id }, data: {
+            watcherMachineId: sourceMachine.id, watcherMachineInstallationId: sourceInstallationId,
+            watcherMaterializationId: sourceMaterializationId,
+        } });
+        const agentSession = await db.session.create({ data: { accountId: actor.id, tag: crypto.randomUUID(),
+            metadata: '{}', encryptionMode: 'plain' } });
+        await db.accessKey.create({ data: { accountId: actor.id, machineId: sourceMachine.id, sessionId: agentSession.id, data: 'source' } });
+        const root = await auth.mintExternalActionExecutionAuthorization({ serverIdentityId: await getOrCreateServerIdentityId(process.env),
+            accountId: actor.id, authentication: { kind: 'account', tokenEpoch: actor.tokenEpoch },
+            machineId: initiatorMachineId, admittedMachineRole: machine.role, actionId, requestId, target,
+            deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1(actionId, input),
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input }),
+            sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: agentSession.id, starterDepth: 0, turnDepth: 0 },
+                sourceTurnId: 'approved-agent-turn', callerPermissionMode: null, requestId },
+            sessionActionSource: { machineId: sourceMachine.id, installationId: sourceInstallationId },
+        }, { input, resolveCurrentSessionMachine: async () => sourceMachine.id });
+        const finite = { ...body, preview, activation: { automationId: enabledSource.id, triggerId: selectedSource.id,
+            triggerRevision: selectedSource.revision, sourceSelectorId },
+            caller: { ...body.caller, requesterOperation: { authorizationToken: root.token, requestId } } };
+        expect((await open(finite)).json()).toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+        await db.teamCredentialMemberGrant.create({ data: { resourceId: resource.id, teamMembershipId: member.id, deliveryMode: 'brokered' } });
+        const finiteResponse = await open(finite);
+        const finiteResult = ProviderBrokerWatcherOpenResponseV1Schema.parse(finiteResponse.json());
+        expect(finiteResponse.statusCode).toBe(200);
+        expect(finiteResult).toMatchObject({ ok: true, authority: { payload: {
+            scope: 'automation_event_watcher', initiator: { accountId: requester.id, machineId: initiatorMachineId },
+            target: { custodianAccountId: custodian.id, machineId: broker.id },
+            preview: { pullRequestPath: preview.pullRequestPath, pullRequestId: preview.pullRequestId },
+        } } });
+        if (!finiteResult.ok) throw new Error(finiteResult.reasonCode);
+        expect((await open({ ...finite, preview: { ...preview, pullRequestId: '256' } })).json())
+            .toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+        expect((await open({ ...finite, caller: body.caller })).json()).toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+        expect((await open({ ...body, activation: finite.activation, refreshAuthority: finiteResult.authority })).json())
+            .toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+        expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: requester.id,
+            machineId: initiatorMachineId, principal: { kind: 'account', accountId: actor.id } })))
+            .toMatchObject({ kind: 'removed', effectiveAccess: 'none' });
+        expect((await open(finite)).json()).toMatchObject({ ok: true });
+        await db.automation.update({ where: { id: enabledSource.id }, data: { enabled: false } });
+        expect((await open(finite)).json()).toEqual({ ok: false, reasonCode: 'resource_forbidden' });
     } finally {
         env.restore();
         await app.close();

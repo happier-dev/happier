@@ -5,13 +5,17 @@ import type { ManagedPluginWebhookRequestV1, ManagedPluginWebhookResultV1 } from
 import { GITHUB_BROKER_WATCHER_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { createDeploymentTargetRoleExecEnvironmentForHost } from '@/deployments/targets/createDeploymentTargetRoleExecEnvironmentForHost';
+import { logger } from '@/ui/logger';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import { deriveActivationTargetRegistrationRights } from '../lifecycle/activation/targets';
 import type { PluginActionPresentUserGatePolicy, PluginSourceCustodyV1 } from '@happier-dev/protocol';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { AutomationEventActionHttpCallerV1 } from '@happier-dev/protocol/automations/event';
+import type { AutomationEventSourceDefinitionV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
+import { arePluginMachineMaterializationRefsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { readActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { resolveEffectiveInputFields } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { readInputPath } from '@happier-dev/protocol/inputs/inputPredicates';
@@ -189,6 +193,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
      */
     resolveAutomationEventHistoryGapSource?: ResolveRegistryCurrentAutomationEventHistoryGapSource;
     bindAutomationEventWatcherRead?: Awaited<ReturnType<typeof import('../composition/automationAssembly').assembleAutomationRuntime>>['bindAutomationEventWatcherRead'];
+    bindPreviewSourceRead?: Awaited<ReturnType<typeof import('../composition/automationAssembly').assembleAutomationRuntime>>['bindPreviewSourceRead'];
     resolveOptionalAccess?: ResolveRegistryConnectedAccountOptionalAccess;
     /** Captured invocation custody, never ambient daemon credential fallback. */
     readDeploymentTargetRoleAdmissionHost?(context: import('@happier-dev/protocol').ActionExecutorContext):
@@ -827,6 +832,83 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
     const invocations = createTargetActionInvocationRegistry(options);
     return {
         ...invocations,
+        async readCurrentGithubPreviewSource(input: Readonly<{
+            caller: AutomationEventActionHttpCallerV1;
+            definition: AutomationEventSourceDefinitionV1;
+            previewEnvironmentId: string;
+            pullRequest: Readonly<{ id: string; number: number }>;
+            context: ActionExecutorContext;
+            signal: AbortSignal;
+        }>) {
+            const { service, attemptActionId: localId } = GITHUB_BROKER_WATCHER_V1;
+            const { caller, context, definition, signal } = input;
+            const pluginId = service.pluginId;
+            const refuse = (code: string): never => {
+                throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
+            };
+            if (params.executionRealm === 'account' || caller.pluginId !== pluginId) return refuse('source_unavailable');
+            const action = resolveCatalogAction(pluginId, localId);
+            const registration = readActions().find(candidate => candidate.pluginId === pluginId && candidate.localId === localId);
+            if (!action || !registration || registration.occurrenceId !== caller.occurrenceId) return refuse('source_unavailable');
+            const isCurrent = () => {
+                const materialization = params.resolveCurrentPluginMaterializationRef?.(pluginId);
+                return !signal.aborted && params.readCurrentPluginOccurrenceId?.(pluginId) === caller.occurrenceId
+                    && !!materialization && arePluginMachineMaterializationRefsEqual(materialization, caller.materialization);
+            };
+            const cleanups: (() => void | Promise<void>)[] = [];
+            try {
+                const { prepareGithubPreviewSourceRead } = await import('@happier-dev/plugins-scm-github');
+                const source = prepareGithubPreviewSourceRead(definition);
+                if (!source || !isCurrent()) return refuse('source_unavailable');
+                const bound = await params.resolveHostBinding(action, {
+                    surface: 'background', hostAccessRequests: registration.definition.hostAccessRequests ?? [], signal,
+                });
+                if (!bound || !isCurrent()) return refuse('source_unavailable');
+                const correlationId = caller.requesterOperation?.requestId ?? crypto.randomUUID();
+                let effectBinding: Pick<Parameters<typeof options.createServices>[1], 'watcherHttpAdapter' | 'exactPurposeBindingSubjectId' | 'connectedAccountsOwner'>;
+                if ('teamId' in source.credentialRef && source.credentialRef.selection.deliveryMode === 'brokered') {
+                    const read = params.bindPreviewSourceRead?.({ caller, definition, previewEnvironmentId: input.previewEnvironmentId,
+                        pullRequest: input.pullRequest });
+                    if (!read) return refuse('credential_scope_denied');
+                    cleanups.push(() => read.dispose());
+                    effectBinding = { watcherHttpAdapter: read.adapter };
+                } else {
+                    const authorization = context.externalActionExecutionAuthorization;
+                    const requesterHost = authorization && await params.readDeploymentTargetRoleAdmissionHost?.(context);
+                    const admittedPurposeRuntime = requesterHost && await requesterHost.readConnectedAccountPurposes?.(cleanup => {
+                        cleanups.push(() => cleanup.dispose());
+                    });
+                    if (authorization && !admittedPurposeRuntime) return refuse('credential_scope_denied');
+                    const purpose = await options.bindConnectedAccountActionOperation({
+                        pluginId, localId, pluginVersion: registration.pluginVersion,
+                        input: { definitions: [definition], credentialRef: source.credentialRef },
+                        correlationId, signal, isCurrent,
+                        ...(admittedPurposeRuntime ? { admittedPurposeRuntime } : {}),
+                    });
+                    if (purpose && 'status' in purpose) return refuse(purpose.code);
+                    if (purpose) cleanups.push(() => purpose.dispose());
+                    if (!purpose?.exactPurposeBindingSubjectId) return refuse('github_credential_unavailable');
+                    effectBinding = { exactPurposeBindingSubjectId: purpose.exactPurposeBindingSubjectId,
+                        ...(purpose.connectedAccountsOwner ? { connectedAccountsOwner: purpose.connectedAccountsOwner } : {}) };
+                }
+                if (!isCurrent()) return refuse('source_unavailable');
+                const plugin = { id: pluginId, version: registration.pluginVersion };
+                const services = options.createServices({
+                    plugin, contribution: { id: localId, qualifiedId: action.qualifiedId },
+                    occurrenceId: registration.occurrenceId, sourceCustody: registration.sourceCustody,
+                    correlationId, surface: 'background', signal, isOccurrenceCurrent: isCurrent,
+                }, { ...bound.serviceBinding, ...effectBinding });
+                return await source.read({ plugin, requestId: correlationId, invokedAtMs: Date.now(), signal, services }, input.pullRequest);
+            } catch (error) {
+                if (isPluginError(error)) return refuse(error.code);
+                throw error;
+            } finally {
+                for (const cleanup of cleanups.reverse()) {
+                    try { await cleanup(); }
+                    catch { logger.debug('Could not release a finite Preview Source binding'); }
+                }
+            }
+        },
         async writeManagedGithubRepositoryHook(input: Readonly<{
             request: ManagedPluginWebhookRequestV1;
             source: NonNullable<ReturnType<typeof readGithubManagedRepositoryHookSource>>;

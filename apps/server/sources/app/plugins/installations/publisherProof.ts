@@ -7,6 +7,10 @@ import { db } from "@/storage/db";
 import { matchesDecodedJsonCanonicalSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { PluginUiArtifactDigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import type { AutomationEventActionHttpCallerV1 } from '@happier-dev/protocol/automations/event';
+import type { verifyExternalActionMachinePublicationRequester } from '@/app/auth/externalActionExecutionAuthorization';
+
+type RequesterOperationPurpose = Pick<Parameters<typeof verifyExternalActionMachinePublicationRequester>[0],
+    'previewCreate' | 'onVerifiedRequesterAuthentication'>;
 
 const DEFAULT_PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_PROOF_MAX_AGE_MS = 5 * 60_000;
 const DEFAULT_PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_PROOF_CLOCK_SKEW_MS = 60_000;
@@ -332,7 +336,7 @@ async function bindPublisherBodyCooperatively(
  * Legacy one-call consumers retain the same behavior while delegating both
  * proof phases to the one canonical owner.
  */
-export async function verifyPluginInstallationPublisherHeader(params: Readonly<{
+export async function verifyPluginInstallationPublisherHeader(params: RequesterOperationPurpose & Readonly<{
     accountId: string | null;
     machineReader?: Pick<typeof db, "machine">;
     expectedMachineId?: string;
@@ -380,6 +384,7 @@ export async function verifyPluginInstallationPublisherHeader(params: Readonly<{
     }
     return await verifyPluginInstallationPublisherRequesterOperation({
         publisher, accountId: effectiveAccountId, requesterOperation: params.requesterOperation,
+        previewCreate: params.previewCreate, onVerifiedRequesterAuthentication: params.onVerifiedRequesterAuthentication,
         ...(params.allowsRequesterAdmittedAction ? { allowsAdmittedAction: params.allowsRequesterAdmittedAction } : {}),
         ...(params.settlement ? { settlement: params.settlement } : {}),
     });
@@ -393,10 +398,9 @@ export type PluginInstallationPublisherSettlementCaller = Readonly<{
     eventRef?: Readonly<{ pluginId: string; localId: string }>;
 }>;
 
-/** The installation proves the physical writer; Home's existing root selects
- * its requester. Settlement through an Event that completes the admitted root
- * is not re-evaluated after admission (AM3); every other use needs the current role. */
-export async function verifyPluginInstallationPublisherRequesterOperation(params: Readonly<{
+/** The installation proves the physical writer and Home's signed root selects its requester.
+ * Event settlement and finite preview Create reads consume the admitted role. */
+export async function verifyPluginInstallationPublisherRequesterOperation(params: RequesterOperationPurpose & Readonly<{
     publisher: VerifiedPluginInstallationPublisher;
     accountId: string;
     requesterOperation?: AutomationEventActionHttpCallerV1['requesterOperation'];
@@ -414,6 +418,7 @@ export async function verifyPluginInstallationPublisherRequesterOperation(params
         custodianAccountId: params.accountId,
         machineId: params.publisher.machineId,
         installationId: params.publisher.installationId,
+        previewCreate: params.previewCreate, onVerifiedRequesterAuthentication: params.onVerifiedRequesterAuthentication,
         ...(params.allowsAdmittedAction ? { allowsAdmittedAction: params.allowsAdmittedAction } : {}),
         ...(settlement ? { completesAdmittedAction: async (actionId: string) => {
             const [{ doesCurrentAutomationEventCallerCompleteActionTx }, { getOrCreateServerIdentityId }] = await Promise.all([

@@ -139,6 +139,7 @@ import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows';
 import { WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { prepareWorkflowDeploymentResultCapture } from '@/deployments/targets/workflowDeploymentResult';
 import { resolveDeploymentPreviewWorkflowSourceForHost } from '../../previewWorkflowSourceForHost';
+import { AutomationEventAdmitDefinitionSelectorV1Schema } from '@happier-dev/protocol/automations/automationEventV1';
 import { createWorkflowRunActionOwner } from '@/session/actions/workflowRunActions';
 import { createWorkflowRunStorageClient, WORKFLOW_RUN_STORAGE_HTTP_PATH, type WorkflowRunStorageOperation } from '@/daemon/workflows/workflowRunStorageClient';
 import { createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit } from '@/daemon/workflows/workflowRunStorage.testkit';
@@ -2485,9 +2486,12 @@ describe('own-server target at the Action host boundary', () => {
                                 externalActionTarget: { kind: 'machine' as const, machineId: 'machine-a' },
                                 serverId: 'home', runtimeAccountId: accountId, signal: caller.signal, executionRunWorkflowRunId: 'preview-copy-run',
                                 actionsSettings: accountSettings.actionsSettingsV1 };
+                            const sourceEnrollment = AutomationEventAdmitDefinitionSelectorV1Schema.parse({ automationId: 'preview-automation',
+                                triggerId: 'preview-trigger', triggerRevision: 1, sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631' });
                             const composed = await resolveDeploymentPreviewWorkflowSourceForHost({
                                 templateRef: { serverId: 'home', environmentId: template.environment.id },
                                 occurrenceKey: 'preview-copy-open', executor, credentials, serverHttpBaseUrl,
+                                sourceEnrollment, readCurrentPullRequest: async ({ event }) => event,
                                 contributes: mounted.registry.contributes, signal: caller.signal,
                                 event: { id: '17', number: 17, action: 'opened', headSha: git('rev-parse', 'HEAD'),
                                     headRef: 'feature/postgres', baseRef: 'main', baseRepository: repositoryIdentity,
@@ -2542,6 +2546,7 @@ describe('own-server target at the Action host boundary', () => {
                                 return resolveDeploymentPreviewWorkflowSourceForHost({
                                     templateRef: { serverId: 'home', environmentId: template.environment.id },
                                     occurrenceKey: `preview-copy-source-${action}`, executor: sourceExecutor, credentials, serverHttpBaseUrl,
+                                    sourceEnrollment, readCurrentPullRequest: async ({ event }) => event,
                                     contributes: mounted.registry.contributes, signal: caller.signal,
                                     event: { id: '17', number: 17, action, headSha: git('rev-parse', 'HEAD'),
                                         headRef: 'feature/postgres', baseRef: 'main', baseRepository: repositoryIdentity, headRepository: repositoryIdentity,

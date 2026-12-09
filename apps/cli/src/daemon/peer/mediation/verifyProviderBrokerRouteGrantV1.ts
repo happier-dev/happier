@@ -12,7 +12,7 @@ import { findRouteGrantTrustRoot, isRouteGrantIssuedTooFarInFuture, verifyRouteG
 type ProviderBrokerModelRouteGrantExpectedBindingV1 = Pick<ProviderBrokerModelRouteGrantPayloadV1,
     'teamId' | 'resourceId' | 'sourceRevision' | 'brokerPlacementFingerprint' | 'initiator' | 'target' | 'consumer' | 'application' | 'connectedPool' | 'poolRequest'>;
 type ProviderBrokerWatcherRouteGrantExpectedBindingV1 = Pick<ProviderBrokerWatcherRouteGrantPayloadV1,
-    'scope' | 'teamId' | 'resourceId' | 'resourceRevision' | 'source' | 'initiator' | 'target' | 'consumer' | 'activationBinding'>;
+    'scope' | 'teamId' | 'resourceId' | 'resourceRevision' | 'source' | 'initiator' | 'target' | 'consumer' | 'activationBinding' | 'preview'>;
 export type ProviderBrokerRouteGrantExpectedBindingV1 =
     ProviderBrokerModelRouteGrantExpectedBindingV1 | ProviderBrokerWatcherRouteGrantExpectedBindingV1;
 
@@ -42,6 +42,7 @@ export function providerBrokerRouteGrantExpectedBindingV1(
         target: payload.target,
         consumer: payload.consumer,
         ...(payload.activationBinding ? { activationBinding: payload.activationBinding } : {}),
+        ...(payload.preview ? { preview: payload.preview } : {}),
     };
     return {
         teamId: payload.teamId,

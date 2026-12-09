@@ -5,7 +5,8 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 
 import { AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, AutomationEventStoredDefinitionsReadHttpRequestV1Schema, AutomationEventStoredDefinitionsReadResultV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema } from '@happier-dev/protocol/automations/event';
-import { AutomationEventSourceDefinitionV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
+import { AutomationEventSourceDefinitionV1Schema, type AutomationEventAdmitDefinitionSelectorV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { AutomationTriggerDefinitionBindingV1Schema, openAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
@@ -21,6 +22,7 @@ import {
   createAutomationAccountEncryptionMaterialSnapshotV1,
   isAvailableE2eeAutomationAccountEncryptionV1,
   resolveValidatedAutomationAccountEncryptionV1,
+  resolveAutomationWorkerAccountEncryption,
   type AvailableAutomationAccountEncryptionV1,
 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import type { StoredCredentials } from '@/persistence';
@@ -41,6 +43,7 @@ export type AutomationEventStoredDefinitionsHttpTransportV1 = Readonly<{
   read(params: Readonly<{
     caller: AutomationEventActionHttpCallerV1;
     input: AutomationEventSourcesListInputV1;
+    previewEnvironmentId?: string;
     webhookInvocationReference?: PluginWebhookInvocationReferenceV1;
     signal?: AbortSignal;
   }>): Promise<unknown>;
@@ -68,6 +71,7 @@ export function createAutomationEventStoredDefinitionsHttpTransportV1(params: Re
           ...(params.requesterOperation ? { requesterOperation: params.requesterOperation } : {}),
         },
         input: request.input,
+        ...(request.previewEnvironmentId === undefined ? {} : { previewEnvironmentId: request.previewEnvironmentId }),
         ...(request.webhookInvocationReference === undefined
           ? {}
           : { webhookInvocationReference: request.webhookInvocationReference }),
@@ -100,6 +104,9 @@ export function createAutomationEventStoredDefinitionsHttpTransportV1(params: Re
           },
         );
       } catch (error) {
+        if (request.previewEnvironmentId !== undefined && axios.isAxiosError(error) && error.response?.status === 401) {
+          throw createActionExecuteFailureError({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' });
+        }
         if (axios.isAxiosError(error) && error.response?.status === 409) {
           throw new AutomationEventStoredDefinitionsConflictError(
             extractStoredDefinitionsConflictCode(error.response.data),
@@ -219,6 +226,33 @@ async function projectStoredDefinition(params: Readonly<{
       eventDeclarationRelease: params.eventDeclarationRelease,
     }
     : null;
+}
+
+/** Open the finite preview projection through the same envelope owner as the observer. */
+export async function readAutomationEventPreviewEnrollmentForHost(input: Readonly<{
+  caller: AutomationEventActionHttpCallerV1;
+  credentials: StoredCredentials;
+  templateRef: Readonly<{ serverId: string; environmentId: string }>;
+  enrollment?: AutomationEventAdmitDefinitionSelectorV1;
+  transport: AutomationEventStoredDefinitionsHttpTransportV1;
+  signal: AbortSignal;
+}>) {
+  const transport = { kind: 'checkpointedPull' } as const;
+  const page = AutomationEventStoredDefinitionsReadResultV1Schema.parse(await input.transport.read({
+    caller: input.caller, previewEnvironmentId: input.templateRef.environmentId, signal: input.signal,
+    input: { transport, pageSize: 1, ...(input.enrollment ? { definition: input.enrollment } : {}) },
+  }));
+  if (page.kind !== 'page' || page.nextCursor || page.definitions.length !== 1) return null;
+  const storedDefinition = page.definitions[0]!;
+  const template = storedDefinition.deploymentPreview;
+  if (template?.serverId !== input.templateRef.serverId || template.environmentId !== input.templateRef.environmentId) return null;
+  const accountEncryption = await resolveAutomationWorkerAccountEncryption({
+    token: input.credentials.token, credentials: input.credentials, signal: input.signal,
+  });
+  if (accountEncryption.kind !== 'available') return null;
+  const projected = await projectStoredDefinition({ storedDefinition, eventDeclarationRelease: page.eventDeclarationRelease,
+    transport, accountEncryption, signal: input.signal });
+  return projected?.definition ?? null;
 }
 
 /**

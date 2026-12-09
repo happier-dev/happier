@@ -30,6 +30,7 @@ import { preparePreviewNativeDataPlacementsForHost } from './templates/previewCr
 import { prepareDeploymentTemplateInstantiationV1 } from '@happier-dev/deployments';
 import { buildCatalogAppTemplateBindings } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { parseNativeComposeSource } from '@/workspaces/projectSetup/nativeComposeSource';
+import { AutomationEventAdmitDefinitionSelectorV1Schema } from '@happier-dev/protocol/automations/automationEventV1';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -73,6 +74,8 @@ async function nativeCatalogFixture() {
 const repository = { kind: 'github', deployment: 'https://github.com', repository: 'acme/widgets' } as const;
 const event: PreviewLifecycleEventForHost = { id: '77', number: 12, action: 'opened', headSha: 'b'.repeat(40), headRef: 'feature/preview', baseRef: 'main',
     baseRepository: repository, headRepository: repository, author: { id: '19', login: 'alice', kind: 'human' }, authorAssociation: 'unknown' };
+const sourceEnrollment = AutomationEventAdmitDefinitionSelectorV1Schema.parse({ automationId: 'automation-1',
+    triggerId: 'preview-trigger', triggerRevision: 7, sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631' });
 
 function fixture(manifest: typeof neon | typeof supabase) {
     const parsed = normalizePluginManifestV2(manifest);
@@ -342,7 +345,7 @@ describe('saved deployment preview Workflow composition', () => {
         if (workflow.kind !== 'available') throw new Error(workflow.reason);
         const root = workflow.definition.blocks[0];
         if (root?.kind !== 'action') throw new Error('Expected fork Create approval root');
-        expect(await bindings(root.input)).toMatchObject({ preview: { headSha: latestSha } });
+        expect(await bindings(root.input)).toMatchObject({ preview: { headSha: latestSha, sourceEnrollment } });
     });
 
     it('skips a synchronize delivery for the head its preview is already serving', async () => {

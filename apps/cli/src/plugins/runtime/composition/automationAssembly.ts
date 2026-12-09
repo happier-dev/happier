@@ -449,6 +449,9 @@ export function assembleAutomationRuntime(input: Readonly<{
             return watcherBroker.bind(request, input.resolveConsumerLifecycle(caller.pluginId).retirementSignal,
                 kind => resolveAdoptedDefinitionSet(materialization, caller.occurrenceId, { kind }));
         },
+        bindPreviewSourceRead(request: Parameters<ReturnType<typeof createAutomationEventWatcherBroker>['bindPreviewSource']>[0]) {
+            return watcherBroker?.bindPreviewSource(request) ?? null;
+        },
         readHealthAlertSource,
         refreshActivatedPlugin,
         resolveAdoptedDefinitionSet,

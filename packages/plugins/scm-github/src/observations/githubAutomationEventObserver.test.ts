@@ -27,6 +27,7 @@ import {
 import {
   createGithubAutomationEventCheckpointedPullObserver,
   normalizeGithubRepositoryEventForAutomation,
+  prepareGithubPreviewSourceRead,
   type GithubAutomationEventCheckpointedPullObserver,
 } from './githubAutomationEventObserver.js';
 import { parseGithubRepositoryEventsCursor } from './githubRepositoryEventsCursor.js';
@@ -1429,6 +1430,35 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       pullRequest: { action: 'opened', headSha: 'a'.repeat(40) },
     });
     expect(http.request).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the exact Preview Source credential and refuses after that credential is withdrawn', async () => {
+    const enrolledAccount = { ...credentialRef, accountId: 'enrolled-preview-account' };
+    const configured = definition({ automationId: 'finite-preview', sourceSelectorId: sourceSelectorA,
+      eventLocalId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle });
+    const source = prepareGithubPreviewSourceRead({
+      ...configured, deploymentPreview: { serverId: 'srv_preview', environmentId: 'preview-template' },
+      sourceConfig: { ...(configured.sourceConfig as Readonly<Record<string, JsonValue>>), credentialRef: enrolledAccount },
+    });
+    if (!source) throw new Error('Expected the enrolled preview Source');
+    const headSha = 'b'.repeat(40);
+    const transport = createStubGithubTransport({ respond: request => {
+      if (request.url !== 'https://api.github.com/repos/acme/widgets/pulls/40') {
+        throw new Error('Unexpected Preview route');
+      }
+      return { status: 200, body: { id: 900, number: 40, state: 'open', author_association: 'MEMBER',
+        user: { id: 99, login: 'octocat', type: 'User' },
+        head: { sha: headSha, ref: 'preview', repo: { id: 77, full_name: 'acme/widgets' } },
+        base: { ref: 'main', repo: { id: 77, full_name: 'acme/widgets' } } } };
+    } });
+    await expect(source.read(transport.context, { id: '900', number: 40 })).resolves.toMatchObject({ headSha });
+    expect(transport.materializations).toMatchObject([{ account: enrolledAccount }]);
+    const revoked = createStubGithubTransport({
+      nativeMaterialization: () => { throw new PluginError({ code: 'github_credential_unavailable' }); },
+      respond: () => { throw new Error('GitHub must not be reached after withdrawal'); },
+    });
+    await expect(source.read(revoked.context, { id: '900', number: 40 })).rejects.toMatchObject({ code: 'github_credential_unavailable' });
+    expect(revoked.requests).toHaveLength(0);
   });
 
   it.each([0, 1, 3])('reads Preview heads across repository polls and admits only moved open serving Previews (%i live Previews)', async liveCount => {

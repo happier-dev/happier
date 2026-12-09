@@ -12,5 +12,6 @@ export { GITHUB_REPOSITORY_DIRECTORY_ACTION_ID_V1, GithubRepositoryDirectoryInpu
   GithubRepositoryDirectoryResultV1Schema } from './repositories/contracts.js';
 export * from './webhookAction.js';
 export { GITHUB_AUTOMATION_EVENT_LOCAL_IDS } from './githubAutomationEvents.js';
+export { prepareGithubPreviewSourceRead } from './observations/githubAutomationEventObserver.js';
 export { readGithubManagedRepositoryHookSource, writeGithubManagedRepositoryWebhook } from './githubManagedRepositoryWebhook.js';
 export * from './triage/securityAlerts/actionContracts.js';

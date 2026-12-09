@@ -5,6 +5,7 @@ import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/p
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
+import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { auth } from '@/app/auth/auth';
 import { removeMachineAccessGrantInTx, resolveMachineAdmission } from '@/app/machines/machineAccess';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -797,6 +798,76 @@ describe('admitted requester Event publisher', () => {
                     triggerRevision: 1,
                     sourceSelectorId,
                 });
+                const project = await db.projectSource.create({ data: { createdByAccountId: requester.id,
+                    name: 'Preview Source fixture', audience: [], attachments: [] } });
+                const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: requester.id,
+                    header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array() } });
+                const template = await db.deploymentEnvironment.create({ data: { createdByAccountId: requester.id,
+                    projectSourceId: project.id, purpose: 'standard', protection: 'nonProduction', deployerMode: 'managers',
+                    contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 } });
+                const runtime = await db.deploymentTargetLink.create({ data: { environmentId: template.id,
+                    createdByAccountId: requester.id, role: 'runtime', state: 'deployed', sourceKind: 'host', hostTargetId: 'own-server',
+                    targetKind: 'ownServer', contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 } });
+                await db.deploymentEnvironment.update({ where: { id: template.id }, data: { runtimeTargetLinkId: runtime.id } });
+                await db.automation.update({ where: { id: automationId }, data: { deploymentEnvironmentId: template.id,
+                    deploymentPreviewRole: 'preview_admission' } });
+                const sourceInstallationId = randomUUID();
+                await db.machine.update({ where: { id: requesterMachineId }, data: { installationId: sourceInstallationId,
+                    ...(encryptionMode === 'plain' ? { metadata: encodePlainMachineStoredContent({ host: 'session-source',
+                        platform: 'linux', happyCliVersion: 'test', homeDir: '/home/requester', happyHomeDir: '/home/requester/.happier' }),
+                    dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } : {}) } });
+                const session = await db.session.create({ data: { accountId: requester.id,
+                    tag: randomUUID(), metadata: '{}', encryptionMode } });
+                await db.accessKey.create({ data: { accountId: requester.id, machineId: requesterMachineId, sessionId: session.id, data: 'source' } });
+                const sourceWatcher = await db.pluginMachineMaterialization.create({ data: {
+                    accountId: requester.id, serverIdentityId, machineId: requesterMachineId, materializationId: randomUUID(),
+                    pluginId: settlingPluginId, version: '1.0.0', enabled: true, trustState: 'trusted',
+                    sourceClass: 'bundledFirstParty', portableRelease: false, uiArtifacts: [], observedAt: new Date(),
+                } });
+                await db.automationTrigger.update({ where: { id: triggerId }, data: { watcherMachineId: requesterMachineId,
+                    watcherMachineInstallationId: sourceInstallationId, watcherMaterializationId: sourceWatcher.materializationId } });
+                const previewAuthorization = (previewRequestId: string, agentSession: boolean) => auth.mintExternalActionExecutionAuthorization({
+                    serverIdentityId, accountId: requester.id,
+                    authentication: { kind: 'account', tokenEpoch: requester.tokenEpoch },
+                    machineId, target, actionId: DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, requestId: previewRequestId,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, target, requestId: previewRequestId, input: {} }),
+                    deploymentPreparationAdmission: { operation: 'create', mode: 'apply', source: { id: project.id },
+                        requestKey: randomUUID(), protection: 'nonProduction', purpose: 'preview', deployerMode: 'managers',
+                        preview: { templateEnvironmentId: template.id, expectedTemplateRevision: 1,
+                            pullRequestId: '12345', runtimeTargetLinkId: runtime.id } },
+                    ...(agentSession ? { sessionActionOrigin: { v: 1 as const, caller: { kind: 'session' as const,
+                        sessionId: session.id, starterDepth: 0, turnDepth: 0 }, sourceTurnId: 'turn',
+                        callerPermissionMode: null, requestId: previewRequestId }, sessionActionSource: {
+                        machineId: requesterMachineId, installationId: sourceInstallationId } } : {}),
+                }, { resolveCurrentSessionMachine: async () => requesterMachineId });
+                const { requesterOperation: _requesterOperation, ...unsignedCaller } = caller;
+                const selector = { automationId, triggerId, triggerRevision: 1, sourceSelectorId };
+                const readPreview = (operation: typeof requesterOperation | undefined, previewEnvironmentId = template.id) => post(
+                    readPath, AutomationEventStoredDefinitionsReadHttpRequestV1Schema.parse({ v: 1, previewEnvironmentId,
+                        caller: { ...unsignedCaller, ...(operation ? { requesterOperation: operation } : {}) },
+                        input: { transport: { kind: 'checkpointedPull' }, pageSize: 1, definition: selector },
+                    }),
+                );
+                for (const agentSession of [false, true]) {
+                    const previewRequestId = randomUUID();
+                    const createAuthorization = await previewAuthorization(previewRequestId, agentSession);
+                    const previewOperation = { authorizationToken: createAuthorization.token, requestId: previewRequestId };
+                    const previewRead = await readPreview(previewOperation);
+                    expect(previewRead.statusCode).toBe(200);
+                    expect(previewRead.json()).toMatchObject({ kind: 'page', definitions: [{ ...selector,
+                        observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+                            machineId: requesterMachineId, materializationId: sourceWatcher.materializationId, pluginId: settlingPluginId } },
+                        deploymentPreview: { serverId: serverIdentityId, environmentId: template.id } }] });
+                    expect((await readPreview(previewOperation, randomUUID())).statusCode).toBe(401);
+                }
+                const differentPerson = await readPreview(undefined);
+                expect(differentPerson.statusCode).toBe(200);
+                expect(differentPerson.json()).toMatchObject({ kind: 'page', definitions: [] });
+                expect((await readPreview(requesterOperation)).statusCode).toBe(401);
+                await db.automationTrigger.update({ where: { id: triggerId }, data: { watcherMachineId: machineId,
+                    watcherMachineInstallationId: installationId, watcherMaterializationId: materializationId } });
+                await db.automation.update({ where: { id: automationId }, data: { deploymentEnvironmentId: null,
+                    deploymentPreviewRole: null } });
                 const eventDeclarationRelease: AutomationEventDeclarationReleaseV1 = parsedRead.eventDeclarationRelease;
                 const unrelatedInitialRead = await read(requesterOperation, installationId, unrelatedCaller);
                 expect(unrelatedInitialRead.statusCode, unrelatedInitialRead.body).toBe(200);

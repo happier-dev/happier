@@ -35,6 +35,7 @@ import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { ScmRepositoryContainedSubdirV1Schema } from '../scm/repositoryClone.js';
 import { ScmPullRequestSummarySchema } from '../scm/pullRequests.js';
 import { ScmRepositoryFilesPullRequestResultV1Schema } from '../scm/repositoryFilesPullRequest.js';
+import { AutomationEventAdmitDefinitionSelectorV1Schema } from '../automations/automationEventAdmissionSelectorV1.js';
 
 const existingEnvironment = lazyZodSchema(() => z.strictObject({ kind: z.literal('existing'), environmentId: id, expectedRevision: revision }));
 const createEnvironment = lazyZodSchema(() => z.strictObject({ kind: z.literal('create'), name: StoredAppPresetInputV1Schema.shape.name, requestKey: id,
@@ -265,6 +266,7 @@ export const DeploymentEnvironmentCreateIntentInputV1Schema = lazyZodSchema(() =
   preview: z.optional(z.extend(DeploymentPreviewReferenceV1Schema, {
     provenance: DeploymentPreviewProvenanceV1Schema, headSha: ScmCommitOidSchema,
     pullRequestTitle: z.optional(DeploymentTextV1Schema),
+    sourceEnrollment: z.optional(AutomationEventAdmitDefinitionSelectorV1Schema),
   })),
   mode: z.optional(z.enum(['preview', 'apply'])),
   /** The platform selected for a draft whose runtime association is a later effect. */

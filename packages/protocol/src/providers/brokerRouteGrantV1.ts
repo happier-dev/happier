@@ -12,6 +12,7 @@ import { ConnectedServiceQuotaLimitSelectionV1Schema } from '../connect/connecte
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { IrohEndpointDescriptorV1Schema, IrohEndpointIdV1Schema } from '../connectivity/iroh/endpointDescriptorV1.js';
+import { DeploymentPreviewPullRequestIdV1Schema } from '../deployments/deploymentPreviewReferenceV1.js';
 import { DirectRouteGrantSignatureV2Schema } from '../machines/peer/mediation/directRouteGrantV2.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
@@ -152,6 +153,11 @@ export const ProviderBrokerModelRouteGrantPayloadV1Schema = lazyZodSchema(() => 
   }
 })));
 
+const GithubBrokerPreviewReadV1Schema = lazyZodSchema(() => z.strictObject({
+  pullRequestId: DeploymentPreviewPullRequestIdV1Schema,
+  pullRequestPath: z.string().check(z.regex(/^\/repos\/[a-z\d][a-z\d-]*\/(?!\.{1,2}\/)[a-z\d_.-]+\/pulls\/[1-9]\d*$/u)),
+}));
+
 export const ProviderBrokerWatcherRouteGrantPayloadV1Schema = lazyZodSchema(() => z.strictObject({
   ...providerBrokerRouteGrantCommonV1,
   scope: z.literal('automation_event_watcher'),
@@ -161,9 +167,12 @@ export const ProviderBrokerWatcherRouteGrantPayloadV1Schema = lazyZodSchema(() =
   // Home's digest of its exact Event assignment and the installation's caller.
   // The underlying selector is never disclosed to the custodian.
   activationBinding: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/u))),
+  /** One path and immutable provider identity on a finite preview Source read. */
+  preview: z.optional(GithubBrokerPreviewReadV1Schema),
 }).check(z.superRefine((payload, context) => {
   if (payload.expiresAt <= payload.issuedAt) context.addIssue({ code: 'custom', path: ['expiresAt'], message: 'Expiry must follow issue time' });
-  if (payload.initiator.accountId === payload.target.custodianAccountId) context.addIssue({ code: 'custom', path: ['target'], message: 'Broker Accounts must be distinct' });
+  if (!payload.preview && payload.initiator.accountId === payload.target.custodianAccountId) context.addIssue({ code: 'custom', path: ['target'], message: 'Broker Accounts must be distinct' });
+  if (payload.preview && !payload.activationBinding) context.addIssue({ code: 'custom', path: ['activationBinding'], message: 'Preview reads require an exact Source activation' });
   if ((payload.initiator.machineId === payload.target.machineId) !== (payload.initiator.endpointId === payload.target.endpointId)) {
     context.addIssue({ code: 'custom', path: ['target'], message: 'Broker Machine and endpoint identities must agree' });
   }
@@ -216,17 +225,22 @@ export const ProviderBrokerOpenRequestV1Schema = lazyZodSchema(() => z.strictObj
   })),
 }).check(z.refine(request => !(request.refreshAuthority && request.poolMember))));
 
-export const ProviderBrokerWatcherOpenRequestV1Schema = lazyZodSchema(() => z.strictObject({
+const providerBrokerWatcherOpenCommonV1 = () => ({
   v: z.literal(1),
   scope: z.literal('automation_event_watcher'),
   resourceId: IdentitySchema,
   initiatorMachineId: IdentitySchema,
   caller: AutomationEventActionHttpCallerV1Schema,
+});
+
+export const ProviderBrokerWatcherOpenRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  ...providerBrokerWatcherOpenCommonV1(),
   activation: z.optional(AutomationEventAdmitDefinitionSelectorV1Schema),
-}));
+  preview: z.optional(z.strictObject({ ...GithubBrokerPreviewReadV1Schema.shape, environmentId: IdentitySchema })),
+}).check(z.refine(request => !request.preview || request.activation !== undefined)));
 
 export const ProviderBrokerWatcherRefreshRequestV1Schema = lazyZodSchema(() => z.strictObject({
-  ...ProviderBrokerWatcherOpenRequestV1Schema.shape,
+  ...providerBrokerWatcherOpenCommonV1(),
   activation: AutomationEventAdmitDefinitionSelectorV1Schema,
   refreshAuthority: SignedProviderBrokerWatcherRouteGrantV1Schema,
 }));

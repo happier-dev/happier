@@ -33,6 +33,8 @@ import { admitTeamCredentialOperationBindingInTx } from './sessionBinding';
 
 type WatcherAdmissionInput = Pick<TeamCredentialProviderBrokerOpenInput,
     'actorAccountId' | 'authentication' | 'nowMs' | 'grantId' | 'signingKey'> & Readonly<{
+    admittedPreviewCreate: boolean;
+    publisherAccountId: string;
     publisherInstallationId: string;
     serverIdentityId: string;
     signal: AbortSignal;
@@ -51,12 +53,13 @@ const forbidden = { ok: false, reasonCode: 'resource_forbidden' } as const;
 
 function watcherActivationBinding(
     input: WatcherAdmissionInput,
-    request: Pick<ProviderBrokerWatcherRefreshRequestV1, 'activation' | 'caller'>,
+    request: Pick<ProviderBrokerWatcherOpenRequestV1, 'activation' | 'caller' | 'preview'>,
 ): string {
     return createHash('sha256').update(createCanonicalJsonSigningInput({
         activation: request.activation,
         caller: request.caller,
         publisherInstallationId: input.publisherInstallationId,
+        ...(request.preview ? { preview: request.preview } : {}),
     })).digest('hex');
 }
 
@@ -69,6 +72,7 @@ async function readCurrentWatcherActivationTx(
         pluginId: request.caller.pluginId,
         machineId: request.initiatorMachineId,
         machineInstallationId: input.publisherInstallationId,
+        materializationAccountId: input.publisherAccountId,
         materializationId: request.caller.materialization.materializationId,
         sourceCustody: request.caller.sourceCustody,
     };
@@ -78,6 +82,8 @@ async function readCurrentWatcherActivationTx(
     });
     if (request.activation && !await isActiveAutomationEventWatcherDefinitionTx({
         tx, accountId, caller, callerVersion: current.version, selector: request.activation,
+        ...(request.preview ? { previewEnvironmentId: request.preview.environmentId,
+            admittedPreviewCreate: input.admittedPreviewCreate } : {}),
     })) return null;
     return { caller, version: current.version };
 }
@@ -87,7 +93,7 @@ export async function refreshTeamCredentialWatcherBroker(input: WatcherRefreshIn
     const { request, actorAccountId, authentication, nowMs, signal, signingCapability } = input;
     const previous = request.refreshAuthority;
     const payload = previous.payload;
-    if (nowMs - payload.expiresAt > PROVIDER_BROKER_ROUTE_GRANT_TTL_MS
+    if (payload.preview || nowMs - payload.expiresAt > PROVIDER_BROKER_ROUTE_GRANT_TTL_MS
         || payload.resourceId !== request.resourceId
         || payload.initiator.accountId !== actorAccountId
         || payload.initiator.machineId !== request.initiatorMachineId
@@ -126,7 +132,7 @@ export async function refreshTeamCredentialWatcherBroker(input: WatcherRefreshIn
 
 /** Admit the current watcher and its Team binding once, then resolve the transport for that snapshot. */
 export async function openTeamCredentialWatcherBroker(input: WatcherOpenInput): Promise<ProviderBrokerWatcherOpenResponseV1> {
-    const { request, actorAccountId, signal } = input;
+    const { request, actorAccountId, publisherAccountId, signal } = input;
     const { service, backgroundServiceId, attemptActionId, purposeId } = GITHUB_BROKER_WATCHER_V1;
     if (request.caller.pluginId !== service.pluginId || request.caller.contributionLocalId !== backgroundServiceId) return forbidden;
 
@@ -136,7 +142,7 @@ export async function openTeamCredentialWatcherBroker(input: WatcherOpenInput): 
         if (!current) return forbidden;
         const { caller } = current;
         const manifest = await resolveCurrentAutomationEventManifestTx({
-            tx, accountId: actorAccountId, pluginId: caller.pluginId, version: current.version,
+            tx, accountId: publisherAccountId, pluginId: caller.pluginId, version: current.version,
             machineId: caller.machineId, machineInstallationId: caller.machineInstallationId,
         });
         const purposeRequest = resolvePluginActionConnectedAccountUseRequestsV2(manifest, attemptActionId)
@@ -163,7 +169,7 @@ export async function openTeamCredentialWatcherBroker(input: WatcherOpenInput): 
             select: { id: true, custodianAccountId: true, brokerMachineId: true, brokerPoolId: true } });
         if (!resource || resource.custodianAccountId === actorAccountId) return forbidden;
         const initiator = await readProviderBrokerInitiatorEndpointInTx(tx, {
-            accountId: actorAccountId, machineId: request.initiatorMachineId, sessionId: null,
+            accountId: publisherAccountId, machineId: request.initiatorMachineId, sessionId: null,
         });
         if (!initiator) return { ok: false as const, reasonCode: 'broker_unavailable' as const, refusalReason: 'initiator_endpoint_unavailable' };
         return { ok: true as const, binding: binding.binding, resource, source, purpose, initiator };
@@ -176,7 +182,7 @@ export async function openTeamCredentialWatcherBroker(input: WatcherOpenInput): 
     const { binding, resource, initiator, purpose, source } = admitted;
     const brokerMachineIds = await readTeamCredentialBrokerPresenceDemand({ resource });
     const presence = await input.readCurrentPresence({
-        initiatorAccountId: actorAccountId, initiatorMachineId: request.initiatorMachineId,
+        initiatorAccountId: publisherAccountId, initiatorMachineId: request.initiatorMachineId,
         brokerAccountId: resource.custodianAccountId, brokerMachineIds,
     });
     signal.throwIfAborted();
@@ -233,13 +239,15 @@ export async function openTeamCredentialWatcherBroker(input: WatcherOpenInput): 
     const topology = admitProviderBrokerTopology(initiatorAddress, targetAddress);
     if (!topology.ok) return topology;
     const activation = request.activation;
+    const preview = request.preview;
     const authority = signProviderBrokerRouteGrantV1({ signingKey: input.signingKey, payload: {
         v: 1, scope: request.scope, aud: PROVIDER_BROKER_ROUTE_AUDIENCE_V1, grantId: input.grantId,
         issuedAt: input.nowMs, expiresAt: input.nowMs + PROVIDER_BROKER_ROUTE_GRANT_TTL_MS,
         teamId: binding.teamId, resourceId: resource.id, resourceRevision: binding.resourceRevision, source,
         consumer: { occurrenceId: request.caller.occurrenceId, purpose },
-        ...(activation ? { activationBinding: watcherActivationBinding(input, { activation, caller: request.caller }) } : {}),
-        initiator: { accountId: actorAccountId, ...initiatorAddress },
+        ...(activation ? { activationBinding: watcherActivationBinding(input, request) } : {}),
+        ...(preview ? { preview: { pullRequestId: preview.pullRequestId, pullRequestPath: preview.pullRequestPath } } : {}),
+        initiator: { accountId: publisherAccountId, ...initiatorAddress },
         target: { custodianAccountId: resource.custodianAccountId, ...targetAddress },
     } });
     return {

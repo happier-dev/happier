@@ -19,6 +19,7 @@ import { preparePreviewForkEligibilityForHost } from './previewAdmissionForHost'
 import type { EnvironmentVariableBindingInputV1 } from '@happier-dev/protocol';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readDeploymentDomainInventoryForHost } from './targets/ownServer/domainRouteSelection';
+import type { AutomationEventAdmitDefinitionSelectorV1 } from '@happier-dev/protocol/automations/automationEventV1';
 
 const refuse = (code: string): never => { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); };
 type Storage = NonNullable<ActionExecutorDeps['deploymentAction']>;
@@ -49,19 +50,23 @@ export async function admitForkPreviewDeploymentForHost(input: Readonly<{
 
 type ForkCurrentPullRequestForHost = Pick<ScmHostingPullRequestLifecycleV1,
     'id' | 'number' | 'action' | 'headSha' | 'baseRepository' | 'headRepository'>;
-type ForkCurrentPullRequestReader = (request: Readonly<{
+type ForkCurrentPullRequestRequest = Readonly<{
+    serverId: string;
     provenance: NonNullable<DeploymentEnvironmentContentV1['previewProvenance']>;
+    sourceEnrollment?: AutomationEventAdmitDefinitionSelectorV1;
     context: ActionExecutorContext;
-}>) => Promise<ForkCurrentPullRequestForHost | null>;
+}>;
+export type ForkCurrentPullRequestReader = (request: ForkCurrentPullRequestRequest) => Promise<Readonly<{
+    enrollment: AutomationEventAdmitDefinitionSelectorV1; current: ForkCurrentPullRequestForHost | null;
+}>>;
 
-async function assertForkPullRequestCurrent(
-    provenance: NonNullable<DeploymentEnvironmentContentV1['previewProvenance']>,
-    sha: string,
-    context: ActionExecutorContext,
-    readCurrentPullRequest?: ForkCurrentPullRequestReader,
-): Promise<void> {
-    if (!readCurrentPullRequest) return;
-    const current = await readCurrentPullRequest({ provenance, context });
+/** A fork Create retains the exact source that validated the reviewed head. */
+export async function readForkPreviewSourceEnrollmentForHost(
+    { sha, ...request }: ForkCurrentPullRequestRequest & Readonly<{ sha: string }>,
+    readCurrentPullRequest: ForkCurrentPullRequestReader,
+): Promise<AutomationEventAdmitDefinitionSelectorV1> {
+    const { provenance } = request;
+    const { enrollment, current } = await readCurrentPullRequest(request);
     if (!current || current.action === 'closed' || current.action === 'merged') return refuse('approval_stale');
     if (current.id !== provenance.pullRequestId
         || current.number !== provenance.pullRequestNumber
@@ -70,6 +75,7 @@ async function assertForkPullRequestCurrent(
         || deploymentPreviewHeadNeedsRedeployV1(sha, current.headSha)) {
         return refuse('approval_stale');
     }
+    return enrollment;
 }
 
 /** Create owns both first creation and a new-head synchronization; Deploy remains its reviewed child. */
@@ -77,12 +83,14 @@ export async function prepareForkPreviewCreateForHost(input: Readonly<{
     prepared: DeploymentEnvironmentCreateInputV1; content: DeploymentEnvironmentContentV1; context: ActionExecutorContext;
     bindings?: readonly EnvironmentVariableBindingInputV1[];
     domain?: Readonly<{ domainId: string; content: DeploymentDomainContentV1; url: string }>;
+    /** A prepared Create reaching first review checks its retained source here. */
+    checkCurrentBeforeReview: boolean;
 }>, host: Readonly<{
     storage: Storage;
     readEnvironment(request: Parameters<typeof readDeploymentEnvironmentForHost>[0]): ReturnType<typeof readDeploymentEnvironmentForHost>;
     create?(request: Readonly<{ prepared: DeploymentEnvironmentCreateInputV1; context: ActionExecutorContext;
         existing?: Readonly<{ environmentId: string; revision: number; runtimeTargetLinkId: string }> }>): Promise<ActionExecuteResult>;
-    readCurrentPullRequest?: ForkCurrentPullRequestReader;
+    readCurrentPullRequest: ForkCurrentPullRequestReader;
 }>): Promise<HostReviewedChildrenPreparationV1> {
     const { prepared, content, context } = input;
     const preview = prepared.preview;
@@ -92,6 +100,8 @@ export async function prepareForkPreviewCreateForHost(input: Readonly<{
         || content.bindings.length || content.template || prepared.previewDataTargetLinks?.length
         || prepared.copyFrom || prepared.copyPlan) return refuse('deployment_access_denied');
     const sha = content.definition.ref;
+    const sourceEnrollment = content.previewSourceEnrollment ?? refuse('source_unavailable');
+    const request = { serverId: prepared.serverId, provenance, sourceEnrollment, sha };
     const placement = await resolveDeploymentPreviewExecutionMachineIdV1({ serverId: prepared.serverId,
         projectSourceId: prepared.projectSourceId, preview: { ...preview, provenance, headSha: sha } }, {
         listEnvironments: input => host.storage('deployments.environments.list', input, context),
@@ -121,7 +131,8 @@ export async function prepareForkPreviewCreateForHost(input: Readonly<{
             machines: selected.firstTargetLink.machines.map(member => member.machineId) } : undefined) },
         input => host.storage('deployments.environments.list', input, context));
     if (eligibility.kind !== 'eligible') return refuse('deployment_access_denied');
-    await assertForkPullRequestCurrent(provenance, sha, context, host.readCurrentPullRequest);
+    if (input.checkCurrentBeforeReview)
+        await readForkPreviewSourceEnrollmentForHost({ ...request, context }, host.readCurrentPullRequest);
     return { input: selected, children: [
         ...(input.bindings?.length ? [{ action: 'deployments.bindings.set' as const, role: 'preview.bindings' }] : []),
         { action: DEPLOYMENT_DEPLOY_ACTION_ID_V1, role: 'preview.deploy' },
@@ -132,7 +143,7 @@ export async function prepareForkPreviewCreateForHost(input: Readonly<{
             ...(input.domain ? { domain: input.domain.content, domainId: input.domain.domainId, domainUrl: input.domain.url } : {}) } }),
         executeAdmittedAction: async ({ context: admittedContext }) => {
             if (!readHostAdmittedReviewedParentV1(admittedContext.hostReviewedChild)) return refuse('present_user_required');
-            await assertForkPullRequestCurrent(provenance, sha, admittedContext, host.readCurrentPullRequest);
+            await readForkPreviewSourceEnrollmentForHost({ ...request, context: admittedContext }, host.readCurrentPullRequest);
             const retained = existing ? { environmentId: existing.environment.id,
                 revision: existing.environment.revision, runtimeTargetLinkId: runtime!.id } : undefined;
             const creation = host.create ? await host.create({ prepared: selected, context: admittedContext, existing: retained }) : null;

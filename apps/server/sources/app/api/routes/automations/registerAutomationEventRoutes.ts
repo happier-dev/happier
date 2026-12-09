@@ -76,11 +76,16 @@ export function registerAutomationEventRoutes(
     }, async (request, reply) => {
         noStore(reply);
         try {
+            const previewEnvironmentId = request.body.previewEnvironmentId;
             const publisher = await resolvedDependencies.verifyPublisher({
                 accountId: request.userId,
                 requesterOperation: request.body.caller.requesterOperation,
-                settlement: { pluginId: request.body.caller.pluginId,
-                    materializationId: request.body.caller.materialization.materializationId },
+                ...(previewEnvironmentId === undefined ? {
+                    settlement: { pluginId: request.body.caller.pluginId,
+                        materializationId: request.body.caller.materialization.materializationId },
+                } : {
+                    previewCreate: { templateEnvironmentId: previewEnvironmentId },
+                }),
                 request,
                 path: STORED_DEFINITION_READ_PATH,
                 required: true,
@@ -102,6 +107,10 @@ export function registerAutomationEventRoutes(
                     sourceCustody: request.body.caller.sourceCustody,
                 },
                 input: request.body.input,
+                ...(previewEnvironmentId === undefined ? {} : {
+                    previewEnvironmentId,
+                    ...(publisher.requesterOperation ? { admittedPreviewCreate: true } : {}),
+                }),
                 ...(request.body.webhookInvocationReference === undefined
                     ? {}
                     : { webhookInvocationReference: request.body.webhookInvocationReference }),
