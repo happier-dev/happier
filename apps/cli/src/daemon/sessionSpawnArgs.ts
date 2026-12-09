@@ -34,11 +34,13 @@ export function buildHappySessionControlArgs(opts: Readonly<{
   teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
   existingSessionId?: string;
   backendTarget?: BackendTargetRefV2;
+  agentArgs?: readonly string[];
 }>): string[] {
   const args: string[] = [];
 
   // The Agent minted this id; the runner receives the exact bytes.
   const resume = readNonBlankOpaqueIdentifier(opts.resume);
+  const existingSessionId = typeof opts.existingSessionId === 'string' ? opts.existingSessionId.trim() : '';
   if (resume && opts.nativeForkSource) {
     throw new Error('Native fork source cannot be combined with provider resume');
   }
@@ -64,7 +66,8 @@ export function buildHappySessionControlArgs(opts: Readonly<{
       JSON.stringify(correspondence),
     );
   }
-  if (opts.placementOrigin !== undefined) {
+  // An existing Session already owns the provenance recorded at creation.
+  if (!existingSessionId && opts.placementOrigin !== undefined) {
     const placementOrigin = MachinePoolSelectionOriginV1Schema.parse(opts.placementOrigin);
     args.push('--session-placement-origin-v1', JSON.stringify(placementOrigin));
   }
@@ -72,7 +75,6 @@ export function buildHappySessionControlArgs(opts: Readonly<{
   if (initialTitle) {
     args.push('--session-initial-title-v1', initialTitle);
   }
-  const existingSessionId = typeof opts.existingSessionId === 'string' ? opts.existingSessionId.trim() : '';
   if (
     opts.initialAccessFilePath !== undefined
     || opts.primaryTeamId !== undefined
@@ -122,6 +124,10 @@ export function buildHappySessionControlArgs(opts: Readonly<{
 
   if (opts.modelSelection) {
     args.push('--model-selection-v1', serializeSessionModelSelection(opts.modelSelection));
+  }
+
+  if (opts.agentArgs !== undefined) {
+    args.push('--agent-args-v1', JSON.stringify(opts.agentArgs));
   }
 
   return args;

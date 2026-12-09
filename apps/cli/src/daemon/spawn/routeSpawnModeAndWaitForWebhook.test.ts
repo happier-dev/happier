@@ -279,6 +279,24 @@ describe('routeSpawnModeAndWaitForWebhook', () => {
     }
   }, ROUTE_SPAWN_MODE_TEST_TIMEOUT_MS);
 
+  it.each([
+    ['claude', 'managed_terminal', 'herdr_core'],
+    ['codex', 'provider_attach', 'agent_manager'],
+  ] as const)('hands the explicit %s Session host through the daemon runner flags', async (agentId, kind, requested) => {
+    const { routeSpawnModeAndWaitForWebhook } = await import('./routeSpawnModeAndWaitForWebhook');
+    const { parseAndStripTerminalRuntimeFlags } = await import('@/terminal/runtime/terminalRuntimeFlags');
+
+    await expect(routeSpawnModeAndWaitForWebhook({
+      ...createParams(),
+      terminalPresentation: { kind },
+      effectiveBackendTargetV2: { kind: 'backend', sourceKind: 'built_in', backendId: agentId },
+      terminalRequest: { requested },
+    })).resolves.toEqual(successResult);
+
+    const flags = parseAndStripTerminalRuntimeFlags(mocks.spawnRegularProcessAndWaitForWebhook.mock.calls[0]?.[0].args ?? []);
+    expect(flags.terminal).toMatchObject({ mode: 'plain', requested });
+  }, ROUTE_SPAWN_MODE_TEST_TIMEOUT_MS);
+
   it.each(['codex', 'opencode'])('honors the %s config-selected ACP runtime without a descriptor', async (agentId) => {
     const { routeSpawnModeAndWaitForWebhook } = await import('./routeSpawnModeAndWaitForWebhook');
     await expect(routeSpawnModeAndWaitForWebhook({
@@ -530,6 +548,28 @@ describe('routeSpawnModeAndWaitForWebhook', () => {
       nativeForkSource,
       providerArgs: [],
     });
+  }, ROUTE_SPAWN_MODE_TEST_TIMEOUT_MS);
+
+  it('passes Pool provenance to fresh runners and keeps an existing Session attach valid', async () => {
+    const { routeSpawnModeAndWaitForWebhook } = await import('./routeSpawnModeAndWaitForWebhook');
+    const params = createParams();
+    const placementOrigin = { kind: 'machine_pool', poolId: '7d004f13-7cf8-4cf2-bec0-b8ac35c63000' } as const;
+    const poolParams = { ...params, options: { ...params.options, placementOrigin } };
+
+    await expect(routeSpawnModeAndWaitForWebhook(poolParams)).resolves.toEqual(successResult);
+    expect(partitionProviderSessionArgs({
+      args: mocks.spawnRegularProcessAndWaitForWebhook.mock.calls.at(-1)?.[0].args,
+      providerSubcommand: 'opencode',
+    })).toMatchObject({ placementOrigin });
+
+    await expect(routeSpawnModeAndWaitForWebhook({
+      ...poolParams,
+      normalizedExistingSessionId: 'session-1',
+    })).resolves.toEqual(successResult);
+    const args = mocks.spawnRegularProcessAndWaitForWebhook.mock.calls.at(-1)?.[0].args;
+    expect(args).not.toContain('--session-placement-origin-v1');
+    expect(partitionProviderSessionArgs({ args, providerSubcommand: 'opencode' }))
+      .toMatchObject({ existingSessionId: 'session-1' });
   }, ROUTE_SPAWN_MODE_TEST_TIMEOUT_MS);
 
   it('returns an explicit source-dev preflight diagnostic before any spawn host starts', async () => {
