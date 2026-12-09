@@ -3213,7 +3213,7 @@ describe('own-server target at the Action host boundary', () => {
                             const requireDatabaseDriver = createRequire(new URL('../../../../../../packages/databases/package.json', import.meta.url));
                             const pg = requireDatabaseDriver('pg') as { Client: { prototype: { end(): Promise<void> } } };
                             const end = pg.Client.prototype.end;
-                            const close = vi.spyOn(pg.Client.prototype, 'end').mockImplementationOnce(async function () {
+                            const close = vi.spyOn(pg.Client.prototype, 'end').mockImplementationOnce(async function (this: { end(): Promise<void> }) {
                                 await end.call(this);
                                 throw Object.assign(new Error('Fixture close failure'), { code: 'ECONNRESET' });
                             });

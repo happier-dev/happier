@@ -229,24 +229,21 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                 ...(preview.provenance === undefined ? {} : { previewProvenance: preview.provenance,
                     ...(preview.sourceEnrollment ? { previewSourceEnrollment: preview.sourceEnrollment } : {}),
                     ...(context.executionRunWorkflowRunId ? { previewCreationRunId: context.executionRunWorkflowRunId } : {}) }) });
-            let definitionCommitment: string | undefined;
-            if (input.copyFrom !== undefined || commitDefinitionForReview) {
-                const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
-                const credentials = context.externalActionExecutionAuthorization ? requester?.credentials : host.credentials;
-                const accountId = requester?.authorization.binding.accountId ?? (credentials && readAccountIdFromToken(credentials.token));
-                if (!credentials || !accountId) return { ok: false, errorCode: 'client_required', error: 'client_required' };
-                const authorizationHeaders = await host.resolveRequestHeaders(context, 'deployments.environments.create',
-                    { method: 'GET', path: '/v1/account/encryption/currentness' });
-                if (!authorizationHeaders) return { ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' };
-                // Identity borrows the live push-maintained observation for own-Account Bearer reads (0 HTTP);
-                // signed Action headers still read fresh HTTP, and Home enforces live authority on publish().
-                const storage = await resolveCliAccountStorageContext({ credentials, serverBaseUrl: host.serverHttpBaseUrl,
-                    authorizationHeaders, signal: context.signal, usage: 'identity' });
-                const { mode: _presentationMode, ...resolvedInput } = input;
-                definitionCommitment = deriveDeploymentEnvironmentCreateCommitmentV1({ accountId, mode: storage.mode,
-                    material: storage.material, intent: projectNativeJsonValueForTransport({ input: resolvedInput,
-                        content, projectOwner, targetLinkContent, copyPlan: copy?.copyPlan }) });
-            }
+            const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
+            const credentials = context.externalActionExecutionAuthorization ? requester?.credentials : host.credentials;
+            const accountId = requester?.authorization.binding.accountId ?? (credentials && readAccountIdFromToken(credentials.token));
+            if (!credentials || !accountId) return { ok: false, errorCode: 'client_required', error: 'client_required' };
+            const authorizationHeaders = await host.resolveRequestHeaders(context, 'deployments.environments.create',
+                { method: 'GET', path: '/v1/account/encryption/currentness' });
+            if (!authorizationHeaders) return { ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' };
+            // Identity borrows the live push-maintained observation for own-Account Bearer reads (0 HTTP);
+            // signed Action headers still read fresh HTTP, and Home enforces live authority on publish().
+            const storage = await resolveCliAccountStorageContext({ credentials, serverBaseUrl: host.serverHttpBaseUrl,
+                authorizationHeaders, signal: context.signal, usage: 'identity' });
+            const { mode: _presentationMode, ...resolvedInput } = input;
+            const definitionCommitment = deriveDeploymentEnvironmentCreateCommitmentV1({ accountId, mode: storage.mode,
+                material: storage.material, intent: projectNativeJsonValueForTransport({ input: resolvedInput,
+                    content, projectOwner, targetLinkContent, copyPlan: copy?.copyPlan }) });
             const previewDataLinks = preview.dataTargetLinks ?? [];
             async function publish(context: ActionExecutorContext): Promise<DeploymentEnvironmentCreateInputV1 | ActionExecuteFailure> {
                 try {

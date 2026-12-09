@@ -887,9 +887,9 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     });
                     if (purpose && 'status' in purpose) return refuse(purpose.code);
                     if (purpose) cleanups.push(() => purpose.dispose());
-                    if (!purpose?.exactPurposeBindingSubjectId) return refuse('github_credential_unavailable');
+                    if (!purpose || !('exactPurposeBindingSubjectId' in purpose) || !purpose.exactPurposeBindingSubjectId) return refuse('github_credential_unavailable');
                     effectBinding = { exactPurposeBindingSubjectId: purpose.exactPurposeBindingSubjectId,
-                        ...(purpose.connectedAccountsOwner ? { connectedAccountsOwner: purpose.connectedAccountsOwner } : {}) };
+                        ...('connectedAccountsOwner' in purpose && purpose.connectedAccountsOwner ? { connectedAccountsOwner: purpose.connectedAccountsOwner } : {}) };
                 }
                 if (!isCurrent()) return refuse('source_unavailable');
                 const plugin = { id: pluginId, version: registration.pluginVersion };

@@ -132,7 +132,7 @@ describe('createPlatformVariablesForHost ownCollector sampler preservation', () 
         } as unknown as ActionExecutorContext;
 
         await platformVariables.sync({
-            environment: { environment: detail.environment, targetLinks: [targetLink] },
+            environment: { ok: true, environment: detail.environment, targetLinks: [targetLink] },
             targetLink,
             previousContent,
             content: nextContent,

@@ -670,11 +670,11 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
         // history. Ordinary inventory retains its incumbent receipt projection.
         deployments: input.environmentIds === undefined
             ? { where: { state: { not: DEPLOYMENT_SKIPPED_STATE_V1 } },
-                orderBy: [{ requestedAt: 'desc' }, { id: 'desc' }], take: 1 } : false,
-        domains: input.environmentIds === undefined ? { where: { deletedAt: null }, orderBy: { id: 'asc' } } : false,
-        runtimeTargetLink: { include: { machines: { orderBy: { position: 'asc' } },
+                orderBy: [{ requestedAt: 'desc' as const }, { id: 'desc' as const }], take: 1 } : false,
+        domains: input.environmentIds === undefined ? { where: { deletedAt: null }, orderBy: { id: 'asc' as const } } : false,
+        runtimeTargetLink: { include: { machines: { orderBy: { position: 'asc' as const } },
             activeDeployment: input.environmentIds === undefined } },
-    } as const;
+    } satisfies Prisma.DeploymentEnvironmentInclude;
     const readRows = (where: Prisma.DeploymentEnvironmentWhereInput) => tx.deploymentEnvironment.findMany({
         where, orderBy: { id: 'desc' }, take: limit + 1, include: hydratedInclude,
     });

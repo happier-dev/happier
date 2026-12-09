@@ -1,3 +1,4 @@
+import { deploymentUnavailableDiagnostic } from './deploymentFailure';
 import { createHash } from 'node:crypto';
 import type { DeploymentEnvironmentHeaderV1, DeploymentTargetLinkHeaderV1, DeploymentTargetV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/v2';

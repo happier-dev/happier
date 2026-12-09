@@ -1,4 +1,4 @@
-import type { ActionExecutorContext } from '@happier-dev/protocol';
+import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, isDeploymentBackupActionIdV1, isDeploymentBackupReadActionIdV1, isDeploymentReadActionIdV1, isDeploymentTransportActionIdV1, type DeploymentBackupActionIdV1, type DeploymentTransportActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentEnvironmentCreateIntentInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
@@ -41,8 +41,12 @@ export function relaysWorkflowDeploymentBackup(actionId: string, context: Action
 export function readControllerDeploymentDispatch(
   params: Pick<Parameters<typeof createCliActionDeps>[0],
     'credentials' | 'deploymentAction' | 'deploymentTemplateInstantiate' | 'deploymentMoveToRepository'
-    | 'deploymentTelemetrySet' | 'deploymentBackupAction' | 'deploymentRestore'>
-    & Readonly<{ machineId?: string }>,
+    | 'deploymentTelemetrySet'>
+    & Readonly<{
+      deploymentBackupAction?: ActionExecutorDeps['deploymentBackupAction'];
+      deploymentRestore?: ActionExecutorDeps['deploymentRestore'];
+      machineId?: string;
+    }>,
   actionId: string, input: unknown, context: ActionExecutorContext,
 ): Readonly<{ actionId: DeploymentTransportActionIdV1 | DeploymentBackupActionIdV1
   | typeof DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1
