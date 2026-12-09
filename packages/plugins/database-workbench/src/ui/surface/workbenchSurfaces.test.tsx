@@ -72,6 +72,7 @@ import { useDatabaseConsoleEditor, useDatabasePaneState, useWorkbenchDraft, Work
 import type { WorkbenchChange } from '../models.js';
 import type { WorkbenchInstance } from '../workbench.js';
 import { DatabaseConsole } from './DatabaseConsole.js';
+import { StagedReview } from './StagedChanges.js';
 import { databaseTargetKey, WORKBENCH_DISPLAY_PAGE_ROWS, useMountedWorkbenchAddress, useWorkbenchMount } from './mount.js';
 import { WorkbenchRailList } from './WorkbenchRail.js';
 import { TableDirectory } from './TableDirectory.js';
@@ -3293,6 +3294,44 @@ describe('Database workbench surfaces', () => {
     } finally { collection.mockRestore(); await fixture.dispose(); }
   });
 
+  it('keeps the mounted Review window smaller than the staged draft', async () => {
+    const targetKey = databaseTargetKey(descriptor);
+    const relation = { schema: 'public', name: 'invoices' };
+    const rows = 500;
+    const Review = defineUiSurface((context: RenderContext) => {
+      const instance = useWorkbenchMount(context, { scope, descriptor }, {
+        targetKey, mode: 'data', relation, sort: [], columns: [], page: { rows: 50, offset: 0 }, fkTrail: [],
+      }, { pageLocation: false });
+      useEffect(() => {
+        if (!instance) return;
+        for (let index = 0; index < rows; index++) {
+          const entry = { targetKey, relation, rowKey: String(index), label: `invoice ${index}`,
+            change: { kind: 'delete' as const, key: [{ column: 'id', value: { type: 'integer' as const, value: String(index) } }] } };
+          instance.drafts.stage(instance.draftKey(entry), entry);
+        }
+      }, [instance]);
+      return instance ? <WorkbenchProvider instance={instance}>
+        <StagedReview targetKey={targetKey} relation={relation} onClose={() => {}} />
+      </WorkbenchProvider> : null;
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'review-window', mountNonce: 'review-window' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: Review,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      surfaceContext: createSurfaceContextFixture({}), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor]) },
+    });
+    try {
+      await settle(20);
+      expect(await fixture.getByRole('heading', { name: `Review ${rows} changes` })).toBeTruthy();
+      const mounted = document.querySelectorAll('[data-testid="database-workbench-review-row"]').length;
+      expect(mounted).toBeGreaterThan(0);
+      expect(mounted).toBeLessThan(rows);
+      await fixture.press((await fixture.getAllByRole('button', { name: 'Take back' }))[0]!);
+      expect(await fixture.getByRole('heading', { name: `Review ${rows - 1} changes` })).toBeTruthy();
+    } finally { await fixture.dispose(); }
+  });
+
   it('keeps reference navigation beside an editable text foreign-key cell', async () => {
     const writable = { ...descriptor, access: { canRead: true, canWrite: true } };
     const replacePageLocation = vi.fn(async ({ subPath }: { subPath: string }) => subPath);
@@ -3540,10 +3579,40 @@ describe('Database workbench surfaces', () => {
       expect(bar).not.toBeNull();
     } finally { await fixture.dispose(); }
   });
+  it('windows a large Console history and can load a visible statement', async () => {
+    const history = Array.from({ length: 500 }, (_, index) => ({ sql: `SELECT ${index + 10_000}` }));
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'history-window', mountNonce: 'history-window' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }), subPath: 'console',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID,
+      }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, createScrollActivityTracker: () => ({
+        onScroll() {}, onLayout() {}, onContentSizeChange() {},
+        subscribe: () => () => {}, getWindow: () => ({ top: 0, bottom: 640 }),
+        measureSpan: async () => ({ top: 0 }), invalidateLayout() {}, getLayoutRevision: () => 0,
+      }) }),
+      handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor]),
+        deviceState: request => ({ status: 'ready', value: request.key?.includes('database-console') ? { sql: '', history } : null }) },
+    });
+    try {
+      await settle(20);
+      await fixture.press(await fixture.getByRole('button', { name: 'History' }));
+      const visible = (await fixture.getAllByRole('button')).filter(button => /^SELECT 10\d{3}$/.test(button.name ?? ''));
+      expect(visible.length).toBeGreaterThan(0);
+      expect(visible.length).toBeLessThan(history.length);
+      const first = visible[0]!;
+      await fixture.press(first);
+      expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]')?.value).toBe(first.name);
+    } finally { await fixture.dispose(); }
+  });
+
   it('settles a mounted Console Run and saves it to History', async () => {
     type Control = Parameters<NonNullable<PluginUiTestkitHostHandlers['actionControl']>>[0];
     let run: Control | undefined;
     let explain: Control | undefined;
+    let analyze: Control | undefined;
     let clear: Control | undefined;
     const sql = 'SELECT id, customer_id, invoice_key, total FROM invoices';
     const review = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
@@ -3614,8 +3683,15 @@ describe('Database workbench surfaces', () => {
           const { request } = control;
           if (request.kind === 'bind' && request.presentation.title === 'Run') run = control;
           if (request.kind === 'bind' && request.presentation.title === 'Explain') explain = control;
+          if (request.kind === 'bind' && request.presentation.title === 'Analyze') analyze = control;
           if (request.kind === 'bind' && request.presentation.title === 'Clear history') clear = control;
           if (request.kind !== 'prepared') return;
+          if (request.requestId === 'analyze-console') {
+            expect(request.preparation?.input).toMatchObject({ mode: 'analyze', accessMode: 'read', statement: { sql } });
+            return { ok: true, result: { ok: true, operation: 'statement.explain', format: 'text',
+              plan: 'Seq Scan on invoices  (cost=0.00..21.40 rows=1140 width=32) (actual time=0.022..0.036 rows=1 loops=1)\nPlanning Time: 0.151 ms\nExecution Time: 0.065 ms',
+              completeness: { complete: true } } };
+          }
           if (request.requestId.startsWith('clear-console-')) {
             if (!consoleContext) throw new Error('Console context was not mounted');
             const { hostApi, plugin } = consoleContext;
@@ -3672,6 +3748,7 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByText('runs on Dev Machine')).toBeTruthy();
       expect(run.request).toMatchObject({ action: databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1) });
       expect(explain?.request).toMatchObject({ action: databaseActionLocalIdV1(DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1) });
+      expect(analyze?.request).toMatchObject({ action: databaseActionLocalIdV1(DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1) });
       await act(async () => { run?.publish({ kind: 'prepare', requestId: 'run-console' }); });
       await settle(20);
       expect(await fixture.getByText('1001')).toBeTruthy();
@@ -3747,6 +3824,11 @@ describe('Database workbench surfaces', () => {
       await act(async () => { run?.publish({ kind: 'prepare', requestId: 'run-selection' }); });
       await settle();
       expect(await fixture.getByText('Done')).toBeTruthy();
+
+      await act(async () => setSelection({ start: 0, end: 0 }));
+      await act(async () => { analyze?.publish({ kind: 'prepare', requestId: 'analyze-console' }); });
+      await settle(20);
+      expect(await fixture.getByText('Seq Scan')).toBeTruthy();
 
       const lastEdit = 'SELECT 42 AS last_edit';
       await editDraft(lastEdit);

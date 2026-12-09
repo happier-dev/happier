@@ -7,7 +7,7 @@ import {
   Button,
   ErrorState,
   Item,
-  ItemGroup,
+  List,
   PageHeader,
   Popover,
   Row,
@@ -21,6 +21,7 @@ import {
 import {
   CodeEditor,
   Collection,
+  HAPPIER_PAGE_METRICS,
   useHappierCollection,
   useHappierCollectionLayout,
   type CodeEditorHandle,
@@ -198,11 +199,13 @@ const HistoryMenu = React.memo(function HistoryMenu(
     >
       {open ? (
         <>
-          <ItemGroup surface="none">
-            {props.history.map((entry, index) => (
+          <List
+            items={props.history}
+            keyForItem={(entry, index) => `${index}:${entry.sql}`}
+            pageLayout={{ estimatedRowHeight: HAPPIER_PAGE_METRICS.rowMinHeightPx }}
+            renderItem={(entry) => (
               // A statement is code: the row's title in the code face, two lines at most (lab dbConsole/history).
               <Item
-                key={`${index}:${entry.sql}`}
                 title={entry.sql}
                 subtitle={describe(entry)}
                 titleNumberOfLines={2}
@@ -212,8 +215,8 @@ const HistoryMenu = React.memo(function HistoryMenu(
                   setOpen(false);
                 }}
               />
-            ))}
-          </ItemGroup>
+            )}
+          />
           {mountId ? (
             <Action.Control
               action={databaseActionLocalIdV1(UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1)}
@@ -340,6 +343,7 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; onFlow(flow: '
     : null;
   const run = sql.run();
   const explain = sql.explain();
+  const analyze = sql.explain('analyze');
   const modes = React.useMemo(
     () => [
       {
@@ -384,6 +388,15 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; onFlow(flow: '
       key="explain"
       {...explain}
       title={translate('plugins.database.console.explain', 'Explain')}
+      variant="secondary"
+      disabled={sql.running}
+    />
+  );
+  const analyzeControl = (
+    <Action.Control
+      key="analyze"
+      {...analyze}
+      title={translate('plugins.database.console.analyze', 'Analyze')}
       variant="secondary"
       disabled={sql.running}
     />
@@ -450,6 +463,7 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; onFlow(flow: '
             {runControl}
             {stopControl}
             {explainControl}
+            {analyzeControl}
           </Row>
         </ContentInset>
       )}
@@ -485,6 +499,7 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; onFlow(flow: '
         <ContentInset>
           <Row gap="small" align="center" justify="flex-end" wrap>
             {explainControl}
+            {analyzeControl}
             {stopControl}
             {runControl}
           </Row>

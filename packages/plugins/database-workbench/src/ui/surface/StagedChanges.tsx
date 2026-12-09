@@ -6,7 +6,7 @@ import {
   ErrorState,
   Icon,
   Item,
-  ItemGroup,
+  List,
   ModalCardFooterActions,
   PageHeader,
   Row,
@@ -166,18 +166,19 @@ function changesLabel(count: number, translate: PluginTranslate): string {
     : translate('plugins.database.review.changes', '{count} changes', { count: String(count) });
 }
 
-/** One table's staged rows (lab dbEdit-review): each row by its key and name, each column old → new, a take-back on each. */
-function ReviewGroup(
+/** One staged row (lab dbEdit-review): each row by its key and name, each column old → new, a take-back on each. */
+function ReviewRow(
   props: Readonly<{
-    group: WorkbenchReview[number];
+    relation: DatabaseRelationV1;
+    row: WorkbenchReview[number]['rows'][number];
     translate: PluginTranslate;
     conflict?: Readonly<{ rowKey: string; notice: string; reloadFailure?: WorkbenchConflictReloadFailure }>;
     onReload: (rowKey: string) => Promise<void>;
     onTakeBack: (rowKey: string) => void;
   }>,
 ) {
-  const { translate } = props;
-  const { relationStructure } = useStructure(props.group.relation);
+  const { row, translate } = props;
+  const { relationStructure } = useStructure(props.relation);
   const identifiers = React.useMemo(() => new Set(
     relationStructure
       ? projectRelationColumns(relationStructure.columns, relationStructure)
@@ -185,93 +186,83 @@ function ReviewGroup(
           .map((column) => column.name)
       : undefined,
   ), [relationStructure]);
+  const conflict = props.conflict?.rowKey === row.rowKey ? props.conflict : undefined;
+  const reloadFailure = conflict?.reloadFailure;
+  const canReload = conflict !== undefined && row.kind !== 'insert';
+  const takeBack = (
+    <Button
+      variant="plain"
+      size="small"
+      title={translate('plugins.database.review.takeBack', 'Take back')}
+      onPress={() => props.onTakeBack(row.rowKey)}
+    />
+  );
   return (
-    <ItemGroup
-      title={props.group.relation.name}
-      description={changesLabel(props.group.rows.length, translate)}
-    >
-      {props.group.rows.map((row) => {
-        const conflict = props.conflict?.rowKey === row.rowKey ? props.conflict : undefined;
-        const reloadFailure = conflict?.reloadFailure;
-        const canReload = conflict !== undefined && row.kind !== 'insert';
-        const takeBack = (
+    <Item
+      testID="database-workbench-review-row"
+      accessoryWraps={canReload}
+      icon={
+        <Icon
+          name={row.kind === 'insert' ? 'add' : row.kind === 'delete' ? 'close' : 'edit'}
+          tone={row.kind === 'insert' ? 'success' : row.kind === 'delete' ? 'danger' : 'info'}
+        />
+      }
+      title={
+        row.kind === 'insert'
+          ? translate('plugins.database.review.insert', 'New row')
+          : row.label
+      }
+      {...(row.kind === 'delete'
+        ? { subtitle: translate('plugins.database.review.delete', 'Delete row') }
+        : {})}
+      accessory={canReload ? (
+        <Row gap="small">
+          {takeBack}
           <Button
-            variant="plain"
+            variant="secondary"
             size="small"
-            title={translate('plugins.database.review.takeBack', 'Take back')}
-            onPress={() => props.onTakeBack(row.rowKey)}
+            title={translate('plugins.database.review.reloadRow', 'Reload')}
+            onPress={() => props.onReload(row.rowKey)}
           />
-        );
-        return (
-          <Item
-            key={row.rowKey}
-            testID="database-workbench-review-row"
-            accessoryWraps={canReload}
-            icon={
-              <Icon
-                name={row.kind === 'insert' ? 'add' : row.kind === 'delete' ? 'close' : 'edit'}
-                tone={row.kind === 'insert' ? 'success' : row.kind === 'delete' ? 'danger' : 'info'}
+        </Row>
+      ) : takeBack}
+    >
+      {conflict || row.kind !== 'delete' ? (
+        <Stack gap="small">
+          {conflict ? (
+            <ErrorState layout="line" title={canReload ? conflict.notice : translate(
+              'plugins.database.review.conflictInsert',
+              'Nothing was applied. The new row is still staged. Take it back to continue.',
+            )} />
+          ) : null}
+          {reloadFailure?.kind === 'failed' ? (
+            <Action.Failure execution={projectPluginActionRejectionV1(reloadFailure.error, translate)} />
+          ) : reloadFailure ? (
+            <Text tone="secondary" value={reloadFailure.kind === 'missing'
+              ? translate('plugins.database.review.reloadMissing', 'This row is no longer there.')
+              : translate('plugins.database.review.reloadIncomplete', 'The full row could not be read.')} />
+          ) : null}
+          {row.kind === 'delete' ? null : row.changes.map((change) => {
+            const identifier = identifiers.has(change.column);
+            const next =
+              change.new?.kind === 'default'
+                ? translate('plugins.database.cell.default', 'default')
+                : presentCell(change.new?.kind === 'value' ? change.new.cell : undefined, translate, { identifier }).text;
+            // Each column old → new inline (lab dbEdit-review); a new row's field has only its new value.
+            return (
+              <ValueChange
+                key={change.column}
+                testID="database-workbench-review-change"
+                identifier
+                label={change.column}
+                {...(change.old === undefined ? {} : { before: presentCell(change.old, translate, { identifier }).text })}
+                after={next}
               />
-            }
-            title={
-              row.kind === 'insert'
-                ? translate('plugins.database.review.insert', 'New row')
-                : row.label
-            }
-            {...(row.kind === 'delete'
-              ? { subtitle: translate('plugins.database.review.delete', 'Delete row') }
-              : {})}
-            accessory={canReload ? (
-              <Row gap="small">
-                {takeBack}
-                <Button
-                  variant="secondary"
-                  size="small"
-                  title={translate('plugins.database.review.reloadRow', 'Reload')}
-                  onPress={() => props.onReload(row.rowKey)}
-                />
-              </Row>
-            ) : takeBack}
-          >
-            {conflict || row.kind !== 'delete' ? (
-              <Stack gap="small">
-                {conflict ? (
-                  <ErrorState layout="line" title={canReload ? conflict.notice : translate(
-                    'plugins.database.review.conflictInsert',
-                    'Nothing was applied. The new row is still staged. Take it back to continue.',
-                  )} />
-                ) : null}
-                {reloadFailure?.kind === 'failed' ? (
-                  <Action.Failure execution={projectPluginActionRejectionV1(reloadFailure.error, translate)} />
-                ) : reloadFailure ? (
-                  <Text tone="secondary" value={reloadFailure.kind === 'missing'
-                    ? translate('plugins.database.review.reloadMissing', 'This row is no longer there.')
-                    : translate('plugins.database.review.reloadIncomplete', 'The full row could not be read.')} />
-                ) : null}
-                {row.kind === 'delete' ? null : row.changes.map((change) => {
-                  const identifier = identifiers.has(change.column);
-                  const next =
-                    change.new?.kind === 'default'
-                      ? translate('plugins.database.cell.default', 'default')
-                      : presentCell(change.new?.kind === 'value' ? change.new.cell : undefined, translate, { identifier }).text;
-                  // Each column old → new inline (lab dbEdit-review); a new row's field has only its new value.
-                  return (
-                    <ValueChange
-                      key={change.column}
-                      testID="database-workbench-review-change"
-                      identifier
-                      label={change.column}
-                      {...(change.old === undefined ? {} : { before: presentCell(change.old, translate, { identifier }).text })}
-                      after={next}
-                    />
-                  );
-                })}
-              </Stack>
-            ) : null}
-          </Item>
-        );
-      })}
-    </ItemGroup>
+            );
+          })}
+        </Stack>
+      ) : null}
+    </Item>
   );
 }
 
@@ -343,7 +334,7 @@ export function StagedReview(
   const environmentName = target?.kind === 'managed_deployment' ? descriptor.origin.environmentName
     : target?.kind === 'deployment_service' ? descriptor.origin.label : undefined;
   return (
-    <Stack gap="large">
+    <Stack gap="large" grow>
       {/* The Review stands in the page's column, so its title is a page title on the content edge; Cancel ends it. */}
       <PageHeader
         title={
@@ -404,22 +395,25 @@ export function StagedReview(
         }
       />
       {production && target ? host?.renderProductionBackup?.(target) : null}
-      {review.map((group) => (
-        <ReviewGroup
-          key={`${group.relation.schema}.${group.relation.name}`}
-          group={group}
-          translate={translate}
-          {...(rowConflict && outcome ? { conflict: { ...rowConflict, notice: outcome.text } } : {})}
-          onReload={(rowKey) => instance.reloadConflict({ targetKey: props.targetKey, relation: group.relation, rowKey })}
-          onTakeBack={(rowKey) =>
-            draft.takeBack({
-              rowKey,
-              relation: group.relation,
-              targetKey: props.targetKey,
-            })
-          }
-        />
-      ))}
+      <List
+        sections={review.map(group => ({
+          key: JSON.stringify(group.relation),
+          title: group.relation.name,
+          description: changesLabel(group.rows.length, translate),
+          data: group.rows.map(row => ({ relation: group.relation, row })),
+        }))}
+        keyForItem={({ relation, row }) => instance.draftKey({ targetKey: props.targetKey, relation, rowKey: row.rowKey })}
+        renderItem={({ relation, row }) => (
+          <ReviewRow
+            relation={relation}
+            row={row}
+            translate={translate}
+            {...(rowConflict && outcome ? { conflict: { ...rowConflict, notice: outcome.text } } : {})}
+            onReload={(rowKey) => instance.reloadConflict({ targetKey: props.targetKey, relation, rowKey })}
+            onTakeBack={(rowKey) => draft.takeBack({ targetKey: props.targetKey, relation, rowKey })}
+          />
+        )}
+      />
       {writeSetup || (policyLifted ? null : execution ? <Action.Failure execution={execution} />
         : !rowConflict && outcome && outcome.tone !== 'success'
           ? <ErrorState layout="line" kind="error" title={outcome.text} details={refusalCode} />

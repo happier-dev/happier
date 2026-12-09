@@ -48,6 +48,8 @@ export type PluginUiRnwSemanticSurfaceAdapterOptions = Readonly<{
    * host renders only the trigger.
    */
   overlays?: boolean;
+  /** Supply platform scroll observations for a collection embedded in its page or overlay. */
+  createScrollActivityTracker?: PluginUiPresentationHost['createScrollActivityTracker'];
   /** Explicit host gesture boundary shared with the SDK Action-control test host. */
   actionBindings?: Readonly<{ commit: PluginUiActionBindingCommit }>;
   /** Test-environment physical focus owner used by public logical focus targets. */
@@ -222,6 +224,7 @@ function createSemanticPresentationHost(input: Readonly<{
   return Object.freeze({
     ...(input.options.actionBindings === undefined ? {} : createPluginUiActionBindingPresentation(input.options.actionBindings.commit)),
     ...(input.options.find === undefined ? {} : { find: input.options.find }),
+    ...(input.options.createScrollActivityTracker === undefined ? {} : { createScrollActivityTracker: input.options.createScrollActivityTracker }),
     ...(input.options.scmFileViewed === undefined ? {} : { useScmFileViewed: input.options.scmFileViewed }),
     ...(input.options.scmIncludeCoAuthoredBy === undefined ? {} : {
       useScmIncludeCoAuthoredBy: () => input.options.scmIncludeCoAuthoredBy === true,
@@ -661,6 +664,7 @@ export function createPluginUiRnwSemanticSurfaceAdapter(
         && options.peopleDirectory === undefined
         && options.changedFilesReview !== true
         && options.find === undefined
+        && options.createScrollActivityTracker === undefined
         && options.physicalFocus === undefined
         && options.actionBindings === undefined
         && options.overlays !== true
