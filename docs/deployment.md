@@ -1728,10 +1728,11 @@ metadata patch for an E2EE Environment.
 The development native executor runs a declared migration once on the first
 runtime Machine through P30's admitted candidate command. Configure its optional
 pending check in `ownServer.migration.pendingCheck.argv`. Exit zero means no
-pending work and skips both backup and migration. Any nonzero exit means pending
-work and runs the migration, honoring `ownServer.backupBeforeMigration`. An
-unrelated check error therefore also triggers migration, with backup controlled
-by that configuration. An `outcome_unknown` result refuses the deployment and is
+pending work and skips both backup and migration. A reviewed project command
+returns exit `7` only after confirming pending migrations from the tool's
+documented result. The executor then honors `ownServer.backupBeforeMigration`.
+Other completed exits record a failed pending check and stop before either
+backup or migration. An `outcome_unknown` result refuses the deployment and is
 never replayed or treated as pending work. With no check, migration runs under
 the same backup and failure policy. New configurations default to backup before
 migration and Ask after a failure. Backup recovery uses the existing public

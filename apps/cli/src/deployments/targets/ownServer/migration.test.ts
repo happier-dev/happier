@@ -21,7 +21,7 @@ import { createOwnServerDatabaseUsernameReaderForHost } from './backupDestinatio
 import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 describe('own-server migration native backup consumer', () => {
-    it.each(['backup', 'zero', 'pending', 'pendingWithoutBackup', 'unknown', 'cancel', 'dumpFailure', 'unconfigured'] as const)(
+    it.each(['backup', 'zero', 'pending', 'pendingWithoutBackup', 'postgresCheckFailure', 'ambiguousPrismaStatus', 'unknown', 'cancel', 'dumpFailure', 'unconfigured'] as const)(
         'settles migration with native recovery custody: %s', async mode => {
             await withFiniteComposeFixture(async ({ project, docker, source, root, exec, io, envPort }) => {
                 await docker.registerRecordedImage('restic', RESTIC_RUNTIME_V1.image, nativeRestic0191);
@@ -74,8 +74,10 @@ describe('own-server migration native backup consumer', () => {
                 const controller = new AbortController();
                 let passwordPath: string | undefined;
                 let preparationDisposed = false;
-                const pendingCheck = ['zero', 'pending', 'pendingWithoutBackup', 'unknown'].includes(mode);
+                const checkFailed = mode === 'postgresCheckFailure' || mode === 'ambiguousPrismaStatus';
+                const pendingCheck = checkFailed || ['zero', 'pending', 'pendingWithoutBackup', 'unknown'].includes(mode);
                 if (mode === 'pending' || mode === 'pendingWithoutBackup') await docker.setCommandOutcome({ exitCode: 7 });
+                if (checkFailed) await docker.setCommandOutcome({ exitCode: mode === 'postgresCheckFailure' ? 2 : 1 });
                 if (mode === 'unknown') await docker.setCommandOutcome({ loseExitAcknowledgement: true });
                 try {
                     await machineNativeEffectAdmission.run({ operation: { operationId: `migration-${mode}`, kind: 'deploy', signal: controller.signal },
@@ -120,7 +122,8 @@ describe('own-server migration native backup consumer', () => {
                                                 environmentId: source.environmentId, revision: 2, state: request.state };
                                         } }, async dispose() { preparationDisposed = true; } };
                             } }) });
-                        if (mode === 'unknown') await expect(execute).rejects.toMatchObject({ code: 'outcome_unknown' });
+                        if (checkFailed) await expect(execute).rejects.toMatchObject({ code: 'deployment_failed' });
+                        else if (mode === 'unknown') await expect(execute).rejects.toMatchObject({ code: 'outcome_unknown' });
                         else if (mode === 'dumpFailure') await expect(execute).rejects.toMatchObject({ code: 'backup_failed' });
                         else if (mode === 'unconfigured') await expect(execute).rejects.toMatchObject({ code: 'backup_required' });
                         else if (mode === 'cancel') await expect(execute).rejects.toBeDefined();
@@ -128,6 +131,9 @@ describe('own-server migration native backup consumer', () => {
                     });
                     const migrated = ['backup', 'pending', 'pendingWithoutBackup'].includes(mode);
                     expect(await docker.readCompletedCommand(['migrate'])).toBe(migrated ? 0 : null);
+                    if (checkFailed) expect(receipt.content.steps).toEqual([
+                        expect.objectContaining({ id: MIGRATION_PENDING_CHECK_STEP, state: 'failed' }),
+                    ]);
                     const captured = mode === 'backup' || mode === 'pending';
                     expect(receipt.content.ownServer?.preMigrationBackup?.source.snapshot.snapshotId).toBe(captured ? 'd'.repeat(64) : undefined);
                     const events = (await readFile(boundary.eventsFile, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));

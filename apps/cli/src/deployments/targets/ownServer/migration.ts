@@ -8,6 +8,8 @@ import { runOwnServerNativePreMigrationBackup, type OwnServerNativeRestoreInput 
 type Step = OwnServerDeploymentReceipt['content']['steps'][number];
 export const MIGRATION_STEP = 'own-server-migration';
 export const MIGRATION_PENDING_CHECK_STEP = 'own-server-migration-pending-check';
+// The reviewed project command normalizes its tool's verified pending result.
+const MIGRATION_PENDING_EXIT_CODE = 7;
 const refuse = (code: string): never => { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); };
 
 /** The admitted receipt owns whether this operation may dispatch a command.
@@ -20,7 +22,7 @@ export function admitOwnServerMigration(steps: readonly Step[]): boolean {
         return refuse('outcome_unknown');
     }
     const check = steps.find(step => step.id === MIGRATION_PENDING_CHECK_STEP);
-    if (check) return refuse(check.state === 'failed' ? 'unsupported_action' : 'outcome_unknown');
+    if (check) return refuse(check.state === 'failed' ? 'deployment_failed' : 'outcome_unknown');
     return true;
 }
 
@@ -56,12 +58,17 @@ export async function executeOwnServerMigration(input: Readonly<{
         return executeAdmittedServiceCommand(command);
     };
     if (migration.pendingCheck) {
-        // Declared checks use zero for no work and nonzero for pending work.
-        // An unrelated check error also attempts the visible, backed-up migration.
         await record(MIGRATION_PENDING_CHECK_STEP, 'running');
         const result = await run(migration.pendingCheck.argv);
-        await record(MIGRATION_PENDING_CHECK_STEP, result.kind === 'outcome_unknown' ? 'outcome_unknown' : 'succeeded');
-        if (result.kind === 'outcome_unknown') return refuse('outcome_unknown');
+        if (result.kind === 'outcome_unknown') {
+            await record(MIGRATION_PENDING_CHECK_STEP, 'outcome_unknown');
+            return refuse('outcome_unknown');
+        }
+        if (result.exitCode !== 0 && result.exitCode !== MIGRATION_PENDING_EXIT_CODE) {
+            await record(MIGRATION_PENDING_CHECK_STEP, 'failed');
+            return refuse('deployment_failed');
+        }
+        await record(MIGRATION_PENDING_CHECK_STEP, 'succeeded');
         if (result.exitCode === 0) {
             await record(MIGRATION_STEP, 'skipped');
             return;

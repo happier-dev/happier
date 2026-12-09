@@ -311,6 +311,21 @@ before confirming. A code rollback keeps current data. If you select a
 pre-migration backup on your own server, the review tells you that confirming
 will replace the current data with that backup.
 
+### Check for pending database migrations
+
+In unreleased 0.3, the optional pending check runs in the candidate's migration
+service. Configure a command from your project that exits `0` when the database
+is up to date and `7` when it has confirmed pending migrations. Other exit codes
+fail the check and stop the deployment before backup or migration. A confirmed
+pending result runs the configured migration after any required backup.
+
+Use the migration tool's documented result to produce these exit codes. For
+example, a Flyway check can read `Pending` from a successful JSON `info` result.
+Prisma `migrate status` exit `1` also signals connection, history, and migration
+errors, so pass it through a project command that can distinguish the outcomes.
+[Flyway info](https://documentation.red-gate.com/flyway/reference/commands/info) ·
+[Prisma migrate status](https://docs.prisma.io/docs/orm/v7/reference/prisma-cli-reference#migrate-status)
+
 ## Move a stored definition to Git
 
 In the Environment's **Settings**, choose **Move to repository** and select a
