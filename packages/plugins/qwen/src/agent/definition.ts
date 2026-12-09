@@ -16,7 +16,7 @@ export const AGENT_DEFINITION = Object.freeze({
     nativeSandbox: { off: true as const },
     sessionCapabilities: {
       sessionListing: 'supported',
-      sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
+      sessionFork: { conversation: 'supported', fromMessage: 'unsupported' },
       sessionRollback: { conversation: 'supported' },
     },
     handoff: { vendorStateTransfer: 'unsupported' },

@@ -368,6 +368,10 @@ export type AgentAcpRuntimeDefinition = Readonly<{
     rewind?: AgentAcpRewindDefinition;
     fork?: Readonly<{
       methods: readonly [string, ...string[]];
+      /** The peer requires the source to be resumed on this connection before forking. */
+      resumeSource?: true;
+      /** Omit to keep the historical support of an existing fork codec. */
+      fromMessage?: false;
       buildParams(input: Readonly<{
         sourceProviderSessionId: string;
         sourceCwd: string;

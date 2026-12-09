@@ -32,6 +32,8 @@ import { createKiloAgentRuntime } from '../../../../../../../packages/plugins/ki
 import { PLUGIN_MANIFEST as KILO_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/kilo/src/manifest';
 import { createDroidAgentRuntime } from '../../../../../../../packages/plugins/droid/src/agent/runtime/factory';
 import { PLUGIN_MANIFEST as DROID_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/droid/src/manifest';
+import { createQwenAgentRuntime } from '../../../../../../../packages/plugins/qwen/src/agent/factory';
+import { PLUGIN_MANIFEST as QWEN_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/qwen/src/manifest';
 import { createKimiAgentRuntime } from '../../../../../../../packages/plugins/kimi/src/agent/runtime/factory';
 import { PLUGIN_MANIFEST as KIMI_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/kimi/src/manifest';
 import { projectCodeBuddyTerminalEvidence } from '../../../../../../../packages/plugins/codebuddy/src/agent/acp/failures';
@@ -216,6 +218,7 @@ function writePublicComposerAgent(dir: string): string {
       // This scripted ACP producer supports these concrete modes for the raw-policy scenario.
       // Advertisement and setter admission share the producer's catalog.
       const inputPolicyModes = ['bypass', 'plan', 'ask'];
+      let loadedQwenForkSource;
       const geminiApprovalModes = ['default', 'auto_edit', 'yolo', 'plan'];
       const modeState = () => ({ currentModeId: 'default', availableModes: [
         { id: 'default', name: 'Default' }, { id: 'auto_edit', name: 'Auto edit' }, { id: 'yolo', name: 'YOLO' },
@@ -373,7 +376,7 @@ function writePublicComposerAgent(dir: string): string {
                         loadSession: true,
                         sessionCapabilities: { fork: {} },
                       }
-                    : scenario === 'kimi-native-reopen'
+                    : scenario === 'kimi-native-reopen' || scenario === 'retained-qwen-native-fork'
                       ? { loadSession: true, sessionCapabilities: { resume: {} } }
                     : scenario.startsWith('history-fork')
                       || scenario.startsWith('agy-api-key-')
@@ -622,7 +625,24 @@ function writePublicComposerAgent(dir: string): string {
             retainedPreviousInput = retained.previousInput;
             if (nativeOpenMethod === 'session/load') userUpdate(retained.id, retainedPreviousInput);
             ok(request.id, { modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] } });
-          } else if (request.method === 'session/load') {
+          } else if (request.method === 'session/load' || scenario === 'retained-qwen-native-fork' && request.method === 'session/resume') {
+            if (scenario === 'retained-qwen-native-fork') {
+              if (!loadedQwenForkSource) {
+                const retained = JSON.parse(readFileSync(join(request.params.cwd, 'native-session.json'), 'utf8'));
+                if (request.params.sessionId !== retained.id) {
+                  send({ jsonrpc: '2.0', id: request.id, error: { code: -32004, message: 'Unknown source session' } });
+                  continue;
+                }
+                loadedQwenForkSource = retained;
+                update(retained.id, 'parent replay must not become a new child message');
+              } else {
+                const child = JSON.parse(readFileSync(join(request.params.cwd, 'native-fork.json'), 'utf8'));
+                if (request.params.sessionId !== child.id) {
+                  send({ jsonrpc: '2.0', id: request.id, error: { code: -32004, message: 'Unknown child session' } });
+                  continue;
+                }
+              }
+            }
             if (scenario.startsWith('history-fork') && (
               request.params.sessionId !== 'provider-history-forked'
               || !historyForkedOnThisConnection
@@ -687,6 +707,15 @@ function writePublicComposerAgent(dir: string): string {
                 } });
               }, 10);
             }
+          } else if (scenario === 'retained-qwen-native-fork' && request.method === 'qwen/control/session/branch') {
+            if (!loadedQwenForkSource || request.params.sessionId !== loadedQwenForkSource.id) {
+              send({ jsonrpc: '2.0', id: request.id, error: { code: -32004, message: 'Source session must be loaded' } });
+              continue;
+            }
+            writeFileSync(join(process.cwd(), 'native-fork.json'), JSON.stringify({
+              id: 'provider-forked', previousInput: loadedQwenForkSource.previousInput,
+            }));
+            ok(request.id, { newSessionId: 'provider-forked' });
           } else if (request.method === 'session/fork') {
             if (scenario === 'retained-native-fork') {
               const retained = JSON.parse(readFileSync(join(request.params.cwd, 'native-session.json'), 'utf8'));
@@ -847,7 +876,7 @@ function writePublicComposerAgent(dir: string): string {
                 sessionId, update: { sessionUpdate: 'config_option_update', configOptions: [{ id: 'model', name: 'Model', type: 'select', currentValue: 'next', options: [] }] },
               } });
               ok(request.id, { stopReason: 'end_turn' });
-            } else if (scenario === 'retained-native-fork') {
+            } else if (scenario === 'retained-native-fork' || scenario === 'retained-qwen-native-fork') {
               const child = JSON.parse(readFileSync(join(request.params.cwd ?? process.cwd(), 'native-fork.json'), 'utf8'));
               if (sessionId !== child.id) {
                 send({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'Unknown fork child' } });
@@ -5879,16 +5908,17 @@ describe('createPublicAcpSession', () => {
   });
 
   it.each([
-    { agentId: 'kilo', manifest: KILO_PLUGIN_MANIFEST, createRuntime: createKiloAgentRuntime },
-    { agentId: 'droid', manifest: DROID_PLUGIN_MANIFEST, createRuntime: createDroidAgentRuntime },
-  ])('opens a negotiated $agentId fork of a retained session and replies from the child history', async ({ agentId, manifest, createRuntime }) => {
+    { agentId: 'kilo', manifest: KILO_PLUGIN_MANIFEST, createRuntime: createKiloAgentRuntime, scenario: 'retained-native-fork' },
+    { agentId: 'droid', manifest: DROID_PLUGIN_MANIFEST, createRuntime: createDroidAgentRuntime, scenario: 'retained-native-fork' },
+    { agentId: 'qwen', manifest: QWEN_PLUGIN_MANIFEST, createRuntime: createQwenAgentRuntime, scenario: 'retained-qwen-native-fork' },
+  ])('opens a negotiated $agentId fork of a retained session and replies from the child history', async ({ agentId, manifest, createRuntime, scenario }) => {
     await withTempDir('happier-native-acp-fork-', async (dir) => {
-      const fixture = createFixture(dir, 'retained-native-fork');
+      const fixture = createFixture(dir, scenario);
       const { signal } = fixture.dependencies;
       const pluginId = manifest.id;
       const agent = PluginAgentContributionV2Schema.parse(manifest.contributes.agents?.find(agent => agent.id === agentId));
       const sessionId = 'happier-child';
-      const providerSessionId = 'provider-parent';
+      const providerSessionId = '346ea3e6-dc2a-4f37-8f12-20fa663dddfe';
       const previousInput = `Retained ${agentId} marker`;
       await writeFile(path.join(dir, 'native-session.json'), JSON.stringify({ id: providerSessionId, previousInput }));
       const factory = await createRuntime({ plugin: { id: pluginId, version: manifest.version },
@@ -5929,6 +5959,8 @@ describe('createPublicAcpSession', () => {
           await collectUntil(events, 'turn-complete');
           expect(events).toContainEqual(expect.objectContaining({ kind: 'provider-session-id', providerSessionId: 'provider-forked' }));
           expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: previousInput }));
+          expect(events).not.toContainEqual(expect.objectContaining({ kind: 'provider-session-id', providerSessionId }));
+          expect(events).not.toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'parent replay must not become a new child message' }));
         } finally { subscription.dispose(); await session.dispose(); }
       } finally { await context.dispose(); }
     });

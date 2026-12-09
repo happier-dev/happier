@@ -850,6 +850,11 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   let providerSessionId: string | null = null;
   const providerSteer = options.definition?.delivery?.steer;
   let inFlightSteerSupported = false;
+  const historyFork = options.definition?.history?.fork;
+  const isHistoryForkSupported = () => {
+    if (!historyFork) return false;
+    return !historyFork.resumeSource || backend.getNegotiatedSessionCapabilities().resumeSession;
+  };
   let publishTail: Promise<void> = Promise.resolve();
   let disposePromise: Promise<void> | null = null;
   let publicationFailureDiagnostic: PluginDiagnosticData | null = null;
@@ -2355,6 +2360,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     ...(conversationRollback ? { conversationRollback } : {}),
     get runtimeCapabilities() {
       const capabilities = backend.getNegotiatedSessionCapabilities();
+      const historyForkSupported = isHistoryForkSupported();
       return {
         localControl: null,
         backend: { session: { media: { acceptsImageInput: { supported: backend.supportsImagePrompts() } } } },
@@ -2362,10 +2368,10 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         sessionCapabilities: {
           sessionListing: capabilities.listSessions ? 'supported' : 'unsupported',
           sessionFork: {
-            conversation: capabilities.forkSession || options.definition?.history?.fork
+            conversation: (historyFork ? historyForkSupported : capabilities.forkSession)
               ? 'supported'
               : 'unsupported',
-            fromMessage: options.definition?.history?.fork ? 'supported' : 'unsupported',
+            fromMessage: historyForkSupported && historyFork?.fromMessage !== false ? 'supported' : 'unsupported',
             protocol: 'acp',
           },
           sessionRollback: {
@@ -2898,7 +2904,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       if ('runId' in request) {
         throw new Error('ACP execution-run V1 cannot fork from a source Run id');
       }
-      const fork = options.definition?.history?.fork;
+      const fork = historyFork;
       if (!fork) {
         if (request.source.target) {
           throw new Error('This ACP Agent cannot fork from an exact turn');
@@ -2907,6 +2913,16 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           sessionId: request.source.providerSessionId,
           cwd: request.cwd,
         });
+      }
+      if (request.source.target && fork.fromMessage === false) {
+        throw new Error('This ACP Agent cannot fork from an exact turn');
+      }
+      if (fork.resumeSource) {
+        await backend.initializeForSessionOperation();
+        assertComposerCurrent(dependencies);
+        if (!isHistoryForkSupported()) throw new Error('The peer did not negotiate compatible ACP history fork support');
+        await backend.resumeExtensionForkSource({ sessionId: request.source.providerSessionId, cwd: request.source.cwd });
+        assertComposerCurrent(dependencies);
       }
       const forkInput = {
         sourceProviderSessionId: request.source.providerSessionId,
@@ -2940,6 +2956,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       );
       if (!validatedForkedProviderSessionId) {
         throw new Error('ACP history fork response did not include a valid provider session id');
+      }
+      if (validatedForkedProviderSessionId === request.source.providerSessionId) {
+        throw new Error('ACP history fork response did not include a distinct child provider session id');
       }
       return await backend.loadExtensionForkSession(validatedForkedProviderSessionId, response);
     };

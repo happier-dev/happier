@@ -11,7 +11,18 @@ function readQwenUpdateMetadata(update: unknown): Record<string, unknown> | null
 }
 
 export const QWEN_ACP_RUNTIME_DEFINITION = Object.freeze({
-  history: QWEN_ACP_HISTORY,
+  history: {
+    ...QWEN_ACP_HISTORY,
+    fork: {
+      methods: ['qwen/control/session/branch'],
+      resumeSource: true,
+      fromMessage: false,
+      buildParams: ({ sourceProviderSessionId }) => ({ sessionId: sourceProviderSessionId }),
+      readProviderSessionId: (response) => isRecord(response) && typeof response.newSessionId === 'string'
+        ? response.newSessionId
+        : null,
+    },
+  },
   modelConfigOptionId: 'model',
   permissionModeMapping: QWEN_APPROVAL_MODE_BY_PERMISSION_INTENT,
   permissionModeArgv: {
