@@ -15,7 +15,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
 import { formatPlanDate } from '@/components/plans/planSurfaceCopy';
-import { invalidateAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
+import { invalidateAccountPlan, refreshAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 import { resetLeavingSessionsResourceForTests } from '@/sync/domains/session/retention/leavingSessionsResource';
 import { HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
@@ -85,7 +85,6 @@ const texts = (root: { findAll: (predicate: (node: { type: unknown; props: Recor
 
 describe('PlanSupporterScreen', () => {
     let respond: () => Response;
-    let checkout: () => Response;
     let leaving: () => Response;
     let summary: () => Response;
     let planReads = 0;
@@ -122,7 +121,6 @@ describe('PlanSupporterScreen', () => {
         resetLeavingSessionsResourceForTests();
         await upsertAndActivateServer({ serverUrl: HAPPIER_CLOUD_SERVER_URL });
         planReads = 0;
-        checkout = () => new Response('{}', { status: 404 });
         leaving = () => new Response('{}', { status: 404 });
         summary = () => new Response('{}', { status: 404 });
         setRuntimeFetch(async (input) => {
@@ -130,7 +128,6 @@ describe('PlanSupporterScreen', () => {
                 planReads += 1;
                 return respond();
             }
-            if (String(input).endsWith('/v1/billing/checkout')) return checkout();
             if (String(input).includes('/v2/sessions/leaving')) return leaving();
             if (String(input).includes('/v2/sessions/retention-summary')) return summary();
             return new Response('{}', { status: 200 });
@@ -470,32 +467,81 @@ describe('PlanSupporterScreen', () => {
         ]);
     });
 
-    it('celebrates a Lite or Plus purchase made here with that edition on the pass', async () => {
-        checkout = () => Response.json({ url: 'https://buy.example.test/lite' });
+    async function bindPlanCheckout(read: () => AccountPlanResponseV1) {
+        const accountId = 'plan-catalog-account';
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const serverId = await homes.addHome({
+            name: 'Catalog Home', serverUrl: HAPPIER_CLOUD_SERVER_URL, accountId,
+            accountEncryptionMode: 'plain', currentAccount: true, active: true,
+        });
+        const binding = await activateStorageAccountScope({ accountId, serverId });
+        homes.answer(serverId, '/v1/account/plan', { select: () => {
+            const data = read();
+            return { body: { ...data, offers: { ...data.offers, billingReference: 'account' } } };
+        } });
+        homes.answer(serverId, 'POST /v1/billing/checkout', { body: { url: 'https://buy.example.test/lite' } });
+        return async () => {
+            binding.dispose();
+            await homes.reset();
+        };
+    }
+
+    it('refuses checkout if the offer is withdrawn while the plan confirmation is open', async () => {
         const lite = { id: 'lite', name: 'Lite', limits: limits(90, 14, 100), prices: [price(299)] };
-        respond = () => new Response(JSON.stringify(freeOnCloud([lite])), { status: 200 });
-        const { PlanSupporterScreen } = await import('./PlanSupporterScreen');
-        const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
-        await flush();
-        const shows = modal.show!.mock.calls;
-        const before = shows.length;
+        let current = freeOnCloud([lite]);
+        const cleanup = await bindPlanCheckout(() => current);
+        openBrowser.mockClear();
+        try {
+            const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
+            const before = modal.show!.mock.calls.length;
+            await vi.waitFor(() => expect(screen.findByTestId('plan-ladder-cta-lite')).toBeTruthy());
+            await screen.pressByTestIdAsync('plan-ladder-cta-lite');
+            const sheet = modal.show!.mock.calls.slice(before).map(([config]) => config.props)
+                .find(props => typeof props?.onConfirm === 'function');
+            expect(sheet).toBeDefined();
+            current = freeOnCloud([]);
+            await act(async () => { await refreshAccountPlan(); });
+            let result: unknown;
+            await act(async () => { result = await (sheet!.onConfirm as () => Promise<unknown>)(); });
+            expect(result).toBe('unavailable');
+            expect(openBrowser).not.toHaveBeenCalled();
+            await screen.unmount();
+        } finally {
+            await cleanup();
+        }
+    });
 
-        await screen.pressByTestIdAsync('plan-ladder-cta-lite');
-        await flush();
-        const sheet = shows.slice(before).map(([config]) => config.props).find((props) => typeof props?.onConfirm === 'function');
-        expect(sheet).toEqual(expect.objectContaining({ target: expect.objectContaining({ id: 'lite' }), current: expect.objectContaining({ id: 'free' }) }));
-        await act(async () => { await (sheet!.onConfirm as () => Promise<unknown>)(); });
-        await flush();
-        respond = () => new Response(JSON.stringify({
-            ...freeOnCloud([lite]),
-            plan: { id: 'lite', name: 'Lite', via: 'account', source: null, endsAt: null, renews: true, graceEndsAt: null, overdue: false },
-            supporter: { active: true, since: Date.UTC(2026, 10, 3), number: 7, recurringSince: null },
-        }), { status: 200 });
-        await screen.pressByTestIdAsync('plan-check-again');
-        await flush();
+    it('celebrates a Lite or Plus purchase made here with that edition on the pass', async () => {
+        const lite = { id: 'lite', name: 'Lite', limits: limits(90, 14, 100), prices: [price(299)] };
+        let current = freeOnCloud([lite]);
+        const cleanup = await bindPlanCheckout(() => current);
+        try {
+            const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
+            await vi.waitFor(() => expect(screen.findByTestId('plan-ladder-cta-lite')).toBeTruthy());
+            const shows = modal.show!.mock.calls;
+            const before = shows.length;
 
-        const opened = shows.slice(before).map(([config]) => config.props).filter((props) => typeof props?.onConfirm !== 'function');
-        expect(opened).toEqual([expect.objectContaining({ editionLabel: 'Lite' })]);
+            await screen.pressByTestIdAsync('plan-ladder-cta-lite');
+            const sheet = shows.slice(before).map(([config]) => config.props).find((props) => typeof props?.onConfirm === 'function');
+            expect(sheet).toEqual(expect.objectContaining({ target: expect.objectContaining({ id: 'lite' }), current: expect.objectContaining({ id: 'free' }) }));
+            let result: unknown;
+            await act(async () => { result = await (sheet!.onConfirm as () => Promise<unknown>)(); });
+            expect(result).toBe('opened');
+            current = {
+                ...freeOnCloud([lite]),
+                plan: { id: 'lite', name: 'Lite', via: 'account', source: null, endsAt: null, renews: true, graceEndsAt: null, overdue: false },
+                supporter: { active: true, since: Date.UTC(2026, 10, 3), number: 7, recurringSince: null },
+            };
+            await screen.pressByTestIdAsync('plan-check-again');
+            await flush();
+
+            const opened = shows.slice(before).map(([config]) => config.props).filter((props) => typeof props?.onConfirm !== 'function');
+            expect(opened).toEqual([expect.objectContaining({ editionLabel: 'Lite' })]);
+            await screen.unmount();
+        } finally {
+            await cleanup();
+        }
     });
 
     it.each(['web', 'android', 'ios'] as const)('shows plan purchase fine print and opens its legal links on %s', async (os) => {
@@ -940,29 +986,35 @@ describe('PlanSupporterScreen', () => {
                 ? { id: 'lite', name: 'Lite', via: 'account', source: 'polar', endsAt: Date.UTC(2026, 10, 1), renews: false, graceEndsAt: Date.UTC(2027, 1, 1), overdue: false }
                 : { id: 'lite', name: 'Lite', via: 'account', source: 'polar', endsAt: Date.UTC(2027, 0, 1), renews: true, graceEndsAt: null, overdue: false },
         });
-        respond = () => Response.json(plan(true));
-        checkout = () => Response.json({ url: 'https://buy.example.test/lite' });
-        const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
-        await flush();
-        const status = texts(screen.root as never);
-        expect(status).toContain(formatPlanDate(Date.UTC(2027, 1, 1)));
-        expect(status).not.toContain(formatPlanDate(Date.UTC(2026, 10, 1)));
-        expect(screen.findAllByTestId('plan-ladder-current-lite')).toHaveLength(0);
-        const resubscribe = screen.root.findAll((node) => node.props.testID === 'plan-ladder-resubscribe-lite' && node.props.title !== undefined);
-        expect(resubscribe.map((node) => node.props.title)).toEqual(['Resubscribe']);
+        let lapsed = true;
+        const cleanup = await bindPlanCheckout(() => plan(lapsed));
+        try {
+            const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
+            await flush();
+            const status = texts(screen.root as never);
+            expect(status).toContain(formatPlanDate(Date.UTC(2027, 1, 1)));
+            expect(status).not.toContain(formatPlanDate(Date.UTC(2026, 10, 1)));
+            expect(screen.findAllByTestId('plan-ladder-current-lite')).toHaveLength(0);
+            const resubscribe = screen.root.findAll((node) => node.props.testID === 'plan-ladder-resubscribe-lite' && node.props.title !== undefined);
+            expect(resubscribe.map((node) => node.props.title)).toEqual(['Resubscribe']);
 
-        openBrowser.mockClear();
-        await screen.pressByTestIdAsync('plan-ladder-resubscribe-lite');
-        await flush();
-        expect(openBrowser).toHaveBeenCalledTimes(1);
-        expect(openBrowser).toHaveBeenCalledWith('https://buy.example.test/lite');
+            openBrowser.mockClear();
+            await screen.pressByTestIdAsync('plan-ladder-resubscribe-lite');
+            await flush();
+            expect(openBrowser).toHaveBeenCalledTimes(1);
+            expect(openBrowser).toHaveBeenCalledWith('https://buy.example.test/lite');
 
-        resetAccountPlanResourceForTests();
-        respond = () => Response.json(plan(false));
-        const renewing = await renderScreen(<PlanSupporterScreen plans supporter />);
-        await flush();
-        expect(renewing.findAllByTestId('plan-ladder-resubscribe-lite')).toHaveLength(0);
-        expect(renewing.findAllByTestId('plan-ladder-current-lite').length).toBeGreaterThan(0);
+            await screen.unmount();
+            resetAccountPlanResourceForTests();
+            lapsed = false;
+            const renewing = await renderScreen(<PlanSupporterScreen plans supporter />);
+            await flush();
+            expect(renewing.findAllByTestId('plan-ladder-resubscribe-lite')).toHaveLength(0);
+            expect(renewing.findAllByTestId('plan-ladder-current-lite').length).toBeGreaterThan(0);
+            await renewing.unmount();
+        } finally {
+            await cleanup();
+        }
     });
 
     it('lets an existing supporter support again, opening the offer on a one-time amount', async () => {

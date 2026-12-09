@@ -7,7 +7,7 @@ import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happ
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
-import { buildPlanLadder, formatMinorAmount, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanPeriod, formatRetentionPeriod, formatSupporterNumber, formatSupporterTenure, billedByLabel, includesHostedCustody, monthlyPrice, shownHostedAmount } from '@/components/plans/planSurfaceCopy';
+import { buildPlanLadder, formatMinorAmount, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanPeriod, formatRetentionPeriod, formatSupporterNumber, formatSupporterTenure, billedByLabel, includesHostedCustody, monthlyPrice, planCheckoutActionFailure, shownHostedAmount } from '@/components/plans/planSurfaceCopy';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
 import { showSupporterThanks } from '@/components/plans/offer/SupporterThanks';
 import { PlanLadder, planLadderFootnote } from '@/components/plans/offer/PlanLadder';
@@ -44,7 +44,7 @@ import { setClipboardStringSafe, writeResolvedClipboardTextFromUi } from '@/util
 import { useHostActivelyFocusedEffect } from '@/utils/runtime/useHostActivelyViewed';
 import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { hasSupporterPerks } from '@/sync/domains/plans/supporterPerks';
-import { checkPurchaseAgain, openBillingManage, openPlanCheckout, type CheckoutOpenResult, restoreStorePurchases, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
+import { checkPurchaseAgain, openBillingManage, type CheckoutOpenResult, restoreStorePurchases, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
@@ -174,19 +174,26 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         openSupporterSheet(props.prefilledSupporterCode ?? null);
     }, [data?.offers?.supporter, openSupporterSheet, props.prefilledSupporterCode, props.showSupporterOffer]);
 
-    const startCheckout = React.useCallback(async (chosenId: string): Promise<CheckoutOpenResult> => {
-        const plan = data?.offers?.plans.find((candidate) => candidate.id === chosenId);
-        if (!plan) return 'unavailable';
+    const startCheckout = React.useCallback(async (
+        chosenId: string, scope = captureActiveServerAccountScopeLifetime(),
+    ): Promise<CheckoutOpenResult> => {
+        if (!scope?.isCurrent()) return 'unavailable';
         setBusyPlanId(chosenId);
         setInlineError(null);
-        const result = await openPlanCheckout({ plan, interval: 'month', accountId });
-        setBusyPlanId(null);
-        if (result === 'opened') {
+        try {
+            const result = await actions.executeConfirmed(
+                BILLING_CHECKOUT_OPEN_ACTION_ID_V1,
+                { offerId: chosenId, interval: 'month' },
+                { surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId },
+            );
+            if (!result.ok) return planCheckoutActionFailure(result.errorCode);
             checkoutStartedRef.current = true;
             setPendingPlanId(chosenId);
+            return 'opened';
+        } finally {
+            setBusyPlanId(null);
         }
-        return result;
-    }, [accountId, data?.offers?.plans]);
+    }, [actions]);
 
     const checkAgain = React.useCallback(async () => {
         setChecking(true);
@@ -344,9 +351,9 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             return;
         }
         const loadEstimate = props.loadSwitchEstimate;
+        const checkoutScope = captureActiveServerAccountScopeLifetime();
         const estimateScope = loadEstimate && hostedCheckout && accountBilling
-            && data.plan?.source === 'polar' && data.plan.via === 'account'
-            ? captureActiveServerAccountScopeLifetime() : null;
+            && data.plan?.source === 'polar' && data.plan.via === 'account' ? checkoutScope : null;
         showPlanUpgradeSheet({
             current: currentColumn,
             target,
@@ -355,7 +362,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 estimateScope,
                 loadSwitchEstimate: (signal: AbortSignal) => loadEstimate(chosenId, signal),
             } : {}),
-            onConfirm: () => startCheckout(chosenId),
+            onConfirm: () => startCheckout(chosenId, checkoutScope),
         });
     };
     const isMember = data.plan !== null;

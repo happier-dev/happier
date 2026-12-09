@@ -24,9 +24,13 @@ export function formatPlanCheckoutError(result: Exclude<CheckoutOpenResult, 'ope
     }
 }
 
+export function planCheckoutActionFailure(errorCode: string | undefined): Exclude<CheckoutOpenResult, 'opened'> {
+    if (errorCode === 'store_subscription_active' || errorCode === 'polar_subscription_active') return errorCode;
+    return errorCode === 'checkout_unavailable' ? 'unavailable' : 'failed';
+}
+
 export function formatPlanCheckoutActionError(errorCode: string | undefined): string {
-    if (errorCode === 'store_subscription_active' || errorCode === 'polar_subscription_active') return formatPlanCheckoutError(errorCode);
-    return formatPlanCheckoutError(errorCode === 'checkout_unavailable' ? 'unavailable' : 'failed');
+    return formatPlanCheckoutError(planCheckoutActionFailure(errorCode));
 }
 
 export type PlanLadderColumn = Readonly<{
