@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 
 import { canAttemptMachineSpawn, resolveMachineSpawnReadiness } from './resolveMachineSpawnReadiness';
@@ -6,25 +8,12 @@ import { recordMachineRequestFailed } from '@/sync/domains/machines/reachability
 import { resolveMachinePickerPresence } from './resolveMachinePickerPresence';
 
 const scope = { serverId: 'readiness-home', accountId: 'readiness-account' };
-const onlineMachine: Machine = {
-    id: 'machine-1',
-    seq: 1,
-    createdAt: 1,
-    updatedAt: 1,
-    active: true,
-    activeAt: Date.now(),
-    metadata: {
-        host: 'machine-1.local',
-        platform: 'darwin',
-        happyCliVersion: '1.0.0',
-        happyHomeDir: '/Users/test/.happier',
-        homeDir: '/Users/test',
-    },
-    metadataVersion: 1,
-    daemonState: null,
-    daemonStateVersion: 0,
-    revokedAt: null,
-};
+let onlineMachine: Machine;
+
+beforeEach(() => {
+    onlineMachine = createMachineFixture({ activeAt: Date.now(), revokedAt: null });
+    publishMachineActivityForTest([onlineMachine]);
+});
 
 describe('resolveMachineSpawnReadiness', () => {
     it('uses current roster reachability after an offline readiness snapshot, retaining exact probe refusals', () => {
@@ -106,10 +95,12 @@ describe('resolveMachineSpawnReadiness', () => {
             machine: onlineMachine,
             spawnReadiness: { status: 'rpcUnavailable', machineId: 'machine-1' },
         })).toBe(false);
+        const offlineMachine = createMachineFixture({ active: false, activeAt: 0 });
+        publishMachineActivityForTest([offlineMachine]);
         expect(canAttemptMachineSpawn({
             scope,
             selectedMachineId: 'machine-1',
-            machine: { ...onlineMachine, active: false, activeAt: 0 },
+            machine: offlineMachine,
         })).toBe(false);
     });
 });

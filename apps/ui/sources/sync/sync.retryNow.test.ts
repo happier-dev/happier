@@ -67,7 +67,8 @@ describe('sync manual retry', () => {
         sync.retryNow();
         // The previous failure is withdrawn before asynchronous recovery can succeed.
         expect(storage.getState().syncError).toBeNull();
-        expect(resume).toHaveBeenCalledWith('manual');
+        // Retry replaces an in-flight resume only after that owner's dedupe slot settles.
+        await vi.waitFor(() => expect(resume).toHaveBeenCalledWith('manual'));
         await resume.mock.results.find((result) => result.type === 'return')?.value;
         await vi.waitFor(() => {
             const paths = network.httpRequests.map(({ url }) => new URL(url).pathname);

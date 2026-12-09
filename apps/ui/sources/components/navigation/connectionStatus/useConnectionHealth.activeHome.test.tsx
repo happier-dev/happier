@@ -9,7 +9,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { publishAppliedActiveServerRuntimeAvailability, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
-import { captureMachinePresenceObservation, clearMachineRequestReachabilityForTest, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForTest, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
 
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -107,17 +107,21 @@ describe('useActiveHomeConnectionHealth', () => {
         } finally { await hook.unmount(); visits.mockRestore(); }
     });
 
-    it('withdraws retained chrome presence without reporting offline and restores fresh offline truth', async () => {
+    it('retains answered offline chrome presence through socket loss and applies fresh online truth', async () => {
         applyMachine(appliedHomeId, 'machine-a', 'applied-a', { active: false, activeAt: 1 });
         const hook = await renderHook(useActiveHomeConnectionHealth);
         expect(hook.getCurrent().kind).toBe('machine_offline');
         const scope = { serverId: appliedHomeId, accountId: 'health-account' };
+        const answered = hook.getCurrent();
         await act(async () => withdrawMachinePresenceForScope(scope));
-        expect(hook.getCurrent()).toMatchObject({ kind: 'machine_unknown', machineCount: 1, onlineCount: 0,
-            hasUnknownMachines: true, machineLabelKey: 'status.unknown' });
-        await act(async () => captureMachinePresenceObservation(scope)(['machine-a']));
-        expect(hook.getCurrent()).toMatchObject({ kind: 'machine_offline', onlineCount: 0,
+        expect(hook.getCurrent()).toBe(answered);
+        expect(hook.getCurrent()).toMatchObject({ kind: 'machine_offline', machineCount: 1, onlineCount: 0,
             hasUnknownMachines: false, machineLabelKey: 'status.offline' });
+        await act(async () => publishMachineInventoryForTest(scope, [createMachineFixture({
+            id: 'machine-a', active: true, activeAt: Date.now(),
+        })]));
+        expect(hook.getCurrent()).toMatchObject({ kind: 'healthy', onlineCount: 1,
+            hasUnknownMachines: false, machineLabelKey: 'status.online' });
     });
 
     it('keeps unavailable-only readers quiet across Machine metadata publications while observing real Home failures', async () => {
