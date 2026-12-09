@@ -266,7 +266,7 @@ export async function readAdmittedDeploymentScopeInTx(tx: Tx,
         return { environmentIds: seeds.environment, sourceIds: seeds.source, artifactIds: seeds.artifact, machineIds: seeds.machine };
     }
     let environments = await tx.deploymentEnvironment.findMany({ where: { id: { in: [...seeds.environment] } },
-        select: { id: true, projectSourceId: true, contentArtifactId: true, controllerMachineId: true, buildMachineId: true,
+        select: { id: true, projectSourceId: true, contentArtifactId: true, controllerMachineId: true, buildMachineId: true, edgeMachineId: true,
             telemetryMachineId: true, previewTemplateEnvironment: { select: { id: true, projectSourceId: true } }, purpose: true, deletedAt: true,
             targetLinks: { select: { id: true, predecessorTargetLinkId: true, contentArtifactId: true, activeDeploymentId: true, machineId: true, machines: { select: { machineId: true } } } },
             domains: { select: { id: true, contentArtifactId: true,
@@ -340,6 +340,7 @@ export async function readAdmittedDeploymentScopeInTx(tx: Tx,
         artifactIds.add(environment.contentArtifactId);
         if (environment.controllerMachineId) machineIds.add(environment.controllerMachineId);
         if (environment.buildMachineId) machineIds.add(environment.buildMachineId);
+        if (environment.edgeMachineId) machineIds.add(environment.edgeMachineId);
         // The selected collector is this Environment's placement; its telemetry Domain reads it.
         if (environment.telemetryMachineId) machineIds.add(environment.telemetryMachineId);
         for (const link of environment.targetLinks) {

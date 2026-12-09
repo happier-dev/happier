@@ -9466,6 +9466,49 @@ describe('deployment children retain their controller Action authority', () => {
         }, { authentication: 'real' });
     });
 
+    it.each(['plain', 'e2ee'] as const)('lets a signed %s Domain Add read the Environment edge installation before discovery', async mode => {
+        const f = await fixture('team', 'account', { contentMode: mode, separateControllerCustodian: true });
+        const edge = f.outsider;
+        const environment = await db.deploymentEnvironment.update({ where: { id: f.environment.id },
+            data: { edgeMachineId: edge.id, buildMachineId: null } });
+        const target = { kind: 'machine' as const, machineId: f.controller.id };
+        const actionId = 'deployments.domains.add';
+        const input = { serverId, environmentId: environment.id, domainId: crypto.randomUUID(),
+            expectedRevision: environment.revision, targetLinkId: f.link.id, expectedTargetLinkRevision: f.link.revision,
+            requestKey: crypto.randomUUID(), content: DeploymentDomainContentV1Schema.parse({ hostname: 'edge.example.test',
+                target: { service: 'app', containerPort: 3000 }, healthCheck: { path: '/', expectStatus: 200 } }) };
+        const requestId = crypto.randomUUID();
+        const authentication = { kind: 'account' as const, tokenEpoch: f.account.tokenEpoch };
+        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            binding: { serverIdentityId: serverId, accountId: f.account.id, authentication, actionId, requestId, target }, input,
+            material: { type: 'dataKey', machineKey: f.controller.contentKey }, randomBytes: nacl.randomBytes })
+            : { v: 1 as const, requestId, target, input };
+        const native = projectExternalActionDeploymentNativeEnvelopeAdmissionV1({ actionId, envelope });
+        const authorization = await auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId,
+            accountId: f.account.id, authentication, actionId, machineId: f.controller.id, target, requestId,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
+            { input: mode === 'e2ee' ? native : input, deploymentNativeAdmission: native });
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const readMachine = (machineId: string) => {
+                const path = `/v1/machines/${machineId}`;
+                return app.inject({ method: 'GET', url: path, headers: { ...currentAccountStoredContentCompatibilityHeaders,
+                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: authorization.token,
+                        effectActionId: actionId, target, installationId: f.controller.installationId, requestId,
+                        method: 'GET', path, body: undefined, privateKey: f.controller.keys.secretKey }),
+                } });
+            };
+            const response = await readMachine(edge.id);
+            expect(response.statusCode, 'persisted edge installation lookup').toBe(200);
+            expect(response.json()).toMatchObject({ machine: { id: edge.id, installationId: edge.installationId } });
+            const unrelated = await readMachine(f.builder.id);
+            expect(unrelated.statusCode, 'unrelated installation lookup').toBe(401);
+            expect(unrelated.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+        }, { authentication: 'real' });
+    });
+
     it.each(['plain', 'e2ee'] as const)('publishes and admits only the signed %s authored Domain candidate through real HTTP', async mode => {
         const f = await fixture('team', 'account', { contentMode: mode, separateControllerCustodian: true });
         const target = { kind: 'machine' as const, machineId: f.controller.id };
