@@ -5,6 +5,8 @@ import type { ActionExecuteResult, ActionExecutorContext } from "@happier-dev/pr
 import { parseActionExecuteFailure } from "@happier-dev/protocol/actions/actionExecutionResult";
 import { SessionListActionInputV1Schema } from "@happier-dev/protocol/actions/specs/session/reads";
 import type { ActionId } from "@happier-dev/protocol/actions/actionIds";
+import { TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 } from "@happier-dev/protocol/teams/credentials/actionIdsV1";
+import { TEAM_CREDENTIAL_ACTION_INPUT_SCHEMAS_V1 } from "@happier-dev/protocol/teams/credentials/actionsV1";
 import {
     DeploymentActionInputSchemasV1,
     DeploymentEnvironmentListInputV1Schema,
@@ -16,6 +18,7 @@ import { projectSessionSummaryV1 } from "@happier-dev/protocol/sessions/control/
 import { WorkflowActionInputSchemasV1 } from "@happier-dev/protocol/workflows/actionsV1";
 
 import { listHomeActionArtifacts } from "@/app/artifacts/listHomeActionArtifacts";
+import type { Fastify } from "@/app/api/types";
 import { listDeploymentDataPageInTx, listDeploymentDomainPageInTx } from "@/app/deployments/deploymentAccountPageReadService";
 import { listDeploymentDomainsInTx, readDeploymentDomainInTx } from "@/app/deployments/deploymentDomainService";
 import {
@@ -25,6 +28,7 @@ import {
     readDeploymentReceiptInTx,
 } from "@/app/deployments/deploymentReadService";
 import { listDiscussions } from "@/app/discussions/queries";
+import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { SessionListCredentialScopeDeniedError, SessionListInvalidCursorError, SessionListUnavailableQueryError,
@@ -32,6 +36,7 @@ import { SessionListCredentialScopeDeniedError, SessionListInvalidCursorError, S
 import { createV2SessionListServerTiming } from "@/app/session/listing/timing";
 import { isSessionMetadataPrivacyUpgradeRequiredError } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorContext";
+import { discoverCredentialEntitlements, readCredentialEntitlement } from "@/app/teams/credentials/readCredentialEntitlement";
 import { listStoredWorkflowRuns, WorkflowRunListStorageOperationSchema } from "@/app/workflows/runs/listStorage";
 import { inReadSnapshot } from "@/storage/inTx";
 
@@ -75,7 +80,8 @@ async function listHomeSessions(request: FastifyRequest, rawInput: unknown): Pro
 
 type HomeAccountRead = Readonly<{
     content: "catalog" | "account";
-    execute: (input: unknown, request: FastifyRequest, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
+    externalHttp?: true;
+    execute: (input: unknown, request: FastifyRequest, context: ActionExecutorContext, app: Fastify) => Promise<ActionExecuteResult>;
 }>;
 
 async function listHomeWorkflowRuns(input: unknown, request: FastifyRequest, context: ActionExecutorContext): Promise<ActionExecuteResult> {
@@ -221,6 +227,21 @@ function getCatalogActionExecutor() {
 }
 
 const accountReadPorts = new Map<ActionId, HomeAccountRead>([
+    [TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1, {
+        content: "catalog",
+        externalHttp: true,
+        execute: async (input, request, _context, app) => {
+            if (!await isServerFeatureEnabledForHome("teams.credentialResources", { request })) {
+                return { ok: false, errorCode: "feature_disabled", error: "feature_disabled" };
+            }
+            const selection = TEAM_CREDENTIAL_ACTION_INPUT_SCHEMAS_V1[TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1].parse(input);
+            const authentication = readTeamOperationAuthenticationFromRequest(request);
+            const result = 'teamIds' in selection
+                ? await discoverCredentialEntitlements(app, selection, request.userId, authentication)
+                : await readCredentialEntitlement(app, selection, request.userId, authentication);
+            return result.ok ? { ok: true, result: result.page } : { ok: false, errorCode: result.error, error: result.error };
+        },
+    }],
     ["session.list", { content: "account", execute: (input, request) => listHomeSessions(request, input) }],
     ["discussion.list", { content: "account", execute: listHomeDiscussions }],
     ["artifact.list", { content: "account", execute: listHomeArtifacts }],

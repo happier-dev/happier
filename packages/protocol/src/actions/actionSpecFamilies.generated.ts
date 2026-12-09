@@ -1183,6 +1183,7 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["teams_credentials_usage_export", "teams.credentials.usage.export"],
   ["teams_members_history_preparation_get", "teams.members.history.preparation.get"],
   ["teams_members_history_prepare", "teams.members.history.prepare"],
+  ["teams_credentials_entitled_list", "teams.credentials.entitled.list"],
   ["secrets_shared_list", "secrets.shared.list"],
   ["secrets_shared_hostedCredentials_list", "secrets.shared.hostedCredentials.list"],
   ["secrets_shared_create", "secrets.shared.create"],

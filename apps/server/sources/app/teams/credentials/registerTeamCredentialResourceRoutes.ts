@@ -51,8 +51,7 @@ import {
 } from "./externalApiKey";
 import { authorizeRunnerBrokerReadiness } from "./runnerBrokerReadinessAuthorization";
 import { registerTeamCredentialProviderBrokerRoutes } from "./providerBrokerRoutes";
-import { projectTeamCredentialCatalogModels } from './catalogModels';
-import { isTeamCredentialModelAllowed } from './providerModelProjection';
+import { discoverCredentialEntitlements, readCredentialEntitlement } from './readCredentialEntitlement';
 import { readTeamCredentialBrokerPlacement, readTeamCredentialBrokerPresenceDemand } from './brokerPlacementResolver';
 import { classifyTeamCredentialBrokerMachineEligibility } from './brokerMachineEligibility';
 import { projectTeamCredentialResourceDisplayNameForRecipient } from './privateLabels';
@@ -64,7 +63,7 @@ import {
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 import { projectSourceAuthenticationReadiness } from './sourceReadiness';
 import { projectMachinePoolPrivateLabelForRecipient } from '@/app/machines/pools/privateLabels';
-import { projectTeamCredentialCatalogBrokerReadiness, projectTeamCredentialBrokerSourceRefusal,
+import { projectTeamCredentialBrokerSourceRefusal,
     readTeamCredentialBrokerReadiness, readTeamCredentialBrokerSourceEligibility, type TeamCredentialBrokerEligibility } from './brokerReadiness';
 import {
     prepareTeamCredentialRecipientMaterialInTx,
@@ -77,8 +76,6 @@ import {
 import {
     projectTeamCredentialResourceSummaryInTx,
     projectTeamCredentialBrokerPresentationInTx,
-    readTeamCredentialCatalogInTx,
-    readTeamCredentialDiscoveryInTx,
     readTeamCredentialResourceAdministrationInTx,
     readTeamCredentialResourcePageInTx,
     readTeamCredentialSourceResourceAdministrationInTx,
@@ -1498,28 +1495,10 @@ export function registerTeamCredentialResourceRoutes(
         schema: { body: TeamCredentialResourceReadInputV1Schema, response: { 200: TeamCredentialResourceEntitledPageV1Schema, ...errors } },
     }, async (request, reply) => {
         if (request.validationError) return fail(reply, "invalid_resource_input");
-        const body = request.body;
-        const result = await inReadSnapshot(tx => readTeamCredentialCatalogInTx(tx, {
-            teamId: body.teamId,
-            actorAccountId: request.userId,
-            ...(body.resourceId ? { resourceId: body.resourceId } : {}),
-            ...(body.application ? { application: body.application } : {}),
-            ...(body.executionMachineId ? { executionMachineId: body.executionMachineId } : {}),
-            ...(body.cursor ? { cursor: body.cursor } : {}),
-            limit: body.limit,
-            authentication: readTeamOperationAuthenticationFromRequest(request),
-        }));
+        const result = await readCredentialEntitlement(app, request.body,
+            request.userId, readTeamOperationAuthenticationFromRequest(request));
         if (!result.ok) return fail(reply, result.error);
-        if (body.brokerModelId !== undefined) {
-            const brokerModel = result.projectionRequests.find(request =>
-                request.resourceId === body.resourceId && request.deliveryMode === 'brokered');
-            if (brokerModel && !isTeamCredentialModelAllowed(brokerModel.allowedModelIds, body.brokerModelId)) {
-                return fail(reply, 'model_not_allowed');
-            }
-        }
-        const current = await projectTeamCredentialCatalogBrokerReadiness(app, result);
-        if (!body.application || current.projectionRequests.length === 0) return reply.send(current.page);
-        return reply.send(await projectTeamCredentialCatalogModels(app, current, body.application));
+        return reply.send(result.page);
     });
 
     routes.post(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, {
@@ -1527,34 +1506,10 @@ export function registerTeamCredentialResourceRoutes(
         schema: { body: TeamCredentialResourceDiscoverInputV1Schema, response: { 200: TeamCredentialResourceDiscoveryPageV1Schema, ...errors } },
     }, async (request, reply) => {
         if (request.validationError) return fail(reply, "invalid_resource_input");
-        const body = request.body;
-        const result = await inReadSnapshot(tx => readTeamCredentialDiscoveryInTx(tx, {
-            ...body,
-            actorAccountId: request.userId,
-            authentication: readTeamOperationAuthenticationFromRequest(request),
-        }));
+        const result = await discoverCredentialEntitlements(app, request.body,
+            request.userId, readTeamOperationAuthenticationFromRequest(request));
         if (!result.ok) return fail(reply, result.error);
-        const current = await projectTeamCredentialCatalogBrokerReadiness(app, result);
-        if (body.applications) {
-            const applicationPages = await Promise.all(body.applications.map(application => {
-                // The application projector owns its mutable rows and per-application refusals.
-                const page = { nextCursor: current.page.nextCursor, resources: current.page.resources.map(resource => ({
-                    ...resource,
-                    providerModels: [...resource.providerModels],
-                    ...(result.unavailableNativeResourceIds.has(resource.id) ? {
-                        deliveryUnavailableReason: 'provider_credential_transport_unavailable' as const,
-                        recoveryAction: 'choose_another_resource' as const,
-                    } : {}),
-                })) };
-                return current.projectionRequests.length > 0
-                    ? projectTeamCredentialCatalogModels(app, { ...current, page }, application)
-                    : page;
-            }));
-            return reply.send({ ...current.page, failures: result.page.failures, applicationPages });
-        }
-        const page = body.application && current.projectionRequests.length > 0
-            ? await projectTeamCredentialCatalogModels(app, current, body.application) : current.page;
-        return reply.send({ ...page, failures: result.page.failures });
+        return reply.send(result.page);
     });
 
     routes.post(homeDomainActionPathForMethod("teams.credentials.activity.list", "POST"), {

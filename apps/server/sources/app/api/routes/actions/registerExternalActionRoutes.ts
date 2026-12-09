@@ -7,6 +7,9 @@ import { MACHINE_SETUP_APPLY_ACTION_ID_V1, SESSION_SPAWN_MACHINE_SETUP_CHILDREN_
 import { isUsageAppCallsReadParentActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readExternalActionRequestPrincipal } from './requestPrincipal';
+import { admitHeadlessAction } from './headlessActionAdmission';
+import { resolveHomeAccountRead } from './executeHomeAccountRead';
+import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { readExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { isExternalActionManagedWakeRootV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isExactDeploymentBuildLogCarrierAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
@@ -57,7 +60,7 @@ import { computeActionInputApprovalDigestV1, resolveCredentialActionAdmissionV1 
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { ActionIdSchema, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isManagedCreationContinuationRootV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { getActionSpec, isPluginProvenanceOnlyActionId, PublicActionIdSchema, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, isPluginProvenanceOnlyActionId, PublicActionIdSchema, resolveActionExecutionPlacementForInput, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SessionRequesterHandoffBootstrapRpcRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { projectManagedWorkflowGuestProjectV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
@@ -1377,6 +1380,30 @@ export function registerExternalActionRoutes(
             }
             if (!isExternalActionRequestWithinLimit(envelope)) {
                 return sendExternalActionHttpError(reply, "request_too_large");
+            }
+            if (rawEnvelope?.success && envelope.v === 1 && !envelope.target) {
+                const publicAction = PublicActionIdSchema.safeParse(actionId.data);
+                const read = publicAction.success ? resolveHomeAccountRead(publicAction.data) : undefined;
+                if (publicAction.success && read?.externalHttp) {
+                    const spec = getActionSpec(publicAction.data);
+                    const input = spec.inputSchema.safeParse(envelope.input);
+                    if (!input.success) return sendExternalActionHttpError(reply, 'invalid_envelope', envelope.requestId);
+                    if (resolveActionExecutionPlacementForInput(spec, input.data, undefined, 'api') === 'account') {
+                        if ('grant' in principal && !evaluateApiTokenGrantV1({ grant: principal.grant, actionId: publicAction.data }).ok) {
+                            return sendExternalActionCredentialScopeRefusal(reply, request, 'credential_action_admission', envelope.requestId);
+                        }
+                        const admission = await admitHeadlessAction({ actionId: publicAction.data,
+                            actionInput: input.data, principal, surface: 'api' });
+                        const execution = admission.ok
+                            ? await read.execute(input.data, request, { ...admission.context, signal: lifetime.signal }, app)
+                            : { ok: false, errorCode: admission.errorCode, error: admission.errorCode };
+                        const response = projectExternalActionResponseEnvelopeV1({
+                            v: 1, actionId: publicAction.data, requestId: envelope.requestId, execution,
+                        });
+                        if (!response) throw new Error('Protocol rejected external Home Action response');
+                        return sendExternalActionResponse(reply, prepareExternalActionResponseEnvelopeV1(response));
+                    }
+                }
             }
             if (wrapped.success && wrapped.data.sessionActionOrigin
                 && envelope.target?.kind === 'machine' && envelope.target.machineId !== wrapped.data.machineId) {

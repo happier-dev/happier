@@ -97,6 +97,7 @@ import {
 } from '../../teams/credentials/actionsV1.js';
 import {
   TEAM_CREDENTIAL_CREATE_ACTION_ID_V1,
+  TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1,
   TEAM_CREDENTIAL_EXTERNAL_KEY_CREATE_ACTION_ID_V1,
   isTeamCredentialDeferredApprovalActionIdV1,
   isTeamCredentialDirectConfirmationActionIdV1,
@@ -359,6 +360,7 @@ function teamCredentialActionRow<TActionId extends TeamCredentialHomeActionIdV1>
   id: TActionId;
   approval: PreNormalizedActionSpec['approval'];
   mcp?: boolean;
+  mcpToolName?: string;
   title: string;
   description: string;
   safety: 'safe' | 'danger';
@@ -673,6 +675,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
   },
   ...TEAM_CREDENTIAL_HOME_ACTION_IDS_V1.map((id) => teamCredentialActionRow({
     mcp: true,
+    ...(id === TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 ? { mcpToolName: id.replaceAll('.', '_') } : {}),
     id, approval: isTeamCredentialDeferredApprovalActionIdV1(id) ? { result: 'required', flow: 'deferred' } : { result: 'required' },
     approvalFields: credentialApprovalFields[id],
     title: {

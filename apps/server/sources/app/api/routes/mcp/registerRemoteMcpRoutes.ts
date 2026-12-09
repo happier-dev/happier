@@ -562,7 +562,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     }
 
     if (homeAccountRead) {
-        const result = await homeAccountRead.execute(parsedInput.data, request, { ...admission.context, signal });
+        const result = await homeAccountRead.execute(parsedInput.data, request, { ...admission.context, signal }, app);
         return result.ok ? formatMcpToolSuccess(result.result) : formatMcpToolError(result.errorCode, {
             ...(result.details === undefined ? {} : { details: result.details }),
         });

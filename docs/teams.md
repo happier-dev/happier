@@ -202,6 +202,14 @@ probes keep their own per-Team page walk. Model controls come from the exact
 source descriptor through the shared picker, including Team rows. Catalog visibility
 and reasoning choices do not bypass native Team preflight refusal, worker compatibility
 checks, or experimental-model confirmation.
+
+In 0.3 development source, HTTP/PAT and SDK callers can read
+`teams.credentials.entitled.list` through the generic Action endpoint with no
+envelope target. External MCP publishes the same read as
+`teams_credentials_entitled_list`. Home applies the caller's Action grant,
+approval policy and Team entitlement to both exact-resource and discovery inputs.
+The native Team credential routes require a present-user Account credential.
+
 An answered picker choice survives a retryable unknown catalog-read failure while
 the snapshot remains stale and its error stays visible to consumers. A Home-unreachable
 outcome, authoritative refusal, explicit invalidation or observer gap withdraws
