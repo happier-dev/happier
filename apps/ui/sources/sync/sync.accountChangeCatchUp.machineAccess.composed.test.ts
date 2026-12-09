@@ -77,7 +77,8 @@ describe('sync AccountChange catch-up projection · Machine access and pending h
         const runtime = sync as unknown as SyncAccountChangeWakeSchedulingHarness;
         const refresh = sync as unknown as { refreshMachines(): Promise<void> };
         await refresh.refreshMachines();
-        await vi.waitFor(() => expect(envelopeReads.slice().sort()).toEqual(ids.flatMap(id => [id, id]).sort()));
+        // The empty action-required page completes automatic recipient preparation.
+        await vi.waitFor(() => expect(envelopeReads.slice().sort()).toEqual(ids));
         envelopeReads.length = 0;
 
         changesResponse.mockResolvedValueOnce({ changes: [{ kind: 'machine', entityId: ids[1]!, cursor: 1, changedAt: 1 }], nextCursor: 1 });
@@ -87,7 +88,7 @@ describe('sync AccountChange catch-up projection · Machine access and pending h
 
         changesResponse.mockResolvedValueOnce({ changes: [{ kind: 'machineRecipientAccess', entityId: ids[0]!, cursor: 2, changedAt: 2 }], nextCursor: 2 });
         await runtime.handleUpdate(accountChangeWake('remote-grant-changed'));
-        await vi.waitFor(() => expect(envelopeReads).toEqual([ids[0], ids[0]]));
+        await vi.waitFor(() => expect(envelopeReads).toEqual([ids[0]]));
     });
 
     it('publishes a failed activation authorization into the open Session store without changing the queue version', async () => {
