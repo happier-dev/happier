@@ -2415,6 +2415,7 @@ export function createStablePluginExecService(params: Readonly<{
                 : {}),
         });
         const client: PluginJsonStreamClient = Object.freeze({
+            closed: protocol.client.closed,
             ...(adoptHandshake ? { heldAgentTurn: protocol.sessionHolderAdoption?.heldTurn ?? Promise.resolve('none' as const) } : {}),
             async write(value: JsonValue) {
                 const outcome = await protocol.client.writeRecord(value);

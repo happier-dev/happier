@@ -857,7 +857,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const isHistoryForkSupported = (hasTarget = false) => {
     const capabilities = backend.getNegotiatedSessionCapabilities();
     if (forkCommand) {
-      const canAdopt = forkCommand.kind === 'jsonOutput' ? capabilities.resumeSession : capabilities.loadSession;
+      const canAdopt = forkCommand.childSessionMethod === 'resume' ? capabilities.resumeSession : capabilities.loadSession;
       return !hasTarget && transport.kind === 'stdio' && dependencies.exec !== undefined && canAdopt;
     }
     if (!historyFork || (hasTarget && historyFork.fromMessage === false)) return false;
@@ -2984,7 +2984,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         throw new Error('ACP history fork response did not include a distinct child provider session id');
       }
       return await backend.loadExtensionForkSession(
-        validatedForkedProviderSessionId, response, forkCommand?.kind === 'jsonOutput' ? true : undefined,
+        validatedForkedProviderSessionId, response, forkCommand?.childSessionMethod,
       );
     };
     const opened = request.kind === 'create'

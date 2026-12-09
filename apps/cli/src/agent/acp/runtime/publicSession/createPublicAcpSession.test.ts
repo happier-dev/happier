@@ -36,6 +36,8 @@ import { createFxAgentRuntime } from '../../../../../../../packages/plugins/fx/s
 import { PLUGIN_MANIFEST as FX_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/fx/src/manifest';
 import { createCopilotAgentRuntime } from '../../../../../../../packages/plugins/copilot/src/agent/runtime/factory';
 import { PLUGIN_MANIFEST as COPILOT_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/copilot/src/manifest';
+import { createAuggieAgentRuntime } from '../../../../../../../packages/plugins/auggie/src/agent/runtime/factory';
+import { PLUGIN_MANIFEST as AUGGIE_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/auggie/src/manifest';
 import { createQwenAgentRuntime } from '../../../../../../../packages/plugins/qwen/src/agent/factory';
 import { PLUGIN_MANIFEST as QWEN_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/qwen/src/manifest';
 import { createKimiAgentRuntime } from '../../../../../../../packages/plugins/kimi/src/agent/runtime/factory';
@@ -162,7 +164,28 @@ function writePublicComposerAgent(dir: string): string {
         console.log(JSON.stringify({ kind: 'session_fork', source_id: source, fork_id: 'provider-forked' }));
         process.exit(0);
       }
-      if (process.argv[2] === '--headless' && process.argv[3] === '--stdio') {
+      if (process.argv[2] === '--fork' && process.argv[4] === '--mode' && process.argv[5] === 'rpc') {
+        const source = process.argv[3];
+        const retained = JSON.parse(readFileSync(join(process.cwd(), 'native-session.json'), 'utf8'));
+        if (source !== retained.id) {
+          console.error("No session found matching '" + source + "'");
+          process.exit(1);
+        }
+        let pending = '';
+        process.stdin.on('data', chunk => {
+          pending += chunk;
+          const end = pending.indexOf('\\n');
+          if (end < 0) return;
+          const request = JSON.parse(pending.slice(0, end));
+          pending = pending.slice(end + 1);
+          if (request.type !== 'get_state' || typeof request.id !== 'string') process.exit(1);
+          writeFileSync(join(process.cwd(), 'native-fork.json'), JSON.stringify({
+            id: 'provider-forked', previousInput: retained.previousInput,
+          }));
+          console.log(JSON.stringify({ type: 'response', command: 'get_state', id: 'unrelated', success: true, data: { sessionId: 'unrelated' } }));
+          console.log(JSON.stringify({ type: 'response', command: 'get_state', id: request.id, success: true, data: { sessionId: 'provider-forked' } }));
+        });
+      } else if (process.argv[2] === '--headless' && process.argv[3] === '--stdio') {
         let pending = Buffer.alloc(0);
         process.stdin.on('data', chunk => {
           pending = Buffer.concat([pending, chunk]);
@@ -415,8 +438,8 @@ function writePublicComposerAgent(dir: string): string {
                         sessionCapabilities: { fork: {} },
                       }
                     : scenario === 'retained-copilot-native-fork'
-                      ? { loadSession: true, sessionCapabilities: { close: {}, list: {} } }
-                    : scenario === 'kimi-native-reopen' || scenario === 'retained-qwen-native-fork' || scenario === 'retained-fx-native-fork'
+                      ? { loadSession: true, sessionCapabilities: { close: {}, list: {}, resume: {} } }
+                    : scenario === 'kimi-native-reopen' || scenario === 'retained-qwen-native-fork' || scenario === 'retained-fx-native-fork' || scenario === 'retained-auggie-native-fork'
                       ? { loadSession: true, sessionCapabilities: { resume: {} } }
                     : scenario.startsWith('history-fork')
                       || scenario.startsWith('agy-api-key-')
@@ -665,7 +688,7 @@ function writePublicComposerAgent(dir: string): string {
             retainedPreviousInput = retained.previousInput;
             if (nativeOpenMethod === 'session/load') userUpdate(retained.id, retainedPreviousInput);
             ok(request.id, { modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] } });
-          } else if (request.method === 'session/load' || (scenario === 'retained-qwen-native-fork' || scenario === 'retained-fx-native-fork') && request.method === 'session/resume') {
+          } else if (request.method === 'session/load' || (scenario === 'retained-qwen-native-fork' || scenario === 'retained-fx-native-fork' || scenario === 'retained-auggie-native-fork' || scenario === 'retained-copilot-native-fork') && request.method === 'session/resume') {
             if (scenario === 'retained-qwen-native-fork') {
               if (!loadedQwenForkSource) {
                 const retained = JSON.parse(readFileSync(join(request.params.cwd, 'native-session.json'), 'utf8'));
@@ -683,7 +706,7 @@ function writePublicComposerAgent(dir: string): string {
                 }
               }
             }
-            if (scenario === 'retained-fx-native-fork') {
+            if (scenario === 'retained-fx-native-fork' || scenario === 'retained-auggie-native-fork') {
               const child = JSON.parse(readFileSync(join(request.params.cwd, 'native-fork.json'), 'utf8'));
               if (request.method !== 'session/resume' || request.params.sessionId !== child.id) {
                 send({ jsonrpc: '2.0', id: request.id, error: { code: -32004, message: 'Unknown child session' } });
@@ -692,7 +715,7 @@ function writePublicComposerAgent(dir: string): string {
             }
             if (scenario === 'retained-copilot-native-fork') {
               const child = JSON.parse(readFileSync(join(request.params.cwd, 'native-fork.json'), 'utf8'));
-              if (request.params.sessionId !== child.id) {
+              if (request.method !== 'session/load' || request.params.sessionId !== child.id) {
                 send({ jsonrpc: '2.0', id: request.id, error: { code: -32004, message: 'Unknown child session' } });
                 continue;
               }
@@ -931,7 +954,7 @@ function writePublicComposerAgent(dir: string): string {
                 sessionId, update: { sessionUpdate: 'config_option_update', configOptions: [{ id: 'model', name: 'Model', type: 'select', currentValue: 'next', options: [] }] },
               } });
               ok(request.id, { stopReason: 'end_turn' });
-            } else if (scenario === 'retained-native-fork' || scenario === 'retained-qwen-native-fork' || scenario === 'retained-fx-native-fork' || scenario === 'retained-copilot-native-fork') {
+            } else if (scenario === 'retained-native-fork' || scenario === 'retained-qwen-native-fork' || scenario === 'retained-fx-native-fork' || scenario === 'retained-copilot-native-fork' || scenario === 'retained-auggie-native-fork') {
               const child = JSON.parse(readFileSync(join(request.params.cwd ?? process.cwd(), 'native-fork.json'), 'utf8'));
               if (sessionId !== child.id) {
                 send({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'Unknown fork child' } });
@@ -5969,6 +5992,7 @@ describe('createPublicAcpSession', () => {
     { agentId: 'qwen', manifest: QWEN_PLUGIN_MANIFEST, createRuntime: createQwenAgentRuntime, scenario: 'retained-qwen-native-fork' },
     { agentId: 'fx', manifest: FX_PLUGIN_MANIFEST, createRuntime: createFxAgentRuntime, scenario: 'retained-fx-native-fork' },
     { agentId: 'copilot', manifest: COPILOT_PLUGIN_MANIFEST, createRuntime: createCopilotAgentRuntime, scenario: 'retained-copilot-native-fork' },
+    { agentId: 'auggie', manifest: AUGGIE_PLUGIN_MANIFEST, createRuntime: createAuggieAgentRuntime, scenario: 'retained-auggie-native-fork' },
   ])('opens a negotiated $agentId fork of a retained session and replies from the child history', async ({ agentId, manifest, createRuntime, scenario }) => {
     await withTempDir('happier-native-acp-fork-', async (dir) => {
       const fixture = createFixture(dir, scenario);
@@ -5984,7 +6008,7 @@ describe('createPublicAcpSession', () => {
       if (!factory.sessions) throw new Error(`${agentId} Session factory missing`);
       const services = createUnavailablePluginServices();
       const resolved = await fixture.resolve();
-      const exec = agentId === 'fx' || agentId === 'copilot' ? createStablePluginExecService({
+      const exec = agentId === 'fx' || agentId === 'copilot' || agentId === 'auggie' ? createStablePluginExecService({
         signal,
         isOccurrenceCurrent: () => true,
         resolveExecutable: async () => ({ command: resolved.launch.executablePath, args: resolved.launch.args }),
@@ -5995,6 +6019,8 @@ describe('createPublicAcpSession', () => {
         protocols: { acp: {
           open: (request, options) => createPublicAcpSession(request, {
             ...options, transport: fixture.options.transport,
+            // Reconnect may prefer resume independently of the vendor's exact fork adoption requirement.
+            ...(agentId === 'copilot' ? { preferSessionResume: true } : {}),
           }, { ...fixture.dependencies, agentId: agent.id, pluginId, ...(exec ? { exec } : {}) }),
           openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, options, fixture.dependencies),
         } },
@@ -6004,7 +6030,7 @@ describe('createPublicAcpSession', () => {
           agentId: agent.id, metadata: { flavor: agent.id }, forkPoint: { type: 'latest' },
           sessionCapabilities: agent.capabilities.sessions, requireSessionOpen: true,
         })).toEqual({ strategy: 'native' });
-        const session = await factory.sessions.open({
+        const request = {
           kind: 'fork', sessionId, cwd: dir,
           source: { sessionId: 'happier-parent', providerSessionId, cwd: dir },
           configuration: AgentSessionConfigurationSnapshotV1Schema.parse({
@@ -6012,7 +6038,14 @@ describe('createPublicAcpSession', () => {
             permissionIntent: { value: 'default', updatedAtMs: 0 },
             options: {},
           }),
-        }, context.context);
+        } as const;
+        if (agentId === 'auggie') {
+          await expect(factory.sessions.open({ ...request, source: { ...request.source,
+            providerSessionId: '2ceb8af9-21f1-46c6-8ca0-482a757654c1',
+          } }, context.context)).rejects.toMatchObject({ code: 'agent_session_fork_unavailable', retryable: false });
+          expect(existsSync(path.join(dir, 'native-fork.json'))).toBe(false);
+        }
+        const session = await factory.sessions.open(request, context.context);
         const events: AgentSessionRuntimeEvent[] = [];
         const subscription = session.watch(event => events.push(event));
         try {

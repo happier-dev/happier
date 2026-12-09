@@ -18,6 +18,7 @@ const options = {
     sessionUpdates: FX_SESSION_UPDATES, usage: FX_PROMPT_USAGE,
     history: { forkCommand: {
       kind: 'jsonOutput',
+        childSessionMethod: 'resume',
       buildArgs: sourceProviderSessionId => ['session', 'fork', '--id', sourceProviderSessionId, '--json'],
       readProviderSessionId: (response, sourceProviderSessionId) =>
         isRecord(response) && response.kind === 'session_fork' && response.source_id === sourceProviderSessionId

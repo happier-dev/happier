@@ -40,6 +40,7 @@ export const COPILOT_ACP_RUNTIME_DEFINITION = Object.freeze({
   },
   history: { forkCommand: {
     kind: 'contentLengthJsonRpc',
+      childSessionMethod: 'load',
     buildArgs: () => ['--headless', '--stdio', '--no-auto-update'],
     method: 'sessions.fork',
     buildParams: sessionId => ({ sessionId }),

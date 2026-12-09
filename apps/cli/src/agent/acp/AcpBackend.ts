@@ -1974,14 +1974,14 @@ export class AcpBackend implements CatalogAcpBackend {
     // this runtime's child. The fork extension still owns the mutation.
     await this.loadSessionOnCurrentConnection(source.sessionId, this.transport.getInitTimeout(), {
       cwd: source.cwd,
-      requireResume: true,
+      method: 'resume',
     });
   }
 
   async loadExtensionForkSession(
     sessionId: SessionId,
     forkResponse: unknown,
-    requireResume?: true,
+    childSessionMethod?: 'load' | 'resume',
   ): Promise<StartSessionResult> {
     if (this.disposed) {
       throw new Error('Backend has been disposed');
@@ -2000,7 +2000,7 @@ export class AcpBackend implements CatalogAcpBackend {
       const sessionResponse = await this.loadSessionOnCurrentConnection(
         normalized,
         this.transport.getInitTimeout(),
-        requireResume ? { cwd: this.options.cwd, requireResume } : undefined,
+        childSessionMethod ? { method: childSessionMethod } : undefined,
       );
       this.acpSessionId = normalized;
       logger.debug(`[AcpBackend] Extension-forked session loaded: ${normalized}`);
@@ -2033,7 +2033,7 @@ export class AcpBackend implements CatalogAcpBackend {
   private async loadSessionOnCurrentConnection(
     sessionId: string,
     timeoutMs: number,
-    source?: Readonly<{ cwd: string; requireResume: true }>,
+    open?: Readonly<{ cwd?: string; method: 'load' | 'resume' }>,
   ): Promise<unknown> {
     const connection = this.connection;
     if (!connection?.peer) {
@@ -2045,9 +2045,9 @@ export class AcpBackend implements CatalogAcpBackend {
     // Happier keeps its own transcript, so a provider that opts in reopens with `session/resume` (no
     // history replay) when the Agent advertises it, and with `session/load` while a caller captures the
     // replayed history. The Agent restores neither model nor mode here; the caller re-applies them.
-    const resume = (source?.requireResume === true || this.options.preferSessionResume === true)
+    const resume = (open ? open.method === 'resume' : this.options.preferSessionResume === true)
       && this.negotiatedSessionCapabilities.resumeSession && !this.replayCapture;
-    if (source?.requireResume && !resume) {
+    if (open?.method === 'resume' && !resume) {
       throw new Error(`${this.transport.agentName} did not negotiate ACP session/resume support for native fork`);
     }
     if (!resume && !this.negotiatedSessionCapabilities.loadSession && !reentersHeldSession) {
@@ -2057,7 +2057,7 @@ export class AcpBackend implements CatalogAcpBackend {
     }
     const request: LoadSessionRequest = {
       sessionId,
-      cwd: source?.cwd ?? this.options.cwd,
+      cwd: open?.cwd ?? this.options.cwd,
       mcpServers: this.buildAcpMcpServersForSessionRequest(),
     };
 

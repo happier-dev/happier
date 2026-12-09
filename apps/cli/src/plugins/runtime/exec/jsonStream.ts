@@ -36,7 +36,7 @@ export type JsonStreamProcessClient = Readonly<{
     settleExit(error: Error): void;
 }>;
 
-const DEFAULT_MAX_FRAME_BYTES = 1024 * 1024;
+export const DEFAULT_JSON_STREAM_MAX_FRAME_BYTES = 1024 * 1024;
 
 function createClosedError(): PluginExecClientError {
     return new PluginExecClientError('PLUGIN_EXEC_CLIENT_DISPOSED', 'Plugin exec client stream is closed');
@@ -45,7 +45,7 @@ function createClosedError(): PluginExecClientError {
 export function createJsonStreamProcessClient(params: CreateJsonStreamProcessClientParams): JsonStreamProcessClient {
     const stdout = params.stdout as ReadableStreamControls;
     const subscribers = new Set<JsonStreamRecordListenerV1>();
-    const maxFrameBytes = params.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES;
+    const maxFrameBytes = params.maxFrameBytes ?? DEFAULT_JSON_STREAM_MAX_FRAME_BYTES;
     let disposedError: Error | null = null;
     let closedSettled = false;
     let cleanStreamEndCanYieldToProcessExit = false;

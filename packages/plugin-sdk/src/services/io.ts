@@ -167,6 +167,8 @@ export interface PluginJsonRpcClient extends Disposable {
 export interface PluginJsonStreamClient extends Disposable {
     write(value: JsonValue): Promise<void>;
     subscribe(listener: (value: JsonValue) => void | Promise<void>): Disposable;
+    /** Settles when the native stream closes or fails. */
+    readonly closed?: Promise<void>;
     /**
      * Only for a spawn that declared `adoptsHeldAgentTurns`: what this client
      * attached to, from the Session holder's stored state (`none`: a fresh

@@ -386,10 +386,16 @@ export type AgentAcpRuntimeDefinition = Readonly<{
     }>;
     /** Fork latest through a vendor process, then open the returned child over ACP. */
     forkCommand?: Readonly<{
+      childSessionMethod: 'load' | 'resume';
       buildArgs(sourceProviderSessionId: string): readonly string[];
       readProviderSessionId(response: JsonValue, sourceProviderSessionId: string): string | null;
     } & (
       | { kind: 'jsonOutput'; isSourceUnavailable?(response: JsonValue): boolean }
+      | {
+          kind: 'jsonStream';
+          buildRequest(requestId: string): JsonValue;
+          isSourceUnavailable?(stderr: string, sourceProviderSessionId: string): boolean;
+        }
       | {
           kind: 'contentLengthJsonRpc';
           method: string;
