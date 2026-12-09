@@ -489,7 +489,7 @@
   },
   "devDependencies": {
     "@huggingface/transformers": "^3.8.1",
-    "@anthropic-ai/sdk": "0.91.1",
+    "@anthropic-ai/sdk": "1.18.0",
     "@types/archiver": "^8.0.0",
     "@types/node": ">=20",
     "@types/semver": "^7.7.0",
@@ -497,7 +497,7 @@
     "cross-env": "^10.1.0",
     "dotenv": "^16.6.1",
     "fake-indexeddb": "^6.2.5",
-    "openai": "6.26.0",
+    "openai": "7.71.0",
     "pkgroll": "^2.27.0",
     "release-it": "^19.0.6",
     "shx": "^0.3.3",
