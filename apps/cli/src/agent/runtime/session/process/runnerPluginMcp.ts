@@ -14,7 +14,11 @@ export function createRunnerPluginMcpPort(input: Readonly<{
   const preparations = new Map<string, () => Promise<void>>();
   const dispatch = async (operation: RunnerPluginMcpOperation, signal?: AbortSignal) => {
     const response = await input.dispatch(operation, signal);
-    if (!response.ok) throw new PluginError({ code: response.error.code, message: 'Plugin MCP preparation is unavailable' });
+    if (!response.ok) throw new PluginError({
+      code: response.error.code,
+      message: 'Plugin MCP preparation is unavailable',
+      ...(response.error.failureCause ? { failureCause: response.error.failureCause } : {}),
+    });
     return RunnerPluginMcpResultSchema.parse(response.result);
   };
   const port: PluginMcpPort = {

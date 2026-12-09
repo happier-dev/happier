@@ -11,15 +11,16 @@ import { createDaemonRunnerPluginMcp } from './runnerPluginMcp';
 import { createRunnerPluginMcpPort } from '@/agent/runtime/session/process/runnerPluginMcp';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
-it('preserves the daemon preparation refusal when the follow-up close also fails', async () => {
+it('preserves the daemon preparation refusal and typed response cause when the follow-up close also fails', async () => {
+  const failureCause = { phase: 'agent_runtime.daemon_response', errorClass: 'HttpStatusError', errorCode: null, httpStatus: 503 };
   const runner = createRunnerPluginMcpPort({ sessionId: 'session-1', signal: new AbortController().signal,
     // Both responses are from the daemon transport boundary.
     dispatch: async operation => ({ ok: false, error: operation.kind === 'mcp.plugin.prepare'
-      ? { code: 'plugin_mcp_preparation_unavailable', message: 'Preparation refused' }
+      ? { code: 'plugin_mcp_preparation_unavailable', message: 'Preparation refused', failureCause }
       : { code: 'native_agent_privileged_effect_outcome_unknown', message: 'Close response lost' } }),
   });
   await expect(runner.port.prepare({ catalog: { v: 1, servers: [], bindings: [] }, directory: tmpdir() }))
-    .rejects.toMatchObject({ code: 'plugin_mcp_preparation_unavailable' });
+    .rejects.toMatchObject({ code: 'plugin_mcp_preparation_unavailable', data: { failureCause } });
 });
 
 it('lends the declared OAuth resource only to its live Session preparation', async () => {
