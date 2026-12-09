@@ -254,6 +254,35 @@ describe('VoiceRawCredentialAccessReview', () => {
     expect(client.inspect.mock.calls.length - initial).toBe(0);
   });
 
+  it('reads the saved grant when the selected Machine becomes available after mount', async () => {
+    const { storage } = await import('@/sync/domains/state/storage');
+    storage.getState().applySettingsForScope({ serverId: account.home.id, accountId: 'account-1' },
+      (await import('@/sync/domains/settings/settings')).settingsParse({ voice: {
+        executionMachine: { mode: 'fixed', machineId: 'late-machine' },
+      } }), 2);
+    const client = machineClient({
+      inspect: async () => ({ ok: true as const, authorization, review }),
+      request: vi.fn(),
+    });
+    const actions = httpActions({ list: async () => ({ grants: [grant], pendingRequests: [] }) });
+    const { VoiceRawCredentialAccessReview } = await import('./VoiceRawCredentialAccessReview');
+    const screen = await renderScreen(<VoiceRawCredentialAccessReview contribution={contribution} rawGrant={rawGrant}
+      client={client} actions={actions} testID="raw-access" />);
+    const detail = () => screen.tree.findAll(node => node.props.testID === 'raw-access'
+      && typeof node.props.title === 'string')[0]?.props.detail;
+    await flushHookEffects();
+    expect(detail()).toBe(t('settingsVoice.externalCredentials.unavailable'));
+
+    await act(async () => {
+      storage.getState().applyMachines([createMachineFixture({
+        id: 'late-machine', activeAt: Date.now(), installationId: 'installation-1',
+      })], true, { sourceServerId: account.home.id });
+      observeMachinePresenceForTest({ serverId: account.home.id, accountId: 'account-1' }, ['late-machine']);
+    });
+    await flushHookEffects();
+    expect(detail()).toBe(t('common.applied'));
+  });
+
   it('lists, requests, approves, and revokes the exact host-derived raw credential subject', async () => {
     const listed = createDeferred<void>();
     const requested = createDeferred<void>();

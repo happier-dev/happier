@@ -34,6 +34,7 @@ import {
   type RawCredentialAuthorizationClient,
 } from './rawCredentialAuthorizationClient';
 import type { projectVoiceCredentialAccessReviewRequirement } from './credentialReadiness';
+import { useVoiceExecutionMachineId } from './useExecutionMachinePresentation';
 
 type AuthorizationInspection = Readonly<{
   authorization: DaemonVoiceClientRawCredentialAuthorizationV1;
@@ -150,6 +151,7 @@ export function VoiceRawCredentialAccessReview(props: VoiceRawCredentialAccessRe
   const voice = useSetting('voice');
   const voiceSettingsV1 = useSetting('voiceSettingsV1');
   const secrets = useSetting('secrets');
+  const executionMachineId = useVoiceExecutionMachineId();
   const readPurposes = React.useCallback(() => getConnectedAccountCatalogValue(scope, 'purposes'), [scope]);
   const purposes = React.useSyncExternalStore(subscribeConnectedAccountCatalogSnapshots, readPurposes, readPurposes);
   const readSavedSecrets = React.useCallback(() => getSavedSecretCatalogSnapshot(scope), [scope]);
@@ -185,7 +187,7 @@ export function VoiceRawCredentialAccessReview(props: VoiceRawCredentialAccessRe
     const controller = new AbortController();
     void inspect(controller.signal);
     return () => controller.abort();
-  }, [inspect, scope, voice, voiceSettingsV1, secrets, purposes, savedSecrets]);
+  }, [inspect, scope, voice, voiceSettingsV1, secrets, purposes, savedSecrets, executionMachineId]);
 
   const listInput = React.useMemo(() => !linked && inspection && inspection.authorization.grantRequirement !== 'linked' ? ({
     pluginId: inspection.authorization.pluginId,
