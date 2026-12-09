@@ -568,7 +568,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   list_reorder: ['session.pending.reorder', 'tasks.internal.reorder'],
   todo_session_link: ['tasks.internal.session.link'],
   internal_tasks: INTERNAL_TASK_ACTION_IDS,
-  workspace_file_search: ['workspace.files.search', 'workspace.files.replace.preview', 'workspace.files.replace'],
+  workspace_file_search: ['workspace.files.exec', 'workspace.files.search', 'workspace.files.replace.preview', 'workspace.files.replace'],
   code_intelligence: CODE_INTELLIGENCE_ACTION_IDS,
   workflow_event_catalog: ['workflow.events.list'],
   filesystem: FILESYSTEM_ACTION_IDS,

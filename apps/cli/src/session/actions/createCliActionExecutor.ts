@@ -123,6 +123,7 @@ type CliActionExecutorParams = Parameters<typeof createCliActionExecutorHarness>
     filesystemActionExecute?: ActionExecutorDeps['filesystemActionExecute'];
     workspaceFilesReplace?: ActionExecutorDeps['workspaceFilesReplace'];
     workspaceFilesReplacePreview?: ActionExecutorDeps['workspaceFilesReplacePreview'];
+    workspaceFilesExec?: ActionExecutorDeps['workspaceFilesExec'];
     languageIntelligenceApply?: ActionExecutorDeps['languageIntelligenceApply'];
     skillMachineActionExecute?: ActionExecutorDeps['skillMachineActionExecute'];
     sessionFollowActionDeps?: Pick<ActionExecutorDeps, 'sessionFollowAction' | 'readSessionFollowRules'>;
@@ -440,6 +441,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
       ...(params.skillMachineActionExecute ? { skillMachineActionExecute: params.skillMachineActionExecute } : {}),
       ...(params.workspaceFilesReplace ? { workspaceFilesReplace: params.workspaceFilesReplace } : {}),
       ...(params.workspaceFilesReplacePreview ? { workspaceFilesReplacePreview: params.workspaceFilesReplacePreview } : {}),
+      ...(params.workspaceFilesExec ? { workspaceFilesExec: params.workspaceFilesExec } : {}),
       ...(params.languageIntelligenceApply ? { languageIntelligenceApply: params.languageIntelligenceApply } : {}),
       ...(params.sessionFollowActionDeps ?? createSessionFollowActionDeps({
         token: params.token,

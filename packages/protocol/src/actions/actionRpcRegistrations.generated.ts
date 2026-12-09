@@ -450,6 +450,7 @@ export function listActionSpecRpcRegistrations(): readonly ActionSpecRpcRegistra
     ["session.handoff.abort",{"rpcMethod":"daemon.sessionHandoff.abort.v3","rpcMethodAliases":["daemon.sessionHandoff.abort"]}],
     ["session.handoff.status.get",{"rpcMethod":"daemon.sessionHandoff.status.get.v3","rpcMethodAliases":["daemon.sessionHandoff.status.get"]}],
     ["session.spawn_new",{"rpcMethod":"session.spawnNew","voiceClientToolName":"spawnSession","mcpToolName":"session_spawn_new"}],
+    ["workspace.files.exec",{"mcpToolName":"workspace_files_exec","rpcMethod":"daemon.workspaceFiles.exec.v1"}],
     ["workspace.files.replace.preview",{"mcpToolName":"workspace_files_replace_preview","rpcMethod":"daemon.workspaceFiles.replace.preview.v1"}],
     ["workspace.files.replace",{"mcpToolName":"workspace_files_replace","sdkMethod":"workspace.files.replace.apply","rpcMethod":"daemon.workspaceFiles.replace.apply.v1"}],
     ["session.message.reply",{"mcpToolName":"session_message_reply","voiceClientToolName":"session_message_reply","rpcMethod":"session.message.reply"}],

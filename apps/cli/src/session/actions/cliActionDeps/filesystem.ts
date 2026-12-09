@@ -1,7 +1,7 @@
 import type { CliActionDepsParams } from './types';
 import type { CliMachineActionCall, CliMachineActionServerScopeCurrent } from './machineTransport';
 import { DaemonLspApplyResponseSchema, DaemonLspQueryResponseSchema, DaemonLspRestartResponseSchema } from '@happier-dev/protocol/machines/languageIntelligence';
-import { DaemonWorkspaceFileSearchResponseSchema } from '@happier-dev/protocol/machines/workspaceFiles';
+import { DaemonWorkspaceFileExecResultSchema, DaemonWorkspaceFileSearchResponseSchema } from '@happier-dev/protocol/machines/workspaceFiles';
 import { DaemonWorkspaceFileReplacePreviewResponseSchema } from '@happier-dev/protocol/machines/workspaceFiles';
 import { WorkspaceFilesReplaceActionOutputSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -18,7 +18,7 @@ export function createCliFilesystemActionDeps(
     isMachineActionServerScopeCurrent: CliMachineActionServerScopeCurrent;
     readRecord: (value: unknown) => Record<string, unknown>;
   }>,
-): Pick<ActionExecutorDeps, 'filesystemActionExecute' | 'workspaceFilesReplacePreview' | 'workspaceFilesReplace' | 'languageIntelligenceQuery' | 'languageIntelligenceApply' | 'languageIntelligenceRestart' | 'workspaceFilesSearch'> {
+): Pick<ActionExecutorDeps, 'filesystemActionExecute' | 'workspaceFilesReplacePreview' | 'workspaceFilesReplace' | 'languageIntelligenceQuery' | 'languageIntelligenceApply' | 'languageIntelligenceRestart' | 'workspaceFilesSearch' | 'workspaceFilesExec'> {
   return {
     filesystemActionExecute: async ({ actionId, input, context }) => {
       const { resolveFilesystemTransferCustodyFailure } = await import("../filesystemTransferCustody");
@@ -53,6 +53,17 @@ export function createCliFilesystemActionDeps(
         ...(context.signal ? { signal: context.signal } : {}),
       });
       return await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, execute) : execute());
+    },
+    workspaceFilesExec: async ({ machineId, ...request }, context) => {
+      if (!request.workspace || !await isMachineActionServerScopeCurrent({ serverId: context.serverId, machineId, context, signal: context.signal })) {
+        return { ok: false, errorCode: 'workspace_target_unavailable', error: 'workspace_target_unavailable' };
+      }
+      const invoke = async () => DaemonWorkspaceFileExecResultSchema.parse(await callMachineAction({
+        machineId, serverId: context.serverId ?? undefined, method: RPC_METHODS.DAEMON_WORKSPACE_FILES_EXEC, request,
+        context, authority: context.authority, effectActionId: 'workspace.files.exec', exactMachine: true, waitForResultOnCancel: true,
+        ...(context.signal ? { signal: context.signal } : {}),
+      }));
+      return await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, invoke) : invoke());
     },
     workspaceFilesReplacePreview: async ({ machineId, ...request }, context) => {
       if (!params.credentials && params.machineActionDirectTargetTransport?.machineId !== machineId) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };

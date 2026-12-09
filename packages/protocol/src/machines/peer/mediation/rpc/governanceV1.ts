@@ -217,6 +217,7 @@ const ACTION_SPEC_RPC_METHOD_IDS = Object.freeze({
   [RPC_METHODS.DAEMON_FILESYSTEM_LIST_ROOTS]: 'daemon.filesystem.listRoots',
   [RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY]: 'daemon.filesystem.browseDirectory',
   [RPC_METHODS.DAEMON_WORKSPACE_FILES_SEARCH]: 'workspace.files.search',
+  [RPC_METHODS.DAEMON_WORKSPACE_FILES_EXEC]: 'workspace.files.exec',
   [RPC_METHODS.DAEMON_LSP_RESTART]: 'code.restart',
   [RPC_METHODS.DAEMON_LSP_RENAME_APPLY]: 'code.rename.apply',
   [RPC_METHODS.DAEMON_LSP_FILE_RENAME_APPLY]: 'code.file.rename.apply',

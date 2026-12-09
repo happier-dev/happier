@@ -1043,6 +1043,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   filesystemActionExecute?: ActionExecutorDeps['filesystemActionExecute'];
   workspaceFilesReplace?: ActionExecutorDeps['workspaceFilesReplace'];
   workspaceFilesReplacePreview?: ActionExecutorDeps['workspaceFilesReplacePreview'];
+  workspaceFilesExec?: ActionExecutorDeps['workspaceFilesExec'];
   languageIntelligenceApply?: ActionExecutorDeps['languageIntelligenceApply'];
   skillMachineActionExecute?: ActionExecutorDeps['skillMachineActionExecute'];
   restoreManagedWorkflowWorkspaceSource?: Parameters<typeof createCliActionDeps>[0]['restoreManagedWorkflowWorkspaceSource'];
@@ -1419,6 +1420,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       ...(params.filesystemActionExecute ? { filesystemActionExecute: params.filesystemActionExecute } : {}),
       ...(params.workspaceFilesReplace ? { workspaceFilesReplace: params.workspaceFilesReplace } : {}),
       ...(params.workspaceFilesReplacePreview ? { workspaceFilesReplacePreview: params.workspaceFilesReplacePreview } : {}),
+      ...(params.workspaceFilesExec ? { workspaceFilesExec: params.workspaceFilesExec } : {}),
       ...(params.languageIntelligenceApply ? { languageIntelligenceApply: params.languageIntelligenceApply } : {}),
       ...(params.skillMachineActionExecute ? { skillMachineActionExecute: params.skillMachineActionExecute } : {}),
       serverId: approvalServerId,

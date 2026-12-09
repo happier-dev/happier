@@ -334,7 +334,7 @@ export const ACTION_SPEC_FAMILY_ASYNC_IDS: readonly (readonly string[])[] = [
   ["servers.list"],
   ["review.engines.list"],
   ["agents.backends.list", "machines.agents.list"],
-  ["workspace.files.search", "workspace.files.replace.preview", "workspace.files.replace"],
+  ["workspace.files.exec", "workspace.files.search", "workspace.files.replace.preview", "workspace.files.replace"],
   ["machines.agents.signIn.start", "machines.agents.signIn.status", "machines.agents.signIn.cancel", "machines.agents.signIn.restart", "machines.agents.install", "machines.agents.uninstall", "machines.agents.install.list", "machines.agents.install.status", "machines.agents.install.cancel", "agents.models.list", "agents.config_options.list", "agents.session_modes.list", "sessions.spawn.profiles.list", "sessions.spawn.connected_services.list", "sessions.spawn.mcp_servers.preview"],
   ["session.message.send", "session.message.reply", "discussion.pass", "session.exchange.control"],
   ["session.compact", "session.turn.cancel", "session.runtime.refresh", "session.stop", "session.terminalComposer.clear", "session.pendingInput.interruptAndRun"],

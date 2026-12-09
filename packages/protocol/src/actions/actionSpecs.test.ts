@@ -835,6 +835,16 @@ function resolveExpectedApprovalFlow(approval: { flow?: 'blocking' | 'deferred';
 }
 
 describe('Action Spec Registry', () => {
+  it('admits a workspace shell tool only as an approved machine action', () => {
+    const actionId = PublicActionIdSchema.parse('workspace.files.exec');
+    const spec = getActionSpec(actionId);
+    expect(spec).toMatchObject({
+      executionPlacement: 'machine',
+      safety: 'danger',
+      approval: { result: 'required' },
+      surfaces: { agent: true, mcp: true },
+    });
+  });
   it('declares origin daemon admission without broadening neighboring Machine Actions or public discovery', () => {
     for (const actionId of [...PLUGIN_DEV_LOOP_ACTION_IDS_V1, 'machines.services.logs.read', 'machines.services.adopt'] as const) {
       expect(getActionSpec(actionId).originalExecution?.daemonIngressSurfaces, actionId).toEqual(['cli', 'ui']);

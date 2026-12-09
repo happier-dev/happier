@@ -3186,6 +3186,28 @@ export class ApiMachineClient {
         return () => assertFilesystemEffectCurrent(context);
     }
 
+    createWorkspaceFileExecActionExecutor(serverId: string): NonNullable<ActionExecutorDeps['workspaceFilesExec']> {
+        return async ({ machineId, ...request }, context) => {
+            const target = context.externalActionTarget;
+            const binding = context.externalActionExecutionAuthorization?.binding;
+            if (binding?.actionId !== 'workspace.files.exec' || !binding.sessionActionOrigin || !request.workspace
+                || request.rootPath !== request.workspace.rootPath || target?.kind !== 'machine'
+                || target.machineId !== machineId || machineId !== this.machine.id
+                || !await this.isNativeWorkspaceHomeCurrent(serverId, context)) {
+                return { ok: false, errorCode: 'workspace_target_unavailable', error: 'workspace_target_unavailable' };
+            }
+            const source = await this.filesystemEffectAdmission.selectWorkspaceSource(context, request, true);
+            const custodyFailure = await this.filesystemEffectAdmission.action(context, undefined, source);
+            if (custodyFailure) return { ok: false, ...custodyFailure };
+            const { runWithWorkspaceSourceDemand } = await import('@/workspaces/source/workspaceSource');
+            const { executeWorkspaceShell } = await import('@/workspaces/source/executeWorkspaceShell');
+            return await runWithWorkspaceSourceDemand(source, () => executeWorkspaceShell({
+                source, rootPath: request.rootPath, cwd: request.cwd, command: request.command,
+                signal: context.signal ?? new AbortController().signal,
+            }));
+        };
+    }
+
     /** Preview reads locally after admission rather than re-entering its registered RPC. */
     createWorkspaceFileReplacePreviewActionExecutor(serverId: string): NonNullable<ActionExecutorDeps['workspaceFilesReplacePreview']> {
         return async ({ machineId, ...request }, context) => {

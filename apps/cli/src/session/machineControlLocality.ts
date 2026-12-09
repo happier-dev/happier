@@ -156,6 +156,7 @@ export async function readOwnSessionMachineWorkspace(input: Readonly<{
   if (input.candidatePath !== undefined && !requestedPath) return null;
   const inPlace = readSessionCreationCorrespondence(metadata)?.recipe.inPlaceWorkspace;
   return { rootPath, ...(requestedPath ? { requestedPath } : {}),
-    ...(inPlace ? { workspace: z.object(ManagedWorkspaceAddressV2Schema.shape).parse(inPlace) } : {}),
+    ...(inPlace ? { workspace: z.object(ManagedWorkspaceAddressV2Schema.shape).parse(inPlace),
+      ...(inPlace.agent ? { agent: inPlace.agent } : {}) } : {}),
     ...(requiresManagedSessionWorkspace(metadata) ? { requiresManagedTarget: true as const } : {}) };
 }

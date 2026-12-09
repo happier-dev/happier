@@ -248,6 +248,7 @@
   ["daemon.voice.speech.synthesize","use"],
   ["daemon.voice.speech.download.chunk","use"],
   ["daemon.voice.speech.download.finalize","use"],
+  ["daemon.workspaceFiles.exec.v1","use"],
   ["daemon.workspaceFiles.replace.apply.v1","use"],
   ["daemon.lsp.rename.apply.v1","use"],
   ["daemon.lsp.fileRename.apply.v1","use"],

@@ -91,7 +91,7 @@ export type FilesystemEffectAdmission = Readonly<{
     ownerEffect: () => Promise<unknown>, projectFailure: (failure: FilesystemEffectFailure) => unknown,
     source?: WorkspaceSource): Promise<unknown>;
   /** The workspace source of this admitted request: this Machine's disk or the Session's target. */
-  selectWorkspaceSource(context: FilesystemEffectSessionContext | undefined, input: unknown): Promise<WorkspaceSource>;
+  selectWorkspaceSource(context: FilesystemEffectSessionContext | undefined, input: unknown, requireControllerAgent?: true): Promise<WorkspaceSource>;
 }>;
 
 /** Admission belongs to ingress; admitted filesystem work observes local cancellation. */
@@ -215,7 +215,9 @@ export function createFilesystemEffectAdmission(params: Readonly<{
     }
   };
   return { rpc: (rpcContext, source) => admit({ rpcContext }, undefined, source),
-    selectWorkspaceSource: async (context, input) => selectWorkspaceSource(readFilesystemEffectPlacement(context, input),
+    selectWorkspaceSource: async (context, input, requireControllerAgent) => selectWorkspaceSource({
+      ...readFilesystemEffectPlacement(context, input), ...(requireControllerAgent ? { requireControllerAgent } : {}),
+    },
       params.resolveWorkspaceTarget, params.readRetainedSessionWorkspace
         ? sessionId => params.readRetainedSessionWorkspace!(sessionId, context?.signal) : undefined,
       params.restoreManagedWorkspaceTarget ? workspace => params.restoreManagedWorkspaceTarget!(workspace, context) : undefined),

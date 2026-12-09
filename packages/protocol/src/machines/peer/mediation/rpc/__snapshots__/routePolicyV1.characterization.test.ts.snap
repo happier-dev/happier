@@ -3619,6 +3619,22 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "actionSpecId": "workspace.files.exec",
+    "method": "daemon.workspaceFiles.exec.v1",
+    "ownerPacket": "PMS-5",
+    "rationale": "Shell execution requires the approved Action and the originating Session workspace.",
+    "requesterExecutionIsolationRequired": true,
+    "routeClass": "server_required",
+    "rpcClassification": "action_spec_bound",
+    "scope": {
+      "accountRequired": true,
+      "machineRequired": true,
+      "serverRequired": true,
+    },
+    "serverRequiredReason": "destructive_or_recovery_mutation",
+    "sharedMachineAccess": "use",
+  },
+  {
     "actionSpecId": "workspace.files.replace",
     "method": "daemon.workspaceFiles.replace.apply.v1",
     "ownerPacket": "PMS-5",

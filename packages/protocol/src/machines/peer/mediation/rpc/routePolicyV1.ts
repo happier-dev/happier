@@ -676,6 +676,8 @@ export const MACHINE_RPC_ROUTE_POLICIES = Object.freeze([
   ], 'auth', 'Semantic filesystem Actions require verified requester Account and exact Machine ingress before their canonical approval, root and prepared-transfer owners admit effects.', 'use', undefined, undefined, true),
   ...DIRECT_EPHEMERAL_POLICIES,
   ...DAEMON_VOICE_AUDIO_DIRECT_POLICIES,
+  actionSpecServerRequired(RPC_METHODS.DAEMON_WORKSPACE_FILES_EXEC, 'destructive_or_recovery_mutation',
+    'Shell execution requires the approved Action and the originating Session workspace.', 'workspace.files.exec', 'use', undefined, true),
   actionSpecServerRequired(RPC_METHODS.DAEMON_WORKSPACE_FILES_REPLACE_APPLY, 'destructive_or_recovery_mutation', 'Replace and inverse restore require the reviewed file hash and canonical Action admission.', 'workspace.files.replace', 'use', undefined, true),
   actionSpecServerRequired(RPC_METHODS.DAEMON_LSP_RENAME_APPLY, 'destructive_or_recovery_mutation', 'Semantic rename requires reviewed hashes and its canonical Action admission.', 'code.rename.apply', 'use', undefined, true),
   actionSpecServerRequired(RPC_METHODS.DAEMON_LSP_FILE_RENAME_APPLY, 'destructive_or_recovery_mutation', 'File rename and importer edits require their canonical Action admission.', 'code.file.rename.apply', 'use', undefined, true),

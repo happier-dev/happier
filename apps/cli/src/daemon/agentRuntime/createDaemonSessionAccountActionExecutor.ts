@@ -82,7 +82,7 @@ type SessionActionAuthority = Readonly<{ sessionId: string; isCurrent(): Promise
 
 const SESSION_WORKSPACE_FILE_ACTIONS = new Set<ActionId>([
   'daemon.filesystem.readFile', 'daemon.filesystem.writeFile', 'daemon.filesystem.listFiles',
-  'workspace.files.search', 'workspace.files.replace.preview', 'workspace.files.replace',
+  'workspace.files.search', 'workspace.files.replace.preview', 'workspace.files.replace', 'workspace.files.exec',
 ]);
 type DiscussionAgentPublisher = NonNullable<Parameters<typeof createDiscussionActionDeps>[0]['postAgentMessage']>;
 type SessionAccountActionRefusalReason =
@@ -282,6 +282,9 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     }
     if (operationSurface === 'agent' && SESSION_WORKSPACE_FILE_ACTIONS.has(operation.actionId)) {
       const placement = readSessionCreationCorrespondence(admitted.sessionOwnerMetadata)?.recipe.inPlaceWorkspace;
+      if (operation.actionId === 'workspace.files.exec' && placement?.agent !== 'controller') {
+        return { ok: false, errorCode: 'workspace_target_unavailable', error: 'workspace_target_unavailable' };
+      }
       if (placement?.agent === 'controller' && operation.input && typeof operation.input === 'object'
         && !Array.isArray(operation.input)) {
         const { agent: _agent, ...workspace } = placement;

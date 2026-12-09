@@ -498,6 +498,7 @@ export const RPC_METHODS = {
   DAEMON_FILESYSTEM_LIST_DIRECTORY: 'daemon.filesystem.listDirectory',
   DAEMON_WORKSPACE_FILES_LIST: 'daemon.workspaceFiles.list.v1',
   DAEMON_WORKSPACE_FILES_SEARCH: 'daemon.workspaceFiles.search.v1',
+  DAEMON_WORKSPACE_FILES_EXEC: 'daemon.workspaceFiles.exec.v1',
   DAEMON_LSP_SYNC: 'daemon.lsp.sync.v1',
   DAEMON_LSP_QUERY: 'daemon.lsp.query.v1',
   DAEMON_LSP_WATCH: 'daemon.lsp.watch.v1',

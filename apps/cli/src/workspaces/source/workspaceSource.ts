@@ -56,7 +56,8 @@ export type WorkspaceSpawnRequest = Readonly<{
   /** Host-owned descriptor receiving stdout instead of a pipe (stdout is then not readable). */
   stdoutFd?: number;
 }>;
-export type WorkspaceChildProcess = Pick<ChildProcessWithoutNullStreams, 'stdin' | 'stdout' | 'stderr' | 'on' | 'once' | 'kill'> & Readonly<{
+export type WorkspaceChildProcess = Pick<ChildProcessWithoutNullStreams,
+  'stdin' | 'stdout' | 'stderr' | 'on' | 'once' | 'kill' | 'pid' | 'exitCode' | 'signalCode' | 'killed'> & Readonly<{
   /** Stop the process and its descendants where they run. */
   terminateTree(): Promise<void>;
 }>;
@@ -160,11 +161,13 @@ export type WorkspaceSourcePlacement = Readonly<{
   workspace?: Extract<WorkspaceAddressV2, { kind: 'managed' }>;
   /** Host-private Account custody for a managed Project target. */
   requesterAccountId?: string;
+  requireControllerAgent?: true;
 }>;
 
 export type RetainedSessionWorkspace = Readonly<{
   requiresManagedTarget?: true;
   workspace?: NonNullable<WorkspaceSourcePlacement['workspace']>;
+  agent?: 'workspace' | 'controller';
 }>;
 
 /**
@@ -198,11 +201,17 @@ export async function selectWorkspaceSource(
   readRetainedSessionWorkspace?: (sessionId: string) => Promise<RetainedSessionWorkspace | null>,
   restoreManagedWorkspaceTarget?: (workspace: NonNullable<WorkspaceSourcePlacement['workspace']>) => Promise<WorkspaceSource | null>,
 ): Promise<WorkspaceSource> {
+  let retainedWorkspace: RetainedSessionWorkspace | null | undefined;
+  if (placement.requireControllerAgent) {
+    retainedWorkspace = placement.sessionId ? await readRetainedSessionWorkspace?.(placement.sessionId) : null;
+    if (retainedWorkspace?.agent !== 'controller' || !placement.workspace
+      || !isDeepStrictEqual(placement.workspace, retainedWorkspace.workspace)) throw workspaceTargetUnavailable();
+  }
   const target = resolveTarget?.(placement);
   if (target?.kind === 'target') return target;
   let workspace = placement.workspace;
   if (placement.sessionId && (readRetainedSessionWorkspace || workspace)) {
-    const retained = await readRetainedSessionWorkspace?.(placement.sessionId);
+    const retained = retainedWorkspace ?? await readRetainedSessionWorkspace?.(placement.sessionId);
     if (!retained || (workspace && !isDeepStrictEqual(workspace, retained.workspace))) throw workspaceTargetUnavailable();
     workspace = retained.workspace;
     if (retained.requiresManagedTarget && !workspace) throw workspaceTargetUnavailable();

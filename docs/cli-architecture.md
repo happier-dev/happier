@@ -800,6 +800,15 @@ settings when the checkpoint file is absent. Settings publications preserve that
 import before removing the legacy fields; an empty checkpoint prevents a cleared
 cursor from being imported again.
 
+The 0.3 controller-Agent workspace tool contract uses the retained Session
+recipe to select the exact managed WorkspaceSource. Path admission and
+repository checkpoints use facts from that source. The workspace shell
+requires an approved Action from the originating controller-mode Session. It
+runs through the target holder, uses the caller's cancellation, and returns
+bounded output tails and the exit code. Controller-Agent launch currently
+returns `controller_workspace_agent_unavailable` before guest launch
+acquisition while provider tool confinement is being integrated.
+
 Workspace replacement in 0.3 development calls the same
 `commitGuardedFileReplace` owner as editor saves: the replace handler authorizes
 each rooted path and supplies raw bytes plus the reviewed SHA-256 expectation;

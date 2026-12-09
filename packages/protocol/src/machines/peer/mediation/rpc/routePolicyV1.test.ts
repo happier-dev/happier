@@ -187,6 +187,15 @@ describe('MachineRpcRoutePolicyV1', () => {
     // Home refuses this effect under a Copy root because it requires a separate Action.
     expect(resolve(method, { ...binding, sessionActionOrigin: undefined }, target)).toBe(MACHINE_CAPABILITIES_DETECT_ACTION_ID);
   });
+  it('requires Home-bound Action admission for a Session workspace shell', async () => {
+    const { resolveMachineRpcRoutePolicy } = await import('./routePolicyV1');
+    expect(resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_WORKSPACE_FILES_EXEC)).toMatchObject({
+      routeClass: 'server_required',
+      rpcClassification: 'action_spec_bound',
+      actionSpecId: 'workspace.files.exec',
+      requesterExecutionIsolationRequired: true,
+    });
+  });
   it('keeps held Agent terminal attachment on the authenticated Session-owner route', async () => {
     const { resolveMachineRpcRoutePolicy } = await import('./routePolicyV1');
     for (const method of [SESSION_RPC_METHODS.SESSION_AGENT_TERMINAL_OPEN,

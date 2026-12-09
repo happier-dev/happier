@@ -37,6 +37,22 @@ export const WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES = Math.min(
 export const WORKSPACE_FILE_LIST_MAX_RESPONSE_UTF8_BYTES = WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES;
 export const WORKSPACE_FILE_LIST_MAX_QUERY_CODE_UNITS = 1_024;
 
+export const DaemonWorkspaceFileExecRequestSchema = lazyZodSchema(() => z.strictObject({
+  rootPath: z.string().check(z.trim(), z.minLength(1)),
+  workspace: ManagedWorkspaceAddressV2Schema,
+  command: z.string().check(z.minLength(1), z.refine(value => !value.includes('\0'))),
+  cwd: z.optional(z.string().check(z.minLength(1))),
+}));
+
+export const DaemonWorkspaceFileExecResultSchema = lazyZodSchema(() => z.strictObject({
+  exitCode: z.number().check(z.int()),
+  stdout: z.string(),
+  stderr: z.string(),
+  stdoutTruncated: z.boolean(),
+  stderrTruncated: z.boolean(),
+}));
+export type DaemonWorkspaceFileExecResult = z.infer<typeof DaemonWorkspaceFileExecResultSchema>;
+
 export const DaemonWorkspaceFileListRequestSchema = lazyZodSchema(() => z.strictObject({
   rootPath: z.string().check(z.trim(), z.minLength(1), z.maxLength(10_000)),
   workspace: z.optional(ManagedWorkspaceAddressV2Schema),

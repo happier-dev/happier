@@ -7988,6 +7988,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           if (!deps.workspaceFilesSearch) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
           return completeActionResult(await deps.workspaceFilesSearch((parsed.data as z.infer<typeof WorkspaceFilesSearchActionInputSchema>), ctx));
         }
+        if (actionId === 'workspace.files.exec') {
+          if (!deps.workspaceFilesExec) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+          return completeActionResult(await deps.workspaceFilesExec(parsed.data as Parameters<NonNullable<ActionExecutorDeps['workspaceFilesExec']>>[0], ctx));
+        }
 
         if (actionId === 'workspace.files.replace.preview') {
           if (!deps.workspaceFilesReplacePreview) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };

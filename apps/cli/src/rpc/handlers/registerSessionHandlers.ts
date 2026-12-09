@@ -299,6 +299,19 @@ export function registerSessionHandlers(
         resolveActionExecutor: opts?.resolveWorkspaceFileReplaceActionExecutor,
         machineId: opts?.workspaceFileReplaceMachineId,
     });
+    if (opts?.workspaceFileReplaceMachineId && opts.resolveWorkspaceFileReplaceActionExecutor) {
+        registerActionSpecRpcHandlers({
+            rpcHandlerManager,
+            actionIds: ['workspace.files.exec'],
+            targetMachineId: opts.workspaceFileReplaceMachineId,
+            defaultMachineTarget: true,
+            resolveActionExecutor: opts.resolveWorkspaceFileReplaceActionExecutor,
+            mapRequestForMethod: ({ input }) => {
+                if (!input || typeof input !== 'object' || Array.isArray(input)) return { accepted: true, input };
+                return { accepted: true, input: { ...input, machineId: opts.workspaceFileReplaceMachineId } };
+            },
+        });
+    }
     registerDifftasticHandler(createFilesystemEffectRpcRegistrar(rpcHandlerManager, filesystemEffectAdmission), workingDirectory, { accessPolicy });
     registerSessionUserMessageSendHandler(authorizedSessionRpcHandlerManager, {
         workingDirectory,

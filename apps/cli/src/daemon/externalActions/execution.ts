@@ -1475,6 +1475,7 @@ resolveServerFeaturesSnapshot?: () =>
               } } : {}),
               workspaceFilesReplace: apiMachineForSessions.createWorkspaceFileReplaceActionExecutor(params.serverId),
               workspaceFilesReplacePreview: apiMachineForSessions.createWorkspaceFileReplacePreviewActionExecutor(params.serverId),
+              workspaceFilesExec: apiMachineForSessions.createWorkspaceFileExecActionExecutor(params.serverId),
               languageIntelligenceApply: apiMachineForSessions.createLanguageIntelligenceApplyActionExecutor(params.serverId),
               skillMachineActionExecute: apiMachineForSessions.createMachineSkillActionExecutor({ credentials,
                 ...(requesterAccountContext ? { operationContext: requesterAccountContext.savedSecretOperationContext } : {}) }),

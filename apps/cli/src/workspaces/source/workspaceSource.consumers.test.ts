@@ -28,6 +28,7 @@ import { localWorkspaceSource } from './localWorkspaceSource';
 import { replaceUnboundWorkspaceSource, runWithWorkspaceSource, type WorkspaceChildProcess, type WorkspaceSource } from './workspaceSource';
 import { listDirectoryEntries } from '@/rpc/handlers/fileSystem/directoryListing/listDirectoryEntries';
 import { run as runDifftastic } from '@/integrations/difftastic/index';
+import { executeWorkspaceShell, WORKSPACE_SHELL_OUTPUT_TAIL_BYTES } from './executeWorkspaceShell';
 
 /** Guard: a consumer reached outside a captured source must fail, never read this Machine's disk. */
 const unboundSource = new Proxy({ kind: 'target', id: 'unbound' } as WorkspaceSource, {
@@ -65,17 +66,18 @@ function createFakeTargetSource(visibleRoot: string, backingRoot: string) {
     if (!result.valid) throw Object.assign(new Error(result.error), { code: 'access_denied' });
     return toBacking(result.resolvedPath);
   };
-  const fakeChild = (stdout: string): WorkspaceChildProcess => {
+  const fakeChild = (stdout: string, exitCode = 0): WorkspaceChildProcess => {
     const child = new EventEmitter() as unknown as WorkspaceChildProcess & EventEmitter;
     const out = new PassThrough();
     const err = new PassThrough();
     Object.assign(child, { stdin: new PassThrough(), stdout: out, stderr: err, terminateTree: async () => undefined });
-    setImmediate(() => { out.end(stdout); err.end(); setImmediate(() => child.emit('close', 0, null)); });
+    setImmediate(() => { out.end(stdout); err.end(); setImmediate(() => child.emit('close', exitCode, null)); });
     return child;
   };
   const source: WorkspaceSource = {
     kind: 'target',
     id: 'target:fake',
+    rootPath: visibleRoot,
     stat: async path => { calls.push('stat'); return await fs.stat(await confined(path)); },
     lstat: async path => { calls.push('lstat'); return await fs.lstat(await confined(path)); },
     readdir: async path => { calls.push('readdir'); return await fs.readdir(await confined(path), { withFileTypes: true }); },
@@ -101,6 +103,9 @@ function createFakeTargetSource(visibleRoot: string, backingRoot: string) {
     resolveExecutable: async command => `/target/bin/${command}`,
     spawn: request => {
       calls.push(`spawn:${request.command}:${request.cwd}`);
+      if (request.command === '/target/bin/bash') {
+        return fakeChild('b'.repeat(WORKSPACE_SHELL_OUTPUT_TAIL_BYTES) + 'target-workspace-tail', 7);
+      }
       if (request.command === 'difft') return fakeChild('target-difft-output');
       if (request.command !== 'rg') return fakeChild('target-scm-output');
       return fakeChild(request.args.includes('--files') || request.args.includes('--files-with-matches')
@@ -282,6 +287,72 @@ describe('workspace source consumers', () => {
       await expect(fs.readFile(join(backingRoot, 'same.txt'), 'utf8')).resolves.toBe('EDITED');
       await expect(fs.readFile(request.path, 'utf8')).resolves.toBe('LOCAL');
     } finally { await dispose(); }
+  });
+
+  it('returns the bounded shell output and exit status from the target', async () => {
+    const target = createFakeTargetSource(visibleRoot, backingRoot);
+    const workspace = { v: 2 as const, kind: 'managed' as const, serverId: 'home', workspaceId: 'checkout', managedId: 'guest',
+      controller: { machineId: 'machine', installationId: 'installation' }, rootPath: visibleRoot };
+    const context: RpcHandlerContext = { ...ownerContext(), sessionActionOrigin: {
+      v: 1, caller: { kind: 'session', sessionId: 'controller-session', starterDepth: 0, turnDepth: 0 },
+      sourceTurnId: 'turn', requestId: 'workspace-shell', callerPermissionMode: 'default',
+    } };
+    const admission = createFilesystemEffectAdmission({
+      resolveWorkspaceTarget: () => target.source,
+      readRetainedSessionWorkspace: async sessionId => sessionId === 'controller-session'
+        ? { agent: 'controller', workspace } : null,
+    });
+    const request = { rootPath: visibleRoot, workspace };
+    await expect(admission.selectWorkspaceSource(context, { ...request, workspace: { ...workspace, rootPath: outside } }, true))
+      .rejects.toMatchObject({ code: 'workspace_target_unavailable' });
+    await expect(admission.selectWorkspaceSource(ownerContext(), request, true))
+      .rejects.toMatchObject({ code: 'workspace_target_unavailable' });
+    expect(target.calls).toEqual([]);
+    const source = await admission.selectWorkspaceSource(context, request, true);
+    const result = await executeWorkspaceShell({
+      source, rootPath: visibleRoot, command: 'ignored by the test holder',
+      signal: new AbortController().signal,
+    });
+    expect(result).toMatchObject({ exitCode: 7, stdoutTruncated: true, stderrTruncated: false });
+    expect(result.stdout.endsWith('target-workspace-tail')).toBe(true);
+    expect(Buffer.byteLength(result.stdout)).toBe(WORKSPACE_SHELL_OUTPUT_TAIL_BYTES);
+    expect(target.calls).toContain(`spawn:/target/bin/bash:${visibleRoot}`);
+  });
+
+  it('cancels the shell through the target process tree', async () => {
+    const target = createFakeTargetSource(visibleRoot, backingRoot);
+    const child = new EventEmitter() as unknown as WorkspaceChildProcess & EventEmitter;
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const controller = new AbortController();
+    const stop = new Error('Requester stopped the workspace shell');
+    const terminateTree = async () => {
+      stdout.end();
+      stderr.end();
+      child.emit('close', null, 'SIGTERM');
+    };
+    Object.assign(child, { stdin: new PassThrough(), stdout, stderr, terminateTree });
+    const source: WorkspaceSource = {
+      ...target.source,
+      spawn: () => {
+        setImmediate(() => controller.abort(stop));
+        return child;
+      },
+    };
+    await expect(executeWorkspaceShell({
+      source, rootPath: visibleRoot, command: 'wait', signal: controller.signal,
+    })).rejects.toBe(stop);
+  });
+
+  it('refuses a shell directory that escapes the target through a symlink', async () => {
+    const target = createFakeTargetSource(visibleRoot, backingRoot);
+    await fs.mkdir(join(visibleRoot, 'linked'));
+    await fs.symlink(outside, join(backingRoot, 'linked'), 'junction');
+    await expect(executeWorkspaceShell({
+      source: target.source, rootPath: visibleRoot, cwd: 'linked', command: 'pwd',
+      signal: new AbortController().signal,
+    })).rejects.toMatchObject({ rpcErrorCode: 'access_denied' });
+    expect(target.calls).toEqual([]);
   });
 
   it('runs SCM commands through the selected source with the cwd interpreted in the target', async () => {
