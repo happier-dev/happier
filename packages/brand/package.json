@@ -39,6 +39,14 @@
       "happier-source": "./src/product-story.ts",
       "types": "./dist/product-story.d.ts",
       "default": "./dist/product-story.js"
+    },
+    "./glyph-palette": {
+      "types": "./glyph-palette.d.mts",
+      "default": "./glyph-palette.mjs"
+    },
+    "./glyph-raster": {
+      "types": "./glyph-raster.d.mts",
+      "default": "./glyph-raster.mjs"
     }
   },
   "files": [
@@ -51,6 +59,10 @@
     "planet-placement.d.mts",
     "glyph-scene.mjs",
     "glyph-scene.d.mts",
+    "glyph-raster.d.mts",
+    "glyph-raster.mjs",
+    "glyph-palette.d.mts",
+    "glyph-palette.mjs",
     "glyph-mark.mjs",
     "glyph-field.mjs",
     "atmosphere.mjs",
@@ -61,7 +73,7 @@
   ],
   "scripts": {
     "test": "../../apps/stack/bin/hstack-exec --script=test:local",
-    "test:local": "node --test planet.test.mjs atmosphere.test.mjs planet-moments.test.mjs planet-placement.test.mjs glyph-scene.test.mjs scripts/parityAssertions.test.mjs",
+    "test:local": "node --test planet.test.mjs atmosphere.test.mjs planet-moments.test.mjs planet-placement.test.mjs glyph-scene.test.mjs glyph-raster.test.mjs scripts/parityAssertions.test.mjs",
     "build": "node ../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json",
     "prepack": "node ../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json",
     "typecheck": "../../apps/stack/bin/hstack-exec --script=typecheck:local",

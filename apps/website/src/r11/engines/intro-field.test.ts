@@ -191,4 +191,86 @@ describe('intro field', () => {
     r.destroy();
     expect(document.querySelector('.intro-remnant')).toBeNull();
   });
+
+  it('uses Brand canonical grey ink for the ramp sheet and skips expired feed flights', async () => {
+    const { loadingMarkInkHex } = await import('@happier-dev/brand/glyph-palette');
+    const fillStyles: string[] = [];
+    const drawImage = vi.fn();
+    const ctx = {
+      setTransform: vi.fn(),
+      clearRect: vi.fn(),
+      drawImage,
+      fillText: vi.fn(),
+      globalAlpha: 1,
+      textAlign: 'center',
+      textBaseline: 'middle',
+      font: '',
+      get fillStyle() {
+        return fillStyles[fillStyles.length - 1] ?? '';
+      },
+      set fillStyle(v: string) {
+        fillStyles.push(v);
+      },
+    };
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+      ctx as unknown as CanvasRenderingContext2D,
+    );
+    Object.defineProperty(document, 'fonts', {
+      configurable: true,
+      value: { check: () => true },
+    });
+    const F = (await import('./intro-field.js')) as unknown as Mod & {
+      createIntroField: (plan: { W: number; H: number; gather: Array<{ n: number; emit: number }> }) => (
+        c: CanvasRenderingContext2D,
+        o: Record<string, unknown>,
+      ) => number;
+    };
+    const cells = [
+      { i: 20, j: 10, x: 164, y: 168, frontS: 0.2 },
+    ];
+    const feed = F.markFeed({
+      cells,
+      box: { x: 560, y: 100 },
+      mark: { cx: 720, cy: 260, R: 77 },
+      W: 1440,
+      H: 900,
+      gather: (index: number, cycle: number) => ({
+        from: { x: 160 + index, y: 40 + cycle },
+        emitS: 0.1 + cycle * 3,
+      }),
+      gatherCount: 1,
+    }) as { flights: unknown[]; waits: Map<number, number>; origins: unknown[]; maxFlightEnd: number };
+    expect(feed.maxFlightEnd).toBeGreaterThan(0.25);
+
+    const draw = F.createIntroField({ W: 1440, H: 900, gather: [] });
+    const quiet = {
+      line: { x0: 215, x1: 1223, y0: 332, y1: 533 },
+      mark: { cx: 720, cy: 260, R: 77 },
+      Q: 72,
+    };
+    const drawnDark = draw(ctx as unknown as CanvasRenderingContext2D, {
+      theme: 'dark',
+      dpr: 1,
+      t: 0.1,
+      wt: 0,
+      quiet,
+      free: () => true,
+      feed,
+      markAlpha: 1,
+    });
+    expect(drawnDark).toBeGreaterThan(0);
+    expect(fillStyles).toContain(loadingMarkInkHex('dark').secondary);
+
+    draw(ctx as unknown as CanvasRenderingContext2D, {
+      theme: 'light',
+      dpr: 1,
+      t: 2.5,
+      wt: 2.4,
+      quiet,
+      free: () => true,
+      feed,
+      markAlpha: 0,
+    });
+    expect(fillStyles).toContain(loadingMarkInkHex('light').secondary);
+  });
 });

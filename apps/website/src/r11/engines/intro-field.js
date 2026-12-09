@@ -6,10 +6,15 @@
 //    built by an arriving character) and a share of the era line's glyphs leave from it (gathers).
 //  - It leaves with the line, except one ambient particle in four: the remnant, which stays behind the settled hero on
 //    empty page only, slowed to 35% of its drift, on its own canvas at 15 fps, paused while hidden or scrolled away.
-// The mark itself is drawn by intro-mark.js; this module has no dependency, so the intro engine can plan with it at once.
+// The mark itself is drawn by intro-mark.js; this module imports only Brand's tiny palette constants so the intro engine
+// can plan with it at once without pulling the mark sampler chunk into first paint.
+import { loadingMarkInkHex } from '@happier-dev/brand/glyph-palette';
 
 export const RAMP = '.·:-=+*';
 export const CELL = [8, 16];
+const HALF_CELL_X = CELL[0] / 2;
+const HALF_CELL_Y = CELL[1] / 2;
+const TWO_PI = Math.PI * 2;
 /** The app's mono (IBM Plex Mono), subset to Brand's ramp characters: the face the Loading mark's glyphs are set in. */
 export const RAMP_FONT = 'HappierRampMono';
 let face = null;
@@ -27,68 +32,66 @@ export function rampFace() {
   return face;
 }
 
-/** Integer hash → [0, 1). */
+/** Integer hash -> [0, 1). */
 export const h = (n, salt) => {
   let x = (Math.imul(n | 0, 374761393) + Math.imul(salt | 0, 668265263)) | 0;
   x = Math.imul(x ^ (x >>> 13), 1274126177);
   x ^= x >>> 16;
   return (x >>> 0) / 4294967296;
 };
-const clamp = (v) => Math.min(1, Math.max(0, v));
+const clamp = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const smooth = (v) => {
   const k = clamp(v);
   return k * k * (3 - 2 * k);
 };
 
-/** One particle per 7 500 css px² (1440 × 900: 173, 390 × 844: 44). */
+/** One particle per 7 500 css px^2 (1440 x 900: 173, 390 x 844: 44). */
 export const fieldCount = (W, H) => Math.round((W * H) / 7500);
 /** The share of the field that is ambient (C, tuned); the rest are the mark's feeders and the line's gatherers. */
 export const AMBIENT = 0.6;
 export function particle(id, W) {
   const k = W < 600 ? 0.75 : 1;
   const s = (5 + 9 * h(id, 3)) * k,
-    th = h(id, 4) * Math.PI * 2;
+    th = h(id, 4) * TWO_PI;
   const a0 = 0.16 + 0.36 * h(id, 7) ** 1.3;
+  const per = 3.5 + 3 * h(id, 6);
+  const step = 0.55 + 0.6 * h(id, 9);
   return {
     id,
     bx: h(id, 1),
     by: h(id, 2),
-    // Slow drift (5–14 px/s at 1440) with a slight rise, like dust in still air.
+    // Slow drift (5-14 px/s at 1440) with a slight rise, like dust in still air.
     vx: s * Math.cos(th),
     vy: s * Math.sin(th) - 3 * k,
     amp: (3 + 5 * h(id, 5)) * k,
-    per: 3.5 + 3 * h(id, 6),
-    ph: h(id, 8) * Math.PI * 2,
+    per,
+    omega: TWO_PI / per,
+    ph: h(id, 8) * TWO_PI,
     a0,
     lvl: 1 + Math.round((5 * (a0 - 0.16)) / 0.36),
-    step: 0.55 + 0.6 * h(id, 9),
+    step,
+    invStep: 1 / step,
   };
 }
 /** Position at website time wt (css px); wraps around the viewport with a margin, so the field never empties. */
 export function pos(p, wt, W, H) {
   const m = 24,
-    sw = Math.sin((wt / p.per) * Math.PI * 2 + p.ph) * p.amp;
+    spanW = W + 2 * m,
+    spanH = H + 2 * m;
+  const sw = Math.sin(wt * p.omega + p.ph) * p.amp;
   const x =
-    ((((p.bx * (W + 2 * m) + p.vx * (wt + 1) + sw) % (W + 2 * m)) +
-      (W + 2 * m)) %
-      (W + 2 * m)) -
-    m;
+    ((((p.bx * spanW + p.vx * (wt + 1) + sw) % spanW) + spanW) % spanW) - m;
   const y =
-    ((((p.by * (H + 2 * m) + p.vy * (wt + 1) + sw * 0.6) % (H + 2 * m)) +
-      (H + 2 * m)) %
-      (H + 2 * m)) -
+    ((((p.by * spanH + p.vy * (wt + 1) + sw * 0.6) % spanH) + spanH) % spanH) -
     m;
   return [x, y];
 }
 /** The ramp level shown now: the particle's own density, retyping a step around it. */
-export const level = (p, wt) =>
-  Math.max(
-    0,
-    Math.min(
-      RAMP.length - 1,
-      p.lvl + Math.floor(h(p.id, 100 + Math.floor((wt + 5) / p.step)) * 3) - 1,
-    ),
-  );
+export const level = (p, wt) => {
+  const v =
+    p.lvl + Math.floor(h(p.id, 100 + Math.floor((wt + 5) * p.invStep)) * 3) - 1;
+  return v < 0 ? 0 : v >= RAMP.length ? RAMP.length - 1 : v;
+};
 /** Whether the line's glyph n leaves from the field: a third of them on a wide screen, a fifth on a phone. */
 export const gatherShare = (W) => (W < 600 ? 0.2 : 0.3);
 export const gathers = (n, share) => h(n, 31) < share;
@@ -121,25 +124,17 @@ export const remnantCount = (W, H) => {
   return n;
 };
 
-/** A particle anchored to pass through (ax, ay) at time ta (no wrap): the field's drift and sway around that point. */
-function anchored(p, t, ta, ax, ay) {
-  const sw = (u) => Math.sin((u / p.per) * Math.PI * 2 + p.ph) * p.amp;
-  return [
-    ax + p.vx * (t - ta) + sw(t) - sw(ta),
-    ay + p.vy * (t - ta) + (sw(t) - sw(ta)) * 0.6,
-  ];
-}
-
 /**
- * The plan for the field feeding the mark (every cell): each body cell waits until its character lands, 0.04–0.14 s
- * after the decode front would resolve it; the character leaves a field position 1.7–3.7 R out near its cell's bearing
- * and flies 0.45–0.75 s on a slight arc. The mark's own gathering glyphs leave from field particles just beyond the
+ * The plan for the field feeding the mark (every cell): each body cell waits until its character lands, 0.04-0.14 s
+ * after the decode front would resolve it; the character leaves a field position 1.7-3.7 R out near its cell's bearing
+ * and flies 0.45-0.75 s on a slight arc. The mark's own gathering glyphs leave from field particles just beyond the
  * kernel's start ring. cells: the mark's body cells in its 320 px box ({ i, j, x, y, frontS }); box: that box's top-left
  * in the viewport; mark: { cx, cy, R }; gather(index, cycle): the kernel's gathering flight.
  */
 export function markFeed({ cells, box, mark, W, H, gather, gatherCount }) {
   const flights = [],
     waits = new Map();
+  let maxFlightEnd = -Infinity;
   cells.forEach((c, k) => {
     const land = c.frontS + 0.04 + 0.1 * h(k, 55);
     const D = 0.45 + 0.3 * h(k, 52);
@@ -149,17 +144,27 @@ export function markFeed({ cells, box, mark, W, H, gather, gatherCount }) {
       dist = mark.R * (1.7 + 2.0 * h(k, 53));
     const lx = Math.min(W - 12, Math.max(12, mark.cx + Math.cos(th) * dist)),
       ly = Math.min(H - 12, Math.max(12, mark.cy + Math.sin(th) * dist));
+    const p = particle(FEED_ID + k, W);
+    const emit = land - D;
+    const dx = tx - lx,
+      dy = ty - ly;
+    const arc = (h(k, 56) - 0.5) * 0.5;
     flights.push({
-      p: particle(FEED_ID + k, W),
+      p,
       tx,
       ty,
       lx,
       ly,
+      cx: (lx + tx) / 2 - dy * arc,
+      cy: (ly + ty) / 2 + dx * arc,
+      swEmit: Math.sin(emit * p.omega + p.ph) * p.amp,
       land,
-      emit: land - D,
+      emit,
       D,
-      arc: (h(k, 56) - 0.5) * 0.5,
+      invD: 1 / D,
+      arc,
     });
+    if (land + 0.05 > maxFlightEnd) maxFlightEnd = land + 0.05;
     waits.set(c.j * 40 + c.i, land);
   });
   const origins = new Map();
@@ -176,11 +181,13 @@ export function markFeed({ cells, box, mark, W, H, gather, gatherCount }) {
       side = (h(key, 62) - 0.5) * mark.R * 0.6;
     const ax = fx + (dx / d) * out - (dy / d) * side,
       ay = fy + (dy / d) * out + (dx / d) * side;
+    const p = particle(ORIGIN_ID + key, W);
     const o = {
-      p: particle(ORIGIN_ID + key, W),
+      p,
       ax,
       ay,
       emit: emitS,
+      swEmit: Math.sin(emitS * p.omega + p.ph) * p.amp,
       box: { x: ax - box.x, y: ay - box.y },
     };
     origins.set(key, o);
@@ -191,6 +198,7 @@ export function markFeed({ cells, box, mark, W, H, gather, gatherCount }) {
       originOf(index, cycle, gather(index, cycle).emitS);
   return {
     flights,
+    maxFlightEnd,
     waits,
     gatherFrom: originOf,
     origins: [...origins.values()],
@@ -198,7 +206,7 @@ export function markFeed({ cells, box, mark, W, H, gather, gatherCount }) {
 }
 
 const sheets = new Map();
-/** The ramp in the mark's grey (the theme's secondary ink), one tile per character at the device cell. */
+/** The ramp in the mark's grey (Brand's canonical secondary ink), one tile per character at the device cell. */
 function sheetFor(theme, dpr) {
   const key = `${theme}|${dpr}`;
   if (sheets.has(key)) return sheets.get(key);
@@ -210,7 +218,7 @@ function sheetFor(theme, dpr) {
   c.height = ch;
   const x = c.getContext('2d');
   if (!x) return null;
-  x.fillStyle = theme === 'dark' ? '#A6A39F' : '#58585D';
+  x.fillStyle = loadingMarkInkHex(theme).secondary;
   x.textAlign = 'center';
   x.textBaseline = 'middle';
   x.font = `${Math.round(ch * 0.94)}px "${RAMP_FONT}"`;
@@ -221,22 +229,6 @@ function sheetFor(theme, dpr) {
   sheets.set(key, s);
   return s;
 }
-const putter = (ctx, sheet, dpr) => (lv, x, y, a) => {
-  if (a < 0.01) return 0;
-  ctx.globalAlpha = Math.min(1, a);
-  ctx.drawImage(
-    sheet.c,
-    lv * sheet.cw,
-    0,
-    sheet.cw,
-    sheet.ch,
-    Math.round((x - CELL[0] / 2) * dpr),
-    Math.round((y - CELL[1] / 2) * dpr),
-    sheet.cw,
-    sheet.ch,
-  );
-  return 1;
-};
 
 /**
  * The field during the intro, drawn into `ctx` (device pixels, no transform) under the mark.
@@ -246,90 +238,192 @@ const putter = (ctx, sheet, dpr) => (lv, x, y, a) => {
 export function createIntroField(plan) {
   const parts = Array.from(
     { length: ambientCount(plan.W, plan.H) },
-    (_, i) => ({ p: particle(i, plan.W), gather: null }),
+    (_, i) => {
+      const p = particle(i, plan.W);
+      return { p, gather: null, remnant: isRemnant(p) };
+    },
   );
   for (const g of plan.gather)
-    parts.push({ p: particle(GATHER_ID + g.n, plan.W), gather: g });
-  function quiet(x, y, q) {
-    const dx = Math.max(q.line.x0 - x, 0, x - q.line.x1),
-      dy = Math.max(q.line.y0 - y, 0, y - q.line.y1);
-    const dLine = Math.hypot(dx, dy);
-    const dMark = q.mark
-      ? Math.max(0, Math.hypot(x - q.mark.cx, y - q.mark.cy) - 1.6 * q.mark.R)
-      : 1e9;
-    return smooth(Math.min(dLine, dMark) / q.Q);
-  }
+    parts.push({ p: particle(GATHER_ID + g.n, plan.W), gather: g, remnant: false });
+
+  const spanW = plan.W + 48;
+  const spanH = plan.H + 48;
+
   return function draw(ctx, o) {
     const sheet = sheetFor(o.theme, o.dpr);
     if (!sheet) return -1;
-    const put = putter(ctx, sheet, o.dpr);
+    const sheetCanvas = sheet.c;
+    const cw = sheet.cw;
+    const ch = sheet.ch;
+    const dpr = o.dpr;
+    const wt = o.wt;
+    const rt = remnantTime(wt);
+    const pastLeave0 = wt > LEAVE0;
     const lightK = o.theme === 'light' ? 1.2 : 1;
-    const leave = 1 - smooth((o.wt - LEAVE0) / LEAVE);
+    const leave = 1 - smooth((wt - LEAVE0) / LEAVE);
+    const remnantAlphaK =
+      lightK + ((REMNANT[o.theme] ?? 0.4) - lightK) * (1 - leave);
+    const q = o.quiet;
+    const qLine = q.line;
+    const qMark = q.mark;
+    const qMarkR = qMark ? 1.6 * qMark.R : 0;
+    const invQ = 1 / q.Q;
+    const free = o.free;
+
     let drawn = 0;
-    for (const { p, gather } of parts) {
+    let lastAlpha = -1;
+    for (let i = 0; i < parts.length; i++) {
+      const entry = parts[i];
+      const p = entry.p;
+      const gather = entry.gather;
+      const remnant = entry.remnant;
       let a = p.a0 * lightK;
-      const remnant = !gather && isRemnant(p);
       if (gather) {
-        // The line's glyph: drawn until it leaves the field; it fades as the line's flyer fades in at the same spot.
-        if (o.wt >= gather.emit + XFADE) continue;
-        a *= 1 - smooth((o.wt - gather.emit) / XFADE);
+        if (wt >= gather.emit + XFADE) continue;
+        a *= 1 - smooth((wt - gather.emit) / XFADE);
       } else if (remnant) {
-        a =
-          p.a0 * (lightK + ((REMNANT[o.theme] ?? 0.4) - lightK) * (1 - leave));
-      } else a *= leave;
-      if (a < 0.01) continue;
-      const [x, y] = pos(p, remnant ? remnantTime(o.wt) : o.wt, plan.W, plan.H);
-      // Quiet around the lock-up while it stands; once the line has left the remnant keeps to empty page instead.
-      if (remnant && o.wt > LEAVE0) {
-        if (o.free && !o.free(x, y)) continue;
-      } else a *= quiet(x, y, o.quiet);
-      const lv =
-        remnant && o.wt > LEAVE0
-          ? Math.min(4, Math.max(1, level(p, remnantTime(o.wt))))
-          : level(p, o.wt);
-      drawn += put(lv, x, y, a);
-    }
-    if (o.feed) {
-      // The mark's own gathering glyphs wait as field particles until the kernel's flight takes them.
-      for (const g of o.feed.origins) {
-        if (o.t >= g.emit + 0.2 || o.t < -1) continue;
-        const [x, y] = anchored(g.p, o.t, g.emit, g.ax, g.ay);
-        drawn += put(
-          level(g.p, o.t),
-          x,
-          y,
-          Math.max(0.25, g.p.a0) *
-            lightK *
-            o.markAlpha *
-            (1 - smooth((o.t - g.emit) / 0.2)),
-        );
+        a = p.a0 * remnantAlphaK;
+      } else {
+        a *= leave;
       }
-      // The feed: drift, then fly to the cell, brightening and densifying, and hand over to the cell as it resolves.
-      for (const f of o.feed.flights) {
-        if (o.t >= f.land + 0.05) continue;
-        const pre = Math.max(0.25, f.p.a0) * lightK;
-        if (o.t < f.emit) {
-          const [x, y] = anchored(f.p, o.t, f.emit, f.lx, f.ly);
-          drawn += put(level(f.p, o.t), x, y, pre);
-          continue;
+      if (a < 0.01) continue;
+
+      const pt = remnant ? rt : wt;
+      const sw = Math.sin(pt * p.omega + p.ph) * p.amp;
+      let x = (p.bx * spanW + p.vx * (pt + 1) + sw) % spanW;
+      if (x < 0) x += spanW;
+      x -= 24;
+      let y = (p.by * spanH + p.vy * (pt + 1) + sw * 0.6) % spanH;
+      if (y < 0) y += spanH;
+      y -= 24;
+
+      if (remnant && pastLeave0) {
+        if (free && !free(x, y)) continue;
+      } else {
+        const dx = x < qLine.x0 ? qLine.x0 - x : x > qLine.x1 ? x - qLine.x1 : 0;
+        const dy = y < qLine.y0 ? qLine.y0 - y : y > qLine.y1 ? y - qLine.y1 : 0;
+        const dLine = Math.hypot(dx, dy);
+        let dMin = dLine;
+        if (qMark) {
+          const dMark = Math.hypot(x - qMark.cx, y - qMark.cy) - qMarkR;
+          if (dMark < dMin) dMin = dMark > 0 ? dMark : 0;
         }
-        const u = clamp((o.t - f.emit) / f.D),
-          e = u < 0.5 ? 2 * u * u : 1 - 2 * (1 - u) ** 2;
-        const dx = f.tx - f.lx,
-          dy = f.ty - f.ly;
-        const cx = (f.lx + f.tx) / 2 - dy * f.arc,
-          cy = (f.ly + f.ty) / 2 + dx * f.arc;
-        const x = (1 - e) ** 2 * f.lx + 2 * (1 - e) * e * cx + e * e * f.tx,
-          y = (1 - e) ** 2 * f.ly + 2 * (1 - e) * e * cy + e * e * f.ty;
-        const a =
-          (pre + (0.85 - pre) * e) *
-          (1 - smooth((o.t - (f.land - 0.05)) / 0.1));
-        drawn += put(
-          Math.round(level(f.p, o.t) + (6 - level(f.p, o.t)) * e),
-          x,
-          y,
-          a,
-        );
+        a *= smooth(dMin * invQ);
+        if (a < 0.01) continue;
+      }
+
+      let lv = level(p, pt);
+      if (remnant && pastLeave0) {
+        if (lv < 1) lv = 1;
+        else if (lv > 4) lv = 4;
+      }
+      const na = a > 1 ? 1 : a;
+      if (na !== lastAlpha) {
+        ctx.globalAlpha = na;
+        lastAlpha = na;
+      }
+      ctx.drawImage(
+        sheetCanvas,
+        lv * cw,
+        0,
+        cw,
+        ch,
+        Math.round((x - HALF_CELL_X) * dpr),
+        Math.round((y - HALF_CELL_Y) * dpr),
+        cw,
+        ch,
+      );
+      drawn++;
+    }
+
+    const feed = o.feed;
+    if (feed) {
+      const t = o.t;
+      const markAlpha = o.markAlpha;
+      if (markAlpha > 0.001 && t >= -1) {
+        const origins = feed.origins;
+        for (let i = 0; i < origins.length; i++) {
+          const g = origins[i];
+          if (t >= g.emit + 0.2) continue;
+          const a =
+            Math.max(0.25, g.p.a0) *
+            lightK *
+            markAlpha *
+            (1 - smooth((t - g.emit) / 0.2));
+          if (a < 0.01) continue;
+          const p = g.p;
+          const dsw = Math.sin(t * p.omega + p.ph) * p.amp - g.swEmit;
+          const dt = t - g.emit;
+          const x = g.ax + p.vx * dt + dsw;
+          const y = g.ay + p.vy * dt + dsw * 0.6;
+          const na = a > 1 ? 1 : a;
+          if (na !== lastAlpha) {
+            ctx.globalAlpha = na;
+            lastAlpha = na;
+          }
+          ctx.drawImage(
+            sheetCanvas,
+            level(p, t) * cw,
+            0,
+            cw,
+            ch,
+            Math.round((x - HALF_CELL_X) * dpr),
+            Math.round((y - HALF_CELL_Y) * dpr),
+            cw,
+            ch,
+          );
+          drawn++;
+        }
+      }
+      if (t < feed.maxFlightEnd) {
+        const flights = feed.flights;
+        for (let i = 0; i < flights.length; i++) {
+          const f = flights[i];
+          if (t >= f.land + 0.05) continue;
+          const p = f.p;
+          const pre = Math.max(0.25, p.a0) * lightK;
+          let x;
+          let y;
+          let a;
+          let lv;
+          if (t < f.emit) {
+            const dsw = Math.sin(t * p.omega + p.ph) * p.amp - f.swEmit;
+            const dt = t - f.emit;
+            x = f.lx + p.vx * dt + dsw;
+            y = f.ly + p.vy * dt + dsw * 0.6;
+            a = pre;
+            lv = level(p, t);
+          } else {
+            const u = clamp((t - f.emit) * f.invD);
+            const e = u < 0.5 ? 2 * u * u : 1 - 2 * (1 - u) * (1 - u);
+            const om = 1 - e;
+            x = om * om * f.lx + 2 * om * e * f.cx + e * e * f.tx;
+            y = om * om * f.ly + 2 * om * e * f.cy + e * e * f.ty;
+            a =
+              (pre + (0.85 - pre) * e) *
+              (1 - smooth((t - (f.land - 0.05)) * 10));
+            const baseLv = level(p, t);
+            lv = Math.round(baseLv + (6 - baseLv) * e);
+          }
+          if (a < 0.01) continue;
+          const na = a > 1 ? 1 : a;
+          if (na !== lastAlpha) {
+            ctx.globalAlpha = na;
+            lastAlpha = na;
+          }
+          ctx.drawImage(
+            sheetCanvas,
+            lv * cw,
+            0,
+            cw,
+            ch,
+            Math.round((x - HALF_CELL_X) * dpr),
+            Math.round((y - HALF_CELL_Y) * dpr),
+            cw,
+            ch,
+          );
+          drawn++;
+        }
       }
     }
     ctx.globalAlpha = 1;
@@ -337,7 +431,7 @@ export function createIntroField(plan) {
   };
 }
 
-/** The remnant's frame interval: at 2–5 px/s a step is under 0.4 px. */
+/** The remnant's frame interval: at 2-5 px/s a step is under 0.4 px. */
 export const REMNANT_FPS = 15;
 
 /**
@@ -388,16 +482,44 @@ export function createRemnant({ start, theme, free, hero }) {
     const th = theme(),
       sheet = sheetFor(th, dpr);
     if (!sheet) return;
-    const put = putter(ctx, sheet, dpr),
-      rt = remnantTime(wt);
-    for (const p of parts) {
-      const [x, y] = pos(p, rt, W, H);
+    const sheetCanvas = sheet.c,
+      cw = sheet.cw,
+      ch = sheet.ch,
+      rt = remnantTime(wt),
+      remK = REMNANT[th] ?? 0.4,
+      spanW = W + 48,
+      spanH = H + 48;
+    let lastAlpha = -1;
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      const sw = Math.sin(rt * p.omega + p.ph) * p.amp;
+      let x = (p.bx * spanW + p.vx * (rt + 1) + sw) % spanW;
+      if (x < 0) x += spanW;
+      x -= 24;
+      let y = (p.by * spanH + p.vy * (rt + 1) + sw * 0.6) % spanH;
+      if (y < 0) y += spanH;
+      y -= 24;
       if (!isFree(x, y)) continue;
-      put(
-        Math.min(4, Math.max(1, level(p, rt))),
-        x,
-        y,
-        p.a0 * (REMNANT[th] ?? 0.4),
+      const a = p.a0 * remK;
+      if (a < 0.01) continue;
+      const na = a > 1 ? 1 : a;
+      if (na !== lastAlpha) {
+        ctx.globalAlpha = na;
+        lastAlpha = na;
+      }
+      let lv = level(p, rt);
+      if (lv < 1) lv = 1;
+      else if (lv > 4) lv = 4;
+      ctx.drawImage(
+        sheetCanvas,
+        lv * cw,
+        0,
+        cw,
+        ch,
+        Math.round((x - HALF_CELL_X) * dpr),
+        Math.round((y - HALF_CELL_Y) * dpr),
+        cw,
+        ch,
       );
     }
     ctx.globalAlpha = 1;
