@@ -1,4 +1,5 @@
 import { db } from "@/storage/db";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import type { RetentionRule } from "@/app/retention/runtime/retentionRuleRegistry";
 
 const DEFAULT_EXPIRY_CLEANUP_BATCH_SIZE = 100;
@@ -29,14 +30,18 @@ async function runExpiredAuthPairingSessionBatch(params: AuthPairingSessionExpir
     if (params.dryRun || rows.length === 0) {
         return { deleted: params.dryRun ? rows.length : 0, candidatesExamined: rows.length, hasMore: rows.length === limit };
     }
-    const deleted = await db.authPairingSession.deleteMany({
-        where: {
-            id: { in: rows.map((row) => row.id) },
-            ...scope,
-            expiresAt: { lte: params.now },
-        },
-    });
-    return { deleted: deleted.count, candidatesExamined: rows.length, hasMore: rows.length === limit };
+    let deletedCount = 0;
+    for (const idChunk of portableQueryChunks({ values: rows.map((row) => row.id), bindingsPerValue: 1, fixedBindings: 4 })) {
+        const deleted = await db.authPairingSession.deleteMany({
+            where: {
+                id: { in: [...idChunk] },
+                ...scope,
+                expiresAt: { lte: params.now },
+            },
+        });
+        deletedCount += deleted.count;
+    }
+    return { deleted: deletedCount, candidatesExamined: rows.length, hasMore: rows.length === limit };
 }
 
 /**

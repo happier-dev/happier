@@ -16,6 +16,7 @@ import type {
 } from '@happier-dev/protocol/teams';
 import type { PrivateLabelReadV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import type { TeamOperationAuthenticationContext } from '../actorContext';
 import { SESSION_ACCESS_SESSION_BATCH_SIZE } from '@/app/session/access/sessionAccess';
@@ -264,20 +265,26 @@ async function resolveBreakdownLabelsInTx(
         return new Map([[UNAVAILABLE_WORKER_MACHINE_KEY, 'Unavailable machine']]);
     }
     if (input.dimension === 'member') {
-        const accounts = await tx.account.findMany({
-            where: { id: { in: keys } },
-            select: { id: true, name: true, username: true },
-        });
+        const accounts: Array<{ id: string; name: string | null; username: string | null }> = [];
+        for (const chunk of portableQueryChunks({ values: keys, bindingsPerValue: 1 })) {
+            accounts.push(...await tx.account.findMany({
+                where: { id: { in: [...chunk] } },
+                select: { id: true, name: true, username: true },
+            }));
+        }
         return new Map(accounts.flatMap((account) => {
             const displayName = resolveAccountDisplayLabelV1(account);
             return displayName ? [[account.id, displayName] as const] : [];
         }));
     }
     if (input.dimension === 'external_api_key') {
-        const keys_ = await tx.teamCredentialExternalApiKey.findMany({
-            where: { id: { in: keys }, resourceId: input.resourceId },
-            select: { id: true, label: true },
-        });
+        const keys_: Array<{ id: string; label: string }> = [];
+        for (const chunk of portableQueryChunks({ values: keys, bindingsPerValue: 1, fixedBindings: 1 })) {
+            keys_.push(...await tx.teamCredentialExternalApiKey.findMany({
+                where: { id: { in: [...chunk] }, resourceId: input.resourceId },
+                select: { id: true, label: true },
+            }));
+        }
         return new Map(keys_.flatMap((key) => {
             const label = projectTeamCredentialExternalApiKeyLabelForRecipient({
                 serialized: key.label,

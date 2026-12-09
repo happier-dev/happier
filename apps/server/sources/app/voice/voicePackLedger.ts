@@ -1,5 +1,6 @@
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { prepaidLotBalance } from '@/app/plans/prepaidLotBalance';
 
 export type PolarVoicePackOrder = Readonly<{
@@ -44,10 +45,14 @@ function readRevokedSeconds(grant: number, refund: NonNullable<PolarVoicePackOrd
 /** Use the lifetime grant and largest verified reversal. Each immutable delta can be replayed safely. */
 export async function reconcileVoicePackOrdersInTx(tx: Tx, accountId: string, orders: readonly PolarVoicePackOrder[]): Promise<boolean> {
     if (orders.length === 0) return false;
-    const existing = await tx.voicePackCreditEntry.findMany({
-        where: { accountId, polarOrderId: { in: orders.map(order => order.id) } },
-        select: { key: true, polarOrderId: true, seconds: true },
-    });
+    const orderIds = [...new Set(orders.map(order => order.id))];
+    const existing: Array<{ key: string; polarOrderId: string | null; seconds: number }> = [];
+    for (const chunk of portableQueryChunks({ values: orderIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        existing.push(...await tx.voicePackCreditEntry.findMany({
+            where: { accountId, polarOrderId: { in: [...chunk] } },
+            select: { key: true, polarOrderId: true, seconds: true },
+        }));
+    }
     const recorded = new Map<string, typeof existing>();
     for (const entry of existing) {
         if (entry.polarOrderId === null) continue;
@@ -77,6 +82,8 @@ export async function reconcileVoicePackOrdersInTx(tx: Tx, accountId: string, or
         }
     }
     if (entriesToWrite.length === 0) return false;
-    await tx.voicePackCreditEntry.createMany({ data: entriesToWrite });
+    for (const chunk of portableQueryChunks({ values: entriesToWrite, bindingsPerValue: 5 })) {
+        await tx.voicePackCreditEntry.createMany({ data: [...chunk] });
+    }
     return true;
 }

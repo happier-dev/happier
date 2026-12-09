@@ -12,6 +12,7 @@ import { recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdminist
 import { authorizeHomeGovernanceMutationInTx } from '@/app/home/governance/homeCapabilities';
 import { db, isPrismaErrorCode } from '@/storage/db';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 function parseOperatorCostRateCard(value: unknown): HomeEconomicsRateCardV1 | null {
     const parsed = HomeEconomicsRateCardV1Schema.safeParse(value);
@@ -275,20 +276,59 @@ export async function anonymizeAccountDailyCostsInTx(tx: Tx, accountId: string):
                     + calculateHostedVoiceProviderCost(usage.data, rates.voice));
             }
         }
-        for (const [dayKey, dollars] of voiceByDay) {
-            const voiceCents = Math.round(dollars * 100);
-            const previous = await tx.accountDailyCostRollup.findUnique({
-                where: { accountId_dayKey: { accountId, dayKey } },
-                select: { voiceCents: true, totalCents: true, measuredMask: true },
-            });
-            await tx.accountDailyCostRollup.upsert({ where: { accountId_dayKey: { accountId, dayKey } },
-                create: { accountId, dayKey, voiceCents, totalCents: voiceCents,
-                    measuredMask: incompleteVoiceDays.has(dayKey) ? 0 : measuredVoice },
-                update: { voiceCents, totalCents: voiceCents + (previous?.totalCents ?? 0) - (previous?.voiceCents ?? 0),
-                    measuredMask: incompleteVoiceDays.has(dayKey)
-                        ? (previous?.measuredMask ?? 0) & ~measuredVoice
-                        : (previous?.measuredMask ?? 0) | measuredVoice },
-            });
+        if (voiceByDay.size > 0) {
+            const existingByDay = new Map<string, Readonly<{ voiceCents: number; totalCents: number; measuredMask: number }>>();
+            for (const dayKeys of portableQueryChunks({ values: [...voiceByDay.keys()], bindingsPerValue: 1, fixedBindings: 1 })) {
+                const rows = await tx.accountDailyCostRollup.findMany({
+                    where: { accountId, dayKey: { in: [...dayKeys] } },
+                    select: { dayKey: true, voiceCents: true, totalCents: true, measuredMask: true },
+                });
+                for (const row of rows) existingByDay.set(row.dayKey, row);
+            }
+            const toCreate: Array<{
+                accountId: string;
+                dayKey: string;
+                voiceCents: number;
+                totalCents: number;
+                measuredMask: number;
+            }> = [];
+            const toUpdate: Array<{
+                dayKey: string;
+                voiceCents: number;
+                totalCents: number;
+                measuredMask: number;
+            }> = [];
+            for (const [dayKey, dollars] of voiceByDay) {
+                const voiceCents = Math.round(dollars * 100);
+                const previous = existingByDay.get(dayKey);
+                if (!previous) {
+                    toCreate.push({
+                        accountId,
+                        dayKey,
+                        voiceCents,
+                        totalCents: voiceCents,
+                        measuredMask: incompleteVoiceDays.has(dayKey) ? 0 : measuredVoice,
+                    });
+                } else {
+                    toUpdate.push({
+                        dayKey,
+                        voiceCents,
+                        totalCents: voiceCents + previous.totalCents - previous.voiceCents,
+                        measuredMask: incompleteVoiceDays.has(dayKey)
+                            ? previous.measuredMask & ~measuredVoice
+                            : previous.measuredMask | measuredVoice,
+                    });
+                }
+            }
+            for (const batch of portableQueryChunks({ values: toCreate, bindingsPerValue: 5 })) {
+                await tx.accountDailyCostRollup.createMany({ data: [...batch] });
+            }
+            for (const row of toUpdate) {
+                await tx.accountDailyCostRollup.update({
+                    where: { accountId_dayKey: { accountId, dayKey: row.dayKey } },
+                    data: { voiceCents: row.voiceCents, totalCents: row.totalCents, measuredMask: row.measuredMask },
+                });
+            }
         }
     }
     await tx.accountDailyCostRollup.updateMany({ where: { accountId },

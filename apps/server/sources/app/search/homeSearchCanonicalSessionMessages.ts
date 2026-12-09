@@ -2,6 +2,7 @@ import { decodeStoredSessionMessages } from "@/storage/sessionMessageContent";
 import type { SessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { isStoredJsonContentEnvelopeModeCompatible } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import { db } from '@/storage/db';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { HomeSearchCanonicalMessage, HomeSearchCanonicalPageReader } from './homeSearchIndexer';
 
 /**
@@ -34,22 +35,47 @@ function parseStoredMessageContentEnvelope(value: unknown): SessionStoredMessage
  * Transcript rows remain the only source of truth; this reader never mutates them.
  */
 export const readCanonicalSessionMessagesPage: HomeSearchCanonicalPageReader = async ({ sessionIds, afterId, limit }) => {
-    if (sessionIds.length === 0) return { messages: [] };
-    const rows = await db.sessionMessage.findMany({
-        where: { sessionId: { in: [...sessionIds] }, ...(afterId ? { id: { gt: afterId } } : {}) },
-        select: { contentBytes: true,
-            id: true,
-            sessionId: true,
-            seq: true,
-            messageRole: true,
-            content: true,
-            createdAt: true,
-            updatedAt: true,
-            session: { select: { encryptionMode: true } },
-        },
-        orderBy: { id: 'asc' },
-        take: Math.max(1, Math.min(500, Math.trunc(limit))),
-    }).then(row => decodeStoredSessionMessages(row));
+    const uniqueSessionIds = [...new Set(sessionIds)];
+    if (uniqueSessionIds.length === 0) return { messages: [] };
+    const pageTake = Math.max(1, Math.min(500, Math.trunc(limit)));
+    const chunks = portableQueryChunks({
+        values: uniqueSessionIds,
+        bindingsPerValue: 1,
+        fixedBindings: afterId ? 2 : 1,
+    });
+    const select = {
+        contentBytes: true,
+        id: true,
+        sessionId: true,
+        seq: true,
+        messageRole: true,
+        content: true,
+        createdAt: true,
+        updatedAt: true,
+        session: { select: { encryptionMode: true } },
+    } as const;
+    const rawRows = chunks.length === 1
+        ? await db.sessionMessage.findMany({
+            where: { sessionId: { in: [...chunks[0]!] }, ...(afterId ? { id: { gt: afterId } } : {}) },
+            select,
+            orderBy: { id: 'asc' },
+            take: pageTake,
+        })
+        : (await (async () => {
+            const collected = [];
+            for (const sessionIdChunk of chunks) {
+                const chunkRows = await db.sessionMessage.findMany({
+                    where: { sessionId: { in: [...sessionIdChunk] }, ...(afterId ? { id: { gt: afterId } } : {}) },
+                    select,
+                    orderBy: { id: 'asc' },
+                    take: pageTake,
+                });
+                collected.push(...chunkRows);
+            }
+            collected.sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+            return collected.slice(0, pageTake);
+        })());
+    const rows = decodeStoredSessionMessages(rawRows);
     const messages: HomeSearchCanonicalMessage[] = [];
     for (let i = 0; i < rows.length; i += 1) {
         const row = rows[i]!;

@@ -19,6 +19,7 @@ import {
 } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { readTeamResourcePublicationAudienceInTx } from './resourcePublicationAudience';
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { acquireTeamMutationAccountAdmissionInTx } from './memberships/sessionAccessEffects';
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from './memberships/effectiveMembership';
 import {
@@ -50,14 +51,28 @@ async function eligibleTeams(
   authentication: TeamOperationAuthenticationContext | undefined,
   teamIds?: readonly string[],
 ) {
-  const memberships = await tx.teamMembership.findMany({
-    where: {
-      accountId: actorAccountId,
-      ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE,
-      ...(teamIds ? { teamId: { in: [...teamIds] } } : {}),
-    },
-    select: { teamId: true },
-  });
+  const memberships: Array<{ teamId: string }> = [];
+  if (teamIds) {
+    const uniqueTeamIds = [...new Set(teamIds)];
+    for (const chunk of portableQueryChunks({ values: uniqueTeamIds, bindingsPerValue: 1, fixedBindings: 10 })) {
+      memberships.push(...await tx.teamMembership.findMany({
+        where: {
+          accountId: actorAccountId,
+          ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE,
+          teamId: { in: [...chunk] },
+        },
+        select: { teamId: true },
+      }));
+    }
+  } else {
+    memberships.push(...await tx.teamMembership.findMany({
+      where: {
+        accountId: actorAccountId,
+        ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE,
+      },
+      select: { teamId: true },
+    }));
+  }
   const contexts = await resolveTeamActorContextsInTx(tx, {
     actorAccountId,
     teamIds: memberships.map((row) => row.teamId),
@@ -81,63 +96,92 @@ async function readStoredTeamLabelsInTx(
   teamIds: readonly string[],
   only?: readonly TeamLabelEnvelopeBindingV1[],
 ): Promise<StoredTeamLabel[]> {
-  const ids = (entity: TeamLabelEnvelopeBindingV1['entity']) =>
-    only
-      ? {
-          id: {
-            in: [
-              ...new Set(
-                only
-                  .filter((binding) => binding.entity === entity)
-                  .map((binding) => binding.id),
-              ),
-            ],
-          },
+  const uniqueTeamIds = [...new Set(teamIds)];
+  if (uniqueTeamIds.length === 0) return [];
+  const onlyIdsByEntity = only
+    ? new Map<TeamLabelEnvelopeBindingV1['entity'], string[]>()
+    : undefined;
+  if (only && onlyIdsByEntity) {
+    const seenByEntity = new Map<TeamLabelEnvelopeBindingV1['entity'], Set<string>>();
+    for (const binding of only) {
+      let seen = seenByEntity.get(binding.entity);
+      if (!seen) {
+        seen = new Set();
+        seenByEntity.set(binding.entity, seen);
+      }
+      if (seen.has(binding.id)) continue;
+      seen.add(binding.id);
+      let list = onlyIdsByEntity.get(binding.entity);
+      if (!list) {
+        list = [];
+        onlyIdsByEntity.set(binding.entity, list);
+      }
+      list.push(binding.id);
+    }
+  }
+  async function readChunkedByTeamAndOptionalIds<Row>(
+    entity: TeamLabelEnvelopeBindingV1['entity'],
+    query: (teamChunk: readonly string[], idChunk?: readonly string[]) => Promise<Row[]>,
+  ): Promise<Row[]> {
+    if (onlyIdsByEntity) {
+      const entityIds = onlyIdsByEntity.get(entity);
+      if (!entityIds || entityIds.length === 0) return [];
+      const rows: Row[] = [];
+      const idReserve = Math.min(entityIds.length, 450);
+      for (const teamChunk of portableQueryChunks({ values: uniqueTeamIds, bindingsPerValue: 1, fixedBindings: 4 + idReserve })) {
+        for (const idChunk of portableQueryChunks({ values: entityIds, bindingsPerValue: 1, fixedBindings: 4 + teamChunk.length })) {
+          rows.push(...await query(teamChunk, idChunk));
         }
-      : {};
-  const wants = (entity: TeamLabelEnvelopeBindingV1['entity']) =>
-    !only || only.some((binding) => binding.entity === entity);
+      }
+      return rows;
+    }
+    const rows: Row[] = [];
+    for (const teamChunk of portableQueryChunks({ values: uniqueTeamIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+      rows.push(...await query(teamChunk));
+    }
+    return rows;
+  }
   const [groups, resources, keys, pools] = await Promise.all([
-    wants('team_group')
-      ? tx.teamGroup.findMany({
-          where: { teamId: { in: [...teamIds] }, ...ids('team_group') },
-          select: { id: true, teamId: true, name: true, description: true },
-        })
-      : [],
-    wants('team_credential_resource')
-      ? tx.teamCredentialResource.findMany({
-          where: {
-            teamId: { in: [...teamIds] },
-            ...ids('team_credential_resource'),
-          },
-          select: { id: true, teamId: true, displayName: true },
-        })
-      : [],
-    wants('team_credential_external_api_key')
-      ? tx.teamCredentialExternalApiKey.findMany({
-          where: {
-            resource: { teamId: { in: [...teamIds] } },
-            ...ids('team_credential_external_api_key'),
-          },
-          select: {
-            id: true,
-            label: true,
-            resource: { select: { teamId: true } },
-          },
-        })
-      : [],
-    wants('machine_pool')
-      ? tx.machinePool.findMany({
-          where: { teamId: { in: [...teamIds] }, ...ids('machine_pool') },
-          select: {
-            id: true,
-            teamId: true,
-            accountId: true,
-            name: true,
-            description: true,
-          },
-        })
-      : [],
+    readChunkedByTeamAndOptionalIds('team_group', (teamChunk, idChunk) =>
+      tx.teamGroup.findMany({
+        where: { teamId: { in: [...teamChunk] }, ...(idChunk ? { id: { in: [...idChunk] } } : {}) },
+        select: { id: true, teamId: true, name: true, description: true },
+      }),
+    ),
+    readChunkedByTeamAndOptionalIds('team_credential_resource', (teamChunk, idChunk) =>
+      tx.teamCredentialResource.findMany({
+        where: {
+          teamId: { in: [...teamChunk] },
+          ...(idChunk ? { id: { in: [...idChunk] } } : {}),
+        },
+        select: { id: true, teamId: true, displayName: true },
+      }),
+    ),
+    readChunkedByTeamAndOptionalIds('team_credential_external_api_key', (teamChunk, idChunk) =>
+      tx.teamCredentialExternalApiKey.findMany({
+        where: {
+          resource: { teamId: { in: [...teamChunk] } },
+          ...(idChunk ? { id: { in: [...idChunk] } } : {}),
+        },
+        select: {
+          id: true,
+          label: true,
+          resource: { select: { teamId: true } },
+        },
+      }),
+    ),
+    readChunkedByTeamAndOptionalIds('machine_pool', (teamChunk, idChunk) =>
+      tx.machinePool.findMany({
+        where: { teamId: { in: [...teamChunk] }, ...(idChunk ? { id: { in: [...idChunk] } } : {}) },
+        select: {
+          id: true,
+          teamId: true,
+          accountId: true,
+          name: true,
+          description: true,
+        },
+      }),
+    ),
   ]);
   return [
     ...groups.flatMap((row) =>

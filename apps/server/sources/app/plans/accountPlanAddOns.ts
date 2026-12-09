@@ -2,6 +2,7 @@ import { z } from 'zod/mini';
 import type { PlansConfigV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
 import { resumeParkedHomeMonitorsInTx } from '@/app/workers/homeMonitorWake';
 import {
@@ -62,9 +63,12 @@ function decodeAccountPlanAddOns(value: string | undefined, config: AddOns): Acc
 /** Batch form of the same verified add-on projection for a Plans impact page. */
 export async function readAccountPlanAddOnsBatchInTx(tx: Tx, accountIds: readonly string[], config: AddOns | undefined): Promise<ReadonlyMap<string, AccountAddOnReadback>> {
     if (!config || accountIds.length === 0) return new Map();
-    const keys = accountIds.map(cacheKey);
-    const rows = await tx.simpleCache.findMany({ where: { key: { in: keys } }, select: { key: true, value: true } });
-    const values = new Map(rows.map(row => [row.key, row.value]));
+    const keys = [...new Set(accountIds.map(cacheKey))];
+    const values = new Map<string, string>();
+    for (const chunk of portableQueryChunks({ values: keys, bindingsPerValue: 1 })) {
+        const rows = await tx.simpleCache.findMany({ where: { key: { in: [...chunk] } }, select: { key: true, value: true } });
+        for (const row of rows) values.set(row.key, row.value);
+    }
     return new Map(accountIds.map(accountId => [accountId, decodeAccountPlanAddOns(values.get(cacheKey(accountId)), config)]));
 }
 
@@ -112,11 +116,14 @@ export async function* readKnownBackupVaultAccountIds(db: Pick<Tx, 'account' | '
         });
         if (rows.length === 0) return;
         // A billing readback may outlive Account erasure. Only reconcile Accounts that still exist.
-        const accounts = await db.account.findMany({
-            where: { id: { in: rows.map(({ key }) => key.slice(backupVaultCachePrefix.length)) } },
-            select: { id: true },
-        });
-        for (const { id } of accounts) yield id;
+        const candidateAccountIds = [...new Set(rows.map(({ key }) => key.slice(backupVaultCachePrefix.length)))];
+        for (const chunk of portableQueryChunks({ values: candidateAccountIds, bindingsPerValue: 1 })) {
+            const accounts = await db.account.findMany({
+                where: { id: { in: [...chunk] } },
+                select: { id: true },
+            });
+            for (const { id } of accounts) yield id;
+        }
         afterKey = rows.length === pageSize ? rows.at(-1)?.key : undefined;
     } while (afterKey);
 }

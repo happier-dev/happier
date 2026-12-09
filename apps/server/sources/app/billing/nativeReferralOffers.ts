@@ -5,6 +5,7 @@ import { z } from 'zod/mini';
 
 import { db, isPrismaErrorCode } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { log } from '@/utils/logging/log';
 
 import { readCustomerReferral } from './accountReferralAttribution';
@@ -88,9 +89,13 @@ function codeByDigest(codes: readonly string[]) {
 }
 
 async function availableAppleCodes(store: Pick<Tx, 'appleReferralCodeAllocation'>, pool: Map<string, string>) {
-    const claimed = new Set((await store.appleReferralCodeAllocation.findMany({
-        where: { digest: { in: [...pool.keys()] } }, select: { digest: true },
-    })).map(row => row.digest));
+    const claimed = new Set<string>();
+    for (const digests of portableQueryChunks({ values: [...pool.keys()], bindingsPerValue: 1 })) {
+        const rows = await store.appleReferralCodeAllocation.findMany({
+            where: { digest: { in: [...digests] } }, select: { digest: true },
+        });
+        for (const row of rows) claimed.add(row.digest);
+    }
     return [...pool].filter(([digest]) => !claimed.has(digest));
 }
 

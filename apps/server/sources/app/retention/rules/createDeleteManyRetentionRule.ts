@@ -1,4 +1,5 @@
 import { db } from '@/storage/db';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { RetentionRule } from '@/app/retention/runtime/retentionRuleRegistry';
 import { resolveEffectiveRetentionDomains } from '@/app/retention/config/retentionPolicyState';
 import type { RetentionPolicy } from '@/app/retention/config/retentionPolicyTypes';
@@ -65,16 +66,21 @@ export function createDeleteManyRetentionRule(params: CreateDeleteManyRetentionR
             }
 
             const identifiers = rows.map((row: Record<string, unknown>) => row[params.primaryField]);
-            const result = await model.deleteMany({
-                where: {
-                    [params.primaryField]: { in: identifiers },
-                    [params.cutoffField]: cutoffFilter,
-                    ...(params.extraWhere ? params.extraWhere(cutoff) : null),
-                },
-            });
+            const extraFilter = params.extraWhere ? params.extraWhere(cutoff) : null;
+            let deletedCount = 0;
+            for (const identifierChunk of portableQueryChunks({ values: identifiers, bindingsPerValue: 1, fixedBindings: 8 })) {
+                const result = await model.deleteMany({
+                    where: {
+                        [params.primaryField]: { in: [...identifierChunk] },
+                        [params.cutoffField]: cutoffFilter,
+                        ...extraFilter,
+                    },
+                });
+                deletedCount += result.count;
+            }
             return {
                 id: params.id,
-                deleted: result.count,
+                deleted: deletedCount,
                 candidatesExamined: rows.length,
                 hasMore: rows.length === limit,
             };

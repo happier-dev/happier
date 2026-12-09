@@ -17,6 +17,7 @@ import {
 import { buildAccountTextPrefixFilter } from "@/app/account/accountTextPrefixFilter";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { endTeamPlanForMemberInTx } from "@/app/plans/accountPlanEntitlement";
 import { withTeamSessionAccessEffectsInTx } from "./sessionAccessEffects";
 import {
@@ -304,23 +305,26 @@ async function readManagementTransferTargetsInTx(
     tx: Tx,
     input: Readonly<{ teamId: string; accountIds: readonly string[] }>,
 ): Promise<ReadonlySet<string>> {
-    if (input.accountIds.length === 0) return new Set();
-    const identities = await tx.teamProvisionedIdentity.findMany({
-        where: {
-            teamMembershipId: null,
-            boundAccountId: { in: [...input.accountIds] },
-            source: {
-                teamId: input.teamId,
-                state: "active",
-                activeReconcileRunId: null,
-            },
-        },
-        distinct: ["boundAccountId"],
-        select: { boundAccountId: true },
-    });
+    const uniqueAccountIds = [...new Set(input.accountIds)];
+    if (uniqueAccountIds.length === 0) return new Set();
     const targets = new Set<string>();
-    for (const identity of identities) {
-        if (identity.boundAccountId !== null) targets.add(identity.boundAccountId);
+    for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+        const identities = await tx.teamProvisionedIdentity.findMany({
+            where: {
+                teamMembershipId: null,
+                boundAccountId: { in: [...chunk] },
+                source: {
+                    teamId: input.teamId,
+                    state: "active",
+                    activeReconcileRunId: null,
+                },
+            },
+            distinct: ["boundAccountId"],
+            select: { boundAccountId: true },
+        });
+        for (const identity of identities) {
+            if (identity.boundAccountId !== null) targets.add(identity.boundAccountId);
+        }
     }
     return targets;
 }

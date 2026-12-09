@@ -1,5 +1,6 @@
 import { db } from '@/storage/db';
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { InactiveSessionRetentionPolicy, RetentionPolicy } from './config/retentionPolicyTypes';
 import { RETENTION_DAY_MS } from './retentionNotice';
 
@@ -85,7 +86,10 @@ export async function readElapsedSessionRetentionNoticeAccounts(
 ): Promise<ReadonlySet<string>> {
     if (accountIds.length === 0) return new Set();
     const keys = new Map(accountIds.map(id => [noticeKey(id), id]));
-    const rows = await db.simpleCache.findMany({ where: { key: { in: [...keys.keys()] } }, select: { key: true, value: true } });
+    const rows: Array<{ key: string; value: string }> = [];
+    for (const keyChunk of portableQueryChunks({ values: [...keys.keys()], bindingsPerValue: 1 })) {
+        rows.push(...await db.simpleCache.findMany({ where: { key: { in: [...keyChunk] } }, select: { key: true, value: true } }));
+    }
     const version = policyVersion(identity);
     const elapsed = new Set<string>();
     for (const row of rows) {

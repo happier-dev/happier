@@ -3,6 +3,7 @@ import { SERVER_MONITOR_ADD_ON_PACK_SIZE, type AlwaysOnAddOnV1, type AlwaysOnLim
 import type { Prisma } from '@prisma/client';
 
 import { afterTx, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readManagedWakeTargetBindingsInTx } from '@/app/machines/managed/managedWakeBinding';
 import { repairSetupStatusForMachine } from '@/app/machines/repairCredentialState';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
@@ -244,10 +245,22 @@ export async function readAccountManagedServerEnrollmentsInTx(tx: Tx, accountId:
         ${scope} AND ${enrolled} ORDER BY machine.${id('id')}
     `);
     const machineIds = rows.map(({ machineId }) => machineId);
-    const [bindings, credentials] = await Promise.all([readManagedWakeTargetBindingsInTx(tx, rows.map(({ machineId }) => ({
+    const bindings = await readManagedWakeTargetBindingsInTx(tx, rows.map(({ machineId }) => ({
         actorAccountId: accountId, machineId,
-    }))), machineIds.length ? tx.machineRepairCredential.findMany({ where: { machineId: { in: machineIds } },
-        select: { machineId: true, installationId: true, activatedAt: true, address: true, hostKey: true } }) : Promise.resolve([])]);
+    })));
+    const credentials: Array<{
+        machineId: string;
+        installationId: string | null;
+        activatedAt: Date | null;
+        address: string | null;
+        hostKey: string | null;
+    }> = [];
+    for (const chunk of portableQueryChunks({ values: machineIds, bindingsPerValue: 1 })) {
+        credentials.push(...await tx.machineRepairCredential.findMany({
+            where: { machineId: { in: [...chunk] } },
+            select: { machineId: true, installationId: true, activatedAt: true, address: true, hostKey: true },
+        }));
+    }
     const credentialByMachine = new Map(credentials.map(credential => [credential.machineId, credential]));
     return rows.map(({ machineId, installationId }, index) => {
         const credential = credentialByMachine.get(machineId);
@@ -263,34 +276,59 @@ export function countAccountManagedServersInTx(tx: Tx, accountId: string, enroll
     Promise<{ current: number; projected: number }>;
 export async function countAccountManagedServersInTx(tx: Tx, accountId: string, enrollingMachineIds?: readonly string[]) {
     const { sql, id, scope, enrolled } = managedServerEnrollmentRows(accountId);
-    const projected = enrollingMachineIds?.length
-        ? sql.sql`${enrolled} OR machine.${id('id')} IN (${sql.join(enrollingMachineIds)})` : enrolled;
-    const rows = await tx.$queryRaw<{ current: bigint | number; projected: bigint | number }[]>(sql.sql`
+    const uniqueEnrolling = enrollingMachineIds ? [...new Set(enrollingMachineIds)] : undefined;
+    const enrollingChunks = uniqueEnrolling && uniqueEnrolling.length > 0
+        ? portableQueryChunks({ values: uniqueEnrolling, bindingsPerValue: 1, fixedBindings: 6 })
+        : [];
+    if (!uniqueEnrolling || enrollingChunks.length <= 1) {
+        const projected = enrollingChunks.length === 1
+            ? sql.sql`${enrolled} OR machine.${id('id')} IN (${sql.join([...enrollingChunks[0]!])})` : enrolled;
+        const rows = await tx.$queryRaw<{ current: bigint | number; projected: bigint | number }[]>(sql.sql`
+            SELECT COUNT(DISTINCT CASE WHEN ${enrolled} THEN machine.${id('id')} END) AS ${id('current')}
+                ${uniqueEnrolling ? sql.sql`, COUNT(DISTINCT CASE WHEN ${projected} THEN machine.${id('id')} END) AS ${id('projected')}` : sql.sql``}
+            ${scope}
+        `);
+        const count = Number(rows[0]?.current ?? 0);
+        return uniqueEnrolling ? { current: count, projected: Number(rows[0]?.projected ?? 0) } : count;
+    }
+    const currentRows = await tx.$queryRaw<{ current: bigint | number }[]>(sql.sql`
         SELECT COUNT(DISTINCT CASE WHEN ${enrolled} THEN machine.${id('id')} END) AS ${id('current')}
-            ${enrollingMachineIds ? sql.sql`, COUNT(DISTINCT CASE WHEN ${projected} THEN machine.${id('id')} END) AS ${id('projected')}` : sql.sql``}
         ${scope}
     `);
-    const count = Number(rows[0]?.current ?? 0);
-    return enrollingMachineIds ? { current: count, projected: Number(rows[0]?.projected ?? 0) } : count;
+    const current = Number(currentRows[0]?.current ?? 0);
+    let newlyEnrolling = 0;
+    for (const chunk of enrollingChunks) {
+        const extraRows = await tx.$queryRaw<{ extra: bigint | number }[]>(sql.sql`
+            SELECT COUNT(DISTINCT machine.${id('id')}) AS ${id('extra')}
+            ${scope} AND NOT (${enrolled}) AND machine.${id('id')} IN (${sql.join([...chunk])})
+        `);
+        newlyEnrolling += Number(extraRows[0]?.extra ?? 0);
+    }
+    return { current, projected: current + newlyEnrolling };
 }
 
 /** Count the same enrolled persistent Machines for one bounded Account page. */
 export async function countAccountsManagedServersInTx(tx: Tx, accountIds: readonly string[]): Promise<ReadonlyMap<string, number>> {
-    if (accountIds.length === 0) return new Map();
+    const uniqueAccountIds = [...new Set(accountIds)];
+    if (uniqueAccountIds.length === 0) return new Map();
     const { sql, identifier: id, mysql } = storageSql();
     const prefix = mysql ? sql.sql`CONCAT(${MANAGED_SERVER_ENROLLMENT_PREFIX}, machine.${id('accountId')}, ':')`
         : sql.sql`${MANAGED_SERVER_ENROLLMENT_PREFIX} || machine.${id('accountId')} || ':'`;
     const enrollmentKey = mysql ? sql.sql`CONCAT(${prefix}, machine.${id('id')})`
         : sql.sql`${prefix} || machine.${id('id')}`;
-    const rows = await tx.$queryRaw<{ accountId: string; current: bigint | number }[]>(sql.sql`
-        SELECT machine.${id('accountId')} AS ${id('accountId')}, COUNT(DISTINCT machine.${id('id')}) AS ${id('current')}
-        FROM ${id('Machine')} machine
-        JOIN ${id('SimpleCache')} enrollment ON enrollment.${id('key')} = (${enrollmentKey})
-        WHERE machine.${id('accountId')} IN (${sql.join(accountIds)})
-          AND machine.${id('kind')} = 'persistent'
-          AND machine.${id('revokedAt')} IS NULL AND machine.${id('replacedByMachineId')} IS NULL
-        GROUP BY machine.${id('accountId')}`);
-    return new Map(rows.map(row => [row.accountId, Number(row.current)]));
+    const counts = new Map<string, number>();
+    for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+        const rows = await tx.$queryRaw<{ accountId: string; current: bigint | number }[]>(sql.sql`
+            SELECT machine.${id('accountId')} AS ${id('accountId')}, COUNT(DISTINCT machine.${id('id')}) AS ${id('current')}
+            FROM ${id('Machine')} machine
+            JOIN ${id('SimpleCache')} enrollment ON enrollment.${id('key')} = (${enrollmentKey})
+            WHERE machine.${id('accountId')} IN (${sql.join([...chunk])})
+              AND machine.${id('kind')} = 'persistent'
+              AND machine.${id('revokedAt')} IS NULL AND machine.${id('replacedByMachineId')} IS NULL
+            GROUP BY machine.${id('accountId')}`);
+        for (const row of rows) counts.set(row.accountId, Number(row.current));
+    }
+    return counts;
 }
 
 export async function countAccountServerMonitorsInTx(tx: Tx, accountId: string): Promise<number> {
@@ -302,13 +340,16 @@ export async function countAccountServerMonitorsInTx(tx: Tx, accountId: string):
 
 /** The existing configured-monitor predicate, batched for a Plans impact page. */
 export async function countAccountsServerMonitorsInTx(tx: Tx, accountIds: readonly string[]): Promise<ReadonlyMap<string, number>> {
-    if (accountIds.length === 0) return new Map();
-    const rows = await tx.automationTrigger.findMany({ where: {
-        ...configuredHomeMonitorWhere, automation: { accountId: { in: [...accountIds] }, deletedAt: null },
-        OR: [{ subjectKind: null }, { subjectKind: { notIn: [...BUNDLED_HOME_MONITOR_SUBJECT_KINDS] } }],
-    }, select: { automation: { select: { accountId: true } } } });
+    const uniqueAccountIds = [...new Set(accountIds)];
+    if (uniqueAccountIds.length === 0) return new Map();
     const counts = new Map<string, number>();
-    for (const row of rows) counts.set(row.automation.accountId, (counts.get(row.automation.accountId) ?? 0) + 1);
+    for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1, fixedBindings: 10 })) {
+        const rows = await tx.automationTrigger.findMany({ where: {
+            ...configuredHomeMonitorWhere, automation: { accountId: { in: [...chunk] }, deletedAt: null },
+            OR: [{ subjectKind: null }, { subjectKind: { notIn: [...BUNDLED_HOME_MONITOR_SUBJECT_KINDS] } }],
+        }, select: { automation: { select: { accountId: true } } } });
+        for (const row of rows) counts.set(row.automation.accountId, (counts.get(row.automation.accountId) ?? 0) + 1);
+    }
     return counts;
 }
 
@@ -413,20 +454,29 @@ export async function setManagedServerEnrollmentInTx(
     tx: Tx, accountId: string, input: Readonly<{ machineIds: readonly string[]; enabled: boolean }>,
 ) {
     const machineIds = [...new Set(input.machineIds)];
-    const owned = await tx.machine.count({ where: { id: { in: machineIds }, accountId, kind: 'persistent',
-        revokedAt: null, replacedByMachineId: null } });
+    let owned = 0;
+    for (const chunk of portableQueryChunks({ values: machineIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+        owned += await tx.machine.count({ where: { id: { in: [...chunk] }, accountId, kind: 'persistent',
+            revokedAt: null, replacedByMachineId: null } });
+    }
     if (owned !== machineIds.length) return { ok: false as const, error: 'deployment_access_denied' as const };
     const keys = machineIds.map(machineId => managedServerEnrollmentPrefix(accountId) + machineId);
     if (!input.enabled) {
         await lockAlwaysOnCapacityInTx(tx, [accountId]);
-        await tx.simpleCache.deleteMany({ where: { key: { in: keys } } });
-        const parked = await tx.automationTrigger.updateMany({
-            where: { ...configuredHomeMonitorWhere, scheduledAt: { not: null },
-                automation: { accountId, deletedAt: null }, subjectKind: { in: [...BUNDLED_HOME_MONITOR_SUBJECT_KINDS] },
-                subjectKey: { in: machineIds } },
-            data: { scheduledAt: null },
-        });
-        if (parked.count > 0) afterTx(tx, publishHomeMonitorWake);
+        for (const chunk of portableQueryChunks({ values: keys, bindingsPerValue: 1 })) {
+            await tx.simpleCache.deleteMany({ where: { key: { in: [...chunk] } } });
+        }
+        let parkedCount = 0;
+        for (const chunk of portableQueryChunks({ values: machineIds, bindingsPerValue: 1, fixedBindings: 12 })) {
+            const parked = await tx.automationTrigger.updateMany({
+                where: { ...configuredHomeMonitorWhere, scheduledAt: { not: null },
+                    automation: { accountId, deletedAt: null }, subjectKind: { in: [...BUNDLED_HOME_MONITOR_SUBJECT_KINDS] },
+                    subjectKey: { in: [...chunk] } },
+                data: { scheduledAt: null },
+            });
+            parkedCount += parked.count;
+        }
+        if (parkedCount > 0) afterTx(tx, publishHomeMonitorWake);
         return null;
     }
     const table = resolveLimitTable(await readHomeEffectiveEnv({ tx }));
@@ -441,8 +491,17 @@ export async function setManagedServerEnrollmentInTx(
             if (projected > effective && projected > current) return alwaysOnLimitFailure(capacity, 'managedServers', current);
         }
     }
-    for (const key of keys) {
-        await tx.simpleCache.upsert({ where: { key }, create: { key, value: 'alwaysOn' }, update: {} });
+    const existingKeys = new Set<string>();
+    for (const chunk of portableQueryChunks({ values: keys, bindingsPerValue: 1 })) {
+        const rows = await tx.simpleCache.findMany({
+            where: { key: { in: [...chunk] } },
+            select: { key: true },
+        });
+        for (const row of rows) existingKeys.add(row.key);
+    }
+    const missingKeys = keys.filter(key => !existingKeys.has(key));
+    for (const chunk of portableQueryChunks({ values: missingKeys, bindingsPerValue: 2 })) {
+        await tx.simpleCache.createMany({ data: chunk.map(key => ({ key, value: 'alwaysOn' })) });
     }
     await resumeParkedHomeMonitorsInTx(tx, [accountId], machineIds);
     return null;

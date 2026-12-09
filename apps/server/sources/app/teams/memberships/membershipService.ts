@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { acquireTeamMutationAccountAdmissionInTx, hasAdmittedTeamSessionAccessScopeInTx, withTeamSessionAccessEffectsInTx, type TeamMutationAdmissionScope, type TeamSessionAccessImpacts } from "./sessionAccessEffects";
 import {
     AccountStatus,
@@ -123,22 +124,28 @@ export async function acquireTeamMembershipAccountAdmissionInTx(
     tx: Tx,
     input: Omit<TeamMutationAdmissionScope, "affectedAccountIds"> & Readonly<{ membershipIds: readonly string[] }>,
 ): Promise<() => Promise<void>> {
-    const memberships = input.membershipIds.length === 0 ? [] : await tx.teamMembership.findMany({
-        where: { id: { in: [...input.membershipIds] } },
-        select: { id: true, accountId: true },
-    });
+    const uniqueMembershipIds = [...new Set(input.membershipIds)];
+    const memberships: Array<{ id: string; accountId: string }> = [];
+    for (const chunk of portableQueryChunks({ values: uniqueMembershipIds, bindingsPerValue: 1 })) {
+        memberships.push(...await tx.teamMembership.findMany({
+            where: { id: { in: [...chunk] } },
+            select: { id: true, accountId: true },
+        }));
+    }
     const accountIds = [...input.accountIds, ...memberships.map(member => member.accountId)];
     const recheck = await acquireTeamMutationAccountAdmissionInTx(tx, {
         ...input, accountIds, affectedAccountIds: accountIds,
     });
     if (memberships.length > 0) {
-        const current = await tx.teamMembership.findMany({
-            where: { id: { in: memberships.map(member => member.id) } },
-            select: { id: true, accountId: true },
-        });
         const admitted = new Map(memberships.map(member => [member.id, member.accountId]));
-        if (current.some(member => admitted.get(member.id) !== member.accountId)) {
-            throw new TransactionReplayRequiredError("transaction-account-audience-changed");
+        for (const chunk of portableQueryChunks({ values: memberships.map(member => member.id), bindingsPerValue: 1 })) {
+            const current = await tx.teamMembership.findMany({
+                where: { id: { in: [...chunk] } },
+                select: { id: true, accountId: true },
+            });
+            if (current.some(member => admitted.get(member.id) !== member.accountId)) {
+                throw new TransactionReplayRequiredError("transaction-account-audience-changed");
+            }
         }
     }
     return recheck;

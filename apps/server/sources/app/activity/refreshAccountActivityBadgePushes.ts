@@ -1,4 +1,5 @@
 import { db } from "@/storage/db";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { log } from "@/utils/logging/log";
 
 import {
@@ -92,10 +93,13 @@ export async function refreshAccountActivityBadgePushes(params: Readonly<{ accou
     const accountIds = [...new Set(params.accountIds.filter((accountId) => typeof accountId === "string" && accountId.trim().length > 0))];
     if (accountIds.length === 0) return;
 
-    const pushTokens = await db.accountPushToken.findMany({
-        where: { accountId: { in: accountIds } },
-        select: { accountId: true, token: true },
-    });
+    const pushTokens: Array<{ accountId: string; token: string }> = [];
+    for (const accountIdChunk of portableQueryChunks({ values: accountIds, bindingsPerValue: 1 })) {
+        pushTokens.push(...await db.accountPushToken.findMany({
+            where: { accountId: { in: [...accountIdChunk] } },
+            select: { accountId: true, token: true },
+        }));
+    }
     const activeTokensByAccount = new Map<string, Set<string>>();
     for (const pushToken of pushTokens) {
         let tokens = activeTokensByAccount.get(pushToken.accountId);

@@ -1,6 +1,7 @@
 import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { inTx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { resolveVoiceQuotaWindow } from "./voiceQuotaWindow";
 
 type PruneExpiredVoiceSessionLeasesParams = Readonly<{
@@ -61,25 +62,29 @@ export async function pruneExpiredVoiceSessionLeases(
         const grantPeriodKey = quote("grantPeriodKey");
         const period = quote("periodKey");
         const id = quote("id");
-        await tx.$executeRaw(prismaRuntime.sql`
-            UPDATE ${conversation}
-            SET ${grantedBy} = COALESCE(${grantedBy},
-                    (SELECT ${lease}.${grantedBy} FROM ${lease} WHERE ${lease}.${id} = ${conversation}.${leaseId})),
-                ${grantPeriodKey} = COALESCE(${grantPeriodKey},
-                    (SELECT ${lease}.${period} FROM ${lease} WHERE ${lease}.${id} = ${conversation}.${leaseId}))
-            WHERE ${leaseId} IN (${prismaRuntime.join(leaseIds)})
-                AND (${grantedBy} IS NULL OR ${grantPeriodKey} IS NULL)
-        `);
+        let deletedCount = 0;
+        for (const leaseIdChunk of portableQueryChunks({ values: leaseIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            await tx.$executeRaw(prismaRuntime.sql`
+                UPDATE ${conversation}
+                SET ${grantedBy} = COALESCE(${grantedBy},
+                        (SELECT ${lease}.${grantedBy} FROM ${lease} WHERE ${lease}.${id} = ${conversation}.${leaseId})),
+                    ${grantPeriodKey} = COALESCE(${grantPeriodKey},
+                        (SELECT ${lease}.${period} FROM ${lease} WHERE ${lease}.${id} = ${conversation}.${leaseId}))
+                WHERE ${leaseId} IN (${prismaRuntime.join([...leaseIdChunk])})
+                    AND (${grantedBy} IS NULL OR ${grantPeriodKey} IS NULL)
+            `);
 
-        const result = await tx.voiceSessionLease.deleteMany({
-            where: {
-                id: { in: leaseIds },
-                // The selected cohort already passed quota-source admission.
-                // Do not read VoiceConversation in this DELETE: MySQL's legacy
-                // provenance trigger updates that table before detaching it.
-                expiresAt: { lt: params.cutoff },
-            },
-        });
-        return result.count;
+            const result = await tx.voiceSessionLease.deleteMany({
+                where: {
+                    id: { in: [...leaseIdChunk] },
+                    // The selected cohort already passed quota-source admission.
+                    // Do not read VoiceConversation in this DELETE: MySQL's legacy
+                    // provenance trigger updates that table before detaching it.
+                    expiresAt: { lt: params.cutoff },
+                },
+            });
+            deletedCount += result.count;
+        }
+        return deletedCount;
     });
 }
