@@ -671,11 +671,15 @@ describe('ProductAnalyticsView', () => {
     expect(screen.findAll(node => node.props.testID === `${TEST_ID}.unavailable` && node.props.diagnosticCode === 'analytics_store_unavailable')).not.toHaveLength(0);
   });
 
-  it.each(['shared', 'sink failed', 'sharing unavailable', 'canceled'] as const)('reports the native export outcome when %s', async (outcome) => {
+  it.each(['shared', 'shared with cleanup failure', 'sink failed', 'sharing unavailable', 'canceled'] as const)('reports the native export outcome when %s', async (outcome) => {
     const { reads, calls } = productReads();
     const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
     const cachePath = cache.module.Paths.cache;
     if (outcome === 'sink failed') cache.module.Paths.cache = '';
+    const cleanupFails = outcome === 'shared with cleanup failure';
+    if (cleanupFails) {
+      cache.deleteFile.mockImplementationOnce(() => { throw new Error('Cache file removal failed'); });
+    }
     nativeExport.isShareAvailable.mockResolvedValue(outcome !== 'sharing unavailable');
     nativeExport.share.mockImplementation(async ({ url }: { url: string }) => {
       expect(cache.files.get(url)).toBeDefined();
@@ -710,7 +714,7 @@ describe('ProductAnalyticsView', () => {
           format: 'ndjson',
         }),
       );
-      if (outcome === 'shared') {
+      if (outcome === 'shared' || cleanupFails) {
         expect(modal.spies.alert.mock.calls).toEqual([[
           t('deploymentTelemetry.product.actions.exportTitle'),
           t('deploymentTelemetry.product.actions.exportComplete', { count: 2 }),
@@ -720,13 +724,14 @@ describe('ProductAnalyticsView', () => {
       } else {
         expect(modal.spies.alert.mock.calls).toEqual([[t('deploymentTelemetry.product.actions.exportFailed')]]);
       }
-      expect(nativeExport.share).toHaveBeenCalledTimes(outcome === 'shared' || outcome === 'canceled' ? 1 : 0);
-      expect(cache.files.size).toBe(0);
+      expect(nativeExport.share).toHaveBeenCalledTimes(outcome === 'shared' || cleanupFails || outcome === 'canceled' ? 1 : 0);
+      expect(cache.files.size).toBe(cleanupFails ? 1 : 0);
     } finally {
       nativeExport.os = 'web';
       nativeExport.share.mockReset();
       nativeExport.isShareAvailable.mockReset();
       cache.module.Paths.cache = cachePath;
+      cache.files.clear();
       now.mockRestore();
     }
   });

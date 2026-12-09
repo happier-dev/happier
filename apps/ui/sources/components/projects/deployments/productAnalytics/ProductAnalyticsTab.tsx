@@ -71,7 +71,8 @@ async function deliverProductExportFile(fileName: string, content: string, mimeT
     if (shared.status === 'shared') retainCacheFile = shared.retainCacheFile;
     return shared.status;
   } finally {
-    if (!retainCacheFile) await sink.cleanup();
+    // The sink logs cleanup failures. Preserve the export outcome.
+    if (!retainCacheFile) await sink.cleanup().catch(() => {});
   }
 }
 
