@@ -23,8 +23,8 @@ import {
 } from '@happier-dev/plugin-sdk/background-services';
 import { MACHINE_SERVICES_PLUGIN_ID } from './healthSetup.js';
 
-export const FOLDER_FILE_ARRIVED_EVENT = 'folder.file_arrived' as const;
-export const FOLDER_WATCH_SETUP_ACTION_ID = 'folder_watch/setup' as const;
+export const FOLDER_FILE_ARRIVED_EVENT = 'folder-file-arrived' as const;
+export const FOLDER_WATCH_SETUP_ACTION_ID = 'folder-watch/setup' as const;
 export const DEFAULT_FOLDER_SETTLE_MS = 5_000;
 
 const BLOCKED_SYSTEM_PREFIXES = [
