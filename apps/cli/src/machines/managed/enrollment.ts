@@ -70,7 +70,7 @@ export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmen
     input.signal?.throwIfAborted();
     const { approveTerminalAuthRequest } = await import('@/auth/terminalAuthApproval');
     await approveTerminalAuthRequest({ publicKey, pairing, supportsTokenOnly, target: input.target,
-      accountCredentials: input.accountCredentials, signal });
+      accountCredentials: input.accountCredentials, invocationAuthority: 'account_automation', signal });
   };
   let responseOwner: Parameters<typeof createManagedEnrollmentPairingDelivery>[0] | undefined;
   const taskRunner = createManagedBootstrapTaskRunner({ ...input, readResponseOwner: () => responseOwner });

@@ -1,3 +1,5 @@
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { randomBytes } from 'node:crypto';
@@ -243,6 +245,8 @@ export async function approveTerminalAuthRequest(params: Readonly<{
   target?: ResolvedHomeTarget;
   /** Finite admitted Account custody, separate from the ambient terminal sign-in. */
   accountCredentials?: StoredCredentials;
+  /** Host-stamped authority when approval is called from an Action. */
+  invocationAuthority?: ActionRequiredAuthority;
   /** Explicit operator consent to copy this credential's current qualifying evidence. */
   authorizeUnattendedTeamAccess?: boolean;
   signal?: AbortSignal;
@@ -320,7 +324,13 @@ export async function approveTerminalAuthRequest(params: Readonly<{
             : {}),
         },
         {
-          headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${creds.token}` },
+          headers: {
+            ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+            Authorization: `Bearer ${creds.token}`,
+            ...(params.invocationAuthority === 'account_automation'
+              ? { [AUTHORITY_CEILING_HEADER_V1]: params.invocationAuthority }
+              : {}),
+          },
           ...(params.signal ? { signal: params.signal } : {}),
         },
       );

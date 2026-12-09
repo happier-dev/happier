@@ -12,7 +12,7 @@ import { terminalAuthRequestExpiresAt, type TerminalAuthRequestPolicy } from "./
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import {
     PresentUserRequiredResponseSchema,
-    requireNonMachinePresentUserSignIn,
+    requirePairingPresentUserSignIn,
 } from "@/app/api/utils/requirePresentUser";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { evaluateProvisioningResponsePolicy, inspectProvisioningResponseKind } from "./provisioningResponsePolicy";
@@ -458,7 +458,7 @@ export function registerTerminalAuthRequestRoutes(
     // Approve auth request
     app.post('/v1/auth/response', {
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.terminalRequest.complete") },
-        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
+        preHandler: [app.authenticate, requirePairingPresentUserSignIn],
         schema: {
             body: z.strictObject({
                 response: z.string(),
@@ -519,7 +519,8 @@ export function registerTerminalAuthRequestRoutes(
             return { status: "success", receipt } as const;
         };
         const outcome = await inTx(async (tx) => {
-            if (!await admitPairingApproverInTx(tx, request)) return { status: "invalid_token" } as const;
+            const approver = await admitPairingApproverInTx(tx, request);
+            if (approver !== "admitted") return { status: approver } as const;
             const authRequest = await tx.terminalAuthRequest.findUnique({
                 where: { publicKey: publicKeyHex },
             });
@@ -623,6 +624,7 @@ export function registerTerminalAuthRequestRoutes(
                 : { status: "already_completed" } as const;
         });
 
+        if (outcome.status === "present_user_required") return reply.code(403).send({ error: outcome.status });
         if (outcome.status === "invalid_token") return reply.code(401).send({ error: "invalid_token" });
         if (outcome.status === "success") {
             return reply.send(outcome.receipt);

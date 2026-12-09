@@ -83,7 +83,9 @@ export function createCliManagedInstallationRespond(params: Readonly<{
                 if (descriptor?.homeServerIdentityId !== input.homeId) return 'server_target_mismatch';
                 const target = resolveHomeTargetFromDescriptor({ descriptor, authority: 'saved_profile', profile });
                 await approveTerminalAuthRequest({ publicKey: pairing.publicKey, pairing: pairing.pairing,
-                    supportsTokenOnly: pairing.supportsTokenOnly, target, accountCredentials: params.credentials, signal });
+                    supportsTokenOnly: pairing.supportsTokenOnly, target, accountCredentials: params.credentials,
+                    invocationAuthority: isPresentUserHostInvocation(context) ? 'present_user' : 'account_automation',
+                    signal });
                 return undefined;
             },
         });

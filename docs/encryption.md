@@ -5968,6 +5968,10 @@ without an installation key requires re-pairing.
   `restricted`) when the reader sends `X-Happier-Machine-Access-Class: 1`.
   Clients send the header when that Home reports `machines.accessClassRead`
   enabled. Older Homes continue to return their ordinary Machine rows.
+- In unreleased 0.3 source, approving an Account, Terminal, or Home device pairing
+  requires an interactive sign-in with present-user authority. A sign-in bound to
+  a current Full Machine can approve. A Restricted Machine receives the typed
+  `present_user_required` refusal, as do calls made with automation authority.
 - An unbound Account app sign-in can read or save `cloudMachineDefaultAccess`
   using `GET` or `PUT /v1/account/cloud-machine-default-access`. The stored
   preference starts at Restricted and applies to eligible new placements.

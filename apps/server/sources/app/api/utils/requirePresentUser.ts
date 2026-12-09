@@ -1,4 +1,6 @@
 import { z } from "zod/mini";
+import { db } from "@/storage/db";
+import type { Tx } from "@/storage/inTx";
 import { hasVerifiedMachineBinding } from "@/app/auth/accountSignIns";
 import { PRESENT_USER_REQUIRED_ERROR } from "./apiTokenRouteAdmission";
 
@@ -74,5 +76,42 @@ export async function requireNonMachinePresentUserSignIn(
     reply: AuthenticatedRouteReply,
 ): Promise<unknown> {
     if (isNonMachinePresentUserSignIn(request)) return undefined;
+    return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+}
+
+type PairingSignInFacts = AuthenticatedRouteRequest & Readonly<{
+    userId: string;
+    authAuthority?: unknown;
+    authSignInId?: string;
+    authTerminalCredential?: unknown;
+    authTokenLegacy?: unknown;
+}>;
+
+/** Device approval requires current, interactive Account authority. A Full Machine
+ * has Account custody, while a Restricted Machine has only installation custody. */
+export async function isPairingPresentUserSignIn(
+    reader: Pick<Tx, "machine">,
+    request: PairingSignInFacts,
+    machineId: string | null | undefined,
+): Promise<boolean> {
+    if (!isPresentUserAuthTokenKind(request.authTokenKind) || request.authAuthority !== "present_user"
+        || request.authTokenLegacy !== false || !request.authSignInId || request.authTerminalCredential !== undefined) return false;
+    if (machineId === null) return request.authTokenKind === "account";
+    if (machineId === undefined) return false;
+    const full = await reader.machine.findFirst({
+        where: {
+            id: machineId, accountId: request.userId, signInId: request.authSignInId,
+            accessClass: "full", revokedAt: null, replacedByMachineId: null,
+        },
+        select: { id: true },
+    });
+    return full !== null;
+}
+
+export async function requirePairingPresentUserSignIn(
+    request: PairingSignInFacts & Readonly<{ authMachineId?: string | null }>,
+    reply: AuthenticatedRouteReply,
+): Promise<unknown> {
+    if (await isPairingPresentUserSignIn(db, request, request.authMachineId)) return undefined;
     return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
 }

@@ -1,3 +1,4 @@
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -99,6 +100,7 @@ describe('approveTerminalAuthRequest', () => {
             encryption: {
               publicKey: Buffer.from(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey).toString('base64'),
               machineKey: Buffer.from(machineKey).toString('base64'),
+              contentRoot: Buffer.alloc(32, 91).toString('base64'),
             },
           },
           null,
@@ -130,9 +132,10 @@ describe('approveTerminalAuthRequest', () => {
       });
 
       expect(mockPost).toHaveBeenCalledTimes(1);
-      const [url, body] = mockPost.mock.calls[0] ?? [];
+      const [url, body, options] = mockPost.mock.calls[0] ?? [];
       expect(url).toBe('http://127.0.0.1:53289/v1/auth/response');
       expect(body).not.toHaveProperty('authorizeUnattendedTeamAccess');
+      expect(options.headers[AUTHORITY_CEILING_HEADER_V1]).toBeUndefined();
 
       mockPost.mockRejectedValueOnce({
         response: {
@@ -152,11 +155,14 @@ describe('approveTerminalAuthRequest', () => {
         },
         supportsTokenOnly: true,
         authorizeUnattendedTeamAccess: true,
+        invocationAuthority: 'account_automation',
       })).rejects.toMatchObject({
         name: 'TerminalAuthenticationEvidenceUnavailableError',
         code: 'CREDENTIAL_AUTHENTICATION_EVIDENCE_UNAVAILABLE',
         message: expect.not.stringContaining('DO_NOT_DISCLOSE'),
       });
+      const [, , automationOptions] = mockPost.mock.calls[1] ?? [];
+      expect(automationOptions.headers[AUTHORITY_CEILING_HEADER_V1]).toBe('account_automation');
       } finally { release(); }
     });
   });

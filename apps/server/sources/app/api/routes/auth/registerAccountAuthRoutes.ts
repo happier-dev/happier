@@ -10,7 +10,7 @@ import { type Fastify } from "../../types";
 import { resolveAccountAuthRequestPolicyFromEnv } from "./accountAuthRequestPolicy";
 import {
     PresentUserRequiredResponseSchema,
-    requireNonMachinePresentUserSignIn,
+    requirePairingPresentUserSignIn,
 } from "@/app/api/utils/requirePresentUser";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { readCachedServerIdentityIdForHotPath } from "@/app/serverIdentity/serverIdentity";
@@ -286,7 +286,7 @@ export function registerAccountAuthRoutes(app: Fastify): void {
     // Approve account auth request
     app.post('/v1/auth/account/response', {
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.accountRequest.complete") },
-        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
+        preHandler: [app.authenticate, requirePairingPresentUserSignIn],
         schema: {
             body: z.strictObject({
                 response: z.string(),
@@ -383,7 +383,8 @@ export function registerAccountAuthRoutes(app: Fastify): void {
             return { status: "inconsistent" } as const;
         });
         const outcome = await inTx(async (tx) => {
-            if (!await admitPairingApproverInTx(tx, request)) return { status: "invalid_token" } as const;
+            const approver = await admitPairingApproverInTx(tx, request);
+            if (approver !== "admitted") return { status: approver } as const;
             const now = new Date();
             const pairing = await tx.authPairingSession.findFirst({
                 where: {
@@ -512,6 +513,7 @@ export function registerAccountAuthRoutes(app: Fastify): void {
             return classifyCurrentCompletion();
         });
 
+        if (outcome.status === "present_user_required") return reply.code(403).send({ error: outcome.status });
         if (outcome.status === "invalid_token") return reply.code(401).send({ error: "invalid_token" });
         if (outcome.status === "success") {
             return reply.send({ success: true });
