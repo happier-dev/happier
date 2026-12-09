@@ -64,8 +64,8 @@ const activityObservations = new Map<string, Readonly<{
     rows: readonly HomeAdministrationEventV1[];
 }>>();
 
-export function homeActivityQueryKey(scope: ServerAccountScope, targetId?: string): string {
-    return JSON.stringify([scope.serverId, scope.accountId, targetId ?? null]);
+export function homeActivityQueryKey(scope: ServerAccountScope, targetId?: string, personal = false): string {
+    return JSON.stringify([scope.serverId, scope.accountId, targetId ?? null, personal]);
 }
 
 export function getHomeActivityObservation(key: string): readonly HomeAdministrationEventV1[] | undefined {

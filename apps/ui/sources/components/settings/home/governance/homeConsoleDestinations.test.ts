@@ -51,13 +51,13 @@ describe('the Home console viewer', () => {
     expect(ids(viewer)).toEqual(['overview']);
   });
 
-  it('never advertises administration to a viewer whose last-known role was not an administrator', () => {
+  it('offers the member their Activity alongside Overview', () => {
     const viewer = resolveHomeConsoleViewer({
       answered: false,
       setupRequired: false,
       access: member,
     });
-    expect(ids(viewer)).toEqual(['overview']);
+    expect(ids(viewer)).toEqual(['overview', 'activity']);
     expect(viewer.role).toBeNull();
   });
 

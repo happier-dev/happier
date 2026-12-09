@@ -148,12 +148,11 @@ export function registerHomeSettingsRoutes(app: Fastify, deps: Readonly<{ authEm
                     actorAccountId: request.userId,
                     ...(request.body.targetId !== undefined ? { targetId: request.body.targetId } : {}),
                 });
-                if (scope === 'rejected') return null;
+                if (!scope) return null;
                 return await listHomeAdministrationEventsInTx(tx, {
                     ...(request.body.cursor !== undefined ? { cursor: request.body.cursor } : {}),
                     ...(request.body.limit !== undefined ? { limit: request.body.limit } : {}),
-                    ...(request.body.targetId !== undefined ? { targetId: request.body.targetId } : {}),
-                    ...(scope === 'own_secret_use' ? { action: 'hosted_worker.secret_used' as const } : {}),
+                    scope,
                 });
             });
             if (!listing) return await reply.code(FORBIDDEN_STATUS).send({ error: "home_governance_forbidden" as const });

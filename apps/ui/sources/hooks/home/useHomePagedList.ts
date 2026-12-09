@@ -98,16 +98,17 @@ export function useHomePagedList<Row>(input: Readonly<{
             : mode === 'refresh' ? { ...previous, cursor: null, status: previous.rows.length > 0 ? 'refreshing' : 'loading' }
                 : { ...previous, status: 'loading_more' });
 
+        const observe = observeRef.current;
         void readRef.current(cursor).then((outcome) => {
             if (run !== generation.current || (lifetime && !lifetime.isCurrent())) return;
             if (outcome.kind === 'failed') {
                 const withdrawn = isAuthoritativeScopedSnapshotRefusalKind(outcome.failure.kind);
-                if (withdrawn) observeRef.current?.(null);
+                if (withdrawn) observe?.(null);
                 publish({ ...(withdrawn ? EMPTY : latest.current), status: 'ready', failure: outcome.failure });
                 return;
             }
             const rows = mode === 'more' ? [...previous.rows, ...outcome.value.items] : outcome.value.items;
-            observeRef.current?.(rows);
+            observe?.(rows);
             publish({ rows, status: 'ready', failure: null, readAt: Date.now(), cursor: outcome.value.nextCursor });
         });
     }, [current, lifetime, publish]);
@@ -138,10 +139,10 @@ export function useHomePagedList<Row>(input: Readonly<{
  * Its rows are withdrawn on authoritative refusal.
  */
 export function useHomeAuditList(input: Readonly<{
-    scope: ServerAccountScope; targetId?: string; enabled: boolean; lifetime: ServerAccountScopeLifetime | null | undefined;
+    scope: ServerAccountScope; targetId?: string; personal?: boolean; enabled: boolean; lifetime: ServerAccountScopeLifetime | null | undefined;
 }>): HomePagedList<HomeAdministrationEventV1> {
-    const { scope, targetId, enabled, lifetime } = input;
-    const key = homeActivityQueryKey(scope, targetId);
+    const { scope, targetId, personal, enabled, lifetime } = input;
+    const key = homeActivityQueryKey(scope, targetId, personal);
     const current = enabled && (lifetime === undefined || lifetime?.isCurrent() === true);
     return useHomePagedList({
         key: enabled ? key : null,

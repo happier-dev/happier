@@ -1,6 +1,7 @@
 import { captureSqliteTransactionModes } from "@/testkit/observeSqliteRequests";
 import Fastify from "fastify";
-import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
+import type { ZodTypeProvider } from "fastify-type-provider-zod";
+import { enableSchemaValidation } from "../../utils/enableSchemaValidation";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -29,7 +30,7 @@ import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happi
 import { readPlansConfig } from '@/app/plans/plansConfig';
 import { registerHomePlanEditorRoutes } from '@/app/plans/registerHomePlanEditorRoutes';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
-import { HomePlansEditorReadV1Schema } from '@happier-dev/protocol/home/governance';
+import { HomeAuditListResultV1Schema, HomePlansEditorReadV1Schema } from '@happier-dev/protocol/home/governance';
 import { SESSION_ORGANIZATION_MAX_PINNED_SESSIONS } from '@happier-dev/protocol/sessions/organization/constants';
 
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
@@ -43,8 +44,7 @@ const sent: Array<Readonly<{ kind: AuthEmailMessage["kind"]; to: string; passwor
  */
 function createTestApp() {
     const app = Fastify({ logger: false });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
     enableAuthentication(typed);
     homeGovernanceRoutes(typed);
@@ -97,6 +97,7 @@ afterEach(async () => {
     sent.length = 0;
     await db.homeAdministrationEvent.deleteMany({});
     await db.homeSettings.deleteMany({});
+    await db.managedMachine.deleteMany({});
     await db.account.deleteMany({});
 });
 
@@ -502,7 +503,6 @@ describe("Home settings routes", () => {
         const member = await createAccount("member");
 
         expect((await post(app, "/v1/home/settings/get", member.token, {})).statusCode).toBe(403);
-        expect((await post(app, "/v1/home/audit/list", member.token, {})).statusCode).toBe(403);
         expect((await post(app, "/v1/home/settings/set", admin.token, { expectedRevision: 0, values: { METRICS_PORT: 9191 } })).statusCode).toBe(403);
         expect((await post(app, "/v1/home/mail-delivery/test", admin.token, { to: "a@home.test" })).statusCode).toBe(403);
 
@@ -520,10 +520,6 @@ describe("Home settings routes", () => {
         expect(sent).toEqual([]);
     });
 
-    it("records role changes in the audit trail about the person", async () => {
-        const app = createTestApp();
-        const owner = await createAccount("owner");
-        const member = await createAccount("member");
     it('lets a secret owner read only their own hosted-use events', async () => {
         const app = createTestApp();
         const owner = await createAccount('owner');
@@ -545,9 +541,56 @@ describe("Home settings routes", () => {
         expect(own.json().items).toEqual([expect.objectContaining({ action: 'hosted_worker.secret_used',
             summary: expect.objectContaining({ resourceId: 'secret-1' }) })]);
         expect((await post(app, '/v1/home/audit/list', member.token, { targetId: other.accountId })).statusCode).toBe(403);
-        expect((await post(app, '/v1/home/audit/list', member.token, {})).statusCode).toBe(403);
     });
 
+    it('shows members their own managed-machine Activity without exposing another machine or administrative events', async () => {
+        const app = createTestApp();
+        const member = await createAccount('member');
+        const other = await createAccount('member');
+        const [own, foreign] = await Promise.all([member, other].map(({ accountId }) => db.managedMachine.create({ data: {
+            homeId: 'audit-home', custodianAccountId: accountId, admittedActionRequestId: accountId, admittedInput: {},
+            launch: {}, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+        } })));
+        await db.homeAdministrationEvent.createMany({ data: [
+            { actorKind: 'managed_controller', action: 'machine.infrastructure_action',
+                targetKind: 'machine', targetId: own.id, summary: { operation: 'start' } },
+            { actorKind: 'managed_controller', action: 'machine.infrastructure_action',
+                targetKind: 'machine', targetId: foreign.id, summary: { operation: 'stop' } },
+            { actorKind: 'managed_controller', action: 'machine.infrastructure_action',
+                targetKind: 'account', targetId: own.id, summary: { operation: 'create' } },
+            { actorKind: 'account', actorAccountId: other.accountId, action: 'account.role.set',
+                targetKind: 'account', targetId: member.accountId, summary: { from: 'member', to: 'admin' } },
+            { actorKind: 'managed_controller', action: 'hosted_worker.secret_used', targetKind: 'account',
+                targetId: member.accountId, summary: { resourceId: 'secret-1', service: 'telegram', purpose: 'send_message' } },
+        ] });
+
+        const path = '/v1/home/audit/list';
+        const response = await post(app, path, member.token, { limit: 1 });
+        expect(response.statusCode, response.body).toBe(200);
+        const first = HomeAuditListResultV1Schema.parse(response.json());
+        expect(first.nextCursor).toBeTruthy();
+        const secondResponse = await post(app, path, member.token, { limit: 1, cursor: first.nextCursor });
+        expect(secondResponse.statusCode, secondResponse.body).toBe(200);
+        const second = HomeAuditListResultV1Schema.parse(secondResponse.json());
+        const items = [...first.items, ...second.items];
+        expect(items).toHaveLength(2);
+        expect(items).toEqual(expect.arrayContaining([
+            expect.objectContaining({ action: 'machine.infrastructure_action', target: expect.objectContaining({ kind: 'machine', id: own.id }) }),
+            expect.objectContaining({ action: 'hosted_worker.secret_used', target: expect.objectContaining({ kind: 'account', id: member.accountId }) }),
+        ]));
+        expect(second.nextCursor).toBeNull();
+        const selected = await post(app, path, member.token, { targetId: own.id });
+        expect(selected.statusCode, selected.body).toBe(200);
+        expect(HomeAuditListResultV1Schema.parse(selected.json()).items).toEqual([
+            expect.objectContaining({ action: 'machine.infrastructure_action', target: expect.objectContaining({ kind: 'machine', id: own.id }) }),
+        ]);
+        expect((await post(app, path, member.token, { targetId: foreign.id })).statusCode).toBe(403);
+    });
+
+    it("records role changes in the audit trail about the person", async () => {
+        const app = createTestApp();
+        const owner = await createAccount("owner");
+        const member = await createAccount("member");
 
         expect((await post(app, "/v1/home/accounts/role/set", owner.token, { accountId: member.accountId, homeRole: "admin" })).statusCode).toBe(200);
         const audit = await post(app, "/v1/home/audit/list", owner.token, { targetId: member.accountId });

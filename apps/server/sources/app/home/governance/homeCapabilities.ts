@@ -1,5 +1,6 @@
 import { NO_HOME_CAPABILITIES_V1, isActiveHomeAccountStatus, type AccountStatusV1, type HomeAccountMutationCapabilitiesV1, type HomeAccountMutationCapabilityV1, type HomeAccountMutationUnavailableReasonV1, type HomeCapabilitiesV1, type HomeRoleV1, type TeamCreationPolicyV1 } from '@happier-dev/protocol/home/governance';
 
+import type { HomeAuditReadScope } from "@/app/home/audit/homeAdministrationEvents";
 import type { Tx } from "@/storage/inTx";
 import type { TeamCreationPolicyRefusalDetailsV1 } from '@happier-dev/protocol/teams';
 
@@ -429,13 +430,22 @@ export async function authorizeHomeGovernanceMutationInTx(
     return { status: "authorized", actor, authority, target };
 }
 
-/** Administration sees the whole trail; an active member sees only use of their own Saved Secrets. */
+/** Active members may read their own Saved Secret use and managed-machine infrastructure. */
 export async function authorizeHomeAuditReadInTx(
     tx: Tx,
     input: Readonly<{ actorAccountId: string; targetId?: string }>,
-): Promise<'all' | 'own_secret_use' | 'rejected'> {
+): Promise<HomeAuditReadScope | null> {
     const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
-    if (!actor || !isActiveHomeAccountStatus(actor.status)) return 'rejected';
-    if (resolveHomeGovernanceAuthority(actor).viewAdministration) return 'all';
-    return input.targetId === actor.accountId ? 'own_secret_use' : 'rejected';
+    if (!actor || !isActiveHomeAccountStatus(actor.status)) return null;
+    if (resolveHomeGovernanceAuthority(actor).viewAdministration) return { kind: "all", targetId: input.targetId };
+
+    const { targetId } = input;
+    if (targetId !== undefined && targetId !== actor.accountId) {
+        const machine = await tx.managedMachine.findFirst({
+            where: { id: targetId, custodianAccountId: actor.accountId },
+            select: { id: true },
+        });
+        if (!machine) return null;
+    }
+    return { kind: "personal", accountId: actor.accountId, targetId };
 }

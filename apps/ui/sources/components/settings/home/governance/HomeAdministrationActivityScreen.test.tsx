@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { NO_HOME_CAPABILITIES_V1 } from '@happier-dev/protocol/home/governance';
 
 /**
  * Imported from their own testkit modules rather than the `@/dev/testkit` barrel, for the reason
@@ -75,6 +76,44 @@ afterEach(() => {
 });
 
 describe('HomeAdministrationActivityScreen', () => {
+    it('loads member Activity without retaining the former admin’s events after role withdrawal', async () => {
+        const home = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-ada' });
+        harness.answer(home, GOVERNANCE_PATH, { body: homeGovernanceProjectionFixture() });
+        const adminEvent = homeAdministrationEventFixture({ id: 'evt-admin', action: 'home.owner.claim', summary: {} });
+        harness.answer(home, AUDIT_PATH, { body: { items: [adminEvent], nextCursor: null } });
+        const screen = await renderActivity(home);
+        await waitForHomeGovernance(() => {
+            expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-activity-row:evt-admin');
+        });
+
+        harness.answer(home, GOVERNANCE_PATH, { body: homeGovernanceProjectionFixture({
+            viewer: { accountId: 'account-ada', homeRole: 'member', status: 'active' },
+            capabilities: NO_HOME_CAPABILITIES_V1,
+        }) });
+        let release!: () => void;
+        const respondAfter = new Promise<void>((resolve) => { release = resolve; });
+        harness.answer(home, AUDIT_PATH, { body: { items: [homeAdministrationEventFixture({
+            id: 'evt-machine', action: 'machine.infrastructure_action',
+            actor: { kind: 'managed_controller', accountId: null, profile: null },
+            target: { kind: 'machine', id: 'my-managed-machine', profile: null },
+            summary: { operation: 'start' },
+        })], nextCursor: null }, respondAfter });
+
+        const { refreshHomeGovernanceSnapshot } = await import('@/sync/engine/home/governance/homeGovernanceEngine');
+        await act(async () => { await refreshHomeGovernanceSnapshot({ serverId: home, accountId: 'account-ada' }); });
+        try {
+            await waitForHomeGovernance(() => {
+                expect(harness.requestsFor(AUDIT_PATH).map((request) => request.input)).toEqual([{}, {}]);
+            });
+            expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('home-activity-row:evt-admin');
+        } finally {
+            await act(async () => { release(); });
+        }
+        await waitForHomeGovernance(() => {
+            expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-activity-row:evt-machine');
+        });
+    });
+
     it('says who did what, and shows a secret change only as set or not set', async () => {
         const home = await addHome();
         harness.answer(home, AUDIT_PATH, {

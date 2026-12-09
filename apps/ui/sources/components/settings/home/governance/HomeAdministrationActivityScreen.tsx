@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
-import type { HomeAdministrationEventV1 } from '@happier-dev/protocol/home/governance';
+import { isActiveHomeAccountStatus, type HomeAdministrationEventV1 } from '@happier-dev/protocol/home/governance';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { Avatar } from '@/components/ui/avatar/Avatar';
@@ -59,10 +59,14 @@ const ActivityList = React.memo(function ActivityList(props: Readonly<{
     targetId?: string;
 }>) {
     const { context, targetId } = props;
-    const canView = context.projection.capabilities.viewAdministration;
+    const canView = isActiveHomeAccountStatus(context.projection.viewer.status);
     // Opened from a person's page, the list is about that person only (`home.audit.list{targetId}`).
     const audit = useHomeAuditList({
-        scope: context.scope, enabled: canView, lifetime: context.credentialLifetime, ...(targetId ? { targetId } : {}),
+        scope: context.scope,
+        enabled: canView,
+        personal: !context.projection.capabilities.viewAdministration,
+        lifetime: context.credentialLifetime,
+        ...(targetId ? { targetId } : {}),
     });
     const now = Date.now();
     const methods = context.projection.authenticationOptions.methods;
@@ -157,7 +161,7 @@ const ActivityList = React.memo(function ActivityList(props: Readonly<{
 
 /**
  * Who changed what on one Home, and when (plan §3.9, lab `hcActivity-*`): the administration audit
- * trail, newest first, paged with "Show older". Owners and admins read it.
+ * trail, newest first, paged with "Show older". The Home scopes the rows to the viewer.
  */
 export const HomeAdministrationActivityScreen = React.memo(function HomeAdministrationActivityScreen(
     props: Readonly<{ serverId: string; targetId?: string }>,

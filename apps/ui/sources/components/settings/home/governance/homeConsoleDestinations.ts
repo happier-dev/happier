@@ -1,4 +1,4 @@
-import type { HomeGovernanceProjectionV1, HomeRoleV1 } from '@happier-dev/protocol/home/governance';
+import { isActiveHomeAccountStatus, type HomeGovernanceProjectionV1, type HomeRoleV1 } from '@happier-dev/protocol/home/governance';
 
 import type { IconName } from '@/components/ui/icons/Icon';
 import type { TranslationKeyNoParams } from '@/text';
@@ -96,7 +96,7 @@ export const HOME_CONSOLE_DESTINATION_GROUPS: readonly (readonly HomeConsoleDest
         { id: 'server-settings', titleKey: 'homeGovernance.console.serverSettings', icon: 'sliders-horizontal', path: homeAdministrationServerSettingsPath, available: viewsAdministration },
     ],
     [
-        { id: 'activity', titleKey: 'homeGovernance.activity.title', icon: 'clock-counter-clockwise', path: homeAdministrationActivityPath, available: viewsAdministration },
+        { id: 'activity', titleKey: 'homeGovernance.activity.title', icon: 'clock-counter-clockwise', path: homeAdministrationActivityPath, available: (p) => isActiveHomeAccountStatus(p.viewer.status) },
         { id: 'usage', titleKey: 'teams.credentials.usage.title', icon: 'chart-bar', path: homeAdministrationUsagePath, available: viewsAdministration },
     ],
 ];

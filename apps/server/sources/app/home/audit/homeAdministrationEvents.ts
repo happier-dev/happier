@@ -6,6 +6,7 @@ import {
     projectAccountDisplayProfileV1,
 } from "@/app/account/profile/accountDisplayProfile";
 import type { Tx } from "@/storage/inTx";
+import { storageSql } from "@/storage/storageSql";
 
 /**
  * The Home administration audit trail (plan `2026-09-26-home-owner-console` §3.9).
@@ -68,23 +69,63 @@ export type HomeAuditListResult =
     | Readonly<{ status: "ok"; result: HomeAuditListResultV1 }>
     | Readonly<{ status: "invalid_cursor" }>;
 
+export type HomeAuditReadScope =
+    | Readonly<{ kind: "all"; targetId?: string }>
+    | Readonly<{ kind: "personal"; accountId: string; targetId?: string }>;
+
+async function listPersonalAuditPageIdsInTx(
+    tx: Tx,
+    scope: Extract<HomeAuditReadScope, { kind: "personal" }>,
+    before: HomeAuditCursor | null,
+    limit: number,
+): Promise<string[]> {
+    const { sql, identifier } = storageSql();
+    const id = identifier("id");
+    const at = identifier("at");
+    const targetId = identifier("targetId");
+    const targetKind = identifier("targetKind");
+    const action = identifier("action");
+    const boundary = before
+        ? sql.sql`AND (${at} < ${new Date(before.at)} OR (${at} = ${new Date(before.at)} AND ${id} < ${before.id}))`
+        : sql.empty;
+    const secretUse = sql.sql`(${targetKind} = 'account' AND ${action} = 'hosted_worker.secret_used' AND ${targetId} = ${scope.accountId})`;
+    const infrastructure = sql.sql`(${targetKind} = 'machine' AND ${action} = 'machine.infrastructure_action'
+        AND ${targetId} IN (
+            SELECT ${id} FROM ${identifier("ManagedMachine")} WHERE ${identifier("custodianAccountId")} = ${scope.accountId}
+        ))`;
+    const visibility = scope.targetId === undefined
+        ? sql.sql`(${secretUse} OR ${infrastructure})`
+        : scope.targetId === scope.accountId
+            ? secretUse
+            : sql.sql`${infrastructure} AND ${targetId} = ${scope.targetId}`;
+    // Filter ownership before pagination without binding one parameter per managed machine.
+    const rows = await tx.$queryRaw<{ id: string }[]>(sql.sql`
+        SELECT ${id} FROM ${identifier("HomeAdministrationEvent")}
+        WHERE ${visibility} ${boundary}
+        ORDER BY ${at} DESC, ${id} DESC
+        LIMIT ${limit}
+    `);
+    return rows.map((row) => row.id);
+}
+
 /**
- * Newest first over `(at, id)`, optionally about one target. The caller authorizes
- * (`viewAdministration`). A stored row whose summary no longer parses is skipped rather than
- * projected loosely: the strict summary is the disclosure contract.
+ * Newest first over `(at, id)`. The route passes the authorized scope; internal callers can
+ * read by target. A stored row whose summary no longer parses is skipped because the strict
+ * summary is the disclosure contract.
  */
 export async function listHomeAdministrationEventsInTx(
     tx: Tx,
-    input: Readonly<{ cursor?: string | null; limit?: number; targetId?: string; action?: 'hosted_worker.secret_used' }>,
+    input: Readonly<{ cursor?: string | null; limit?: number; targetId?: string; scope?: HomeAuditReadScope }>,
 ): Promise<HomeAuditListResult> {
     const limit = input.limit ?? HOME_AUDIT_PAGE_LIMIT_DEFAULT_V1;
     const before = input.cursor ? decodeHomeAuditCursor(input.cursor) : null;
     if (input.cursor && !before) return { status: "invalid_cursor" };
 
-    const rows = await tx.homeAdministrationEvent.findMany({
-        where: {
-            ...(input.targetId !== undefined ? { targetId: input.targetId } : {}),
-            ...(input.action !== undefined ? { action: input.action } : {}),
+    const scope: HomeAuditReadScope = input.scope ?? { kind: "all", targetId: input.targetId };
+    const where = scope.kind === "personal"
+        ? { id: { in: await listPersonalAuditPageIdsInTx(tx, scope, before, limit + 1) } }
+        : {
+            ...(scope.targetId !== undefined ? { targetId: scope.targetId } : {}),
             ...(before
                 ? {
                     OR: [
@@ -93,7 +134,9 @@ export async function listHomeAdministrationEventsInTx(
                     ],
                 }
                 : {}),
-        },
+        };
+    const rows = await tx.homeAdministrationEvent.findMany({
+        where,
         orderBy: [{ at: "desc" }, { id: "desc" }],
         take: limit + 1,
     });
