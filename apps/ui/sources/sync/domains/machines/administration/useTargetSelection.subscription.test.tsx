@@ -162,6 +162,7 @@ describe('machine administration target demand', () => {
     it('drops a confirmed-absent managed enrollment from choices while retaining its saved missing selection', async () => {
         const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
         const { createDeferred, flushHookEffects } = await import('@/dev/testkit');
+        const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
         const { useManagedMachineInventory } = await import('@/components/settings/machines/managed/useManagedMachineInventory');
         const { useMachineAdministrationTargetPickerRows } = await import('./useTargetSelection');
         const previous = storage.getState();
@@ -202,8 +203,10 @@ describe('machine administration target demand', () => {
             try {
                 expect(hook.getCurrent().selection.pickerRows.map(row => row.machine.id)).toContain(target.machineId);
                 census.resolve(Response.json({ machines: [resource] }));
-                await flushHookEffects({ cycles: 30 });
-                expect(hook.getCurrent().managed.entries[target.serverIdentityId]?.status).toBe('ready');
+                await waitForHomeGovernance(async () => {
+                    await flushHookEffects();
+                    expect(hook.getCurrent().managed.entries[target.serverIdentityId]?.status).toBe('ready');
+                });
                 for (const rows of [hook.getCurrent().selection.pickerRows, hook.getCurrent().choices]) {
                     expect(rows.map(row => row.machine.id)).toEqual(['ordinary-offline']);
                 }
