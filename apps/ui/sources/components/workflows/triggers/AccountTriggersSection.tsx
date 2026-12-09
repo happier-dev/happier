@@ -134,7 +134,7 @@ export function AccountTriggerEditorPopover(props: Readonly<{
     sets: readonly WorkflowTriggerSetV1[];
     workflowOptions: ReturnType<typeof useTriggerThenOptions>['workflowOptions'];
     accountLifetime?: ServerAccountScopeLifetime | null;
-    refresh: () => void;
+    refresh: (written?: WorkflowTriggerSetV1) => void;
     toggle: (row: Pick<AccountTriggerRow, 'automationId' | 'triggerId'>, next: boolean) => Promise<void>;
     openTriggerAsWorkflow: ReturnType<typeof useOpenTriggerAsWorkflow>;
 }>) {
@@ -299,7 +299,7 @@ function AccountTriggerPopover(props: Readonly<{
     workflowOptions: ReturnType<typeof useTriggerThenOptions>['workflowOptions'];
     refusal?: string;
     onRequestClose: () => void;
-    onWritten: () => void;
+    onWritten: (written?: WorkflowTriggerSetV1) => void;
     onToggleEnabled?: React.ComponentProps<typeof TriggerPopover>['onToggleEnabled'];
     /** A saved one-time schedule that already ran says so under the title until its time is changed. */
     subtitle?: string;
@@ -389,10 +389,10 @@ function AccountTriggerPopover(props: Readonly<{
             onSubmit={async (value, write) => {
                 if (write.observationOnly && write.trigger !== null && triggerId !== null) {
                     const { enabled: _enabled, ...definition } = write.trigger;
-                    await updateWorkflowTrigger({ automationId: set.automationId, triggerId, expectedRevision: set.revision,
+                    const saved = await updateWorkflowTrigger({ automationId: set.automationId, triggerId, expectedRevision: set.revision,
                         patch: { trigger: definition, enabled: value.enabled } },
                         props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime });
-                    props.onWritten();
+                    props.onWritten(saved.set);
                     return;
                 }
                 const target = write.target ?? (deploymentTrigger ? set.target : null);
@@ -420,7 +420,7 @@ function AccountTriggerPopover(props: Readonly<{
                     },
                 }, props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime });
                 if (deploymentTrigger) showDeploymentPushDeliveryResult(saved?.managedGithubRepositoryHook);
-                props.onWritten();
+                props.onWritten(saved.set);
             }}
             onDelete={async () => {
                 await removeWorkflowTrigger(accountTriggerRemoval(set, triggerId),

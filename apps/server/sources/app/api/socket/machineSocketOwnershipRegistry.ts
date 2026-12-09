@@ -36,6 +36,8 @@ type ClaimOwnerResult =
 
 const DEFAULT_MACHINE_SOCKET_OWNER_TTL_SECONDS = 120;
 const UNKNOWN_REDIS_CONFLICT_OWNER_SOCKET_ID = "unknown";
+/** Bounded pipeline/eval chunk size for batched machine ownership lease renewals. */
+const REFRESH_PIPELINE_BATCH_SIZE = 256;
 
 const CLAIM_IF_AVAILABLE_OR_SELF_OR_TAKEOVER_SCRIPT = [
     "local existingSocketId = redis.call('HGET', KEYS[1], 'socketId')",
@@ -69,6 +71,31 @@ const REFRESH_IF_SOCKET_ID_SCRIPT = [
     "redis.call('EXPIRE', KEYS[1], ARGV[4])",
     "return 1",
 ].join(" ");
+
+const REFRESH_BATCH_IF_SOCKET_ID_SCRIPT = [
+    "local count = #KEYS",
+    "local now = ARGV[1]",
+    "local instanceId = ARGV[2]",
+    "local ttl = ARGV[3]",
+    "local results = {}",
+    "for i = 1, count do",
+    "  local key = KEYS[i]",
+    "  local socketId = ARGV[3 + i]",
+    "  if redis.call('HGET', key, 'socketId') ~= socketId then",
+    "    results[i] = 0",
+    "  else",
+    "    redis.call('HSET', key, 'updatedAt', now, 'instanceId', instanceId)",
+    "    redis.call('EXPIRE', key, ttl)",
+    "    results[i] = 1",
+    "  end",
+    "end",
+    "return results",
+].join(" ");
+
+type MachineSocketOwnershipRedisPipeline = Readonly<{
+    eval: (...args: unknown[]) => unknown;
+    exec: () => Promise<Array<[Error | null, unknown]> | null>;
+}>;
 
 function normalizeOptionalString(value: unknown): string | undefined {
     if (typeof value !== "string") return undefined;
@@ -132,11 +159,15 @@ function resolveMachineSocketOwnerTtlSeconds(config: MachineSocketOwnershipRegis
 export function createMachineSocketOwnershipRegistry(params: Readonly<{
     io: Server;
     config: MachineSocketOwnershipRegistryConfig;
-    redis?: Pick<Redis, 'eval' | 'hmget'>;
+    redis?: Pick<Redis, 'eval' | 'hmget'> & Partial<Readonly<{ pipeline: () => MachineSocketOwnershipRedisPipeline }>>;
 }>) {
     const localOwners = new Map<string, MachineSocketOwnerSnapshot>();
-    const refreshTimers = new Map<string, NodeJS.Timeout>();
+    const refreshEntries = new Map<string, { socketId: string; nextRefreshAtMs: number }>();
+    let sharedRefreshTimer: NodeJS.Timeout | null = null;
+    let sharedRefreshTimerAtMs = Number.POSITIVE_INFINITY;
     const ttlSeconds = resolveMachineSocketOwnerTtlSeconds(params.config);
+    const refreshIntervalMs = Math.max(1000, Math.floor((ttlSeconds * 1000) / 2));
+    const refreshCoalesceWindowMs = Math.min(1000, Math.floor(refreshIntervalMs / 10));
 
     function readLocalSocket(socketId: string) {
         return params.io.sockets.sockets.get(socketId);
@@ -182,11 +213,7 @@ export function createMachineSocketOwnershipRegistry(params: Readonly<{
         if (!current) return;
         if (isSocketLive(current.socketId)) return;
         localOwners.delete(key);
-        const timer = refreshTimers.get(key);
-        if (timer) {
-            clearInterval(timer);
-            refreshTimers.delete(key);
-        }
+        stopRefreshLoop(key);
     }
 
     async function readRedisOwner(key: string): Promise<MachineSocketOwnerSnapshot | null> {
@@ -226,49 +253,173 @@ export function createMachineSocketOwnershipRegistry(params: Readonly<{
             : owner;
     }
 
-    function startRefreshLoop(key: string, socketId: string): void {
-        if (!params.config.enabled) return;
-        if (refreshTimers.has(key)) return;
+    function clearSharedRefreshTimer(): void {
+        if (sharedRefreshTimer) {
+            clearTimeout(sharedRefreshTimer);
+            sharedRefreshTimer = null;
+            sharedRefreshTimerAtMs = Number.POSITIVE_INFINITY;
+        }
+    }
+
+    function handleRefreshResult(key: string, socketId: string, refreshed: unknown): void {
+        if (refreshed !== 1) {
+            revokeLocalOwnership(key, socketId);
+        }
+    }
+
+    function handleRefreshFailure(
+        redis: Pick<Redis, 'eval'>,
+        key: string,
+        socketId: string,
+        error: unknown,
+    ): void {
+        log({ module: "machine-socket-ownership", level: "warn", reason: errorName(error) },
+            "Machine socket ownership refresh failed; disconnecting the owner");
+        const current = localOwners.get(key);
+        if (current?.socketId === socketId) {
+            void redis.eval(DEL_IF_SOCKET_ID_SCRIPT, 1, key, socketId).catch(() => {
+                // The refresh failure above is already reported; the key expires at its TTL.
+            });
+        }
+        revokeLocalOwnership(key, socketId);
+    }
+
+    function armSharedRefreshTimer(): void {
+        if (!params.config.enabled || refreshEntries.size === 0) {
+            clearSharedRefreshTimer();
+            return;
+        }
+        let earliestAtMs = Number.POSITIVE_INFINITY;
+        for (const entry of refreshEntries.values()) {
+            if (entry.nextRefreshAtMs < earliestAtMs) {
+                earliestAtMs = entry.nextRefreshAtMs;
+            }
+        }
+        if (!Number.isFinite(earliestAtMs)) {
+            clearSharedRefreshTimer();
+            return;
+        }
+        if (sharedRefreshTimer !== null && sharedRefreshTimerAtMs === earliestAtMs) return;
+        clearSharedRefreshTimer();
+        sharedRefreshTimerAtMs = earliestAtMs;
+        sharedRefreshTimer = setTimeout(() => {
+            sharedRefreshTimer = null;
+            sharedRefreshTimerAtMs = Number.POSITIVE_INFINITY;
+            runSharedRefreshTick();
+        }, Math.max(0, earliestAtMs - Date.now()));
+        sharedRefreshTimer.unref?.();
+    }
+
+    function runSharedRefreshTick(): void {
+        if (!params.config.enabled || refreshEntries.size === 0) return;
+        const now = Date.now();
+        const cutoff = now + refreshCoalesceWindowMs;
+        const due: Array<{ key: string; socketId: string }> = [];
+        for (const [key, entry] of refreshEntries) {
+            if (entry.nextRefreshAtMs <= cutoff) {
+                due.push({ key, socketId: entry.socketId });
+                entry.nextRefreshAtMs = now + refreshIntervalMs;
+            }
+        }
+        armSharedRefreshTimer();
+        if (due.length === 0) return;
+
         const redis = params.redis ?? getRedisClient();
-        const intervalMs = Math.max(1000, Math.floor((ttlSeconds * 1000) / 2));
         const instanceId = params.config.instanceId;
-        const timer = setInterval(() => {
+        const nowStr = now.toString();
+        const ttlStr = ttlSeconds.toString();
+
+        if (due.length === 1) {
+            const entry = due[0]!;
             void redis
                 .eval(
                     REFRESH_IF_SOCKET_ID_SCRIPT,
                     1,
-                    key,
-                    socketId,
-                    Date.now().toString(),
+                    entry.key,
+                    entry.socketId,
+                    nowStr,
                     instanceId,
-                    ttlSeconds.toString(),
+                    ttlStr,
                 )
-                .then((refreshed) => {
-                    if (refreshed !== 1) {
-                        revokeLocalOwnership(key, socketId);
-                    }
-                })
-                .catch((error: unknown) => {
-                    log({ module: "machine-socket-ownership", level: "warn", reason: errorName(error) },
-                        "Machine socket ownership refresh failed; disconnecting the owner");
-                    const current = localOwners.get(key);
-                    if (current?.socketId === socketId) {
-                        void redis.eval(DEL_IF_SOCKET_ID_SCRIPT, 1, key, socketId).catch(() => {
-                            // The refresh failure above is already reported; the key expires at its TTL.
-                        });
-                    }
-                    revokeLocalOwnership(key, socketId);
-                });
-        }, intervalMs);
-        timer.unref?.();
-        refreshTimers.set(key, timer);
+                .then((refreshed) => handleRefreshResult(entry.key, entry.socketId, refreshed))
+                .catch((error: unknown) => handleRefreshFailure(redis, entry.key, entry.socketId, error));
+            return;
+        }
+
+        const createPipeline = typeof redis.pipeline === "function" ? () => redis.pipeline!() : null;
+        for (let offset = 0; offset < due.length; offset += REFRESH_PIPELINE_BATCH_SIZE) {
+            const chunk = due.slice(offset, offset + REFRESH_PIPELINE_BATCH_SIZE);
+            if (createPipeline) {
+                const pipeline = createPipeline();
+                for (const entry of chunk) {
+                    pipeline.eval(
+                        REFRESH_IF_SOCKET_ID_SCRIPT,
+                        1,
+                        entry.key,
+                        entry.socketId,
+                        nowStr,
+                        instanceId,
+                        ttlStr,
+                    );
+                }
+                void pipeline.exec()
+                    .then((results) => {
+                        for (let i = 0; i < chunk.length; i += 1) {
+                            const entry = chunk[i]!;
+                            const tuple = results?.[i];
+                            if (!tuple) {
+                                handleRefreshFailure(redis, entry.key, entry.socketId, new Error("redis_pipeline_empty"));
+                                continue;
+                            }
+                            const [err, refreshed] = tuple;
+                            if (err) {
+                                handleRefreshFailure(redis, entry.key, entry.socketId, err);
+                            } else {
+                                handleRefreshResult(entry.key, entry.socketId, refreshed);
+                            }
+                        }
+                    })
+                    .catch((error: unknown) => {
+                        for (const entry of chunk) {
+                            handleRefreshFailure(redis, entry.key, entry.socketId, error);
+                        }
+                    });
+            } else {
+                void redis
+                    .eval(
+                        REFRESH_BATCH_IF_SOCKET_ID_SCRIPT,
+                        chunk.length,
+                        ...chunk.map((entry) => entry.key),
+                        nowStr,
+                        instanceId,
+                        ttlStr,
+                        ...chunk.map((entry) => entry.socketId),
+                    )
+                    .then((results) => {
+                        const list = Array.isArray(results) ? results : [];
+                        for (let i = 0; i < chunk.length; i += 1) {
+                            const entry = chunk[i]!;
+                            handleRefreshResult(entry.key, entry.socketId, list[i]);
+                        }
+                    })
+                    .catch((error: unknown) => {
+                        for (const entry of chunk) {
+                            handleRefreshFailure(redis, entry.key, entry.socketId, error);
+                        }
+                    });
+            }
+        }
+    }
+
+    function startRefreshLoop(key: string, socketId: string): void {
+        if (!params.config.enabled) return;
+        refreshEntries.set(key, { socketId, nextRefreshAtMs: Date.now() + refreshIntervalMs });
+        armSharedRefreshTimer();
     }
 
     function stopRefreshLoop(key: string): void {
-        const timer = refreshTimers.get(key);
-        if (!timer) return;
-        clearInterval(timer);
-        refreshTimers.delete(key);
+        if (!refreshEntries.delete(key)) return;
+        armSharedRefreshTimer();
     }
 
     return {

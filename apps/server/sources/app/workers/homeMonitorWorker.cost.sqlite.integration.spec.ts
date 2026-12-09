@@ -1,0 +1,115 @@
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { AutomationDefinitionCreateRequestSchema } from "@happier-dev/protocol/automations/automationApiV3";
+import { AutomationTriggerIdSchema } from "@happier-dev/protocol/automations/automationTriggerIdentity";
+
+import { createAutomation } from "@/app/automations/automationCrudService";
+import { db } from "@/storage/db";
+import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
+import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
+import { setHomeMonitor } from "./homeMonitorPlacement";
+import { startHomeMonitorWorker } from "./homeMonitorWorker";
+
+let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
+beforeAll(async () => {
+    harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "home-monitor-cost-", initAuth: false });
+}, 120_000);
+afterAll(async () => {
+    await harness?.close();
+});
+
+describe("homeMonitorWorker batch drain & self-hosted admission cost contract", () => {
+    it("drains 32 due HTTP monitors with batched trigger discovery and 1 HomeSettings read instead of per-monitor findFirst + tx", async () => {
+        const MONITOR_COUNT = 32;
+        const CONCURRENCY = 16;
+        vi.stubEnv("HAPPIER_HOME_MONITOR_CONCURRENCY", String(CONCURRENCY));
+
+        const now = Date.now();
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const machine = await db.machine.create({
+            data: { id: randomUUID(), accountId: account.id, installationId: randomUUID(), metadata: "{}" },
+        });
+        const automation = await createAutomation({
+            accountId: account.id,
+            input: AutomationDefinitionCreateRequestSchema.parse({
+                automationId: randomUUID(),
+                name: "Bulk monitors",
+                enabled: true,
+                executionRecipe: {
+                    v: 1,
+                    templateVersion: 1,
+                    triggerEvidence: null,
+                    target: { kind: "contributedAction", action: { pluginId: "com.example.jobs", localId: "investigate" } },
+                    template: { t: "plain", v: { v: 1, prompt: "", actionInput: { kind: "eventPayload" } } },
+                },
+                assignments: [{ machineId: machine.id }],
+                triggers: [],
+            }),
+        });
+
+        const triggerIds: string[] = [];
+        for (let i = 0; i < MONITOR_COUNT; i += 1) {
+            const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+            triggerIds.push(triggerId);
+            const placed = await setHomeMonitor({
+                accountId: account.id,
+                now: new Date(now - (MONITOR_COUNT - i)),
+                input: {
+                    placement: "server",
+                    automationId: automation.id,
+                    triggerId,
+                    expectedRevision: null,
+                    definition: {
+                        kind: "http",
+                        target: { endpoint: `https://example.com/m-${i}`, expectStatus: 200 },
+                        intervalSeconds: 60,
+                        timeoutMs: 30_000,
+                        consecutiveFailuresBeforeAlerting: 2,
+                    },
+                },
+            });
+            expect(placed).toMatchObject({ ok: true });
+        }
+
+        let triggerReadQueries = 0;
+        let homeSettingsReads = 0;
+        const stopObserving = observePrismaRequests(db, {
+            before: (request) => {
+                if (request.model === "AutomationTrigger" && (request.action === "findFirst" || request.action === "findMany")) {
+                    triggerReadQueries += 1;
+                }
+                if (request.model === "HomeSettings") {
+                    homeSettingsReads += 1;
+                }
+            },
+        });
+
+        let probes = 0;
+        const worker = startHomeMonitorWorker({
+            now: () => now,
+            arm: () => () => {},
+            http: async () => {
+                probes += 1;
+                return 200;
+            },
+        });
+
+        try {
+            await worker.settled();
+            expect(probes).toBe(MONITOR_COUNT);
+            // Before fix: 32+ per-monitor findFirsts + up to 32 completion wakes (~65 reads)
+            // and 32 HomeSettings reads inside 32 probe-admission transactions.
+            // After fix: batched findMany + single wave HomeSettings read (<= 10 trigger reads, <= 4 HomeSettings reads).
+            expect(triggerReadQueries).toBeLessThanOrEqual(10);
+            expect(homeSettingsReads).toBeLessThanOrEqual(4);
+        } finally {
+            await worker.stop();
+            stopObserving();
+            await db.automationTrigger.updateMany({
+                where: { id: { in: triggerIds } },
+                data: { enabled: false, scheduledAt: null },
+            });
+            vi.unstubAllEnvs();
+        }
+    });
+});

@@ -18,14 +18,20 @@ const AUTOMATION_SCHEDULE_DATABASE_RECOVERY_MS = 10_000;
 /** Private query-memory budget; it does not cap due work in one pass. */
 const AUTOMATION_SCHEDULE_SCAN_PAGE_SIZE = 128;
 
+/** Escalating probe sizes for next-deadline lookup so idle wakes read 1 row instead of 128. */
+const NEXT_SCHEDULE_TRIGGER_PROBE_SIZES = [1, 8, 32, AUTOMATION_SCHEDULE_SCAN_PAGE_SIZE] as const;
+
 type ScheduleDeadlineFilter = { lte: Date } | { gt: Date };
 
 async function findNextScheduleTrigger(after: Date) {
     let scanCursor: AutomationScheduleScanCursor | null = null;
+    let probeIndex = 0;
     do {
-        const page = await findEligibleScheduleTriggerPage({ nextRunAt: { gt: after }, scanCursor });
+        const take = NEXT_SCHEDULE_TRIGGER_PROBE_SIZES[Math.min(probeIndex, NEXT_SCHEDULE_TRIGGER_PROBE_SIZES.length - 1)]!;
+        const page = await findEligibleScheduleTriggerPage({ nextRunAt: { gt: after }, scanCursor, take });
         if (page.eligible[0]) return page.eligible[0];
         scanCursor = page.continuationCursor;
+        probeIndex += 1;
     } while (scanCursor !== null);
     return null;
 }
@@ -35,6 +41,7 @@ export type AutomationScheduleScanCursor = Readonly<{ nextRunAt: Date; id: strin
 async function findScheduleTriggerCandidates(
     nextRunAt: ScheduleDeadlineFilter,
     cursor: AutomationScheduleScanCursor | null,
+    take: number,
 ) {
     return await db.automationTrigger.findMany({
         where: {
@@ -53,7 +60,7 @@ async function findScheduleTriggerCandidates(
                 }),
         },
         orderBy: [{ nextRunAt: "asc" }, { id: "asc" }],
-        take: AUTOMATION_SCHEDULE_SCAN_PAGE_SIZE,
+        take,
         select: { id: true, revision: true, nextRunAt: true, automation: { select: { id: true, accountId: true } } },
     });
 }
@@ -68,12 +75,15 @@ async function findScheduleTriggerCandidates(
 async function findEligibleScheduleTriggerPage(params: Readonly<{
     nextRunAt: ScheduleDeadlineFilter;
     scanCursor?: AutomationScheduleScanCursor | null;
+    take?: number;
     shouldStop?: () => boolean;
 }>) {
     if (params.shouldStop?.()) return { eligible: [], continuationCursor: null };
+    const take = params.take ?? AUTOMATION_SCHEDULE_SCAN_PAGE_SIZE;
     const candidates = await findScheduleTriggerCandidates(
         params.nextRunAt,
         params.scanCursor ?? null,
+        take,
     );
     if (candidates.length === 0 || params.shouldStop?.()) {
         return { eligible: [], continuationCursor: null };
@@ -96,7 +106,7 @@ async function findEligibleScheduleTriggerPage(params: Readonly<{
     const last = candidates.at(-1);
     return {
         eligible: candidates.filter((candidate) => !openTriggerIds.has(candidate.id)),
-        continuationCursor: candidates.length === AUTOMATION_SCHEDULE_SCAN_PAGE_SIZE
+        continuationCursor: candidates.length === take
             && last?.nextRunAt
             ? { nextRunAt: last.nextRunAt, id: last.id }
             : null,

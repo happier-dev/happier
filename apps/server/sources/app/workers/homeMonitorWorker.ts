@@ -7,6 +7,7 @@ import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfi
 import { admitHomeMonitorTransitionInTx } from '@/app/automations/automationEventAdmissionService';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
+import { resolveLimitTable } from '@/app/plans/accountLimits';
 import { admitServerMonitorProbeInTx } from '@/app/plans/accountPlanEntitlement';
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
 import { db } from '@/storage/db';
@@ -38,15 +39,56 @@ export function startHomeMonitorWorker(options: Readonly<{
     const running = new Map<string, Promise<void>>();
     let active: Promise<void> | null = null;
     let cancelTimer: (() => void) | null = null;
+    let armedTimerAtMs = Number.POSITIVE_INFINITY;
+    let earliestCompletedUnparkedAtMs = Number.POSITIVE_INFINITY;
     let dirty = false;
+    let queueMayHaveMoreDue = false;
+
+    function armNextWake(atMs: number): void {
+        cancelTimer?.();
+        armedTimerAtMs = atMs;
+        cancelTimer = arm(atMs, wake);
+    }
+
+    function armDrainIdleWake(due: Date | null | undefined): void {
+        const nextAtMs = Math.min(due?.getTime() ?? Number.POSITIVE_INFINITY, earliestCompletedUnparkedAtMs);
+        earliestCompletedUnparkedAtMs = Number.POSITIVE_INFINITY;
+        if (Number.isFinite(nextAtMs)) armNextWake(nextAtMs);
+    }
+
+    function clearNextWake(): void {
+        cancelTimer?.();
+        cancelTimer = null;
+        armedTimerAtMs = Number.POSITIVE_INFINITY;
+    }
+
+    const triggerSelect = {
+        id: true, automationId: true, revision: true, scheduledAt: true, kind: true,
+        eventPluginId: true, eventLocalId: true, sourceSelectorId: true, definitionEnvelope: true, subjectKind: true, subjectKey: true,
+        automation: { select: { accountId: true } },
+    } as const;
 
     function findNextTrigger() {
         return db.automationTrigger.findFirst({
             where: { ...activeHomeMonitorWhere, ...(running.size ? { id: { notIn: [...running.keys()] } } : {}) },
             orderBy: [{ scheduledAt: 'asc' }, { id: 'asc' }],
-            select: { id: true, automationId: true, revision: true, scheduledAt: true, kind: true,
-                eventPluginId: true, eventLocalId: true, sourceSelectorId: true, definitionEnvelope: true, subjectKind: true, subjectKey: true,
-                automation: { select: { accountId: true } } },
+            select: triggerSelect,
+        });
+    }
+
+    function findDueTriggers(atMs: number, take: number, excludeIds: readonly string[] = []) {
+        const excluded = running.size > 0 || excludeIds.length > 0
+            ? [...new Set([...running.keys(), ...excludeIds])]
+            : [];
+        return db.automationTrigger.findMany({
+            where: {
+                ...activeHomeMonitorWhere,
+                scheduledAt: { lte: new Date(atMs) },
+                ...(excluded.length > 0 ? { id: { notIn: excluded } } : {}),
+            },
+            orderBy: [{ scheduledAt: 'asc' }, { id: 'asc' }],
+            take,
+            select: triggerSelect,
         });
     }
 
@@ -56,24 +98,29 @@ export function startHomeMonitorWorker(options: Readonly<{
         claimed: Prisma.AutomationTriggerWhereInput,
         due: Date,
         checkedAt: number,
-    ): Promise<void> {
+        waveEnv: NodeJS.ProcessEnv,
+        selfHostedUnlimited: boolean,
+    ): Promise<{ parked: boolean }> {
         const accountId = trigger.automation.accountId;
         const bundled = BUNDLED_HOME_MONITOR_SUBJECT_KINDS.some(kind => kind === trigger.subjectKind);
         const bundledMachineId = bundled ? trigger.subjectKey ?? undefined : undefined;
         if (bundled && (trigger.subjectKind !== BUNDLED_HOME_MONITOR_DAEMON_SUBJECT
             || !bundledMachineId || !isMachineBoundHomeMonitor(state.definition, bundledMachineId))) {
             await db.automationTrigger.updateMany({ where: claimed, data: { scheduledAt: null } });
-            return;
+            return { parked: true };
         }
-        const probeAdmission = await inTx(async tx => {
-            const result = await admitServerMonitorProbeInTx(tx, accountId, await readHomeEffectiveEnv({ tx }), new Date(checkedAt),
-                { bundledMachineId, pendingTransition: state.pending !== undefined });
-            if (!result.ok && result.park) {
-                await tx.automationTrigger.updateMany({ where: claimed, data: { scheduledAt: null } });
-            }
-            return result;
-        });
-        if (!probeAdmission.ok) return;
+        // Self-hosted servers (no paid plans configured) with non-bundled monitors admit in 0 DB queries.
+        if (!selfHostedUnlimited || bundledMachineId !== undefined) {
+            const probeAdmission = await inTx(async tx => {
+                const result = await admitServerMonitorProbeInTx(tx, accountId, waveEnv, new Date(checkedAt),
+                    { bundledMachineId, pendingTransition: state.pending !== undefined });
+                if (!result.ok && result.park) {
+                    await tx.automationTrigger.updateMany({ where: claimed, data: { scheduledAt: null } });
+                }
+                return result;
+            });
+            if (!probeAdmission.ok) return { parked: probeAdmission.park === true };
+        }
         const settle = async (pending: NonNullable<StoredHomeMonitor['pending']>, failures: number) => {
             await inTx(async tx => {
                 await acquireWorkflowPublicationLocksInTx(tx, { accountId, automationIds: [trigger.automationId] }, { intent: 'exclusive' });
@@ -96,7 +143,7 @@ export function startHomeMonitorWorker(options: Readonly<{
         };
         if (state.pending) {
             await settle(state.pending, state.consecutiveFailures);
-            return;
+            return { parked: false };
         }
         const { definition } = state;
         let lastAcceptedAt: Date | null | undefined;
@@ -126,47 +173,125 @@ export function startHomeMonitorWorker(options: Readonly<{
         const previousStatus = change.settled ? status : state.previousStatus;
         if (change.transition) {
             await settle({ dueMs: due.getTime(), transition: change.transition, status }, failures);
-            return;
+            return { parked: false };
         }
-        if (failures === state.consecutiveFailures && previousStatus === state.previousStatus) return;
+        if (failures === state.consecutiveFailures && previousStatus === state.previousStatus) return { parked: false };
         await db.automationTrigger.updateMany({ where: claimed,
             data: { definitionEnvelope: JSON.stringify({ ...state, previousStatus, consecutiveFailures: failures }) } });
+        return { parked: false };
     }
 
     async function drain(): Promise<void> {
+        let waveEnv: NodeJS.ProcessEnv | undefined;
+        let selfHostedUnlimited = false;
+        let seenDueInPass = false;
+
         while (!controller.signal.aborted && running.size < concurrency) {
             dirty = false;
-            const trigger = await findNextTrigger();
-            const due = trigger?.scheduledAt;
-            if (controller.signal.aborted) return;
-            if (!trigger || !due || due.getTime() > now()) {
-                if (dirty) continue;
-                if (due) cancelTimer = arm(due.getTime(), wake);
-                return;
+            const needed = concurrency - running.size;
+            let batch: NonNullable<Awaited<ReturnType<typeof findNextTrigger>>>[];
+
+            if (!seenDueInPass && running.size === 0) {
+                const first = await findNextTrigger();
+                if (controller.signal.aborted) return;
+                const due = first?.scheduledAt;
+                if (!first || !due || due.getTime() > now()) {
+                    if (dirty) continue;
+                    queueMayHaveMoreDue = false;
+                    armDrainIdleWake(due);
+                    return;
+                }
+                seenDueInPass = true;
+                if (needed > 1) {
+                    const more = await findDueTriggers(now(), needed - 1, [first.id]);
+                    if (controller.signal.aborted) return;
+                    batch = [first, ...more];
+                } else {
+                    batch = [first];
+                }
+            } else {
+                batch = await findDueTriggers(now(), needed);
+                if (controller.signal.aborted) return;
+                if (batch.length === 0) {
+                    const next = await findNextTrigger();
+                    if (controller.signal.aborted) return;
+                    const due = next?.scheduledAt;
+                    if (!next || !due || due.getTime() > now()) {
+                        if (dirty) continue;
+                        queueMayHaveMoreDue = false;
+                        armDrainIdleWake(due);
+                        return;
+                    }
+                    batch = [next];
+                }
+                seenDueInPass = true;
             }
 
-            const checkedAt = now();
-            const state = readStoredHomeMonitor(trigger.definitionEnvelope);
-            const identity = { ...activeHomeMonitorWhere, id: trigger.id, revision: trigger.revision };
-            const current = { ...identity, scheduledAt: due };
-            if (!state) {
-                warn({ module: 'home-monitor', triggerId: trigger.id }, 'Home monitor definition is invalid');
-                await db.automationTrigger.updateMany({ where: current, data: { enabled: false, scheduledAt: null } });
-                continue;
+            if (waveEnv === undefined) {
+                waveEnv = await readHomeEffectiveEnv();
+                if (controller.signal.aborted) return;
+                const table = resolveLimitTable(waveEnv);
+                selfHostedUnlimited = table.ok && table.plans.size === 0;
             }
-            // Advance the due cursor before opening a socket. Only the successful owner may probe.
-            // A stopped process leaves the row eligible again at the next normal check.
-            const nextDeadline = new Date(checkedAt + state.definition.intervalSeconds * 1_000);
-            const claim = await db.automationTrigger.updateMany({ where: current, data: { scheduledAt: nextDeadline } });
-            if (claim.count === 0 || controller.signal.aborted) continue;
-            const claimed = { ...identity, scheduledAt: nextDeadline };
-            const job = runClaimedTrigger(trigger, state, claimed, due, checkedAt).catch((error: unknown) => {
-                if (!controller.signal.aborted) reportFailure(error, trigger.id);
-            }).finally(() => {
-                running.delete(trigger.id);
-                wake();
-            });
-            running.set(trigger.id, job);
+
+            let filledBatch = batch.length >= needed;
+            for (const trigger of batch) {
+                if (controller.signal.aborted || running.size >= concurrency) break;
+                const due = trigger.scheduledAt;
+                if (!due) continue;
+                const checkedAt = now();
+                const state = readStoredHomeMonitor(trigger.definitionEnvelope);
+                const identity = { ...activeHomeMonitorWhere, id: trigger.id, revision: trigger.revision };
+                const current = { ...identity, scheduledAt: due };
+                if (!state) {
+                    warn({ module: 'home-monitor', triggerId: trigger.id }, 'Home monitor definition is invalid');
+                    await db.automationTrigger.updateMany({ where: current, data: { enabled: false, scheduledAt: null } });
+                    filledBatch = true;
+                    continue;
+                }
+                // Advance the due cursor before opening a socket. Only the successful owner may probe.
+                // A stopped process leaves the row eligible again at the next normal check.
+                const nextDeadline = new Date(checkedAt + state.definition.intervalSeconds * 1_000);
+                const claim = await db.automationTrigger.updateMany({ where: current, data: { scheduledAt: nextDeadline } });
+                if (claim.count === 0 || controller.signal.aborted) continue;
+                const claimed = { ...identity, scheduledAt: nextDeadline };
+                let parked = false;
+                const job = runClaimedTrigger(trigger, state, claimed, due, checkedAt, waveEnv, selfHostedUnlimited).then(
+                    (outcome) => { parked = outcome.parked; },
+                    (error: unknown) => {
+                        if (!controller.signal.aborted) reportFailure(error, trigger.id);
+                    },
+                ).finally(() => {
+                    running.delete(trigger.id);
+                    if (controller.signal.aborted) return;
+                    if (queueMayHaveMoreDue || dirty) {
+                        wake();
+                    } else if (!parked) {
+                        if (active) {
+                            earliestCompletedUnparkedAtMs = Math.min(earliestCompletedUnparkedAtMs, nextDeadline.getTime());
+                        } else if (nextDeadline.getTime() < armedTimerAtMs) {
+                            armNextWake(nextDeadline.getTime());
+                        }
+                    }
+                });
+                running.set(trigger.id, job);
+            }
+
+            if (running.size >= concurrency) {
+                queueMayHaveMoreDue = true;
+                return;
+            }
+            if (!filledBatch) {
+                const next = await findNextTrigger();
+                if (controller.signal.aborted) return;
+                const due = next?.scheduledAt;
+                if (!next || !due || due.getTime() > now()) {
+                    if (dirty) continue;
+                    queueMayHaveMoreDue = false;
+                    armDrainIdleWake(due);
+                    return;
+                }
+            }
         }
     }
 
@@ -178,15 +303,14 @@ export function startHomeMonitorWorker(options: Readonly<{
 
     function wake(): void {
         if (controller.signal.aborted) return;
-        cancelTimer?.();
-        cancelTimer = null;
+        clearNextWake();
         dirty = true;
         if (active || running.size >= concurrency) return;
         active = drain().catch((error: unknown) => {
             if (controller.signal.aborted) return;
             reportFailure(error);
             // Reuse the Automation schedule worker's database recovery cadence.
-            cancelTimer = arm(now() + 10_000, wake);
+            armNextWake(now() + 10_000);
         }).finally(() => {
             active = null;
             if (dirty && !cancelTimer) wake();
@@ -203,7 +327,7 @@ export function startHomeMonitorWorker(options: Readonly<{
         async stop(): Promise<void> {
             controller.abort();
             unsubscribe();
-            cancelTimer?.();
+            clearNextWake();
             await settled();
         },
     };

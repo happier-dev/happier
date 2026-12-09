@@ -5,7 +5,7 @@ import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/trigg
 import { Modal } from '@/modal';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import {
@@ -44,16 +44,37 @@ const LazyAccountTriggerEditorPopover = retryableLazy(() =>
  */
 export function useAccountWorkflowEditor(props: Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
-    read: Pick<ReturnType<typeof useWorkflowTriggerSets>, 'sets' | 'retry' | 'attachedPage'>;
+    read: Pick<ReturnType<typeof useWorkflowTriggerSets>, 'sets' | 'retry' | 'attachedPage'>
+        & Partial<Pick<ReturnType<typeof useWorkflowTriggerSets>, 'acknowledge'>>;
     /** A selected Session attachment can arrive before its admitted lifetime page. */
     lifetimeSessionId?: string;
     /** Callers that do not render workflow target titles while popovers are closed pass `false`. */
     titlesEnabled?: boolean;
 }>) {
-    const { sets, retry: refresh } = props.read;
+    const { sets, retry: refresh, attachedPage, acknowledge } = props.read;
     const captureLifetime = () => props.accountLifetime === undefined
         ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
     const actionOptions = props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime };
+    const reconcileWrite = React.useCallback((written?: WorkflowTriggerSetV1) => {
+        if (attachedPage !== undefined || !written) {
+            refresh();
+            return;
+        }
+        const activeScope = captureActiveServerAccountScopeLifetime()?.scope ?? null;
+        const isFocused = props.accountLifetime === undefined || Boolean(
+            props.accountLifetime && activeScope
+            && areServerAccountScopesEqual(props.accountLifetime.scope, activeScope),
+        );
+        if (isFocused) {
+            // Focused Account writes already applied their canonical receipt in `callTriggerAction`.
+            return;
+        }
+        if (acknowledge) {
+            acknowledge(written);
+            return;
+        }
+        refresh();
+    }, [attachedPage, props.accountLifetime, acknowledge, refresh]);
     // History is the open settings' pushed page (the same shell, popover or sheet), so it opens where the person is.
     const [open, setOpen] = React.useState<AccountWorkflowEditorOpenState | null>(null);
     const thenOptions = useTriggerThenOptions({
@@ -73,9 +94,9 @@ export function useAccountWorkflowEditor(props: Readonly<{
             accountLifetime,
             ...(context === undefined ? {} : { context }),
         });
-        refresh();
+        reconcileWrite(write.set);
         return write;
-    }, [refresh]);
+    }, [reconcileWrite]);
     const readSet = async (automationId: string) => {
         const held = sets.find(candidate => candidate.automationId === automationId);
         if (held) return held;
@@ -142,7 +163,7 @@ export function useAccountWorkflowEditor(props: Readonly<{
             if (!lifetime?.isCurrent()) return;
             // The Action owns the confirmation; declining it leaves the row and says nothing.
             await removeWorkflowTrigger(accountTriggerRemoval(set, row.triggerId), actionOptions);
-            refresh();
+            reconcileWrite();
         } catch (error) {
             if (error instanceof WorkflowActionError && error.rawCode === 'approval_canceled') return;
             void Modal.alert(t('workflows.triggers.section.saveFailed'), formatWorkflowProblemMessage(error));
@@ -162,8 +183,8 @@ export function useAccountWorkflowEditor(props: Readonly<{
                     confirmText: t(next ? 'workflows.triggers.popover.turnOn' : 'workflows.triggers.popover.turnOff'),
                 })) return;
             if (!lifetime?.isCurrent()) return;
-            await writeAccountTriggerEnabled(set, row.triggerId, next, props.accountLifetime);
-            refresh();
+            const write = await writeAccountTriggerEnabled(set, row.triggerId, next, props.accountLifetime);
+            reconcileWrite(write.set);
         } catch (error) {
             void Modal.alert(t('workflows.triggers.section.saveFailed'), formatWorkflowProblemMessage(error));
         } finally {
@@ -178,7 +199,7 @@ export function useAccountWorkflowEditor(props: Readonly<{
                 sets={sets}
                 workflowOptions={thenOptions.workflowOptions}
                 accountLifetime={props.accountLifetime}
-                refresh={refresh}
+                refresh={reconcileWrite}
                 toggle={toggle}
                 openTriggerAsWorkflow={openTriggerAsWorkflow}
             />

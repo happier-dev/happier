@@ -358,25 +358,43 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
             }
         }
     }
-    for (const trigger of recurringTriggersToAdvance) {
-        const nextRunAt = resolveScheduledRunDueAt({
-            now: params.now,
-            scheduleKind: trigger.scheduleKind,
-            everyMs: trigger.everyMs,
-            scheduleExpr: trigger.scheduleExpr,
-            timezone: trigger.timezone,
-            nextRunAt: trigger.nextRunAt,
-        });
-        const updated = await params.tx.automationTrigger.updateMany({
-            where: {
-                id: trigger.id,
-                automationId: trigger.automationId,
-                revision: trigger.revision,
+    if (recurringTriggersToAdvance.length > 0) {
+        const recurringByNextRunAt = new Map<string, {
+            nextRunAt: Date | null;
+            triggers: typeof recurringTriggersToAdvance;
+        }>();
+        for (const trigger of recurringTriggersToAdvance) {
+            const nextRunAt = resolveScheduledRunDueAt({
+                now: params.now,
+                scheduleKind: trigger.scheduleKind,
+                everyMs: trigger.everyMs,
+                scheduleExpr: trigger.scheduleExpr,
+                timezone: trigger.timezone,
                 nextRunAt: trigger.nextRunAt,
-            },
-            data: { nextRunAt },
-        });
-        if (updated.count > 0) advancedAutomationIds.push(trigger.automationId);
+            });
+            const key = nextRunAt === null ? "null" : String(nextRunAt.getTime());
+            const group = recurringByNextRunAt.get(key);
+            if (group) group.triggers.push(trigger);
+            else recurringByNextRunAt.set(key, { nextRunAt, triggers: [trigger] });
+        }
+        for (const group of recurringByNextRunAt.values()) {
+            for (const chunk of portableQueryChunks({ values: group.triggers, bindingsPerValue: 4, fixedBindings: 1 })) {
+                const updated = await params.tx.automationTrigger.updateMany({
+                    where: {
+                        OR: chunk.map((trigger) => ({
+                            id: trigger.id,
+                            automationId: trigger.automationId,
+                            revision: trigger.revision,
+                            nextRunAt: trigger.nextRunAt,
+                        })),
+                    },
+                    data: { nextRunAt: group.nextRunAt },
+                });
+                if (updated.count > 0) {
+                    for (const trigger of chunk) advancedAutomationIds.push(trigger.automationId);
+                }
+            }
+        }
     }
     if (advancedAutomationIds.length > 0) {
         await markSharedWorkflowTriggerSummariesChangedInTx(params.tx, advancedAutomationIds);
