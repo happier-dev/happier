@@ -7,7 +7,10 @@ import {
     type PluginInvocationContext,
 } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { createPluginEventAutomationSetupResultV1JsonSchema } from '@happier-dev/plugin-sdk/events';
+import {
+    createPluginEventAutomationSetupResultV1JsonSchema,
+    type PluginEventObservationV1,
+} from '@happier-dev/plugin-sdk/events';
 import {
     defineProtocolLiteral,
     defineProtocolNumber,
@@ -181,6 +184,7 @@ export function createFolderArrivalEventSourceAdapter(
         watcherError: string | null;
         settleTimers: Map<string, ReturnType<typeof setTimeout>>;
         settledQueue: Map<string, PendingSettledFile>;
+        emittedSettled: WeakSet<PendingSettledFile>;
     };
 
     const liveWatchers = new Map<string, LiveWatchState>();
@@ -236,10 +240,8 @@ export function createFolderArrivalEventSourceAdapter(
     function attachWatcher(sourceInstanceId: string, state: LiveWatchState): boolean {
         try {
             const watcher = watchDirectory(state.directoryPath, (_eventType, rawFilename) => {
-                if (!rawFilename) return;
-                const filename = typeof rawFilename === 'string' ? rawFilename : rawFilename.toString('utf8');
-                if (!filename || filename.includes('/') || filename.includes('\\')) return;
-                scheduleSettleCheck(sourceInstanceId, state, filename);
+                if (typeof rawFilename !== 'string' || !rawFilename || rawFilename.includes('/') || rawFilename.includes('\\')) return;
+                scheduleSettleCheck(sourceInstanceId, state, rawFilename);
             });
             watcher.on('error', () => {
                 disposeWatchState(state);
@@ -281,6 +283,7 @@ export function createFolderArrivalEventSourceAdapter(
             watcherError: null,
             settleTimers: new Map(),
             settledQueue: new Map(),
+            emittedSettled: new WeakSet(),
         };
         const attached = attachWatcher(sourceInstanceId, state);
         liveWatchers.set(sourceInstanceId, state);
@@ -336,7 +339,7 @@ export function createFolderArrivalEventSourceAdapter(
                     observations: [],
                     complete: true,
                     nextEligibleAt: observedAt + 30_000,
-                    status: { state: 'degraded', code: 'watcher_error' },
+                    status: { state: 'attention', code: 'watcher_error' },
                 };
             }
 
@@ -352,7 +355,7 @@ export function createFolderArrivalEventSourceAdapter(
                         observations: [],
                         complete: true,
                         nextEligibleAt: observedAt + 30_000,
-                        status: { state: 'degraded', code: 'watcher_error' },
+                        status: { state: 'attention', code: 'watcher_error' },
                     };
                 }
                 return {
@@ -370,7 +373,7 @@ export function createFolderArrivalEventSourceAdapter(
                     },
                     complete: true,
                     nextEligibleAt: null,
-                    ...(watcherDegraded ? { status: { state: 'degraded' as const, code: 'watcher_error' } } : {}),
+                    ...(watcherDegraded ? { status: { state: 'attention' as const, code: 'watcher_error' } } : {}),
                 };
             }
 
@@ -386,13 +389,13 @@ export function createFolderArrivalEventSourceAdapter(
                         observations: [],
                         complete: true,
                         nextEligibleAt: observedAt + 30_000,
-                        status: { state: 'degraded', code: 'watcher_error' },
+                        status: { state: 'attention', code: 'watcher_error' },
                     };
                 }
                 const missedAny = Object.keys(currentFiles).some((name) => !(name in stored.files));
                 const status = watcherDegraded
-                    ? { state: 'degraded' as const, code: 'watcher_error' }
-                    : (missedAny ? { state: 'degraded' as const, code: 'observation_gap' } : undefined);
+                    ? { state: 'attention' as const, code: 'watcher_error' }
+                    : (missedAny ? { state: 'attention' as const, code: 'observation_gap' } : undefined);
                 return {
                     observations: [],
                     checkpoint: {
@@ -423,7 +426,7 @@ export function createFolderArrivalEventSourceAdapter(
                     observations: [],
                     complete: true,
                     nextEligibleAt: observedAt + 30_000,
-                    status: { state: 'degraded', code: 'watcher_error' },
+                    status: { state: 'attention', code: 'watcher_error' },
                 };
             }
             const nextFiles: Record<string, FileSnapshot> = {};
@@ -432,7 +435,7 @@ export function createFolderArrivalEventSourceAdapter(
                     nextFiles[name] = snap;
                 }
             }
-            const observations = [];
+            const observations: PluginEventObservationV1[] = [];
             const committedSettled = Array.from(state.settledQueue.entries());
             for (const [relativePath, settled] of committedSettled) {
                 const prev = stored.files[relativePath];
@@ -451,12 +454,16 @@ export function createFolderArrivalEventSourceAdapter(
                     String(settled.sizeBytes),
                     String(settled.mtimeMs),
                 ]);
+                const observedDelta: 0 | 1 = state.emittedSettled.has(settled) ? 0 : 1;
+                state.emittedSettled.add(settled);
                 observations.push({
                     eventRef: { pluginId: MACHINE_SERVICES_PLUGIN_ID, localId: FOLDER_FILE_ARRIVED_EVENT },
                     sourceInstanceId: definition.sourceInstanceId,
                     sourceContractVersion: 1,
                     occurrenceId,
                     occurredAt: settled.arrivedAt,
+                    observationReceivedAt: settled.arrivedAt,
+                    observedDelta,
                     payload: {
                         relativePath,
                         sizeBytes: settled.sizeBytes,
@@ -482,7 +489,7 @@ export function createFolderArrivalEventSourceAdapter(
                 },
                 complete: true,
                 nextEligibleAt: null,
-                ...(watcherDegraded ? { status: { state: 'degraded' as const, code: 'watcher_error' } } : {}),
+                ...(watcherDegraded ? { status: { state: 'attention' as const, code: 'watcher_error' } } : {}),
             };
         },
 

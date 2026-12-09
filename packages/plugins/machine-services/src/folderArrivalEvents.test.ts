@@ -177,6 +177,8 @@ describe('settled machine-local folder file-arrival observer', () => {
             });
             expect(arrival.observations).toHaveLength(1);
             expect(arrival.observations[0]?.eventRef).toEqual({ pluginId, localId: FOLDER_FILE_ARRIVED_EVENT });
+            expect(arrival.observations[0]?.observationReceivedAt).toBe(arrival.observations[0]?.occurredAt);
+            expect(arrival.observations[0]?.observedDelta).toBe(1);
             expect(arrival.observations[0]?.payload).toMatchObject({
                 relativePath: 'receipt.pdf',
                 sizeBytes: Buffer.byteLength('pdf-bytes-12345'),
@@ -228,7 +230,7 @@ describe('settled machine-local folder file-arrival observer', () => {
                 source: decoded,
                 isCurrent: async () => true,
             });
-            expect(reconnectResult.status).toEqual({ state: 'degraded', code: 'observation_gap' });
+            expect(reconnectResult.status).toEqual({ state: 'attention', code: 'observation_gap' });
             expect(reconnectResult.observations).toHaveLength(0);
             expect(reconnectResult.complete).toBe(true);
             expect(reconnectResult.nextEligibleAt).toBeNull();
@@ -285,7 +287,7 @@ describe('settled machine-local folder file-arrival observer', () => {
                 source: decoded,
                 isCurrent: async () => true,
             });
-            expect(afterError.status).toEqual({ state: 'degraded', code: 'watcher_error' });
+            expect(afterError.status).toEqual({ state: 'attention', code: 'watcher_error' });
             expect(afterError.observations).toHaveLength(0);
         } finally {
             sub.dispose();
@@ -325,7 +327,7 @@ describe('settled machine-local folder file-arrival observer', () => {
                 source: decoded,
                 isCurrent: async () => true,
             });
-            expect(afterRemoval.status).toEqual({ state: 'degraded', code: 'watcher_error' });
+            expect(afterRemoval.status).toEqual({ state: 'attention', code: 'watcher_error' });
             expect(afterRemoval.observations).toHaveLength(0);
         } finally {
             sub.dispose();
@@ -377,6 +379,8 @@ describe('settled machine-local folder file-arrival observer', () => {
                 isCurrent: async () => true,
             });
             expect(firstAttempt.observations).toHaveLength(1);
+            expect(firstAttempt.observations[0]?.observedDelta).toBe(1);
+            expect(firstAttempt.observations[0]?.observationReceivedAt).toBe(firstAttempt.observations[0]?.occurredAt);
             expect(firstAttempt.observations[0]?.payload).toMatchObject({ relativePath: 'invoice.pdf' });
 
             // Simulate a failing KV save.
@@ -414,6 +418,8 @@ describe('settled machine-local folder file-arrival observer', () => {
                 isCurrent: async () => true,
             });
             expect(retryAttempt.observations).toHaveLength(1);
+            expect(retryAttempt.observations[0]?.observedDelta).toBe(0);
+            expect(retryAttempt.observations[0]?.observationReceivedAt).toBe(firstAttempt.observations[0]?.observationReceivedAt);
             expect(retryAttempt.observations[0]?.payload).toMatchObject({ relativePath: 'invoice.pdf' });
 
             // Once save() succeeds, the queue is drained and subsequent observations emit 0.
