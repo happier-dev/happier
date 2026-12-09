@@ -70,9 +70,6 @@ export class PiRpcNegativeAcknowledgementError extends Error {
 
 const MAX_PI_PROCESS_STDERR_PREVIEW_BYTES = 2_000;
 
-// Match the runner's existing diagnostic text allowance (BoundedTextSchema).
-const RUNNER_DIAGNOSTIC_TEXT_MAX_BYTES = 65_536;
-
 function createPiProcessExit(result: PluginProcessResult, openingSession: boolean): PiJsonStreamRpcExit {
   const observed = result.termination.observed;
   const exitCode = observed.kind === 'exit' ? observed.exitCode : null;
@@ -108,7 +105,7 @@ function createPiProcessExit(result: PluginProcessResult, openingSession: boolea
     ? `; stderr preview${result.stderrTruncated || stderrWasLocallyTruncated ? ' (truncated)' : ''}: ${stderrPreview}`
     : '';
   const startupTail = openingSession && result.termination.requestedBy.kind === 'none'
-    ? trimBugReportTextToMaxBytes(redactedStderr, RUNNER_DIAGNOSTIC_TEXT_MAX_BYTES)
+    ? redactedStderr
     : undefined;
   return Object.freeze({
     exitCode,
@@ -117,7 +114,7 @@ function createPiProcessExit(result: PluginProcessResult, openingSession: boolea
       `Pi RPC process ${terminalDescription}${stderrDescription}`,
       startupTail === undefined ? undefined : {
         stderrTail: startupTail,
-        stderrTruncated: result.stderrTruncated || startupTail.length < redactedStderr.length,
+        stderrTruncated: result.stderrTruncated,
       },
     ),
   });

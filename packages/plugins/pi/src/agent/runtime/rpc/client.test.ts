@@ -4,7 +4,7 @@ import type { PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import type { PluginProtocolClientHandle } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import { describe, expect, it, vi } from 'vitest';
 
-import { createPiJsonStreamRpcClient } from './client.js';
+import { createPiJsonStreamRpcClient, type PiJsonStreamRpcExit } from './client.js';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -32,7 +32,7 @@ function processResult(
   };
 }
 
-function createHarness(write: (value: JsonValue) => Promise<void>) {
+function createHarness(write: (value: JsonValue) => Promise<void>, isOpeningSession = false) {
   const terminal = deferred<PluginProcessResult>();
   const wait = vi.fn(() => terminal.promise);
   const handle: PluginProtocolClientHandle<'jsonStream'> = {
@@ -53,13 +53,28 @@ function createHarness(write: (value: JsonValue) => Promise<void>) {
     async dispose() {},
   };
   return {
-    client: createPiJsonStreamRpcClient({ handle }),
+    client: createPiJsonStreamRpcClient({ handle, isOpeningSession: () => isOpeningSession }),
     terminal,
     wait,
   };
 }
 
 describe('createPiJsonStreamRpcClient', () => {
+  it('keeps the complete redacted startup stderr captured by the process supervisor', async () => {
+    const harness = createHarness(async () => undefined, true);
+    const failure = deferred<PiJsonStreamRpcExit>();
+    harness.client.onExit(failure.resolve);
+    const stderr = `startup failed with apiKey=private-fixture-token\n${'x'.repeat(65_536)}\nlast diagnostic line`;
+    harness.terminal.resolve(processResult({ kind: 'exit', exitCode: 1 }, stderr));
+
+    const { error } = await failure.promise;
+    expect(error.readStartupStderr()).toEqual({
+      stderrTail: expect.stringContaining(`${'x'.repeat(65_536)}\nlast diagnostic line`),
+      stderrTruncated: false,
+    });
+    expect(error.readStartupStderr()?.stderrTail).not.toContain('private-fixture-token');
+  });
+
   it('retains the native exit cause when cleanup disposes an in-flight write', async () => {
     const writeResult = deferred<void>();
     const harness = createHarness(async () => await writeResult.promise);

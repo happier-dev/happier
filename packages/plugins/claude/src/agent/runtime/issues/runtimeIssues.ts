@@ -1,22 +1,15 @@
 import { z } from 'zod/mini';
 import { SessionRuntimeFailureCauseV1Schema, projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
+import { SessionRuntimeIssueSourceV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { ClaudeSessionRuntimeUsageLimitDetailsSchema, ClaudeSessionRuntimeTemporaryThrottleDetailsSchema } from './providerFailureDetails.js';
 import { runtimeMeterToQuotaMeter } from '../../auth/services/usage/snapshot.js';
 import { resolveClaudeRuntimeQuotaWindows, type NormalizedClaudeRuntimeRateLimitMeter } from '../../auth/services/runtime/usage.js';
 import { mapClaudeProviderFailureToUsageDetails as mapProviderFailure } from '../../auth/services/runtime/usage.js';
 
-const ClaudeSessionRuntimeIssueSourceSchema = z.enum([
-  'agent_status_error',
-  'agent_process_exit',
-  'agent_process_exit_after_switch',
-  'agent_session_error',
-  'usage_limit',
-  'auth_error',
-  'dependency_failure',
-  'stream_error',
-  'permission_blocked',
-  'unknown',
-]);
+// Home projects Team credential refusals through its own typed failure cause.
+const ClaudeSessionRuntimeIssueSourceSchema = z.enum(
+  Object.values(SessionRuntimeIssueSourceV1Schema.def.entries).filter(source => source !== 'team_credential'),
+);
 
 
 export const ClaudeSessionRuntimeIssueSchema = z.readonly(z.object({
