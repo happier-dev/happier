@@ -417,7 +417,7 @@ export function enableAuthentication(app: Fastify) {
         recordRequestMachineDriveReach(
             request,
             !principal.terminalCredential && principal.signIn?.machineId && principal.signIn.machineDriveReach
-                ? { machineId: principal.signIn.machineId, rule: principal.signIn.machineDriveReach }
+                ? { machineId: principal.signIn.machineId, ...principal.signIn.machineDriveReach }
                 : undefined,
         );
         request.authLegacySignIn = principal.legacySignIn;

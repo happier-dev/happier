@@ -4,15 +4,20 @@ import {
     type MachineReachV1,
 } from '@happier-dev/protocol';
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 const unrestricted: MachineReachV1 = { kind: 'any' };
 const denied: MachineReachV1 = { kind: 'machines', machineIds: [] };
 const ownMachine: MachineReachV1 = { kind: 'own_machine' };
 
-export type VerifiedMachineDriveReach = Readonly<{
-    machineId: string;
+export type MachineDrivePolicy = Readonly<{
     rule: MachineReachV1;
+    restricted: boolean;
 }>;
+
+export type VerifiedMachineDriveReach = Readonly<MachineDrivePolicy & { machineId: string }>;
+
+const deniedPolicy: MachineDrivePolicy = { rule: denied, restricted: true };
 
 const requestVerifiedMachineDriveReach = new WeakMap<object, VerifiedMachineDriveReach>();
 
@@ -52,19 +57,27 @@ export function resolveStoredMachineDriveReach(override: unknown, accountDefault
 
 export const machineDriveReachFields = {
     driveReach: true,
+    accessClass: true,
     installationKeyIsPredecessor: true,
     signInId: true,
     account: { select: { machineDriveReach: true } },
 } as const;
 
-export function resolveMachineDriveReach(row: Readonly<{
+function resolveMachineDrivePolicy(row: Readonly<{
     driveReach: unknown;
+    accessClass: unknown;
     installationKeyIsPredecessor: boolean;
     signInId: string | null;
     account: Readonly<{ machineDriveReach: unknown }>;
-}>): MachineReachV1 {
-    const defaultRule = row.installationKeyIsPredecessor && row.signInId === null ? ownMachine : null;
-    return resolveStoredMachineDriveReach(row.driveReach, row.account.machineDriveReach ?? defaultRule);
+}>): MachineDrivePolicy {
+    const restricted = row.accessClass === 'restricted';
+    const defaultRule = restricted ? ownMachine
+        : row.account.machineDriveReach ?? (row.installationKeyIsPredecessor && row.signInId === null ? ownMachine : null);
+    return { rule: resolveStoredMachineDriveReach(row.driveReach, defaultRule), restricted };
+}
+
+export function resolveMachineDriveReach(row: Parameters<typeof resolveMachineDrivePolicy>[0]): MachineReachV1 {
+    return resolveMachineDrivePolicy(row).rule;
 }
 
 /**
@@ -77,14 +90,18 @@ export function resolveJoinedMachineDriveReach(row: Readonly<{
     machineRevokedAt: unknown;
     machineReplacedByMachineId: unknown;
     machineDriveReach: unknown;
+    machineAccessClass: unknown;
     accountMachineDriveReach: unknown;
-}>): MachineReachV1 | undefined {
+}>): MachineDrivePolicy | undefined {
     if (row.machineId === null) return undefined;
-    if (row.machineRevokedAt != null || row.machineReplacedByMachineId != null) return denied;
-    return resolveStoredMachineDriveReach(
-        parseRawMachineDriveReachJson(row.machineDriveReach),
-        parseRawMachineDriveReachJson(row.accountMachineDriveReach),
-    );
+    if (row.machineRevokedAt != null || row.machineReplacedByMachineId != null) return deniedPolicy;
+    return resolveMachineDrivePolicy({
+        accessClass: row.machineAccessClass,
+        driveReach: parseRawMachineDriveReachJson(row.machineDriveReach),
+        installationKeyIsPredecessor: false,
+        signInId: null,
+        account: { machineDriveReach: parseRawMachineDriveReachJson(row.accountMachineDriveReach) },
+    });
 }
 
 /** A caller without a verified Machine cannot inherit a custodial Account's authority. */
@@ -92,31 +109,59 @@ export async function readEffectiveMachineDriveReachInTx(
     reader: Tx,
     callerMachineId: string | null,
     verified?: VerifiedMachineDriveReach,
-): Promise<MachineReachV1> {
-    if (callerMachineId === null) return denied;
-    if (verified !== undefined && verified.machineId === callerMachineId) return verified.rule;
+): Promise<MachineDrivePolicy> {
+    if (callerMachineId === null) return deniedPolicy;
+    if (verified !== undefined && verified.machineId === callerMachineId) return verified;
     const row = await reader.machine.findFirst({
         where: { id: callerMachineId, revokedAt: null, replacedByMachineId: null },
         select: machineDriveReachFields,
     });
-    return row ? resolveMachineDriveReach(row) : denied;
+    return row ? resolveMachineDrivePolicy(row) : deniedPolicy;
+}
+
+/** A Restricted origin can only drive itself or a current Restricted target. */
+export async function readRestrictedDriveTargetsInTx(
+    reader: Tx,
+    policy: MachineDrivePolicy,
+    callerMachineId: string | null,
+    targetMachineIds: readonly string[],
+): Promise<ReadonlySet<string> | undefined> {
+    if (!policy.restricted || policy.rule.kind === 'own_machine') return undefined;
+    const candidates = targetMachineIds.filter(target => target !== callerMachineId
+        && readMachineReachDenialDetailsV1(policy.rule, callerMachineId, target) === null);
+    const restrictedTargets = new Set<string>();
+    for (const ids of portableQueryChunks({ values: candidates, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await reader.machine.findMany({
+            where: { id: { in: [...ids] }, accessClass: 'restricted', revokedAt: null, replacedByMachineId: null },
+            select: { id: true },
+        });
+        for (const { id } of rows) restrictedTargets.add(id);
+    }
+    return restrictedTargets;
 }
 
 export function projectMachineDriveReachDenial(
-    rule: MachineReachV1,
+    policy: MachineDrivePolicy,
     callerMachineId: string | null,
     targetMachineId: string | null,
+    restrictedTargets?: ReadonlySet<string>,
 ) {
-    const details = readMachineReachDenialDetailsV1(rule, callerMachineId, targetMachineId);
+    const storedDenial = readMachineReachDenialDetailsV1(policy.rule, callerMachineId, targetMachineId);
+    const allowedByClass = !policy.restricted || (targetMachineId !== null
+        && (targetMachineId === callerMachineId || restrictedTargets?.has(targetMachineId) === true));
+    const details = storedDenial ?? (allowedByClass ? null : { rule: denied });
     return details ? { kind: 'denied' as const, code: 'machine_reach_denied' as const, details } : null;
 }
 
 export async function readMachineDriveRefusalInTx(
     reader: Tx,
-    input: Readonly<{ callerMachineId: string | null; targetMachineId: string | null }>,
+    input: Readonly<{ callerMachineId: string | null; targetMachineId: string | null;
+        policy?: MachineDrivePolicy }>,
 ) {
-    const rule = await readEffectiveMachineDriveReachInTx(reader, input.callerMachineId);
-    return projectMachineDriveReachDenial(rule, input.callerMachineId, input.targetMachineId);
+    const policy = input.policy ?? await readEffectiveMachineDriveReachInTx(reader, input.callerMachineId);
+    const targets = input.targetMachineId === null ? [] : [input.targetMachineId];
+    const restrictedTargets = await readRestrictedDriveTargetsInTx(reader, policy, input.callerMachineId, targets);
+    return projectMachineDriveReachDenial(policy, input.callerMachineId, input.targetMachineId, restrictedTargets);
 }
 
 /** Identity comes from signed credential verification or an already verified Session origin. */

@@ -30,7 +30,7 @@ import {
     resolveMachineAdmissionsInTx,
     resolveMachineAdmissionsWithIrohEndpointsInTx,
 } from '@/app/machines/machineAccess';
-import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, readRequestMachineDriveCaller } from '@/app/machines/machineDriveReach';
+import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, readRequestMachineDriveCaller, readRestrictedDriveTargetsInTx } from '@/app/machines/machineDriveReach';
 import { inReadSnapshot } from '@/storage/inTx';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import {
@@ -506,7 +506,7 @@ export function registerPeerMediationGrantRoutes(
         const driveCaller = readRequestMachineDriveCaller(request);
         if (driveCaller) {
             const { callerMachineId, verifiedDriveReach } = driveCaller;
-            const rule = await inReadSnapshot(tx => readEffectiveMachineDriveReachInTx(tx, callerMachineId, verifiedDriveReach),
+            const policy = await inReadSnapshot(tx => readEffectiveMachineDriveReachInTx(tx, callerMachineId, verifiedDriveReach),
                 { singleStatementRead: true });
             const grant = parsed.data;
             const targets = new Set([grant.machineId]);
@@ -515,8 +515,12 @@ export function registerPeerMediationGrantRoutes(
                 targets.add(grant.iroh.target.machineId);
                 if (grant.iroh.initiator.kind === 'machine') targets.add(grant.iroh.initiator.machineId);
             }
+            const restrictedTargets = policy.restricted && policy.rule.kind !== 'own_machine'
+                ? await inReadSnapshot(tx => readRestrictedDriveTargetsInTx(tx, policy, callerMachineId, [...targets]),
+                    { singleStatementRead: true })
+                : undefined;
             for (const target of targets) {
-                const refusal = projectMachineDriveReachDenial(rule, callerMachineId, target);
+                const refusal = projectMachineDriveReachDenial(policy, callerMachineId, target, restrictedTargets);
                 if (refusal) return { ok: false, reasonCode: refusal.code, receipt: PEER_MEDIATION_RECEIPTS.routeGrantRejected };
             }
         }

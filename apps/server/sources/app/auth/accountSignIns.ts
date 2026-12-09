@@ -128,6 +128,7 @@ type SignedAccountSignInRawRow = Readonly<{
     machineRevokedAt: unknown;
     machineReplacedByMachineId: string | null;
     machineDriveReach: unknown;
+    machineAccessClass: unknown;
     accountMachineDriveReach: unknown;
     tokenEpoch: number | bigint;
     status: string;
@@ -136,7 +137,8 @@ type SignedAccountSignInRawRow = Readonly<{
 const PG_READ_SIGNED_ACCOUNT_SIGN_IN_SQL =
     'SELECT s.id, s.label, s."lastSeenAt", m.id AS "machineId", '
     + 'm."revokedAt" AS "machineRevokedAt", m."replacedByMachineId" AS "machineReplacedByMachineId", '
-    + 'm."driveReach" AS "machineDriveReach", a."machineDriveReach" AS "accountMachineDriveReach", '
+    + 'm."driveReach" AS "machineDriveReach", CAST(m."accessClass" AS TEXT) AS "machineAccessClass", '
+    + 'a."machineDriveReach" AS "accountMachineDriveReach", '
     + 'a."tokenEpoch", CAST(a.status AS TEXT) AS status '
     + 'FROM "AccountSignIn" s '
     + 'INNER JOIN "Account" a ON a.id = s."accountId" '
@@ -159,6 +161,7 @@ export async function readSignedAccountSignIn(
                 m.${identifier("revokedAt")} AS ${identifier("machineRevokedAt")},
                 m.${identifier("replacedByMachineId")} AS ${identifier("machineReplacedByMachineId")},
                 m.${identifier("driveReach")} AS ${identifier("machineDriveReach")},
+                CAST(m.${identifier("accessClass")} AS ${raw(mysql ? "CHAR" : "TEXT")}) AS ${identifier("machineAccessClass")},
                 a.${identifier("machineDriveReach")} AS ${identifier("accountMachineDriveReach")},
                 a.${identifier("tokenEpoch")},
                 CAST(a.status AS ${raw(mysql ? "CHAR" : "TEXT")}) AS status

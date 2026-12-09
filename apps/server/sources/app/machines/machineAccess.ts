@@ -42,7 +42,7 @@ import { isMachineOperationSupportedForRequester, type MachineOperationRequester
 import { isMachineRecipientWorkPending, projectMachineRecipientWork, readMachineAudienceAccountIdsInTx, readMachineAudienceAccountIdsForMachinesInTx, readMachineRecipientWorkInTx, readMachineRecipientWorkSummariesInTx } from './machineRecipientWork';
 import { classifyMachineAvailabilityState, readManagedMachineDisconnectedDiagnostic, readMachineOnlineAvailabilityDiagnostic } from './machineStateGuards';
 import { MACHINE_PERMISSION_FACTS_SELECT, contributions, readMachineRoleGraphInTx, projectMachineRoles, readMachineRoleGraphForMachinesInTx, projectMachineTeamRoles, expandMachineIdsWithManagedGuestsInTx, readManagedGuestEdgesInTx, closeOverManagedGuests, readMachineCustodianRole } from './machineRole';
-import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, readMachineDriveRefusalInTx } from './machineDriveReach';
+import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, readMachineDriveRefusalInTx, readRestrictedDriveTargetsInTx } from './machineDriveReach';
 import { MACHINE_RESOURCE_FACTS_SELECT, MACHINE_ACCESS_FACTS_SELECT, buildMachineAdmissionFactsSelect, machineAccessGrantRelationsSelect } from './machineAccessFactsSelect';
 export { MACHINE_ACCESS_FACTS_SELECT, buildMachineAdmissionFactsSelect } from './machineAccessFactsSelect';
 import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
@@ -822,6 +822,8 @@ async function resolveMachineAdmissionsFromFactsByIdInTx(
     const driveCallerMachineId = input.driveCallerMachineId;
     const driveReach = driveCallerMachineId === undefined ? undefined
         : await readEffectiveMachineDriveReachInTx(tx, driveCallerMachineId);
+    const restrictedTargets = driveReach && driveCallerMachineId !== undefined
+        ? await readRestrictedDriveTargetsInTx(tx, driveReach, driveCallerMachineId, machineIds) : undefined;
     const roles = await machineRolesInTx(tx, [...byId.values()], [input.actorAccountId]);
     const foreignEncryptedIds = [...byId.values()].filter(row => row.accountId !== input.actorAccountId
         && roles.get(row.id)?.get(input.actorAccountId) && resourceMode(row) === 'e2ee').map(row => row.id);
@@ -830,7 +832,7 @@ async function resolveMachineAdmissionsFromFactsByIdInTx(
     const admissions = new Map<string, MachineAdmission | WorkflowMachineAdmission>();
     for (const machineId of machineIds) {
         const reachDenial = driveReach && driveCallerMachineId !== undefined
-            ? projectMachineDriveReachDenial(driveReach, driveCallerMachineId, machineId) : null;
+            ? projectMachineDriveReachDenial(driveReach, driveCallerMachineId, machineId, restrictedTargets) : null;
         admissions.set(machineId, reachDenial ?? await machineAdmissionFromFactsWithRoleInTx(tx, byId.get(machineId) ?? null,
             { ...input, machineId }, roles.get(machineId)?.get(input.actorAccountId) ?? null, material));
     }

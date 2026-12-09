@@ -55,7 +55,7 @@ function verifiedDirectRpcCaller(route: ReturnType<typeof createRoute>, authorit
     request.authAuthority = authority;
     if (authority === 'account_automation') {
         request.authMachineId = 'machine_1';
-        recordRequestMachineDriveReach(request, { machineId: 'machine_1', rule: { kind: 'own_machine' } });
+        recordRequestMachineDriveReach(request, { machineId: 'machine_1', rule: { kind: 'own_machine' }, restricted: false });
     }
     return request;
 }

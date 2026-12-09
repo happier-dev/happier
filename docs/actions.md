@@ -9031,6 +9031,9 @@ caller gets `present_user_required`. The daemon reads the same rule from
 it cannot read it; Home still decides. A terminal with a retained predecessor
 installation proves the installation during credential bootstrap. When no
 Machine or Account rule is configured, that predecessor defaults to This machine.
+In 0.3 development, a Restricted Machine defaults to This machine. Its Home
+reach is capped at itself and other current Restricted Machines even when a
+stored rule names a wider set.
 Workflows carry the admitted rule and its
 caller Machine to every step, including Machines chosen at run time. The
 resolved target is checked even when it was inherited or chosen by placement; a

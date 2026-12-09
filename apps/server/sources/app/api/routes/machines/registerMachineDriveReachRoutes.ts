@@ -29,7 +29,7 @@ export function registerMachineDriveReachRoutes(app: Fastify): void {
         preHandler: app.authenticate,
         schema: { response: { 200: z.strictObject({ rule: MachineReachV1Schema }) } },
     }, async request => ({
-        rule: await inReadSnapshot(tx => readEffectiveMachineDriveReachInTx(tx, request.authMachineId ?? null)),
+        rule: await inReadSnapshot(async tx => (await readEffectiveMachineDriveReachInTx(tx, request.authMachineId ?? null)).rule),
     }));
 
     app.get(MACHINE_DRIVE_REACH_PATH_V1, {

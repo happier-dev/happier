@@ -1,4 +1,4 @@
-import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, type VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
+import { readEffectiveMachineDriveReachInTx, readMachineDriveRefusalInTx, type VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
 import { readStoredCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
 import { isDeepStrictEqual } from "node:util";
 import { requiresPaidTeamSeat } from "@/app/teams/memberships/teamGrowth";
@@ -1371,13 +1371,13 @@ export async function readSessionMachineDriveRefusalInTx(
         verifiedDriveReach?: VerifiedMachineDriveReach;
         resolveCurrentSessionMachine?: (actor: { accountId: string; sessionId: string }) => Promise<string | null> }>,
 ) {
-    const rule = await readEffectiveMachineDriveReachInTx(reader, input.callerMachineId, input.verifiedDriveReach);
-    if (rule.kind === 'any') return null;
+    const policy = await readEffectiveMachineDriveReachInTx(reader, input.callerMachineId, input.verifiedDriveReach);
+    if (!policy.restricted && policy.rule.kind === 'any') return null;
     const session = await reader.session.findUnique({
         where: { id: input.sessionId },
         select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true },
     });
     const target = session && readStoredCommittedSessionInputMachineTarget(session);
     const targetMachineId = target?.machineId ?? await input.resolveCurrentSessionMachine?.(input) ?? input.targetMachineId ?? null;
-    return projectMachineDriveReachDenial(rule, input.callerMachineId, targetMachineId);
+    return readMachineDriveRefusalInTx(reader, { callerMachineId: input.callerMachineId, targetMachineId, policy });
 }

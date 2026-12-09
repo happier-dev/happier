@@ -619,8 +619,8 @@ boundaries.
 
 In 0.3 development, Home checks its current Machine drive reach before issuing
 peer grants to Machine callers. Direct grants and TCP, voice, and Live Stream
-relays must stay within the caller's reach for every Machine in the grant. A
-reach refusal returns `machine_reach_denied` before signing. Existing grant
+relays must stay within the caller's [Home drive reach](actions.md#session-spawn-model-choices-03-development-source)
+for every Machine in the grant. A reach refusal returns `machine_reach_denied` before signing. Existing grant
 checks still apply, including current resource access and endpoint proofs.
 
 ### 1.1 Machine-RPC route policy, and the restricted Runner's authority

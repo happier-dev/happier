@@ -172,6 +172,18 @@ describe('Session input & Pending queue Machine drive reach (SQLite integration)
                     },
                 });
                 expect(anyReachPending.statusCode, anyReachPending.body).toBe(200);
+                await db.machine.update({ where: { id: m1.id }, data: { accessClass: 'restricted' } });
+                const pending = () => app.inject({
+                    method: 'POST', url: `/v2/sessions/${sessionOnM2.id}/pending`,
+                    headers: { authorization: `Bearer ${m1CliToken}`, ...CONTENT_PROTOCOL_HEADERS },
+                    payload: { localId: randomUUID(), messageRole: 'user',
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'class-capped input' } } } },
+                });
+                const restrictedOriginPending = await pending();
+                expect(restrictedOriginPending.statusCode).toBe(403);
+                expect(restrictedOriginPending.json()).toMatchObject({ error: 'machine_reach_denied' });
+                await db.machine.update({ where: { id: m2.id }, data: { accessClass: 'restricted' } });
+                expect((await pending()).statusCode).toBe(200);
             },
             { authentication: 'real' },
         );

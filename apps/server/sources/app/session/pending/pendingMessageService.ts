@@ -21,7 +21,7 @@ import { reconcileSessionPendingQueueStateInTx } from "@/app/session/pending/rec
 import { applyPendingSessionStateChange } from "@/app/session/pending/applyPendingSessionStateChange";
 import { mapPendingMessageRow, projectPendingDeliveryRecovery } from "@/app/session/pending/mapPendingMessageRow";
 import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
-import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, type VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
+import { readEffectiveMachineDriveReachInTx, readMachineDriveRefusalInTx, type VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
 import {
     assertSessionOwnerInTx,
     resolveStructuralSessionAccess,
@@ -1268,12 +1268,12 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 validatedTargetMachineId = targetMachineId;
             }
             if (params.driveReach) {
-                const rule = await readEffectiveMachineDriveReachInTx(
+                const policy = await readEffectiveMachineDriveReachInTx(
                     tx,
                     params.driveReach.callerMachineId,
                     params.driveReach.verifiedDriveReach,
                 );
-                if (rule.kind !== 'any') {
+                if (policy.restricted || policy.rule.kind !== 'any') {
                     // Check reach against the exact validated delivery target (never an
                     // unvalidated request targetMachineId on external_handoff), reusing the
                     // Session row already read in this write transaction.
@@ -1281,7 +1281,9 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                         ?? (requiresMachineTarget
                             ? null
                             : readStoredCommittedSessionInputMachineTarget({ ...session, id: sessionId })?.machineId ?? null);
-                    const denied = projectMachineDriveReachDenial(rule, params.driveReach.callerMachineId, driveTargetMachineId);
+                    const denied = await readMachineDriveRefusalInTx(tx, {
+                        callerMachineId: params.driveReach.callerMachineId, targetMachineId: driveTargetMachineId, policy,
+                    });
                     if (denied) return { ok: false, error: "forbidden", code: denied.code, details: denied.details } as const;
                 }
             }

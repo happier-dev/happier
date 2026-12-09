@@ -91,6 +91,9 @@ describe('Peer grant current Machine admission (real SQLite)', () => {
                 expect(await mint(machineToken)).toMatchObject({ ok: true });
 
                 await db.machine.update({ where: { id: caller.id }, data: { accessClass: 'restricted' } });
+                expect(await mint(machineToken)).toMatchObject({ ok: false, reasonCode: 'machine_reach_denied' });
+                await db.machine.update({ where: { id: peer.id }, data: { accessClass: 'restricted' } });
+                expect(await mint(machineToken)).toMatchObject({ ok: true });
                 const installedBearer = await auth.createToken(account.id, {
                     restrictedMachine: { v: 1, homeId: await getOrCreateServerIdentityId(),
                         machineId: caller.id, installationId: caller.installationId! },
