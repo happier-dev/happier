@@ -741,11 +741,12 @@ jobs:
       ui_native_android_complete: ${{ needs.plan.outputs.resume_ui_native_android_complete == 'true' && needs.plan.outputs.resume_deploy_ui_expo_action == needs.plan.outputs.deploy_ui_expo_action }}
       ui_apk_complete: ${{ needs.plan.outputs.resume_ui_apk_complete == 'true' && needs.plan.outputs.resume_deploy_ui_expo_action == needs.plan.outputs.deploy_ui_expo_action }}
   deploy_server:
-    if: ${{ !(inputs.environment == 'dev' || inputs.environment == 'alpha') && (needs.trusted_decisions.result == 'success' && (inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.outputs.resume_deploy_server_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && needs.plan.result == 'success' && (needs.promote_server_runtime.result == 'success' || needs.plan.outputs.resume_server_rolling_complete == 'true' || (needs.plan.outputs.publish_server_runtime_needed != 'true' && needs.promote_server_runtime.result == 'skipped')) && inputs.dry_run != true && contains(format(',{0},', inputs.deploy_targets), ',server,') && (needs.trusted_decisions.outputs.deploy_server_needed == 'true' || needs.plan.outputs.bump_server != 'none' || inputs.force_deploy == true)))) }}
+    if: ${{ !(inputs.environment == 'dev' || inputs.environment == 'alpha') && (needs.trusted_decisions.result == 'success' && (inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.outputs.resume_deploy_server_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && needs.plan.result == 'success' && ((needs.publish_server_runtime.result == 'success' && needs.verify_candidates.outputs.server_verified == 'true') || needs.plan.outputs.resume_server_rolling_complete == 'true' || (needs.plan.outputs.publish_server_runtime_needed != 'true' && needs.publish_server_runtime.result == 'skipped')) && inputs.dry_run != true && contains(format(',{0},', inputs.deploy_targets), ',server,') && (needs.trusted_decisions.outputs.deploy_server_needed == 'true' || needs.plan.outputs.bump_server != 'none' || inputs.force_deploy == true)))) }}
     needs:
       - plan
       - trusted_decisions
-      - promote_server_runtime
+      - publish_server_runtime
+      - verify_candidates
     permissions:
       packages: write
       contents: write
@@ -759,7 +760,7 @@ jobs:
       allow_cross_promote: true
       bump: none
       publish_runtime_release: false
-      server_version: ${{ needs.promote_server_runtime.outputs.version || needs.plan.outputs.resume_server_version }}
+      server_version: ${{ needs.publish_server_runtime.outputs.version || needs.plan.outputs.resume_server_version }}
       run_tests: false
       qualified_v4_activation_approval: ${{ inputs.qualified_v4_activation_approval }}
   publish_server_runtime:

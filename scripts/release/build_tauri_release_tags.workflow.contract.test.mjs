@@ -163,7 +163,7 @@ test('build-tauri publishes the immutable production desktop envelope before the
   );
   assert.match(raw, /publish_stable_release:\n(?:.*\n){0,24}\s+clobber:\s*false\b/);
   assert.match(raw, /promote_stable_feed:/);
-  assert.match(raw, /node scripts\/pipeline\/github\/promote-rolling-release\.mjs/);
+  assert.match(raw, /node --conditions=happier-source --import \.\/packages\/cli-common\/registerSourceRuntime\.mjs scripts\/pipeline\/github\/promote-rolling-release\.mjs/);
   assert.match(raw, /SOURCE_TAG:\s*ui-desktop-v\$\{\{[^\n]+\}\}/);
   assert.match(raw, /--source-tag\s+"\$SOURCE_TAG"/);
   assert.match(raw, /--rolling-tag\s+ui-desktop-stable\b/);

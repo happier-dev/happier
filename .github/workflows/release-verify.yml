@@ -266,13 +266,14 @@ env:
 
 jobs:
   verify_candidate_identity:
+    needs: [resolve_validation_profile]
     outputs:
-      cli_reused: ${{ steps.resume_proof.outputs.cli_reused }}
-      stack_reused: ${{ steps.resume_proof.outputs.stack_reused }}
-      server_reused: ${{ steps.resume_proof.outputs.server_reused }}
-      runner_reused: ${{ steps.resume_proof.outputs.runner_reused }}
-      ui_web_reused: ${{ steps.resume_proof.outputs.ui_web_reused }}
-      needs_verification: ${{ steps.resume_proof.outputs.needs_verification }}
+      cli_reused: ${{ needs.resolve_validation_profile.outputs.cli_reused }}
+      stack_reused: ${{ needs.resolve_validation_profile.outputs.stack_reused }}
+      server_reused: ${{ needs.resolve_validation_profile.outputs.server_reused }}
+      runner_reused: ${{ needs.resolve_validation_profile.outputs.runner_reused }}
+      ui_web_reused: ${{ needs.resolve_validation_profile.outputs.ui_web_reused }}
+      needs_verification: ${{ needs.resolve_validation_profile.outputs.needs_verification }}
       cli_verified: ${{ steps.identity_cli.outcome == 'success' && steps.verify_cli.outcome == 'success' }}
       stack_verified: ${{ steps.identity_stack.outcome == 'success' && steps.verify_stack.outcome == 'success' }}
       server_verified: ${{ steps.identity_server.outcome == 'success' && steps.verify_server.outcome == 'success' }}
@@ -295,34 +296,12 @@ jobs:
         with:
           node-version-file: .release-control/.node-version
 
-      - name: Consume admitted immutable verification once
-        id: resume_proof
-        env:
-          ADMITTED_VERSIONS: ${{ inputs.resume_verified_versions_json || '{}' }}
-          CLI_VERSION: ${{ inputs.candidate_cli_version }}
-          STACK_VERSION: ${{ inputs.candidate_stack_version }}
-          SERVER_VERSION: ${{ inputs.candidate_server_version }}
-          RUNNER_VERSION: ${{ inputs.candidate_runner_version }}
-          UI_WEB_VERSION: ${{ inputs.candidate_ui_web_version }}
-          VERIFY_CURRENT_REFS: ${{ inputs.verify_channel_ref || inputs.verify_deploy_ui || inputs.verify_deploy_server || inputs.verify_deploy_website || inputs.verify_deploy_docs }}
-        run: |
-          node --input-type=module <<'NODE'
-          import { appendFileSync } from 'node:fs';
-          import { resolveReleaseVerificationReuse } from './.release-control/scripts/pipeline/release-validation/resolve-validation-plan.mjs';
-          const versions = Object.fromEntries(['cli', 'stack', 'server', 'runner', 'ui_web'].map(product => [product, process.env[`${product.toUpperCase()}_VERSION`] || '']));
-          // Current refs and deployments remain mutable and never consume immutable-only proof.
-          const reused = resolveReleaseVerificationReuse({ versions,
-            admittedVersions: process.env.VERIFY_CURRENT_REFS === 'true' ? {} : JSON.parse(process.env.ADMITTED_VERSIONS) });
-          const needsVerification = process.env.VERIFY_CURRENT_REFS === 'true' || Object.entries(versions).some(([product, version]) => version && !reused[product]);
-          appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(reused).map(([product, value]) => `${product}_reused=${value}\n`).join('') + `needs_verification=${needsVerification}\n`);
-          NODE
-
       - name: Install minisign from trusted control bytes
-        if: ${{ steps.resume_proof.outputs.needs_verification != 'false' && (inputs.candidate_cli_version != '' || inputs.candidate_stack_version != '' || inputs.candidate_server_version != '' || inputs.candidate_runner_version != '' || inputs.candidate_ui_web_version != '' ) }}
+        if: ${{ needs.resolve_validation_profile.outputs.needs_verification != 'false' && (inputs.candidate_cli_version != '' || inputs.candidate_stack_version != '' || inputs.candidate_server_version != '' || inputs.candidate_runner_version != '' || inputs.candidate_ui_web_version != '' ) }}
         uses: ./.release-control/.github/actions/bootstrap-minisign
 
       - name: Install trusted verification dependencies
-        if: ${{ steps.resume_proof.outputs.needs_verification != 'false' && (inputs.candidate_cli_version != '' || inputs.candidate_stack_version != '' || inputs.candidate_server_version != '' || inputs.candidate_runner_version != '' || inputs.candidate_ui_web_version != '' ) }}
+        if: ${{ needs.resolve_validation_profile.outputs.needs_verification != 'false' && (inputs.candidate_cli_version != '' || inputs.candidate_stack_version != '' || inputs.candidate_server_version != '' || inputs.candidate_runner_version != '' || inputs.candidate_ui_web_version != '' ) }}
         uses: ./.release-control/.github/actions/install-signing-dependencies
         with:
           working-directory: .release-control
@@ -390,7 +369,7 @@ jobs:
 
       - name: Verify cli candidate run and manifest identity
         id: identity_cli
-        if: ${{ always() && inputs.candidate_cli_version != '' && steps.resume_proof.outputs.cli_reused != 'true' }}
+        if: ${{ always() && inputs.candidate_cli_version != '' && needs.resolve_validation_profile.outputs.cli_reused != 'true' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -452,7 +431,7 @@ jobs:
 
       - name: Verify stack candidate run and manifest identity
         id: identity_stack
-        if: ${{ always() && inputs.candidate_stack_version != '' && steps.resume_proof.outputs.stack_reused != 'true' }}
+        if: ${{ always() && inputs.candidate_stack_version != '' && needs.resolve_validation_profile.outputs.stack_reused != 'true' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -514,7 +493,7 @@ jobs:
 
       - name: Verify server candidate run and manifest identity
         id: identity_server
-        if: ${{ always() && inputs.candidate_server_version != '' && steps.resume_proof.outputs.server_reused != 'true' }}
+        if: ${{ always() && inputs.candidate_server_version != '' && needs.resolve_validation_profile.outputs.server_reused != 'true' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -576,7 +555,7 @@ jobs:
 
       - name: Verify runner candidate run and manifest identity
         id: identity_runner
-        if: ${{ always() && inputs.candidate_runner_version != '' && steps.resume_proof.outputs.runner_reused != 'true' }}
+        if: ${{ always() && inputs.candidate_runner_version != '' && needs.resolve_validation_profile.outputs.runner_reused != 'true' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -638,7 +617,7 @@ jobs:
 
       - name: Verify ui_web candidate run and manifest identity
         id: identity_ui_web
-        if: ${{ always() && inputs.candidate_ui_web_version != '' && steps.resume_proof.outputs.ui_web_reused != 'true' }}
+        if: ${{ always() && inputs.candidate_ui_web_version != '' && needs.resolve_validation_profile.outputs.ui_web_reused != 'true' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -700,7 +679,7 @@ jobs:
 
       - name: Verify CLI immutable candidate bytes
         id: verify_cli
-        if: ${{ always() && inputs.candidate_cli_version != '' && steps.resume_proof.outputs.cli_reused != 'true' }}
+        if: ${{ always() && inputs.candidate_cli_version != '' && needs.resolve_validation_profile.outputs.cli_reused != 'true' }}
         uses: ./.release-control/.github/actions/verify-immutable-release-candidate
         with:
           repository: ${{ github.repository }}
@@ -711,7 +690,7 @@ jobs:
 
       - name: Verify HStack immutable candidate bytes
         id: verify_stack
-        if: ${{ always() && inputs.candidate_stack_version != '' && steps.resume_proof.outputs.stack_reused != 'true' }}
+        if: ${{ always() && inputs.candidate_stack_version != '' && needs.resolve_validation_profile.outputs.stack_reused != 'true' }}
         uses: ./.release-control/.github/actions/verify-immutable-release-candidate
         with:
           repository: ${{ github.repository }}
@@ -722,7 +701,7 @@ jobs:
 
       - name: Verify server immutable candidate bytes
         id: verify_server
-        if: ${{ always() && inputs.candidate_server_version != '' && steps.resume_proof.outputs.server_reused != 'true' }}
+        if: ${{ always() && inputs.candidate_server_version != '' && needs.resolve_validation_profile.outputs.server_reused != 'true' }}
         uses: ./.release-control/.github/actions/verify-immutable-release-candidate
         with:
           repository: ${{ github.repository }}
@@ -733,7 +712,7 @@ jobs:
 
       - name: Verify Runner immutable candidate bytes
         id: verify_runner
-        if: ${{ always() && inputs.candidate_runner_version != '' && steps.resume_proof.outputs.runner_reused != 'true' }}
+        if: ${{ always() && inputs.candidate_runner_version != '' && needs.resolve_validation_profile.outputs.runner_reused != 'true' }}
         uses: ./.release-control/.github/actions/verify-immutable-release-candidate
         with:
           repository: ${{ github.repository }}
@@ -744,7 +723,7 @@ jobs:
 
       - name: Verify UI-web immutable candidate bytes
         id: verify_ui_web
-        if: ${{ always() && inputs.candidate_ui_web_version != '' && steps.resume_proof.outputs.ui_web_reused != 'true' }}
+        if: ${{ always() && inputs.candidate_ui_web_version != '' && needs.resolve_validation_profile.outputs.ui_web_reused != 'true' }}
         uses: ./.release-control/.github/actions/verify-immutable-release-candidate
         with:
           repository: ${{ github.repository }}
@@ -772,14 +751,19 @@ jobs:
           echo 'The server deployment was accepted, but this environment has no canonical API version URL configured; loaded-runtime identity remains unobserved.' >> "$GITHUB_STEP_SUMMARY"
 
   resolve_validation_profile:
-    needs: [verify_candidate_identity]
-    if: ${{ !cancelled() && needs.verify_candidate_identity.outputs.needs_verification != 'false' }}
+    if: ${{ !cancelled() }}
     name: Resolve bounded validation profile
     timeout-minutes: 15
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     outputs:
+      cli_reused: ${{ steps.resume_proof.outputs.cli_reused }}
+      stack_reused: ${{ steps.resume_proof.outputs.stack_reused }}
+      server_reused: ${{ steps.resume_proof.outputs.server_reused }}
+      runner_reused: ${{ steps.resume_proof.outputs.runner_reused }}
+      ui_web_reused: ${{ steps.resume_proof.outputs.ui_web_reused }}
+      needs_verification: ${{ steps.resume_proof.outputs.needs_verification }}
       any_suite_selected: ${{ steps.profile.outputs.any_suite_selected }}
       run_installers_smoke: ${{ steps.profile.outputs.run_installers_smoke }}
       run_artifact_verify: ${{ steps.profile.outputs.run_artifact_verify }}
@@ -807,13 +791,36 @@ jobs:
         with:
           node-version-file: .release-control/.node-version
 
+      - name: Consume admitted immutable verification once
+        id: resume_proof
+        env:
+          ADMITTED_VERSIONS: ${{ inputs.resume_verified_versions_json || '{}' }}
+          CLI_VERSION: ${{ inputs.candidate_cli_version }}
+          STACK_VERSION: ${{ inputs.candidate_stack_version }}
+          SERVER_VERSION: ${{ inputs.candidate_server_version }}
+          RUNNER_VERSION: ${{ inputs.candidate_runner_version }}
+          UI_WEB_VERSION: ${{ inputs.candidate_ui_web_version }}
+          VERIFY_CURRENT_REFS: ${{ inputs.verify_channel_ref || inputs.verify_deploy_ui || inputs.verify_deploy_server || inputs.verify_deploy_website || inputs.verify_deploy_docs }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from 'node:fs';
+          import { resolveReleaseVerificationReuse } from './.release-control/scripts/pipeline/release-validation/resolve-validation-plan.mjs';
+          const versions = Object.fromEntries(['cli', 'stack', 'server', 'runner', 'ui_web'].map(product => [product, process.env[`${product.toUpperCase()}_VERSION`] || '']));
+          // Current refs and deployments remain mutable and never consume immutable-only proof.
+          const reused = resolveReleaseVerificationReuse({ versions,
+            admittedVersions: process.env.VERIFY_CURRENT_REFS === 'true' ? {} : JSON.parse(process.env.ADMITTED_VERSIONS) });
+          const needsVerification = process.env.VERIFY_CURRENT_REFS === 'true' || Object.entries(versions).some(([product, version]) => version && !reused[product]);
+          appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(reused).map(([product, value]) => `${product}_reused=${value}\n`).join('') + `needs_verification=${needsVerification}\n`);
+          NODE
+
       - name: Resolve candidate-applicable validation suites
         id: profile
+        if: ${{ steps.resume_proof.outputs.needs_verification != 'false' }}
         env:
           SOURCE_BINARY_SMOKE_VALIDATED: ${{ inputs.source_binary_smoke_validated }}
           VALIDATION_PROFILE: ${{ inputs.validation_profile }}
-          CANDIDATE_CLI_VERSION: ${{ needs.verify_candidate_identity.outputs.cli_verified == 'true' && inputs.candidate_cli_version || '' }}
-          CANDIDATE_SERVER_VERSION: ${{ needs.verify_candidate_identity.outputs.server_verified == 'true' && inputs.candidate_server_version || '' }}
+          CANDIDATE_CLI_VERSION: ${{ steps.resume_proof.outputs.cli_reused != 'true' && inputs.candidate_cli_version || '' }}
+          CANDIDATE_SERVER_VERSION: ${{ steps.resume_proof.outputs.server_reused != 'true' && inputs.candidate_server_version || '' }}
           RELEASE_CHANNEL: ${{ inputs.channel }}
           RISK_CLI_UPGRADE: ${{ inputs.risk_cli_upgrade }}
           RISK_SESSION_CONTINUITY: ${{ inputs.risk_session_continuity }}
@@ -842,7 +849,7 @@ jobs:
       pull-requests: read
     name: Verify (tests.yml)
     if: ${{ !cancelled() && needs.resolve_validation_profile.result == 'success' && needs.resolve_validation_profile.outputs.any_suite_selected == 'true' }}
-    needs: [verify_candidate_identity, resolve_validation_profile]
+    needs: [resolve_validation_profile]
     uses: ./.github/workflows/tests.yml
     with:
       artifact_namespace: ${{ format('verify-{0}-{1}-{2}-{3}-{4}-{5}', inputs.channel, inputs.candidate_cli_version, inputs.candidate_stack_version, inputs.candidate_server_version, inputs.candidate_runner_version, inputs.candidate_ui_web_version) }}
@@ -862,18 +869,18 @@ jobs:
       run_installers_smoke: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_installers_smoke) }}
       run_artifact_verify: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_artifact_verify) }}
       installers_channel: ${{ inputs.channel == 'production' && 'stable' || inputs.channel == 'dev' && 'dev' || inputs.channel == 'alpha' && 'alpha' || 'preview' }}
-      installers_source: ${{ needs.verify_candidate_identity.outputs.cli_verified == 'true' && 'published-tag' || 'published-channel' }}
-      installers_ref: ${{ needs.verify_candidate_identity.outputs.cli_verified == 'true' && format('cli-v{0}', inputs.candidate_cli_version) || '' }}
+      installers_source: ${{ inputs.candidate_cli_version != '' && 'published-tag' || 'published-channel' }}
+      installers_ref: ${{ inputs.candidate_cli_version != '' && format('cli-v{0}', inputs.candidate_cli_version) || '' }}
       run_binary_smoke: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_binary_smoke) }}
       checkout_sha: ${{ inputs.candidate_source_sha }}
       run_cli_update_continuity: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_cli_update_continuity) }}
-      cli_update_to_source: ${{ needs.verify_candidate_identity.outputs.cli_verified == 'true' && 'published-tag' || 'local-build' }}
-      cli_update_to_ref: ${{ needs.verify_candidate_identity.outputs.cli_verified == 'true' && format('cli-v{0}', inputs.candidate_cli_version) || '.' }}
+      cli_update_to_source: ${{ inputs.candidate_cli_version != '' && 'published-tag' || 'local-build' }}
+      cli_update_to_ref: ${{ inputs.candidate_cli_version != '' && format('cli-v{0}', inputs.candidate_cli_version) || '.' }}
       run_daemon_continuity: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_daemon_continuity) }}
       run_session_continuity: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_session_continuity) }}
       run_release_assets_docker: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_release_assets_docker) }}
-      relay_upgrade_to_source: ${{ needs.verify_candidate_identity.outputs.server_verified == 'true' && 'published-tag' || 'local-build' }}
-      relay_upgrade_to_ref: ${{ needs.verify_candidate_identity.outputs.server_verified == 'true' && format('server-v{0}', inputs.candidate_server_version) || '.' }}
+      relay_upgrade_to_source: ${{ inputs.candidate_server_version != '' && 'published-tag' || 'local-build' }}
+      relay_upgrade_to_ref: ${{ inputs.candidate_server_version != '' && format('server-v{0}', inputs.candidate_server_version) || '.' }}
       run_self_host_systemd: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_self_host_systemd) }}
       run_self_host_launchd: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_self_host_launchd) }}
       run_self_host_schtasks: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_self_host_schtasks) }}

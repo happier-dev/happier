@@ -247,11 +247,18 @@ test('hosted promotions publish before deploying and deploy the publisher exact 
   assert.match(webhooks.if, /inputs\.component != 'server' && inputs\.component != 'ui'/);
 });
 
-test('release deploys the server from the runtime it promoted, including on resume', async () => {
+test('release deploys the published immutable server runtime, including on resume', async () => {
   const release = YAML.parse(await loadWorkflow('release-channel.yml'));
   const deployServer = release.jobs.deploy_server;
-  assert.equal(deployServer.with.server_version,
-    '${{ needs.promote_server_runtime.outputs.version || needs.plan.outputs.resume_server_version }}');
+  for (const [publishedVersion, resumedVersion, expected] of [
+    ['1.2.3', '1.2.2', '1.2.3'],
+    ['', '1.2.2', '1.2.2'],
+  ]) {
+    assert.equal(evaluate(deployServer.with.server_version, {}, {
+      publish_server_runtime: { outputs: { version: publishedVersion } },
+      plan: { outputs: { resume_server_version: resumedVersion } },
+    }), expected);
+  }
   for (const job of [deployServer, release.jobs.deploy_ui]) assert.equal(job.permissions.packages, 'write');
 });
 

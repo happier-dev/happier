@@ -103,7 +103,7 @@ test('release-analyze permits unrelated product dirt and inspects source changes
   const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
   executable(join(bin, 'git'), `#!/bin/sh
 set -eu
-if [ "$1" = status ] && [ "$2" = --porcelain=v1 ]; then printf ' M packages/sdk/src/connect.ts\\n'; exit 0; fi
+if [ "$*" = '--no-optional-locks status --porcelain=v1' ]; then printf ' M packages/sdk/src/connect.ts\\n'; exit 0; fi
 exec "$HAPPIER_TEST_REAL_GIT" "$@"
 `);
 

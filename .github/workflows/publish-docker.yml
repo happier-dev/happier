@@ -144,6 +144,8 @@ on:
 permissions:
   contents: read
 
+# Hosted api/worker and standalone relay publication share image repositories.
+# Keep this lock across releases even when their requested service sets differ.
 concurrency:
   group: publish-docker-${{ github.repository }}-${{ inputs.channel }}
   cancel-in-progress: false
@@ -307,7 +309,7 @@ jobs:
       - name: Upload exact candidate source
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: docker-source-candidate-${{ steps.source.outputs.source_sha }}
+          name: docker-source-candidate-${{ steps.source.outputs.source_sha }}-${{ inputs.channel }}-${{ inputs.hosted_services }}-${{ inputs.build_relay }}-${{ inputs.build_dev_box }}-${{ inputs.build_iroh_relay }}-${{ inputs.build_sqlite_helper }}-${{ inputs.build_voice_bridge }}
           path: ${{ runner.temp }}/docker-source.tar.gz
           if-no-files-found: error
           retention-days: 1
@@ -352,7 +354,7 @@ jobs:
       - name: Download exact candidate source
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: docker-source-candidate-${{ needs.prepare_candidate.outputs.source_sha }}
+          name: docker-source-candidate-${{ needs.prepare_candidate.outputs.source_sha }}-${{ inputs.channel }}-${{ inputs.hosted_services }}-${{ inputs.build_relay }}-${{ inputs.build_dev_box }}-${{ inputs.build_iroh_relay }}-${{ inputs.build_sqlite_helper }}-${{ inputs.build_voice_bridge }}
           path: ${{ runner.temp }}/docker-source-candidate
 
       - name: Materialize candidate source as inert build data

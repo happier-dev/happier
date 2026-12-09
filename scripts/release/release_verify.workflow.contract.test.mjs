@@ -86,8 +86,8 @@ test('release-verify selects expensive candidate checks only for affected immuta
   const workflow = YAML.parse(raw);
   const resolver = workflow.jobs.resolve_validation_profile.steps.find((step) => step.id === 'profile');
 
-  assert.equal(resolver.env.CANDIDATE_CLI_VERSION, "${{ needs.verify_candidate_identity.outputs.cli_verified == 'true' && inputs.candidate_cli_version || '' }}");
-  assert.equal(resolver.env.CANDIDATE_SERVER_VERSION, "${{ needs.verify_candidate_identity.outputs.server_verified == 'true' && inputs.candidate_server_version || '' }}");
+  assert.equal(resolver.env.CANDIDATE_CLI_VERSION, "${{ steps.resume_proof.outputs.cli_reused != 'true' && inputs.candidate_cli_version || '' }}");
+  assert.equal(resolver.env.CANDIDATE_SERVER_VERSION, "${{ steps.resume_proof.outputs.server_reused != 'true' && inputs.candidate_server_version || '' }}");
   assert.equal(resolver.env.RELEASE_CHANNEL, '${{ inputs.channel }}');
   assert.match(resolver.run, /resolve-validation-plan\.mjs/);
   assert.doesNotMatch(resolver.run, /resolveAutomaticReleaseValidationExecution|node --input-type=module -e/);
@@ -235,7 +235,7 @@ test('release-verify requires and checks the exact candidate and distinct build/
       `${inputName} must be passed to the script-owned verification mapping`,
     );
   }
-  assert.ok(workflow.jobs.verify.needs.includes('verify_candidate_identity'));
+  assert.ok(workflow.jobs.product_results.needs.includes('verify_candidate_identity'));
 });
 
 test('release-verify executes candidate identity verification only from trusted workflow-control bytes', async () => {

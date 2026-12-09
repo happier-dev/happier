@@ -145,7 +145,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-npm-${{ github.ref }}
+  group: release-npm-${{ github.repository }}-${{ inputs.channel }}
   cancel-in-progress: false
 
 env:
@@ -184,9 +184,8 @@ jobs:
     name: Release actor guard
     permissions:
       contents: read
-    # We install Sapling via a Ubuntu 22.04 package; pin runner for compatibility.
     timeout-minutes: 15
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout trusted workflow control bytes
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -203,7 +202,7 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   build_windows_service_launcher:
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))))) }}
+    if: ${{ (inputs.publish_cli || inputs.publish_stack) && !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))))) }}
     name: Build Windows service launcher for npm packages
     needs:
       - release_actor_guard
@@ -294,7 +293,7 @@ jobs:
           retention-days: 2
 
   release:
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))))) && needs.build_windows_service_launcher.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))))) }}
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))))) && (needs.build_windows_service_launcher.result == 'success' || (needs.build_windows_service_launcher.result == 'skipped' && !inputs.publish_cli && !inputs.publish_stack)) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))))) }}
     needs:
       - release_actor_guard
       - build_windows_service_launcher
@@ -302,7 +301,7 @@ jobs:
     permissions:
       contents: read
     timeout-minutes: 120
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     env:
       HAPPIER_EMBEDDED_POLICY_ENV: ${{ inputs.channel == 'production' && 'production' || 'preview' }}
     outputs:
@@ -643,7 +642,7 @@ jobs:
       - release
       - trusted_ref_guard
     timeout-minutes: 45
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     environment: release-shared
     permissions:
       contents: read
@@ -696,7 +695,7 @@ jobs:
       - release
       - trusted_ref_guard
     timeout-minutes: 45
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     environment: release-shared
     permissions:
       contents: read
@@ -739,7 +738,7 @@ jobs:
       - release
       - trusted_ref_guard
     timeout-minutes: 45
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     environment: release-shared
     permissions:
       contents: read
@@ -781,7 +780,7 @@ jobs:
       - release_actor_guard
       - release
       - trusted_ref_guard
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     environment: release-shared
     permissions:
       contents: read
@@ -833,7 +832,7 @@ jobs:
       - release
       - publish-plugin-sdk-pair
       - trusted_ref_guard
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     environment: release-shared
     permissions:
       contents: read
@@ -938,7 +937,7 @@ jobs:
     name: Collect plugin publication results
     if: ${{ always() && needs.release.result == 'success' }}
     needs: [release, publish-plugins]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     outputs:
@@ -993,7 +992,7 @@ jobs:
       - release_actor_guard
       - release
       - trusted_ref_guard
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     environment: release-shared
     permissions:
       contents: read
@@ -1041,7 +1040,7 @@ jobs:
       - release_actor_guard
       - release
       - trusted_ref_guard
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     environment: release-shared
     permissions:
       contents: read

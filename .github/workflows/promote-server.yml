@@ -244,18 +244,20 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - name: Checkout exact candidate as inert data
+        if: inputs.bump != 'none'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ needs.resolve_source.outputs.candidate_sha }}
           path: candidate
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
       - name: Apply server version bump with trusted control
+        if: inputs.bump != 'none'
         id: bump
         working-directory: candidate
         env:
@@ -265,7 +267,7 @@ jobs:
           if [ "$out" = SKIP ]; then echo "skipped=true" >> "$GITHUB_OUTPUT"; else echo "skipped=false" >> "$GITHUB_OUTPUT"; echo "version=$out" >> "$GITHUB_OUTPUT"; fi
       - name: Create GitHub App token
         id: app_token
-        if: steps.bump.outputs.skipped != 'true'
+        if: inputs.bump != 'none' && steps.bump.outputs.skipped != 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         with:
           app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
@@ -274,7 +276,7 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
       - name: Commit and push server bump with trusted control
-        if: steps.bump.outputs.skipped != 'true'
+        if: inputs.bump != 'none' && steps.bump.outputs.skipped != 'true'
         working-directory: candidate
         env:
           APP_TOKEN: ${{ steps.app_token.outputs.token }}
@@ -288,8 +290,13 @@ jobs:
             --message "chore(release): bump server to v$VERSION" --push-ref "$SOURCE_REF" --push-mode auto
       - name: Capture exact release SHA
         id: release
-        working-directory: candidate
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        env:
+          BUMP: ${{ inputs.bump }}
+          PRE_BUMP_SHA: ${{ needs.resolve_source.outputs.candidate_sha }}
+        run: |
+          set -euo pipefail
+          if [ "$BUMP" = none ]; then sha="$PRE_BUMP_SHA"; else sha="$(git -C candidate rev-parse HEAD)"; fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
   validate_candidate:
     if: ${{ !cancelled() && needs.apply_bump.result == 'success' }}
@@ -312,7 +319,7 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ needs.apply_bump.outputs.release_sha }}
           path: candidate
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
       - name: Admit irreversible server migrations
         env:
@@ -326,7 +333,7 @@ jobs:
           git -C candidate ls-remote --exit-code --heads origin "refs/heads/$deploy_branch" >/dev/null
           status=$?
           set -e
-          case "$status" in 0) git -C candidate fetch --no-tags origin "refs/heads/$deploy_branch:$baseline_ref" ;; 2) ;; *) exit "$status" ;; esac
+          case "$status" in 0) git -C candidate fetch --depth=1 --no-tags origin "refs/heads/$deploy_branch:$baseline_ref" ;; 2) ;; *) exit "$status" ;; esac
           node scripts/release/qualified-connected-accounts-v4-activation-admission.mjs \
             --repo-root "$GITHUB_WORKSPACE/candidate" --baseline-ref "$baseline_ref" --candidate-ref HEAD \
             --approval-kind explicit-checkbox --approval-value "$QUALIFIED_V4_ACTIVATION_APPROVED" \

@@ -37,16 +37,17 @@ test('immutable verification consumes admitted version proof without exposing a 
   assert.equal(parsed.on.workflow_dispatch.inputs.resume_verified_versions_json, undefined);
   assert.equal(parsed.on.workflow_call.inputs.resume_verified_versions_json.default, '{}');
   const identity = parsed.jobs.verify_candidate_identity;
-  const admission = identity.steps.find(step => step.id === 'resume_proof');
+  const profile = parsed.jobs.resolve_validation_profile;
+  const admission = profile.steps.find(step => step.id === 'resume_proof');
   assert.match(admission?.run ?? '', /resolveReleaseVerificationReuse/);
   assert.match(admission.env.VERIFY_CURRENT_REFS, /inputs\.verify_channel_ref/);
   for (const product of ['cli', 'stack', 'server', 'runner', 'ui_web']) {
     for (const id of [`identity_${product}`, `verify_${product}`]) {
       assert.match(identity.steps.find(step => step.id === id).if,
-        new RegExp(`steps\\.resume_proof\\.outputs\\.${product}_reused != 'true'`));
+        new RegExp(`needs\\.resolve_validation_profile\\.outputs\\.${product}_reused != 'true'`));
     }
   }
-  assert.match(parsed.jobs.resolve_validation_profile.if, /needs\.verify_candidate_identity\.outputs\.needs_verification != 'false'/);
+  assert.match(profile.steps.find(step => step.id === 'profile').if, /steps\.resume_proof\.outputs\.needs_verification != 'false'/);
   assert.match(parsed.jobs.product_results.if, /needs\.verify_candidate_identity\.outputs\.needs_verification == 'false'/);
   const channel = workflow('release-channel.yml');
   assert.equal(channel.jobs.verify_candidates.with.resume_verified_versions_json, '${{ needs.plan.outputs.resume_verified_versions_json }}');

@@ -181,11 +181,9 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
-      - name: Install trusted release tooling dependencies
+      - name: Install isolated signing dependencies
         if: ${{ inputs.resume_version != '' }}
-        uses: ./.github/actions/install-pnpm-dependencies
-        with:
-          release-tooling: "true"
+        uses: ./.github/actions/install-signing-dependencies
       - name: Verify resumed immutable Runner candidate
         id: resume
         if: ${{ inputs.resume_version != '' }}
@@ -196,7 +194,7 @@ jobs:
           AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
         run: |
           set -euo pipefail
-          node scripts/pipeline/release/verify-release-candidate-identity.mjs \
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/verify-release-candidate-identity.mjs \
             --repository "$GITHUB_REPOSITORY" \
             --channel "$RELEASE_CHANNEL" \
             --candidate-source-sha "$AUTHORIZED_SHA" \
@@ -238,7 +236,7 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ inputs.authorized_sha != '' && inputs.authorized_sha || steps.channel_meta.outputs.source_ref }}
           path: .candidate-source
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
         if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Freeze and verify source SHA
@@ -536,12 +534,8 @@ jobs:
           node-version-file: .node-version
       - name: Install minisign
         uses: ./.github/actions/bootstrap-minisign
-      - name: Install dependencies
-        env:
-          HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
-        uses: ./.github/actions/install-pnpm-dependencies
-        with:
-          args: --frozen-lockfile
+      - name: Install isolated signing dependencies
+        uses: ./.github/actions/install-signing-dependencies
       - name: Create scoped release token
         id: app_token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
@@ -571,7 +565,7 @@ jobs:
           RELEASE_MESSAGE: ${{ inputs.release_message }}
         run: |
           set -euo pipefail
-          node scripts/pipeline/release/publish-runner-binaries.mjs \
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/publish-runner-binaries.mjs \
             --channel "$RELEASE_CHANNEL" \
             --allow-stable "$ALLOW_STABLE" \
             --release-message="$RELEASE_MESSAGE" \

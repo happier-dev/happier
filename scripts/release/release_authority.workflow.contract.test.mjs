@@ -444,7 +444,9 @@ test('full release binds one candidate SHA for runtime publication and deploymen
   assert.equal(jobs.publish_server_runtime.with.authorized_sha, '${{ needs.plan.outputs.source_sha }}');
   assert.equal(jobs.deploy_server.with.source_ref, '${{ needs.plan.outputs.source_sha }}');
   const deployNeeds = Array.isArray(jobs.deploy_server.needs) ? jobs.deploy_server.needs : [jobs.deploy_server.needs];
-  assert.ok(deployNeeds.includes('promote_server_runtime'));
+  assert.ok(deployNeeds.includes('publish_server_runtime'));
+  assert.ok(deployNeeds.includes('verify_candidates'));
+  assert.ok(!deployNeeds.includes('promote_server_runtime'));
 });
 
 test('preview release forwards one complete CLI candidate identity and binds it to the promoted source', () => {
