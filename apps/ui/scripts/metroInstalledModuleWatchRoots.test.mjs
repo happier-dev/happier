@@ -118,7 +118,6 @@ test('running and replacement Metro each serve the dependency generation they wa
   const ui = path.join(fixture, 'apps/ui');
   const entry = path.join(ui, 'entry.js');
   const mathEntry = path.join(ui, 'math.js');
-  const asyncRequire = path.join(ui, 'asyncRequire.js');
   const configPath = path.resolve(uiRoot, 'metro.config.js');
   const runtimeRoot = path.dirname(require.resolve('metro-runtime/package.json'));
   const originalGenerationRoot = process.env.HAPPIER_UI_METRO_GENERATION_ROOT;
@@ -140,14 +139,17 @@ test('running and replacement Metro each serve the dependency generation they wa
       }));
       writeFileSync(path.join(katex, 'dist/katex.js'), 'module.exports = "katex-cjs";\n');
       writeFileSync(path.join(katex, 'dist/katex.mjs'), `export default "katex-${path.basename(generation)}";\n`);
+      const expo = path.join(generation, 'node_modules/expo');
+      mkdirSync(path.join(expo, 'internal'), { recursive: true });
+      writeFileSync(path.join(expo, 'package.json'), '{"name":"expo"}');
+      writeFileSync(path.join(expo, 'internal/async-require-module.js'), `module.exports = "async-${path.basename(generation)}";\n`);
     }
     mkdirSync(rootModules, { recursive: true });
     mkdirSync(ui, { recursive: true });
     writeFileSync(entry, 'module.exports = require("dep");\n');
     writeFileSync(mathEntry, 'import "katex";\nmodule.exports = require("katex");\n');
-    writeFileSync(asyncRequire, 'module.exports = {};\n');
     const selectGeneration = generation => {
-      for (const pkg of ['dep', 'katex']) {
+      for (const pkg of ['dep', 'katex', 'expo']) {
         const link = path.join(rootModules, pkg);
         rmSync(link, { force: true });
         symlinkSync(path.join(generation, 'node_modules', pkg), link, 'junction');
@@ -167,7 +169,6 @@ test('running and replacement Metro each serve the dependency generation they wa
       configured.cacheStores = [];
       configured.maxWorkers = 1;
       configured.reporter = { update() {} };
-      configured.transformer = { ...configured.transformer, asyncRequireModulePath: asyncRequire };
       configured.serializer = { ...configured.serializer,
         getModulesRunBeforeMainModule: () => [], getPolyfills: () => [] };
       return configured;
@@ -179,10 +180,12 @@ test('running and replacement Metro each serve the dependency generation they wa
       const server = new Server(configured, { watch: true });
       try {
         return await run((entryFile) => server.build({ ...Server.DEFAULT_BUNDLE_OPTIONS,
-          entryFile, platform: 'web', dev: true, minify: false, lazy: false }));
+          entryFile, platform: 'web', dev: true, minify: false, lazy: false }), configured);
       } finally { await server.end(); }
     };
-    await withMetro(generationA, async (build) => {
+    // Expo resolves the async loader through Node from projectRoot, outside Metro's package resolver.
+    const resolveAsyncLoader = config => createRequire(entry).resolve(config.transformer.asyncRequireModulePath);
+    await withMetro(generationA, async (build, config) => {
       const before = await build(entry);
       assert.match(before.code, /gA/);
       assert.doesNotMatch(before.code, /gB/);
@@ -190,11 +193,13 @@ test('running and replacement Metro each serve the dependency generation they wa
       // The original watcher is still serving while the checkout links advance.
       // Node's ambient checkout import is also outside these fixture watch roots.
       selectGeneration(generationB);
+      assert.equal(resolveAsyncLoader(config), path.join(generationA, 'node_modules/expo/internal/async-require-module.js'));
       const pendingReplacement = await build(mathEntry);
       assert.match(pendingReplacement.code, /katex-gA/);
       assert.doesNotMatch(pendingReplacement.code, /katex-(gB|cjs)/);
     });
-    await withMetro(generationB, async (build) => {
+    await withMetro(generationB, async (build, config) => {
+      assert.equal(resolveAsyncLoader(config), path.join(generationB, 'node_modules/expo/internal/async-require-module.js'));
       const after = await build(entry);
       assert.match(after.code, /gB/);
       assert.doesNotMatch(after.code, /gA/);

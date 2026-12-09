@@ -536,6 +536,14 @@ if (dependencyGenerationRoot) {
     if (!config.watchFolders.includes(folder)) config.watchFolders.push(folder);
   }
   config.resolver.nodeModulesPaths = [appNodeModules, rootNodeModules];
+  // Expo resolves this loader from projectRoot, outside Metro's pinned resolver.
+  // Hand it the file from the same generation the watcher already knows.
+  const asyncRequireModulePath = config.transformer.asyncRequireModulePath;
+  if (asyncRequireModulePath && !path.isAbsolute(asyncRequireModulePath)) {
+    config.transformer.asyncRequireModulePath = require.resolve(asyncRequireModulePath, {
+      paths: [path.dirname(appNodeModules), dependencyGenerationRoot],
+    });
+  }
 }
 // Every source Expo consumer owns an inventory and retained inputs. Finite
 // exports and interactive Metro share this transport, not a writable inventory.
