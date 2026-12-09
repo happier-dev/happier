@@ -63,10 +63,10 @@ describe('installed filesystem Action operation custody', () => {
       } else {
         expect(requested, JSON.stringify({ executionFailureCode, diagnostics: fixture.readActionPhaseDiagnostics() }))
           .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
-        // The custodian's real approval writer created this Artifact; do not invent cross-Account edit access.
-        expect(fixture.approvalOwnerAccountId()).toBe('alice');
+        // The requester's approval writer owns the Artifact. The same Account's person can decide it.
+        expect(fixture.approvalOwnerAccountId()).toBe('bob');
         expect(fixture.lifecycle.getState().publishedTransferCount).toBe(0);
-        const decided = await fixture.approve('alice');
+        const decided = await fixture.approve();
         expect(decided, decided.ok ? undefined : `${decided.errorCode}: ${decided.error}`)
           .toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: { status: 'accepted' } } } });
         if (!decided.ok || !decided.result || typeof decided.result !== 'object' || !('execution' in decided.result)
@@ -84,6 +84,7 @@ describe('installed filesystem Action operation custody', () => {
       expect((await fixture.list('alice')).items).toEqual([]);
       expect(await fixture.read(operationId, false)).toMatchObject({ kind: 'found', operation: { state: 'running' } });
       expect(fixture.postDownloadReadAccounts()).toEqual([]);
+      expect(fixture.lifecycle.getState().publishedTransferCount).toBe(1);
       const receivedPath = join(fixture.directory, 'provider.bin');
       // The normal receiver substitutes its established Machine tunnel port.
       // This in-process transport boundary reaches that real listener directly.
@@ -96,7 +97,16 @@ describe('installed filesystem Action operation custody', () => {
       });
       const received = await requestDirectPeerTransferToFile({ transferId: receipt.prepared.transferId,
         endpointCandidates, destinationPath: receivedPath,
-        expectedSizeBytes: receipt.prepared.sizeBytes, expectedManifestHash: receipt.prepared.manifestHash });
+        expectedSizeBytes: receipt.prepared.sizeBytes, expectedManifestHash: receipt.prepared.manifestHash,
+        fetchFn: async (url, init) => {
+          const response = await fetch(url, init);
+          if (!response.ok) {
+            const refusal = await response.clone().json().catch(() => undefined);
+            throw new Error(JSON.stringify({ status: response.status, errorCode: refusal?.errorCode,
+              published: fixture.lifecycle.getState().publishedTransferCount, diagnostics: fixture.readActionPhaseDiagnostics() }));
+          }
+          return response;
+        } });
       expect(await readFile(receivedPath)).toEqual(Buffer.from([0, 255, 137, 80]));
       expect(await fixture.read(operationId, false)).toMatchObject({ kind: 'found', operation: { state: 'running' } });
       const endpoint = endpointCandidates[0];
@@ -141,18 +151,25 @@ describe('installed filesystem Action operation custody', () => {
       await writeFile(join(fixture.directory, 'annotation.png'), bytes);
       let operationId: string | undefined;
       let admission: unknown;
+      const admissionFinished = Promise.withResolvers<void>();
       const client = createPreparedFilesystemTransferClient({
         executeAction: async (actionId, input) => {
-          if (actionId !== 'daemon.filesystem.download') throw new Error(`Unexpected Action: ${actionId}`);
-          const result = nativeUiReview
-            ? await fixture.invokeUiConfirmed(actionId, input, 'annotation-download', route === 'rpcDecision')
-            : await fixture.invoke(actionId, input, 'annotation-download', route === 'rpcDecision' || route === 'rpcDirect');
-          admission = result;
-          const receipt = FilesystemDownloadOutputSchema.safeParse(result.ok ? result.result : null);
-          if (receipt.success && receipt.data.success && receipt.data.status === 'accepted') operationId = receipt.data.operationId;
-          return result;
+          try {
+            if (actionId !== 'daemon.filesystem.download') throw new Error(`Unexpected Action: ${actionId}`);
+            const result = nativeUiReview
+              ? await fixture.invokeUiConfirmed(actionId, input, 'annotation-download', route === 'rpcDecision')
+              : await fixture.invoke(actionId, input, 'annotation-download', route === 'rpcDirect');
+            admission = result;
+            const receipt = FilesystemDownloadOutputSchema.safeParse(result.ok ? result.result : null);
+            if (receipt.success && receipt.data.success && receipt.data.status === 'accepted') operationId = receipt.data.operationId;
+            return result;
+          } finally {
+            admissionFinished.resolve();
+          }
         },
         openMachineTunnel: async () => {
+          // The client opens the tunnel and requests the operation concurrently.
+          await admissionFinished.promise;
           expect((await fixture.list()).items).toMatchObject([{ operationId, actionId: 'daemon.filesystem.download',
             requestId: 'annotation-download', state: 'running' }]);
           expect((await fixture.list(false)).items).toEqual([]);

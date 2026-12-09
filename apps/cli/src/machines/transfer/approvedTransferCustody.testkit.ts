@@ -262,9 +262,11 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
     const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId, target, input });
     const authority = surface === 'agent' ? 'account_automation' as const : 'present_user' as const;
     const authentication = { kind: surface === 'agent' ? 'terminal' as const : 'account' as const, tokenEpoch: 0 };
+    // Home signs the admitted role. These contributed Actions use the wrapper's Manage policy.
+    const admittedMachineRole = actorAccountId === 'alice' || actionId === 'action.invoke' ? 'manage' : 'use';
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: transferRootToken(actorAccountId, actionId, requestId), binding: {
       accountId: actorAccountId, custodianAccountId: 'alice', authentication, accountEncryptionMode: 'plain', machineId: 'machine',
-      installationId: installation.installationId, serverIdentityId: homeId, actionId, requestId,
+      installationId: installation.installationId, admittedMachineRole, serverIdentityId: homeId, actionId, requestId,
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target } });
     const boxed = sealExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
       invocation: ExternalActionRequesterInvocationV1Schema.parse({ caller: { kind: 'host' }, surface, authority,
