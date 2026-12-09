@@ -211,7 +211,13 @@ export function useTelemetryWidgetRead<T>(
       } catch (error) {
         if (error instanceof TelemetryWidgetReadError) throw error;
         const rejected = projectPluginActionRejectionV1(error, translateRef.current);
-        throw new TelemetryWidgetReadError({ code: rejected.code, message: rejected.message });
+        if (rejected.status === 'error' || rejected.status === 'outcomeUnknown') {
+          throw new TelemetryWidgetReadError({ code: rejected.code, message: rejected.message });
+        }
+        throw new TelemetryWidgetReadError({
+          code: 'telemetry_read_cancelled',
+          message: 'The read did not finish.',
+        });
       }
     };
     const reader: TelemetryWidgetReader = {
